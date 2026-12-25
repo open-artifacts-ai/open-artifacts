@@ -6,13 +6,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, WindowHandle};
 
 use crate::auth::{
-    AuthError, AuthHandoff, ConsumedStateRegistry, DEFAULT_AUTH_TTL_MS, LoopbackCancelHandle,
-    PendingAuthSession, TokenExchangeResult, VerifiedAuthCode, complete_auth_callback,
-    create_auth_handoff,
+    AuthError, AuthHandoff, ConsumedStateRegistry, DEFAULT_AUTH_TTL_MS, DesktopHandoffLink,
+    HandoffConfirmDialog, LoopbackCancelHandle, NativeHandoffConfirmDialog, PendingAuthSession,
+    TokenExchangeResult, VerifiedAuthCode, complete_auth_callback, create_auth_handoff,
+    parse_desktop_handoff_link,
 };
 use crate::bus_bridge::{
     BusDaemonStatus, BusRuntimeState, BusSupervisorMachine, LiveAgentInfo, default_bus_home,
@@ -28,7 +30,10 @@ use crate::origins::{
     validate_canonical_instance_origin,
 };
 use crate::tabs::{DesktopTab, InstanceTabManager, QuitGuardDecision};
-use crate::webview::{EmbeddedWebViewSlot, PartitionStorageSpec};
+use crate::theme::{ThemePreference, ThemeSyncController};
+use crate::webview::{
+    EmbeddedWebViewSlot, PartitionStorageSpec, WorkspaceBridgeRequest, WorkspaceThemeSyncState,
+};
 use crate::webview_platform::{
     WebViewAttachConfig, WebViewHostCoordinator, create_default_backend,
 };
@@ -41,7 +46,32 @@ pub enum DesktopScreen {
     Workspace,
     Settings,
     SignIn,
+    Onboarding,
     TrayPreview,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingStep {
+    #[default]
+    ConnectAiApps,
+    ImportMemories,
+    FirstPage,
+}
+
+/// Pending untrusted-origin `open-artifacts://handoff` confirmation (`#5851` / `#5898`).
+/// Never redeemed automatically until the user explicitly confirms the target origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingHandoffConfirmation {
+    pub link: DesktopHandoffLink,
+    pub trusted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandoffOutcome {
+    OpenedExistingWorkspace,
+    AwaitingOriginConfirmation { origin: String },
+    ReadyToRedeem(DesktopHandoffLink),
+    Rejected(AuthError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +79,7 @@ pub enum SettingsSection {
     Instances,
     AiApps,
     SyncedFolders,
-    General,
+    StartupAndTray,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +152,9 @@ pub struct AppState {
     pub settings_section: SettingsSection,
     pub theme_override: Option<bool>,
     pub appearance: ColorScheme,
+    pub theme_sync: ThemeSyncController,
+    pub start_at_login: bool,
+    pub keep_running_in_tray: bool,
 
     /// Multi-instance registry (`instances.json` v2 parity with `#4283` / `#5855`).
     pub registry: InstanceRegistryState,
@@ -170,7 +203,7 @@ pub struct AppState {
     pub quit_prompt: Option<(QuitPromptKind, Vec<DesktopTab>)>,
     pub update_state: UpdateBannerState,
 
-    /// Sign-in screen & single-use pending browser auth state.
+    /// Sign-in screen, onboarding handoff (`#5851`/`#5898`), and pending browser auth state.
     pub signin_input: TextEdit,
     pub signin_waiting_origin: Option<String>,
     pub signin_error: Option<String>,
@@ -178,6 +211,12 @@ pub struct AppState {
     pub pending_auth_cancel: Option<LoopbackCancelHandle>,
     pub consumed_auth_states: ConsumedStateRegistry,
     pub last_verified_auth: Option<VerifiedAuthCode>,
+    pub onboarding_step: OnboardingStep,
+    pub onboarding_origin: Option<String>,
+    pub onboarding_starter_copied: bool,
+    pub pending_handoff: Option<PendingHandoffConfirmation>,
+    pub consumed_handoff_codes: ConsumedStateRegistry,
+    pub handoff_confirm_dialog: Arc<dyn HandoffConfirmDialog>,
 
     /// Last deep link / diagnostic notice shown only in debug scene / logs.
     pub last_deep_link: Option<String>,
@@ -402,6 +441,9 @@ impl AppState {
             settings_section: SettingsSection::Instances,
             theme_override: None,
             appearance: ColorScheme::System,
+            theme_sync: ThemeSyncController::default(),
+            start_at_login: true,
+            keep_running_in_tray: true,
             registry,
             registry_store: None,
             tab_managers,
@@ -442,6 +484,12 @@ impl AppState {
             pending_auth_cancel: None,
             consumed_auth_states: ConsumedStateRegistry::new(),
             last_verified_auth: None,
+            onboarding_step: OnboardingStep::ConnectAiApps,
+            onboarding_origin: None,
+            onboarding_starter_copied: false,
+            pending_handoff: None,
+            consumed_handoff_codes: ConsumedStateRegistry::new(),
+            handoff_confirm_dialog: Arc::new(NativeHandoffConfirmDialog),
             last_deep_link: None,
             status_line: "Ready".into(),
             show_diagnostics: false,
@@ -454,10 +502,117 @@ impl AppState {
         if let Some(override_dark) = self.theme_override {
             return override_dark;
         }
-        match self.appearance {
-            ColorScheme::Dark => true,
-            ColorScheme::Light => false,
-            ColorScheme::System => system_dark,
+        self.theme_sync.resolve_dark(system_dark)
+    }
+
+    pub const fn theme_preference(&self) -> ThemePreference {
+        self.theme_sync.preference()
+    }
+
+    /// Updates Appearance from Desktop Settings (`System` | `Light` | `Dark`), persisting
+    /// write-first per profile, updating native Rune chrome `ColorScheme`, and pushing the
+    /// preference into attached workspace webviews without stealing focus (`#4657` / `#5888`).
+    pub fn set_theme_preference_from_ui(
+        &mut self,
+        preference: ThemePreference,
+        tx: Option<&mut Tx>,
+    ) -> Result<bool, String> {
+        let changed = self.theme_sync.set_from_desktop_ui(preference)?;
+        self.appearance = preference.to_color_scheme();
+        self.theme_override = match preference {
+            ThemePreference::System => None,
+            ThemePreference::Light => Some(false),
+            ThemePreference::Dark => Some(true),
+        };
+        if let Some(tx) = tx {
+            tx.set_color_scheme(self.appearance);
+        }
+        self.sync_theme_to_webviews();
+        self.status_line = format!("Appearance set to {}", preference.label());
+        Ok(changed)
+    }
+
+    /// Applies an authorized top-frame `WorkspaceBridgeRequest` from the embedded web workspace.
+    /// Syncs `themePreference` two-way without bouncing echoes or stealing window focus.
+    pub fn apply_workspace_bridge_request(
+        &mut self,
+        request: WorkspaceBridgeRequest,
+        tx: Option<&mut Tx>,
+    ) -> Result<Option<WorkspaceThemeSyncState>, String> {
+        match request {
+            WorkspaceBridgeRequest::Theme { preference } => {
+                let next: ThemePreference = preference.into();
+                // Strict write-first parity with `set_theme_preference_from_ui`: if persistence
+                // fails, keep the previous preference active and roll back cleanly.
+                self.theme_sync.apply_from_workspace_bridge(next)?;
+                self.appearance = next.to_color_scheme();
+                self.theme_override = match next {
+                    ThemePreference::System => None,
+                    ThemePreference::Light => Some(false),
+                    ThemePreference::Dark => Some(true),
+                };
+                if let Some(tx) = tx {
+                    tx.set_color_scheme(self.appearance);
+                }
+                // Sync any sibling secondary window webview cleanly without echoing back to primary.
+                if self.secondary_webview_host.is_attached() {
+                    let _ = self.secondary_webview_host.sync_theme_preference(next);
+                }
+                self.status_line = format!("Synced workspace appearance to {}", next.label());
+                Ok(Some(WorkspaceThemeSyncState {
+                    theme_preference: next.into(),
+                    resolved_dark: self.is_dark(false),
+                }))
+            }
+            WorkspaceBridgeRequest::ThemePreference => Ok(Some(WorkspaceThemeSyncState {
+                theme_preference: self.theme_sync.preference().into(),
+                resolved_dark: self.is_dark(false),
+            })),
+            WorkspaceBridgeRequest::Settings => {
+                self.dismiss_popovers();
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::Instances;
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::Agents => {
+                self.dismiss_popovers();
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::AiApps;
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::History { direction, .. } => {
+                let forward = direction == crate::webview::WorkspaceHistoryDirection::Forward;
+                self.navigate_history(None, forward);
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::Tab { url, title } => {
+                if let Some(inst) = self.active_instance().cloned() {
+                    let base =
+                        url::Url::parse(&inst.origin).map_err(|_| "Invalid active origin")?;
+                    let resolved = base
+                        .join(&url)
+                        .map_err(|_| "Invalid workspace tab URL")?
+                        .to_string();
+                    if let Some(tm) = self.tab_managers.get_mut(&inst.instance_id) {
+                        let _ = tm.open_tab(&resolved, title.as_deref());
+                    }
+                    self.sync_active_webview(None);
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Pushes the active `themePreference` into attached primary/secondary OS webviews when changed.
+    pub fn sync_theme_to_webviews(&mut self) {
+        if let Some(pref) = self.theme_sync.take_webview_push_if_needed() {
+            if self.webview_host.is_attached() {
+                let _ = self.webview_host.sync_theme_preference(pref);
+            }
+            if self.secondary_webview_host.is_attached() {
+                let _ = self.secondary_webview_host.sync_theme_preference(pref);
+            }
         }
     }
 
@@ -535,6 +690,7 @@ impl AppState {
         self.instance_dialog = None;
         self.dialog_error = None;
         self.quit_prompt = None;
+        self.pending_handoff = None;
     }
 
     pub fn pending_changes_for_instance(&self, instance_id: &str) -> usize {
@@ -646,6 +802,8 @@ impl AppState {
                 // is unavailable yet, detach any stale-origin backend so cookies never cross.
                 if host.attach(slot, &cfg).is_err() {
                     host.detach(slot);
+                } else {
+                    let _ = host.sync_theme_preference(self.theme_sync.preference());
                 }
             } else if host.is_attached() {
                 let _ = host.backend_mut().navigate(&active_url);
@@ -1033,11 +1191,29 @@ impl AppState {
         }
     }
 
-    pub fn handle_deep_link(&mut self, raw_url: &str) -> bool {
-        let Some(parsed) = parse_open_artifacts_deep_link(raw_url) else {
+    /// Dispatches the first valid `open-artifacts://` deep link found in process launch `args`
+    /// (covering cold-start OS protocol activation on Linux, macOS, and Windows).
+    pub fn dispatch_launch_deep_link<I, S>(&mut self, args: I) -> bool
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let Some(url) =
+            crate::single_instance::extract_deep_link_from_args(args, self.allow_dev_http)
+        else {
             return false;
         };
-        self.last_deep_link = Some(raw_url.to_owned());
+        self.handle_deep_link(&url)
+    }
+
+    pub fn handle_deep_link(&mut self, raw_url: &str) -> bool {
+        let Some(parsed) =
+            parse_open_artifacts_deep_link_with_options(raw_url, self.allow_dev_http)
+        else {
+            return false;
+        };
+        // Never retain raw single-use `code=` / `token=` / `state=` secrets in diagnostics.
+        self.last_deep_link = Some(redact_deep_link_for_diagnostics(raw_url));
         match parsed {
             DeepLinkTarget::Artifact { id } => {
                 if let Some(inst) = self.active_instance().cloned() {
@@ -1049,15 +1225,140 @@ impl AppState {
                     self.sync_active_webview(None);
                     self.status_line = format!("Opened deep link artifact {id}");
                 }
+                true
             }
             DeepLinkTarget::AuthCallback { raw_url, .. } => {
-                return self.complete_auth_deep_link(&raw_url, now_millis()).is_ok();
+                self.complete_auth_deep_link(&raw_url, now_millis()).is_ok()
             }
+            DeepLinkTarget::Handoff(link) => match self.handle_onboarding_handoff(link) {
+                HandoffOutcome::OpenedExistingWorkspace => true,
+                HandoffOutcome::AwaitingOriginConfirmation { origin } => {
+                    let dialog = Arc::clone(&self.handoff_confirm_dialog);
+                    if dialog.confirm_handoff_origin(&origin) {
+                        match self.confirm_pending_handoff() {
+                            Ok(verified_link) => {
+                                crate::desktop::spawn_handoff_redemption(self, verified_link);
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    } else {
+                        self.reject_pending_handoff();
+                        false
+                    }
+                }
+                HandoffOutcome::ReadyToRedeem(verified_link) => {
+                    crate::desktop::spawn_handoff_redemption(self, verified_link);
+                    true
+                }
+                HandoffOutcome::Rejected(_) => false,
+            },
             DeepLinkTarget::Settings => {
                 self.screen = DesktopScreen::Settings;
+                true
             }
         }
-        true
+    }
+
+    /// Returns `true` when `origin` matches an already-enrolled instance on this computer.
+    pub fn is_trusted_handoff_origin(&self, origin: &str) -> bool {
+        let opts = NormalizeOriginOptions {
+            allow_dev_http: self.allow_dev_http,
+        };
+        self.registry.get_by_origin(origin, opts).is_some()
+    }
+
+    /// Returns the currently active signed-in (`Connected`) instance, if any.
+    pub fn connected_active_instance(&self) -> Option<&InstanceRecord> {
+        self.active_instance()
+            .filter(|inst| inst.status == InstanceConnectionStatus::Connected)
+    }
+
+    /// Evaluates a validated `open-artifacts://handoff?origin=...&code=...` onboarding link
+    /// (`#5851` / `#5898`), enforcing replay protection, anti-hijack for active workspaces,
+    /// and explicit user confirmation for unrecognized origins.
+    pub fn handle_onboarding_handoff(&mut self, link: DesktopHandoffLink) -> HandoffOutcome {
+        if self.consumed_handoff_codes.contains(&link.code) {
+            self.signin_error = Some(AuthError::Replayed.user_message().into());
+            return HandoffOutcome::Rejected(AuthError::Replayed);
+        }
+        if let Some(active) = self.connected_active_instance().cloned() {
+            if active.origin == link.origin {
+                self.dismiss_all_overlays();
+                self.screen = DesktopScreen::Workspace;
+                self.status_line = format!("Opened workspace {}", active.host());
+                return HandoffOutcome::OpenedExistingWorkspace;
+            }
+            // Fail closed: NEVER silently switch or overwrite an active signed-in workspace.
+            self.signin_error = Some(AuthError::HandoffBlocked.user_message().into());
+            self.settings_notice = Some(AuthError::HandoffBlocked.user_message().into());
+            self.status_line = "Blocked handoff link for another workspace".into();
+            return HandoffOutcome::Rejected(AuthError::HandoffBlocked);
+        }
+
+        if !self.is_trusted_handoff_origin(&link.origin) {
+            self.dismiss_popovers();
+            let origin = link.origin.clone();
+            self.pending_handoff = Some(PendingHandoffConfirmation {
+                link,
+                trusted: false,
+            });
+            self.signin_error = None;
+            self.screen = DesktopScreen::SignIn;
+            self.status_line = format!("Confirm sign-in to {origin}");
+            return HandoffOutcome::AwaitingOriginConfirmation { origin };
+        }
+
+        self.consumed_handoff_codes.mark_consumed(&link.code);
+        self.pending_handoff = None;
+        self.signin_error = None;
+        self.status_line = format!("Connecting to {}...", link.origin);
+        HandoffOutcome::ReadyToRedeem(link)
+    }
+
+    /// Explicitly confirms a pending untrusted-origin handoff dialog, consuming the single-use
+    /// handoff code so it can be redeemed once via `POST /auth/desktop/token`.
+    pub fn confirm_pending_handoff(&mut self) -> Result<DesktopHandoffLink, AuthError> {
+        let Some(pending) = self.pending_handoff.take() else {
+            return Err(AuthError::InvalidHandoff);
+        };
+        if self.consumed_handoff_codes.contains(&pending.link.code) {
+            self.signin_error = Some(AuthError::Replayed.user_message().into());
+            return Err(AuthError::Replayed);
+        }
+        if let Some(active) = self.connected_active_instance()
+            && active.origin != pending.link.origin
+        {
+            self.signin_error = Some(AuthError::HandoffBlocked.user_message().into());
+            return Err(AuthError::HandoffBlocked);
+        }
+        self.consumed_handoff_codes
+            .mark_consumed(&pending.link.code);
+        self.signin_error = None;
+        self.status_line = format!("Connecting to {}...", pending.link.origin);
+        Ok(pending.link)
+    }
+
+    /// Cancels an untrusted-origin handoff confirmation without consuming or redeeming it.
+    pub fn reject_pending_handoff(&mut self) {
+        self.pending_handoff = None;
+        self.status_line = "Cancelled workspace handoff".into();
+    }
+
+    /// Commits a redeemed `open-artifacts://handoff` session into the OS keychain and transitions
+    /// cleanly onto the 3-step Desktop-first onboarding screen (`#5851` / `#5898`).
+    pub fn finish_handoff_exchange(
+        &mut self,
+        exchange: TokenExchangeResult,
+    ) -> Result<String, String> {
+        let origin = exchange.instance_origin.clone();
+        let instance_id = self.finish_signin_exchange(exchange)?;
+        self.onboarding_origin = Some(origin);
+        self.onboarding_step = OnboardingStep::ConnectAiApps;
+        self.onboarding_starter_copied = false;
+        self.screen = DesktopScreen::Onboarding;
+        self.status_line = "Connected workspace. Finish setting up Desktop.".into();
+        Ok(instance_id)
     }
 
     /// Starts a single-use browser sign-in handoff pinned to `origin` and `redirect_uri`.
@@ -1449,6 +1750,58 @@ impl AppState {
                 self.dismiss_all_overlays();
                 self.signin_input.replace_text("hq.open-artifacts.app");
             }
+            "onboarding-handoff" => {
+                self.theme_override = Some(false);
+                self.dismiss_all_overlays();
+                self.onboarding_origin = Some("https://hq.open-artifacts.app".into());
+                self.onboarding_step = OnboardingStep::ConnectAiApps;
+                self.onboarding_starter_copied = false;
+                // Fresh Desktop first-run state (#5851): detected AI apps start in "Found" state.
+                self.registry.connector_grants.clear();
+                self.screen = DesktopScreen::Onboarding;
+            }
+            "onboarding-step-2" => {
+                self.theme_override = Some(false);
+                self.dismiss_all_overlays();
+                self.onboarding_origin = Some("https://hq.open-artifacts.app".into());
+                self.onboarding_step = OnboardingStep::ImportMemories;
+                self.onboarding_starter_copied = false;
+                self.screen = DesktopScreen::Onboarding;
+            }
+            "onboarding-step-3" => {
+                self.theme_override = Some(false);
+                self.dismiss_all_overlays();
+                self.onboarding_origin = Some("https://hq.open-artifacts.app".into());
+                self.onboarding_step = OnboardingStep::FirstPage;
+                self.onboarding_starter_copied = false;
+                self.screen = DesktopScreen::Onboarding;
+            }
+            "settings-appearance" => {
+                self.theme_override = Some(false);
+                self.theme_sync = ThemeSyncController::in_memory(ThemePreference::System);
+                self.appearance = ColorScheme::System;
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::StartupAndTray;
+                self.dismiss_all_overlays();
+            }
+            "settings-appearance-dark" => {
+                self.theme_override = Some(true);
+                self.theme_sync = ThemeSyncController::in_memory(ThemePreference::Dark);
+                self.appearance = ColorScheme::Dark;
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::StartupAndTray;
+                self.dismiss_all_overlays();
+            }
+            "settings-appearance-error" => {
+                self.theme_override = Some(false);
+                let mut sync = ThemeSyncController::in_memory(ThemePreference::System);
+                sync.set_save_error_for_scene(ThemePreference::Dark);
+                self.theme_sync = sync;
+                self.appearance = ColorScheme::System;
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::StartupAndTray;
+                self.dismiss_all_overlays();
+            }
             "tray" => {
                 self.theme_override = Some(false);
                 self.screen = DesktopScreen::TrayPreview;
@@ -1488,11 +1841,42 @@ impl AppState {
 pub enum DeepLinkTarget {
     Artifact { id: String },
     AuthCallback { raw_url: String, state: String },
+    Handoff(DesktopHandoffLink),
     Settings,
 }
 
+/// Redacts all query parameter values (and strips fragments) from an `open-artifacts://` deep
+/// link before storing it in diagnostic state, ensuring single-use handoff codes, OAuth codes,
+/// state tokens, and secrets are never retained in `AppState::last_deep_link`.
+pub fn redact_deep_link_for_diagnostics(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Ok(mut parsed) = url::Url::parse(trimmed) else {
+        return format!("{DEEP_LINK_SCHEME}://<invalid>");
+    };
+    parsed.set_fragment(None);
+    let keys: Vec<String> = parsed.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    if !keys.is_empty() {
+        let mut qp = parsed.query_pairs_mut();
+        qp.clear();
+        for key in keys {
+            qp.append_pair(&key, "<redacted>");
+        }
+    }
+    parsed.to_string()
+}
+
 pub fn parse_open_artifacts_deep_link(raw: &str) -> Option<DeepLinkTarget> {
+    parse_open_artifacts_deep_link_with_options(raw, false)
+}
+
+pub fn parse_open_artifacts_deep_link_with_options(
+    raw: &str,
+    allow_dev_http: bool,
+) -> Option<DeepLinkTarget> {
     let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x1f || b == 0x7f) {
+        return None;
+    }
     let url = url::Url::parse(trimmed).ok()?;
     if !url.scheme().eq_ignore_ascii_case(DEEP_LINK_SCHEME) {
         return None;
@@ -1524,6 +1908,9 @@ pub fn parse_open_artifacts_deep_link(raw: &str) -> Option<DeepLinkTarget> {
                 state,
             })
         }
+        "handoff" => parse_desktop_handoff_link(trimmed, allow_dev_http)
+            .ok()
+            .map(DeepLinkTarget::Handoff),
         "settings" => Some(DeepLinkTarget::Settings),
         _ => None,
     }

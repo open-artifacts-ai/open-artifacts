@@ -16,14 +16,17 @@ use rune::NativeView;
 
 use crate::auth::DesktopWebSessionCookie;
 use crate::origins::{NavigationDecision, WindowOpenDisposition};
+use crate::theme::ThemePreference;
 use crate::webview::{
     ContentPermission, NativeHostHandleKind, PlatformWebViewDriver, WorkspaceBridgeRequest,
 };
 
 use super::{
-    BRIDGE_CHANNEL_NAME, FindInPageResult, NativeWebViewBackend, PlatformWebViewCapabilities,
-    WebViewAttachConfig, WebViewAttachment, WebViewPlatformError, WebViewPolicyEngine,
-    WebViewPolicySnapshot, workspace_bridge_bootstrap_js,
+    BRIDGE_CHANNEL_NAME, FindInPageResult, NativeWebViewBackend, NavigationDelegateOutcome,
+    NewWindowDelegateOutcome, PlatformWebViewCapabilities, ResponseCspObservation,
+    ScriptMessageEvent, WebViewAttachConfig, WebViewAttachment, WebViewLifecycleEvent,
+    WebViewPlatformError, WebViewPolicyEngine, WebViewPolicySnapshot, theme_sync_eval_js,
+    workspace_bridge_bootstrap_js,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,12 +84,16 @@ pub struct WindowsWebView2Adapter {
     policy: Option<WebViewPolicyEngine>,
     attached_view_id: Option<u64>,
     dcomp_binding: DcompVisualBinding,
+    hwnd_value: Option<isize>,
     rebind_count: usize,
     live_surface_bound: bool,
     visible: bool,
     staged_cookies_by_partition: BTreeMap<String, Vec<DesktopWebSessionCookie>>,
     cleared_partitions: Vec<String>,
     find_state: FindInPageResult,
+    synced_theme: Option<ThemePreference>,
+    pending_eval_scripts: Vec<String>,
+    lifecycle: Vec<WebViewLifecycleEvent>,
 }
 
 impl WindowsWebView2Adapter {
@@ -100,6 +107,14 @@ impl WindowsWebView2Adapter {
 
     pub fn dcomp_binding(&self) -> DcompVisualBinding {
         self.dcomp_binding
+    }
+
+    pub fn hwnd_value(&self) -> Option<isize> {
+        self.hwnd_value
+    }
+
+    pub fn pending_eval_scripts(&self) -> &[String] {
+        &self.pending_eval_scripts
     }
 
     pub fn rebind_count(&self) -> usize {
@@ -225,12 +240,20 @@ impl NativeWebViewBackend for WindowsWebView2Adapter {
         config: &WebViewAttachConfig,
     ) -> Result<WebViewAttachment, WebViewPlatformError> {
         let binding = Self::inspect_win32_host(slot)?;
+        self.hwnd_value = slot.window_handle().ok().and_then(|h| match h.as_raw() {
+            RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+            _ => None,
+        });
         let plan = self.prepare_plan(config, binding)?;
         let view_id = slot.id().get();
         self.attached_view_id = Some(view_id);
         self.visible = true;
-        self.live_surface_bound =
-            cfg!(all(target_os = "windows", feature = "live-webview-windows"));
+        self.live_surface_bound = cfg!(all(target_os = "windows", feature = "native-webview"));
+        self.lifecycle.push(WebViewLifecycleEvent::Attached {
+            driver: PlatformWebViewDriver::WebView2,
+            partition_id: plan.partition_id.clone(),
+            native_surface_bound: self.live_surface_bound,
+        });
 
         Ok(WebViewAttachment {
             driver: PlatformWebViewDriver::WebView2,
@@ -244,14 +267,18 @@ impl NativeWebViewBackend for WindowsWebView2Adapter {
 
     fn detach(&mut self, _slot: &NativeView) {
         self.attached_view_id = None;
+        self.hwnd_value = None;
         self.live_surface_bound = false;
         self.policy = None;
         self.plan = None;
         self.visible = false;
+        self.lifecycle.push(WebViewLifecycleEvent::Detached);
     }
 
     fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+        self.lifecycle
+            .push(WebViewLifecycleEvent::VisibilityChanged { visible });
     }
 
     fn is_visible(&self) -> bool {
@@ -375,6 +402,91 @@ impl NativeWebViewBackend for WindowsWebView2Adapter {
 
     fn clear_find(&mut self) {
         self.find_state = FindInPageResult::default();
+    }
+
+    fn apply_theme_preference(
+        &mut self,
+        preference: ThemePreference,
+    ) -> Result<String, WebViewPlatformError> {
+        if self.policy.is_none() {
+            return Err(WebViewPlatformError::NotAttached);
+        }
+        let js = theme_sync_eval_js(preference);
+        self.synced_theme = Some(preference);
+        self.pending_eval_scripts.push(js.clone());
+        self.lifecycle
+            .push(WebViewLifecycleEvent::ThemeSynced { preference });
+        Ok(js)
+    }
+
+    fn synced_theme_preference(&self) -> Option<ThemePreference> {
+        self.synced_theme
+    }
+
+    fn on_navigation_action(
+        &mut self,
+        target_url: &str,
+        is_main_frame: bool,
+        is_redirect: bool,
+    ) -> NavigationDelegateOutcome {
+        let outcome = match self.policy.as_mut() {
+            Some(policy) => {
+                policy.evaluate_navigation_delegate(target_url, is_main_frame, is_redirect)
+            }
+            None => NavigationDelegateOutcome::CancelBlocked {
+                reason: "webview_not_attached".into(),
+            },
+        };
+        self.lifecycle
+            .push(WebViewLifecycleEvent::NavigationEvaluated {
+                outcome: outcome.clone(),
+            });
+        outcome
+    }
+
+    fn on_new_window_action(
+        &mut self,
+        target_url: &str,
+        disposition: Option<WindowOpenDisposition>,
+    ) -> NewWindowDelegateOutcome {
+        let outcome = match self.policy.as_mut() {
+            Some(policy) => policy.evaluate_new_window_delegate(target_url, disposition),
+            None => NewWindowDelegateOutcome::CancelBlocked {
+                reason: "webview_not_attached".into(),
+            },
+        };
+        self.lifecycle
+            .push(WebViewLifecycleEvent::NewWindowEvaluated {
+                outcome: outcome.clone(),
+            });
+        outcome
+    }
+
+    fn on_response_headers(&mut self, observation: &ResponseCspObservation) -> bool {
+        let Some(policy) = self.policy.as_mut() else {
+            return false;
+        };
+        let applied = policy.observe_response_headers(observation);
+        if applied {
+            self.lifecycle.push(WebViewLifecycleEvent::CspObserved {
+                sandbox_origin: policy.snapshot().sandbox_iframe_origin,
+            });
+        }
+        applied
+    }
+
+    fn on_script_message(
+        &mut self,
+        event: &ScriptMessageEvent,
+    ) -> Result<WorkspaceBridgeRequest, String> {
+        let Some(policy) = self.policy.as_mut() else {
+            return Err("Windows WebView2 adapter is not initialized".into());
+        };
+        policy.dispatch_script_message_event(event)
+    }
+
+    fn lifecycle_events(&self) -> &[WebViewLifecycleEvent] {
+        &self.lifecycle
     }
 
     fn policy_snapshot(&self) -> Option<WebViewPolicySnapshot> {

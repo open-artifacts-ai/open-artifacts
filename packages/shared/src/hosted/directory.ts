@@ -321,6 +321,10 @@ export const AuditActionSchema = z.enum([
   "github.read",
   "ai.byok.save",
   "ai.byok.remove",
+  "support_access.grant",
+  "support_access.revoke",
+  "support_access.impersonate_start",
+  "support_access.impersonate_end",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 

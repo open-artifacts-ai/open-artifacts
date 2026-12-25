@@ -31,8 +31,9 @@ use url::Url;
 
 use crate::credentials::SessionSecret;
 use crate::origins::{
-    DEEP_LINK_SCHEME, NormalizeOriginOptions, assert_oauth_callback_origin_match,
-    normalize_instance_origin,
+    DEEP_LINK_SCHEME, NormalizeOriginOptions, ValidateCanonicalOriginOptions,
+    assert_oauth_callback_origin_match, normalize_instance_origin,
+    validate_canonical_instance_origin,
 };
 
 pub const DEFAULT_AUTH_TTL_MS: u64 = 5 * 60 * 1000;
@@ -82,6 +83,13 @@ fn is_safe_code(code: &str) -> bool {
 
 fn is_safe_error_code(err: &str) -> bool {
     !err.is_empty() && err.len() <= 64 && err.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
+fn is_valid_handoff_code(code: &str) -> bool {
+    (32..=128).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn is_valid_token_id(id: &str) -> bool {
@@ -208,6 +216,25 @@ impl fmt::Debug for VerifiedAuthCode {
     }
 }
 
+/// Validated Web -> Desktop single-use onboarding handoff deep link (`#5851` / `#5898`).
+///
+/// Format: `open-artifacts://handoff?origin=<https-origin>&code=<single-use-code>`.
+/// The single-use `code` is redacted from `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DesktopHandoffLink {
+    pub origin: String,
+    pub code: String,
+}
+
+impl fmt::Debug for DesktopHandoffLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DesktopHandoffLink")
+            .field("origin", &self.origin)
+            .field("code", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthError {
     InvalidOrigin(String),
@@ -216,6 +243,9 @@ pub enum AuthError {
     EntropyFailed(String),
     NoPendingSignIn,
     InvalidCallback,
+    InvalidHandoff,
+    UntrustedHandoffOrigin { origin: String },
+    HandoffBlocked,
     Expired,
     Replayed,
     StateMismatch,
@@ -242,6 +272,15 @@ impl AuthError {
             }
             Self::InvalidCallback | Self::InvalidCode => {
                 "The browser sign-in response was incomplete. Try signing in again."
+            }
+            Self::InvalidHandoff => {
+                "That sign-in link was incomplete or invalid. Open Desktop from your browser again."
+            }
+            Self::UntrustedHandoffOrigin { .. } => {
+                "Confirm this workspace address before signing in."
+            }
+            Self::HandoffBlocked => {
+                "That sign-in link is for a different workspace and was blocked."
             }
             Self::Expired | Self::Timeout => {
                 "Sign-in timed out before completing. Start sign-in again."
@@ -273,6 +312,16 @@ impl fmt::Display for AuthError {
             Self::InvalidTtl => f.write_str("Auth handoff TTL must be positive"),
             Self::NoPendingSignIn => f.write_str("No pending sign-in session"),
             Self::InvalidCallback => f.write_str("Invalid sign-in callback URL"),
+            Self::InvalidHandoff => f.write_str("Invalid desktop onboarding handoff link"),
+            Self::UntrustedHandoffOrigin { origin } => {
+                write!(
+                    f,
+                    "Untrusted handoff origin requires confirmation: {origin}"
+                )
+            }
+            Self::HandoffBlocked => {
+                f.write_str("Handoff link blocked for active signed-in workspace")
+            }
             Self::Expired => f.write_str("Sign-in session expired"),
             Self::Replayed => f.write_str("Sign-in state already consumed"),
             Self::StateMismatch => f.write_str("Sign-in callback state mismatch"),
@@ -291,6 +340,83 @@ impl fmt::Display for AuthError {
 }
 
 impl std::error::Error for AuthError {}
+
+/// Strictly validates a Web -> Desktop single-use onboarding handoff deep link (`#5851` / `#5898`):
+/// `open-artifacts://handoff?origin=<https-origin>&code=<single-use-code>`.
+///
+/// Mirrors `parseDesktopHandoffLink` in `packages/desktop-core/src/workspace-link.ts`:
+/// - Rejects control characters, URL fragments, backslashes, credentials, non-root paths,
+///   duplicate or unexpected query parameters, malformed codes, and non-HTTPS origins
+///   (loopback HTTP is permitted only when `allow_dev_http` is true).
+pub fn parse_desktop_handoff_link(
+    raw: &str,
+    allow_dev_http: bool,
+) -> Result<DesktopHandoffLink, AuthError> {
+    if raw.is_empty() || raw.len() > MAX_URL_LENGTH || has_control_char(raw) || raw.contains('#') {
+        return Err(AuthError::InvalidHandoff);
+    }
+    let parsed = Url::parse(raw).map_err(|_| AuthError::InvalidHandoff)?;
+    if !parsed.scheme().eq_ignore_ascii_case(DEEP_LINK_SCHEME)
+        || !parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("handoff"))
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || (parsed.path() != "" && parsed.path() != "/")
+        || parsed.query().is_none()
+        || parsed.fragment().is_some()
+    {
+        return Err(AuthError::InvalidHandoff);
+    }
+
+    let mut origin_val: Option<String> = None;
+    let mut code_val: Option<String> = None;
+    let mut count = 0usize;
+    for (k, v) in parsed.query_pairs() {
+        count += 1;
+        match k.as_ref() {
+            "origin" if origin_val.is_none() => origin_val = Some(v.into_owned()),
+            "code" if code_val.is_none() => code_val = Some(v.into_owned()),
+            _ => return Err(AuthError::InvalidHandoff),
+        }
+    }
+    if count != 2 {
+        return Err(AuthError::InvalidHandoff);
+    }
+
+    let raw_origin = origin_val.ok_or(AuthError::InvalidHandoff)?;
+    let code = code_val.ok_or(AuthError::InvalidHandoff)?;
+    if raw_origin.is_empty()
+        || has_control_char(&raw_origin)
+        || raw_origin.trim() != raw_origin
+        || raw_origin.contains('\\')
+        || !is_valid_handoff_code(&code)
+    {
+        return Err(AuthError::InvalidHandoff);
+    }
+
+    let parsed_origin = Url::parse(&raw_origin).map_err(|_| AuthError::InvalidHandoff)?;
+    if !parsed_origin.username().is_empty()
+        || parsed_origin.password().is_some()
+        || parsed_origin.query().is_some()
+        || parsed_origin.fragment().is_some()
+        || (parsed_origin.path() != "/" && !parsed_origin.path().is_empty())
+    {
+        return Err(AuthError::InvalidHandoff);
+    }
+
+    let origin = validate_canonical_instance_origin(
+        &raw_origin,
+        ValidateCanonicalOriginOptions {
+            allow_dev_http,
+            allow_bare_host: false,
+        },
+    )
+    .map_err(|_| AuthError::InvalidHandoff)?;
+
+    Ok(DesktopHandoffLink { origin, code })
+}
 
 /// Validates an OAuth redirect URI: either exact `open-artifacts://auth/callback`
 /// or `http://127.0.0.1:<port>/auth/callback` with an ephemeral port (`>= 1024`).
@@ -1060,48 +1186,26 @@ fn desktop_os_token() -> &'static str {
     }
 }
 
-/// Exchanges a verified authorization code + verifier for a desktop session token via
-/// `POST <origin>/auth/desktop/token`. Never follows HTTP redirects so code/verifier never leak.
-pub fn exchange_desktop_auth_code(
-    client: &Client,
-    verified: &VerifiedAuthCode,
+fn handoff_os_token() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "linux"
+    }
+}
+
+fn parse_token_exchange_response(
+    response: rune_http::Response,
+    normalized_origin: String,
     allow_dev_http: bool,
 ) -> Result<TokenExchangeResult, AuthError> {
-    let normalized = normalize_instance_origin(
-        &verified.instance_origin,
-        NormalizeOriginOptions { allow_dev_http },
-    )
-    .map_err(|e| AuthError::InvalidOrigin(e.0))?;
-
-    let code = verified.code.trim();
-    let verifier = verified.code_verifier.trim();
-    let redirect_uri = verified.redirect_uri.trim();
-    if code.is_empty() || verifier.is_empty() || redirect_uri.is_empty() {
-        return Err(AuthError::ExchangeFailed(
-            "Missing desktop token exchange parameters".into(),
-        ));
-    }
-
-    let mut form_serializer = url::form_urlencoded::Serializer::new(String::new());
-    form_serializer
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("os", desktop_os_token())
-        .append_pair("code", code)
-        .append_pair("code_verifier", verifier)
-        .append_pair("redirect_uri", redirect_uri);
-    let form_body = form_serializer.finish();
-
-    let token_url = format!("{normalized}{DESKTOP_TOKEN_PATH}");
-    let request = Request::post(&token_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .body(form_body.into_bytes());
-
-    let response = client
-        .send(&request)
-        .map_err(|e| AuthError::ExchangeFailed(format!("Token request failed: {e}")))?;
-
     let status = response.status();
     if (300..400).contains(&status) {
         return Err(AuthError::ExchangeFailed(format!(
@@ -1154,14 +1258,175 @@ pub fn exchange_desktop_auth_code(
         .filter(|id| is_valid_token_id(id))
         .map(str::to_owned);
     let web_session_cookie =
-        parse_desktop_web_session_cookie(&set_cookies, &normalized, allow_dev_http);
+        parse_desktop_web_session_cookie(&set_cookies, &normalized_origin, allow_dev_http);
 
     Ok(TokenExchangeResult {
-        instance_origin: normalized,
+        instance_origin: normalized_origin,
         session_token,
         token_id,
         web_session_cookie,
     })
+}
+
+/// Exchanges a verified authorization code + verifier for a desktop session token via
+/// `POST <origin>/auth/desktop/token`. Never follows HTTP redirects so code/verifier never leak.
+pub fn exchange_desktop_auth_code(
+    client: &Client,
+    verified: &VerifiedAuthCode,
+    allow_dev_http: bool,
+) -> Result<TokenExchangeResult, AuthError> {
+    let normalized = normalize_instance_origin(
+        &verified.instance_origin,
+        NormalizeOriginOptions { allow_dev_http },
+    )
+    .map_err(|e| AuthError::InvalidOrigin(e.0))?;
+
+    let code = verified.code.trim();
+    let verifier = verified.code_verifier.trim();
+    let redirect_uri = verified.redirect_uri.trim();
+    if code.is_empty() || verifier.is_empty() || redirect_uri.is_empty() {
+        return Err(AuthError::ExchangeFailed(
+            "Missing desktop token exchange parameters".into(),
+        ));
+    }
+
+    let mut form_serializer = url::form_urlencoded::Serializer::new(String::new());
+    form_serializer
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("os", desktop_os_token())
+        .append_pair("code", code)
+        .append_pair("code_verifier", verifier)
+        .append_pair("redirect_uri", redirect_uri);
+    let form_body = form_serializer.finish();
+
+    let token_url = format!("{normalized}{DESKTOP_TOKEN_PATH}");
+    let request = Request::post(&token_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(15))
+        .body(form_body.into_bytes());
+
+    let response = client
+        .send(&request)
+        .map_err(|e| AuthError::ExchangeFailed(format!("Token request failed: {e}")))?;
+
+    parse_token_exchange_response(response, normalized, allow_dev_http)
+}
+
+/// Exchanges a single-use `open-artifacts://handoff` onboarding code (`grant_type=handoff_code`,
+/// `#5851` / `#5898`) via `POST <origin>/auth/desktop/token`. Never follows HTTP redirects.
+pub fn exchange_desktop_handoff_code(
+    client: &Client,
+    link: &DesktopHandoffLink,
+    allow_dev_http: bool,
+) -> Result<TokenExchangeResult, AuthError> {
+    let normalized = validate_canonical_instance_origin(
+        &link.origin,
+        ValidateCanonicalOriginOptions {
+            allow_dev_http,
+            allow_bare_host: false,
+        },
+    )
+    .map_err(|e| AuthError::InvalidOrigin(e.0))?;
+    if !is_valid_handoff_code(&link.code) {
+        return Err(AuthError::InvalidHandoff);
+    }
+
+    let mut form_serializer = url::form_urlencoded::Serializer::new(String::new());
+    form_serializer
+        .append_pair("grant_type", "handoff_code")
+        .append_pair("code", &link.code)
+        .append_pair("os", handoff_os_token())
+        .append_pair("bus_machine_label", "Open Artifacts Desktop");
+    let form_body = form_serializer.finish();
+
+    let token_url = format!("{normalized}{DESKTOP_TOKEN_PATH}");
+    let request = Request::post(&token_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(15))
+        .body(form_body.into_bytes());
+
+    let response = client
+        .send(&request)
+        .map_err(|e| AuthError::ExchangeFailed(format!("Handoff token request failed: {e}")))?;
+
+    parse_token_exchange_response(response, normalized, allow_dev_http)
+}
+
+/// Exact native OS confirmation prompt for untrusted `open-artifacts://handoff` origins,
+/// matching shipped Electron `confirmHandoffOrigin` (`apps/desktop/src/main/electron-main.ts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffConfirmPrompt {
+    pub title: &'static str,
+    pub message: String,
+    pub detail: String,
+    pub buttons: [&'static str; 2],
+    pub default_button_index: usize,
+    pub cancel_button_index: usize,
+}
+
+/// Builds the canonical native OS confirmation prompt for an unrecognized handoff `origin`.
+/// Always presents `["Cancel", "Sign in"]` defaulting to index `0` (`Cancel`).
+pub fn build_handoff_confirm_prompt(origin: &str) -> HandoffConfirmPrompt {
+    HandoffConfirmPrompt {
+        title: "Open Artifacts",
+        message: format!("Sign in to {origin}?"),
+        detail: format!(
+            "Open Artifacts Desktop was asked to sign in to {origin} and connect this computer. Only continue if you clicked Open in Desktop from your own workspace."
+        ),
+        buttons: ["Cancel", "Sign in"],
+        default_button_index: 0,
+        cancel_button_index: 0,
+    }
+}
+
+/// Native OS dialog adapter for confirming untrusted `open-artifacts://handoff` origins.
+/// Mirrors Electron's `dialog.showMessageBox` (`confirmHandoffOrigin`), failing closed (`false`)
+/// whenever dismissed, cancelled, or running headless.
+pub trait HandoffConfirmDialog: Send + Sync {
+    fn confirm_handoff_origin(&self, origin: &str) -> bool;
+}
+
+/// Production native OS dialog adapter backed by [`rune::MessageDialog`] (`NSAlert` on macOS,
+/// `TaskDialogIndirect` / `MessageBoxW` on Windows, `zenity` / `kdialog` on Linux).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeHandoffConfirmDialog;
+
+impl NativeHandoffConfirmDialog {
+    /// Builds the exact [`rune::MessageDialog`] presented for `origin`, with `"Cancel"` as the
+    /// default button (`default_button_index() == Some(0)`).
+    pub fn build_message_dialog(origin: &str) -> rune::MessageDialog {
+        let prompt = build_handoff_confirm_prompt(origin);
+        rune::MessageDialog::info(prompt.message)
+            .title(prompt.title)
+            .detail(prompt.detail)
+            .button(rune::MessageButton::default_action(prompt.buttons[0]))
+            .button(rune::MessageButton::new(prompt.buttons[1]))
+    }
+}
+
+impl HandoffConfirmDialog for NativeHandoffConfirmDialog {
+    fn confirm_handoff_origin(&self, origin: &str) -> bool {
+        // Never spawn blocking OS alert windows during unit tests or headless CLI runs.
+        if cfg!(test) || rune::is_headless() {
+            return false;
+        }
+        let dialog = Self::build_message_dialog(origin);
+        // Fail closed: ONLY an explicit click on button 1 ("Sign in") returns `true`.
+        // Cancel (0), Escape/Dismissed, or headless/Unsupported all return `false`.
+        matches!(dialog.try_show(), rune::MessageResult::Clicked(1))
+    }
+}
+
+/// Deterministic test stub for [`HandoffConfirmDialog`].
+#[derive(Clone, Copy, Debug)]
+pub struct FixedHandoffConfirmDialog(pub bool);
+
+impl HandoffConfirmDialog for FixedHandoffConfirmDialog {
+    fn confirm_handoff_origin(&self, _origin: &str) -> bool {
+        self.0
+    }
 }
 
 /// Builds a loopback/dev HTTP client with bounded headers and zero automatic redirects.

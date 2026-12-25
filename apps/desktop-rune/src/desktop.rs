@@ -9,9 +9,13 @@ use rune::{
     AppHandle, CloseResponse, Key, KeyEvent, MenuItem, QuitReason, QuitResponse, Shortcut, Tray,
     TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
 };
-use rune_notify::{Identity, Notification};
+use rune_notify::Identity;
 
+use crate::auth::{DesktopHandoffLink, exchange_desktop_handoff_code, loopback_http_client};
 use crate::bus_bridge::probe_bus_home;
+use crate::single_instance::{
+    SingleInstanceIpcServer, SingleInstanceMessage, default_single_instance_dir,
+};
 use crate::state::{APP_ID, AppState, DesktopScreen, QuitPromptKind, SettingsSection};
 
 fn with_shortcut(item: MenuItem<AppState>, accel: &str) -> MenuItem<AppState> {
@@ -85,6 +89,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 || s.overflow_open
                 || s.helper_open
                 || s.quit_prompt.is_some()
+                || s.pending_handoff.is_some()
             {
                 s.dismiss_all_overlays();
                 return true;
@@ -170,25 +175,6 @@ pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
 pub fn register_notifications() {
     let identity = Identity::new(APP_ID, "Open Artifacts").activation("open-artifacts");
     let _ = rune_notify::register(&identity);
-}
-
-pub fn post_test_notification(s: &mut AppState) {
-    let Some(handle) = s.app_handle.clone() else {
-        s.status_line = "Notification simulated (headless mode)".into();
-        return;
-    };
-    let _ = rune::task::spawn("oa-notify", move || {
-        let note = Notification::new("oa-test", "Open Artifacts Desktop (Rune)")
-            .body("Native notifications are connected.");
-        let ok = rune_notify::post(&note);
-        handle.update(move |s: &mut AppState, _| {
-            s.status_line = if ok {
-                "Posted native OS notification".into()
-            } else {
-                "Native OS notification unavailable (bundle required on macOS)".into()
-            };
-        });
-    });
 }
 
 /// Spawns an off-UI-thread probe against the local `oa-bus` daemon (Unix socket or
@@ -301,16 +287,156 @@ pub fn spawn_update_check(s: &mut AppState) {
     });
 }
 
-pub fn install_tray(handle: AppHandle<AppState>, tray_slot: Arc<Mutex<Option<Tray>>>) {
+/// Exchanges a confirmed `open-artifacts://handoff` single-use code off the UI thread
+/// (`POST <origin>/auth/desktop/token`, `grant_type=handoff_code`) and transitions cleanly to
+/// the 3-step Desktop-first onboarding screen (`#5851` / `#5898`).
+pub fn spawn_handoff_redemption(s: &mut AppState, link: DesktopHandoffLink) {
+    let Some(handle) = s.app_handle.clone() else {
+        s.status_line = format!("Handoff ready for {} (headless mode)", link.origin);
+        return;
+    };
+    let allow_dev_http = s.allow_dev_http;
+    s.signin_waiting_origin = Some(link.origin.clone());
+    s.signin_error = None;
+    let _ = rune::task::spawn("oa-handoff-redeem", move || {
+        let client = loopback_http_client();
+        let outcome = exchange_desktop_handoff_code(&client, &link, allow_dev_http);
+        handle.update(move |state: &mut AppState, _| {
+            state.signin_waiting_origin = None;
+            match outcome {
+                Ok(exchange) => {
+                    if let Err(err) = state.finish_handoff_exchange(exchange) {
+                        state.signin_error = Some(err);
+                    }
+                }
+                Err(err) => {
+                    state.signin_error = Some(err.user_message().into());
+                }
+            }
+        });
+    });
+}
+
+/// Starts the primary process's authenticated single-instance IPC server off the UI thread.
+pub fn start_single_instance_ipc(
+    handle: AppHandle<AppState>,
+    allow_dev_http: bool,
+) -> Option<SingleInstanceIpcServer> {
+    let ipc_dir = default_single_instance_dir()?;
+    SingleInstanceIpcServer::start(&ipc_dir, allow_dev_http, move |msg| {
+        handle.open();
+        match msg {
+            SingleInstanceMessage::Activate => {
+                handle.update(|s: &mut AppState, _| {
+                    s.status_line = "Focused existing Open Artifacts window".into();
+                });
+            }
+            SingleInstanceMessage::OpenDeepLink(url) => {
+                handle.update(move |s: &mut AppState, _| {
+                    let _ = s.handle_deep_link(&url);
+                });
+            }
+        }
+    })
+    .ok()
+}
+
+/// Pure, unit-testable projection of `AppState` into native System Tray / Menu Bar entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayMenuEntry {
+    Action { id: String, label: String },
+    Separator,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenuModel {
+    pub tooltip: String,
+    pub entries: Vec<TrayMenuEntry>,
+}
+
+impl TrayMenuModel {
+    pub fn from_state(s: &AppState) -> Self {
+        let mut entries = Vec::new();
+        if s.pending_decisions > 0 {
+            let noun = if s.pending_decisions == 1 {
+                "item needs"
+            } else {
+                "items need"
+            };
+            entries.push(TrayMenuEntry::Action {
+                id: "open-workspace".into(),
+                label: format!("{} {noun} your answer", s.pending_decisions),
+            });
+            entries.push(TrayMenuEntry::Separator);
+        }
+
+        let active_id = s.registry.active_instance_id.as_deref();
+        for inst in &s.registry.instances {
+            let suffix = if Some(inst.instance_id.as_str()) == active_id {
+                " (Current)"
+            } else {
+                ""
+            };
+            entries.push(TrayMenuEntry::Action {
+                id: format!("switch:{}", inst.instance_id),
+                label: format!("{}{} · {}", inst.label, suffix, inst.host()),
+            });
+        }
+        if !s.registry.instances.is_empty() {
+            entries.push(TrayMenuEntry::Separator);
+        }
+
+        entries.push(TrayMenuEntry::Action {
+            id: "open-workspace".into(),
+            label: "Open Workspace".into(),
+        });
+        entries.push(TrayMenuEntry::Action {
+            id: "quick-open".into(),
+            label: "Quick Open".into(),
+        });
+        entries.push(TrayMenuEntry::Action {
+            id: "settings".into(),
+            label: "Settings…".into(),
+        });
+        entries.push(TrayMenuEntry::Separator);
+        entries.push(TrayMenuEntry::Action {
+            id: "quit".into(),
+            label: "Quit Open Artifacts".into(),
+        });
+
+        let tooltip = if s.offline {
+            "Open Artifacts Desktop (Offline)".into()
+        } else if s.bus_status.live_agent_count > 0 {
+            format!(
+                "Open Artifacts Desktop ({} live)",
+                s.bus_status.live_agent_count
+            )
+        } else {
+            "Open Artifacts Desktop".into()
+        };
+
+        Self { tooltip, entries }
+    }
+
+    pub fn to_tray_items(&self) -> Vec<TrayItem> {
+        self.entries
+            .iter()
+            .map(|entry| match entry {
+                TrayMenuEntry::Action { id, label } => TrayItem::action(id.clone(), label.clone()),
+                TrayMenuEntry::Separator => TrayItem::Separator,
+            })
+            .collect()
+    }
+}
+
+pub fn install_tray(
+    handle: AppHandle<AppState>,
+    tray_slot: Arc<Mutex<Option<Tray>>>,
+    model: &TrayMenuModel,
+) {
     let spec = TraySpec::new(APP_ID, "Open Artifacts", build_oa_tray_icon())
-        .tooltip("Open Artifacts Desktop")
-        .menu(vec![
-            TrayItem::action("open-workspace", "Open Workspace"),
-            TrayItem::action("quick-open", "Quick Open"),
-            TrayItem::action("settings", "Settings…"),
-            TrayItem::Separator,
-            TrayItem::action("quit", "Quit Open Artifacts"),
-        ]);
+        .tooltip(&model.tooltip)
+        .menu(model.to_tray_items());
     if let Ok(tray) = Tray::new(spec, move |ev: TrayEvent| match ev {
         TrayEvent::Activate { token } => {
             if let Some(tok) = token {
@@ -319,31 +445,40 @@ pub fn install_tray(handle: AppHandle<AppState>, tray_slot: Arc<Mutex<Option<Tra
                 handle.open();
             }
         }
-        TrayEvent::Menu(id) => match id.as_str() {
-            "open-workspace" => {
+        TrayEvent::Menu(id) => {
+            if let Some(inst_id) = id.strip_prefix("switch:").map(str::to_owned) {
                 handle.open();
-                handle.update(|s: &mut AppState, _| {
-                    s.dismiss_all_overlays();
-                    s.screen = DesktopScreen::Workspace;
+                handle.update(move |s: &mut AppState, _| {
+                    s.switch_instance(&inst_id);
                 });
+                return;
             }
-            "quick-open" => {
-                handle.open();
-                handle.update(|s: &mut AppState, _| {
-                    s.open_quick_open();
-                });
+            match id.as_str() {
+                "open-workspace" => {
+                    handle.open();
+                    handle.update(|s: &mut AppState, _| {
+                        s.dismiss_all_overlays();
+                        s.screen = DesktopScreen::Workspace;
+                    });
+                }
+                "quick-open" => {
+                    handle.open();
+                    handle.update(|s: &mut AppState, _| {
+                        s.open_quick_open();
+                    });
+                }
+                "settings" => {
+                    handle.open();
+                    handle.update(|s: &mut AppState, _| {
+                        s.dismiss_all_overlays();
+                        s.screen = DesktopScreen::Settings;
+                        s.settings_section = SettingsSection::Instances;
+                    });
+                }
+                "quit" => handle.quit(),
+                _ => {}
             }
-            "settings" => {
-                handle.open();
-                handle.update(|s: &mut AppState, _| {
-                    s.dismiss_all_overlays();
-                    s.screen = DesktopScreen::Settings;
-                    s.settings_section = SettingsSection::Instances;
-                });
-            }
-            "quit" => handle.quit(),
-            _ => {}
-        },
+        }
         _ => {}
     }) {
         *tray_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray);

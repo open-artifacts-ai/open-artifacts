@@ -115,6 +115,7 @@ import {
 } from "./DesktopWorkspace";
 import { DisplayNamePrompt } from "./DisplayNamePrompt";
 import { GuestSharesBanner } from "./GuestSharesBanner";
+import { ImpersonationBanner } from "./ImpersonationBanner";
 import { PlanBanner } from "./PlanBanner";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
@@ -262,6 +263,7 @@ function Layout() {
       // banner above the viewer takes its own height out of the viewer's
       // instead of pushing the bottom of the frame below the fold.
       <main id="oa-main" className={viewerRoute(path) ? "oa-bare" : undefined}>
+        {state.status === "authed" && <ImpersonationBanner me={state.me} />}
         <QuotaBanner />
         {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
         {/* Not on /full: its fixed toolbar would cover the dismiss button. */}
@@ -288,13 +290,16 @@ function Layout() {
     );
   const me = state.status === "authed" ? state.me : null;
   return (
-    <LibraryContextMenuProvider>
-      <FolderDndProvider>
-        <SidebarProvider>
-          <ShellWithCreate me={me} path={path} />
-        </SidebarProvider>
-      </FolderDndProvider>
-    </LibraryContextMenuProvider>
+    <>
+      <ImpersonationBanner me={me} />
+      <LibraryContextMenuProvider>
+        <FolderDndProvider>
+          <SidebarProvider>
+            <ShellWithCreate me={me} path={path} />
+          </SidebarProvider>
+        </FolderDndProvider>
+      </LibraryContextMenuProvider>
+    </>
   );
 }
 

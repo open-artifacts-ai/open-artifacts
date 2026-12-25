@@ -46,6 +46,9 @@ export const LOGIN_PROPS = "LOGIN";
 /** The ctx.props key carrying the MCP gateway's verified identity (cloud #849 Slice 3). */
 export const MCP_GATEWAY_PROPS = "mcpGateway";
 
+/** The ctx.props key authorizing internal platform observability & support-access redeem calls (cloud #1132). */
+export const ADMIN_OBSERVABILITY_PROPS = "ADMIN_OBSERVABILITY";
+
 type Gates = Partial<
   Record<BrokerName | "billing" | "login" | "sharing", BrokerGate>
 > & {
@@ -56,6 +59,8 @@ type Gates = Partial<
   mcpGateway?: unknown;
   /** True when a LOGIN prop of any shape is present (the gateway never sends one). */
   loginPresent?: boolean;
+  /** True only when the platform sets ctx.props.ADMIN_OBSERVABILITY === true (cloud #1132). */
+  adminObservability?: boolean;
 };
 
 const invocation = new AsyncLocalStorage<Gates>();
@@ -102,6 +107,8 @@ function gatesOf(ctx: { props?: unknown } | null | undefined): Gates {
   // Only the platform's own `true`: absent, false or anything else is no.
   if ((props as Record<string, unknown>)[LOGIN_EDITABLE_PROPS] === true)
     out.loginEditable = true;
+  if ((props as Record<string, unknown>)[ADMIN_OBSERVABILITY_PROPS] === true)
+    out.adminObservability = true;
   return out;
 }
 
@@ -149,6 +156,10 @@ export const loginPropPresent = (): boolean =>
 /** Whether this invocation's ctx.props says login changes are allowed (LOGIN_EDITABLE === true). */
 export const loginEditableProp = (): boolean =>
   invocation.getStore()?.loginEditable === true;
+
+/** Whether this invocation carries the platform's internal observability capability (ADMIN_OBSERVABILITY === true). */
+export const adminObservabilityProp = (): boolean =>
+  invocation.getStore()?.adminObservability === true;
 
 /** Install-scoped dispatch capability and binding-only delivery evidence. */
 export const sharingGate = (): BrokerGate | null =>

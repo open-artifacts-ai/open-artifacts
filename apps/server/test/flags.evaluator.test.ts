@@ -116,6 +116,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
+      "admin.support_access": false,
     });
   });
 

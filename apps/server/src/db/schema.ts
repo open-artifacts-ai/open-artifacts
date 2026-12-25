@@ -3057,3 +3057,38 @@ export const kgAutoExtractRules = sqliteTable(
     check("kg_auto_extract_enabled_check", sql`${t.enabled} in (0, 1)`),
   ],
 );
+
+/** open-artifacts-cloud#1132: hosted customer-consented one-time support access grants and short-lived read-only impersonation sessions. */
+export const supportAccessGrants = sqliteTable(
+  "support_access_grants",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("active"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    revokedAt: integer("revoked_at"),
+    redeemedAt: integer("redeemed_at"),
+    impersonationSid: text("impersonation_sid"),
+    impersonationExpiresAt: integer("impersonation_expires_at"),
+    impersonationEndedAt: integer("impersonation_ended_at"),
+    handoffJtiHash: text("handoff_jti_hash"),
+    handoffExpiresAt: integer("handoff_expires_at"),
+    handoffConsumedAt: integer("handoff_consumed_at"),
+    operatorId: text("operator_id"),
+    reason: text("reason"),
+  },
+  (t) => [
+    index("support_access_grants_user_idx").on(t.userId, t.createdAt),
+    uniqueIndex("support_access_grants_sid_idx")
+      .on(t.impersonationSid)
+      .where(sql`${t.impersonationSid} is not null`),
+    index("support_access_grants_expiry_idx").on(t.expiresAt),
+    check(
+      "support_access_grants_status_check",
+      inList("status", ["active", "live", "ended", "revoked"]),
+    ),
+  ],
+);

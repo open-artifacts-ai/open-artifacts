@@ -19,6 +19,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if !is_secondary {
         match s.screen {
             DesktopScreen::SignIn => return overlays::signin_screen(s, &t),
+            DesktopScreen::Onboarding => return overlays::onboarding_screen(s, &t),
             DesktopScreen::TrayPreview => return overlays::tray_popover_screen(s, &t),
             DesktopScreen::Workspace | DesktopScreen::Settings => {}
         }

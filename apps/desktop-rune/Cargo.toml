@@ -3,15 +3,17 @@ name = "open-artifacts-desktop-rune"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Open Artifacts Desktop native shell powered by anomalyco/rune (Phase 2 migration alongside Electron)"
+description = "Open Artifacts Desktop native shell powered by anomalyco/rune (Phase 3 migration alongside Electron)"
 
 [features]
 default = []
-# Opt-in live OS webview bridge hooks compiled on their respective target OSes.
-# Core crate remains strictly `#![forbid(unsafe_code)]`; thin OS FFI adapters attach here.
-live-webview-macos = []
-live-webview-windows = []
-live-webview-linux = []
+# Opt-in native OS WebView configuration & lifecycle hooks across macOS, Windows, and Linux.
+# Default OFF so headless Linux `cargo test` builds with zero GTK/WebKit C headers.
+# Core crate remains strictly `#![forbid(unsafe_code)]`.
+native-webview = []
+live-webview-macos = ["native-webview"]
+live-webview-windows = ["native-webview"]
+live-webview-linux = ["native-webview"]
 
 [[bin]]
 name = "open-artifacts-desktop"

@@ -54,6 +54,7 @@ import { mountShell } from "./shell.js";
 import { mountSites } from "./sites.js";
 import { mountSlugs } from "./slugs.js";
 import { mountSpaces } from "./spaces.js";
+import { mountSupportAccess } from "./support-access.js";
 import { mountSystemAsks } from "./system-asks.js";
 import { mountTokens } from "./tokens.js";
 import { mountUploads } from "./uploads.js";
@@ -114,6 +115,7 @@ export function mountRoutes(app: AppType): void {
   mountBilling(app);
   mountReferrals(app);
   mountAdmin(app);
+  mountSupportAccess(app);
   mountOAuth(app);
   mountBus(app);
   mountStreamKeyRequests(app);

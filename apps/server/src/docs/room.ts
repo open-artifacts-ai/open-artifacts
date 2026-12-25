@@ -95,6 +95,8 @@ export const DOC_NAMED_HEADER = "X-OA-Doc-Named";
 export const DOC_VIEWER_HEADER = "X-OA-Doc-Viewer";
 /** Trusted header from the route: FlagUser JSON for live flag checks on suggest sockets. */
 export const DOC_FLAG_USER_HEADER = "X-OA-Doc-Flag-User";
+/** Trusted header from the route: suppress awareness/presence broadcasts (read-only support impersonation). */
+export const DOC_SILENT_PRESENCE_HEADER = "X-OA-Doc-Silent-Presence";
 
 /** Automatic versions: after this long without an edit... */
 export const AUTOSAVE_IDLE_MS = 2 * 60_000;
@@ -301,6 +303,8 @@ interface Attachment {
   aw: [number, number][];
   /** Admission reserved the token for this socket's first full-state reply. */
   reserved?: boolean;
+  /** Suppresses awareness/presence broadcasts for read-only support impersonation. */
+  silentPresence?: boolean;
 }
 
 const EMPTY_UPDATE_LEN = 2;
@@ -908,6 +912,7 @@ export class DocRoom extends DurableObject<Env> {
       }
     }
     const viewerId = req.headers.get(DOC_VIEWER_HEADER);
+    const silentPresence = req.headers.get(DOC_SILENT_PRESENCE_HEADER) === "1";
     const t = this.now();
     server.serializeAttachment({
       write: granted !== "read",
@@ -918,6 +923,7 @@ export class DocRoom extends DurableObject<Env> {
       ...(viewerId ? { viewerId } : {}),
       ...(docName ? { name: docName } : {}),
       ...(flagUser ? { flagUser } : {}),
+      ...(silentPresence ? { silentPresence: true } : {}),
       t,
       aw: [],
       reserved: true,
@@ -1800,6 +1806,7 @@ export class DocRoom extends DurableObject<Env> {
    * peers' client ids. Offending entries are dropped, the rest relayed.
    */
   private onAwareness(ws: WebSocket, att: Attachment, msg: Uint8Array) {
+    if (att.silentPresence) return;
     if (!att.write || msg.byteLength > MAX_AWARENESS_BYTES) return;
     // Charge every inbound frame before any parsing or ownership scan.
     const sec = Math.floor(this.now() / 1000);

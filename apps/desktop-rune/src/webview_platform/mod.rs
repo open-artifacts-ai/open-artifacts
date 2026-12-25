@@ -26,6 +26,7 @@ use crate::origins::{
     WindowOpenDisposition, WindowOpenInput, content_origins_from_csp, decide_navigation,
     decide_window_open, normalize_instance_origin,
 };
+use crate::theme::ThemePreference;
 use crate::webview::{
     ContentPermission, EmbeddedWebViewSlot, NativeHostHandleKind, PartitionStorageSpec,
     PlatformWebViewDriver, WorkspaceBridgeRequest, guard_content_permission,
@@ -159,6 +160,71 @@ pub struct WebViewPolicySnapshot {
     pub last_policy_event: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NavigationDelegateOutcome {
+    Allow { url: String },
+    CancelAndOpenExternal { url: String },
+    CancelBlocked { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewWindowDelegateOutcome {
+    CancelAndOpenExternal { url: String },
+    CancelBlocked { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseCspObservation {
+    pub url: String,
+    pub is_main_frame: bool,
+    pub content_security_policy: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptMessageEvent {
+    pub channel: String,
+    pub body_json: String,
+    pub sender_url: String,
+    pub sender_is_main_frame: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebViewLifecycleEvent {
+    Attached {
+        driver: PlatformWebViewDriver,
+        partition_id: String,
+        native_surface_bound: bool,
+    },
+    Detached,
+    VisibilityChanged {
+        visible: bool,
+    },
+    ThemeSynced {
+        preference: ThemePreference,
+    },
+    CspObserved {
+        sandbox_origin: Option<String>,
+    },
+    NavigationEvaluated {
+        outcome: NavigationDelegateOutcome,
+    },
+    NewWindowEvaluated {
+        outcome: NewWindowDelegateOutcome,
+    },
+}
+
+/// Generates a focus-preserving JS snippet that syncs native Desktop `themePreference` into an
+/// already-loaded top-level workspace document (`oa-desktop-theme` event, `#4657` / `#5888`).
+pub fn theme_sync_eval_js(preference: ThemePreference) -> String {
+    let pref = preference.as_str();
+    format!(
+        "(function(){{if(window!==window.top)return;\
+         if(window.__oaDesktopBridge&&typeof window.__oaDesktopBridge.__applyTheme==='function'){{\
+           window.__oaDesktopBridge.__applyTheme('{pref}');\
+         }}}})();"
+    )
+}
+
 /// Validates that a native script-message bridge channel name is non-empty ASCII `[A-Za-z0-9_]+`.
 pub fn is_valid_bridge_channel_name(channel_name: &str) -> bool {
     !channel_name.is_empty()
@@ -169,8 +235,9 @@ pub fn is_valid_bridge_channel_name(channel_name: &str) -> bool {
 }
 
 /// Generates the strict top-frame-only JavaScript bridge shim injected at document start.
-/// Refuses to expose `window.__oaDesktopBridge` inside `*.open-artifacts.page` subframes
-/// and validates `channel_name` strictly against `[A-Za-z0-9_]+`.
+/// Refuses to expose `window.__oaDesktopBridge` inside `*.open-artifacts.page` subframes,
+/// validates `channel_name` strictly against `[A-Za-z0-9_]+`, and exposes two-way
+/// `themePreference` / `oa-desktop-theme` sync matching Electron `workspace.ts` (`#5888`).
 pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebViewPlatformError> {
     if !is_valid_bridge_channel_name(channel_name) {
         return Err(WebViewPlatformError::InvalidBridgeChannel(
@@ -181,6 +248,8 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebVi
         "(function(){{\
          if(window!==window.top)return;\
          if(Object.prototype.hasOwnProperty.call(window,'__oaDesktopBridge'))return;\
+         var currentTheme='system';\
+         var validTheme=function(v){{return v==='system'||v==='light'||v==='dark';}};\
          var post=function(payload){{\
            var raw=JSON.stringify(payload);\
            if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers['{channel_name}']){{\
@@ -189,8 +258,21 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebVi
              window.chrome.webview.postMessage(raw);\
            }}\
          }};\
+         var applyTheme=function(pref){{\
+           if(!validTheme(pref)||pref===currentTheme)return;\
+           currentTheme=pref;\
+           window.dispatchEvent(new CustomEvent('oa-desktop-theme',{{detail:{{preference:pref,themePreference:pref}}}}));\
+         }};\
+         var api={{}};\
+         Object.defineProperties(api,{{\
+           isDesktop:{{value:true,enumerable:true}},\
+           themePreference:{{get:function(){{return currentTheme;}},enumerable:true}},\
+           request:{{value:post,enumerable:true}},\
+           reportThemePreference:{{value:function(pref){{if(validTheme(pref)){{currentTheme=pref;post({{action:'theme',preference:pref}});}}}},enumerable:true}},\
+           __applyTheme:{{value:applyTheme,enumerable:false}}\
+         }});\
          Object.defineProperty(window,'__oaDesktopBridge',{{\
-           value:Object.freeze({{request:post}}),\
+           value:Object.freeze(api),\
            writable:false,configurable:false,enumerable:false\
          }});\
          }})();"
@@ -412,6 +494,85 @@ impl WebViewPolicyEngine {
         Ok(())
     }
 
+    pub fn evaluate_navigation_delegate(
+        &mut self,
+        target_url: &str,
+        is_main_frame: bool,
+        is_redirect: bool,
+    ) -> NavigationDelegateOutcome {
+        match self.evaluate_navigation(target_url, is_main_frame, is_redirect) {
+            NavigationDecision::Allow { url, .. } => NavigationDelegateOutcome::Allow { url },
+            NavigationDecision::OpenExternal { url, .. } => {
+                NavigationDelegateOutcome::CancelAndOpenExternal { url }
+            }
+            NavigationDecision::Block { reason } => {
+                NavigationDelegateOutcome::CancelBlocked { reason }
+            }
+        }
+    }
+
+    pub fn evaluate_new_window_delegate(
+        &mut self,
+        target_url: &str,
+        disposition: Option<WindowOpenDisposition>,
+    ) -> NewWindowDelegateOutcome {
+        match self.evaluate_window_open(target_url, disposition) {
+            NavigationDecision::OpenExternal { url, .. } => {
+                NewWindowDelegateOutcome::CancelAndOpenExternal { url }
+            }
+            NavigationDecision::Block { reason } => {
+                NewWindowDelegateOutcome::CancelBlocked { reason }
+            }
+            NavigationDecision::Allow { .. } => NewWindowDelegateOutcome::CancelBlocked {
+                reason: "in_webview_popups_disallowed".into(),
+            },
+        }
+    }
+
+    /// Processes a response CSP observation, applying `Content-Security-Policy` ONLY for
+    /// main-frame responses matching `self.instance_origin`. Subframes or foreign origins
+    /// can never widen `allowed_content_origins`.
+    pub fn observe_response_headers(&mut self, observation: &ResponseCspObservation) -> bool {
+        if !observation.is_main_frame {
+            return false;
+        }
+        let Ok(parsed) = Url::parse(&observation.url) else {
+            return false;
+        };
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || !parsed.origin().is_tuple()
+            || parsed.origin().ascii_serialization() != self.instance_origin
+        {
+            return false;
+        }
+        if let Some(csp) = observation.content_security_policy.as_deref() {
+            self.apply_shell_csp(csp);
+        } else {
+            self.apply_shell_csp("");
+        }
+        true
+    }
+
+    pub fn dispatch_script_message_event(
+        &mut self,
+        event: &ScriptMessageEvent,
+    ) -> Result<WorkspaceBridgeRequest, String> {
+        if event.channel != BRIDGE_CHANNEL_NAME {
+            self.rejected_bridge_count += 1;
+            self.last_policy_event = "Rejected script message on unknown channel".into();
+            return Err(format!(
+                "Unexpected script message channel: {}",
+                event.channel
+            ));
+        }
+        self.dispatch_bridge_message(
+            &event.body_json,
+            &event.sender_url,
+            event.sender_is_main_frame,
+        )
+    }
+
     pub fn snapshot(&self) -> WebViewPolicySnapshot {
         WebViewPolicySnapshot {
             instance_origin: self.instance_origin.clone(),
@@ -481,6 +642,50 @@ pub trait NativeWebViewBackend {
     fn session_cookies(&self, partition_id: &str) -> &[DesktopWebSessionCookie];
     fn find_in_page(&mut self, query: &str, forward: bool) -> FindInPageResult;
     fn clear_find(&mut self);
+    fn apply_theme_preference(
+        &mut self,
+        preference: ThemePreference,
+    ) -> Result<String, WebViewPlatformError>;
+    fn synced_theme_preference(&self) -> Option<ThemePreference>;
+    fn on_navigation_action(
+        &mut self,
+        target_url: &str,
+        is_main_frame: bool,
+        is_redirect: bool,
+    ) -> NavigationDelegateOutcome {
+        match self.evaluate_navigation(target_url, is_main_frame, is_redirect) {
+            NavigationDecision::Allow { url, .. } => NavigationDelegateOutcome::Allow { url },
+            NavigationDecision::OpenExternal { url, .. } => {
+                NavigationDelegateOutcome::CancelAndOpenExternal { url }
+            }
+            NavigationDecision::Block { reason } => {
+                NavigationDelegateOutcome::CancelBlocked { reason }
+            }
+        }
+    }
+    fn on_new_window_action(
+        &mut self,
+        target_url: &str,
+        disposition: Option<WindowOpenDisposition>,
+    ) -> NewWindowDelegateOutcome {
+        match self.evaluate_window_open(target_url, disposition) {
+            NavigationDecision::OpenExternal { url, .. } => {
+                NewWindowDelegateOutcome::CancelAndOpenExternal { url }
+            }
+            NavigationDecision::Block { reason } => {
+                NewWindowDelegateOutcome::CancelBlocked { reason }
+            }
+            NavigationDecision::Allow { .. } => NewWindowDelegateOutcome::CancelBlocked {
+                reason: "in_webview_popups_disallowed".into(),
+            },
+        }
+    }
+    fn on_response_headers(&mut self, observation: &ResponseCspObservation) -> bool;
+    fn on_script_message(
+        &mut self,
+        event: &ScriptMessageEvent,
+    ) -> Result<WorkspaceBridgeRequest, String>;
+    fn lifecycle_events(&self) -> &[WebViewLifecycleEvent];
     fn policy_snapshot(&self) -> Option<WebViewPolicySnapshot>;
 }
 
@@ -589,6 +794,13 @@ impl WebViewHostCoordinator {
             .dispatch_bridge_message(raw_json, sender_url, sender_is_main_frame);
         self.sync_slot_policy(slot);
         res
+    }
+
+    pub fn sync_theme_preference(
+        &mut self,
+        preference: ThemePreference,
+    ) -> Result<String, WebViewPlatformError> {
+        self.backend.apply_theme_preference(preference)
     }
 
     fn sync_slot_policy(&self, slot: &mut EmbeddedWebViewSlot) {

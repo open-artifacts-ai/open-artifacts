@@ -1,41 +1,46 @@
 # Open Artifacts Desktop: Rune Native Shell (`apps/desktop-rune`)
 
-Phases 1 and 2 of the Electron to [`anomalyco/rune`](https://github.com/anomalyco/rune) migration (GitHub issue [`#4997`](https://github.com/open-artifacts-ai/open-artifacts/issues/4997); architecture plan, spike findings, and visual proof published at [`hq.open-artifacts.app/a/5BUdUgXTUfBwSmbs`](https://hq.open-artifacts.app/a/5BUdUgXTUfBwSmbs)).
+Phases 1, 2, and 3 of the Electron to [`anomalyco/rune`](https://github.com/anomalyco/rune) migration (GitHub issue [`#4997`](https://github.com/open-artifacts-ai/open-artifacts/issues/4997); architecture plan, spike findings, and visual proof published at [`hq.open-artifacts.app/a/5BUdUgXTUfBwSmbs`](https://hq.open-artifacts.app/a/5BUdUgXTUfBwSmbs)).
 
 `apps/desktop-rune/` lives cleanly alongside `apps/desktop/` (Electron) with **no `package.json`** so `pnpm typecheck`, Biome, and Electron CI stay 100% untouched throughout phased cutover.
 
-## What Phase 1 + Phase 2 Ship
+## What Phase 1 + Phase 2 + Phase 3 Ship
 
 - **Single-Process Native Studio Shell (`src/ui/`, `src/theme.rs`):**
   - Exact Open Artifacts Studio palette and tokens ported from `packages/ui/src/tokens/tokens.css` (Light + Dark).
-  - Frameless 40px `Titlebar` with `El::window_drag()`, Back/Forward history, Multi-Instance Switcher (`#oa-instance-switch`), pinned Home tab, `<=5` artifact tabs with dirty/failed indicators, `+N ▾` overflow popover, live `oa-bus` / Update Ready pill, `⌘K` Quick Open palette, floating `⌘F` Find bar, Settings (`Instances`, `AI apps`, `Synced folders`, `General`), Sign-In screen, Quit Guard modal, and multi-instance Tray Popover.
-- **Multi-Instance Isolation (`src/origins.rs`, `src/instances.rs`, `src/tabs.rs`):**
-  - Byte-compatible with `packages/desktop-core` (`instances.json` v2 + legacy `instance-origin.json` migration, deterministic `persist:oa-<sha256[..24]>` partitions, canonical HTTPS origin validation, duplicate rejection, pending-changes guard on sign-out/remove, per-connector access grants where new instances default unchecked).
-  - `SharedWindowSpec` secondary pinned instance windows (`Open <host> in new window`).
-- **Live Auth, OS Keychain & PKCE Loopback (`src/auth.rs`, `src/credentials.rs`):**
-  - Real S256 PKCE handoff (`rune-rand` CSPRNG + `rune-base64`), ephemeral `127.0.0.1` loopback HTTP callback server, strict deep-link `AuthCallback` single-use state/expiry/origin binding (`assert_oauth_callback_origin_match`), and `POST /auth/desktop/token` exchange with host-only `__Host-oa_session` cookie validation.
-  - Per-instance OS keychain storage via `rune::credentials` (`Credentials::system()` live, `Credentials::memory()` in headless CI/tests); bearer tokens are never persisted in `instances.json`.
-- **Platform Native WebView Adapter Architecture (`src/webview.rs`, `src/webview_platform/`):**
-  - Core crate stays 100% `#![forbid(unsafe_code)]` with shared fail-closed `WebViewPolicyEngine` (fail-closed CSP until observed, navigation/window-open guards, subframe permission denial, strict top-frame `WorkspaceBridgeRequest` dispatch).
-  - `HeadlessWebViewBackend` (fully tested on Linux CI) plus platform adapters for macOS (`WKWebView` + `WKWebsiteDataStore(forIdentifier:)`), Windows (WebView2 + `NativeView::dcomp_visual()`), and Linux (WebKitGTK X11 / WPE Wayland).
-- **Bundled `oa-bus` & Local-Sync Sidecar Supervision (`src/bus_bridge.rs`):**
-  - Realpath symlink containment (`verify_contained_path`), cross-platform env sanitizer (`sanitize_bus_env` with Windows case-insensitive allowlist), live child-process supervision (`LiveSidecarSupervisor` with capped exponential backoff and graceful shutdown), and bounded (`MAX_LINE_BYTES = 4 MiB`, `v == Some(1)`) Unix socket and Windows named-pipe HMAC-authenticated `status` framing.
-- **Verified Auto-Updater (`src/updater.rs`):**
-  - Wired to `rune-update` (`ElectronYamlFeed` adapter + `VerifiedBodyReader` SHA-512/SHA-256 verification + `rune_update::machine` lifecycle transitions) with mock-server integration tests.
-- **Path-Filtered Rust CI (`.github/workflows/desktop-rune.yml`):**
-  - Runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` on `ubuntu-latest` only when `apps/desktop-rune/**` or `.github/workflows/desktop-rune.yml` changes.
+  - Frameless 40px `Titlebar` with `El::window_drag()`, Back/Forward history, Multi-Instance Switcher (`#oa-instance-switch`), pinned Home tab, `<=5` artifact tabs with dirty/failed indicators, `+N ▾` overflow popover, live `oa-bus` / Update Ready pill, `⌘K` Quick Open palette, floating `⌘F` Find bar, Settings (`Instances`, `AI apps`, `Synced folders`, `General` with 3-way `System` / `Light` / `Dark` Appearance picker), Sign-In screen, 3-step Desktop-first Onboarding screen, Untrusted Handoff Origin Confirmation modal, Quit Guard modal, and multi-instance Tray Popover.
+- **Desktop-First Onboarding Handoff (`src/auth.rs`, `src/state.rs`, `src/desktop.rs`, `#5851` / `#5898`):**
+  - Strict `open-artifacts://handoff?origin=...&code=...` parser enforcing HTTPS-only canonical origins (loopback HTTP in dev only), exact two-parameter allowlist, `[A-Za-z0-9_-]{32,128}` single-use codes, replay protection, active-workspace anti-hijack blocking, explicit confirmation modal for untrusted non-configured origins, redirect-refusing `POST /auth/desktop/token` (`grant_type=handoff_code`) exchange, and clean transition into the 3-step Desktop-first onboarding screen.
+- **Two-Way Appearance / Theme Sync (`src/theme.rs`, `src/webview.rs`, `src/webview_platform/`, `#4657` / `#5888`):**
+  - Atomic `0o600` symlink-refusing per-profile `theme-preference` persistence (`ThemePreferenceStore`), write-first rollback with Retry recovery (`ThemeSyncController`), and focus-preserving two-way `themePreference` sync between Desktop Settings, native Rune `ColorScheme`, and embedded workspace webviews (`oa-desktop-theme` event + `WorkspaceBridgeRequest`).
+- **Single-Instance Lock & Authenticated Deep-Link IPC + Tray Model (`src/single_instance.rs`, `src/desktop.rs`):**
+  - Per-user `0o700` IPC directory + `0o600` Unix domain socket (and deterministic Windows named-pipe path `\\.\pipe\oa-desktop-<24hex>`), RFC 2104 HMAC-SHA256 frame authentication, FIFO nonce replay protection, strictly bounded reads (`MAX_IPC_FRAME_BYTES = 4096`), and strict `open-artifacts://` URL allowlisting with zero arbitrary command execution.
+  - Pure `TrayMenuModel` projecting live instances (`switch:<instance_id>`), pending decisions, and helper status into Rune's native `Tray`.
+- **Multi-Instance Isolation, OS Keychain & PKCE Loopback (`src/origins.rs`, `src/instances.rs`, `src/tabs.rs`, `src/credentials.rs`):**
+  - Byte-compatible with `packages/desktop-core` (`instances.json` v2 + legacy `instance-origin.json` migration, deterministic `persist:oa-<sha256[..24]>` partitions, pending-changes guard on sign-out/remove, per-connector access grants, `SharedWindowSpec` secondary pinned instance windows, S256 PKCE loopback auth, and `rune::credentials` OS keychain storage).
+- **Feature-Gated Native WebView Adapters (`Cargo.toml`, `src/webview.rs`, `src/webview_platform/`):**
+  - Core crate stays 100% `#![forbid(unsafe_code)]` with shared fail-closed `WebViewPolicyEngine` (CSP observer, navigation/new-window delegates, subframe permission denial, strict top-frame `WorkspaceBridgeRequest` dispatch, and two-way theme sync).
+  - Clean Cargo feature `native-webview` (default off on headless Linux so `cargo test` builds with zero GTK/WebKit headers) enabling target-OS AppKit/WebView2/Linux lifecycle & host-binding hooks verified in macOS and Windows CI.
+- **Bundled `oa-bus` Sidecar Supervision & Verified Auto-Updater (`src/bus_bridge.rs`, `src/updater.rs`):**
+  - Realpath symlink containment, cross-platform env sanitizer, live child-process supervision with zero-sleep Condvar backoff, bounded Unix socket / Windows named-pipe HMAC status framing, and `rune-update` (`ElectronYamlFeed` + SHA-512/SHA-256 verification).
+- **Reproducible Packaging & Cross-Platform Path-Filtered Rust CI (`scripts/`, `.github/workflows/desktop-rune.yml`):**
+  - Unsigned dogfood packagers for macOS (`scripts/package-mac.sh` -> `.app` + `.dmg` + `.sha256`) and Windows (`scripts/package-win.ps1` -> portable dir + `.zip` + `.sha256`) plus cross-platform `scripts/verify-packaging.sh` dry-run smoke check (zero secrets required).
+  - Strictly path-filtered (`apps/desktop-rune/**` and `.github/workflows/desktop-rune.yml`) Rust CI across `ubuntu-latest`, `macos-latest`, and `windows-latest`.
 
 ## Commands
 
 ```bash
-# Run unit, security, live loopback/socket/sidecar, updater & headless Rune Runtime tests
+# Run unit, security, live loopback/socket/IPC/sidecar, updater & headless Rune Runtime tests
 cargo test --manifest-path apps/desktop-rune/Cargo.toml
+cargo test --manifest-path apps/desktop-rune/Cargo.toml --features native-webview
 
 # Lint with strict zero-warning Clippy
 cargo clippy --manifest-path apps/desktop-rune/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path apps/desktop-rune/Cargo.toml --all-targets --features native-webview -- -D warnings
 
-# Verify formatting
+# Verify formatting & packaging scripts
 cargo fmt --manifest-path apps/desktop-rune/Cargo.toml --check
+bash apps/desktop-rune/scripts/verify-packaging.sh
 
 # Render headless PNG + element-tree JSON snapshots (no display server required)
 cargo run --manifest-path apps/desktop-rune/Cargo.toml -- \

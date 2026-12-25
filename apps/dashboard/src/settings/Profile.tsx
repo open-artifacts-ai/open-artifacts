@@ -26,6 +26,7 @@ import { Appearance } from "./Appearance";
 import { GetStartedRow } from "./GetStartedRow";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { SignInMethodsCard } from "./SignInMethods";
+import { SupportAccessCard } from "./SupportAccessCard";
 import { CARD, INSET, STACK } from "./ui";
 
 export function Profile() {
@@ -39,11 +40,13 @@ export function Profile() {
       <KeyboardShortcuts />
       <SharingSettings me={state.me} />
       <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />
+      <SupportAccessCard key={`support-${state.me.user.id}`} me={state.me} />
     </div>
   );
 }
 
 function ProfileForm({ me }: { me: Me }) {
+  const isImpersonated = Boolean(me.auth?.impersonatedBy);
   const saved = me.displayName ?? "";
   // null: not edited, so it reads through from the server.
   const [draft, setDraft] = useState<string | null>(null);
@@ -77,7 +80,7 @@ function ProfileForm({ me }: { me: Me }) {
           className="contents"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!dirty || !valid || update.isPending) return;
+            if (isImpersonated || !dirty || !valid || update.isPending) return;
             setError(null);
             once((done) =>
               update.mutate(
@@ -175,7 +178,11 @@ function ProfileForm({ me }: { me: Me }) {
             <Button
               type="submit"
               size="sm"
-              disabled={!dirty || !valid || update.isPending}
+              disabled={isImpersonated || !dirty || !valid || update.isPending}
+              data-ro={isImpersonated ? "true" : undefined}
+              className={
+                isImpersonated ? "opacity-45 pointer-events-none" : undefined
+              }
             >
               Save
             </Button>

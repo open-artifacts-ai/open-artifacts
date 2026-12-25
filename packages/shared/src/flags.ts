@@ -217,6 +217,8 @@ export const KNOWLEDGE_GRAPH_FLAG = "knowledge.graph" as const;
 /** Runtime flag key for freehand drawing comment anchors on images and PDFs (#1468). */
 export const COMMENTS_FREEHAND_DRAWINGS_FLAG =
   "comments.freehand_drawings" as const;
+/** Runtime flag key for hosted customer-consented support access and read-only impersonation (open-artifacts-cloud#1132). */
+export const ADMIN_SUPPORT_ACCESS_FLAG = "admin.support_access" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -276,6 +278,7 @@ export const RUNTIME_FLAGS = [
   CAPTURE_URL_FLAG,
   CAPTURE_MEETINGS_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
+  ADMIN_SUPPORT_ACCESS_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -354,6 +357,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [CAPTURE_URL_FLAG]: false,
   [CAPTURE_MEETINGS_FLAG]: false,
   [KNOWLEDGE_GRAPH_FLAG]: false,
+  [ADMIN_SUPPORT_ACCESS_FLAG]: false,
 };
 
 /**
@@ -420,6 +424,7 @@ export const RuntimeFlagsSchema = z.object({
   [CAPTURE_URL_FLAG]: z.boolean().default(false),
   [CAPTURE_MEETINGS_FLAG]: z.boolean().default(false),
   [KNOWLEDGE_GRAPH_FLAG]: z.boolean().default(false),
+  [ADMIN_SUPPORT_ACCESS_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -579,6 +584,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [CAPTURE_URL_FLAG]: { tier: "internal" },
   [CAPTURE_MEETINGS_FLAG]: { tier: "internal" },
   [KNOWLEDGE_GRAPH_FLAG]: { tier: "internal" },
+  [ADMIN_SUPPORT_ACCESS_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

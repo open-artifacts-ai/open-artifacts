@@ -424,6 +424,12 @@ export interface Env {
    * mcp/oauth-copy.ts); 32+ chars. Unset: no route.
    */
   OAUTH_COPY_KEY?: string;
+  /**
+   * Optional Bearer key (32+ chars) for internal platform observability and
+   * support-access redeem routes (/__oa/admin/*, open-artifacts-cloud#1132)
+   * when not invoked via WfP ctx.props.ADMIN_OBSERVABILITY. Hosted only.
+   */
+  ADMIN_TELEMETRY_KEY?: string;
   SESSION_SECRET: string;
   CONTENT_SIGNING_KEY: string;
   /** Public Universal Links application identifier (TEAMID.app.openartifacts.ios). Unset disables AASA. */

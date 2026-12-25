@@ -7,11 +7,11 @@
 //! - `signin_screen`: First-run / workspace sign-in solo window
 //! - `tray_popover_screen`: Multi-instance Menu Bar / System Tray status popover
 
-use rune::{Align, Color, Cx, El, Side, Tx, col, el, row, spacer, text, text_input};
+use rune::{Align, Color, Cx, El, ScrollSpec, Side, Tx, col, el, row, spacer, text, text_input};
 
 use crate::bus_bridge::BusRuntimeState;
 use crate::instances::InstanceConnectionStatus;
-use crate::state::{AppState, DesktopScreen, QuickOpenKind, QuitPromptKind};
+use crate::state::{AppState, DesktopScreen, OnboardingStep, QuickOpenKind, QuitPromptKind};
 use crate::tabs::DesktopTab;
 use crate::theme::{
     RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, RADIUS_SM, StudioTheme, fonts,
@@ -699,6 +699,368 @@ pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
         .h_full()
         .fill(t.bg)
         .center()
+        .child(card)
+}
+
+const DESKTOP_STARTER_PROMPT: &str = "Publish a private starter page in Open Artifacts with a short summary of what we can work on together.";
+
+/// Compact button matching `.oa-df-btn` / `.oa-df-btn.is-primary` in `connector-setup.css` (`#5851`).
+fn df_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    primary: bool,
+    disabled: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let key_str: String = key.into();
+    let label_str: String = label.into();
+    let (bg, fg, border, hover_bg) = if primary {
+        (t.accent, t.accent_text, t.accent, t.accent_fg)
+    } else {
+        (Color::TRANSPARENT, t.text, t.border, t.surface_2)
+    };
+    let mut btn = row()
+        .key(key_str)
+        .role("button")
+        .label(label_str.as_str())
+        .h(30.0)
+        .px(12.0)
+        .center()
+        .radius(RADIUS_MD)
+        .fill(bg)
+        .border(1.0, border)
+        .opacity(if disabled { 0.6 } else { 1.0 })
+        .child(
+            text(label_str)
+                .font(fonts::SM_MEDIUM)
+                .color(fg)
+                .a11y_hidden(),
+        );
+    if !disabled {
+        btn = btn.focusable(true).hover(hover_bg).on_press(on_press);
+    }
+    btn
+}
+
+/// 3-step Desktop-first onboarding screen (`#5851`, DoR `ZH37HuGwvm3RiH9o`), ported 1:1 from
+/// `DesktopFirstFlow` in `apps/desktop/src/renderer/components/OnboardingConnectView.tsx`
+/// and `.oa-df-*` in `apps/desktop/src/renderer/components/connector-setup.css`.
+pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
+    let steps = [
+        (OnboardingStep::ConnectAiApps, "1 Connect AI apps"),
+        (OnboardingStep::ImportMemories, "2 Import memories"),
+        (OnboardingStep::FirstPage, "3 First page"),
+    ];
+    let mut step_bar = row()
+        .key("onboarding-steps")
+        .w_full()
+        .flex_wrap()
+        .gap(16.0)
+        .mb(16.0);
+    for (step, label) in steps {
+        let active = s.onboarding_step == step;
+        step_bar = step_bar.child(
+            row()
+                .key(format!("onboarding-step-{}", label.replace(' ', "-")))
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .on_press(move |s: &mut AppState| {
+                    s.onboarding_step = step;
+                })
+                .child(
+                    text(label)
+                        .font(if active {
+                            fonts::STEP_ACTIVE
+                        } else {
+                            fonts::STEP
+                        })
+                        .color(if active { t.text } else { t.text_2 }),
+                ),
+        );
+    }
+
+    let step_content = match s.onboarding_step {
+        OnboardingStep::ConnectAiApps => {
+            let mut list = col()
+                .key("onboarding-app-list")
+                .w_full()
+                .min_h(0.0)
+                .shrink()
+                .scroll(ScrollSpec::default())
+                .radius(RADIUS_LG)
+                .fill(t.surface)
+                .border(1.0, t.divider);
+            let detected: Vec<_> = s.connectors.iter().filter(|c| c.detected).collect();
+            for (idx, conn) in detected.iter().enumerate() {
+                if idx > 0 {
+                    list = list.child(el().w_full().h(1.0).fill(t.divider).a11y_hidden());
+                }
+                let connected = s
+                    .active_instance()
+                    .is_some_and(|inst| s.registry.has_connector_grant(&conn.id, &inst.instance_id));
+                let cid = conn.id.clone();
+                let inst_id = s
+                    .active_instance()
+                    .map(|inst| inst.instance_id.clone())
+                    .unwrap_or_default();
+                list = list.child(
+                    row()
+                        .w_full()
+                        .px(14.0)
+                        .py(12.0)
+                        .gap(10.0)
+                        .items_center()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(
+                                    text(conn.display_name.as_str())
+                                        .font(fonts::SM_SEMI)
+                                        .color(t.text),
+                                )
+                                .child(
+                                    text(if connected { "Connected" } else { "Found" })
+                                        .font(fonts::STEP)
+                                        .color(t.text_2),
+                                ),
+                        )
+                        .child(df_button(
+                            format!("onboard-connect-{}", conn.id),
+                            if connected { "Connected" } else { "Connect" },
+                            false,
+                            connected,
+                            t,
+                            move |s, _| {
+                                if !inst_id.is_empty() {
+                                    s.toggle_connector_grant(&cid, &inst_id);
+                                }
+                            },
+                        )),
+                );
+            }
+            col()
+                .w_full()
+                .min_h(0.0)
+                .shrink()
+                .child(
+                    text("Connect your AI apps")
+                        .font(fonts::H18_SEMI)
+                        .color(t.text)
+                        .mb(4.0),
+                )
+                .child(
+                    text("We found these on this computer.")
+                        .font(fonts::SM)
+                        .color(t.text_2)
+                        .mb(12.0),
+                )
+                .child(list)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .mt(14.0)
+                        .child(df_button(
+                            "onboard-skip-apps",
+                            "Skip",
+                            false,
+                            false,
+                            t,
+                            |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                        ))
+                        .child(spacer())
+                        .child(df_button(
+                            "onboard-continue-apps",
+                            "Continue",
+                            true,
+                            false,
+                            t,
+                            |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                        )),
+                )
+        }
+        OnboardingStep::ImportMemories => col()
+            .w_full()
+            .child(
+                text("Bring what your agents should know")
+                    .font(fonts::H18_SEMI)
+                    .color(t.text)
+                    .mb(4.0),
+            )
+            .child(
+                text("Optional. Nothing is sent until you review it.")
+                    .font(fonts::SM)
+                    .color(t.text_2)
+                    .mb(12.0),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .px(14.0)
+                    .py(12.0)
+                    .gap(10.0)
+                    .items_center()
+                    .radius(RADIUS_LG)
+                    .fill(t.surface)
+                    .border(1.0, t.divider)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(
+                                text("Import memories from conversations")
+                                    .font(fonts::SM_SEMI)
+                                    .color(t.text),
+                            )
+                            .child(
+                                text("Choose apps, preview what leaves this computer, then approve each one.")
+                                    .font(fonts::STEP)
+                                    .color(t.text_2)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(df_button(
+                        "onboard-scan-memories",
+                        "Scan",
+                        false,
+                        false,
+                        t,
+                        |s, _| {
+                            s.status_line = "Opened local memory scan".into();
+                        },
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .mt(14.0)
+                    .child(df_button(
+                        "onboard-back-memories",
+                        "Back",
+                        false,
+                        false,
+                        t,
+                        |s, _| s.onboarding_step = OnboardingStep::ConnectAiApps,
+                    ))
+                    .child(spacer())
+                    .child(df_button(
+                        "onboard-skip-memories",
+                        "Skip for now",
+                        true,
+                        false,
+                        t,
+                        |s, _| s.onboarding_step = OnboardingStep::FirstPage,
+                    )),
+            ),
+        OnboardingStep::FirstPage => col()
+            .w_full()
+            .child(
+                text("Make your first page")
+                    .font(fonts::H18_SEMI)
+                    .color(t.text)
+                    .mb(4.0),
+            )
+            .child(
+                text("Your connected agent publishes a private starter page.")
+                    .font(fonts::SM)
+                    .color(t.text_2)
+                    .mb(12.0),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .px(14.0)
+                    .py(12.0)
+                    .gap(10.0)
+                    .items_center()
+                    .radius(RADIUS_LG)
+                    .fill(t.surface)
+                    .border(1.0, t.divider)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(text("Starter page").font(fonts::SM_SEMI).color(t.text))
+                            .child(
+                                text(if s.onboarding_starter_copied {
+                                    "Prompt copied"
+                                } else {
+                                    "Waiting for your agent…"
+                                })
+                                .font(fonts::STEP)
+                                .color(t.text_2),
+                            ),
+                    )
+                    .child(df_button(
+                        "onboard-copy-prompt",
+                        "Copy prompt",
+                        false,
+                        false,
+                        t,
+                        |s, tx| {
+                            tx.copy(DESKTOP_STARTER_PROMPT);
+                            s.onboarding_starter_copied = true;
+                        },
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .mt(14.0)
+                    .child(df_button(
+                        "onboard-back-first-page",
+                        "Back",
+                        false,
+                        false,
+                        t,
+                        |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                    ))
+                    .child(spacer())
+                    .child(df_button(
+                        "onboard-open-workspace",
+                        "Open workspace",
+                        true,
+                        false,
+                        t,
+                        |s, _| {
+                            s.screen = DesktopScreen::Workspace;
+                            s.sync_active_webview(None);
+                        },
+                    )),
+            ),
+    };
+
+    let card = col()
+        .key("onboarding-card")
+        .w_full()
+        .max_w(460.0)
+        .max_h_full()
+        .min_h(0.0)
+        .px(22.0)
+        .py(20.0)
+        .radius(RADIUS_LG)
+        .fill(t.surface)
+        .border(1.0, t.divider)
+        .shadow(6.0, 20.0, t.shadow_color)
+        .child(step_bar)
+        .child(step_content);
+
+    col()
+        .key("onboarding-screen")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .center()
+        .px(16.0)
+        .py(16.0)
         .child(card)
 }
 
