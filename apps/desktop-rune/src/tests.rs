@@ -3770,6 +3770,9 @@ fn phase3_headless_runtime_new_scenes_and_packaging_dry_run() {
     assert!(step1_tree.contains("Connect your AI apps"));
     assert!(step1_tree.contains("We found these on this computer."));
     assert!(step1_tree.contains("Found"));
+    // All detected AI apps must render (never truncated at 4).
+    assert!(step1_tree.contains("VS Code"));
+    assert!(step1_tree.contains("Codex"));
     assert!(!step1_tree.contains("hq.open-artifacts.app"));
     assert!(!step1_tree.contains('—'));
     assert!(!step1_tree.contains("PKCE"));

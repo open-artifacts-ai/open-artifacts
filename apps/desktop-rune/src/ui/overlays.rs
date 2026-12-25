@@ -783,7 +783,7 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                 .radius(RADIUS_LG)
                 .fill(t.surface)
                 .border(1.0, t.divider);
-            let detected: Vec<_> = s.connectors.iter().filter(|c| c.detected).take(4).collect();
+            let detected: Vec<_> = s.connectors.iter().filter(|c| c.detected).collect();
             for (idx, conn) in detected.iter().enumerate() {
                 if idx > 0 {
                     list = list.child(el().w_full().h(1.0).fill(t.divider).a11y_hidden());
