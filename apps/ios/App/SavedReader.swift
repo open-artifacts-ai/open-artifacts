@@ -1,5 +1,6 @@
 import OpenArtifactsCore
 import SwiftUI
+import UIKit
 import WebKit
 
 /// These scripts run only in the isolated selection world, and only with M3.
@@ -136,6 +137,11 @@ enum ReadingSnapshot {
 /// selection bridge and no JavaScript. CSP also blocks subresources and forms.
 struct SavedReader: UIViewRepresentable {
   let copy: SavedReading
+  @Environment(\.colorScheme) private var colorScheme
+
+  static func interfaceStyle(for colorScheme: ColorScheme) -> UIUserInterfaceStyle {
+    colorScheme == .dark ? .dark : .light
+  }
 
   static func html(_ body: String) -> String {
     """
@@ -174,13 +180,21 @@ struct SavedReader: UIViewRepresentable {
     let web = WKWebView(frame: .zero, configuration: configuration)
     web.allowsLinkPreview = false
     web.isOpaque = false
+    web.backgroundColor = .clear
+    web.scrollView.backgroundColor = .clear
     web.navigationDelegate = context.coordinator
     web.scrollView.contentInsetAdjustmentBehavior = .never
+    web.overrideUserInterfaceStyle = Self.interfaceStyle(for: colorScheme)
     web.loadHTMLString(Self.html(copy.document), baseURL: nil)
     return web
   }
 
-  func updateUIView(_ webView: WKWebView, context: Context) {}
+  func updateUIView(_ webView: WKWebView, context: Context) {
+    let style = Self.interfaceStyle(for: colorScheme)
+    if webView.overrideUserInterfaceStyle != style {
+      webView.overrideUserInterfaceStyle = style
+    }
+  }
 
   final class Navigation: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

@@ -1,0 +1,898 @@
+//! Popovers, floating overlays, and solo screens:
+//! - `tab_overflow_popover`: `+N ▾` dropdown listing all open tabs
+//! - `helper_popover`: live `oa-bus` daemon status, socket path, and connected agents roster
+//! - `quick_open_modal`: Spotlight Quick Open (`⌘K` / `Ctrl+K`) with live filter
+//! - `find_bar_overlay`: floating Find-in-Page (`⌘F` / `Ctrl+F`) rendered directly in Rune
+//! - `quit_guard_modal`: Unsaved-changes confirmation (`Cancel`, `Quit anyway`, `Wait & save`)
+//! - `signin_screen`: First-run / workspace sign-in solo window
+//! - `tray_popover_screen`: Multi-instance Menu Bar / System Tray status popover
+
+use rune::{Align, Color, Cx, El, Side, Tx, col, el, row, spacer, text, text_input};
+
+use crate::bus_bridge::BusRuntimeState;
+use crate::instances::InstanceConnectionStatus;
+use crate::state::{AppState, DesktopScreen, QuickOpenKind, QuitPromptKind};
+use crate::tabs::DesktopTab;
+use crate::theme::{
+    RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, RADIUS_SM, StudioTheme, fonts,
+};
+use crate::ui::instances_ui::{ButtonVariant, studio_button};
+use crate::ui::titlebar::{instance_mark, oa_brand_mark};
+
+pub fn tab_overflow_popover(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El {
+    let wk = cx.window_key();
+    let Some(snap) = s.tabs_for_window(wk).map(|tm| tm.snapshot()) else {
+        return el();
+    };
+    let mut pop = col()
+        .key("tab-overflow-popover")
+        .role("dialog")
+        .label("Open tabs")
+        .on_escape(|s: &mut AppState, _| s.overflow_open = false)
+        .w(280.0)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(RADIUS_POPOVER)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(6.0, 18.0, t.shadow_color)
+        .anchored("tab-overflow-trigger", Side::Bottom, Align::Start, 4.0)
+        .child(
+            text(format!(
+                "Open tabs ({})",
+                snap.visible_tabs.len() + snap.overflow_tabs.len()
+            ))
+            .font(fonts::XS_MEDIUM)
+            .color(t.text_muted)
+            .px(8.0)
+            .py(4.0),
+        );
+
+    for tab in snap.visible_tabs.iter().chain(snap.overflow_tabs.iter()) {
+        let is_active = tab.id == snap.active_tab_id;
+        let act_id = tab.id.clone();
+        let close_id = tab.id.clone();
+        pop = pop.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(4.0)
+                .px(6.0)
+                .py(5.0)
+                .radius(RADIUS_MD)
+                .fill(if is_active {
+                    t.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(t.surface_2)
+                .child(
+                    row()
+                        .key(format!("overflow-tab-{}", tab.id))
+                        .role("button")
+                        .label(tab.title.as_str())
+                        .focusable(true)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.activate_tab(tx.window_key(), &act_id);
+                        })
+                        .child(if tab.dirty {
+                            el().size(6.0, 6.0).radius(3.0).fill(t.amber)
+                        } else {
+                            el().size(6.0, 6.0).radius(3.0).fill(Color::TRANSPARENT)
+                        })
+                        .child(
+                            text(tab.title.as_str())
+                                .font(if is_active { fonts::SM_SEMI } else { fonts::SM })
+                                .color(if is_active { t.accent_fg } else { t.text })
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    el().key(format!("overflow-close-{}", tab.id))
+                        .role("button")
+                        .label(format!("Close {}", tab.title))
+                        .focusable(true)
+                        .size(20.0, 20.0)
+                        .radius(RADIUS_SM)
+                        .center()
+                        .hover(t.sunken)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.close_tab(tx.window_key(), &close_id);
+                        })
+                        .child(text("×").font(fonts::XS).color(t.text_muted)),
+                ),
+        );
+    }
+
+    pop
+}
+
+pub fn helper_popover(s: &AppState, t: &StudioTheme) -> El {
+    let running = s.bus_supervisor.state == BusRuntimeState::Running;
+    let mut pop = col()
+        .key("helper-popover")
+        .role("dialog")
+        .label("Desktop helper")
+        .on_escape(|s: &mut AppState, _| s.helper_open = false)
+        .w(320.0)
+        .padding(14.0)
+        .gap(10.0)
+        .radius(RADIUS_POPOVER)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(6.0, 18.0, t.shadow_color)
+        .anchored("helper-status-pill", Side::Bottom, Align::End, 4.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(
+                    text("Desktop helper (oa-bus)")
+                        .font(fonts::SM_SEMI)
+                        .color(t.text),
+                )
+                .child(spacer())
+                .child(
+                    text(if running { "Connected" } else { "Offline" })
+                        .font(fonts::XS_SEMI)
+                        .color(if running { t.success_fg } else { t.warning }),
+                ),
+        )
+        .child(
+            text(format!("Socket: {}", s.bus_status.socket_path.display()))
+                .font(fonts::MONO_XS)
+                .color(t.text_muted)
+                .wrap(),
+        );
+
+    if !s.bus_status.live_agents.is_empty() {
+        let mut roster = col()
+            .w_full()
+            .padding(8.0)
+            .gap(6.0)
+            .radius(RADIUS_MD)
+            .fill(t.surface_2)
+            .border(1.0, t.divider)
+            .child(
+                text("LIVE AGENTS ON BUS")
+                    .font(fonts::MONO_XS)
+                    .color(t.text_muted),
+            );
+        for agent in &s.bus_status.live_agents {
+            roster = roster.child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(t.success))
+                    .child(text(agent.name.as_str()).font(fonts::XS_SEMI).color(t.text))
+                    .child(spacer())
+                    .child(
+                        text(format!("{} · {}", agent.kind, agent.namespace))
+                            .font(fonts::MONO_XS)
+                            .color(t.text_muted),
+                    ),
+            );
+        }
+        pop = pop.child(roster);
+    }
+
+    pop.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(studio_button(
+                "helper-recheck",
+                "Re-check bus",
+                ButtonVariant::Default,
+                false,
+                t,
+                |s, _| crate::desktop::spawn_bus_probe(s),
+            ))
+            .child(spacer())
+            .child(studio_button(
+                "helper-open-settings",
+                "AI apps…",
+                ButtonVariant::Primary,
+                false,
+                t,
+                |s, _| {
+                    s.helper_open = false;
+                    s.screen = DesktopScreen::Settings;
+                    s.settings_section = crate::state::SettingsSection::AiApps;
+                },
+            )),
+    )
+}
+
+pub fn quick_open_modal(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El {
+    let wk = cx.window_key();
+    let items = s.quick_open_items(wk);
+    let selected = if items.is_empty() {
+        0
+    } else {
+        s.quick_open_selected.min(items.len() - 1)
+    };
+
+    let mut list = col().key("quick-open-list").w_full().gap(2.0).padding(6.0);
+    if items.is_empty() {
+        list = list.child(
+            text("No matching artifacts, instances, or commands")
+                .font(fonts::SM)
+                .color(t.text_muted)
+                .padding(12.0),
+        );
+    } else {
+        for (idx, item) in items.iter().take(9).enumerate() {
+            let is_sel = idx == selected;
+            let item_id = item.id.clone();
+            let kind_glyph = match item.kind {
+                QuickOpenKind::Tab => "◫",
+                QuickOpenKind::Instance => "◈",
+                QuickOpenKind::Folder => "▣",
+                QuickOpenKind::Command => "⌘",
+            };
+            let kind_color = match item.kind {
+                QuickOpenKind::Tab | QuickOpenKind::Instance => t.accent_fg,
+                QuickOpenKind::Folder => t.success_fg,
+                QuickOpenKind::Command => t.text_2,
+            };
+
+            let mut row_el = row()
+                .key(format!("quickopen-opt-{idx}"))
+                .role("option")
+                .label(format!("{} {}", item.title, item.subtitle))
+                .focusable(true)
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(8.0)
+                .items_center()
+                .radius(RADIUS_MD)
+                .fill(if is_sel {
+                    t.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(t.surface_2)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    let wk = tx.window_key().map(str::to_owned);
+                    s.select_quick_open_item(&item_id, wk.as_deref(), tx);
+                })
+                .child(text(kind_glyph).font(fonts::SM).color(kind_color))
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .child(text(item.title.as_str()).font(fonts::SM_SEMI).color(t.text))
+                        .child(
+                            text(format!("· {}", item.subtitle))
+                                .font(fonts::XS)
+                                .color(t.text_muted)
+                                .truncate(),
+                        ),
+                );
+            if let Some(badge) = &item.badge {
+                row_el = row_el.child(
+                    row()
+                        .h(18.0)
+                        .px(6.0)
+                        .center()
+                        .radius(RADIUS_SM)
+                        .fill(if badge == "Synced" || badge == "Connected" {
+                            t.success_soft
+                        } else {
+                            t.sunken
+                        })
+                        .child(text(badge.as_str()).font(fonts::MONO_XS).color(
+                            if badge == "Synced" || badge == "Connected" {
+                                t.success
+                            } else {
+                                t.text_muted
+                            },
+                        )),
+                );
+            }
+            list = list.child(row_el);
+        }
+    }
+
+    let palette = col()
+        .key("quick-open-modal")
+        .role("dialog")
+        .label("Quick Open")
+        .modal_tx(true, |s: &mut AppState, _| s.quick_open = false)
+        .w(560.0)
+        .radius(RADIUS_MODAL)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(12.0, 32.0, t.shadow_color)
+        .child(
+            row()
+                .w_full()
+                .px(14.0)
+                .py(11.0)
+                .gap(8.0)
+                .items_center()
+                .child(text("⌕").font(fonts::MD).color(t.text_muted))
+                .child(
+                    text_input(&s.quick_open_query, fonts::MD)
+                        .key("quick-open-input")
+                        .label("Quick Open")
+                        .placeholder(
+                            "Search artifacts, tabs, instances, folders, and commands…",
+                            t.text_muted,
+                        )
+                        .color(t.text)
+                        .grow(1.0)
+                        .on_edit(|s: &mut AppState| &mut s.quick_open_query)
+                        .on_submit(|s: &mut AppState, tx: &mut Tx| {
+                            let wk = tx.window_key().map(str::to_owned);
+                            let items = s.quick_open_items(wk.as_deref());
+                            if let Some(item) =
+                                items.get(s.quick_open_selected).or_else(|| items.first())
+                            {
+                                let id = item.id.clone();
+                                s.select_quick_open_item(&id, wk.as_deref(), tx);
+                            }
+                        }),
+                )
+                .child(
+                    row()
+                        .h(20.0)
+                        .px(6.0)
+                        .center()
+                        .radius(RADIUS_SM)
+                        .fill(t.sunken)
+                        .child(text("⌘K").font(fonts::MONO_XS).color(t.text_muted)),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
+        .child(list);
+
+    col()
+        .key("quick-open-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(t.scrim)
+        .items_center()
+        .pt(76.0)
+        .px(16.0)
+        .child(palette)
+}
+
+/// Floating Find-in-Page bar rendered natively by Rune (no second Electron `WebContentsView`).
+pub fn find_bar_overlay(s: &AppState, t: &StudioTheme) -> El {
+    let counter = if s.find_query.text.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}/{}", s.find_active_match, s.find_total_matches)
+    };
+
+    row()
+        .key("oa-find-bar")
+        .role("dialog")
+        .label("Find in page")
+        .on_escape(|s: &mut AppState, _| s.find_open = false)
+        .pin(None, Some(52.0), Some(16.0), None)
+        .w(376.0)
+        .h(42.0)
+        .px(10.0)
+        .gap(6.0)
+        .items_center()
+        .radius(RADIUS_POPOVER)
+        .fill(t.surface)
+        .border(1.0, t.border_strong)
+        .shadow(6.0, 18.0, t.shadow_color)
+        .child(
+            text_input(&s.find_query, fonts::SM)
+                .key("find-bar-input")
+                .label("Find in page")
+                .placeholder("Find in artifact…", t.text_muted)
+                .color(t.text)
+                .grow(1.0)
+                .on_edit(|s: &mut AppState| &mut s.find_query)
+                .on_input_change(|s: &mut AppState, _| s.recompute_find_matches())
+                .on_submit(|s: &mut AppState, _| s.step_find_match(true)),
+        )
+        .child(text(counter).font(fonts::MONO_XS).color(t.text_muted))
+        .child(
+            el().key("find-prev")
+                .role("button")
+                .label("Previous match")
+                .focusable(true)
+                .size(24.0, 24.0)
+                .radius(RADIUS_SM)
+                .center()
+                .hover(t.sunken)
+                .on_press(|s: &mut AppState| s.step_find_match(false))
+                .child(text("↑").font(fonts::XS).color(t.text_2)),
+        )
+        .child(
+            el().key("find-next")
+                .role("button")
+                .label("Next match")
+                .focusable(true)
+                .size(24.0, 24.0)
+                .radius(RADIUS_SM)
+                .center()
+                .hover(t.sunken)
+                .on_press(|s: &mut AppState| s.step_find_match(true))
+                .child(text("↓").font(fonts::XS).color(t.text_2)),
+        )
+        .child(
+            el().key("find-close")
+                .role("button")
+                .label("Close find")
+                .focusable(true)
+                .size(24.0, 24.0)
+                .radius(RADIUS_SM)
+                .center()
+                .hover(t.sunken)
+                .on_press(|s: &mut AppState| s.find_open = false)
+                .child(text("×").font(fonts::SM).color(t.text_2)),
+        )
+}
+
+pub fn quit_guard_modal(kind: QuitPromptKind, dirty_tabs: &[DesktopTab], t: &StudioTheme) -> El {
+    let heading = match kind {
+        QuitPromptKind::CloseTab => "Unsaved edits in this tab",
+        QuitPromptKind::CloseWindow => "Unsaved edits before closing window",
+        QuitPromptKind::QuitApp => "Unsaved edits before quitting",
+    };
+
+    let mut tab_list = col()
+        .w_full()
+        .padding(10.0)
+        .gap(4.0)
+        .radius(RADIUS_LG)
+        .fill(t.surface_2)
+        .border(1.0, t.divider);
+    for tab in dirty_tabs {
+        tab_list = tab_list.child(
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.amber))
+                .child(
+                    text(tab.title.as_str())
+                        .font(fonts::SM_MEDIUM)
+                        .color(t.text),
+                ),
+        );
+    }
+
+    let first_dirty_id = dirty_tabs.first().map(|t| t.id.clone());
+
+    let modal = col()
+        .key("quit-guard-modal")
+        .role("dialog")
+        .label(heading)
+        .modal_tx(true, |s: &mut AppState, _| s.quit_prompt = None)
+        .w(430.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(RADIUS_MODAL)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(10.0, 28.0, t.shadow_color)
+        .child(text(heading).font(fonts::LG_SEMI).color(t.text))
+        .child(
+            text(
+                "Wait for Open Artifacts to finish syncing your edits, or continue without saving.",
+            )
+            .font(fonts::SM)
+            .color(t.text_muted)
+            .wrap(),
+        )
+        .child(tab_list)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(spacer())
+                .child(studio_button(
+                    "quit-guard-cancel",
+                    "Cancel",
+                    ButtonVariant::Default,
+                    false,
+                    t,
+                    |s, _| s.quit_prompt = None,
+                ))
+                .child(studio_button(
+                    "quit-guard-discard",
+                    if kind == QuitPromptKind::CloseTab {
+                        "Close anyway"
+                    } else {
+                        "Quit anyway"
+                    },
+                    ButtonVariant::Danger,
+                    false,
+                    t,
+                    move |s, tx| {
+                        s.quit_prompt = None;
+                        match kind {
+                            QuitPromptKind::CloseTab => {
+                                let wk = tx.window_key().map(str::to_owned);
+                                if let Some(id) = &first_dirty_id
+                                    && let Some(tm) = s.tabs_for_window_mut(wk.as_deref())
+                                {
+                                    tm.mark_tab_dirty(id, false);
+                                    tm.close_tab(id);
+                                    s.sync_active_webview(wk.as_deref());
+                                }
+                            }
+                            QuitPromptKind::CloseWindow => {
+                                if let Some(tm) = s.tabs_for_window_mut(tx.window_key()) {
+                                    tm.clear_all_dirty();
+                                }
+                                tx.close_window();
+                            }
+                            QuitPromptKind::QuitApp => {
+                                for tm in s.tab_managers.values_mut() {
+                                    tm.clear_all_dirty();
+                                }
+                                tx.quit();
+                            }
+                        }
+                    },
+                ))
+                .child(studio_button(
+                    "quit-guard-wait",
+                    "Wait & save",
+                    ButtonVariant::Primary,
+                    false,
+                    t,
+                    move |s, _| {
+                        for tm in s.tab_managers.values_mut() {
+                            tm.clear_all_dirty();
+                        }
+                        s.quit_prompt = None;
+                        s.status_line = "Synced pending tab edits cleanly".into();
+                    },
+                )),
+        );
+
+    el().key("quit-guard-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(t.scrim)
+        .center()
+        .child(modal)
+}
+
+pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
+    let mut card = col()
+        .key("signin-card")
+        .w(440.0)
+        .padding(28.0)
+        .gap(14.0)
+        .radius(RADIUS_MODAL)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(10.0, 28.0, t.shadow_color)
+        .items_center()
+        .child(
+            el().size(48.0, 48.0)
+                .radius(12.0)
+                .fill(t.surface_2)
+                .border(1.0, t.divider)
+                .center()
+                .child(oa_brand_mark(24.0, t)),
+        )
+        .child(
+            text("Sign in to your workspace")
+                .font(fonts::XL_SEMI)
+                .color(t.text),
+        )
+        .child(
+            text("Use the name of your workspace or its web address. We'll open your browser to sign you in.")
+                .font(fonts::SM)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text("Workspace name or website")
+                        .font(fonts::XS_MEDIUM)
+                        .color(t.text_2),
+                )
+                .child(
+                    text_input(&s.signin_input, fonts::SM)
+                        .key("signin-workspace-input")
+                        .label("Workspace name or website")
+                        .placeholder("hq.open-artifacts.app", t.text_muted)
+                        .color(t.text)
+                        .w_full()
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(RADIUS_MD)
+                        .fill(t.surface)
+                        .border(1.0, t.border)
+                        .on_edit(|s: &mut AppState| &mut s.signin_input)
+                        .on_submit(|s: &mut AppState, _| {
+                            let _ = s.submit_signin_workspace();
+                        }),
+                ),
+        );
+
+    if let Some(err) = &s.signin_error {
+        card = card.child(
+            row()
+                .role("alert")
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(RADIUS_MD)
+                .fill(t.danger_soft)
+                .child(text(err.as_str()).font(fonts::XS).color(t.danger).wrap()),
+        );
+    }
+
+    if let Some(waiting) = &s.signin_waiting_origin {
+        card = card.child(
+            row()
+                .role("status")
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(RADIUS_MD)
+                .fill(t.accent_soft)
+                .child(
+                    text(format!("Waiting for browser sign-in at {waiting}…"))
+                        .font(fonts::XS)
+                        .color(t.accent_fg)
+                        .wrap(),
+                ),
+        );
+    }
+
+    card = card.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(studio_button(
+                "signin-continue-btn",
+                "Continue in browser",
+                ButtonVariant::Primary,
+                false,
+                t,
+                |s, _| {
+                    let _ = s.submit_signin_workspace();
+                },
+            ))
+            .child(spacer())
+            .child(studio_button(
+                "signin-back-workspace",
+                "Back",
+                ButtonVariant::Default,
+                s.registry.instances.is_empty(),
+                t,
+                |s, _| {
+                    s.screen = DesktopScreen::Workspace;
+                },
+            )),
+    );
+
+    col()
+        .key("signin-screen")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .center()
+        .child(card)
+}
+
+/// Multi-instance Menu Bar / System Tray Popover surface (`TrayPopover.tsx` parity).
+pub fn tray_popover_screen(s: &AppState, t: &StudioTheme) -> El {
+    let active_id = s.registry.active_instance_id.as_deref();
+    let mut pop = col()
+        .key("tray-popover")
+        .role("dialog")
+        .label("Open Artifacts menu bar")
+        .w(320.0)
+        .radius(RADIUS_POPOVER)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(8.0, 22.0, t.shadow_color)
+        .child(
+            row()
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .items_center()
+                .gap(8.0)
+                .child(oa_brand_mark(15.0, t))
+                .child(text("Open Artifacts").font(fonts::SM_SEMI).color(t.text))
+                .child(spacer())
+                .child(
+                    row()
+                        .h(18.0)
+                        .px(6.0)
+                        .gap(4.0)
+                        .items_center()
+                        .radius(RADIUS_SM)
+                        .fill(t.success_soft)
+                        .child(el().size(5.0, 5.0).radius(2.5).fill(t.success))
+                        .child(text("Synced").font(fonts::XS_MEDIUM).color(t.success)),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden());
+
+    let mut list = col().w_full().padding(6.0).gap(2.0);
+    if s.pending_decisions > 0 {
+        list = list
+            .child(
+                row()
+                    .w_full()
+                    .px(8.0)
+                    .py(7.0)
+                    .items_center()
+                    .radius(RADIUS_MD)
+                    .fill(t.accent_soft)
+                    .child(
+                        text(format!("{} items need your answer", s.pending_decisions))
+                            .font(fonts::XS_SEMI)
+                            .color(t.accent_fg),
+                    )
+                    .child(spacer())
+                    .child(text("Open").font(fonts::XS_MEDIUM).color(t.accent_fg)),
+            )
+            .child(el().w_full().h(1.0).fill(t.divider).my(4.0).a11y_hidden());
+    }
+
+    list = list.child(
+        text("Desktop status")
+            .font(fonts::XS_MEDIUM)
+            .color(t.text_muted)
+            .px(8.0)
+            .py(3.0),
+    );
+    for (idx, inst) in s.registry.instances.iter().enumerate() {
+        let is_current = Some(inst.instance_id.as_str()) == active_id;
+        let folder_count = s.folder_count_for_instance(&inst.instance_id);
+        let sync_label = if inst.status != InstanceConnectionStatus::Connected {
+            "Sync paused".to_owned()
+        } else {
+            format!(
+                "{folder_count} {}",
+                if folder_count == 1 {
+                    "synced folder"
+                } else {
+                    "synced folders"
+                }
+            )
+        };
+        let helper_label = if inst.status == InstanceConnectionStatus::Connected {
+            "Helper connected"
+        } else {
+            "Helper paused"
+        };
+        let sw_id = inst.instance_id.clone();
+        list = list.child(
+            row()
+                .key(format!("tray-inst-{}", inst.instance_id))
+                .role("button")
+                .label(inst.host())
+                .focusable(true)
+                .w_full()
+                .px(8.0)
+                .py(7.0)
+                .gap(9.0)
+                .items_center()
+                .radius(RADIUS_MD)
+                .hover(t.sunken)
+                .on_press(move |s: &mut AppState| s.switch_instance(&sw_id))
+                .child(instance_mark(&inst.label, idx, false))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(if is_current {
+                                format!("{} · Current", inst.label)
+                            } else {
+                                inst.label.clone()
+                            })
+                            .font(fonts::XS_SEMI)
+                            .color(t.text),
+                        )
+                        .child(text(inst.host()).font(fonts::XS).color(t.text_muted))
+                        .child(
+                            text(format!("● {helper_label} · {sync_label}"))
+                                .font(fonts::XS)
+                                .color(if inst.status == InstanceConnectionStatus::Connected {
+                                    t.success_fg
+                                } else {
+                                    t.warning
+                                }),
+                        ),
+                ),
+        );
+    }
+
+    list = list
+        .child(el().w_full().h(1.0).fill(t.divider).my(4.0).a11y_hidden())
+        .child(tray_action_row(
+            "tray-open",
+            "Open Workspace",
+            None,
+            t,
+            |s, _| {
+                s.screen = DesktopScreen::Workspace;
+            },
+        ))
+        .child(tray_action_row(
+            "tray-quick-open",
+            "Quick Open",
+            Some("⌘K"),
+            t,
+            |s, _| {
+                s.screen = DesktopScreen::Workspace;
+                s.open_quick_open();
+            },
+        ))
+        .child(tray_action_row(
+            "tray-settings",
+            "Settings…",
+            Some("⌘,"),
+            t,
+            |s, _| {
+                s.screen = DesktopScreen::Settings;
+            },
+        ))
+        .child(el().w_full().h(1.0).fill(t.divider).my(4.0).a11y_hidden())
+        .child(tray_action_row(
+            "tray-quit",
+            "Quit Open Artifacts",
+            Some("⌘Q"),
+            t,
+            crate::desktop::request_quit,
+        ));
+
+    pop = pop.child(list);
+
+    col()
+        .key("tray-preview-screen")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .center()
+        .child(pop)
+}
+
+fn tray_action_row(
+    key: &'static str,
+    label: &'static str,
+    shortcut: Option<&'static str>,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let mut r = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .items_center()
+        .radius(RADIUS_MD)
+        .hover(t.sunken)
+        .on_press(on_press)
+        .child(text(label).font(fonts::SM).color(t.text))
+        .child(spacer());
+    if let Some(kbd) = shortcut {
+        r = r.child(text(kbd).font(fonts::MONO_XS).color(t.text_muted));
+    }
+    r
+}

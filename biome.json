@@ -27,7 +27,9 @@
       "!apps/desktop/.cache",
       "!apps/desktop/release",
       "!apps/desktop/resources/runtime",
-      "!apps/desktop/resources/assets"
+      "!apps/desktop/resources/assets",
+      "!apps/desktop-rune/target",
+      "!apps/desktop-rune/shots"
     ]
   },
   "overrides": [
