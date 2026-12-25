@@ -2,7 +2,14 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env.js";
 import { softDelete } from "../src/services/artifacts.js";
+import {
+  deleteFolderShare,
+  makeFolder,
+  putFolderShare,
+  trashFolder,
+} from "../src/services/folders.js";
 import { libraryRanking } from "../src/services/library-vectors.js";
+import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import {
   ids,
@@ -99,6 +106,45 @@ describe("ranking", () => {
     for (let i = 0; i < 50; i++)
       r.add(`l:${String(i).padStart(2, "0")}`, blob(i, 50 - i), "m", 2);
     expect(r.result()).toEqual(["l:49", "l:48"]);
+  });
+  it("answers an empty corpus with nothing", () => {
+    expect(rank(null).result()).toEqual([]);
+  });
+  it.each([
+    ["empty", []],
+    ["all zero", [0, 0]],
+    ["not a number", [Number.NaN, 1]],
+  ])("cannot answer a query vector that is %s", (_, query) => {
+    const r = libraryRanking({
+      query,
+      model: "m",
+      prefix: "l:",
+      minScore: null,
+      topK: 10,
+    });
+    expect(r.result()).toBeNull();
+  });
+  it("cannot answer when asked for no results", () => {
+    expect(rank(null, 0).result()).toBeNull();
+  });
+  it("never ranks a stored vector that is not a number", () => {
+    const r = rank(null);
+    r.add("l:nan", blob(Number.NaN, 0), "m", 2);
+    r.add("l:good", blob(1, 0), "m", 2);
+    expect(r.result()).toEqual(["l:good"]);
+  });
+  it("reads a byte view at any offset", () => {
+    const bytes = new Uint8Array(9);
+    bytes.set(new Uint8Array(blob(1, 0)), 1);
+    const r = rank(null);
+    r.add("l:view", bytes.subarray(1), "m", 2);
+    r.add("l:array", Array.from(new Uint8Array(blob(0.8, 0.6))), "m", 2);
+    expect(r.result()).toEqual(["l:view", "l:array"]);
+  });
+  it("cannot answer a BLOB of an unknown shape", () => {
+    const r = rank(null);
+    r.add("l:text", "not bytes" as never, "m", 2);
+    expect(r.result()).toBeNull();
   });
   it.each([
     ["no vector", null, "m", 2],
@@ -199,6 +245,106 @@ describe("local vectors", () => {
     expect(index.queries).toEqual([]);
     await indexLibrary(e, Date.now() + 2 * 60 * 60_000);
     expect(await stored(recipe)).toMatchObject({ vector: null });
+  });
+
+  it("reads nothing but the vector columns to rank", async () => {
+    const { e, recipe } = await indexed();
+    const seen: string[] = [];
+    const DB = new Proxy(e.DB, {
+      get(db, key) {
+        const v = Reflect.get(db, key);
+        if (key === "prepare")
+          return (text: string) => {
+            seen.push(text);
+            return db.prepare(text);
+          };
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    });
+    expect(ids(await searchPage({ ...e, DB }, owner, QUERY))).toEqual([recipe]);
+    const candidates = seen.filter((q) => q.includes("ls.vector"));
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).not.toContain("artifact_search");
+    expect(candidates[0]).not.toContain('"updated_at" desc');
+  });
+
+  it("backfills past a vector the index returns in another size", async () => {
+    const { e, index, recipe } = await indexed();
+    const before = (await stored(recipe))?.active as string;
+    await E.DB.prepare("update library_search_state set vector=null").run();
+    const kept = index.store.get(before);
+    if (!kept) throw new Error("no vector");
+    kept.values = [1, 0];
+    index.settleWrites();
+    await indexLibrary(e);
+    index.settleWrites();
+    await indexLibrary(e);
+    const after = await stored(recipe);
+    expect(after?.active).not.toBe(before);
+    expect(after?.vector).toHaveLength(1024);
+  });
+
+  it("keeps indexing when the backfill read fails", async () => {
+    const { e, index } = await indexed();
+    await E.DB.prepare("update library_search_state set vector=null").run();
+    vi.spyOn(index, "getByIds").mockRejectedValue(new Error("index down"));
+    const next = await page(owner, {
+      title: "Boats",
+      content: "harbours tides sails anchors ropes",
+    });
+    await indexLibrary(e);
+    expect((await stored(next))?.active).toBeTruthy();
+  });
+
+  it("drops an erased member's copies at once, with the flag off", async () => {
+    const { off, index, recipe } = await indexed();
+    expect((await stored(recipe))?.vector).toHaveLength(1024);
+    await E.DB.prepare("update users set status='removed' where id=?")
+      .bind(owner.userId)
+      .run();
+    // Their pages moved on first; only the vectors are still theirs.
+    await E.DB.prepare(
+      "update artifacts set owner_id=?1, space_id=?1 where owner_id=?2 or space_id=?2",
+    )
+      .bind(reader.userId, owner.userId)
+      .run();
+    // The index refuses the delete, so the erasure stays unfinished.
+    index.failWrites = new Error("still pending");
+    await expect(
+      eraseMember(off, owner.userId, SYSTEM_ACTOR),
+    ).rejects.toMatchObject({ code: "erase_in_progress" });
+    expect((await stored(recipe))?.vector ?? null).toBeNull();
+  });
+
+  it("follows a folder share, its removal and the folder's trash", async () => {
+    const lib = library();
+    const folder = await makeFolder(E, owner.member, { name: "Kitchen" });
+    const recipe = await page(owner, { ...RECIPE, folderId: folder.id });
+    await indexLibrary(lib.e);
+    const { email } = reader.member;
+    // A widening share is previewed, then confirmed.
+    const share = async () => {
+      const put = (confirmToken?: string) =>
+        putFolderShare(
+          E,
+          owner.member,
+          folder.id,
+          { email, role: "viewer", confirmToken },
+          { interactive: true },
+        );
+      const preview = (await put()) as { confirmToken: string };
+      await put(preview.confirmToken);
+    };
+    expect(ids(await searchPage(lib.e, reader, QUERY))).toEqual([]);
+    await share();
+    expect(ids(await searchPage(lib.e, reader, QUERY))).toEqual([recipe]);
+    await deleteFolderShare(E, owner.member, folder.id, email);
+    expect(ids(await searchPage(lib.e, reader, QUERY))).toEqual([]);
+    await share();
+    await trashFolder(E, owner.member, folder.id);
+    expect(ids(await searchPage(lib.e, reader, QUERY))).toEqual([]);
+    expect(ids(await searchPage(lib.e, owner, QUERY))).toEqual([]);
+    expect(lib.index.queries).toEqual([]);
   });
 
   it("never returns a page that is unshared or trashed", async () => {

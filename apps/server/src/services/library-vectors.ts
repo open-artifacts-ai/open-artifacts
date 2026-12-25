@@ -37,7 +37,16 @@ export function encodeVector(
 }
 
 /** A BLOB is an ArrayBuffer from SQLite and a byte array from D1. */
-type Blob = ArrayBuffer | number[] | null;
+type Blob = ArrayBuffer | ArrayBufferView | number[] | null;
+
+/** The bytes of a BLOB at offset 0, or null for any other value. */
+function bytesOf(blob: Blob): ArrayBuffer | null {
+  if (blob instanceof ArrayBuffer) return blob;
+  if (ArrayBuffer.isView(blob))
+    return new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength).slice()
+      .buffer;
+  return Array.isArray(blob) ? Uint8Array.from(blob).buffer : null;
+}
 
 /**
  * Take one candidate at a time, so memory stays at the best `topK`. `result`
@@ -50,19 +59,20 @@ export function libraryRanking(spec: LibraryRankSpec) {
   const query = encoded ? new Float32Array(encoded) : new Float32Array(dims);
   const floor = spec.minScore ?? Number.NEGATIVE_INFINITY;
   let best: { id: string; score: number }[] = [];
-  let complete = true;
+  // A query nothing compares with must not read as "no matches".
+  let complete = encoded !== null && spec.topK > 0;
   const trim = () => {
     best.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
     best = best.slice(0, spec.topK);
   };
   return {
     add(id: string, blob: Blob, model: string | null, size: number | null) {
-      if (!blob || model !== spec.model || size !== dims) {
-        complete = false;
-        return;
-      }
-      const buffer = Array.isArray(blob) ? Uint8Array.from(blob).buffer : blob;
-      if (buffer.byteLength !== dims * 4) {
+      const buffer = bytesOf(blob);
+      if (
+        model !== spec.model ||
+        size !== dims ||
+        buffer?.byteLength !== dims * 4
+      ) {
         complete = false;
         return;
       }

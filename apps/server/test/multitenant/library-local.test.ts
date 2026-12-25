@@ -79,4 +79,31 @@ it("ranks inside the workspace database in one call, by the reader's access", as
   expect(found[0]?.snippet).toContain("saffron");
   expect(calls.filter((c) => c === "ranked")).toHaveLength(1);
   expect(index.queries).toEqual([]);
+
+  // Nothing near: one call, nothing found, the index not asked.
+  expect((await search(e, reader, "harbour anchors")).items).toEqual([]);
+  expect(index.queries).toEqual([]);
+
+  // The vectors survive a snapshot into another workspace database.
+  const ns = (env as unknown as SharedEnv).WORKSPACE_DB;
+  const copy = ns.getByName("ilibraryloc2");
+  await copy.importSnapshot(
+    await ns.getByName("ilibraryloc1").exportSnapshot(),
+  );
+  const read = {
+    sql: "select artifact_id,hex(vector) as v from library_search_state where vector is not null order by 1",
+    params: [],
+  };
+  const [was] = await ns.getByName("ilibraryloc1").batch([read]);
+  const [now] = await copy.batch([read]);
+  // The trashed page keeps its copy until the indexer runs again.
+  expect(was?.rows).toHaveLength(3);
+  expect(now?.rows).toEqual(was?.rows);
+
+  // A page without a local vector sends the search to the shared index.
+  await e.DB.prepare("update library_search_state set vector=null").run();
+  expect((await search(e, reader, "spice paprika")).items).toMatchObject([
+    { id: "mine" },
+  ]);
+  expect(index.queries).toHaveLength(1);
 });

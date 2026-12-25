@@ -29,13 +29,14 @@ function result<T>({ columns, rows, meta }: Reply): D1Result<T> {
 
 /**
  * The workspace database ranks and reads in one call (#5706). `rows` are the
- * second statement's, raw; null when a candidate had no local vector.
+ * second statement's, raw; `ids` is null when a candidate had no local vector.
  */
 export type RankedRead = (
   candidates: { sql: string; params: unknown[] },
   then: { sql: string; params: unknown[] },
+  slot: number,
   spec: LibraryRankSpec,
-) => Promise<{ ids: string[]; rows: unknown[][] | null }>;
+) => Promise<{ ids: string[] | null; rows: unknown[][] }>;
 export type RankingDatabase = D1Database & { rankedRead?: RankedRead };
 
 // Statements retain only the namespace, never an invocation's RPC stub.
@@ -92,12 +93,12 @@ export function workspaceDatabase(
     sql: q.sql,
     params: q.params.map(binding),
   });
-  const rankedRead: RankedRead = async (candidates, then, spec) => {
+  const rankedRead: RankedRead = async (candidates, then, slot, spec) => {
     try {
       const { ids, reply } = await namespace
         .getByName(installId)
-        .ranked(query(candidates), query(then), spec);
-      return { ids, rows: reply && reply.rows.map((r) => r.map(cell)) };
+        .ranked(query(candidates), query(then), slot, spec);
+      return { ids, rows: reply?.rows.map((r) => r.map(cell)) ?? [] };
     } catch (cause) {
       throw new Error(
         `D1_ERROR: ${cause instanceof Error ? cause.message : String(cause)}`,

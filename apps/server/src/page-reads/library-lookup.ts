@@ -34,6 +34,7 @@ import {
   libraryRanking,
   RANKED_SLOT,
 } from "../services/library-vectors.js";
+import type { SearchProjection } from "../services/search.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type PageDb, pageDb } from "./db.js";
@@ -76,7 +77,16 @@ type Rows<T> = (
   limit: number,
   only?: SQL,
   db?: PageDb,
+  project?: SearchProjection,
 ) => RowsQuery<T>;
+
+type Candidate = {
+  id: string;
+  vector: number[] | null;
+  model: string | null;
+  dims: number | null;
+  page: string;
+};
 
 /** How many candidates one D1 read brings to the Worker. */
 const CANDIDATE_PAGE = 1000;
@@ -110,12 +120,31 @@ export async function localMatches<T extends { vector: string | null }>(
     minScore: adapter.minScore,
     topK: LIBRARY_WINDOW,
   };
-  const allowed = rows(null, 0, LIBRARY_MAX_PAGES, rankablePagesSql()).toSQL();
-  const candidates = (tail = "", ...more: unknown[]) => ({
-    sql: `select ls.active_id, ls.vector, ls.vector_model, ls.vector_dims, ls.artifact_id
-      from (${allowed.sql}) q join library_search_state ls on ls.active_id = q.library_vector_id${tail}`,
-    params: [...allowed.params, ...more],
-  });
+  // The request's own search SELECT, asked for these columns alone.
+  const projection: SearchProjection = {
+    columns: {
+      id: sql`ls.active_id`.as("vector_id"),
+      vector: sql`ls.vector`.as("vector"),
+      model: sql`ls.vector_model`.as("vector_model"),
+      dims: sql`ls.vector_dims`.as("vector_dims"),
+      page: sql`ls.artifact_id`.as("page_id"),
+    },
+    table: sql`library_search_state ls`,
+    on: sql`ls.artifact_id = ${artifacts.id}`,
+    order: sql`ls.artifact_id`,
+  };
+  // `limit` rows: searchQuery reads one more than it is asked for.
+  const candidates = (limit: number, after?: string) =>
+    rows(
+      null,
+      0,
+      limit - 1,
+      after === undefined
+        ? rankablePagesSql()
+        : and(rankablePagesSql(), sql`ls.artifact_id > ${after}`),
+      undefined,
+      projection,
+    );
   const ordered = (found: T[], ids: string[]) => {
     const rank = new Map(ids.map((id, i) => [id, i]));
     const at = (r: T) => rank.get(r.vector ?? "") ?? rank.size;
@@ -125,18 +154,21 @@ export async function localMatches<T extends { vector: string | null }>(
   const ranked = (env.DB as RankingDatabase).rankedRead;
   if (ranked) {
     let ids: string[] | null = null;
+    // Unguessable, so no filter value of the request can stand for it.
+    const slot = `${RANKED_SLOT}:${crypto.randomUUID()}`;
     // Stands in for the database for one statement: drizzle maps the rows.
     const replay = {
       prepare: (text: string) => ({
         bind: (...params: unknown[]) => ({
           raw: async () => {
             const found = await ranked(
-              candidates(),
+              candidates(LIBRARY_MAX_PAGES).toSQL(),
               { sql: text, params },
+              params.indexOf(JSON.stringify([slot])),
               spec,
             );
-            ids = found.rows && found.ids;
-            return found.rows ?? [];
+            ids = found.ids;
+            return found.rows;
           },
         }),
       }),
@@ -145,7 +177,7 @@ export async function localMatches<T extends { vector: string | null }>(
       null,
       0,
       LIBRARY_WINDOW,
-      matchedPagesSql([RANKED_SLOT]),
+      matchedPagesSql([slot]),
       pageDb({ DB: replay }),
     );
     return ids && ordered(found, ids);
@@ -153,19 +185,13 @@ export async function localMatches<T extends { vector: string | null }>(
 
   const ranking = libraryRanking(spec);
   for (let after = ""; ; ) {
-    const page = candidates(
-      " where ls.artifact_id > ? order by ls.artifact_id limit ?",
-      after,
+    const found = (await candidates(
       CANDIDATE_PAGE,
-    );
-    const found = await env.DB.prepare(page.sql)
-      .bind(...page.params)
-      .raw<[string, number[] | null, string | null, number | null, string]>();
-    for (const [id, blob, model, dims] of found)
-      ranking.add(id, blob, model, dims);
-    if (!ranking.complete) return null;
-    if (found.length < CANDIDATE_PAGE) break;
-    after = found[found.length - 1]?.[4] as string;
+      after,
+    )) as unknown as Candidate[];
+    for (const r of found) ranking.add(r.id, r.vector, r.model, r.dims);
+    if (!ranking.complete || found.length < CANDIDATE_PAGE) break;
+    after = found[found.length - 1]?.page as string;
   }
   const ids = ranking.result();
   if (!ids) return null;
@@ -270,8 +296,9 @@ export async function semanticPages<T extends { vector: string | null }>(
     next("query");
     const local = await opts?.localMatches?.(vector, adapter);
     if (local) return local;
+    // The same stage goes on: the local try is lookup time, not embed time.
+    if (expired) throw late;
     if (!useLocal && !index) throw new Error("library_index_unbound");
-    if (opts?.localMatches) next("query");
     const rank = new Map<string, number>();
     if (useLocal && opts?.localRank) {
       const hits = await opts.localRank(vector, adapter);

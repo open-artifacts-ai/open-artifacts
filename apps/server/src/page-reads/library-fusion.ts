@@ -10,7 +10,11 @@ import {
   LIBRARY_WINDOW,
   type MatchKind,
 } from "../services/library-search.js";
-import { encodeOffset, MAX_OFFSET } from "../services/search.js";
+import {
+  encodeOffset,
+  MAX_OFFSET,
+  type SearchProjection,
+} from "../services/search.js";
 import type { PageDb } from "./db.js";
 import {
   type LibraryResults,
@@ -73,6 +77,8 @@ type SearchRequest<T> = {
     only?: SQL,
     /** Another database to run the same statement on (#5706). */
     db?: PageDb,
+    /** Candidate columns in place of the rows (#5706). */
+    project?: SearchProjection,
   ) => RowsQuery<T>;
 };
 
