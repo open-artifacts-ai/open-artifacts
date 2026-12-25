@@ -5,8 +5,9 @@ import LandingNav from "./LandingNav.astro";
 
 interface Props {
   signup: string;
+  hasDownloads?: boolean;
 }
-const { signup } = Astro.props;
+const { signup, hasDownloads = true } = Astro.props;
 ---
   <section class="tile hero" id="top">
 <div class="sky" aria-hidden="true"><div class="bend"></div><div class="grain"></div></div><div class="hero-ink"></div>
@@ -17,9 +18,9 @@ const { signup } = Astro.props;
       <h1>Where humans and agents get their best work done.</h1>
 <p class="lead">Review the work, make a call and watch your agents pick it up from there. All on the same page.</p>
       <div class="cta">
-<Download />
         <a class="btn btn-white" data-demo href="#asks"><svg class="i" viewBox="0 0 24 24" fill="currentColor"><path d="M6 3.8v16.4L20 12z"/></svg>Try the demo</a>
         <a class="btn btn-glass" data-browser href={signup} target="_blank" rel="noopener">Open in your browser</a>
+        <Download hidden={!hasDownloads} />
       </div>
 <p class="plat">Open source. Works with any agent.</p>
     </div>

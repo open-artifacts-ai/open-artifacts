@@ -25,16 +25,21 @@ function prepareChooser(installers: LandingDownloads, preview: string[]) {
 }
 
 async function offerDownload() {
+  const links = document.querySelectorAll<HTMLAnchorElement>("[data-download]");
+  const installers: LandingDownloads = JSON.parse(
+    document.body.dataset.installers ?? "{}",
+  );
+  if (!Object.keys(installers).length) {
+    for (const link of links) link.hidden = true;
+    return;
+  }
+  for (const link of links) link.hidden = false;
   if (
     /iPhone|iPad|Android/i.test(navigator.userAgent) ||
     (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
   ) {
     return;
   }
-  const installers: LandingDownloads = JSON.parse(
-    document.body.dataset.installers ?? "{}",
-  );
-  if (!Object.keys(installers).length) return;
   const preview: string[] = JSON.parse(
     document.body.dataset.previewInstallers ?? "[]",
   );
@@ -50,15 +55,15 @@ async function offerDownload() {
   if (!url && !chooser) return;
   const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");
   const browser = document.querySelector<HTMLElement>("[data-browser]");
+  const closerBrowser =
+    document.querySelector<HTMLAnchorElement>("#get [data-signup]");
 
   const label = !platform
     ? "Download Desktop"
     : platform === "win-x64"
       ? "Download for Windows"
       : "Download for Mac";
-  for (const link of document.querySelectorAll<HTMLAnchorElement>(
-    "[data-download]",
-  )) {
+  for (const link of links) {
     const text = link.querySelector("span");
     if (!text) continue;
     if (platform && url) {
@@ -74,10 +79,13 @@ async function offerDownload() {
       });
     }
     text.textContent = label;
+    link.classList.replace("btn-glass", "btn-white");
+    link.parentElement?.prepend(link);
     link.hidden = false;
   }
   demo?.classList.replace("btn-white", "btn-glass");
   if (browser) browser.hidden = true;
+  closerBrowser?.classList.replace("btn-white", "btn-glass");
 }
 
 void offerDownload();

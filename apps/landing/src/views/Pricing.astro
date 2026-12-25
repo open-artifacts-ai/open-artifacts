@@ -12,6 +12,7 @@ import "../styles/landing.css";
 import "../styles/pricing.css";
 
 const downloads = await landingDownloads();
+const hasDownloads = Object.keys(downloads).length > 0;
 const preview = await landingPreviewInstallers();
 ---
 
@@ -28,7 +29,7 @@ const preview = await landingPreviewInstallers();
         <PricingHero />
         <Plans />
         <PlanComparison />
-        <Closer pricing />
+        <Closer pricing hasDownloads={hasDownloads} />
       </main>
     </div>
     <Footer />
