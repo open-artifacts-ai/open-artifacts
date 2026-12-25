@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.664.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.664.0...v0.664.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **notifications:** backfill interrupt and stop using needs_you_browser ([#3687](https://github.com/open-artifacts-ai/open-artifacts/issues/3687) step 1) ([#5930](https://github.com/open-artifacts-ai/open-artifacts/issues/5930)) ([0fc0eef](https://github.com/open-artifacts-ai/open-artifacts/commit/0fc0eefca9d524ce10208e97baaf359bf8969a4f))
+
 ## [0.664.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.663.0...v0.664.0) (2026-12-25)
 
 
