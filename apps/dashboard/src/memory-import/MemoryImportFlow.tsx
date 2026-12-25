@@ -11,6 +11,7 @@ import {
   type DragEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -44,11 +45,19 @@ type Step = "web" | "preview" | "distill" | "ready" | "receipt" | "limited";
 
 type PreviewItem = {
   id: string;
+  title: string;
   source: string;
   quote: string;
   project?: string;
   masked: boolean;
-  signalIndex?: number;
+  signalIndices?: number[];
+  isRuleGroup?: boolean;
+  excerptCount: number;
+};
+
+type ExportStats = {
+  conversationsParsed: number;
+  signalsExcluded: number;
 };
 
 const WEB_CHANNELS: readonly WebChannel[] = ["ChatGPT", "Claude", "Gemini"];
@@ -61,6 +70,117 @@ const SAMPLE_SUMMARY =
 
 const MAX_ZIP_BYTES = 64 * 1024 * 1024;
 const MAX_JSON_BYTES = 32 * 1024 * 1024;
+const MAX_EXCERPT_CHUNK_CHARS = 600;
+
+/**
+ * Splits a multi-paragraph source cleanly on newline or word boundaries at
+ * <= 600 chars without cutting UTF-16 surrogate pairs (DoR v14 parts14).
+ */
+export function splitSourceParts(text: string): string[] {
+  const parts: string[] = [];
+  let remaining = text;
+  while (remaining.length > MAX_EXCERPT_CHUNK_CHARS) {
+    let cut = remaining.lastIndexOf("\n", MAX_EXCERPT_CHUNK_CHARS - 1) + 1;
+    if (cut < 240) {
+      cut = remaining.lastIndexOf(" ", MAX_EXCERPT_CHUNK_CHARS - 1) + 1;
+    }
+    if (!cut) cut = MAX_EXCERPT_CHUNK_CHARS;
+    if (/[\uD800-\uDBFF]/.test(remaining[cut - 1] ?? "")) cut--;
+    parts.push(remaining.slice(0, cut));
+    remaining = remaining.slice(cut);
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
+function summarizeTitle(text: string, fallback: string): string {
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*#+\s*/, "").trim())
+    .find(Boolean);
+  if (!firstLine) return fallback;
+  return firstLine.length > 80 ? `${firstLine.slice(0, 77)}...` : firstLine;
+}
+
+function LongSourceDisclosure({
+  item,
+  defaultOpen,
+}: {
+  item: PreviewItem;
+  defaultOpen: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [status, setStatus] = useState("Scroll to read the full text");
+  const bodyRef = useRef<HTMLElement>(null);
+
+  const syncScrollStatus = useCallback((fromScroll = false) => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (remaining < 3) {
+      setStatus("End of source");
+    } else if (fromScroll || el.scrollTop > 0) {
+      setStatus("More below");
+    } else {
+      setStatus("Scroll to read the full text");
+    }
+  }, []);
+
+  const quoteLen = item.quote.length;
+  useLayoutEffect(() => {
+    if (!open) return;
+    void quoteLen;
+    syncScrollStatus(false);
+    const raf = requestAnimationFrame(() => syncScrollStatus(false));
+    return () => cancelAnimationFrame(raf);
+  }, [open, quoteLen, syncScrollStatus]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onResize = () => syncScrollStatus(false);
+    window.addEventListener("resize", onResize);
+    const el = bodyRef.current;
+    let observer: ResizeObserver | undefined;
+    if (el && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(onResize);
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
+  }, [open, syncScrollStatus]);
+
+  return (
+    <details
+      className="oa-mi-long14"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>
+        {item.title}
+        <small className="oa-mi-long14-meta">
+          {item.quote.length.toLocaleString("en-US")} characters ·{" "}
+          {item.excerptCount} {item.excerptCount === 1 ? "excerpt" : "excerpts"}{" "}
+          sent together
+        </small>
+      </summary>
+      <section
+        ref={bodyRef}
+        className="oa-mi-long14-body"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable source reader must be keyboard-focusable (WCAG 2.1.1)
+        tabIndex={0}
+        aria-label="Full source text"
+        onScroll={() => syncScrollStatus(true)}
+      >
+        {item.quote}
+      </section>
+      <small className="oa-mi-long14-status" aria-live="polite">
+        {status}
+      </small>
+    </details>
+  );
+}
 
 const RECEIPT_409_REASONS = new Set([
   "receipt_in_flight",
@@ -98,11 +218,11 @@ function buildFilteredPacket(
   basePacket: MemoryDistillPacket,
   keptItems: PreviewItem[],
 ): MemoryDistillPacket {
-  const keptIndices = new Set(
-    keptItems
-      .map((i) => i.signalIndex)
-      .filter((n): n is number => typeof n === "number"),
-  );
+  const keptIndices = new Set<number>();
+  for (const item of keptItems) {
+    if (!item.signalIndices) continue;
+    for (const idx of item.signalIndices) keptIndices.add(idx);
+  }
   return {
     ...basePacket,
     signals: basePacket.signals.filter((_, idx) => keptIndices.has(idx)),
@@ -144,6 +264,7 @@ export function MemoryImportFlow() {
   const [maskedPasteText, setMaskedPasteText] = useState("");
   const [previewItems, setPreviewItems] = useState<PreviewItem[]>([]);
   const [excludedItems, setExcludedItems] = useState<PreviewItem[]>([]);
+  const [exportStats, setExportStats] = useState<ExportStats | null>(null);
   const [readyCount, setReadyCount] = useState(0);
 
   // Idempotent receipt tracking
@@ -200,14 +321,18 @@ export function MemoryImportFlow() {
     }
     setPasteMode(true);
     setSourcePacket(null);
+    setExportStats(null);
     setMaskedPasteText(masked.text);
     setExcludedItems([]);
+    const parts = splitSourceParts(masked.text);
     setPreviewItems([
       {
         id: "paste-0",
+        title: summarizeTitle(masked.text, "Pasted summary"),
         source: `${channel} · Pasted summary`,
         quote: masked.text,
         masked: redactionCount > 0,
+        excerptCount: parts.length,
       },
     ]);
     if (redactionCount > 0) {
@@ -260,20 +385,47 @@ export function MemoryImportFlow() {
         return;
       }
 
-      const items: PreviewItem[] = parsed.packet.signals.map((sig, idx) => ({
-        id: `sig-${idx}`,
-        source:
+      const items: PreviewItem[] = [];
+      for (let idx = 0; idx < parsed.packet.signals.length; idx++) {
+        const sig = parsed.packet.signals[idx];
+        if (!sig) continue;
+        const sourceLabel =
           sig.harnesses && sig.harnesses.length > 0
             ? sig.harnesses.join(", ")
-            : parsed.provider,
-        quote: sig.text,
-        ...(sig.project ? { project: sig.project } : {}),
-        masked: parsed.packet.redaction.count > 0,
-        signalIndex: idx,
-      }));
+            : parsed.provider;
+        const prev = items[items.length - 1];
+        if (
+          sig.kind === "rule" &&
+          prev?.isRuleGroup &&
+          prev.source === sourceLabel &&
+          prev.project === sig.project &&
+          prev.signalIndices
+        ) {
+          prev.quote = `${prev.quote}\n\n${sig.text}`;
+          prev.signalIndices.push(idx);
+          prev.excerptCount = prev.signalIndices.length;
+        } else {
+          const parts = splitSourceParts(sig.text);
+          items.push({
+            id: `sig-${idx}`,
+            title: summarizeTitle(sig.text, sourceLabel),
+            source: sourceLabel,
+            quote: sig.text,
+            ...(sig.project ? { project: sig.project } : {}),
+            masked: parsed.packet.redaction.count > 0,
+            signalIndices: [idx],
+            isRuleGroup: sig.kind === "rule",
+            excerptCount: parts.length,
+          });
+        }
+      }
 
       setPasteMode(false);
       setSourcePacket(parsed.packet);
+      setExportStats({
+        conversationsParsed: parsed.stats.conversationsParsed,
+        signalsExcluded: parsed.stats.signalsExcluded,
+      });
       setPreviewItems(items);
       setExcludedItems([]);
       setNotice({
@@ -329,6 +481,13 @@ export function MemoryImportFlow() {
       return prev.slice(0, -1);
     });
   }, []);
+
+  const totalSignalCount = pasteMode
+    ? previewItems.reduce((sum, item) => sum + item.excerptCount, 0)
+    : previewItems.reduce(
+        (sum, item) => sum + (item.signalIndices?.length ?? 1),
+        0,
+      );
 
   const serializedBytes = pasteMode
     ? utf8Bytes(previewItems[0]?.quote ?? "")
@@ -392,6 +551,7 @@ export function MemoryImportFlow() {
       setPreviewItems([]);
       setExcludedItems([]);
       setSourcePacket(null);
+      setExportStats(null);
       setSummaryText("");
       setMaskedPasteText("");
       setReadyCount(out.pending);
@@ -871,7 +1031,8 @@ export function MemoryImportFlow() {
             </div>
             <h1>Review what leaves this device</h1>
             <p className="oa-mi-lead">
-              One packet to {host}.{" "}
+              Only the selected excerpts and their labels will be sent to {host}
+              .{" "}
               {hosted
                 ? "Uses your Assistant credits."
                 : "Subject to workspace usage limits."}
@@ -882,12 +1043,28 @@ export function MemoryImportFlow() {
                 {previewItems.length} selected · {excludedItems.length} excluded
               </b>
               <small>
-                {Math.max(1, Math.ceil(serializedBytes / 1024))} /{" "}
-                {Math.round(MEMORY_PACKET_MAX_BYTES / 1024)} KiB
+                About{" "}
+                {previewItems.length === 0
+                  ? 0
+                  : Math.max(1, Math.ceil(serializedBytes / 1024))}{" "}
+                / {Math.round(MEMORY_PACKET_MAX_BYTES / 1024)} KiB
               </small>
             </div>
 
-            {previewItems.map((item) => (
+            {!pasteMode && exportStats && (
+              <p className="oa-mi-cap">
+                {exportStats.conversationsParsed}{" "}
+                {exportStats.conversationsParsed === 1
+                  ? "conversation"
+                  : "conversations"}{" "}
+                scanned · Balanced across selected sources
+                {exportStats.signalsExcluded > 0
+                  ? ` · ${exportStats.signalsExcluded} trimmed to fit`
+                  : ""}
+              </p>
+            )}
+
+            {previewItems.map((item, idx) => (
               <blockquote key={item.id} className="oa-mi-quote">
                 <div className="oa-mi-excerpt-head">
                   <small>
@@ -905,7 +1082,11 @@ export function MemoryImportFlow() {
                     Remove
                   </button>
                 </div>
-                {item.quote}
+                {item.excerptCount > 1 ? (
+                  <LongSourceDisclosure item={item} defaultOpen={idx === 0} />
+                ) : (
+                  item.quote
+                )}
               </blockquote>
             ))}
 
@@ -921,7 +1102,7 @@ export function MemoryImportFlow() {
 
             <p className="oa-mi-cap">
               {previewItems.length > 0
-                ? "Check for details masking missed. Only the excerpts and labels above will be sent."
+                ? "Check for sensitive details before sending. You'll review each suggestion before saving it."
                 : "Nothing selected. Nothing will be sent or charged."}
             </p>
 
@@ -938,13 +1119,13 @@ export function MemoryImportFlow() {
                 className="oa-mi-btn is-primary"
                 disabled={
                   previewItems.length === 0 ||
-                  previewItems.length > MEMORY_PACKET_MAX_SIGNALS ||
+                  totalSignalCount > MEMORY_PACKET_MAX_SIGNALS ||
                   serializedBytes > MEMORY_PACKET_MAX_BYTES ||
                   distillMut.isPending
                 }
                 onClick={() => void handleSendOnePacket()}
               >
-                Send one packet
+                Suggest memories
               </button>
             </div>
           </>

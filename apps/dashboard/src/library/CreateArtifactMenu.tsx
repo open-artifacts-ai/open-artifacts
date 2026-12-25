@@ -4,6 +4,7 @@
 // - Thread S8cHEBtsNa6jTysa: upload_and_folder -> Upload files + New folder below hairline divider
 import {
   type AccessChangePreview,
+  CAPTURE_MEETINGS_FLAG,
   CAPTURE_URL_FLAG,
   PublishResultSchema,
   R,
@@ -22,7 +23,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Link2, Palette } from "lucide-react";
+import { CalendarDays, Link2, Palette } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -42,6 +43,7 @@ import {
 } from "../api/folders";
 import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
+import { openMeetingCapture } from "../capture/meetingCaptureStore";
 import { openUrlCapture } from "../capture/store";
 import {
   AccessPreviewBox,
@@ -441,6 +443,7 @@ type MenuItemDef = {
     | "slides"
     | "design"
     | "capture-url"
+    | "meeting"
     | "upload"
     | "folder"
     | "browse-examples";
@@ -803,10 +806,13 @@ function useCreateArtifactItems(
     props.docs,
   ]);
 
+  const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
+
   const captureItems = useMemo<MenuItemDef[]>(() => {
-    if (!canCreateArtifacts || !captureUrlEnabled) return [];
-    return [
-      {
+    if (!canCreateArtifacts) return [];
+    const list: MenuItemDef[] = [];
+    if (captureUrlEnabled) {
+      list.push({
         id: "capture-url",
         group: "capture",
         iconClass: "doc",
@@ -823,9 +829,29 @@ function useCreateArtifactItems(
           onSelectClose();
           openUrlCapture();
         },
-      },
-    ];
-  }, [canCreateArtifacts, captureUrlEnabled, onSelectClose]);
+      });
+    }
+    if (meetingsCaptureEnabled) {
+      list.push({
+        id: "meeting",
+        group: "capture",
+        iconClass: "doc",
+        icon: <CalendarDays size={15} strokeWidth={1.75} aria-hidden="true" />,
+        name: "Meeting transcript",
+        hint: "Paste text or import a transcript",
+        onSelect: () => {
+          onSelectClose();
+          openMeetingCapture();
+        },
+      });
+    }
+    return list;
+  }, [
+    canCreateArtifacts,
+    captureUrlEnabled,
+    meetingsCaptureEnabled,
+    onSelectClose,
+  ]);
 
   const secondaryItems = useMemo<MenuItemDef[]>(() => {
     const list: MenuItemDef[] = [];

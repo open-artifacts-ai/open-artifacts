@@ -14,12 +14,16 @@ import {
   createQuickCaptureShortcutController,
   DEEP_LINK_SCHEME,
   decideNavigation,
+  decideWindowOpen,
   type GlobalShortcutLike,
   type HardenedWebPreferences,
+  isServerPartition,
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
+  partitionForInstanceOrigin,
   readClipboardCapture,
+  type WindowOpenDisposition,
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
@@ -33,7 +37,10 @@ import { buildInPageArtifactJumpScript } from "./artifact-tab-match.ts";
 import { desktopProxyEntry } from "./bus-launcher.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
 import { createConnectorEngine } from "./connector-engine.ts";
-import { connectorClipboardText } from "./connector-executor.ts";
+import {
+  connectorClipboardText,
+  detectConnectors,
+} from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
 import type { FeedFailure } from "./desktop-feed.ts";
 import { logDesktop } from "./desktop-logs.ts";
@@ -50,6 +57,7 @@ import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
 import { desktopUpdater, signedUpdater } from "./desktop-updater.ts";
 import { createFindBar } from "./find-bar.ts";
 import { guidedApps } from "./guided-apps.ts";
+import { createFileInstanceRegistryStore } from "./instance-registry.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import { type NativeFailure, notifyNative } from "./native-notification.ts";
@@ -115,6 +123,11 @@ export interface ElectronSessionLike {
   };
   fetch?(url: string, init: RequestInit): Promise<Response>;
   cookies?: ElectronCookiesLike;
+  clearStorageData?(opts?: {
+    storages?: string[];
+    origin?: string;
+  }): Promise<void>;
+  clearCache?(): Promise<void>;
   setPermissionRequestHandler?(
     handler: (
       webContents: unknown,
@@ -506,6 +519,49 @@ export function registerDesktopSchemes(
   ]);
 }
 
+/**
+ * Resolves the isolated Electron session for a specific canonical instance origin (#4283).
+ */
+export function partitionSessionForOrigin(
+  electron: Pick<ElectronModuleLike, "session">,
+  origin: string,
+  opts: { allowDevHttp?: boolean } = {},
+): {
+  partition: `persist:oa-${string}`;
+  session: ElectronSessionLike | undefined;
+} {
+  const partition = partitionForInstanceOrigin(origin, opts);
+  return {
+    partition,
+    session: electron.session?.fromPartition(partition),
+  };
+}
+
+/**
+ * Clears cookies, caches, localStorage, and IndexedDB (`y-indexeddb` drafts) strictly
+ * for a single instance's isolated partition (#4283). Never affects other instances.
+ */
+export async function clearInstancePartitionData(
+  electron: Pick<ElectronModuleLike, "session">,
+  origin: string,
+  opts: { allowDevHttp?: boolean } = {},
+): Promise<`persist:oa-${string}`> {
+  const { partition, session } = partitionSessionForOrigin(
+    electron,
+    origin,
+    opts,
+  );
+  if (session?.clearStorageData) {
+    // Omit `storages` filter so Chromium clears ALL site storage including OPFS,
+    // cookies, localStorage, IndexedDB (`y-indexeddb`), CacheStorage, and Service Workers.
+    await session.clearStorageData();
+  }
+  if (session?.clearCache) {
+    await session.clearCache();
+  }
+  return partition;
+}
+
 export function createFileTokenStore(tokenDir: string): EncryptedTokenStore {
   mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
   const keyPath = (key: string) =>
@@ -555,6 +611,9 @@ export function createFileInstanceConfigStore(
         JSON.stringify({ instanceOrigin: normalized }),
         { mode: 0o600 },
       );
+    },
+    clearInstanceOrigin() {
+      if (existsSync(configPath)) unlinkSync(configPath);
     },
   };
 }
@@ -1271,6 +1330,118 @@ export async function bootElectronDesktop(
     join(userDataDir, "instance-origin.json"),
     { allowDevHttp },
   );
+  const connectorEnv = {
+    homeDir,
+    appData: process.env.APPDATA,
+    localAppData: process.env.LOCALAPPDATA,
+    path: process.env.PATH,
+  };
+  const instanceRegistryStore = createFileInstanceRegistryStore({
+    registryPath: join(userDataDir, "instances.json"),
+    legacyConfigPath: join(userDataDir, "instance-origin.json"),
+    allowDevHttp,
+    readLegacyConnectedConnectors: () => {
+      const legacyOrigin = instanceConfigStore.getInstanceOrigin();
+      if (!legacyOrigin) return [];
+      const desktopEntry = desktopProxyEntry(busHome, legacyOrigin, platform);
+      return detectConnectors({
+        env: connectorEnv,
+        platform,
+        desktopEntry,
+        mcpUrl: `${legacyOrigin}/mcp`,
+        applicationsDir: isPackaged
+          ? undefined
+          : process.env.OA_DESKTOP_APPLICATIONS_DIR,
+      })
+        .filter(
+          (row) =>
+            row.status === "connected" ||
+            row.status === "settings_added" ||
+            row.desktopManaged === true,
+        )
+        .map((row) => row.id);
+    },
+  });
+  const initialRegistryState = instanceRegistryStore.load();
+  const legacyMigratedOrigin =
+    instanceRegistryStore.didMigrateLegacy?.() === true
+      ? (initialRegistryState.instances[0]?.origin ?? null)
+      : null;
+  const sessionForOrigin = (origin: string): ElectronSessionLike | undefined =>
+    partitionSessionForOrigin(electron, origin, { allowDevHttp }).session;
+  const secondaryWindows = new Map<
+    string,
+    Set<InstanceType<typeof BrowserWindow>>
+  >();
+  const closeSecondaryWindowsForInstance = (instanceId: string) => {
+    const set = secondaryWindows.get(instanceId);
+    if (!set) return;
+    secondaryWindows.delete(instanceId);
+    for (const win of set) {
+      win.destroy?.();
+    }
+  };
+  const clearSessionCookiesForOrigin = async (
+    origin: string,
+    partition?: `persist:oa-${string}`,
+  ) => {
+    const normalizedOrigin = origin.replace(/\/$/, "");
+    const targetUrl = `${normalizedOrigin}/`;
+    const targetSession = partition
+      ? electron.session?.fromPartition(partition)
+      : sessionForOrigin(normalizedOrigin);
+    const cookies = targetSession?.cookies;
+    if (cookies) {
+      // Best-effort server-side session revocation before clearing local cookies.
+      try {
+        const existing = (await cookies.get?.({ url: targetUrl })) ?? [];
+        const sessionCookies = existing.filter((c) =>
+          (SESSION_COOKIE_NAMES as readonly string[]).includes(c.name),
+        );
+        if (sessionCookies.length > 0) {
+          const cookieHeader = sessionCookies
+            .map((c) => `${c.name}=${c.value}`)
+            .join("; ");
+          const controller = new AbortController();
+          const timer = setTimeout(
+            () => controller.abort("logout_timeout"),
+            LOGOUT_TIMEOUT_MS,
+          );
+          try {
+            await fetchImpl(`${normalizedOrigin}/auth/logout`, {
+              method: "POST",
+              redirect: "error",
+              headers: {
+                Cookie: cookieHeader,
+                Origin: normalizedOrigin,
+                "Sec-Fetch-Site": "same-origin",
+                "X-OA-Request": "1",
+              },
+              signal: controller.signal,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      } catch {
+        // Offline / unreachable workspace: still clear local Chromium cookies below.
+      }
+      for (const name of SESSION_COOKIE_NAMES) {
+        await cookies.remove(targetUrl, name).catch(() => {});
+      }
+    }
+    // Also clean any residual legacy cookies from the shared partition if this
+    // origin was migrated from a pre-multi-instance release.
+    if (legacyMigratedOrigin === normalizedOrigin) {
+      const legacyCookies =
+        electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
+      if (legacyCookies && legacyCookies !== cookies) {
+        for (const name of SESSION_COOKIE_NAMES) {
+          await legacyCookies.remove(targetUrl, name).catch(() => {});
+        }
+      }
+    }
+  };
   function forChrome<T extends { configPath: string | null }>(item: T) {
     if (!item.configPath) return item;
     const path = relative(homeDir, item.configPath);
@@ -1283,9 +1454,8 @@ export async function bootElectronDesktop(
     };
   }
   async function readLiveAgents(origin: string) {
-    const response = await electron.session
-      ?.fromPartition(PARTITION_SERVERS)
-      .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
+    const response = await sessionForOrigin(origin)
+      ?.fetch?.(new URL("/api/v1/bus/agents", origin).href, {
         credentials: "include",
         redirect: "error",
         signal: AbortSignal.timeout(10000),
@@ -1303,16 +1473,13 @@ export async function bootElectronDesktop(
   );
   const connectors = createConnectorEngine({
     ensureMemory: memory.ensure,
-    env: {
-      homeDir,
-      appData: process.env.APPDATA,
-      localAppData: process.env.LOCALAPPDATA,
-      path: process.env.PATH,
-    },
+    env: connectorEnv,
     platform,
     resources: resourcesDir,
     bus: busSupervisor,
-    origin: () => instanceConfigStore.getInstanceOrigin(),
+    origin: () =>
+      instanceRegistryStore.getInstanceOrigin() ??
+      instanceConfigStore.getInstanceOrigin(),
     runtime: () => runtimeRef,
     applicationsDir: isPackaged
       ? undefined
@@ -1339,9 +1506,13 @@ export async function bootElectronDesktop(
   // Electron has one listener per session event. Keep only the pending
   // main document for each view and grant nothing until it commits.
   const pendingPolicies = new WeakMap<object, { url: string; csp: string }>();
-  const servers = electron.session?.fromPartition(PARTITION_SERVERS);
-  if (servers)
-    guardContentPermissions(servers, (wc) => {
+  const guardedServerSessions = new WeakSet<ElectronSessionLike>();
+  const ensureServerSessionGuarded = (
+    targetSession: ElectronSessionLike | undefined,
+  ): void => {
+    if (!targetSession || guardedServerSessions.has(targetSession)) return;
+    guardedServerSessions.add(targetSession);
+    guardContentPermissions(targetSession, (wc) => {
       const contents = wc as InstanceType<
         ElectronModuleLike["WebContentsView"]
       >["webContents"];
@@ -1349,24 +1520,27 @@ export async function bootElectronDesktop(
         ? contents.mainFrame.origin
         : undefined;
     });
+    targetSession.webRequest?.onResponseStarted(
+      ({ webContents, resourceType, statusCode, url, responseHeaders }) => {
+        if (!webContents || resourceType !== "mainFrame") return;
+        pendingPolicies.delete(webContents);
+        if (statusCode < 200 || statusCode >= 300) return;
+        const policies = Object.entries(responseHeaders ?? {})
+          .filter(([name]) => name.toLowerCase() === "content-security-policy")
+          .flatMap(([, values]) => values);
+        if (policies.length === 1) {
+          pendingPolicies.set(webContents, {
+            url: url.split("#")[0],
+            csp: policies[0],
+          });
+        }
+      },
+    );
+  };
+  const servers = electron.session?.fromPartition(PARTITION_SERVERS);
+  ensureServerSessionGuarded(servers);
   const localPages = electron.session?.fromPartition(PARTITION_LOCAL_PAGES);
   if (localPages) guardContentPermissions(localPages);
-  servers?.webRequest?.onResponseStarted(
-    ({ webContents, resourceType, statusCode, url, responseHeaders }) => {
-      if (!webContents || resourceType !== "mainFrame") return;
-      pendingPolicies.delete(webContents);
-      if (statusCode < 200 || statusCode >= 300) return;
-      const policies = Object.entries(responseHeaders ?? {})
-        .filter(([name]) => name.toLowerCase() === "content-security-policy")
-        .flatMap(([, values]) => values);
-      if (policies.length === 1) {
-        pendingPolicies.set(webContents, {
-          url: url.split("#")[0],
-          csp: policies[0],
-        });
-      }
-    },
-  );
 
   const sourcePath = join(here, "workspace.js");
   const source = existsSync(sourcePath) ? readFileSync(sourcePath, "utf8") : "";
@@ -1490,6 +1664,136 @@ export async function bootElectronDesktop(
     ipcMain,
     expectedSender: mainWindow.webContents,
     instanceConfigStore,
+    instanceRegistryStore,
+    onClearInstancePartitionData: async (origin) => {
+      await clearInstancePartitionData(electron, origin, { allowDevHttp });
+      const normalizedOrigin = origin.replace(/\/$/, "");
+      if (legacyMigratedOrigin === normalizedOrigin) {
+        await electron.session
+          ?.fromPartition(PARTITION_SERVERS)
+          ?.clearStorageData?.({ origin: normalizedOrigin })
+          .catch(() => {});
+      }
+    },
+    onClearInstanceCookies: async (origin, partition) => {
+      await clearSessionCookiesForOrigin(origin, partition);
+    },
+    onOpenInstanceWindow: async (instance, partition) => {
+      ensureServerSessionGuarded(electron.session?.fromPartition(partition));
+      const host = new URL(instance.origin).host;
+      const win = new BrowserWindow({
+        ...hiddenWindow,
+        ...initialWindowBounds(electron.screen?.getPrimaryDisplay().workArea),
+        title: `${instance.label} (${host})`,
+        autoHideMenuBar: true,
+        webPreferences: {
+          ...webPreferencesForZone("server", {
+            instanceOrigin: instance.origin,
+            allowDevHttp,
+          }),
+          ...testRendering,
+        },
+      });
+      let contentOrigins: string[] = [];
+      win.webContents.on?.("did-navigate", (_, committed) => {
+        const policy = pendingPolicies.get(win.webContents);
+        pendingPolicies.delete(win.webContents);
+        const committedUrl = String(committed ?? "");
+        contentOrigins =
+          committedUrl &&
+          policy?.url === committedUrl.split("#")[0] &&
+          URL.parse(committedUrl)?.origin === instance.origin
+            ? contentOriginsFromCsp(policy.csp, { allowDevHttp })
+            : [];
+      });
+      const guardSecondary = (event: unknown, isRedirect: boolean) => {
+        const nav = event as FrameNavigation;
+        const decision = decideNavigation({
+          sourceZone: "server",
+          targetUrl: nav.url,
+          allowedInstanceOrigins: [instance.origin],
+          allowedContentOrigins: contentOrigins,
+          allowDevHttp,
+          isMainFrame: nav.isMainFrame,
+          isRedirect,
+        });
+        if (decision.action === "allow") return;
+        nav.preventDefault();
+        if (decision.action === "open-external") {
+          void shell.openExternal(decision.url);
+        }
+      };
+      win.webContents.on?.("will-navigate", (event, url) =>
+        guardSecondary(
+          {
+            preventDefault: () =>
+              (event as { preventDefault(): void }).preventDefault(),
+            url: String(url),
+            isMainFrame: true,
+          },
+          false,
+        ),
+      );
+      win.webContents.on?.("will-redirect", (event) =>
+        guardSecondary(event, true),
+      );
+      win.webContents.on?.("will-frame-navigate", (event) =>
+        guardSecondary(event, false),
+      );
+      win.webContents.setWindowOpenHandler?.((details) => {
+        const decision = decideWindowOpen({
+          targetUrl: details.url,
+          allowDevHttp,
+          disposition: details.disposition as WindowOpenDisposition | undefined,
+        });
+        if (decision.action === "open-external") {
+          void shell.openExternal(decision.url);
+        }
+        return { action: "deny" };
+      });
+      const bucket =
+        secondaryWindows.get(instance.instanceId) ??
+        new Set<InstanceType<typeof BrowserWindow>>();
+      bucket.add(win);
+      secondaryWindows.set(instance.instanceId, bucket);
+      win.on("closed", () => {
+        const set = secondaryWindows.get(instance.instanceId);
+        set?.delete(win);
+        if (set && set.size === 0) {
+          secondaryWindows.delete(instance.instanceId);
+        }
+      });
+      try {
+        await win.loadURL(`${instance.origin}/`);
+        if (!headless) {
+          win.show();
+          win.focus();
+        }
+        return { ok: true };
+      } catch (error) {
+        bucket.delete(win);
+        if (bucket.size === 0) secondaryWindows.delete(instance.instanceId);
+        win.destroy?.();
+        throw error;
+      }
+    },
+    onCloseInstanceWindows: (instanceId) => {
+      closeSecondaryWindowsForInstance(instanceId);
+    },
+    onApplyConnectorGrants: async (
+      connectorId,
+      targetInstances,
+      allInstances,
+    ) => {
+      const grantedIds = new Set(targetInstances.map((i) => i.instanceId));
+      const grantedOrigins = targetInstances
+        .filter((i) => i.status === "connected")
+        .map((i) => i.origin);
+      const revokedOrigins = allInstances
+        .filter((i) => !grantedIds.has(i.instanceId))
+        .map((i) => i.origin);
+      return connectors.syncGrants(connectorId, grantedOrigins, revokedOrigins);
+    },
     windowHost: {
       setTheme: (preference) => themeController.set(preference),
       settingsSlot(sender, rect) {
@@ -1554,6 +1858,11 @@ export async function bootElectronDesktop(
       },
     },
     createView: (prefs): HostWebContentsViewAdapter => {
+      if (prefs.partition && isServerPartition(prefs.partition)) {
+        ensureServerSessionGuarded(
+          electron.session?.fromPartition(prefs.partition),
+        );
+      }
       const view = new WebContentsView({
         webPreferences: { ...prefs, ...testRendering },
       });
@@ -1652,7 +1961,10 @@ export async function bootElectronDesktop(
           minHeight: 540,
           autoHideMenuBar: true,
           webPreferences: {
-            ...webPreferencesForZone("server"),
+            ...webPreferencesForZone("server", {
+              instanceOrigin: new URL(url).origin,
+              allowDevHttp,
+            }),
             ...testRendering,
           },
         });
@@ -1814,8 +2126,9 @@ export async function bootElectronDesktop(
             }
           : undefined,
         onBlocked: (handler) => wc.on("will-prevent-unload", handler),
-        workspaceContents:
-          prefs.partition === PARTITION_SERVERS ? view.webContents : undefined,
+        workspaceContents: isServerPartition(prefs.partition)
+          ? view.webContents
+          : undefined,
         captureBackdrop: async () =>
           (await view.webContents.capturePage?.())?.toDataURL(),
         onReady: (handler) => view.webContents.on("dom-ready", handler),
@@ -2132,65 +2445,58 @@ export async function bootElectronDesktop(
       }
     },
     hasWebSession: async (origin) => {
-      const cookies =
-        electron.session?.fromPartition(PARTITION_SERVERS).cookies;
-      const name = origin.startsWith("https:")
+      const normalizedOrigin = origin.replace(/\/$/, "");
+      const targetUrl = `${normalizedOrigin}/`;
+      const name = normalizedOrigin.startsWith("https:")
         ? "__Host-oa_session"
         : "oa_session";
-      const stored = await cookies?.get?.({ url: `${origin}/`, name });
-      return (
-        stored?.some((c) => c.name === name && c.value.length > 0) ?? false
-      );
+      const targetSession = sessionForOrigin(normalizedOrigin);
+      const stored = await targetSession?.cookies?.get?.({
+        url: targetUrl,
+        name,
+      });
+      if (stored?.some((c) => c.name === name && c.value.length > 0)) {
+        return true;
+      }
+      // One-time upgrade migration: if the user's legacy session cookie lives
+      // in PARTITION_SERVERS, copy it to this instance's isolated partition
+      // and clear the legacy copy so future sign-out/removal wipes cleanly.
+      if (legacyMigratedOrigin === normalizedOrigin) {
+        const legacyCookies =
+          electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
+        const legacyStored = await legacyCookies?.get?.({
+          url: targetUrl,
+          name,
+        });
+        const match = legacyStored?.find(
+          (c) => c.name === name && c.value.length > 0,
+        );
+        if (match && targetSession?.cookies) {
+          await installWebSessionCookie(
+            targetSession.cookies,
+            normalizedOrigin,
+            {
+              name,
+              value: match.value,
+              path: "/",
+              httpOnly: true,
+              secure: normalizedOrigin.startsWith("https:"),
+              sameSite: "lax",
+            },
+          );
+          await legacyCookies?.remove(targetUrl, name).catch(() => {});
+          return true;
+        }
+      }
+      return false;
     },
     onInstallSessionCookie: async (origin, cookie) => {
-      const cookies =
-        electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
+      const cookies = sessionForOrigin(origin)?.cookies;
       if (!cookies) throw new Error("Workspace cookie storage is unavailable");
       await installWebSessionCookie(cookies, origin, cookie);
     },
     onClearSessionCookies: async (origin) => {
-      const cookies =
-        electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
-      if (!cookies) return;
-      const normalizedOrigin = origin.replace(/\/$/, "");
-      const targetUrl = `${normalizedOrigin}/`;
-      // Best-effort server-side session revocation before clearing the local cookie.
-      try {
-        const existing = (await cookies.get?.({ url: targetUrl })) ?? [];
-        const sessionCookies = existing.filter((c) =>
-          (SESSION_COOKIE_NAMES as readonly string[]).includes(c.name),
-        );
-        if (sessionCookies.length > 0) {
-          const cookieHeader = sessionCookies
-            .map((c) => `${c.name}=${c.value}`)
-            .join("; ");
-          const controller = new AbortController();
-          const timer = setTimeout(
-            () => controller.abort("logout_timeout"),
-            LOGOUT_TIMEOUT_MS,
-          );
-          try {
-            await fetchImpl(`${normalizedOrigin}/auth/logout`, {
-              method: "POST",
-              redirect: "error",
-              headers: {
-                Cookie: cookieHeader,
-                Origin: normalizedOrigin,
-                "Sec-Fetch-Site": "same-origin",
-                "X-OA-Request": "1",
-              },
-              signal: controller.signal,
-            });
-          } finally {
-            clearTimeout(timer);
-          }
-        }
-      } catch {
-        // Offline / unreachable workspace: still clear local Chromium cookies below.
-      }
-      for (const name of SESSION_COOKIE_NAMES) {
-        await cookies.remove(targetUrl, name).catch(() => {});
-      }
+      await clearSessionCookiesForOrigin(origin);
     },
     guidedApps: () => guidedApps(homeDir, process.env, platform),
     detectConnectorsFn: async (refresh) =>
@@ -2297,6 +2603,9 @@ export async function bootElectronDesktop(
     if (tray && !trayDestroyed) {
       trayDestroyed = true;
       tray.destroy();
+    }
+    for (const id of [...secondaryWindows.keys()]) {
+      closeSecondaryWindowsForInstance(id);
     }
     runtime.stop();
   });

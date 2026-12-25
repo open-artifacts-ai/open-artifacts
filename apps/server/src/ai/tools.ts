@@ -63,6 +63,7 @@ import {
   checkSliceArgs,
   INLINE_TEXT_BYTES,
   notSliceable,
+  SLICE_TEXT_BYTES,
   sliceText,
   type TextSlice,
   wantsSlice,
@@ -954,7 +955,8 @@ export async function executeHostedAiTool(
           if (
             text === null &&
             TEXT_TYPE.test(file.contentType) &&
-            file.size <= INLINE_TEXT_BYTES
+            file.size <=
+              (wantsSlice(input) ? SLICE_TEXT_BYTES : INLINE_TEXT_BYTES)
           )
             text = await (
               await readVersionFile(ctx.env, ctx.caller, input.id, v, path)
@@ -967,7 +969,7 @@ export async function executeHostedAiTool(
               { id: input.id, version: v, path },
               input,
             );
-          else if (wantsSlice(input)) throw notSliceable();
+          else if (wantsSlice(input)) throw notSliceable(false);
         }
         return {
           ok: true,

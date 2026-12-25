@@ -14,7 +14,11 @@ export const FIRST_CHAT_PROMPT =
   "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.";
 
 export const CONNECTOR_DOCS_URL =
-  "https://open-artifacts.com/docs/claude-and-chatgpt/";
+  "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps";
+export const CLAUDE_WEB_CONNECTOR_DOCS_URL =
+  "https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-web";
+export const CHATGPT_CONNECTOR_DOCS_URL =
+  "https://docs.open-artifacts.com/getting-started/connect-your-agents#chatgpt";
 
 /** Claude Desktop terracotta sparkle brand mark (matches the real app icon). */
 function IconClaudeSpark({ size = 15 }: { size?: number }) {
@@ -688,7 +692,7 @@ export function VisualAppPicker({
             No install required. Note: regular chats do not auto-reply to
             @comments (ask Claude to check comments when needed).{" "}
             <a
-              href={CONNECTOR_DOCS_URL}
+              href={CLAUDE_WEB_CONNECTOR_DOCS_URL}
               target="_blank"
               rel="noopener"
               className="text-[var(--oa-accent-fg)] underline"
@@ -741,7 +745,7 @@ export function VisualAppPicker({
           <p className="vo-note-line">
             Some ChatGPT plans allow reading pages only.{" "}
             <a
-              href={CONNECTOR_DOCS_URL}
+              href={CHATGPT_CONNECTOR_DOCS_URL}
               target="_blank"
               rel="noopener"
               className="text-[var(--oa-accent-fg)] underline"

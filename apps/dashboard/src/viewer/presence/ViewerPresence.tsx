@@ -122,7 +122,7 @@ function FaceGroup({ viewers, total, ...scope }: ViewerRoster & Scope) {
             aria-expanded={expanded(v.key)}
             {...popup.trigger(roster, { kind: "card", key: v.key })}
           >
-            <ViewerFace viewer={v} />
+            <ViewerFace viewer={v} size={24} />
           </button>
         );
       })}
@@ -135,7 +135,9 @@ function FaceGroup({ viewers, total, ...scope }: ViewerRoster & Scope) {
           aria-expanded={expanded("more")}
           {...popup.trigger(roster)}
         >
-          +{extra}
+          <span className="vp-plus-face" aria-hidden="true">
+            +{extra}
+          </span>
         </button>
       )}
       {popup.render(

@@ -221,7 +221,7 @@ it("Plan and billing: links to how to leave hosted, in a new tab (#2108)", async
   });
   expect(link).toHaveAttribute(
     "href",
-    "https://open-artifacts.com/docs/hosted/",
+    "https://docs.open-artifacts.com/technical-details/hosted",
   );
   expect(link).toHaveAttribute("target", "_blank");
   expect(link).toHaveAttribute("rel", "noopener");

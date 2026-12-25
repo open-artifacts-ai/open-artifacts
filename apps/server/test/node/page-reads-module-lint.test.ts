@@ -299,6 +299,8 @@ const API = [
   "publishCapturedAttachment",
   "publishCapturedPdf",
   "resolvePrivateCaptureFolder",
+  "publishMeetingMarkdown",
+  "resolveMeetingFolder",
   "purgeFolders",
   "purgeSealed",
   "putFolderShare",

@@ -25,6 +25,6 @@ describe("move-from-claude.md (#4263, #1972)", () => {
   it("is linked from the Claude setup doc and pointed to by llms.txt", () => {
     expect(setup).toContain("](/docs/move-from-claude/)");
     expect(llms).toContain("/skill/import.md");
-    expect(llms).toContain("/docs/move-from-claude.md");
+    expect(llms).toContain('docsUrl("move-from-claude", { md: true })');
   });
 });

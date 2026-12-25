@@ -145,7 +145,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "mobile.native_actions": false,
       "viewer.permission_requests": false,
       "app.command_palette": false,
-      "app.stale_tab_reload": false,
       "dashboard.auto_reload": false,
       "billing.referral_invites": false,
       "billing.grandfathered_pricing": false,
@@ -166,6 +165,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "search.semantic_library": false,
       "capture.email": false,
       "capture.url": false,
+      "capture.meetings": false,
       "knowledge.graph": false,
     });
   });
@@ -743,7 +743,6 @@ describe("GET /api/v1/me flags payload", () => {
       "mobile.native_actions": false,
       "viewer.permission_requests": false,
       "app.command_palette": false,
-      "app.stale_tab_reload": false,
       "dashboard.auto_reload": false,
       "billing.referral_invites": false,
       "billing.grandfathered_pricing": false,
@@ -764,6 +763,7 @@ describe("GET /api/v1/me flags payload", () => {
       "search.semantic_library": false,
       "capture.email": false,
       "capture.url": false,
+      "capture.meetings": false,
       "knowledge.graph": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.

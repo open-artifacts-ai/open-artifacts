@@ -40,7 +40,8 @@ export const UPGRADE_FLAGS = [
 
 export const REPO = "open-artifacts-ai/open-artifacts";
 export const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
-export const UPGRADE_DOCS = "https://open-artifacts.com/docs/upgrade/";
+export const UPGRADE_DOCS =
+  "https://docs.open-artifacts.com/technical-details/self-hosting-run-it#upgrade";
 
 /**
  * The oa:setup steps that run after the deploy (setup E3/E4): an exit 1 whose
@@ -240,6 +241,6 @@ ${CF_ENV} PROD_NAME=${NAME} TAG="$TAG" bash scripts/ci/prod-migration-guard.sh v
 
 If either check fails, stop and keep the recorded Worker version and bookmark for the operator. Report success only after both checks pass.
 
-If this machine runs the agent bus, you can upgrade it directly by running \`oa-bus upgrade\` (it checks the download against the release proof before installing anything, and runs non-interactively). On a machine without the bus installed yet, follow the "Install the bus" step of \`${T("origin")}/llms.txt\` (see https://open-artifacts.com/docs/agent-bus/). Never run or tell them to run \`npx @open-artifacts/bus\`.
+If this machine runs the agent bus, you can upgrade it directly by running \`oa-bus upgrade\` (it checks the download against the release proof before installing anything, and runs non-interactively). On a machine without the bus installed yet, follow the "Install the bus" step of \`${T("origin")}/llms.txt\` (see https://docs.open-artifacts.com/technical-details/the-bus). Never run or tell them to run \`npx @open-artifacts/bus\`.
 `;
 }

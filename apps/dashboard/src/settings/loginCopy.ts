@@ -74,7 +74,7 @@ export const LOGIN = {
 
 /** Where `--auth-domains` is explained. */
 export const AUTH_DOMAINS_DOC =
-  "https://open-artifacts.com/docs/setup/#setup-flags";
+  "https://docs.open-artifacts.com/technical-details/self-hosting-set-up#setup-flags";
 
 export const DOMAIN_ON = {
   title: (d: string) => `Let anyone at ${d} join?`,

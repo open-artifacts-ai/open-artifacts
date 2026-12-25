@@ -1,5 +1,30 @@
-import { STORAGE_KEYS } from "./constants.ts";
+import { ROOT_FOLDER_SENTINEL, STORAGE_KEYS } from "./constants.ts";
 import { urlArtifactKey, validateInstanceUrl } from "./url.ts";
+
+/**
+ * Normalizes a stored default-folder sentinel (`__root__`) back to `null` for
+ * direct publish API calls where `null` means Library root.
+ */
+export function normalizeStoredFolderId(
+  raw: string | null | undefined,
+): string | null {
+  if (!raw || raw === ROOT_FOLDER_SENTINEL) return null;
+  return raw;
+}
+
+/**
+ * Maps a stored default-folder value to `saveCapture`'s `folderId` parameter:
+ * - `"__root__"` -> `null` (explicit Library root, do not auto-create Captures)
+ * - `null`/`undefined`/`""` -> `undefined` (unset default -> auto-resolve Captures)
+ * - otherwise -> explicit folder ID
+ */
+export function resolveDefaultCaptureFolderId(
+  raw: string | null | undefined,
+): string | null | undefined {
+  if (raw === ROOT_FOLDER_SENTINEL) return null;
+  if (!raw) return undefined;
+  return raw;
+}
 
 export interface StorageLike {
   get(keys: string | string[]): Promise<Record<string, unknown>>;

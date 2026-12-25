@@ -2,10 +2,18 @@
 // isn't done), and a guest's note where a member would publish.
 import { type Me, OnboardingSchema } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { firstName, fiveOf, mySteps } from "../src/api/myOnboarding";
+import { VisualAppPicker } from "../src/settings/VisualOnboarding";
 import { installClock, settle } from "./clock";
 import { calls, installHarness, mountHosted, page } from "./harness";
 
@@ -291,7 +299,7 @@ describe("a member's Library card", () => {
     );
     const link = screen.getByRole("link", { name: "Step-by-step guide" });
     expect(link.getAttribute("href")).toBe(
-      "https://open-artifacts.com/docs/claude-and-chatgpt/",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps",
     );
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
@@ -568,5 +576,38 @@ describe("a guest", () => {
         "Guests can read and comment. To publish, ask an owner to make you a member.",
       ),
     ).toBeTruthy();
+  });
+});
+
+describe("VisualAppPicker connector docs anchors (#5747)", () => {
+  it("links Claude web/mobile to #claude-web and ChatGPT to #chatgpt", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <VisualAppPicker
+          setupLine="Set up Open Artifacts for me: follow https://app.example.com/llms.txt"
+          mcpUrl="https://app.example.com/mcp"
+          initialTab="chat"
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      screen
+        .getByRole("link", { name: "Step-by-step guide" })
+        .getAttribute("href"),
+    ).toBe(
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-web",
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /ChatGPT/i }));
+    expect(
+      screen
+        .getByRole("link", { name: "Step-by-step guide" })
+        .getAttribute("href"),
+    ).toBe(
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#chatgpt",
+    );
   });
 });

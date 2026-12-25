@@ -25,7 +25,8 @@ export type IconName =
   | "history"
   | "theme"
   | "tab"
-  | "search";
+  | "search"
+  | "meeting";
 
 export type PaletteItem = {
   id: string;
@@ -70,6 +71,7 @@ export type PaletteAccess = {
   designEnabled: boolean;
   memoryEnabled: boolean;
   captureUrlEnabled?: boolean;
+  meetingsCaptureEnabled?: boolean;
 };
 
 const FMT_ICON: Partial<Record<Format, IconName>> = {
@@ -163,6 +165,8 @@ export type QuickActionHandlers = {
   upload?: () => void;
   /** #5722: open the URL Quick Capture dialog when `capture.url` is on. */
   captureUrl?: () => void;
+  /** Present only while `capture.meetings` is on. */
+  captureMeeting?: () => void;
   toggleTheme: () => void;
 };
 
@@ -215,6 +219,14 @@ export function quickActionItems(
       "Save from URL",
       "Save an article or PDF privately",
       h.captureUrl,
+    );
+  if (a.canCreateArtifacts && a.meetingsCaptureEnabled && h.captureMeeting)
+    row(
+      "qa-meeting",
+      "meeting",
+      "Meeting transcript",
+      "Paste text or import a transcript",
+      h.captureMeeting,
     );
   if (a.foldersEnabled && a.canCreateFolder && h.newFolder)
     row(

@@ -328,7 +328,8 @@
     "0134_library_search.sql": "additive-reviewed",
     "0135_capture_email.sql": "additive-reviewed",
     "0136_memory_distill_receipts.sql": "additive-reviewed",
-    "0137_knowledge_graph.sql": "additive-reviewed"
+    "0137_knowledge_graph.sql": "additive-reviewed",
+    "0138_drop_bus_send_keys.sql": "non-additive"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -2237,6 +2238,13 @@
         "capture.email"
       ]
     },
+    "POST /api/v1/capture/meeting": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.meetings"
+      ]
+    },
     "POST /api/v1/capture/url": {
       "auth": "user",
       "interactive": true,
@@ -2885,10 +2893,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "app.stale_tab_reload": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "artifacts.agent_actions": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2938,6 +2942,10 @@
       "tier": "internal"
     },
     "capture.email": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "capture.meetings": {
       "defaultEnabled": false,
       "tier": "internal"
     },

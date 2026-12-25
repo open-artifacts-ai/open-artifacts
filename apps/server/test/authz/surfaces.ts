@@ -3504,6 +3504,17 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("ssrf_blocked"),
     },
   },
+  // #5723: 404 to everyone here, as capture.meetings is off (CAPTURE_MEETINGS_OFF_ROUTES).
+  "POST /api/v1/capture/meeting": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: { transcript: "09:14 Maya Chen: Launch on Tuesday." },
+      }),
+      allow: ok(201),
+    },
+  },
   "PATCH /api/v1/ai/github-reads": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
@@ -4537,6 +4548,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/capture/email/rotate", U],
   ["POST /api/v1/capture/url", U],
   ["POST /api/v1/capture/url/preview", U],
+  ["POST /api/v1/capture/meeting", U],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/byok", org("byok.remove"), [200]],

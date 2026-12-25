@@ -225,20 +225,6 @@ async function visit(
   return { page, events, external, scripts, verify };
 }
 
-async function copy(page: Page, selector: string) {
-  await page
-    .locator(selector)
-    .first()
-    .evaluate((element) => {
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      const selection = document.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    });
-  await page.keyboard.press("ControlOrMeta+c");
-}
-
 // A Chromium keepalive request can outlive Playwright's interception on
 // navigation. Exercise pagehide and bfcache restore with the route still live.
 async function pageHide(page: Page) {
@@ -330,9 +316,6 @@ it.each(["unset", "dnt", "gpc"] as const)(
     await page.goto(new URL("/pricing/", site).href);
     await page.locator("#year-offer").click();
     expect(await page.locator(".pp-rate b").first().innerText()).toBe("$50/yr");
-    await page.goto(new URL("/docs/connectors/codex/", site).href);
-    await copy(page, ".prose pre");
-    await page.locator(".prose a").first().click();
     await page.goto(new URL("/terms/", site).href);
     expect(external).toEqual([]);
     expect(scripts.filter((src) => /analytics|posthog/i.test(src))).toEqual([]);
@@ -348,13 +331,21 @@ it("attributes both navs, hero, download, closer and footer links without collec
   const { page, events, verify } = await visit("/");
   const actions = [
     [".hero-top .nav-price", "nav", "pricing"],
-    ["#bar a[href='/docs/get-started/']", "nav", "docs"],
+    [
+      "#bar a[href='https://docs.open-artifacts.com/getting-started/what-is-open-artifacts']",
+      "nav",
+      "docs",
+    ],
     [".hero-top [data-signup]", "nav", "get_started"],
     ["[data-browser]", "hero", "get_started"],
     [".facts a[href='/pricing#self-host']", "download", "self_host"],
     [".facts a[href='/download/']", "download", "download_desktop"],
     ["#get [data-signup]", "closer", "get_started"],
-    ["footer a[href='/docs/get-started/']", "footer", "docs"],
+    [
+      "footer a[href='https://docs.open-artifacts.com/getting-started/what-is-open-artifacts']",
+      "footer",
+      "docs",
+    ],
   ];
   for (const [selector] of actions) {
     await page.locator(selector).evaluate((el: HTMLElement) => el.click());
@@ -495,75 +486,42 @@ it("uses the default host on the existing home, including sign-in and comparison
   await verify();
 });
 
-it.each([
-  ["get-started", "blockquote"],
-  ["desktop", ""],
-  ["connectors/codex", "pre code"],
-  ["connectors/chatgpt", "code"],
-  ["setup", "pre code"],
-])(
-  "only records links and snippet copies in the designated %s guide",
-  async (slug, snippet) => {
-    const path = `/docs/${slug}/`;
-    const { page, events, verify } = await visit(path);
-    const props = { page_path: path };
-    await page.locator(".md-link a").click();
-    await copy(page, ".prose h1");
-    if (snippet) await copy(page, `.prose ${snippet}`);
-    await page.locator(".prose a").first().click();
-    await pageHide(page);
-    await expect.poll(() => events().at(-1)?.event).toBe("$pageleave");
-    const expected =
-      slug === "setup"
-        ? []
-        : [
-            ...(snippet ? [{ event: "docs_snippet_copied", path, props }] : []),
-            { event: "docs_cta_clicked", path, props },
-          ];
-    expect(events().slice(1, -1)).toEqual(expected);
-    await verify();
-  },
-);
-
-it.each([
-  ["/", "launch", "#watch"],
-  ["/docs/get-started/", "setup", ".film .start"],
-])(
-  "counts actual starts, completions and replays on %s",
-  async (path, id, selector) => {
-    const { page, events, verify } = await visit(path);
-    await page.route("**/films/**", (route) => {
-      const url = route.request().url();
-      if (url.endsWith(".vtt"))
-        return route.fulfill({
-          contentType: "text/vtt",
-          body: "WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nExample\n",
-        });
+it("counts actual starts, completions and replays on /", async () => {
+  const path = "/";
+  const id = "launch";
+  const selector = "#watch";
+  const { page, events, verify } = await visit(path);
+  await page.route("**/films/**", (route) => {
+    const url = route.request().url();
+    if (url.endsWith(".vtt"))
       return route.fulfill({
-        path: url.endsWith(".png")
-          ? "public/og.png"
-          : "test-browser/fixtures/blank.mp4",
-        headers: { "Accept-Ranges": "bytes" },
+        contentType: "text/vtt",
+        body: "WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nExample\n",
       });
+    return route.fulfill({
+      path: url.endsWith(".png")
+        ? "public/og.png"
+        : "test-browser/fixtures/blank.mp4",
+      headers: { "Accept-Ranges": "bytes" },
     });
-    await page.locator(selector).click();
-    await page.waitForFunction(
-      () => (document.querySelector("video")?.currentTime ?? 0) > 0,
-    );
-    await page.locator("video").evaluate(async (v: HTMLVideoElement) => {
-      v.pause();
-      await v.play();
-      v.currentTime = v.duration - 0.1;
-    });
-    await page.locator(".end button").click();
-    const props = { video_id: id, page_path: path };
-    await expect
-      .poll(() => events().slice(1))
-      .toEqual([
-        { event: "landing_video_played", path, props },
-        { event: "landing_video_completed", path, props },
-        { event: "landing_video_played", path, props },
-      ]);
-    await verify();
-  },
-);
+  });
+  await page.locator(selector).click();
+  await page.waitForFunction(
+    () => (document.querySelector("video")?.currentTime ?? 0) > 0,
+  );
+  await page.locator("video").evaluate(async (v: HTMLVideoElement) => {
+    v.pause();
+    await v.play();
+    v.currentTime = v.duration - 0.1;
+  });
+  await page.locator(".end button").click();
+  const props = { video_id: id, page_path: path };
+  await expect
+    .poll(() => events().slice(1))
+    .toEqual([
+      { event: "landing_video_played", path, props },
+      { event: "landing_video_completed", path, props },
+      { event: "landing_video_played", path, props },
+    ]);
+  await verify();
+});

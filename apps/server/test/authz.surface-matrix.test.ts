@@ -589,6 +589,16 @@ const CAPTURE_URL_ON = {
   ...E,
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},capture.url=true`,
 };
+/**
+ * With capture.meetings off this answers 404 to everyone (#5723;
+ * meeting-capture.5723.test.ts proves member-only interactive access with it on).
+ */
+const CAPTURE_MEETINGS_OFF = true;
+const CAPTURE_MEETINGS_OFF_ROUTES = new Set(["POST /api/v1/capture/meeting"]);
+const CAPTURE_MEETINGS_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},capture.meetings=true`,
+};
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -814,6 +824,8 @@ const switchedOff = (route: string) => {
   if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
   if (CAPTURE_EMAIL_OFF && CAPTURE_EMAIL_OFF_ROUTES.has(route)) return true;
   if (CAPTURE_URL_OFF && CAPTURE_URL_OFF_ROUTES.has(route)) return true;
+  if (CAPTURE_MEETINGS_OFF && CAPTURE_MEETINGS_OFF_ROUTES.has(route))
+    return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };
@@ -1657,7 +1669,9 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
         ? await fetchAndWait(worker as never, req, CAPTURE_EMAIL_ON)
         : CAPTURE_URL_OFF_ROUTES.has(route)
           ? await fetchAndWait(worker as never, req, CAPTURE_URL_ON)
-          : await io.fetch?.(req);
+          : CAPTURE_MEETINGS_OFF_ROUTES.has(route)
+            ? await fetchAndWait(worker as never, req, CAPTURE_MEETINGS_ON)
+            : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

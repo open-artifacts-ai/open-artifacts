@@ -3,6 +3,7 @@
 // the flag is on; off, none of this renders and no key listener exists.
 
 import {
+  CAPTURE_MEETINGS_FLAG,
   CAPTURE_URL_FLAG,
   type Me,
   PageSchema,
@@ -64,6 +65,7 @@ import {
 } from "./store";
 import "./commandPalette.css";
 import { canUseBus } from "../bus/access";
+import { openMeetingCapture } from "../capture/meetingCaptureStore";
 import { openUrlCapture } from "../capture/store";
 import { usePaletteEnabled } from "../layout/shortcuts";
 
@@ -256,6 +258,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
   const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
+  const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
   const access: PaletteAccess = {
     guest,
     canUseBus: canUseBus(me),
@@ -267,6 +270,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     designEnabled,
     memoryEnabled,
     captureUrlEnabled,
+    meetingsCaptureEnabled,
   };
 
   useEffect(() => {
@@ -403,6 +407,12 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         captureUrl: captureUrlEnabled ? () => openUrlCapture() : undefined,
         newFolder: create.newFolder,
         upload: create.upload,
+        captureMeeting: meetingsCaptureEnabled
+          ? () => {
+              closePalette();
+              openMeetingCapture();
+            }
+          : undefined,
         toggleTheme,
       }),
     });

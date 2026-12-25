@@ -40,7 +40,6 @@ import { z } from "zod";
  * `analytics.onboarding`: hosted onboarding milestones and allowlisted setup steps (#5032).
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
  * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
- * `app.stale_tab_reload`: a tab-local reload notice for newer dashboard builds (#4951).
  * `dashboard.auto_reload`: silently auto-reload stale dashboard tabs when safe (#5739).
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
  * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
@@ -100,6 +99,9 @@ import { z } from "zod";
  * `capture.url`: URL Quick Capture (+ New -> From URL and Cmd+K) into clean
  * reader-mode Markdown artifacts (#5722). Off, `/api/v1/capture/url` 404s and
  * no UI entry points render (fail closed).
+ * `capture.meetings`: Zero-bot meeting transcript capture into structured
+ * private Meeting artifacts (#5723). Off, `/api/v1/capture/meeting` returns
+ * 404 and dashboard capture entry points stay hidden (fail closed).
  * `knowledge.graph`: Cross-artifact backlinks, decision lineage (`supersedes`),
  * deterministic entity tagging, and permission-filtered entity timelines (#5718).
  * Off, all graph routes 404, graph MCP tools are omitted and fail closed, and
@@ -156,7 +158,6 @@ export const VIEWER_PERMISSION_REQUESTS_FLAG =
   "viewer.permission_requests" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
-export const STALE_TAB_RELOAD_FLAG = "app.stale_tab_reload" as const;
 /** Runtime flag key for silently auto-reloading stale dashboard tabs (#5739). */
 export const DASHBOARD_AUTO_RELOAD_FLAG = "dashboard.auto_reload" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
@@ -197,6 +198,8 @@ export const SEMANTIC_LIBRARY_FLAG = "search.semantic_library" as const;
 export const CAPTURE_EMAIL_FLAG = "capture.email" as const;
 /** Runtime flag key for URL Quick Capture into clean reader-mode Markdown (#5722). */
 export const CAPTURE_URL_FLAG = "capture.url" as const;
+/** Runtime flag key for zero-bot meeting transcript capture (#5723). */
+export const CAPTURE_MEETINGS_FLAG = "capture.meetings" as const;
 /** Runtime flag key for Knowledge Graph: backlinks, decision lineage, entities & timelines (#5718). */
 export const KNOWLEDGE_GRAPH_FLAG = "knowledge.graph" as const;
 
@@ -235,7 +238,6 @@ export const RUNTIME_FLAGS = [
   MOBILE_NATIVE_ACTIONS_FLAG,
   VIEWER_PERMISSION_REQUESTS_FLAG,
   APP_COMMAND_PALETTE_FLAG,
-  STALE_TAB_RELOAD_FLAG,
   DASHBOARD_AUTO_RELOAD_FLAG,
   REFERRAL_INVITES_FLAG,
   GRANDFATHERED_PRICING_FLAG,
@@ -256,6 +258,7 @@ export const RUNTIME_FLAGS = [
   SEMANTIC_LIBRARY_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_URL_FLAG,
+  CAPTURE_MEETINGS_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
 ] as const;
 
@@ -312,7 +315,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_NATIVE_ACTIONS_FLAG]: false,
   [VIEWER_PERMISSION_REQUESTS_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
-  [STALE_TAB_RELOAD_FLAG]: false,
   [DASHBOARD_AUTO_RELOAD_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
   [GRANDFATHERED_PRICING_FLAG]: false,
@@ -333,6 +335,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SEMANTIC_LIBRARY_FLAG]: false,
   [CAPTURE_EMAIL_FLAG]: false,
   [CAPTURE_URL_FLAG]: false,
+  [CAPTURE_MEETINGS_FLAG]: false,
   [KNOWLEDGE_GRAPH_FLAG]: false,
 };
 
@@ -377,7 +380,6 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PERMISSION_REQUESTS_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
-  [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
   [DASHBOARD_AUTO_RELOAD_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [GRANDFATHERED_PRICING_FLAG]: z.boolean().default(false),
@@ -398,6 +400,7 @@ export const RuntimeFlagsSchema = z.object({
   [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
   [CAPTURE_EMAIL_FLAG]: z.boolean().default(false),
   [CAPTURE_URL_FLAG]: z.boolean().default(false),
+  [CAPTURE_MEETINGS_FLAG]: z.boolean().default(false),
   [KNOWLEDGE_GRAPH_FLAG]: z.boolean().default(false),
 });
 
@@ -541,7 +544,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PERMISSION_REQUESTS_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
-  [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
   [DASHBOARD_AUTO_RELOAD_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [GRANDFATHERED_PRICING_FLAG]: { tier: "internal" },
@@ -562,6 +564,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
   [CAPTURE_EMAIL_FLAG]: { tier: "internal" },
   [CAPTURE_URL_FLAG]: { tier: "internal" },
+  [CAPTURE_MEETINGS_FLAG]: { tier: "internal" },
   [KNOWLEDGE_GRAPH_FLAG]: { tier: "internal" },
 };
 

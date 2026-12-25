@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [d7d05000c067] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [4c4bd547709f] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [6a3ac5690965] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
@@ -207,7 +207,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [86f4ac87e5d7] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [38c169ff7d43] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {
@@ -221,7 +221,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "MCP server instructions (copy)",
     statements: {
-      'SECTIONS [90ed33a07640] export const SECTIONS = { formats: { title: "Formats"...': 8,
+      'SECTIONS [3320a6358fc1] export const SECTIONS = { formats: { title: "Formats"...': 8,
       "renderSections [7f7e2d58c198] export const renderSections = ( p: PlanText, heading:...": 3,
       "RUNTIME_DOC [8bccc9c729a7] export function RUNTIME_DOC( plan: Plan, skillUrl?: s...": 1,
       "RUNTIME_DOC [020d24624aff] let s = memo.get(key);": 1,
@@ -310,7 +310,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      "TOOL_GUIDES [47f1bf11f06f] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
+      "TOOL_GUIDES [3792ae502cc6] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
       "guideFor [ba1469a7deeb] let text = TOOL_GUIDES[name];": 1,
       "guideFor [91facd1cf242] if (text === undefined) return descriptionFor(name, s...": 1,
       "guideFor [e90fdfedb30a] text = text.replace(r.from, r.to);": 2,
@@ -325,8 +325,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "tools [f6fba1b7ad11] return `${sep}${DOC_TOOL_OPEN}${section}${DOC_TOOL_CL...": 1,
       "tools [cdbae0068eae] return `${sep}${section}`;": 1,
       "ASKS_SECTION [450c55ba89ff] const ASKS_SECTION = `## Asks - Ephemeral subagents n...": 1,
-      "renderSkillTemplate [5ed20d0be3fb] export function renderSkillTemplate(spaces = true): s...": 1,
-      'renderSkillTemplate [269ad02d0274] return `--- name: ${T("name")} description: "Open Art...': 2,
+      "renderSkillTemplate [0332091f0c73] export function renderSkillTemplate(spaces = true): s...": 1,
+      'renderSkillTemplate [542e947eb80c] return `--- name: ${T("name")} description: "Open Art...': 2,
       "renderSkillPartTemplate [319acbe8514c] export function renderSkillPartTemplate( part: SkillP...": 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [d9306316d2f2] return `${header("Tools")}## Tools tools/list leaves ...': 1,
@@ -340,10 +340,10 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_TEMPLATE [87536393c42b] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [055bc490baf5] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
-      "SKILL_PART_TEMPLATES [a0189cb04e8c] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [f3258248f196] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_TEMPLATE [75b0306e8144] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [cf70e99c693b] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_PART_TEMPLATES [f35f4e294807] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [1d838d95c1c1] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
     },
   },
   "mcp/skill.ts": {
@@ -411,7 +411,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "MCP tool descriptions (copy)",
     statements: {
-      'TOOL_DEFS [47e51681989e] export const TOOL_DEFS = [ { name: "design_create", i...': 29,
+      'TOOL_DEFS [8697ca5c5fc4] export const TOOL_DEFS = [ { name: "design_create", i...': 29,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
       "defOf [7f77464ff60a] if (!d) throw new Error(`unknown tool ${name}`);": 1,
       "defOf [c3e4c2326b21] return d as Extract<ToolDef, { name: N }>;": 1,
@@ -447,15 +447,15 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "upgrade guide copy",
     statements: {
-      "renderUpgradeTemplate [95e46389c3a9] export function renderUpgradeTemplate(): string { ret...": 1,
-      'renderUpgradeTemplate [ae5c1edf70b9] return `--- name: ${T("name")} description: "Open Art...': 1,
+      "renderUpgradeTemplate [faca37ffc1ce] export function renderUpgradeTemplate(): string { ret...": 1,
+      'renderUpgradeTemplate [0eca3d2ab54a] return `--- name: ${T("name")} description: "Open Art...': 1,
     },
   },
   "mcp/upgrade.generated.ts": {
     tag: "prose",
     reason: "generated upgrade guide copy",
     statements: {
-      "UPGRADE_TEMPLATE [0c2bc3ed7dfc] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
+      "UPGRADE_TEMPLATE [dd723504b2df] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
     },
   },
   "onboarding/untouched.ts": {

@@ -551,3 +551,9 @@ export {
   publishCapturedPdf,
   resolvePrivateCaptureFolder,
 } from "./email-capture.js";
+export {
+  type PublishMeetingMarkdownInput,
+  publishMeetingMarkdown,
+  type ResolvedMeetingFolder,
+  resolveMeetingFolder,
+} from "./meeting-capture.js";

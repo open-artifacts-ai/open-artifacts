@@ -64,6 +64,7 @@ export function connectorBrokerPaths(preset: StaticOAuthConnectorPreset) {
     callback: `${base}/callback`,
     redeem: `${base}/redeem`,
     refresh: `${base}/refresh`,
+    status: `${base}/status`,
   };
 }
 
@@ -131,4 +132,19 @@ export async function brokerConnectorRefreshRequest(
     refresh_token: a.refreshToken,
     ts: now,
   });
+}
+
+/**
+ * Asks the relay whether it holds this preset's app credentials, so an install
+ * can show the preset as unavailable instead of starting a flow that can only
+ * end in `not_configured`. The answer is `{ configured: boolean }` and never
+ * carries a secret.
+ */
+export async function brokerConnectorStatusRequest(
+  t: BrokerSigner,
+  preset: StaticOAuthConnectorPreset,
+  now: number = Date.now(),
+): Promise<Request> {
+  const { status } = connectorBrokerPaths(preset);
+  return signedBrokerPost(t, status, { install: t.installId, ts: now });
 }

@@ -21,6 +21,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     expect(Object.isFrozen(bridge.app)).toBe(true);
     expect(Object.isFrozen(bridge.window)).toBe(true);
     expect(Object.isFrozen(bridge.capture)).toBe(true);
+    expect(Object.isFrozen(bridge.instances)).toBe(true);
     expect(Object.isFrozen(bridge.events)).toBe(true);
 
     expect("invoke" in bridge).toBe(false);
@@ -111,6 +112,20 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.capture.openQuickCapture();
     await bridge.capture.listFolders?.();
     await bridge.capture.quickSave({ kind: "text", content: "snippet" });
+    await bridge.instances.list();
+    await bridge.instances.add({ origin: "https://hq.open-artifacts.app" });
+    await bridge.instances.switch("inst_1");
+    await bridge.instances.openWindow("inst_1");
+    await bridge.instances.signOut("inst_1");
+    await bridge.instances.remove("inst_1");
+    await bridge.instances.getConnectorGrants("vscode");
+    await bridge.instances.setConnectorGrants("vscode", ["inst_1"]);
+    await bridge.instances.listFolders("inst_1");
+    await bridge.instances.pickAndAddFolder("inst_1");
+    await bridge.instances.removeFolder("inst_1", "fld_1");
+    await bridge.instances.pauseFolder("inst_1", "fld_1");
+    await bridge.instances.resumeFolder("inst_1", "fld_1");
+    await bridge.instances.retryFolder("inst_1", "fld_1");
 
     const invokedChannels = new Set(calls.map((c) => c.channel));
     expect(invokedChannels.has("app:drop")).toBe(false);

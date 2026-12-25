@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "Runtime reads/writes to bus_send_keys were removed in #5787 (20eb06529, shipped in v0.645.4+). migration-0138.test.ts (node and multitenant) verifies empty, fresh, and populated upgrades dropping bus_send_keys and bus_send_keys_token_hash_unique while preserving all other tables, rows, indexes, FKs, and DB integrity; migration-seed.test.ts verifies seed coverage.",
+  "changes": ["add migrations 0138_drop_bus_send_keys.sql"]
+}

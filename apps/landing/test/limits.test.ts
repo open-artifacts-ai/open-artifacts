@@ -58,47 +58,51 @@ describe("limits in the docs", () => {
   });
 
   it("renders the current LIMITS values", () => {
-    const page = (f: string) => read(dist, `docs/${f}`);
-    expect(page("mcp-tools.md")).toContain(
+    const full = read(dist, "llms-full.txt");
+    const section = (heading: string) =>
+      full.split(`# ${heading}\n`)[1]?.split("\n---\n")[0] ?? "";
+    const mcp = section("MCP tools");
+    const runtime = section("Runtime API");
+    const costs = section("Self-hosting costs");
+    const security = section("Security model");
+    expect(mcp).toContain(
       `capped at ${formatBytes(LIMITS.inlineBytes)} in total`,
     );
-    expect(page("mcp-tools.md")).toContain(
+    expect(mcp).toContain(
       `A file can be up to ${formatBytes(LIMITS.fileBytes)}, and one publish up to ${formatBytes(LIMITS.publishBytes)}.`,
     );
-    expect(page("mcp-tools.md")).toContain(
+    expect(mcp).toContain(
       `within about ${formatSeconds(LIMITS.indexDebounceMs / 1000)} of being published`,
     );
-    expect(page("mcp-tools.md")).toContain(
+    expect(mcp).toContain(
       `For other text formats, only the first ${formatBytes(LIMITS.indexTextBytes)} of the entry file is indexed`,
     );
-    expect(page("runtime-api.md")).toContain(
+    expect(runtime).toContain(
       `| Document size (free plan) | ${formatBytes(LIMITS.dataDocBytesFree)} |`,
     );
-    expect(page("runtime-api.md")).toContain(
+    expect(runtime).toContain(
       `| Document size (paid plan) | ${formatBytes(LIMITS.dataDocBytesPaid)} |`,
     );
-    expect(page("self-hosting-costs.md")).toContain(
+    expect(costs).toContain(
       `| Live-page data document size | ${formatBytes(LIMITS.dataDocBytesFree)} | ${formatBytes(LIMITS.dataDocBytesPaid)} |`,
     );
-    expect(page("self-hosting-costs.md")).toContain(
+    expect(costs).toContain(
       `| MCP request size | ${formatBytes(LIMITS.mcpBodyBytesFree)} | ${formatBytes(LIMITS.mcpBodyBytesPaid)} |`,
     );
-    expect(page("mcp-tools.md")).toContain(
+    expect(mcp).toContain(
       `an MCP request larger than ${formatBytes(LIMITS.mcpBodyBytesFree)} is refused`,
     );
-    expect(page("runtime-api.md")).toContain(
+    expect(runtime).toContain(
       `| Writes per viewer | ${LIMITS.viewerWritesPerMin} per minute |`,
     );
-    expect(page("runtime-api.md")).toContain(
+    expect(runtime).toContain(
       `| Collection size for \`query()\` with \`where\` or \`orderBy\` | ${formatBytes(LIMITS.queryCollectionBytes)} |`,
     );
-    expect(page("security.md")).toContain(
+    expect(security).toContain(
       `expires after ${formatSeconds(LIMITS.signedUrlTtlSec)}`,
     );
-    for (const f of [...docs, "../llms.txt", "../llms-full.txt"])
-      expect(read(`${dist}docs/`, f), f).not.toContain("{LIMIT_");
-    for (const f of ["mcp-tools/index.html", "runtime-api/index.html"])
-      expect(read(`${dist}docs/`, f), f).not.toContain("{LIMIT_");
+    for (const f of ["llms.txt", "llms-full.txt"])
+      expect(read(dist, f), f).not.toContain("{LIMIT_");
   });
 });
 

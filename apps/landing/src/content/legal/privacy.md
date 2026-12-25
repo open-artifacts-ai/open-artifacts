@@ -188,7 +188,7 @@ The Service isn't meant for anyone under **16**, and we don't knowingly collect 
 
 ## Security
 
-Artifacts run in a sandbox on a separate host, so they can't read your session or the dashboard. Login sessions are signed and expire, tokens and codes are stored only as hashes, and the Google directory token is encrypted. Our [security model](/docs/security/) has the details.
+Artifacts run in a sandbox on a separate host, so they can't read your session or the dashboard. Login sessions are signed and expire, tokens and codes are stored only as hashes, and the Google directory token is encrypted. Our [security model](https://docs.open-artifacts.com/technical-details/security-model) has the details.
 
 ## Changes
 

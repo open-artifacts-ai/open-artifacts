@@ -41,6 +41,23 @@ export function restorable(raw: unknown, origin: string) {
   return clean.href;
 }
 
+import { join } from "node:path";
+
+const SAFE_INSTANCE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Returns an isolated saved-tab file path strictly scoped to an instance ID (#4283).
+ */
+export function instanceTabSessionPath(
+  baseDir: string,
+  instanceId: string,
+): string {
+  if (!SAFE_INSTANCE_ID_RE.test(instanceId)) {
+    throw new Error("Invalid instanceId for tab session path");
+  }
+  return join(baseDir, "instances", instanceId, "tabs.json");
+}
+
 export function tabSession(path: string) {
   const identity = (token: Buffer) =>
     createHash("sha256").update(token).digest("hex");

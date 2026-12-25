@@ -100,7 +100,7 @@ final class AppearancePreferenceTests: XCTestCase {
       XCTAssertGreaterThan(settingsSize.width, 0)
       XCTAssertGreaterThan(settingsSize.height, 0)
 
-      let shareModel = ShareModel.demo("share-dest-error", close: {}, openInApp: { _ in })
+      let shareModel = ShareModel.demo("share-dest-error", close: {})
       let shareHost = UIHostingController(
         rootView: ShareSheetView(model: shareModel)
           .environment(store)

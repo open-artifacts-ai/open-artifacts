@@ -572,6 +572,8 @@ export const SURFACES: readonly Surface[] = [
       await openComments(view);
       await expect(view.getByText(ask.question).first()).toBeVisible();
       await view.getByRole("button", { name: new RegExp(ask.pick) }).click();
+      // Commit past the 5s AskUndo grace window instead of racing the default timeout.
+      await view.getByRole("button", { name: "Send now", exact: true }).click();
       await expect(
         view.getByRole("button", {
           name: new RegExp(`${ask.pick}.*You decided`),

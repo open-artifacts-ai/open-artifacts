@@ -238,7 +238,7 @@ const setupSteps = (
     pin
       ? `Run these in a shell, in order. They download one copy of the bus (version ${pin.version}), check it against this instance's pin, and run the installer from that checked copy. Never run \`npx @open-artifacts/bus\` instead: it would download a second copy that nobody checked.\n\n${busInstallBlocks(origin, pin)}\n\n${BUS_CHECK_STOP}`
       : busNoPin(pinWhy)
-  } The bus is how you hear when your person comments or answers an ask on your pages, even with one agent on one machine. They approve this machine once, in their browser. For T3 Code, follow the [separate pairing steps](https://open-artifacts.com/docs/agent-bus.md#t3-code). Have the person paste the code only into T3 Code's sign-in page.`,
+  } The bus is how you hear when your person comments or answers an ask on your pages, even with one agent on one machine. They approve this machine once, in their browser. For T3 Code, follow the [bus guide](https://docs.open-artifacts.com/technical-details/the-bus.md). Have the person paste the code only into T3 Code's sign-in page.`,
   ...(skill ? [skillStep(origin, pin, plugin, skillMin)] : []),
   "**Habit lines.** The installer asks nothing about habits: the bus sends its rules to each session. It prints one line if it removed an old habit block.",
   "**Check.** The bus tools load when your session restarts or reloads. If the installer says to restart, tell the person the next session finishes setup by itself, then restart. Check after the restart: the bus `self` tool answers with your name and the server's tool list shows `publish_artifact`. If it still doesn't, setup is not done: tell the person what failed and the exact fix.",
@@ -278,7 +278,7 @@ const setupBlock = (
 export const CHAT_APPS_TITLE = "First: check what app you are in";
 export const CODING_AGENTS_TITLE = "For coding agents";
 export const CHAT_APPS_DOCS =
-  "https://open-artifacts.com/docs/claude-and-chatgpt/";
+  "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps";
 const chatAppsBlock = (
   mcpUrl: string,
   origin: string,

@@ -2,7 +2,9 @@ import type { CommentThread } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { MessageSquare, X } from "lucide-react";
 import {
+  createContext,
   type RefObject,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -140,6 +142,21 @@ export function CommentsColumn({
   );
 }
 
+/**
+ * #3053: the viewer keeps a leaving or preloaded version layer mounted next to
+ * the shown one (inert, cross-fading out). Only the shown layer may draw the
+ * page-wide scrim: a second one stacked a dimmer veil over the first.
+ */
+export const ShownLayerContext = createContext(true);
+
+/**
+ * The dimmed layer behind the phone Comments sheet. It exists only while that
+ * sheet can (a phone-width viewport, the shown layer), decided in JS from the
+ * same query that makes the sheet, never left to a CSS media rule alone: a
+ * layer the sheet has outgrown (rotation, window resize, a layer swap) must
+ * leave the DOM with it, not sit over the header, page and panel until the
+ * tab is closed.
+ */
 export function SheetBackdrop({
   onClose,
   flat = false,
@@ -147,11 +164,15 @@ export function SheetBackdrop({
   onClose: () => void;
   flat?: boolean;
 }) {
+  const onPhone = usePhone();
+  const shown = useContext(ShownLayerContext);
+  const active = onPhone && shown;
   // #3053: Esc closes the sheet from anywhere but a field or a modal above it,
   // not only while focus is inside the sheet's own section. A reader whose
   // focus sat on the page (or the frame had it last) pressed Esc and kept the
   // sheet, and the dimmed backdrop behind it, up.
   useEffect(() => {
+    if (!active) return;
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
       const t = e.target;
@@ -164,7 +185,8 @@ export function SheetBackdrop({
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [onClose]);
+  }, [active, onClose]);
+  if (!active) return null;
   return (
     <div
       data-sheet-backdrop=""

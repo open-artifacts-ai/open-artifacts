@@ -811,6 +811,56 @@ describe("comments: layouts", () => {
     expect(document.querySelector("[data-sheet-backdrop]")).toBeNull();
   });
 
+  it("a phone sheet left by rotating does not come back, with its backdrop, on rotating again (#3053)", async () => {
+    // A viewport whose width can change after mount, firing the change events.
+    let width = 400;
+    const listeners = new Set<() => void>();
+    const evalQuery = (q: string) =>
+      q === "(min-width: 960px)"
+        ? width >= 960
+        : q === "(max-width: 600px)"
+          ? width <= 600
+          : q === "(max-width: 599.98px)"
+            ? width < 600
+            : false;
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (q: string) =>
+        ({
+          get matches() {
+            return evalQuery(q);
+          },
+          media: q,
+          addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+          removeEventListener: (_: string, cb: () => void) =>
+            listeners.delete(cb),
+        }) as unknown as MediaQueryList,
+    );
+    const rotate = (to: number) =>
+      act(async () => {
+        width = to;
+        for (const cb of [...listeners]) cb();
+      });
+    asSignedOutOwned();
+    mount(viewerPath(OWNED));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Comments, 1 open" }),
+    );
+    await legacyDialog();
+    expect(document.querySelector("[data-sheet-backdrop]")).not.toBeNull();
+    // Out of the phone layout: the sheet and its backdrop are gone together.
+    await rotate(1280);
+    expect(
+      screen.queryByRole("dialog", { name: "Comments" }),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector("[data-sheet-backdrop]")).toBeNull();
+    // Back to the phone layout: nothing was asked for, nothing is raised.
+    await rotate(400);
+    expect(
+      screen.queryByRole("dialog", { name: "Comments" }),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector("[data-sheet-backdrop]")).toBeNull();
+  });
+
   it("Esc with words in the composer keeps the sheet, as before (#3053)", async () => {
     viewport(400);
     mount(viewerPath(OWNED));

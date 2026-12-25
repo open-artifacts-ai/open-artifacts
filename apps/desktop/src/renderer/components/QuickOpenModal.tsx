@@ -167,9 +167,11 @@ export function QuickOpenModal({
                   ? "doc"
                   : item.kind === "export"
                     ? "share"
-                    : "folder";
+                    : item.kind === "instance"
+                      ? "lib"
+                      : "folder";
               const iconColor =
-                item.kind === "tab"
+                item.kind === "tab" || item.kind === "instance"
                   ? "var(--oa-accent-fg)"
                   : item.kind === "folder" || item.kind === "artifact"
                     ? "var(--oa-success)"

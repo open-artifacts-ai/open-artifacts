@@ -64,6 +64,8 @@ export const R = {
   captureUrl: "/api/v1/capture/url",
   /** #5722 (404 while `capture.url` is off). POST UrlCapturePreviewInput -> UrlCapturePreview: fetches lightweight metadata (title, site, author, kind) for the URL preview card without writing to DB or R2. Interactive browser member session only. */
   captureUrlPreview: "/api/v1/capture/url/preview",
+  /** #5723 (404 while `capture.meetings` is off). POST MeetingCaptureInput -> 201 MeetingCaptureResult: deterministically parses a transcript into a private structured Meeting Markdown artifact with zero automatic LLM calls. Interactive browser member session only. */
+  captureMeeting: "/api/v1/capture/meeting",
   /** GET -> Teammates (#2577): the other team members, id, name and initials only (never an email). Members only; a guest gets 403. */
   meTeammates: "/api/v1/me/teammates",
   /** POST -> Onboarding (#2577): the caller was asked about "listens to" (once; idempotent). A person in a browser only. */

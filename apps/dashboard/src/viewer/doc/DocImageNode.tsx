@@ -1,3 +1,10 @@
+import {
+  DOC_IMAGE_WIDTH_PRESETS,
+  type DocImageWidth,
+  MAX_DOC_IMAGE_WIDTH_PX,
+  MIN_DOC_IMAGE_WIDTH_PX,
+  parseDocImageWidthPx,
+} from "@oa/doc-schema";
 import { type Editor, Extension, mergeAttributes, Node } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
@@ -22,7 +29,7 @@ import {
   suggestInsertImage,
 } from "./suggestions";
 
-export type DocImageWidth = "fit" | "wide" | "full";
+export type { DocImageWidth };
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set([
@@ -525,19 +532,26 @@ export interface DocImagePasteDropOptions {
 /** The window event the Docs bottom bar answers by opening Ask Agent (⌘J). */
 export const DOC_ASK_AGENT_EVENT = "oa-doc-ask-agent";
 
-const PRESETS: readonly DocImageWidth[] = ["fit", "wide", "full"];
+const PRESETS = DOC_IMAGE_WIDTH_PRESETS;
 
 /**
- * Snap a dragged width to a preset. The presets are the only widths the
- * schema holds: fit is 76% of the column, wide the whole column, full bleeds
- * past it.
+ * Snap a dragged width to a preset when near one, or keep the exact pixel
+ * width (clamped to 80..2000px) so dragging smaller than "fit" persists
+ * instead of bouncing back.
+ *
+ * Presets: fit is 76% of the column, wide the whole column, full bleeds past it.
  */
 export function snapDocImageWidth(px: number, columnPx: number): DocImageWidth {
-  if (columnPx <= 0) return "fit";
+  if (columnPx <= 0 || !Number.isFinite(px)) return "fit";
   const ratio = px / columnPx;
-  if (ratio < 0.88) return "fit";
-  if (ratio < 1.04) return "wide";
-  return "full";
+  if (ratio >= 1.04) return "full";
+  if (ratio >= 0.96) return "wide";
+  if (ratio >= 0.72 && ratio <= 0.8) return "fit";
+  const clamped = Math.min(
+    MAX_DOC_IMAGE_WIDTH_PX,
+    Math.max(MIN_DOC_IMAGE_WIDTH_PX, Math.round(px)),
+  );
+  return `${clamped}px`;
 }
 
 /** Text a person typed, made safe for the schema's text attrs (no control chars, 500 max). */
@@ -684,12 +698,15 @@ function DocImageView({
     sign: 1 | -1;
   } | null>(null);
 
+  const customWidthPx = parseDocImageWidthPx(width);
   const widthClass =
-    width === "wide"
-      ? "oa-doc-img-wide"
-      : width === "full"
-        ? "oa-doc-img-full"
-        : "oa-doc-img-fit";
+    customWidthPx !== null
+      ? "oa-doc-img-custom"
+      : width === "wide"
+        ? "oa-doc-img-wide"
+        : width === "full"
+          ? "oa-doc-img-full"
+          : "oa-doc-img-fit";
 
   const directEditing = opts?.directEditingRef?.current !== false;
   const editable = editor.isEditable && directEditing;
@@ -784,7 +801,9 @@ function DocImageView({
     if (!d) return;
     // The figure is centred, so both edges move for one edge's drag.
     const next = d.startPx + 2 * d.sign * (e.clientX - d.startX);
-    setDragPx(Math.max(80, next));
+    setDragPx(
+      Math.min(MAX_DOC_IMAGE_WIDTH_PX, Math.max(MIN_DOC_IMAGE_WIDTH_PX, next)),
+    );
   };
 
   const endResize = (e: PointerEvent) => {
@@ -799,10 +818,27 @@ function DocImageView({
   const keyResize = (e: KeyboardEvent) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
-    const at = PRESETS.indexOf(width);
     const grow = e.key === "ArrowRight";
-    const to = PRESETS[Math.min(2, Math.max(0, at + (grow ? 1 : -1)))];
-    if (to) setWidth(to);
+    const presetIdx = PRESETS.indexOf(width as (typeof PRESETS)[number]);
+    if (presetIdx >= 0) {
+      const to = PRESETS[Math.min(2, Math.max(0, presetIdx + (grow ? 1 : -1)))];
+      if (to) setWidth(to);
+      return;
+    }
+    const currentPx = customWidthPx ?? boxRef.current?.offsetWidth;
+    if (!currentPx) {
+      setWidth("fit");
+      return;
+    }
+    const column =
+      boxRef.current?.closest<HTMLElement>(".oa-doc-prose")?.clientWidth ||
+      boxRef.current?.parentElement?.parentElement?.clientWidth ||
+      currentPx;
+    const nextPx = Math.min(
+      MAX_DOC_IMAGE_WIDTH_PX,
+      Math.max(MIN_DOC_IMAGE_WIDTH_PX, currentPx + (grow ? 20 : -20)),
+    );
+    setWidth(snapDocImageWidth(nextPx, column));
   };
 
   const canEditImage = controlsOn && editable;
@@ -824,7 +860,11 @@ function DocImageView({
       data-suggestion-id={viewSug ? sug.suggestionId : undefined}
       data-author-id={viewSug ? sug.authorId : undefined}
       style={
-        dragPx !== null ? { width: dragPx, transition: "none" } : undefined
+        dragPx !== null
+          ? { width: dragPx, transition: "none" }
+          : customWidthPx !== null
+            ? { width: customWidthPx, maxWidth: "100%" }
+            : undefined
       }
     >
       {showToolbar && (

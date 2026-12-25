@@ -339,8 +339,8 @@ describe("OpenCode v1 & CyberStrike socket mode coexisting with OpenCode v2 (#35
           agent_ref: "ses_e2e_1",
           proposed_name: "oc-test",
         });
-        if (kind === "opencode") expect(up.name_chosen).toBe(true);
-        else expect(up.name_chosen).toBeUndefined();
+        // #3652: a title present at creation is a person's, for both kinds.
+        expect(up.name_chosen).toBe(true);
         h.toDaemon({
           id: up.id,
           type: "agent_ok",

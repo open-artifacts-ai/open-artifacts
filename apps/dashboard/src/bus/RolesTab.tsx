@@ -166,7 +166,7 @@ export function HolderDialog({
       )
     : undefined;
   const save = async () => {
-    if (!ok) return;
+    if (!ok || put.isPending) return;
     setError(null);
     try {
       await put.mutateAsync({
@@ -349,7 +349,7 @@ function RoleRow({
 }
 
 /** The one-time "Cleared N roles" notice: Restore per role, Dismiss acknowledges. */
-function ClearedBanner({ ns }: { ns: string[] }) {
+export function ClearedBanner({ ns }: { ns: string[] }) {
   const cleared = useBusRolesCleared();
   const restore = useRestoreClearedRole();
   const dismiss = useDismissClearedRole();

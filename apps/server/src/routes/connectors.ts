@@ -1,6 +1,5 @@
 import {
   brokerConnectorRedeemRequest,
-  brokerConnectorRefreshRequest,
   isStaticOAuthConnectorPreset,
 } from "@oa/auth-core";
 import {
@@ -16,7 +15,14 @@ import {
 import type { Context } from "hono";
 import type { ConnectorAction } from "../ai/assistant-agent.js";
 import { assistant } from "../ai/assistant-stub.js";
-import { catalogFor } from "../ai/connector-tools.js";
+import {
+  catalogWithAvailability,
+  unavailablePresets,
+} from "../ai/connector-availability.js";
+import {
+  parseOAuthTokens,
+  refreshBrokerConnectorTokens,
+} from "../ai/connector-broker.js";
 import type { OAuthTokens } from "../ai/remote.js";
 import { interactiveSession } from "../auth/authz.js";
 import { brokerFetch } from "../auth/broker-transport.js";
@@ -48,30 +54,12 @@ async function run(c: Ctx, action: ConnectorAction) {
   if (res.error) throw new ApiError(res.error.code, res.error.message);
   return res.data;
 }
-function parseOAuthTokens(raw: unknown): OAuthTokens | null {
-  if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
-  if (typeof o.access_token !== "string" || !o.access_token) return null;
-  const out: OAuthTokens = {
-    access_token: o.access_token,
-    token_type:
-      typeof o.token_type === "string" && o.token_type
-        ? o.token_type
-        : "bearer",
-  };
-  if (typeof o.expires_in === "number" && Number.isFinite(o.expires_in))
-    out.expires_in = o.expires_in;
-  if (typeof o.refresh_token === "string" && o.refresh_token)
-    out.refresh_token = o.refresh_token;
-  if (typeof o.scope === "string" && o.scope) out.scope = o.scope;
-  return out;
-}
 export function mountConnectors(app: AppType) {
   app.get(R.aiConnectors, async (c) => {
     const data = await run(c, { op: "list" });
     return c.json({
       ...(data && "connectors" in data ? { connectors: data.connectors } : {}),
-      catalog: catalogFor(c.env),
+      catalog: await catalogWithAvailability(c.env),
     });
   });
   app.post(R.aiConnectorsTest, async (c) =>
@@ -99,12 +87,13 @@ export function mountConnectors(app: AppType) {
   });
   app.post(R.aiConnectorsOAuthStart, async (c) => {
     const input = await body(c, ConnectorOAuthStartSchema);
-    if (isStaticOAuthConnectorPreset(input.presetId)) {
-      const cfg = connectorOAuthConfig(c.env, input.presetId);
-      if (cfg.kind === "unavailable")
-        throw new ApiError("connector_oauth_unavailable", cfg.reason);
-    }
-    return c.json(await run(c, { op: "start", input }));
+    // Say no before any row is made when the preset can't be connected here:
+    // this install has no app for it, the sign-in relay holds none, or the
+    // provider blocks connection.
+    const unavailable = await unavailablePresets(c.env);
+    const reason = input.presetId ? unavailable[input.presetId] : undefined;
+    if (reason) throw new ApiError("connector_oauth_unavailable", reason);
+    return c.json(await run(c, { op: "start", input, unavailable }));
   });
   app.get(R.aiConnectorsOAuthCallback, async (c) => {
     const { state, code, error, iss, bstate } = c.req.query();
@@ -125,6 +114,7 @@ export function mountConnectors(app: AppType) {
       ) {
         const cfg = connectorOAuthConfig(c.env, prepared.presetId);
         let tokens: OAuthTokens | undefined;
+        let failure = "authorization_failed";
         if (cfg.kind === "broker") {
           try {
             const req = await brokerConnectorRedeemRequest(
@@ -143,7 +133,11 @@ export function mountConnectors(app: AppType) {
               tokens =
                 parseOAuthTokens(await res.json().catch(() => null)) ??
                 undefined;
-            else await res.body?.cancel();
+            else {
+              // The relay answers 503 when it holds no app for this preset.
+              if (res.status === 503) failure = "not_configured";
+              await res.body?.cancel();
+            }
           } catch {
             tokens = undefined;
           }
@@ -154,7 +148,7 @@ export function mountConnectors(app: AppType) {
           flowId: prepared.flowId,
           tokens,
           returnTo: prepared.returnTo,
-          error: tokens ? undefined : "authorization_failed",
+          error: tokens ? undefined : failure,
         });
         return c.redirect(
           (finished && "redirect" in finished ? finished.redirect : null) ??
@@ -209,36 +203,16 @@ export function mountConnectors(app: AppType) {
       "connector" in result &&
       result.connector &&
       result.connector.status === "needs_reconnect" &&
-      isStaticOAuthConnectorPreset(result.connector.presetId)
+      isStaticOAuthConnectorPreset(result.connector.presetId) &&
+      c.var.user &&
+      (await refreshBrokerConnectorTokens(
+        c.env,
+        c.var.user.id,
+        id,
+        result.connector.presetId,
+      ))
     ) {
-      const cfg = connectorOAuthConfig(c.env, result.connector.presetId);
-      if (cfg.kind === "broker") {
-        const stored = await run(c, { op: "broker_refresh_token", id });
-        const rt =
-          stored && "token" in stored ? stored.token?.refreshToken : null;
-        if (rt) {
-          try {
-            const req = await brokerConnectorRefreshRequest(
-              cfg,
-              result.connector.presetId,
-              { refreshToken: rt },
-            );
-            const res = await brokerFetch(c.env, "auth", req);
-            let tokens: OAuthTokens | null = null;
-            if (res.ok) {
-              tokens = parseOAuthTokens(await res.json().catch(() => null));
-            } else {
-              await res.body?.cancel();
-            }
-            if (tokens) {
-              await run(c, { op: "save_broker_tokens", id, tokens });
-              result = await run(c, { op: "refresh", id });
-            }
-          } catch {
-            // Fall through with original needs_reconnect result.
-          }
-        }
-      }
+      result = await run(c, { op: "refresh", id });
     }
     return c.json(result);
   });

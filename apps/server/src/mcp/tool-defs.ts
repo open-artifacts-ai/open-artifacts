@@ -257,7 +257,7 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      'Read an artifact\'s metadata (with its space and what you may do, when spaces are on) and one version (latest by default). Text comes back as the exact source, up to 32 KB at a time: for a longer file, pass nextCursor back as cursor, or start at a startLine or offset. find returns exact snippets with line numbers, ready to use as edits in publish_artifact. view: "text" strips an HTML page to prose, for a read or a find. sinceVersion returns a unified text diff from an earlier version (capped at 8 KB). A binary file, or text over 1 MB, comes as a downloadUrl instead. Download URLs expire after 10 minutes; call get_artifact again for a fresh one.',
+      'Read an artifact\'s metadata (with its space and what you may do, when spaces are on) and one version (latest by default). Text comes back as the exact source, up to 32 KB at a time: for a longer file, pass nextCursor back as cursor, or start at a startLine or offset. find returns exact snippets with line numbers, ready to use as edits in publish_artifact. view: "text" strips an HTML page to prose, for a read or a find. sinceVersion returns a unified text diff from an earlier version (capped at 8 KB). Without find, startLine, maxLines, offset, or cursor, a binary file or text over 1 MB comes as a downloadUrl instead. Text up to 5 MB can be searched or read in parts with those arguments. Download URLs expire after 10 minutes; call get_artifact again for a fresh one.',
   },
   {
     name: "request_signatures",

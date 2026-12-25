@@ -210,6 +210,7 @@ export function createTrayWindow(
         (f) =>
           data === `folder:${f.folderId}` || data === `pause:${f.folderId}`,
       ) ||
+      state.instances?.some((inst) => data === `instance:${inst.instanceId}`) ||
       state.decisions?.some((item) => data === `decision:${item.id}`);
     if (!valid) throw new Error("Unknown tray action");
     try {

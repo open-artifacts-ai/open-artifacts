@@ -2,23 +2,17 @@ import type {
   MarkdownClipPayload,
   TabCapturePayload,
 } from "./capture-content.ts";
-import { type PublishResult, sanitizeCommitMessage } from "./lib/api-client.ts";
+import {
+  OaApiError,
+  type PublishResult,
+  sanitizeCommitMessage,
+} from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
 import {
   CONTEXT_MENU_IDS,
   DEFAULT_CAPTURES_FOLDER_NAME,
   MAX_FILE_BYTES,
-  ROOT_FOLDER_SENTINEL,
 } from "./lib/constants.ts";
-
-/** Normalizes the stored default-folder sentinel (`__root__`) back to `null` for API calls. */
-export function normalizeStoredFolderId(
-  raw: string | null | undefined,
-): string | null {
-  if (!raw || raw === ROOT_FOLDER_SENTINEL) return null;
-  return raw;
-}
-
 import { sanitizeHtmlDocument } from "./lib/dom-sanitizer.ts";
 import {
   assertFileSizeWithinLimit,
@@ -38,10 +32,14 @@ import {
   getLastFolderId,
   getUrlArtifactMapping,
   listInstances,
+  normalizeStoredFolderId,
+  resolveDefaultCaptureFolderId,
   setUrlArtifactMapping,
   updateInstanceAuth,
 } from "./lib/storage.ts";
 import { assertInstanceTargetUrl } from "./lib/url.ts";
+
+export { normalizeStoredFolderId, resolveDefaultCaptureFolderId };
 
 export type BackgroundMessage =
   | {
@@ -249,7 +247,7 @@ async function captureTab(
   const folderId =
     options.folderId !== undefined
       ? options.folderId
-      : normalizeStoredFolderId(await getLastFolderId(instance.url));
+      : resolveDefaultCaptureFolderId(await getLastFolderId(instance.url));
 
   let result: PublishResult;
   let pageTitle = (tab.title ?? "").trim() || tabUrl;
@@ -268,7 +266,7 @@ async function captureTab(
     pageTitle = scriptedCapture.title.trim() || pageTitle;
     const bytes = new TextEncoder().encode(scriptedCapture.html);
     assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
-    result = await client.publishFiles({
+    result = await client.saveCapture({
       title: pageTitle,
       format: "html",
       entry: "index.html",
@@ -281,6 +279,7 @@ async function captureTab(
       ],
       existingArtifactId,
       folderId: existingArtifactId ? undefined : folderId,
+      defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
       message: commitMessage,
     });
   } else {
@@ -324,7 +323,7 @@ async function captureTab(
     if (detectedRaw) {
       const filename = deriveFilename(tabUrl, detectedRaw.extension);
       assertFileSizeWithinLimit(rawBytes.byteLength, filename);
-      result = await client.publishFiles({
+      result = await client.saveCapture({
         title: pageTitle,
         format: detectedRaw.format,
         entry: filename,
@@ -337,6 +336,7 @@ async function captureTab(
         ],
         existingArtifactId,
         folderId: existingArtifactId ? undefined : folderId,
+        defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
         message: commitMessage,
       });
     } else {
@@ -344,7 +344,7 @@ async function captureTab(
       const sanitizedHtml = sanitizeHtmlDocument(rawHtml);
       const bytes = new TextEncoder().encode(sanitizedHtml);
       assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
-      result = await client.publishFiles({
+      result = await client.saveCapture({
         title: pageTitle,
         format: "html",
         entry: "index.html",
@@ -357,6 +357,7 @@ async function captureTab(
         ],
         existingArtifactId,
         folderId: existingArtifactId ? undefined : folderId,
+        defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
         message: commitMessage,
       });
     }
@@ -392,7 +393,9 @@ async function captureSelection(
     );
   }
   const client = await getValidAuthClient(instance);
-  const folderId = normalizeStoredFolderId(await getLastFolderId(instance.url));
+  const folderId = resolveDefaultCaptureFolderId(
+    await getLastFolderId(instance.url),
+  );
 
   const pageTitle = (tab?.title ?? "").trim() || "Captured Selection";
   const html = renderSelectionHtml({
@@ -402,7 +405,7 @@ async function captureSelection(
   });
   const bytes = new TextEncoder().encode(html);
 
-  const result = await client.publishFiles({
+  const result = await client.saveCapture({
     title: `${pageTitle} (Selection)`.slice(0, 200),
     format: "html",
     entry: "index.html",
@@ -414,6 +417,7 @@ async function captureSelection(
       },
     ],
     folderId,
+    defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
     message: sanitizeCommitMessage(
       pageUrl ? `Selection from ${pageUrl}` : "Captured selection",
     ),
@@ -428,28 +432,48 @@ async function captureSelection(
   return { ...result, url: safeResultUrl };
 }
 
-function registerContextMenus(): void {
+export function registerContextMenus(): void {
+  if (typeof chrome === "undefined" || !chrome.contextMenus) return;
+  const ignoreLastError = () => {
+    void chrome.runtime?.lastError;
+  };
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: CONTEXT_MENU_IDS.captureSelection,
-      title: "Publish selection to Open Artifacts",
-      contexts: ["selection"],
-    });
-    chrome.contextMenus.create({
-      id: CONTEXT_MENU_IDS.capturePage,
-      title: "Publish page to Open Artifacts",
-      contexts: ["page"],
-    });
-    chrome.contextMenus.create({
-      id: CONTEXT_MENU_IDS.publishLocalFolder,
-      title: "Publish local folder…",
-      contexts: ["page", "action"],
-    });
+    void chrome.runtime?.lastError;
+    chrome.contextMenus.create(
+      {
+        id: CONTEXT_MENU_IDS.captureSelection,
+        title: "Save selection to Open Artifacts",
+        contexts: ["selection"],
+      },
+      ignoreLastError,
+    );
+    chrome.contextMenus.create(
+      {
+        id: CONTEXT_MENU_IDS.capturePage,
+        title: "Save page to Open Artifacts",
+        contexts: ["page"],
+      },
+      ignoreLastError,
+    );
+    chrome.contextMenus.create(
+      {
+        id: CONTEXT_MENU_IDS.publishLocalFolder,
+        title: "Publish local folder...",
+        contexts: ["page", "action"],
+      },
+      ignoreLastError,
+    );
   });
 }
 
 if (typeof chrome !== "undefined" && chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
+    registerContextMenus();
+  });
+}
+
+if (typeof chrome !== "undefined" && chrome.runtime?.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
     registerContextMenus();
   });
 }
@@ -541,6 +565,91 @@ export async function clipTabAsMarkdown(
   }
 
   if (!clipPayload) {
+    const rawHint = !options.selectionOnly ? detectRawFileType(tabUrl) : null;
+    if (rawHint) {
+      const scriptedRaw =
+        typeof tab.id === "number"
+          ? await fetchRawTabViaScripting(tab.id, tabUrl, MAX_FILE_BYTES)
+          : null;
+      let rawBytes: Uint8Array;
+      let contentTypeHeader: string | null = scriptedRaw?.contentType ?? null;
+      if (scriptedRaw) {
+        rawBytes = scriptedRaw.bytes;
+      } else {
+        let res: Response;
+        try {
+          res = await fetch(tabUrl, { credentials: "include" });
+        } catch {
+          throw new Error(
+            "Could not read this raw file tab (blocked by site permissions or CORS).",
+          );
+        }
+        if (!res.ok) {
+          throw new Error(`Could not fetch tab content (HTTP ${res.status}).`);
+        }
+        contentTypeHeader = res.headers.get("content-type");
+        rawBytes = await readResponseBytesCapped(
+          res,
+          MAX_FILE_BYTES,
+          "Captured file",
+        );
+      }
+      const detected = detectRawFileType(tabUrl, contentTypeHeader) ?? rawHint;
+      const filename = deriveFilename(tabUrl, detected.extension);
+      assertFileSizeWithinLimit(rawBytes.byteLength, filename);
+      const existingMapping = options.publishAsNew
+        ? null
+        : await getUrlArtifactMapping(instance.url, tabUrl);
+      const existingArtifactId = existingMapping?.artifactId;
+      const pageTitle = (tab.title ?? "").trim() || filename;
+      let result: PublishResult;
+      try {
+        result = await client.saveCapture({
+          title: pageTitle,
+          format: detected.format,
+          entry: filename,
+          files: [
+            {
+              path: filename,
+              bytes: rawBytes,
+              contentType: detected.contentType,
+            },
+          ],
+          existingArtifactId,
+          folderId: existingArtifactId ? undefined : options.folderId,
+          defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
+          message: sanitizeCommitMessage(
+            existingArtifactId
+              ? `Updated from ${tabUrl}`
+              : `Captured from ${tabUrl}`,
+          ),
+        });
+      } catch (err) {
+        if (
+          existingArtifactId &&
+          err instanceof OaApiError &&
+          err.status === 404
+        ) {
+          throw new Error(
+            "Previously captured page was deleted or is no longer accessible. Check 'Publish as new' to save a new copy.",
+          );
+        }
+        throw err;
+      }
+      const safeResultUrl = assertInstanceTargetUrl(
+        instance.url,
+        result.url,
+        "artifact URL",
+      );
+      await setUrlArtifactMapping(instance.url, tabUrl, {
+        artifactId: result.id,
+        lastVersion: result.version,
+        title: result.title ?? pageTitle,
+        url: safeResultUrl,
+        updatedAt: new Date().toISOString(),
+      });
+      return { ...result, url: safeResultUrl };
+    }
     throw new Error("Could not read rendered content from this tab.");
   }
 
@@ -572,26 +681,36 @@ export async function clipTabAsMarkdown(
   const existingArtifactId = existingMapping?.artifactId;
   const bytes = new TextEncoder().encode(clipped.markdown);
 
-  const result = await client.saveCapture({
-    title: clipped.title,
-    format: "markdown",
-    entry: "capture.md",
-    files: [
-      {
-        path: "capture.md",
-        bytes,
-        contentType: "text/markdown; charset=utf-8",
-      },
-    ],
-    existingArtifactId,
-    folderId: existingArtifactId ? undefined : options.folderId,
-    defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
-    message: sanitizeCommitMessage(
-      existingArtifactId
-        ? `Updated clip from ${clipped.sourceUrl ?? tabUrl}`
-        : `Clipped from ${clipped.sourceUrl ?? tabUrl}`,
-    ),
-  });
+  let result: PublishResult;
+  try {
+    result = await client.saveCapture({
+      title: clipped.title,
+      format: "markdown",
+      entry: "capture.md",
+      files: [
+        {
+          path: "capture.md",
+          bytes,
+          contentType: "text/markdown; charset=utf-8",
+        },
+      ],
+      existingArtifactId,
+      folderId: existingArtifactId ? undefined : options.folderId,
+      defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
+      message: sanitizeCommitMessage(
+        existingArtifactId
+          ? `Updated clip from ${clipped.sourceUrl ?? tabUrl}`
+          : `Clipped from ${clipped.sourceUrl ?? tabUrl}`,
+      ),
+    });
+  } catch (err) {
+    if (existingArtifactId && err instanceof OaApiError && err.status === 404) {
+      throw new Error(
+        "Previously captured page was deleted or is no longer accessible. Check 'Publish as new' to save a new copy.",
+      );
+    }
+    throw err;
+  }
 
   const safeResultUrl = assertInstanceTargetUrl(
     instance.url,
@@ -666,8 +785,9 @@ const MAX_NOTE_CHARS = 2000;
 
 /**
  * Verifies a `chrome.runtime.onMessage` sender originates strictly from an
- * extension page (popup/options) belonging to this extension ID — never from
- * a content script (`sender.tab` set) or an external extension/origin.
+ * extension page (popup or extension tab such as `options.html` with
+ * `open_in_tab: true`) belonging to this extension ID, never from a content
+ * script or a web tab / external extension.
  */
 export function isTrustedExtensionSender(
   sender: chrome.runtime.MessageSender | undefined,
@@ -676,9 +796,17 @@ export function isTrustedExtensionSender(
 ): boolean {
   if (!sender || typeof sender !== "object") return false;
   if (!runtimeId || sender.id !== runtimeId) return false;
-  if (sender.tab !== undefined) return false;
   if (typeof sender.url !== "string" || !extensionBaseUrl) return false;
-  return sender.url.startsWith(extensionBaseUrl);
+  if (!sender.url.startsWith(extensionBaseUrl)) return false;
+  if (sender.tab !== undefined) {
+    if (
+      typeof sender.tab.url !== "string" ||
+      !sender.tab.url.startsWith(extensionBaseUrl)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function validateOptionalFolderId(

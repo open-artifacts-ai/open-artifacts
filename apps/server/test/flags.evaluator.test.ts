@@ -93,7 +93,6 @@ describe("evaluateSnapshot (#3947)", () => {
       "mobile.native_actions": false,
       "viewer.permission_requests": false,
       "app.command_palette": false,
-      "app.stale_tab_reload": false,
       "dashboard.auto_reload": false,
       "billing.referral_invites": false,
       "billing.grandfathered_pricing": false,
@@ -114,6 +113,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "search.semantic_library": false,
       "capture.email": false,
       "capture.url": false,
+      "capture.meetings": false,
       "knowledge.graph": false,
     });
   });
