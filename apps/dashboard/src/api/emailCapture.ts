@@ -59,6 +59,7 @@ export function useUpdateEmailCapture() {
 export function useRotateEmailCapture() {
   const qc = useQueryClient();
   return useMutation({
+    scope: { id: "capture-email" },
     mutationFn: () =>
       api.send(
         "POST",
@@ -66,6 +67,9 @@ export function useRotateEmailCapture() {
         undefined,
         EmailCaptureConfigSchema,
       ),
+    onMutate: async () => {
+      await qc.cancelQueries({ queryKey: EMAIL_CAPTURE_KEY, exact: true });
+    },
     onSuccess: (config) => {
       qc.setQueryData(EMAIL_CAPTURE_KEY, config);
     },

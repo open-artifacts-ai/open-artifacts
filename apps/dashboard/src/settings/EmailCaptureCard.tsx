@@ -6,6 +6,7 @@
 import { CAPTURE_EMAIL_FLAG, DEFAULT_CAPTURE_FOLDER_NAME } from "@oa/shared";
 import { Check, Copy, Mail, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { ApiClientError } from "../api/client";
 import {
   useEmailCapture,
   useRotateEmailCapture,
@@ -61,38 +62,55 @@ export function EmailCaptureCard() {
     flagOn &&
     state.status === "authed" &&
     state.me.user.role !== "guest" &&
-    state.me.auth?.cap == null;
+    state.me.auth?.cap == null &&
+    state.me.auth?.method !== "pat";
   if (!canUse) return null;
   return <EmailCapturePanel />;
 }
 
-export function EmailCapturePanel() {
+function EmailCapturePanel() {
   const query = useEmailCapture(true);
   const update = useUpdateEmailCapture();
   const rotate = useRotateEmailCapture();
   const [prompt, setPrompt] = useState<ConfirmPrompt>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyGenRef = useRef(0);
+  const currentAddressRef = useRef<string | null>(null);
+
+  const config = query.data;
+  currentAddressRef.current = config?.address ?? null;
 
   useEffect(
     () => () => {
+      copyGenRef.current += 1;
       if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
     },
     [],
   );
 
   const clearCopied = () => {
+    copyGenRef.current += 1;
     if (copiedTimer.current !== null) {
       clearTimeout(copiedTimer.current);
       copiedTimer.current = null;
     }
-    setCopied(false);
+    setCopiedAddress(null);
   };
 
-  const config = query.data;
+  if (
+    query.error instanceof ApiClientError &&
+    (query.error.status === 404 || query.error.status === 403)
+  ) {
+    return null;
+  }
+
   const anySender = config?.senderPolicy === "any_verified";
+  const isCopied =
+    copiedAddress !== null && copiedAddress === (config?.address ?? null);
+  const canEditPolicy = Boolean(config?.address) && !rotate.isPending;
 
   const handleToggleEnabled = (next: boolean) => {
     setPrompt(null);
@@ -115,6 +133,7 @@ export function EmailCapturePanel() {
   };
 
   const handleToggleAnySender = (next: boolean) => {
+    if (!canEditPolicy) return;
     setFeedback(null);
     setError(null);
     if (next) {
@@ -138,6 +157,7 @@ export function EmailCapturePanel() {
   };
 
   const handleConfirmAnySender = () => {
+    if (!canEditPolicy) return;
     setPrompt(null);
     setFeedback(null);
     setError(null);
@@ -157,6 +177,7 @@ export function EmailCapturePanel() {
   };
 
   const handleConfirmRotate = () => {
+    if (rotate.isPending || update.isPending) return;
     setFeedback(null);
     setError(null);
     clearCopied();
@@ -177,19 +198,33 @@ export function EmailCapturePanel() {
   };
 
   const handleCopy = async () => {
-    if (!config?.address) return;
+    if (!config?.address || rotate.isPending) return;
+    const targetAddress = config.address;
+    const gen = ++copyGenRef.current;
     setError(null);
     try {
-      await navigator.clipboard.writeText(config.address);
-      setCopied(true);
+      await navigator.clipboard.writeText(targetAddress);
+      if (
+        gen !== copyGenRef.current ||
+        currentAddressRef.current !== targetAddress
+      ) {
+        return;
+      }
+      setCopiedAddress(targetAddress);
       setFeedback("Address copied.");
       if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
       copiedTimer.current = setTimeout(() => {
-        setCopied(false);
+        if (gen === copyGenRef.current) setCopiedAddress(null);
         copiedTimer.current = null;
       }, COPIED_RESET_MS);
     } catch {
-      setCopied(false);
+      if (
+        gen !== copyGenRef.current ||
+        currentAddressRef.current !== targetAddress
+      ) {
+        return;
+      }
+      setCopiedAddress(null);
       setFeedback("Select the address above to copy it.");
     }
   };
@@ -254,8 +289,8 @@ export function EmailCapturePanel() {
                 id="oa-email-capture-enable-help"
                 className="oa-email-capture-copy"
               >
-                Messages and attachments save to {DEFAULT_CAPTURE_FOLDER_NAME}.
-                Only you can read them. No AI credits used.
+                Messages and attachments save to {DEFAULT_CAPTURE_FOLDER_NAME}{" "}
+                by default. Only you can read them. No AI credits used.
               </p>
             </div>
 
@@ -277,9 +312,10 @@ export function EmailCapturePanel() {
                         <button
                           type="button"
                           className="oa-email-capture-btn"
+                          disabled={rotate.isPending || !config.address}
                           onClick={() => void handleCopy()}
                         >
-                          {copied ? (
+                          {isCopied ? (
                             <Check
                               size={15}
                               strokeWidth={1.75}
@@ -292,13 +328,13 @@ export function EmailCapturePanel() {
                               aria-hidden="true"
                             />
                           )}
-                          {copied ? "Copied" : "Copy address"}
+                          {isCopied ? "Copied" : "Copy address"}
                         </button>
                         <WriteLock>
                           <button
                             type="button"
                             className="oa-email-capture-btn oa-email-capture-btn--ghost"
-                            disabled={rotate.isPending}
+                            disabled={rotate.isPending || update.isPending}
                             onClick={() => {
                               setFeedback(null);
                               setError(null);
@@ -339,7 +375,7 @@ export function EmailCapturePanel() {
                         <button
                           type="button"
                           className="oa-email-capture-btn oa-email-capture-btn--primary"
-                          disabled={rotate.isPending}
+                          disabled={rotate.isPending || update.isPending}
                           onClick={handleConfirmRotate}
                         >
                           {rotate.isPending ? "Replacing..." : "Rotate address"}
@@ -371,6 +407,7 @@ export function EmailCapturePanel() {
                         labelledBy="oa-email-capture-any-label"
                         describedBy="oa-email-capture-any-help"
                         checked={anySender}
+                        disabled={!canEditPolicy}
                         onChange={handleToggleAnySender}
                       />
                     </WriteLock>
@@ -401,6 +438,7 @@ export function EmailCapturePanel() {
                         <button
                           type="button"
                           className="oa-email-capture-btn oa-email-capture-btn--primary"
+                          disabled={!canEditPolicy}
                           onClick={handleConfirmAnySender}
                         >
                           Allow any sender

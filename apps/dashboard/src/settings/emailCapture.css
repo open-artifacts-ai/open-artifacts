@@ -72,18 +72,18 @@
   color: var(--oa-text-muted);
 }
 
-/* Match DoR switch geometry and accent in both themes (Studio --oa-accent). */
+/* Match DoR v6 switch geometry (28x16, 2px pad, 12px thumb) and accent. */
 .oa-email-capture-switch {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
   flex: none;
-  width: 32px;
-  min-width: 32px;
-  height: 18px;
-  min-height: 18px;
-  padding: 3px;
+  width: 28px;
+  min-width: 28px;
+  height: 16px;
+  min-height: 16px;
+  padding: 2px;
   border: 0;
   border-radius: 20px;
   background: #747d89;
@@ -273,8 +273,9 @@
     height: 44px;
   }
 
-  .oa-email-capture-row {
-    row-gap: var(--oa-space-3);
+  .oa-email-capture-row,
+  .oa-email-capture-confirm-actions {
+    row-gap: var(--oa-space-4);
   }
 
   .oa-email-capture-box-actions {
@@ -284,7 +285,7 @@
   .oa-email-capture-switch::after {
     content: "";
     position: absolute;
-    inset: 50% -6px auto auto;
+    inset: 50% -8px auto auto;
     transform: translateY(-50%);
     width: 44px;
     height: 44px;

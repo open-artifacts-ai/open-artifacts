@@ -13,7 +13,13 @@ import {
   R,
 } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CONNECTIONS_INTRO } from "../src/settings/Agents";
@@ -29,11 +35,13 @@ const makeMe = ({
   hosted = true,
   role = "member",
   cap = null,
+  method = "google",
 }: {
   flagOn: boolean;
   hosted?: boolean;
   role?: Me["user"]["role"];
   cap?: NonNullable<Me["auth"]>["cap"];
+  method?: NonNullable<Me["auth"]>["method"];
 }): Me => ({
   ...fixtures.me,
   user: {
@@ -49,7 +57,7 @@ const makeMe = ({
     [CAPTURE_EMAIL_FLAG]: flagOn,
   },
   auth: {
-    method: "google",
+    method,
     readOnly: false,
     cap,
     expiresAt: null,
@@ -167,6 +175,81 @@ describe("EmailCaptureCard (#5725 Slice 2)", () => {
     expect(getSpy).not.toHaveBeenCalled();
   });
 
+  it("renders nothing and makes zero API calls for guests even when flag is on", async () => {
+    const getSpy = vi.fn(() =>
+      HttpResponse.json({
+        enabled: true,
+        address: ADDR_1,
+        senderPolicy: "own_email_only",
+        rotatedAt: "2026-12-24T12:00:00.000Z",
+      }),
+    );
+    setupServer({
+      me: makeMe({ flagOn: true, role: "guest" }),
+      onGet: getSpy,
+    });
+
+    mount("/settings/connections");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("heading", { name: "Email capture" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(getSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders nothing and makes zero API calls for PAT callers even when flag is on", async () => {
+    const getSpy = vi.fn(() =>
+      HttpResponse.json({
+        enabled: true,
+        address: ADDR_1,
+        senderPolicy: "own_email_only",
+        rotatedAt: "2026-12-24T12:00:00.000Z",
+      }),
+    );
+    setupServer({
+      me: makeMe({ flagOn: true, method: "pat" }),
+      onGet: getSpy,
+    });
+
+    mount("/settings/connections");
+    expect(await screen.findByText(CONNECTIONS_INTRO)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Email capture" }),
+    ).not.toBeInTheDocument();
+    expect(getSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([403, 404] as const)(
+    "fails closed and hides the card when GET returns %s",
+    async (status) => {
+      setupServer({
+        me: makeMe({ flagOn: true }),
+        onGet: () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: status === 404 ? "not_found" : "forbidden",
+                message: "Unavailable",
+              },
+            },
+            { status },
+          ),
+      });
+
+      mount("/settings/connections");
+      expect(await screen.findByText(CONNECTIONS_INTRO)).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", { name: "Email capture" }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(
+        screen.queryByRole("button", { name: "Retry" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
   it("renders loading state then error with working Retry", async () => {
     const gate = deferred<Response>();
     let attempt = 0;
@@ -236,7 +319,7 @@ describe("EmailCaptureCard (#5725 Slice 2)", () => {
       ).toHaveAttribute("aria-checked", "false");
       expect(
         within(section).getByText(
-          "Messages and attachments save to Captures. Only you can read them. No AI credits used.",
+          "Messages and attachments save to Captures by default. Only you can read them. No AI credits used.",
         ),
       ).toBeInTheDocument();
       expect(
@@ -286,6 +369,9 @@ describe("EmailCaptureCard (#5725 Slice 2)", () => {
     expect(
       within(section).queryByTestId("email-capture-address"),
     ).not.toBeInTheDocument();
+    expect(
+      within(section).getByRole("switch", { name: "Allow any sender" }),
+    ).toBeDisabled();
 
     putGate.resolve(
       HttpResponse.json({
@@ -391,6 +477,119 @@ describe("EmailCaptureCard (#5725 Slice 2)", () => {
     expect(await within(section).findByText(ADDR_2)).toBeInTheDocument();
     expect(within(section).getByText("Address replaced.")).toBeInTheDocument();
     expect(callsCount).toBe(1);
+  });
+
+  it("disables copy and policy controls during rotation and discards stale clipboard writes", async () => {
+    const clipboardGate = deferred<void>();
+    const rotateGate = deferred<Response>();
+    const writeText = vi.fn().mockReturnValueOnce(clipboardGate.promise);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    setupServer({
+      me: makeMe({ flagOn: true }),
+      onRotate: () => rotateGate.promise,
+    });
+
+    mount("/settings/connections");
+    const section = await screen.findByRole("region", {
+      name: "Email capture",
+    });
+    await within(section).findByText(ADDR_1);
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Copy address" }),
+    );
+    expect(writeText).toHaveBeenCalledWith(ADDR_1);
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Rotate address" }),
+    );
+    const confirm = within(section).getByRole("group", {
+      name: "Confirm address rotation",
+    });
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Rotate address" }),
+    );
+
+    expect(
+      await within(confirm).findByRole("button", { name: "Replacing..." }),
+    ).toBeDisabled();
+    expect(
+      within(section).getByRole("button", { name: "Copy address" }),
+    ).toBeDisabled();
+    expect(
+      within(section).getByRole("switch", { name: "Allow any sender" }),
+    ).toBeDisabled();
+
+    rotateGate.resolve(
+      HttpResponse.json({
+        enabled: true,
+        address: ADDR_2,
+        senderPolicy: "own_email_only",
+        rotatedAt: "2026-12-25T01:00:00.000Z",
+      }),
+    );
+    expect(await within(section).findByText(ADDR_2)).toBeInTheDocument();
+    expect(within(section).getByText("Address replaced.")).toBeInTheDocument();
+
+    await act(async () => {
+      clipboardGate.resolve();
+      await clipboardGate.promise;
+    });
+    expect(
+      within(section).getByRole("button", { name: "Copy address" }),
+    ).toBeInTheDocument();
+    expect(
+      within(section).queryByRole("button", { name: "Copied" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(section).queryByText("Address copied."),
+    ).not.toBeInTheDocument();
+    expect(within(section).getByText("Address replaced.")).toBeInTheDocument();
+  });
+
+  it("disables Rotate address while a policy update is pending", async () => {
+    const putGate = deferred<Response>();
+    setupServer({
+      me: makeMe({ flagOn: true }),
+      onPut: () => putGate.promise,
+    });
+
+    mount("/settings/connections");
+    const section = await screen.findByRole("region", {
+      name: "Email capture",
+    });
+    await within(section).findByText(ADDR_1);
+
+    fireEvent.click(
+      within(section).getByRole("switch", { name: "Allow any sender" }),
+    );
+    const confirm = within(section).getByRole("group", {
+      name: "Confirm sender policy change",
+    });
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Allow any sender" }),
+    );
+
+    expect(
+      await within(section).findByRole("button", { name: "Rotate address" }),
+    ).toBeDisabled();
+
+    putGate.resolve(
+      HttpResponse.json({
+        enabled: true,
+        address: ADDR_1,
+        senderPolicy: "any_verified",
+        rotatedAt: "2026-12-24T12:00:00.000Z",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        within(section).getByRole("button", { name: "Rotate address" }),
+      ).not.toBeDisabled(),
+    );
   });
 
   it("keeps the existing address and shows error when rotation fails", async () => {
