@@ -91,6 +91,11 @@ function section(
       <div>${escapeHtml(voice)}<small>${escapeHtml(direction)}</small></div>
     </li>`,
   );
+  const save = (name: string, type: string, text: string) =>
+    `<a download="${id}-${name}" href="data:${type};charset=utf-8,${encodeURIComponent(text)}">`;
+  const script = shots
+    .map(({ start, voice }) => `${timecode(start)}  ${voice}`)
+    .join("\n");
   return `<section id="${id}" ${i ? "hidden" : ""}>
     <div class="preview">
       <p class="label">${i ? `Tutorial ${i}` : "Launch film"} · ${timecode(shots.at(-1)?.end ?? 0)} · ${shots.length} shots</p>
@@ -100,7 +105,8 @@ function section(
     </div>
     <div class="script"><div class="tools"><strong>Narration</strong>
       <label><input type="checkbox" checked> Shot directions</label>
-    </div><ol>${rows.join("")}</ol></div>
+    </div><ol>${rows.join("")}</ol>
+    <p class="dest">Download ${save("script.txt", "text/plain", script)}the script</a> or ${save("captions.en.vtt", "text/vtt", captions(film))}the captions</a></p></div>
   </section>`;
 }
 
