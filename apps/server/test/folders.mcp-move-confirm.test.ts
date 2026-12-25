@@ -261,9 +261,9 @@ beforeAll(async () => {
 });
 
 describe("MCP move_artifact_folder into an unshared folder", () => {
-  it("adopts a pre-upgrade move card and commits exactly once", async () => {
-    const dest = await makeFolderApi(owner.cookie, { name: `legacy-${tag}` });
-    const page = await makePageApi(owner.cookie, { title: `legacy-${tag}` });
+  it("commits a bound move card once, replays its receipt, and rejects opposing picks", async () => {
+    const dest = await makeFolderApi(owner.cookie, { name: `effect-${tag}` });
+    const page = await makePageApi(owner.cookie, { title: `effect-${tag}` });
     const c = await connectClient(ownerPat);
     const prev = await tool(c, "move_artifact_folder", {
       id: page.id,
@@ -272,13 +272,6 @@ describe("MCP move_artifact_folder into an unshared folder", () => {
     const { card } = prev.structuredContent as MovePreviewResult;
     if (!card) throw new Error("Missing card");
     const ref = `artifact:${page.id}:${card.threadId}:${card.commentId}`;
-    // Simulate an old worker writing after 0109 was installed.
-    await env.DB.batch([
-      env.DB.prepare(
-        "insert into folder_move_confirms select * from folder_move_asks where comment_id=?",
-      ).bind(card.commentId),
-      env.DB.prepare("delete from ask_effects where ask_ref=?").bind(ref),
-    ]);
     const bound = await readAskCardBrowser(owner.cookie, card);
     expect(bound.comment.body).toContain("No new people");
     const confirm = () =>

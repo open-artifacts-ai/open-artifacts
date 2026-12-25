@@ -33,46 +33,14 @@ export function readEffect(env: Env, ref: string) {
     .first<EffectRow>();
 }
 
-const ADOPT_LEGACY = `insert into ask_effects
-    (id,ask_ref,kind,actor_id,ask_artifact_id,target_artifact_id,confirm_option_id,cancel_option_id,
-     payload_json,status,expires_at,created_at,decided_at)
-    select id,'artifact:' || ask_artifact_id || ':' || thread_id || ':' || comment_id,
-           kind,actor_id,ask_artifact_id,target_artifact_id,confirm_option_id,cancel_option_id,
-           payload_json,status,expires_at,created_at,decided_at
-      from legacy_ask_effects`;
-
-// Picks go through lookupEffect. Supersession and withdrawal can happen
-// before the first pick, so adopt pending rows in the same D1 batch.
-export function adoptPendingMemoryEffects(db: D1Database, artifactId: string) {
-  return db
-    .prepare(`${ADOPT_LEGACY}
-    where kind='memory_always_on' and target_artifact_id=? and status='pending'
-    on conflict(ask_ref) do nothing`)
-    .bind(artifactId);
-}
-
-/** A rolling upgrade can leave old-worker cards even after the migration.
- * Adopt once by exact coordinates. A concurrent adopter cannot reset a decision. */
-export async function lookupEffect(
+/** Looks up a server-executed page Ask binding by exact card coordinates. */
+export function lookupEffect(
   env: Env,
   artifactId: string,
   threadId: string,
   commentId: string,
 ) {
-  const ref = askRef(artifactId, threadId, commentId);
-  const existing = await readEffect(env, ref);
-  if (existing) return existing;
-  const legacy = await env.DB.prepare(`select id from legacy_ask_effects
-    where ask_artifact_id=? and thread_id=? and comment_id=?`)
-    .bind(artifactId, threadId, commentId)
-    .first();
-  if (!legacy) return null;
-  await env.DB.prepare(`${ADOPT_LEGACY}
-    where ask_artifact_id=? and thread_id=? and comment_id=?
-    on conflict(ask_ref) do nothing`)
-    .bind(artifactId, threadId, commentId)
-    .run();
-  return readEffect(env, ref);
+  return readEffect(env, askRef(artifactId, threadId, commentId));
 }
 
 // Expire under the same pending-state guard as the domain mutations. On

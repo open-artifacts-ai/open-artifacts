@@ -190,12 +190,32 @@ describe("Memory move: owner sealed-to-sealed (#4383)", () => {
       body: { folderId: proj.folderId },
     });
     expect(moved.status).toBe(200);
+    const proposalId = newId();
     await env.DB.prepare(
-      `insert into memory_always_on_proposals
-         (id, user_id, artifact_id, version, title, ask_artifact_id, thread_id, comment_id, status, created_at)
-       values (?1, ?2, ?3, 1, 'pending rule', ?3, 'thread-4446', 'comment-4446', 'pending', ?4)`,
+      `insert into ask_effects
+         (id, ask_ref, kind, actor_id, ask_artifact_id, target_artifact_id,
+          confirm_option_id, cancel_option_id, payload_json, status, created_at)
+       values (?1, ?2, 'memory_always_on', ?3, ?4, ?4, ?5, ?6, ?7, 'pending', ?8)`,
     )
-      .bind(newId(), user.id, globalItem.id, Date.now())
+      .bind(
+        proposalId,
+        `artifact:${globalItem.id}:thread-4446:comment-4446`,
+        user.id,
+        globalItem.id,
+        `confirm_memory_always_on_${proposalId}`,
+        `reject_memory_always_on_${proposalId}`,
+        JSON.stringify({
+          artifactId: globalItem.id,
+          version: 1,
+          title: "pending rule",
+          proposedSummary: null,
+          priorSummary: null,
+          askArtifactId: globalItem.id,
+          threadId: "thread-4446",
+          commentId: "comment-4446",
+        }),
+        Date.now(),
+      )
       .run();
 
     const res = await api(app, R.folder(proj.folderId), cookie, {}, FLAGS_ON);
