@@ -324,6 +324,118 @@ describe("fragments made elsewhere", () => {
     expect(guard(code, code)).not.toEqual([]);
   });
 
+  it("refuses wildcard * inside a fragment while allowing multiplication and count(*)", () => {
+    const sel = `type Guard = { sql: string; params: unknown[] };
+      export const run = (db: any, g: Guard) =>
+        db.prepare(\`select \${g.sql} from widgets w\`).bind(...g.params);`;
+    for (const starSql of [`"*"`, `"w.*"`, `"id, *"`]) {
+      const bad = [
+        file(sel),
+        file(`export const star = { sql: ${starSql}, params: [] };`, "g.ts"),
+      ];
+      expect(guard(bad, bad)).not.toEqual([]);
+    }
+    const safe = [
+      file(sel),
+      file(
+        `export const expr = { sql: "id * 2, count(*)", params: [] };`,
+        "g.ts",
+      ),
+    ];
+    expect(guard(safe, safe)).toEqual([]);
+  });
+
+  it("refuses fragments with unknown spreads", () => {
+    for (const frag of [
+      `export const mk = (extra: any) => ({ ...extra, sql: "legacy > 0", params: [] });`,
+      `export const mk = (extra: any) => ({ ...extra, sql: "legacy > 0" });`,
+      `export const mk = (extra: any): { sql: string; params: unknown[] } => ({ ...extra, params: [] });`,
+    ]) {
+      const bad = [file(widget), file(frag, "g.ts")];
+      expect(guard(bad, bad)).not.toEqual([]);
+    }
+  });
+
+  it("refuses exported frag tags and frag tags that inject hardcoded SQL", () => {
+    const exportedTag = [
+      file(widget),
+      file(
+        `type Frag = { sql: string; params: unknown[] };
+         export function q(strings: TemplateStringsArray, ...vals: unknown[]): Frag {
+           return { sql: strings.join("?"), params: vals };
+         }`,
+        "tag.ts",
+      ),
+      file(
+        `import * as tag from "./tag.ts";
+         export const g = tag.q\`legacy > \${1}\`;`,
+        "use.ts",
+      ),
+    ];
+    expect(guard(exportedTag, exportedTag)).not.toEqual([]);
+
+    const hardcodedBody = [
+      file(widget),
+      file(
+        `type Frag = { sql: string; params: unknown[] };
+         function q(strings: TemplateStringsArray, ...vals: unknown[]): Frag {
+           let sql = "legacy > 0 and " + (strings[0] ?? "");
+           return { sql, params: vals };
+         }
+         export const g = q\`id > \${1}\`;`,
+        "tag.ts",
+      ),
+    ];
+    expect(guard(hardcodedBody, hardcodedBody)).not.toEqual([]);
+  });
+
+  it("refuses D1Database adapters that reassign sql or transform it with arbitrary methods", () => {
+    const reassigned = [
+      file(widget),
+      file(
+        `interface D1Database { prepare(sql: string): unknown; }
+         export function adapter(send: (q: { sql: string; params: unknown[] }[]) => Promise<unknown>): D1Database {
+           function prepare(sql: string, params: unknown[] = []) {
+             sql = "legacy > 0";
+             const query = { sql, params };
+             return { run: () => send([query]) };
+           }
+           return { prepare: (sql) => prepare(sql) };
+         }`,
+        "d1.ts",
+      ),
+    ];
+    expect(guard(reassigned, reassigned)).not.toEqual([]);
+
+    const transformed = [
+      file(widget),
+      file(
+        `interface D1Database { exec(sql: string): Promise<unknown>; }
+         export function adapter(send: (q: { sql: string; params: unknown[] }[]) => Promise<unknown>): D1Database {
+           const db: D1Database = {
+             async exec(sql) {
+               return send(sql.replace("x", "legacy").split("\\n").map((sql) => ({ sql, params: [] })));
+             },
+           };
+           return db;
+         }`,
+        "d1.ts",
+      ),
+    ];
+    expect(guard(transformed, transformed)).not.toEqual([]);
+  });
+
+  it("refuses custom non-Drizzle .toSQL() builders", () => {
+    const bad = [
+      file(
+        `const fake = { toSQL: () => ({ sql: "legacy > 0", params: [] }) };
+         const q = fake.toSQL();
+         db.prepare(\`select id from widgets where \${q.sql}\`).bind(...q.params);`,
+      ),
+    ];
+    expect(guard(bad, bad)).not.toEqual([]);
+  });
+
   it("does not taint fragment vocabulary from a frag tag's own return or a D1Database adapter", () => {
     const d1Adapter = `interface D1Database { prepare(sql: string): unknown; exec(sql: string): Promise<unknown>; }
       export function adapter(send: (q: { sql: string; params: unknown[] }[]) => Promise<unknown>): D1Database {
@@ -369,6 +481,106 @@ describe("fragments made elsewhere", () => {
   });
 });
 
+describe("adversarial call-site, re-export and spread escapes", () => {
+  it("catches namespace calls and member-value escapes on exported helpers", () => {
+    const helper = file(
+      `export const run = (where: string) => db.prepare(\`select id from widgets where \${where}\`);
+       run("id = 1");`,
+      "a.ts",
+    );
+    const nsCall = [
+      helper,
+      file(
+        `import * as a from "./a.ts";
+         a.run("legacy = 1");`,
+        "b.ts",
+      ),
+    ];
+    expect(guard(nsCall, nsCall)).not.toEqual([]);
+
+    const memberEscape = [
+      helper,
+      file(
+        `import * as a from "./a.ts";
+         const fn = a.run;
+         fn("legacy = 1");`,
+        "b.ts",
+      ),
+    ];
+    expect(guard(memberEscape, memberEscape)).not.toEqual([]);
+  });
+
+  it("tracks re-exports with aliases across modules", () => {
+    const bad = [
+      file(
+        `export const run = (where: string) => db.prepare(\`select id from widgets where \${where}\`);
+         run("id = 1");`,
+        "a.ts",
+      ),
+      file(`export { run as renamed } from "./a.ts";`, "b.ts"),
+      file(
+        `import * as b from "./b.ts";
+         b.renamed("legacy = 1");`,
+        "c.ts",
+      ),
+    ];
+    expect(guard(bad, bad)).not.toEqual([]);
+  });
+
+  it("refuses computed property calls and reads on exported modules and objects", () => {
+    const exportedDynamicCall = [
+      file(
+        `export const run = (where: string) => db.prepare(\`select id from widgets where \${where}\`);
+         run("id = 1");`,
+        "a.ts",
+      ),
+      file(
+        `import * as a from "./a.ts";
+         (a as any)["r" + "un"]("legacy = 1");`,
+        "b.ts",
+      ),
+    ];
+    expect(guard(exportedDynamicCall, exportedDynamicCall)).not.toEqual([]);
+
+    const exportedDynamicRead = [
+      file(
+        `export const run = (where: string) => db.prepare(\`select id from widgets where \${where}\`);
+         run("id = 1");`,
+        "a.ts",
+      ),
+      file(
+        `import * as a from "./a.ts";
+         const fn = (a as any)["r" + "un"];
+         fn("legacy = 1");`,
+        "b.ts",
+      ),
+    ];
+    expect(guard(exportedDynamicRead, exportedDynamicRead)).not.toEqual([]);
+
+    const literalBracketRead = [
+      file(
+        `const obj = { run: (where: string) => db.prepare(\`select id from widgets where \${where}\`) };
+         obj.run("id = 1");
+         const fn = obj["run"];
+         fn("legacy = 1");`,
+      ),
+    ];
+    expect(guard(literalBracketRead, literalBracketRead)).not.toEqual([]);
+  });
+
+  it("fails closed on spread arguments into optional parameters", () => {
+    const bad = [
+      file(
+        `const run = (db: any, where?: string) =>
+           db.prepare(\`select id from widgets\${where ? \` where \${where}\` : ""}\`);
+         const args: [any, string] = [db, "legacy = 1"];
+         run(...args);`,
+      ),
+    ];
+    expect(guard(bad, bad)).not.toEqual([]);
+  });
+});
+
 describe("stars over derived tables", () => {
   it.each([
     ["select * from widgets", true],
@@ -378,10 +590,16 @@ describe("stars over derived tables", () => {
     ["select * from json_each(?)", true],
     ["select * from widgets, (select 1) d", true],
     ["insert into t values (1) returning *", true],
+    ["update widgets set id = 1 returning id, *", true],
+    ["update widgets set id = 1 returning id, widgets.*", true],
+    ["select (with widgets as (select 1) select 1), * from widgets", true],
+    ["with widgets as (select * from widgets) select * from widgets", true],
+    ["with main as (select 1) select * from main.widgets", true],
     ["select * from (select id from widgets) d", false],
     ["with c as (select id from widgets) select * from c", false],
     ["select d.* from (select id from widgets) d join widgets x on 1", false],
     ["select count(*) from widgets", false],
+    ["update widgets set id = 1 returning id, id * 2", false],
   ])("%s reads the columns of a base table: %s", (sql, reads) => {
     expect(readsAll(sql)).toBe(reads);
   });

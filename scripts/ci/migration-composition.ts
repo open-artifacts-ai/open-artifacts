@@ -5,6 +5,7 @@ import ts from "typescript";
 import {
   CATALOG,
   FRAGMENT,
+  fragmentHasWildcard,
   OPAQUE,
   type Query,
   queries,
@@ -529,6 +530,20 @@ export function sqlScanner(
     { calls: ts.CallExpression[]; others: number }
   >();
   const exportedAs = new Map<ts.Declaration, Set<string>>();
+  // Files whose module namespace object is held as a value (via `import * as`,
+  // `export * as`, or non-destructured dynamic `import(...)`), plus re-export
+  // edges so bracket lookups on a namespace fail closed for every symbol it
+  // exposes without poisoning unrelated modules that are only named-imported.
+  const namespaceImported = new Set<ts.SourceFile>();
+  const reexports = new Map<ts.SourceFile, Set<ts.SourceFile>>();
+  let anyDynamicImport = false;
+  const moduleSourceFile = (spec: ts.Expression): ts.SourceFile | undefined => {
+    const sym = checker.getSymbolAtLocation(spec);
+    return (
+      sym?.valueDeclaration?.getSourceFile() ??
+      sym?.declarations?.[0]?.getSourceFile()
+    );
+  };
   const noteExport = (d: ts.Declaration, name: string) => {
     const set = exportedAs.get(d) ?? new Set<string>();
     set.add(name);
@@ -546,7 +561,66 @@ export function sqlScanner(
     else rec.others++;
     members.set(name, rec);
   };
+  const mayBeCallable = (t: ts.Type): boolean =>
+    !!(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) ||
+    t.getCallSignatures().length > 0 ||
+    t.symbol?.name === "Function" ||
+    (t.isUnion() && t.types.some(mayBeCallable)) ||
+    (t.isIntersection() && t.types.some(mayBeCallable));
   const collect = (n: ts.Node): void => {
+    if (
+      ts.isImportDeclaration(n) &&
+      n.importClause?.namedBindings &&
+      ts.isNamespaceImport(n.importClause.namedBindings)
+    ) {
+      const target = moduleSourceFile(n.moduleSpecifier);
+      if (target) namespaceImported.add(target);
+      else if (
+        ts.isStringLiteral(n.moduleSpecifier) &&
+        n.moduleSpecifier.text.startsWith(".")
+      )
+        anyDynamicImport = true;
+    }
+    if (ts.isExportDeclaration(n) && n.moduleSpecifier) {
+      const target = moduleSourceFile(n.moduleSpecifier);
+      if (target) {
+        if (n.exportClause && ts.isNamespaceExport(n.exportClause))
+          namespaceImported.add(target);
+        const set = reexports.get(n.getSourceFile()) ?? new Set();
+        set.add(target);
+        reexports.set(n.getSourceFile(), set);
+      }
+    }
+    if (
+      ts.isCallExpression(n) &&
+      n.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      const spec = n.arguments[0];
+      const lit = spec && literalText(strip(spec));
+      if (lit === null) {
+        anyDynamicImport = true;
+      } else {
+        // Walk past `await` and parens to see if the module object escapes
+        // beyond named destructuring or direct `.prop` access.
+        let top: ts.Node = n;
+        while (
+          ts.isAwaitExpression(top.parent) ||
+          ts.isParenthesizedExpression(top.parent)
+        )
+          top = top.parent;
+        const onlyNamed =
+          (ts.isPropertyAccessExpression(top.parent) &&
+            top.parent.expression === top) ||
+          (ts.isVariableDeclaration(top.parent) &&
+            top.parent.initializer === top &&
+            ts.isObjectBindingPattern(top.parent.name));
+        if (!onlyNamed) {
+          const target = moduleSourceFile(strip(spec));
+          if (target) namespaceImported.add(target);
+          else if (lit.startsWith(".")) anyDynamicImport = true;
+        }
+      }
+    }
     if (ts.isFunctionDeclaration(n) && hasExport(n)) {
       if (n.name) noteExport(n, n.name.text);
       if (hasDefault(n)) noteExport(n, "default");
@@ -555,9 +629,27 @@ export function sqlScanner(
       for (const decl of n.declarationList.declarations)
         if (ts.isIdentifier(decl.name)) noteExport(decl, decl.name.text);
     }
-    if (ts.isExportSpecifier(n) && !n.parent.parent.moduleSpecifier) {
-      const d = declaration(n.propertyName ?? n.name);
-      if (d) noteExport(d, n.name.text);
+    if (ts.isExportSpecifier(n)) {
+      if (!n.isTypeOnly && !n.parent.parent.isTypeOnly) {
+        if (!ts.isIdentifier(n.name)) {
+          // String-literal export name (`export { fn as "x" }`): fail closed.
+          anyDynamicImport = true;
+          noteMember("*");
+        } else {
+          const ref = n.propertyName ?? n.name;
+          let target: ts.Declaration | undefined;
+          const sym = checker.getSymbolAtLocation(n.name);
+          if (sym) {
+            const resolved =
+              sym.flags & ts.SymbolFlags.Alias
+                ? checker.getAliasedSymbol(sym)
+                : sym;
+            target = resolved.valueDeclaration;
+          }
+          if (!target && ts.isIdentifier(ref)) target = declaration(ref);
+          if (target) noteExport(target, n.name.text);
+        }
+      }
     }
     if (ts.isExportAssignment(n) && ts.isIdentifier(n.expression)) {
       const d = declaration(n.expression);
@@ -569,12 +661,33 @@ export function sqlScanner(
         : noteMember(n.name.text);
     if (ts.isBindingElement(n) && !fromDynamicImport(n))
       noteMember((n.propertyName ?? n.name).getText());
-    if (
-      ts.isElementAccessExpression(n) &&
-      ts.isCallExpression(n.parent) &&
-      n.parent.expression === n
-    )
-      noteMember("*");
+    if (ts.isElementAccessExpression(n)) {
+      const isCall = ts.isCallExpression(n.parent) && n.parent.expression === n;
+      const key = literalText(strip(n.argumentExpression));
+      if (key !== null) {
+        if (isCall) noteMember(key, n.parent as ts.CallExpression);
+        else noteMember(key);
+      } else if (isCall) {
+        noteMember("*");
+      } else {
+        const isLhs =
+          (ts.isBinaryExpression(n.parent) &&
+            assignment(n.parent.operatorToken.kind) &&
+            n.parent.left === n) ||
+          ts.isDeleteExpression(n.parent);
+        const keyType = checker.getTypeAtLocation(n.argumentExpression);
+        const isNumericKey =
+          ts.isNumericLiteral(strip(n.argumentExpression)) ||
+          (!!(keyType.flags & ts.TypeFlags.NumberLike) &&
+            !(keyType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)));
+        if (
+          !isLhs &&
+          !isNumericKey &&
+          mayBeCallable(checker.getTypeAtLocation(n))
+        )
+          noteMember("*");
+      }
+    }
     if (
       ts.isIdentifier(n) &&
       !(ts.isCallExpression(n.parent) && n.parent.expression === n) &&
@@ -689,6 +802,18 @@ export function sqlScanner(
     ts.forEachChild(n, collect);
   };
   for (const sf of [...files, ...imported()]) collect(sf);
+  // Propagate namespace imports across re-export chains (`export { ... } from`,
+  // `export * from`) so bracket access on a barrel reaches the defining module.
+  const queue = [...namespaceImported];
+  while (queue.length) {
+    const cur = queue.pop() as ts.SourceFile;
+    for (const next of reexports.get(cur) ?? []) {
+      if (!namespaceImported.has(next)) {
+        namespaceImported.add(next);
+        queue.push(next);
+      }
+    }
+  }
   // A function used as a value (a callback, an alias) can be called with
   // arguments no call site shows.
   const escapes = new Set<Fn>();
@@ -854,21 +979,51 @@ export function sqlScanner(
   }
 
   /** A function that tags templates as `(strings, ...values) => ({ sql, params })`,
-   * inlining a value that has a `sql` member and binding the rest. */
+   * inlining a value that has a `sql` member and binding the rest, without
+   * injecting hardcoded SQL literals inside its own body. */
   const fragTags = new Map<Fn, boolean>();
+  function tagBodyOnlyPlaceholders(body: ts.ConciseBody): boolean {
+    let ok = true;
+    const walk = (n: ts.Node): void => {
+      if (!ok) return;
+      if (ts.isTemplateExpression(n)) {
+        ok = false;
+        return;
+      }
+      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
+        const parent = n.parent;
+        const isGuardCheck =
+          ts.isBinaryExpression(parent) &&
+          (parent.operatorToken.kind === ts.SyntaxKind.InKeyword ||
+            ts.isTypeOfExpression(parent.left) ||
+            ts.isTypeOfExpression(parent.right));
+        if (!isGuardCheck && !/^[\s?]*$/.test(n.text)) {
+          ok = false;
+          return;
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(body);
+    return ok;
+  }
   function isFragTagFn(fn: Fn): boolean {
     let hit = fragTags.get(fn);
     if (hit === undefined) {
+      const rets = returns(fn);
       hit =
+        !!fn.body &&
         fn.parameters[0]?.type?.getText() === "TemplateStringsArray" &&
         fn.parameters.some((p) => p.dotDotDotToken) &&
-        returns(fn).some((r) => {
+        rets.length > 0 &&
+        rets.every((r) => {
           const o = strip(r);
           const names = ts.isObjectLiteralExpression(o)
             ? o.properties.map((p) => p.name?.getText())
             : [];
           return names.includes("sql") && names.includes("params");
-        });
+        }) &&
+        tagBodyOnlyPlaceholders(fn.body);
       fragTags.set(fn, hit);
     }
     return hit;
@@ -906,6 +1061,11 @@ export function sqlScanner(
     const decl = ts.isVariableDeclaration(fn.parent) ? fn.parent : fn;
     const names = exportedAs.get(decl);
     if (names) {
+      if (
+        (anyDynamicImport || namespaceImported.has(fn.getSourceFile())) &&
+        members.get("*")?.others
+      )
+        return null;
       // A facade calls the `name` it implements: not a use of itself.
       const outside = (c: ts.CallExpression) =>
         !ts.findAncestor(c, (a) => a === fn);
@@ -959,7 +1119,8 @@ export function sqlScanner(
     omitted: boolean;
     fallback?: ts.Expression;
   } | null {
-    if (!d || !ts.isParameter(d) || d.dotDotDotToken) return null;
+    if (!d || !ts.isParameter(d) || d.dotDotDotToken || writes.has(d))
+      return null;
     const fn = d.parent;
     // The function whose statement is being read generically is read once
     // per call (with its arguments) instead.
@@ -1382,7 +1543,48 @@ export function sqlScanner(
       );
     });
   };
-  /** `...toSQL()`, directly or through variables. */
+  const userFiles = new Set(files.map((f) => f.fileName));
+  /** Whether `x` is a Drizzle query builder whose `.toSQL()` only emits SQL
+   * from Drizzle's declared schema (and raw `sql` fragments scanned directly). */
+  function isDrizzleBuilder(x: ts.Expression, depth = 0): boolean {
+    if (depth > MAX_DEPTH) return false;
+    const e = strip(x);
+    const toSql = checker.getTypeAtLocation(e).getProperty("toSQL");
+    if (modules !== undefined) {
+      return !!toSql?.declarations?.some((d) =>
+        /[/\\]node_modules[/\\]drizzle-orm[/\\]/.test(
+          d.getSourceFile().fileName,
+        ),
+      );
+    }
+    // Without installed node_modules (unit tests), refuse any user-defined
+    // `toSQL` and require a Drizzle builder chain over a declared sqliteTable.
+    if (
+      toSql?.declarations?.some((d) =>
+        userFiles.has(d.getSourceFile().fileName),
+      )
+    )
+      return false;
+    if (ts.isIdentifier(e)) {
+      const init = initializer(e);
+      return (
+        !!init && ts.isExpression(init) && isDrizzleBuilder(init, depth + 1)
+      );
+    }
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
+      const m = method(e);
+      if (
+        (m === "from" || m === "insert" || m === "update" || m === "delete") &&
+        e.arguments[0]
+      ) {
+        const arg = strip(e.arguments[0]);
+        if (ts.isIdentifier(arg) && tableFor(arg)) return true;
+      }
+      return isDrizzleBuilder(e.expression.expression, depth + 1);
+    }
+    return false;
+  }
+  /** `...toSQL()`, directly or through variables, on a Drizzle query builder. */
   function builderQuery(x: ts.Expression, depth = 0): boolean {
     const e = strip(x);
     if (depth > MAX_DEPTH) return false;
@@ -1390,7 +1592,12 @@ export function sqlScanner(
       const init = initializer(e);
       return !!init && ts.isExpression(init) && builderQuery(init, depth + 1);
     }
-    return ts.isCallExpression(e) && method(e) === "toSQL";
+    return (
+      ts.isCallExpression(e) &&
+      method(e) === "toSQL" &&
+      ts.isPropertyAccessExpression(e.expression) &&
+      isDrizzleBuilder(e.expression.expression)
+    );
   }
 
   function bind(
@@ -1399,7 +1606,14 @@ export function sqlScanner(
     ctx: Params,
   ): Params {
     const params = new Map(ctx);
+    const spreadAt = args.findIndex(
+      (a) => !Array.isArray(a) && ts.isSpreadElement(a),
+    );
     fn.parameters.forEach((p, i) => {
+      if (spreadAt >= 0 && i >= spreadAt) {
+        params.set(p, hole(p.name));
+        return;
+      }
       const arg = args[i];
       if (arg) params.set(p, Array.isArray(arg) ? arg : { expr: arg, ctx });
       else if (p.initializer)
@@ -1994,7 +2208,7 @@ export function sqlScanner(
     const expr = strip(sqlExpr);
     if (!ts.isIdentifier(expr)) return false;
     const d = declaration(expr);
-    if (!d || !ts.isParameter(d)) return false;
+    if (!d || !ts.isParameter(d) || writes.has(d)) return false;
     const adapter = ts.findAncestor(
       obj,
       (a) =>
@@ -2017,13 +2231,26 @@ export function sqlScanner(
     if (
       ts.isArrowFunction(d.parent) &&
       ts.isCallExpression(d.parent.parent) &&
-      method(d.parent.parent) === "map"
+      method(d.parent.parent) === "map" &&
+      ts.isPropertyAccessExpression(d.parent.parent.expression)
     ) {
-      let cur: ts.Expression = d.parent.parent.expression;
-      while (ts.isPropertyAccessExpression(cur) || ts.isCallExpression(cur))
-        cur = cur.expression;
+      let cur: ts.Expression = d.parent.parent.expression.expression;
+      while (
+        ts.isCallExpression(cur) &&
+        ts.isPropertyAccessExpression(cur.expression)
+      ) {
+        if (
+          !["trim", "trimStart", "trimEnd", "split"].includes(
+            cur.expression.name.text,
+          )
+        )
+          return false;
+        cur = cur.expression.expression;
+      }
       const src = ts.isIdentifier(cur) ? declaration(cur) : undefined;
-      return !!src && ts.isParameter(src) && src.parent === owner;
+      return (
+        !!src && ts.isParameter(src) && src.parent === owner && !writes.has(src)
+      );
     }
     return false;
   }
@@ -2036,15 +2263,36 @@ export function sqlScanner(
   const fragmentTexts = (n: ts.Node): ts.Expression[] => {
     if (ts.isObjectLiteralExpression(n)) {
       const text = member(n, "sql", new Map());
-      if (!text || !member(n, "params", new Map())) return [];
+      const params = member(n, "params", new Map());
+      if (text === null || params === null) {
+        const hasSqlProp = n.properties.some(
+          (p) =>
+            !ts.isSpreadAssignment(p) &&
+            p.name?.getText().replace(/^["']|["']$/g, "") === "sql",
+        );
+        const ctxType = checker.getContextualType(n);
+        if (
+          hasSqlProp ||
+          fragShaped(checker.getTypeAtLocation(n)) ||
+          (ctxType && fragShaped(ctxType))
+        )
+          fragmentsKnown = false;
+        return text ? [text.expr] : [];
+      }
+      if (!text || !params) return [];
       const enclosing = ts.findAncestor(n, ts.isFunctionLike);
-      if (
-        functionNode(enclosing) &&
-        isFragTagFn(enclosing) &&
-        !escapes.has(enclosing) &&
-        !calls.get(enclosing)?.length
-      )
-        return [];
+      if (functionNode(enclosing)) {
+        const decl = ts.isVariableDeclaration(enclosing.parent)
+          ? enclosing.parent
+          : enclosing;
+        if (
+          isFragTagFn(enclosing) &&
+          !escapes.has(enclosing) &&
+          !exportedAs.has(decl) &&
+          !calls.get(enclosing)?.length
+        )
+          return [];
+      }
       if (isD1AdapterQuery(n, text.expr)) return [];
       return [text.expr];
     }
@@ -2065,11 +2313,48 @@ export function sqlScanner(
         ))
           if (!unknown[Number(m[1])]?.startsWith(FRAGMENT))
             fragmentsKnown = false;
-        for (const id of sqlIdents(text.replaceAll(OPAQUE, " ")))
-          fragmentWords.add(id);
+        const clean = text.replaceAll(OPAQUE, " ");
+        if (fragmentHasWildcard(clean)) fragmentsKnown = false;
+        for (const id of sqlIdents(clean)) fragmentWords.add(id);
       }
     }
   };
+
+  /** Expand pure rest-parameter forwarding calls `(...args) => f(...args)`
+   * to the outer function's callers; returns null if any caller is unknown. */
+  function expandForwards(
+    list: ts.CallExpression[],
+    seen = new Set<Fn>(),
+  ): ts.CallExpression[] | null {
+    const out: ts.CallExpression[] = [];
+    for (const call of list) {
+      if (
+        call.arguments.length === 1 &&
+        ts.isSpreadElement(call.arguments[0])
+      ) {
+        const x = strip(call.arguments[0].expression);
+        const d = ts.isIdentifier(x) ? declaration(x) : undefined;
+        if (
+          d &&
+          ts.isParameter(d) &&
+          d.dotDotDotToken &&
+          functionNode(d.parent) &&
+          d.parent.parameters.indexOf(d) === 0
+        ) {
+          const outer = d.parent;
+          if (escapes.has(outer) || seen.has(outer)) return null;
+          const outerUses = usesOf(outer);
+          if (!outerUses?.length) return null;
+          const expanded = expandForwards(outerUses, new Set([...seen, outer]));
+          if (!expanded) return null;
+          out.push(...expanded);
+          continue;
+        }
+      }
+      out.push(call);
+    }
+    return out;
+  }
 
   const scanner = (n: ts.Node): Query[] => {
     noteFragments(n);
@@ -2110,7 +2395,9 @@ export function sqlScanner(
       root.parent.arguments[0] === root;
     const result = prepared ? root.parent : root;
     const fn = ts.findAncestor(result, ts.isFunctionLike);
-    const uses = functionNode(fn) ? calls.get(fn) : undefined;
+    const rawUses = functionNode(fn) ? usesOf(fn) : undefined;
+    const uses =
+      rawUses && rawUses.length > 0 ? expandForwards(rawUses) : undefined;
     const line =
       n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1;
     unknown = [];
@@ -2132,7 +2419,7 @@ export function sqlScanner(
     perCall = uses?.length && functionNode(fn) ? fn : undefined;
     const source = evaluate(root, new Map());
     perCall = undefined;
-    if (!uses || !functionNode(fn)) return source;
+    if (!uses?.length || !functionNode(fn)) return source;
     // A function used as a value can be called with anything: keep the
     // reading that leaves its parameters unknown.
     if (escapes.has(fn)) return source;

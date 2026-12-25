@@ -189,10 +189,57 @@ export function queries(sql: string, line: number, sources: string[]): Query[] {
  * expands the subquery's own select list, which is checked where it is. */
 function wildcard(shape: string): boolean {
   return (
-    /(?:\bselect\b(?:\s+(?:all|distinct)\b)?|\breturning\b|,|\.)\s*\*(?=\s*(?:,|\bfrom\b|\)|$))/i.test(
+    /(?:\bselect\b(?:\s+(?:all|distinct)\b)?|\breturning\b|,|\.)\s*\*(?=\s*(?:,|\bfrom\b|\)|;|$))/i.test(
       shape,
     ) && readsBaseColumns(shape)
   );
+}
+
+/** Whether a `{ sql, params }` fragment contains a `*` that could expand
+ * columns of a base table (either inside a base-table SELECT/RETURNING or as
+ * a bare/qualified projection fragment such as `*`, `w.*`, or `id, *`).
+ * Multiplication (`a * b`) and `count(*)` are not wildcards. */
+export function fragmentHasWildcard(sql: string): boolean {
+  const pieces: string[] = [];
+  for (const [t] of sql.matchAll(TOKEN)) {
+    if (comment(t)) pieces.push(" ");
+    else if (t.startsWith("'")) pieces.push("''");
+    else pieces.push(t);
+  }
+  const shape = pieces.join("");
+  if (!shape.includes("*")) return false;
+  if (readsBaseColumns(shape)) return true;
+  const toks = [...shape.matchAll(TOKEN)]
+    .map((m) => m[0])
+    .filter((t) => t.trim() && !comment(t));
+  // Check for any wildcard `*` outside a SELECT/WITH statement (e.g. a bare
+  // projection fragment `"*"`, `"w.*"`, or `"id, *"` spliced into SELECT).
+  let depth = 0;
+  let inSelect = false;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i] as string;
+    const l = t.toLowerCase();
+    if (t === "(") depth++;
+    else if (t === ")") depth = Math.max(0, depth - 1);
+    else if (t === ";") inSelect = false;
+    else if (depth === 0 && (l === "select" || l === "with")) inSelect = true;
+    else if (t === "*") {
+      const prev = toks[i - 1];
+      const next = toks[i + 1];
+      // count(*) is an aggregate, not a column wildcard.
+      if (prev === "(" && next === ")" && /^count$/i.test(toks[i - 2] ?? ""))
+        continue;
+      if (
+        !inSelect &&
+        (prev === undefined ||
+          prev === "," ||
+          prev === "." ||
+          /^(?:select|distinct|all|returning)$/i.test(prev))
+      )
+        return true;
+    }
+  }
+  return false;
 }
 
 const CLAUSE_END = new Set([
@@ -230,15 +277,6 @@ function readsBaseColumns(shape: string): boolean {
     .map((m) => m[0])
     .filter((t) => t.trim() && !comment(t));
   const name = (t: string) => (quoted(t) ? unquote(t) : t.toLowerCase());
-  const ctes = new Set<string>();
-  for (let i = 0; i + 2 < toks.length; i++) {
-    if (toks[i + 1]?.toLowerCase() !== "as") continue;
-    let j = i + 2;
-    if (/^not$/i.test(toks[j] ?? "")) j++;
-    if (/^materialized$/i.test(toks[j] ?? "")) j++;
-    if (toks[j] === "(" && /^[A-Za-z_"`[]/.test(toks[i] ?? ""))
-      ctes.add(name(toks[i] as string));
-  }
   const keyword = (t: string | undefined) => {
     const l = (t ?? "").toLowerCase();
     return (
@@ -257,9 +295,11 @@ function readsBaseColumns(shape: string): boolean {
         : s.sources.some((x) => x.alias === star && x.derived),
     );
   let bad = false;
-  const run = (start: number): number => {
+  const run = (start: number, inheritedCtes: ReadonlySet<string>): number => {
     let i = start;
     let cur: Select | null = null;
+    let returning = false;
+    let localCtes = new Set(inheritedCtes);
     const close = () => {
       if (cur && !exempt(cur)) bad = true;
       cur = null;
@@ -267,7 +307,7 @@ function readsBaseColumns(shape: string): boolean {
     // The parenthesis at toks[i], read as a derived table or skipped whole.
     const group = (at: number): { next: number; derived: boolean } => {
       const first = (toks[at + 1] ?? "").toLowerCase();
-      const end = run(at + 1);
+      const end = run(at + 1, localCtes);
       return {
         next: end + 1,
         derived: first === "select" || first === "with" || first === "values",
@@ -282,11 +322,43 @@ function readsBaseColumns(shape: string): boolean {
       }
       if (t === ";") {
         close();
+        returning = false;
+        localCtes = new Set(inheritedCtes);
         i++;
+        continue;
+      }
+      if (l === "with") {
+        close();
+        returning = false;
+        i++;
+        const recursive = (toks[i] ?? "").toLowerCase() === "recursive";
+        if (recursive) i++;
+        while (i < toks.length) {
+          const cteTok = toks[i];
+          if (!cteTok || !/^[A-Za-z_"`[]/.test(cteTok)) break;
+          const cteName = name(cteTok);
+          i++;
+          // Optional CTE column list: `c(a, b) AS (...)`
+          if (toks[i] === "(") i = run(i + 1, localCtes) + 1;
+          if ((toks[i] ?? "").toLowerCase() !== "as") break;
+          i++;
+          if ((toks[i] ?? "").toLowerCase() === "not") i++;
+          if ((toks[i] ?? "").toLowerCase() === "materialized") i++;
+          if (toks[i] !== "(") break;
+          if (recursive) localCtes.add(cteName);
+          i = run(i + 1, localCtes) + 1;
+          localCtes.add(cteName);
+          if (toks[i] === ",") {
+            i++;
+            continue;
+          }
+          break;
+        }
         continue;
       }
       if (l === "select") {
         close();
+        returning = false;
         cur = {
           phase: "projection",
           stars: [],
@@ -297,7 +369,16 @@ function readsBaseColumns(shape: string): boolean {
         i++;
         continue;
       }
-      if (l === "returning" && toks[i + 1] === "*") bad = true;
+      if (l === "returning") {
+        close();
+        returning = true;
+        i++;
+        continue;
+      }
+      if (returning && t === "*") {
+        const prev = toks[i - 1] ?? "";
+        if (/^(?:returning|,)$/i.test(prev) || prev === ".") bad = true;
+      }
       const s: Select | null = cur;
       if (s && s.phase === "projection") {
         if (l === "from") {
@@ -318,7 +399,7 @@ function readsBaseColumns(shape: string): boolean {
           i++;
           continue;
         }
-        if (CLAUSE_END.has(l) || l === "returning") {
+        if (CLAUSE_END.has(l)) {
           s.phase = "rest";
           i++;
           continue;
@@ -348,13 +429,18 @@ function readsBaseColumns(shape: string): boolean {
             i = g.next;
           } else {
             const nm = name(t);
-            if (toks[i + 1] === "(") {
+            if (toks[i + 1] === ".") {
+              // Schema-qualified table (`main.widgets`): never a CTE.
+              const tbl = toks[i + 2] ? name(toks[i + 2] as string) : nm;
+              source = { alias: tbl, derived: false };
+              i += toks[i + 2] ? 3 : 2;
+            } else if (toks[i + 1] === "(") {
               // A table-valued function reads whatever it returns.
               const g = group(i + 1);
               source = { alias: nm, derived: false };
               i = g.next;
             } else {
-              source = { alias: nm, derived: ctes.has(nm) };
+              source = { alias: nm, derived: localCtes.has(nm) };
               i++;
             }
           }
@@ -374,7 +460,7 @@ function readsBaseColumns(shape: string): boolean {
         }
       }
       if (t === "(") {
-        i = run(i + 1) + 1;
+        i = run(i + 1, localCtes) + 1;
         continue;
       }
       i++;
@@ -382,7 +468,7 @@ function readsBaseColumns(shape: string): boolean {
     close();
     return i;
   };
-  run(0);
+  run(0, new Set());
   return bad;
 }
 
