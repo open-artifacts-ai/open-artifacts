@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { setAgentRequests } from "../src/services/agent-requests.js";
 import {
   awayUntil,
   DEFAULT_PREFS,
@@ -101,33 +102,52 @@ describe("GET and PUT /me/notification-prefs", () => {
     expect((await mine(a.userId)).results).toHaveLength(2);
   });
 
-  it("a row written before the level existed reads by its old browser switch (#3024)", async () => {
-    const off = await mk("legacy-off");
-    const on = await mk("legacy-on");
-    for (const [id, browser] of [
-      [off.userId, 0],
-      [on.userId, 1],
-    ] as const)
-      await E.DB.prepare(
-        `insert into notification_prefs (user_id, needs_you_browser, browser_all_asks, time_zone, lock_detail, updated_at)
-         values (?, ?, 1, 'UTC', 0, ?)`,
+  it("never reads the old browser switch: a row without a level is mentions (#3687)", async () => {
+    const a = await mk("legacy-off");
+    await E.DB.prepare(
+      `insert into notification_prefs (user_id, needs_you_browser, browser_all_asks, time_zone, lock_detail, updated_at)
+       values (?, 0, 1, 'UTC', 0, ?)`,
+    )
+      .bind(a.userId, Date.now())
+      .run();
+    expect(
+      await (await api(app, R.meNotificationPrefs, a.cookie)).json(),
+    ).toMatchObject({ interrupt: "mentions", needsYou: { browser: true } });
+  });
+
+  it("never writes the old browser switch (#3687)", async () => {
+    const stored = (userId: string) =>
+      E.DB.prepare(
+        "select needs_you_browser, interrupt from notification_prefs where user_id = ?",
       )
-        .bind(id, browser, Date.now())
-        .run();
-    const read = async (cookie: string) =>
-      (await (await api(app, R.meNotificationPrefs, cookie)).json()) as {
-        interrupt: string;
-        needsYou: { browser: boolean };
-        pausedUntil: string | null;
-      };
-    expect(await read(off.cookie)).toMatchObject({
-      interrupt: "none",
-      needsYou: { browser: false },
-      pausedUntil: null,
-    });
-    expect(await read(on.cookie)).toMatchObject({
+        .bind(userId)
+        .first();
+    const off = prefs({ needsYou: { inApp: true, browser: false } });
+    // A new row keeps the column default; an existing value is left alone.
+    const fresh = await mk("nowrite-new");
+    await put(fresh.cookie, prefs({ lockScreenDetail: true }));
+    expect(await stored(fresh.userId)).toEqual({
+      needs_you_browser: 0,
       interrupt: "mentions",
-      needsYou: { browser: true },
+    });
+    const old = await mk("nowrite-old");
+    await E.DB.prepare(
+      "insert into notification_prefs (user_id, needs_you_browser, interrupt, updated_at) values (?, 1, 'mentions', 1)",
+    )
+      .bind(old.userId)
+      .run();
+    await put(old.cookie, off);
+    expect(await stored(old.userId)).toEqual({
+      needs_you_browser: 1,
+      interrupt: "none",
+    });
+    // The held-requests switch also writes a level on a first row, so a
+    // release still running during the deploy reads the default.
+    const held = await mk("nowrite-held");
+    await setAgentRequests(E, held.userId, false);
+    expect(await stored(held.userId)).toEqual({
+      needs_you_browser: 0,
+      interrupt: "mentions",
     });
   });
 

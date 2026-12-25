@@ -343,7 +343,7 @@ async function recipients(
   everything = false,
 ): Promise<Recipient[]> {
   const marks = ids.map((_, i) => `?${i + 1}`).join(",");
-  const level = `coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`;
+  const level = `coalesce(n.interrupt, 'mentions') ${everything ? "= 'everything'" : "<> 'none'"}`;
   // #4453: members with an iPhone and APNs on count as having a device, and an
   // iPhone's last send counts toward the bundle. Empty (no extra query) when
   // the flag is off or the secrets are missing: the statement below is then
@@ -396,12 +396,7 @@ async function pendingInsert(
     `insert into push_pending
        (id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, send_after, created_at)
      select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
-     where coalesce(
-             (select interrupt from notification_prefs where user_id = ?2),
-             case
-               when (select needs_you_browser from notification_prefs where user_id = ?2) = 0 then 'none'
-               else 'mentions'
-             end)
+     where coalesce((select interrupt from notification_prefs where user_id = ?2), 'mentions')
            ${isInboxUpdate(item) ? "= 'everything'" : "<> 'none'"}
        and (?13 is null or exists (
          select 1 from inbox_later where user_id = ?2 and item_id = ?13 and until = ?14 and pushed_at is null))

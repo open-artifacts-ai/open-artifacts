@@ -30,7 +30,7 @@ export const DEFAULT_PREFS: AccountPrefs = {
 type AccountPrefs = Required<NotificationPrefs>;
 
 type Row = {
-  /** Null on a row written before #3024 step 3: read with the old switch. */
+  /** Null reads as the default (the column is nullable). */
   interrupt: AccountPrefs["interrupt"] | null;
   paused_until: number | null;
   browser_all_asks: number;
@@ -46,14 +46,12 @@ export async function getPrefs(
 ): Promise<AccountPrefs> {
   const r = await stmt(
     env.DB,
-    `select coalesce(interrupt, case when needs_you_browser = 0 then 'none' else 'mentions' end) as interrupt,
-            paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail
+    `select interrupt, paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail
        from notification_prefs where user_id = ?1`,
   )
     .bind(userId)
     .first<Row>();
   if (!r) return DEFAULT_PREFS;
-  // The select reads a row without a level by its old browser switch.
   const interrupt = r.interrupt ?? DEFAULT_PREFS.interrupt;
   return {
     interrupt,
@@ -156,10 +154,9 @@ export async function putPrefs(
     stmt(
       env.DB,
       `insert into notification_prefs
-         (user_id, needs_you_browser, interrupt, paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
-       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         (user_id, interrupt, paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
+       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
        on conflict (user_id) do update set
-         needs_you_browser = excluded.needs_you_browser,
          interrupt = excluded.interrupt,
          paused_until = excluded.paused_until,
          browser_all_asks = excluded.browser_all_asks,
@@ -168,7 +165,6 @@ export async function putPrefs(
          updated_at = excluded.updated_at`,
     ).bind(
       userId,
-      next.needsYou.browser ? 1 : 0,
       interrupt,
       pauseEnd,
       next.browserAllAsks ? 1 : 0,
