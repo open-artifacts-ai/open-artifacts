@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.653.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.652.0...v0.653.0) (2026-12-25)
+
+
+### Features
+
+* **auth:** fine-grained PAT scopes behind auth.scoped_pats ([#5782](https://github.com/open-artifacts-ai/open-artifacts/issues/5782)) ([#5856](https://github.com/open-artifacts-ai/open-artifacts/issues/5856)) ([543c8a1](https://github.com/open-artifacts-ai/open-artifacts/commit/543c8a160ab4c07ec445683235a0993be415570d))
+* **distribution:** add reproducible Agent Plugin ZIP builder, Claude plugin manifest & MCP D1 polish ([#5661](https://github.com/open-artifacts-ai/open-artifacts/issues/5661)) ([#5872](https://github.com/open-artifacts-ai/open-artifacts/issues/5872)) ([511d492](https://github.com/open-artifacts-ai/open-artifacts/commit/511d4921996bb8d514e9e229722d397952d3554b))
+
 ## [0.652.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.651.0...v0.652.0) (2026-12-25)
 
 
