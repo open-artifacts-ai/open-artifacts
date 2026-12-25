@@ -10,6 +10,7 @@ import {
   CodexThreadIdSchema,
   CodexToolNameSchema,
   canonicalArgsSha256,
+  codexLinkVerdict,
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
@@ -232,7 +233,7 @@ export type BusHubRpc = {
     check: unknown,
     ticket?: string,
   ): Promise<{ identity: AgentIdentity | null; reason: CodexLinkReason }>;
-  codexCallVerdict(thread: string, reason: CodexLinkReason): Promise<void>;
+  codexCallVerdict(thread: string, reason: CodexLinkReason): Promise<boolean>;
   childCallDecision(
     kind: "antigravity" | "codex",
     childRef: string,
@@ -1855,6 +1856,8 @@ async function codexCallLink(
   why?: UnlinkedWhy;
   late?: LateVersion;
   attempted: boolean;
+  /** #3325: the check's bounded outcome; absent when no check could be built. */
+  reason?: CodexLinkReason;
 }> {
   const t0 = Date.now();
   let attempted = false;
@@ -1863,7 +1866,7 @@ async function codexCallLink(
     if (!check) return { why: "no_proof", attempted: false };
     attempted = true;
     const hub = busHub(env, userId);
-    if (!hub) return { why: "no_hub", attempted: true };
+    if (!hub) return { why: "no_hub", attempted: true, reason: "no_daemon" };
     const ticket =
       check.tool === "publish_artifact" ? crypto.randomUUID() : undefined;
     const lookup = (async () => {
@@ -1892,42 +1895,36 @@ async function codexCallLink(
         }
       : undefined;
     if (decision?.identity) late?.settle(null);
-    if (decision?.reason !== "no_daemon") {
-      const report = Promise.resolve()
-        .then(() =>
-          hub.codexCallVerdict(
-            check.thread_id,
-            decision?.reason ?? "lookup_timeout",
-          ),
-        )
-        .catch((e) => logError("bus_codex_verdict_failed", e));
-      ctx?.waitUntil(report);
-    }
+    const reason = decision?.reason ?? "lookup_timeout";
     if (decision?.identity) {
       logInfo("bus_link_lookup_ok", {
         via: "challenge",
         harness: "codex",
         ms: Date.now() - t0,
       });
-      return { identity: decision.identity, attempted: true };
+      return { identity: decision.identity, attempted: true, reason };
     }
-    switch (decision?.reason) {
-      case undefined:
+    const miss = (why: UnlinkedWhy) => ({ why, attempted: true, reason });
+    switch (reason) {
       case "lookup_timeout":
-        return { why: "timeout", ...(late ? { late } : {}), attempted: true };
+        return { ...miss("timeout"), ...(late ? { late } : {}) };
       case "no_daemon":
-        return { why: "no_hub", attempted: true };
+        return miss("no_hub");
       case "lookup_error":
-        return { why: "error", attempted: true };
+        return miss("error");
       case "hub_rate_limit":
       case "item_limit":
-        return { why: "rate_limited", attempted: true };
+        return miss("rate_limited");
       default:
-        return { why: "refused", attempted: true };
+        return miss("refused");
     }
   } catch (e) {
     logError("bus_codex_link_failed", e);
-    return { why: "error", attempted };
+    return {
+      why: "error",
+      attempted,
+      ...(attempted ? { reason: "lookup_error" as const } : {}),
+    };
   }
 }
 
@@ -1971,12 +1968,93 @@ async function childLink(
 /**
  * #3393: tries direct native-ID lookup first, falling back to the legacy
 /**
+ * #3325: the Codex `tools/call` in this body, if it is one: any Codex `_meta`
+ * key marks it. `thread` only when `threadId` is a well-formed id.
+ */
+function codexCallIn(bodyText: string | undefined): { thread?: string } | null {
+  if (bodyText === undefined) return null;
+  let msg: unknown;
+  try {
+    msg = JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+  const m = asRecord(msg);
+  if (m?.method !== "tools/call") return null;
+  const meta = asRecord(asRecord(m.params)?._meta);
+  if (
+    !meta ||
+    !(
+      Object.hasOwn(meta, "threadId") ||
+      Object.hasOwn(meta, "x-codex-turn-metadata")
+    )
+  )
+    return null;
+  const thread = CodexThreadIdSchema.safeParse(meta.threadId);
+  return thread.success ? { thread: thread.data } : {};
+}
+
+/** #3325: the reason for an outcome reached without a daemon call-check. */
+function reasonOfWhy(r: {
+  identity?: AgentIdentity;
+  why?: UnlinkedWhy;
+}): CodexLinkReason {
+  if (r.identity) return "attested";
+  switch (r.why) {
+    case "timeout":
+      return "lookup_timeout";
+    case "error":
+      return "lookup_error";
+    case "rate_limited":
+      return "hub_rate_limit";
+    case "refused":
+      return "daemon_refused";
+    case "no_hub":
+    case "no_machine":
+    case "daemon_offline":
+      return "no_daemon";
+    default:
+      return "no_agent";
+  }
+}
+
+/**
+ * #3325: one verdict per identifiable Codex link check, to the bus log of the
+ * machine that holds the thread; when none can be reached, a server line. Both
+ * carry only the bounded reason: never a `_meta` value, argument or content.
+ */
+async function reportCodexVerdict(
+  env: Env,
+  userId: string,
+  thread: string | undefined,
+  outcome: CodexLinkReason,
+): Promise<void> {
+  let reason = outcome;
+  try {
+    if (thread !== undefined) {
+      // Never creates a hub for a member whose machine never connected.
+      if (await hasConnectedMachine(env, userId)) {
+        const hub = busHub(env, userId);
+        if (hub && (await hub.codexCallVerdict(thread, reason))) return;
+      } else if (reason !== "invalid_check") reason = "no_daemon";
+    }
+  } catch (e) {
+    logError("bus_codex_verdict_failed", e);
+  }
+  logInfo("bus_codex_link_verdict", {
+    verdict: codexLinkVerdict(reason),
+    reason,
+  });
+}
+
+/**
  * #3393: tries direct native-ID lookup first. #3661: an away row is confirmed
  * by its daemon, whatever the kind. Falls back to the legacy
  * Codex per-call daemon challenge when no usable native metadata is present or
  * when the native lookup returns `unbound`, or is `away` and no daemon knows
  * the confirm frame. Refused metadata and closed/revoked/
  * ambiguous sessions fail closed without invoking the challenge path.
+ * #3325: every identifiable Codex call reports its one final verdict.
  */
 async function linkWithoutProof(
   env: Env,
@@ -1988,28 +2066,60 @@ async function linkWithoutProof(
   why?: UnlinkedWhy;
   late?: LateVersion;
 }> {
+  const { reason, ...out } = await resolveWithoutProof(
+    env,
+    userId,
+    bodyText,
+    ctx,
+  );
+  const call = codexCallIn(bodyText);
+  if (call) {
+    const report = reportCodexVerdict(env, userId, call.thread, reason);
+    ctx?.waitUntil(report);
+  }
+  return out;
+}
+
+async function resolveWithoutProof(
+  env: Env,
+  userId: string,
+  bodyText: string | undefined,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<{
+  identity?: AgentIdentity;
+  why?: UnlinkedWhy;
+  late?: LateVersion;
+  reason: CodexLinkReason;
+}> {
   const strip = (r: Awaited<ReturnType<typeof codexCallLink>>) => ({
     ...(r.identity ? { identity: r.identity } : {}),
     ...(r.why ? { why: r.why } : {}),
     ...(r.late ? { late: r.late } : {}),
+    // No check could be built: the call's metadata is unusable.
+    reason: r.reason ?? (r.why === "error" ? "lookup_error" : "invalid_check"),
   });
+  const judged = <T extends { identity?: AgentIdentity; why?: UnlinkedWhy }>(
+    r: T,
+  ) => ({ ...r, reason: reasonOfWhy(r) });
   const parsed = nativeSessionOf(bodyText);
-  if (parsed.status === "refused") return { why: "no_proof" };
-  if (parsed.status === "child") return childLink(env, userId, parsed);
+  if (parsed.status === "refused")
+    return { why: "no_proof", reason: "invalid_check" };
+  if (parsed.status === "child")
+    return judged(await childLink(env, userId, parsed));
   if (parsed.status === "ok") {
     const native = await lookupNativeSession(env, userId, parsed.session);
     if (native.identity || (native.why !== "unbound" && !native.away))
-      return native;
+      return judged(native);
     // #3593: "away" (only a row inside the away grace matches) never resolves
     // from the ref alone: the daemon must vouch for the session.
     if (native.away) {
       const confirmed = await confirmNativeSession(env, userId, parsed.session);
-      if (confirmed) return confirmed;
+      if (confirmed) return judged(confirmed);
     }
     const fallback = await codexCallLink(env, userId, bodyText, ctx);
     if (fallback.identity || fallback.attempted) return strip(fallback);
     const { away: _away, ...rest } = native;
-    return rest;
+    return judged(rest);
   }
   return strip(await codexCallLink(env, userId, bodyText, ctx));
 }

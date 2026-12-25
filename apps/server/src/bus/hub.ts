@@ -7332,25 +7332,37 @@ export class BusHub extends DurableObject<Env> {
     return (await this.codexCallDecision(check)).identity;
   }
 
-  /** Notify only the machine registered for this thread. Diagnostics never grant identity. */
-  codexCallVerdict(thread: string, reason: CodexLinkReason): void {
-    const rows = this.ctx.storage.sql
-      .exec<{ machine_id: string; name: string }>(
-        "select machine_id, name from agents where native_ref = ? and kind = 'codex' and live = 1 and org_id = ? limit 2",
+  /**
+   * Notify only the machine registered for this thread; false when none could
+   * be told. Diagnostics never grant identity.
+   */
+  codexCallVerdict(thread: string, reason: CodexLinkReason): boolean {
+    // #3325: a row just closed into away (#3593) still names its machine; a
+    // live row is preferred.
+    const found = this.ctx.storage.sql
+      .exec<{ machine_id: string; name: string; live: number }>(
+        "select machine_id, name, live from agents where native_ref = ? and kind = 'codex' and org_id = ? and (live = 1 or (away_since is not null and away_since > ?)) order by live desc limit 2",
         thread,
         OWNER_ORG_ID,
+        this.#now() - PROOF_AWAY_GRACE_MS,
       )
       .toArray();
-    if (rows.length !== 1 || !rows[0]) return;
+    const rows =
+      found[0]?.live === 1 ? found.filter((r) => r.live === 1) : found;
+    if (rows.length !== 1 || !rows[0]) return false;
     const ws = liveSocket(this.ctx, rows[0].machine_id);
-    if (ws && attachmentOf(ws)?.codexVerdicts && codexCheckGated(ws))
+    return (
+      !!ws &&
+      !!attachmentOf(ws)?.codexVerdicts &&
+      codexCheckGated(ws) &&
       trySendFrame(ws, {
         v: 1,
         id: frameId(),
         type: "codex_call_verdict",
         name: rows[0].name,
         reason,
-      });
+      })
+    );
   }
 
   async codexCallDecision(

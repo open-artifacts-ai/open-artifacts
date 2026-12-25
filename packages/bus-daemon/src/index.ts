@@ -59,6 +59,7 @@ import {
   ClientFrameSchema,
   CodexThreadIdSchema,
   candidateName,
+  codexLinkVerdict,
   type DeliverFrame,
   FALLBACK_BUS_NAME,
   frameId,
@@ -3326,18 +3327,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     switch (frame.type) {
       case "codex_call_verdict": {
         const { reason } = frame;
-        const verdict =
-          reason === "attested"
-            ? "linked"
-            : reason === "lookup_timeout"
-              ? "timeout"
-              : reason === "hub_rate_limit" || reason === "item_limit"
-                ? "rate-limited"
-                : "refused";
         ev("codex_call_verdict", {
           instance: lane.name,
           name: frame.name,
-          verdict,
+          verdict: codexLinkVerdict(reason),
           reason,
         });
         return true;
