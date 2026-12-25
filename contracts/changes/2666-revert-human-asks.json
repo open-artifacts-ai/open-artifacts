@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "Reverted PR #5892 (asks.human_create REST human ask creation, #2666) per Leo's product decision that only agents create Asks. The flag was internal-only and never GA in production (not added to LEGACY_GA_WIRE_FLAGS). Verified via hosted-contract check, shared tests, server json-shapes snapshot, flags/evaluator, comments.asks, node lint suites, typecheck, check-no-sleeps, and biome.",
+  "changes": ["remove runtimeFlags asks.human_create"]
+}
