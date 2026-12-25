@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.653.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.653.0...v0.653.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** drop retired artifacts.chat columns ([#5679](https://github.com/open-artifacts-ai/open-artifacts/issues/5679)) ([#5865](https://github.com/open-artifacts-ai/open-artifacts/issues/5865)) ([6a9be95](https://github.com/open-artifacts-ai/open-artifacts/commit/6a9be95f42bce190cd6f90892f26118742ba8ed0))
+
 ## [0.653.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.652.0...v0.653.0) (2026-12-25)
 
 
