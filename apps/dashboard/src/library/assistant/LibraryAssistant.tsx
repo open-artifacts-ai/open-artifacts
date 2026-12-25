@@ -40,7 +40,6 @@ import {
 } from "../../viewer/comments/viewport";
 import { FORMAT_LABEL, LibraryDraftPreview } from "./LibraryDraftPreview";
 import { useLibraryConversation } from "./useLibraryConversation";
-import { useRimPause } from "./useRimPause";
 import "./libraryAssistant.css";
 
 export type LibraryDestination = {
@@ -194,7 +193,6 @@ export function LibraryAssistant({
   const byok = byokFlagOn ? (avail?.byok ?? null) : null;
   const forget = useForgetLibraryAvailability();
   const column = useColumn();
-  const rim = useRimPause();
   const recheck = useRecheckLibraryAvailability();
 
   // The preview id and audience the member accepted. Anything else unchecks it.
@@ -349,7 +347,6 @@ export function LibraryAssistant({
               className="oa-lib-open"
               aria-haspopup="dialog"
               aria-label="Open Assistant"
-              data-rim-paused={rim.paused || undefined}
               onClick={() => onOpenChange(true)}
             >
               <AssistantMark />
@@ -387,20 +384,11 @@ export function LibraryAssistant({
               <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
             </Dialog.Title>
             <small>Library</small>
-            {!rim.reduced && (
-              <button
-                type="button"
-                className="oa-lib-quiet oa-lib-motion oa-lib-push"
-                onClick={rim.toggle}
-              >
-                {rim.paused ? "Resume border" : "Pause border"}
-              </button>
-            )}
             <Dialog.Close asChild>
               <button
                 ref={close}
                 type="button"
-                className={`oa-lib-quiet${rim.reduced ? " oa-lib-push" : ""}`}
+                className="oa-lib-quiet oa-lib-push"
                 aria-label="Close"
               >
                 <X aria-hidden="true" />
