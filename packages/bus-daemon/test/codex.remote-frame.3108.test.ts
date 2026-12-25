@@ -62,7 +62,9 @@ describe("codex_call_check frame (#3108)", () => {
       ["attested", "linked"],
       ["daemon_refused", "refused"],
       ["lookup_timeout", "timeout"],
-      ["hub_rate_limit", "rate-limited"],
+      ["hub_rate_limit", "rate_limited"],
+      ["no_daemon", "no_daemon"],
+      ["invalid_check", "metadata_invalid"],
     ] as const;
     for (const [reason] of cases)
       h.toDaemon({

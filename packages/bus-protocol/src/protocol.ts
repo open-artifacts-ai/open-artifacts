@@ -466,6 +466,33 @@ export const CodexLinkReasonSchema = z.enum([
 ]);
 export type CodexLinkReason = z.infer<typeof CodexLinkReasonSchema>;
 
+/** #3325: the outcome a per-call Codex link log line states, from its bounded reason. */
+export type CodexLinkVerdict =
+  | "linked"
+  | "refused"
+  | "timeout"
+  | "rate_limited"
+  | "no_daemon"
+  | "metadata_invalid";
+
+export function codexLinkVerdict(reason: CodexLinkReason): CodexLinkVerdict {
+  switch (reason) {
+    case "attested":
+      return "linked";
+    case "lookup_timeout":
+      return "timeout";
+    case "hub_rate_limit":
+    case "item_limit":
+      return "rate_limited";
+    case "no_daemon":
+      return "no_daemon";
+    case "invalid_check":
+      return "metadata_invalid";
+    default:
+      return "refused";
+  }
+}
+
 const CodexCallVerdict = z.strictObject({
   ...base,
   type: z.literal("codex_call_verdict"),
