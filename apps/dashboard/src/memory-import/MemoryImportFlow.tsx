@@ -139,7 +139,16 @@ function LongSourceDisclosure({
     if (!open) return;
     const onResize = () => syncScrollStatus(false);
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const el = bodyRef.current;
+    let observer: ResizeObserver | undefined;
+    if (el && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(onResize);
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
   }, [open, syncScrollStatus]);
 
   return (

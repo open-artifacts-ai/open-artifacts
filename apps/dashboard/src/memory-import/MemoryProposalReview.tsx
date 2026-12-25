@@ -177,12 +177,16 @@ export function MemoryProposalReview({
   const currentId = current?.id;
   const currentBodyLen = current?.body.length ?? 0;
   const prevRuleIdRef = useRef<string | undefined>(undefined);
+  const prevModeRef = useRef<ViewMode>(mode);
   useLayoutEffect(() => {
+    const modeChanged = prevModeRef.current !== mode;
+    prevModeRef.current = mode;
+    if (mode !== "review") return;
     if (editingId) {
       titleInputRef.current?.focus();
       return;
     }
-    if (prevRuleIdRef.current !== currentId) {
+    if (modeChanged || prevRuleIdRef.current !== currentId) {
       prevRuleIdRef.current = currentId;
       if (fullRef.current) fullRef.current.scrollTop = 0;
     }
@@ -190,13 +194,23 @@ export function MemoryProposalReview({
     updateScrollProgress();
     const raf = requestAnimationFrame(updateScrollProgress);
     return () => cancelAnimationFrame(raf);
-  }, [editingId, currentId, currentBodyLen, updateScrollProgress]);
+  }, [mode, editingId, currentId, currentBodyLen, updateScrollProgress]);
 
   useEffect(() => {
+    if (mode !== "review" || editingId !== null || !currentId) return;
     const onResize = () => updateScrollProgress();
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [updateScrollProgress]);
+    const el = fullRef.current;
+    let observer: ResizeObserver | undefined;
+    if (el && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(onResize);
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
+  }, [mode, editingId, currentId, updateScrollProgress]);
 
   const focusAfterMove = useCallback((toList: boolean) => {
     requestAnimationFrame(() => {
@@ -465,7 +479,7 @@ export function MemoryProposalReview({
 
   const dismissOne = useCallback(
     async (id: string) => {
-      if (!canMutate) return;
+      if (!canMutate || reviewMut.isPending) return;
       try {
         await reviewMut.mutateAsync({ action: "dismiss", ids: [id] });
         setNotice({ text: "Suggestion dismissed." });
@@ -492,7 +506,7 @@ export function MemoryProposalReview({
   );
 
   const dismissAll = useCallback(async () => {
-    if (!canMutate || !openBatchId) return;
+    if (!canMutate || !openBatchId || reviewMut.isPending) return;
     try {
       await reviewMut.mutateAsync({
         action: "dismiss_all",

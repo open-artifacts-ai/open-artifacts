@@ -577,6 +577,81 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
     ).toBeVisible();
   });
 
+  it("resets scroll progress from End of rule after cancelling Dismiss all", async () => {
+    serve({ bootstrap: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(makeBatch(2))),
+    );
+
+    const origScrollHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollHeight",
+    );
+    const origClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return this.classList?.contains("oa-mi-full13")
+          ? 800
+          : (origScrollHeight?.get?.call(this) ?? 0);
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.classList?.contains("oa-mi-full13")
+          ? 200
+          : (origClientHeight?.get?.call(this) ?? 0);
+      },
+    });
+
+    try {
+      mount("/memory/review");
+      const reader = await screen.findByLabelText("Full rule");
+      expect(
+        await screen.findByText("Scroll for more · 25% shown"),
+      ).toBeVisible();
+
+      reader.scrollTop = 600;
+      fireEvent.scroll(reader);
+      expect(await screen.findByText("End of rule")).toBeVisible();
+
+      fireEvent.click(
+        screen.getAllByRole("button", {
+          name: "Dismiss all",
+        })[0] as HTMLElement,
+      );
+      expect(
+        await screen.findByText("Dismiss all 2 suggestions?"),
+      ).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(
+        await screen.findByText("Scroll for more · 25% shown"),
+      ).toBeVisible();
+      expect(screen.queryByText("End of rule")).toBeNull();
+      expect(screen.getByLabelText("Full rule").scrollTop).toBe(0);
+    } finally {
+      if (origScrollHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "scrollHeight",
+          origScrollHeight,
+        );
+      }
+      if (origClientHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          origClientHeight,
+        );
+      }
+    }
+  });
+
   it("shows self-hosted billing wording and recovers a stored receipt on return", async () => {
     serve({ bootstrap: true, hosted: false, hostedAi: true });
     const receipt: MemoryDistillReceipt = {
