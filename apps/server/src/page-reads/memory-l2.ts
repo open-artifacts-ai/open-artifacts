@@ -1585,8 +1585,8 @@ export async function memoryRead(
               coalesce(mm.hit_count, 0) as hitCount,
               mm.expires_at as expiresAt,
               exists (
-                select 1 from memory_ask_proposals p
-                 where p.artifact_id = a.id and p.status = 'pending'
+                select 1 from ask_effects p
+                 where p.kind = 'memory_always_on' and p.target_artifact_id = a.id and p.status = 'pending'
               ) as alwaysOnPending
          from artifacts a
          left join memory_meta mm on mm.artifact_id = a.id

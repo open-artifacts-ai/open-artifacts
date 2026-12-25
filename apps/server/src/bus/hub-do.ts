@@ -46,6 +46,7 @@ const METHODS = [
   "withdrawHeld",
   "agentByProof",
   "agentByNativeRef",
+  "confirmNativeRef",
   "proofSeen",
   "awaitProofLink",
   "codexVersionTarget",

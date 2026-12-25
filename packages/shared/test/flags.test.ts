@@ -75,7 +75,6 @@ describe("runtime flag registry (#3947)", () => {
       "capture.url",
       "capture.meetings",
       "knowledge.graph",
-      "asks.human_create",
       "admin.support_access",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
@@ -115,7 +114,6 @@ describe("runtime flag registry (#3947)", () => {
     "ai.tool_search",
     "ai.member_credits",
     "ai.byok",
-    "asks.human_create",
     "admin.support_access",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",

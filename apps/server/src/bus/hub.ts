@@ -147,6 +147,7 @@ import {
   type DeliveryPresence,
   MAX_ACTIVE_MACHINES,
   NATIVE_ARRIVE_WAIT_MS,
+  NATIVE_CONFIRM_MS,
   PROOF_LOOKUP_MS,
   type PresenceTarget,
   recordBusSystemAsk,
@@ -552,6 +553,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.sessionName,
   BUS_CAPS.selfRole,
   BUS_CAPS.localStdioMcp,
+  BUS_CAPS.nativeCheck,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
@@ -594,6 +596,14 @@ const NATIVE_WAITERS_MAX = 64;
 const nativeWaitKey = (kind: string, nativeRef: string) =>
   `${kind}\0${nativeRef}`;
 
+/** Harnesses whose session id is a native_ref. Claude links by proof only. */
+const NATIVE_REF_KINDS = new Set([
+  "antigravity",
+  "codex",
+  "cyberstrike",
+  "opencode",
+]);
+
 /** #3290: bounds for the event-driven `link_bind` waiter after `proof_seen`. */
 const PROOF_GUEST_WAIT_MS = 1_800;
 const PROOF_WAIT_MISS_MS = 5_000;
@@ -611,6 +621,15 @@ const localStdioMcpGated = (ws: WebSocket): boolean => {
   const caps = attachmentOf(ws)?.caps;
   return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.localStdioMcp);
 };
+
+/** #3661: `native_check` goes to, and `native_checked` comes from, only a socket whose hello listed BUS_CAPS.nativeCheck. */
+const nativeCheckGated = (ws: WebSocket): boolean => {
+  const caps = attachmentOf(ws)?.caps;
+  return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.nativeCheck);
+};
+
+/** #3661: most daemon confirms one hub waits on at once. */
+const NATIVE_CHECKS_MAX = 64;
 
 /** #2759: `owner_away` goes only to a socket whose hello listed BUS_CAPS.ownerAway. */
 const ownerAwayGated = (ws: WebSocket): boolean => {
@@ -1235,6 +1254,14 @@ export const PROOFS_PER_SESSION = 16;
  * at once (dropProofs); the alarm sweeps the rest after it.
  */
 export const PROOF_AWAY_GRACE_MS = 120_000;
+
+/** #3661: how one asked socket ended; `closed` is neither yes nor no. */
+type NativeAnswer = "yes" | "no" | "closed";
+
+/** #3661: what a daemon confirm of an away native session came to. */
+export type NativeConfirm =
+  | { identity: AgentIdentity; why?: undefined }
+  | { identity: null; why: "refused" | "timeout" | "unsupported" };
 
 /** #2793 S3b: the namespace a guest shows where it acted: it has none. */
 export const GUEST_NAMESPACE = "guest";
@@ -5140,6 +5167,8 @@ export class BusHub extends DurableObject<Env> {
     this.#codexFlight.clear();
     this.#codexItems.clear();
     this.#codexMiss.clear();
+    this.#closeNativeSocket();
+    this.#nativeFlight.clear();
   }
 
   exportMigrationSnapshot() {
@@ -5158,6 +5187,7 @@ export class BusHub extends DurableObject<Env> {
       const result = importSnapshot(this.ctx.storage, "bus_hub", payload);
       for (const ws of this.ctx.getWebSockets()) {
         this.#closeCodexSocket(ws);
+        this.#closeNativeSocket(ws);
       }
       closeMigrationSockets(this.ctx);
       this.#resetHubState();
@@ -6765,29 +6795,16 @@ export class BusHub extends DurableObject<Env> {
     );
     if (rows.length > 1) return { identity: null, why: "ambiguous" };
     const hit = rows[0];
-    if (hit) {
-      let identityId = hit.identityId;
-      if (identityId === null) {
-        const minted = randomHex(32);
-        sql.exec(
-          "update agents set identity_id = ? where id = ? and identity_id is null",
-          minted,
-          hit.id,
-        );
-        identityId =
-          one<{ identityId: string | null }>(
-            sql,
-            "select identity_id as identityId from agents where id = ?",
-            hit.id,
-          )?.identityId ?? minted;
-      }
+    if (hit)
       return {
-        identity: sessionIdentity({ ...hit, identityId }),
+        identity: sessionIdentity({
+          ...hit,
+          identityId: this.#identityIdOf(hit),
+        }),
       };
-    }
     // #3593: no live row. A row closed into away less than PROOF_AWAY_GRACE_MS
     // ago (as agentByProof allows) is never resolved from the ref alone: the
-    // caller must have the daemon vouch for it (a 2 s class challenge), so it
+    // caller must have the daemon vouch for it (#3661 confirmNativeRef), so it
     // is reported as "away". A live match above always wins over these.
     const grace = one<{ ok: number }>(
       sql,
@@ -6817,6 +6834,170 @@ export class BusHub extends DurableObject<Env> {
     if (any.every((r) => r.revoked !== null))
       return { identity: null, why: "revoked" };
     return { identity: null, why: "closed" };
+  }
+
+  /** #3661: daemon confirms in flight, by frame id and (single-flight) by session. */
+  #nativePending = new Map<
+    string,
+    { ws: WebSocket; done: (outcome: NativeAnswer) => void }
+  >();
+  #nativeFlight = new Map<string, Promise<NativeConfirm>>();
+
+  /**
+   * #3661: for a session whose only row is away inside the grace, asks the
+   * daemon of the machine that holds it whether it is still live. Identity
+   * comes from the row of the answering machine, never from the request.
+   * `unsupported` means no asked-for machine has a daemon that knows the
+   * frame, so nothing was asked. Worker only.
+   */
+  confirmNativeRef(kind: string, nativeRef: string): Promise<NativeConfirm> {
+    if (
+      !NATIVE_REF_KINDS.has(kind) ||
+      !AgentRefSchema.safeParse(nativeRef).success
+    )
+      return Promise.resolve({ identity: null, why: "refused" });
+    const key = nativeWaitKey(kind, nativeRef);
+    let flight = this.#nativeFlight.get(key);
+    if (!flight) {
+      if (this.#nativeFlight.size >= NATIVE_CHECKS_MAX)
+        return Promise.resolve({ identity: null, why: "timeout" });
+      const started: Promise<NativeConfirm> = this.#askNative(
+        kind,
+        nativeRef,
+      ).finally(() => {
+        // A reset may have put a newer flight under this key.
+        if (this.#nativeFlight.get(key) === started)
+          this.#nativeFlight.delete(key);
+      });
+      flight = started;
+      this.#nativeFlight.set(key, flight);
+    }
+    return flight;
+  }
+
+  /** Away rows inside the grace for one native session, on unrevoked machines. */
+  #graceRows(kind: string, nativeRef: string) {
+    return all<
+      Omit<SessionIdentityRow, "identityId"> & {
+        id: string;
+        identityId: string | null;
+        machineId: string;
+      }
+    >(
+      this.ctx.storage.sql,
+      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind,
+              a.machine_id as machineId,
+              (select label from machines where id = a.machine_id) as label
+         from agents a
+        where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 0
+          and a.away_since is not null and a.away_since > ?
+          and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+      this.#now() - PROOF_AWAY_GRACE_MS,
+    );
+  }
+
+  async #askNative(kind: string, nativeRef: string): Promise<NativeConfirm> {
+    const asked: { id: string; machineId: string }[] = [];
+    const yes: { machineId: string; ws: WebSocket }[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const answers: Promise<void>[] = [];
+      let drop: (() => void) | undefined;
+      const dropped = new Promise<"closed">((r) => {
+        drop = () => r("closed");
+      });
+      const machines = new Set(
+        this.#graceRows(kind, nativeRef).map((r) => r.machineId),
+      );
+      for (const machineId of machines) {
+        const ws = liveSocket(this.ctx, machineId);
+        if (!ws || !nativeCheckGated(ws)) continue;
+        const id = frameId();
+        const answered = new Promise<void>((resolve) => {
+          this.#nativePending.set(id, {
+            ws,
+            done: (outcome) => {
+              if (outcome === "closed") drop?.();
+              else {
+                if (outcome === "yes") yes.push({ machineId, ws });
+                resolve();
+              }
+            },
+          });
+        });
+        if (
+          !trySendFrame(ws, {
+            v: 1,
+            id,
+            type: "native_check",
+            kind: kind as AgentKind,
+            native_ref: nativeRef,
+          })
+        ) {
+          this.#nativePending.delete(id);
+          continue;
+        }
+        asked.push({ id, machineId });
+        answers.push(answered);
+      }
+      if (asked.length === 0) return { identity: null, why: "unsupported" };
+      // A machine that holds the ref but cannot be asked could hide a second
+      // yes: fail closed.
+      if (asked.length < machines.size)
+        return { identity: null, why: "refused" };
+      const late = new Promise<"timeout">((r) => {
+        timer = setTimeout(() => r("timeout"), NATIVE_CONFIRM_MS);
+      });
+      const end = await Promise.race([Promise.all(answers), dropped, late]);
+      // A socket that dropped never said no.
+      if (end === "closed") return { identity: null, why: "refused" };
+      // A session that came back while we asked is live: that row wins.
+      const now = this.#lookupNativeRef(kind, nativeRef);
+      if (now.identity) return { identity: now.identity };
+      if (now.why === "ambiguous") return { identity: null, why: "refused" };
+      const [only, second] = yes;
+      if (second) return { identity: null, why: "refused" };
+      // With several machines to hear from, silence from one could hide a
+      // second yes: fail closed.
+      if (end === "timeout") return { identity: null, why: "timeout" };
+      if (!only || isReplaced(only.ws) || isRevokedSocket(only.ws))
+        return { identity: null, why: "refused" };
+      const row = this.#graceRows(kind, nativeRef).find(
+        (r) => r.machineId === only.machineId,
+      );
+      if (!row) return { identity: null, why: "refused" };
+      return {
+        identity: sessionIdentity({
+          ...row,
+          identityId: this.#identityIdOf(row),
+        }),
+      };
+    } finally {
+      clearTimeout(timer);
+      for (const { id } of asked) this.#nativePending.delete(id);
+    }
+  }
+
+  /** The row's `identity_id`, minted on its first link. */
+  #identityIdOf(row: { id: string; identityId: string | null }): string {
+    if (row.identityId !== null) return row.identityId;
+    const sql = this.ctx.storage.sql;
+    const minted = randomHex(32);
+    sql.exec(
+      "update agents set identity_id = ? where id = ? and identity_id is null",
+      minted,
+      row.id,
+    );
+    return (
+      one<{ identityId: string | null }>(
+        sql,
+        "select identity_id as identityId from agents where id = ?",
+        row.id,
+      )?.identityId ?? minted
+    );
   }
 
   #waitNativeRef(key: string): Promise<"up" | "gone" | "timeout"> {
@@ -6878,7 +7059,7 @@ export class BusHub extends DurableObject<Env> {
     waited?: true;
   }> {
     if (
-      (kind !== "antigravity" && kind !== "codex" && kind !== "opencode") ||
+      !NATIVE_REF_KINDS.has(kind) ||
       !AgentRefSchema.safeParse(nativeRef).success
     )
       return { identity: null, why: "other" };
@@ -8965,6 +9146,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeNativeSocket(ws);
       closeSocket(ws, LIMITS.revokeCloseCode, "erased");
     }
     await this.ctx.storage.deleteAlarm();
@@ -9018,6 +9200,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeNativeSocket(ws);
       closeSocket(ws, closeCode, "access changed");
       n++;
     }
@@ -9082,6 +9265,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeNativeSocket(ws);
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
     if (!this.#hasLiveDaemon()) this.#wakeAllNativeWaiters();
@@ -9206,6 +9390,7 @@ export class BusHub extends DurableObject<Env> {
         // Already closed.
       }
       this.#closeCodexSocket(old);
+      this.#closeNativeSocket(old);
       closeSocket(old, 1000, "replaced");
     }
     // #3514: park any notices sent to the previous (possibly half-open) socket
@@ -9524,6 +9709,12 @@ export class BusHub extends DurableObject<Env> {
 
     // #3108: as unknown as it is to an older hub without the cap.
     if (f.type === "codex_call_checked" && !codexCheckGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
+    // #3661: as unknown as it is to an older hub without the cap.
+    if (f.type === "native_checked" && !nativeCheckGated(ws)) {
       reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
       return;
     }
@@ -9944,6 +10135,15 @@ export class BusHub extends DurableObject<Env> {
         if (w && w.ws === ws) {
           this.#codexPending.delete(f.re);
           return w.done(f.ok);
+        }
+        return;
+      }
+      case "native_checked": {
+        // #3661: counts only for a check this very socket was asked.
+        const w = this.#nativePending.get(f.re);
+        if (w && w.ws === ws) {
+          this.#nativePending.delete(f.re);
+          w.done(f.ok ? "yes" : "no");
         }
         return;
       }
@@ -11216,6 +11416,15 @@ export class BusHub extends DurableObject<Env> {
     }
   }
 
+  /** #3661: ends the confirms asked of `ws`, or of every socket. */
+  #closeNativeSocket(ws?: WebSocket): void {
+    for (const [id, entry] of this.#nativePending) {
+      if (ws && entry.ws !== ws) continue;
+      this.#nativePending.delete(id);
+      entry.done("closed");
+    }
+  }
+
   #closeLocalStdioSocket(ws: WebSocket): void {
     for (const [id, entry] of this.#localStdioPending) {
       if (entry.ws !== ws) continue;
@@ -11227,6 +11436,7 @@ export class BusHub extends DurableObject<Env> {
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
     this.#closeLocalStdioSocket(ws);
+    this.#closeNativeSocket(ws);
     if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();
     const machineId = machineOf(ws);

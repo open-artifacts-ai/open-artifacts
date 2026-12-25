@@ -62,17 +62,36 @@ describe("AskEffectRegistry", () => {
   });
 
   it.each(["ask", "target"])(
-    "cleans up an adopted binding when its %s artifact is deleted",
+    "cleans up a binding when its %s artifact is deleted",
     async (side) => {
       const { userId } = await login(`cascade-${newId()}@x.com`);
       const host = newId(),
         target = newId();
       const proposal = newId();
       await createArtifacts(userId, host, target);
-      await env.DB.prepare(`insert into memory_always_on_proposals
-        (id,user_id,artifact_id,version,title,ask_artifact_id,thread_id,comment_id,created_at)
-        values (?,?,?,1,'T',?,?,?,1)`)
-        .bind(proposal, userId, target, host, threadId, commentId)
+      await env.DB.prepare(`insert into ask_effects
+        (id,ask_ref,kind,actor_id,ask_artifact_id,target_artifact_id,confirm_option_id,cancel_option_id,payload_json,created_at)
+        values (?,?,?,?,?,?,?,?,?,1)`)
+        .bind(
+          proposal,
+          askRef(host, threadId, commentId),
+          "memory_always_on",
+          userId,
+          host,
+          target,
+          `confirm_memory_always_on_${proposal}`,
+          `reject_memory_always_on_${proposal}`,
+          JSON.stringify({
+            askArtifactId: host,
+            threadId,
+            commentId,
+            artifactId: target,
+            version: 1,
+            title: "T",
+            proposedSummary: null,
+            priorSummary: null,
+          }),
+        )
         .run();
       const lookup = () => lookupEffect(env, host, threadId, commentId);
       expect(await lookup()).toMatchObject({
@@ -87,15 +106,36 @@ describe("AskEffectRegistry", () => {
     },
   );
 
-  it("does not revive a legacy move when the target is deleted but the card survives", async () => {
+  it("removes a folder_move binding when the target is deleted while the card survives", async () => {
     const { userId } = await login(`move-${newId()}@x.com`);
     const host = newId(),
       target = newId();
+    const moveId = newId();
     await createArtifacts(userId, host, target);
-    await env.DB.prepare(`insert into folder_move_confirms
-      (id,comment_id,ask_artifact_id,thread_id,actor_id,action,item_id,confirm_token,preview_body,preview_question,created_at,expires_at)
-      values (?,?,?,?,?,'artifact.move_folder',?,'token','preview','move?',1,2)`)
-      .bind(id, commentId, host, threadId, userId, target)
+    await env.DB.prepare(`insert into ask_effects
+      (id,ask_ref,kind,actor_id,ask_artifact_id,target_artifact_id,confirm_option_id,cancel_option_id,payload_json,created_at,expires_at)
+      values (?,?,?,?,?,?,?,?,?,1,2)`)
+      .bind(
+        moveId,
+        askRef(host, threadId, commentId),
+        "folder_move",
+        userId,
+        host,
+        target,
+        `confirm_folder_move_${moveId}`,
+        "cancel_folder_move",
+        JSON.stringify({
+          askArtifactId: host,
+          threadId,
+          commentId,
+          action: "artifact.move_folder",
+          itemId: target,
+          destinationId: null,
+          confirmToken: "token",
+          previewBody: "preview",
+          previewQuestion: "move?",
+        }),
+      )
       .run();
     const lookup = () => lookupEffect(env, host, threadId, commentId);
     expect(await lookup()).toMatchObject({
@@ -104,11 +144,6 @@ describe("AskEffectRegistry", () => {
     });
     await env.DB.prepare("delete from artifacts where id=?").bind(target).run();
     expect(await lookup()).toBeNull();
-    expect(
-      await env.DB.prepare("select id from folder_move_asks where id=?")
-        .bind(id)
-        .first(),
-    ).toBeNull();
   });
 
   it("isolates ordinary cards and refuses replay under another actor, option or session", async () => {

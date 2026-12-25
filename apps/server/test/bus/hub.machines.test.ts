@@ -95,6 +95,7 @@ const RPC_ALLOWLIST = [
   "codexCallDecision",
   "codexCallVerdict",
   "codexVersionTarget",
+  "confirmNativeRef",
   "currentAssistantStatus",
   "decideLinkProposal",
   "decideReachProposal",
