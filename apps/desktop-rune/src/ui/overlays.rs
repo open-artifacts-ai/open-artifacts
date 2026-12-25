@@ -7,7 +7,7 @@
 //! - `signin_screen`: First-run / workspace sign-in solo window
 //! - `tray_popover_screen`: Multi-instance Menu Bar / System Tray status popover
 
-use rune::{Align, Color, Cx, El, Side, Tx, col, el, row, spacer, text, text_input};
+use rune::{Align, Color, Cx, El, ScrollSpec, Side, Tx, col, el, row, spacer, text, text_input};
 
 use crate::bus_bridge::BusRuntimeState;
 use crate::instances::InstanceConnectionStatus;
@@ -752,7 +752,12 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
         (OnboardingStep::ImportMemories, "2 Import memories"),
         (OnboardingStep::FirstPage, "3 First page"),
     ];
-    let mut step_bar = row().key("onboarding-steps").w_full().gap(16.0).mb(16.0);
+    let mut step_bar = row()
+        .key("onboarding-steps")
+        .w_full()
+        .flex_wrap()
+        .gap(16.0)
+        .mb(16.0);
     for (step, label) in steps {
         let active = s.onboarding_step == step;
         step_bar = step_bar.child(
@@ -779,7 +784,11 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
     let step_content = match s.onboarding_step {
         OnboardingStep::ConnectAiApps => {
             let mut list = col()
+                .key("onboarding-app-list")
                 .w_full()
+                .min_h(0.0)
+                .shrink()
+                .scroll(ScrollSpec::default())
                 .radius(RADIUS_LG)
                 .fill(t.surface)
                 .border(1.0, t.divider);
@@ -835,6 +844,8 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
             }
             col()
                 .w_full()
+                .min_h(0.0)
+                .shrink()
                 .child(
                     text("Connect your AI apps")
                         .font(fonts::H18_SEMI)
@@ -1029,7 +1040,10 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
 
     let card = col()
         .key("onboarding-card")
-        .w(460.0)
+        .w_full()
+        .max_w(460.0)
+        .max_h_full()
+        .min_h(0.0)
         .px(22.0)
         .py(20.0)
         .radius(RADIUS_LG)
@@ -1046,6 +1060,7 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
         .fill(t.bg)
         .center()
         .px(16.0)
+        .py(16.0)
         .child(card)
 }
 

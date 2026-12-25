@@ -3794,6 +3794,46 @@ fn phase3_headless_runtime_new_scenes_and_packaging_dry_run() {
     rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.screen, DesktopScreen::Workspace);
 
+    // At the minimum window size (390x540) with 6+ (and 10 overflowing) detected apps, the
+    // app list scrolls cleanly inside the card so Skip and Continue stay unclipped and clickable.
+    for extra_apps in [0usize, 4usize] {
+        let mut min_state = AppState::default_demo();
+        min_state.apply_scene("onboarding-handoff");
+        for i in 0..extra_apps {
+            min_state.connectors.push(crate::state::ConnectorSummary {
+                id: format!("extra-app-{i}"),
+                display_name: format!("Extra AI App {}", i + 1),
+                category: "Editor".into(),
+                detected: true,
+                receives_comments: false,
+            });
+        }
+        assert!(
+            min_state.connectors.iter().filter(|c| c.detected).count() >= 6 + extra_apps,
+            "onboarding must exercise >= {} detected apps at 390x540",
+            6 + extra_apps
+        );
+        let mut min_rt = Runtime::new(min_state, view, (390.0, 540.0), env_light());
+        min_rt.frame(0.0);
+        let (cx, cy) = min_rt
+            .find("onboard-continue-apps")
+            .expect("Continue button must lay out at 390x540");
+        let (sx, sy) = min_rt
+            .find("onboard-skip-apps")
+            .expect("Skip button must lay out at 390x540");
+        assert!(
+            cx > 0.0 && cx < 390.0 && cy > 0.0 && cy + 15.0 <= 540.0,
+            "Continue center ({cx}, {cy}) with extra={extra_apps} must stay cleanly inside 390x540"
+        );
+        assert!(
+            sx > 0.0 && sx < 390.0 && sy > 0.0 && sy + 15.0 <= 540.0,
+            "Skip center ({sx}, {sy}) with extra={extra_apps} must stay cleanly inside 390x540"
+        );
+        min_rt.try_click("onboard-continue-apps").unwrap();
+        min_rt.frame(1.0 / 60.0);
+        assert_eq!(min_rt.state.onboarding_step, OnboardingStep::ImportMemories);
+    }
+
     // 2. Settings > Startup & tray Appearance picker (#4657 / #5888 verbatim copy + Retry state).
     let mut pref_state = AppState::default_demo();
     pref_state.apply_scene("settings-appearance");
