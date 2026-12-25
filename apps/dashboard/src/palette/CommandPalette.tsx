@@ -255,7 +255,6 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const [active, setActive] = useState(0);
 
   const guest = me.user.role === "guest";
-  const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
   const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
   const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
@@ -268,7 +267,6 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     // Guests never see internal folders.
     foldersEnabled: !guest,
     designEnabled,
-    memoryEnabled,
     captureUrlEnabled,
     meetingsCaptureEnabled,
   };

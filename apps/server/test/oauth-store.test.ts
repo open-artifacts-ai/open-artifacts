@@ -182,28 +182,26 @@ async function connectMemoryAgent(e: unknown, who = email("memory")) {
   const member = await login(who);
   const clientId = await register(e, "Memory Agent");
   const { verifier, challenge } = await pkce();
-  const { redirectTo } = await oauthApi(e as never, true).completeAuthorization(
-    {
-      request: {
-        responseType: "code",
-        clientId,
-        redirectUri: REDIRECT,
-        scope: [],
-        state: "st4te",
-        codeChallenge: challenge,
-        codeChallengeMethod: "S256",
-        resource: MEMORY_URL,
-      },
-      userId: member.userId,
-      metadata: { clientName: "Memory Agent" },
+  const { redirectTo } = await oauthApi(e as never).completeAuthorization({
+    request: {
+      responseType: "code",
+      clientId,
+      redirectUri: REDIRECT,
       scope: [],
-      props: {
-        userId: member.userId,
-        clientName: "Memory Agent",
-        issuedAt: Date.now(),
-      },
+      state: "st4te",
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
+      resource: MEMORY_URL,
     },
-  );
+    userId: member.userId,
+    metadata: { clientName: "Memory Agent" },
+    scope: [],
+    props: {
+      userId: member.userId,
+      clientName: "Memory Agent",
+      issuedAt: Date.now(),
+    },
+  });
   const code = new URL(redirectTo).searchParams.get("code") ?? "";
   const t = await form(e, {
     grant_type: "authorization_code",

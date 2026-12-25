@@ -3,7 +3,6 @@ import { env } from "cloudflare:workers";
 import {
   CONTEXT_BOOTSTRAP_FLAG,
   DEFAULT_RUNTIME_FLAGS,
-  MEMORY_FLAG,
   newId,
   type RuntimeFlags,
 } from "@oa/shared";
@@ -109,8 +108,8 @@ describe.each([false, true])("served skill (hosted=%s)", (hosted) => {
     ...DEFAULT_RUNTIME_FLAGS,
     ...over,
   });
-  const off = flags({ [MEMORY_FLAG]: true });
-  const on = flags({ [MEMORY_FLAG]: true, [CONTEXT_BOOTSTRAP_FLAG]: true });
+  const off = flags({});
+  const on = flags({ [CONTEXT_BOOTSTRAP_FLAG]: true });
   const both = (f: RuntimeFlags) =>
     Promise.all([
       renderSkill(e, undefined, f),
@@ -142,13 +141,5 @@ describe.each([false, true])("served skill (hosted=%s)", (hosted) => {
       skillPartEtag("import", e, off),
     );
     expect(skillPartEtag("files", e, on)).toBe(skillPartEtag("files", e, off));
-  });
-
-  it("needs private memory too", async () => {
-    const alone = flags({ [CONTEXT_BOOTSTRAP_FLAG]: true });
-    expect(await both(alone)).toEqual(await both(flags({})));
-    expect(skillEtag(e, undefined, alone)).toBe(
-      skillEtag(e, undefined, flags({})),
-    );
   });
 });

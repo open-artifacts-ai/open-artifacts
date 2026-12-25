@@ -68,14 +68,12 @@ function makeBatch(count = 15): MemoryProposalsOutput {
 
 function serve({
   bootstrap = true,
-  memory = true,
   hostedAi = true,
   hosted = true,
   readOnly = false,
   method = "access",
 }: {
   bootstrap?: boolean;
-  memory?: boolean;
   hostedAi?: boolean;
   hosted?: boolean;
   readOnly?: boolean;
@@ -86,7 +84,6 @@ function serve({
       hosted,
       seedFolders: true,
       flags: {
-        "memory.enabled": memory,
         [CONTEXT_BOOTSTRAP_FLAG]: bootstrap,
         "agents.hosted_ai": hostedAi,
       },
@@ -99,7 +96,6 @@ function serve({
         instance: { ...fixtures.me.instance, hosted },
         flags: {
           ...fixtures.me.flags,
-          "memory.enabled": memory,
           [CONTEXT_BOOTSTRAP_FLAG]: bootstrap,
           "agents.hosted_ai": hostedAi,
         },
@@ -125,7 +121,7 @@ beforeEach(() => {
 describe("#5643 Slice 3B feature flag gating (flag OFF fails closed)", () => {
   it("hides /memory/import, /memory/review, and makes zero proposals requests when flag is false", async () => {
     const proposalsHit = vi.fn();
-    serve({ bootstrap: false, memory: true });
+    serve({ bootstrap: false });
     server.use(
       http.get(`*${R.memoryProposals}`, () => {
         proposalsHit();
@@ -156,7 +152,7 @@ describe("#5643 Slice 3B feature flag gating (flag OFF fails closed)", () => {
 
   it("renders no Memory proposal card in Inbox when flag is false", async () => {
     const proposalsHit = vi.fn();
-    serve({ bootstrap: false, memory: true });
+    serve({ bootstrap: false });
     server.use(
       http.get(`*${R.memoryProposals}`, () => {
         proposalsHit();
@@ -915,7 +911,6 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
           user: { ...fixtures.me.user, role: "guest" },
           flags: {
             ...fixtures.me.flags,
-            "memory.enabled": true,
             [CONTEXT_BOOTSTRAP_FLAG]: true,
           },
           canConnect: false,

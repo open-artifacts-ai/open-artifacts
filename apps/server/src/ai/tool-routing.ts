@@ -229,7 +229,7 @@ function localCatalog(
       return [{ ...t, description, summary: description }];
     }
     if (t.registry === "memory" && t.name === "save_memory")
-      return searchEnabled(flags) && flags["memory.enabled"]
+      return searchEnabled(flags)
         ? [
             {
               ...t,
@@ -310,7 +310,7 @@ function localCatalog(
     if (usesMcpRead(t.name))
       return localReadAvailable(env, flags, t, ctx.githubGrant) ? [t] : [];
     const fn = handlers.get(t.name);
-    if (!fn || (t.category === "memory" && !flags["memory.enabled"])) return [];
+    if (!fn) return [];
     return [
       {
         ...t,

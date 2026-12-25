@@ -34,7 +34,6 @@ import { useLibraryAvailability } from "../api/libraryAssistant";
 import { useProjectLinks } from "../api/projectLinks";
 import { useBusAgents, useBusRoles } from "../api/queries";
 import { useMyTeammates } from "../api/teammates";
-import { useFlag } from "../api/useFlag";
 import { artifactPermissions, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
@@ -182,7 +181,6 @@ export function FolderView({ folderId }: { folderId: string }) {
   const me = useMe();
   const hosted = useHosted();
   const { spaces, personalSpaceId, soloPaused } = hosted;
-  const memoryEnabled = useFlag("memory.enabled");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as FolderSearch;
   const view: LibraryView = resolveLibraryView(s.view);
@@ -213,9 +211,6 @@ export function FolderView({ folderId }: { folderId: string }) {
 
   const folderQ = useFolder(folderId);
   const folder = folderQ.data;
-  const hiddenSealedFolder = Boolean(
-    folder && folder.kind === "sealed" && !memoryEnabled,
-  );
 
   // #4382: full filter/sort/asks for the folder children query.
   const canFilterAsks =
@@ -227,7 +222,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     : undefined;
 
   const childrenQ = useFolderChildren(folderId, {
-    enabled: folderQ.isSuccess && !hiddenSealedFolder,
+    enabled: folderQ.isSuccess,
     format,
     audience,
     agent,
@@ -262,7 +257,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     }
   }, [selecting, childrenQ.isSuccess, hasManageableChildren]);
 
-  useDocumentTitle(hiddenSealedFolder ? "Folder" : (folder?.name ?? "Folder"));
+  useDocumentTitle(folder?.name ?? "Folder");
 
   const meId = me.status === "authed" ? me.me.user.id : undefined;
   const docs = me.status === "authed" ? me.me.instance.docs : undefined;
@@ -429,10 +424,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
   }
 
-  if (folderQ.isError || !folder || hiddenSealedFolder) {
+  if (folderQ.isError || !folder) {
     const notFound =
-      hiddenSealedFolder ||
-      (folderQ.error instanceof ApiClientError && folderQ.error.status === 404);
+      folderQ.error instanceof ApiClientError && folderQ.error.status === 404;
     return (
       <section className={PAGE}>
         {notFound ? (
@@ -466,7 +460,6 @@ export function FolderView({ folderId }: { folderId: string }) {
     const out: Folder[] = [];
     for (const p of childrenQ.data?.pages ?? []) {
       for (const f of p.folders) {
-        if (!memoryEnabled && f.kind === "sealed") continue;
         if (seen.has(f.id)) continue;
         seen.add(f.id);
         out.push(f);
@@ -482,7 +475,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const effectiveSelecting = selecting && hasManageableChildren;
   const isSealed = folder.kind === "sealed";
 
-  if (memoryEnabled && isSealed) {
+  if (isSealed) {
     return (
       <MemoryFolderView
         folder={folder}

@@ -52,7 +52,6 @@ import {
   flagRequires,
   isRuntimeFlagKey,
   type LabsPrefs,
-  MEMORY_FLAG,
   type MemoryAlwaysOnLimitView,
   type RuntimeFlagKey,
   type RuntimeFlags,
@@ -293,11 +292,11 @@ export type MockOptions = {
    */
   earlyAccess?: Partial<LabsPrefs>;
   /**
-   * #4336: the Memory Always-on limit panel on R.settingsEarlyAccess (shown
-   * while memory.enabled is on): the install ceiling (default
-   * MEMORY_LIMITS.alwaysOnChars), the stored override, and the caller's
-   * Global Always-on usage. `failPatch` makes a limit PATCH answer 500;
-   * `holdPatch` never answers one (the Saving state, for shots).
+   * #4336: the Memory Always-on limit panel on R.settingsEarlyAccess: the
+   * install ceiling (default MEMORY_LIMITS.alwaysOnChars), the stored
+   * override, and the caller's Global Always-on usage. `failPatch` makes a
+   * limit PATCH answer 500; `holdPatch` never answers one (the Saving state,
+   * for shots).
    */
   memoryAlwaysOn?: {
     ceiling?: number;
@@ -682,8 +681,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     usageChars: opts.memoryAlwaysOn?.usageChars ?? 771,
     usageCount: opts.memoryAlwaysOn?.usageCount ?? 3,
   };
-  const memoryAlwaysOnView = (): MemoryAlwaysOnLimitView | undefined => {
-    if (!me.flags[MEMORY_FLAG]) return undefined;
+  const memoryAlwaysOnView = (): MemoryAlwaysOnLimitView => {
     const limit = effectiveAlwaysOnLimit(memLimit.ceiling, memLimit.override);
     return {
       limit,
@@ -696,7 +694,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     };
   };
   const earlyAccessView = () => ({
-    ...(memoryAlwaysOnView() ? { memoryAlwaysOn: memoryAlwaysOnView() } : {}),
+    memoryAlwaysOn: memoryAlwaysOnView(),
     autoEnroll: labs.autoEnroll,
     features: earlyAccessFlagKeys().map((key): EarlyAccessFeature => {
       const entry = betaCatalogEntry(key);
@@ -2794,8 +2792,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.error) return r.error;
       const nextLimit = r.data.memoryAlwaysOnLimit;
       if (nextLimit !== undefined) {
-        if (!memoryAlwaysOnView())
-          return badRequest("Shared memory is not enabled on this workspace");
         const { min } = MEMORY_ALWAYS_ON_LIMIT_BOUNDS;
         if (
           nextLimit !== null &&

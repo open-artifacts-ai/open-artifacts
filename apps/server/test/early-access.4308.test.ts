@@ -197,13 +197,13 @@ describe("the catalog (GET)", () => {
         PATH,
         owner,
         {},
-        ON("design.enabled=false,memory.enabled"),
+        ON("design.enabled=false,artifacts.streams"),
       ),
     );
     const design = v.features.find((f) => f.key === "design.enabled");
     expect(design).toMatchObject({ enabled: false, lockedBy: "operator" });
-    const memory = v.features.find((f) => f.key === "memory.enabled");
-    expect(memory).toMatchObject({ enabled: true, lockedBy: "operator" });
+    const streams = v.features.find((f) => f.key === "artifacts.streams");
+    expect(streams).toMatchObject({ enabled: true, lockedBy: "operator" });
   });
 });
 
@@ -392,24 +392,19 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
 
   it("flows into the served skill (/skill.md) and its flags", async () => {
     const e = ON();
-    const off = await fetchAndWait(
-      worker as never,
-      new Request("https://app.localhost/skill.md"),
-      e,
-    );
-    expect(await off.text()).not.toContain("open-artifacts-memory");
-    await view(await patch(owner, { flags: { "memory.enabled": true } }, e));
-    expect((await skillRuntimeFlags(e))["memory.enabled"]).toBe(true);
+    expect((await skillRuntimeFlags(e))["artifacts.streams"]).toBe(false);
+    await view(await patch(owner, { flags: { "artifacts.streams": true } }, e));
+    expect((await skillRuntimeFlags(e))["artifacts.streams"]).toBe(true);
     const on = await fetchAndWait(
       worker as never,
       new Request("https://app.localhost/skill.md"),
       e,
     );
-    expect(await on.text()).toContain("open-artifacts-memory");
+    expect(on.status).toBe(200);
   });
 });
 
-describe("opt-ins reach server routes and /memory/mcp", () => {
+describe("opt-ins reach server routes", () => {
   it("a flag-gated route opens after the workspace opts in", async () => {
     const e = ON();
     const path = WELL_KNOWN_SIGNING_PATH;
@@ -418,23 +413,6 @@ describe("opt-ins reach server routes and /memory/mcp", () => {
       await patch(owner, { flags: { "artifacts.esigning": true } }, e),
     );
     expect((await api(app, path, member, {}, e)).status).toBe(200);
-  });
-
-  it("/memory/mcp stops answering 404 once Shared Memory is on", async () => {
-    const e = ON();
-    const call = () =>
-      fetchAndWait(
-        worker as never,
-        new Request("https://app.localhost/memory/mcp", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        }),
-        e,
-      );
-    expect((await call()).status).toBe(404);
-    await view(await patch(owner, { flags: { "memory.enabled": true } }, e));
-    expect((await call()).status).toBe(401);
   });
 });
 
@@ -524,12 +502,12 @@ describe("the prefs cache", () => {
     });
     await storePrefs({
       autoEnroll: true,
-      enabled: ["nope", "memory.enabled"],
-      disabled: ["memory.enabled", "x"],
+      enabled: ["nope", "artifacts.streams"],
+      disabled: ["artifacts.streams", "x"],
     });
     expect(await readLabsPrefs(env)).toEqual({
       autoEnroll: true,
-      enabled: ["memory.enabled"],
+      enabled: ["artifacts.streams"],
       disabled: [],
     });
   });
@@ -614,12 +592,12 @@ describe("hosted: Quonfig precedence", () => {
   it("a kill switch can target one install only", async () => {
     await storePrefs({
       autoEnroll: false,
-      enabled: ["memory.enabled"],
+      enabled: ["artifacts.streams"],
       disabled: [],
     });
     const snapshot: FlagSnapshot = {
       configs: [
-        boolConfig("kill.memory.enabled", true, [
+        boolConfig("kill.artifacts.streams", true, [
           {
             propertyName: "install.key",
             operator: "PROP_IS_ONE_OF",
@@ -630,22 +608,22 @@ describe("hosted: Quonfig precedence", () => {
     };
     resetFlagsMemoryCache();
     const a = await hostedFlags(HOSTED({ INSTALL_ID: "inst-a" }), snapshot);
-    expect(a.flags["memory.enabled"]).toBe(false);
+    expect(a.flags["artifacts.streams"]).toBe(false);
     resetFlagsMemoryCache();
     const b = await hostedFlags(HOSTED({ INSTALL_ID: "inst-b" }), snapshot);
-    expect(b.flags["memory.enabled"]).toBe(true);
+    expect(b.flags["artifacts.streams"]).toBe(true);
   });
 
   it("a kill switch set false changes nothing", async () => {
     await storePrefs({
       autoEnroll: false,
-      enabled: ["memory.enabled"],
+      enabled: ["artifacts.streams"],
       disabled: [],
     });
     const r = await hostedFlags(HOSTED(), {
-      configs: [boolConfig("kill.memory.enabled", false)],
+      configs: [boolConfig("kill.artifacts.streams", false)],
     });
-    expect(r.flags["memory.enabled"]).toBe(true);
+    expect(r.flags["artifacts.streams"]).toBe(true);
   });
 
   it("FLAG_OVERRIDES beats a kill switch", async () => {

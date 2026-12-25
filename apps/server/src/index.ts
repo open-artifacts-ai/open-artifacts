@@ -2,10 +2,8 @@ import { LINK_KIND_HEADER } from "@oa/bus-protocol";
 import {
   DESKTOP_APP_FLAG,
   MCP_PATH,
-  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   normalizeHost as normHost,
-  type RuntimeFlags,
 } from "@oa/shared";
 import { app } from "./app.js";
 import { canConnect } from "./auth/agents.js";
@@ -35,7 +33,6 @@ import {
   loadPerUserAlwaysOn,
 } from "./mcp/memory-server.js";
 import { serveAppHost } from "./mcp/oauth.js";
-import { isMemoryEnabled } from "./mcp/oauth-api.js";
 import {
   capMcpBody,
   createServer,
@@ -165,15 +162,6 @@ async function mcpWithPatUnguarded(
   // same rule as an OAuth grant (canConnect).
   if (!canConnect(user))
     return mcpUnauthorized(env, "Only members can connect agents", endpoint);
-  // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
-  // before initializing or exposing L0 instructions on /memory/mcp.
-  let flags: RuntimeFlags | undefined;
-  if (endpoint === MEMORY_MCP_PATH) {
-    flags = await runtimeFlags(env, user, ctx, { allowStale: false });
-    if (flags[MEMORY_FLAG] !== true) {
-      return errorJson(404, "not_found", "Not found");
-    }
-  }
   const startedAt = Date.now();
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
@@ -209,14 +197,12 @@ async function mcpWithPatUnguarded(
     if (refused) {
       // Never await flag fetches or analytics before returning 403, and never
       // hit Quonfig over HTTP on a cold cache when MCP tracking is disabled.
-      if (analyticsOn(env) && (!flags || mcpTrackingOn(env, flags))) {
-        const refusedFlags = flags;
+      if (analyticsOn(env)) {
         const refusedReq = capped.clone();
         const refusedStatus = refused.status;
         ctx.waitUntil(
           (async () => {
-            const effectiveFlags =
-              refusedFlags ?? (await cachedRuntimeFlags(env, user));
+            const effectiveFlags = await cachedRuntimeFlags(env, user);
             const pending: Promise<unknown>[] = [];
             await trackPreDispatchMcpRejection(refusedReq, refusedStatus, {
               env,
@@ -273,7 +259,7 @@ async function mcpWithPatUnguarded(
       throw e;
     }
   }
-  flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
+  const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
   const session =
     endpoint === MEMORY_MCP_PATH
       ? {}
@@ -542,17 +528,6 @@ async function serve(
     return new Response("Not found", { status: 404 });
   if (url.pathname.startsWith("/xshare/")) return receiveSharing(req, env, ctx);
   observeRunningRelease(env, ctx);
-  // #1217, #3947: /memory/mcp is gated behind Quonfig memory.enabled (default
-  // false in production). Fail closed with 404 before auth when disabled.
-  const isMemoryPath =
-    url.pathname === MEMORY_MCP_PATH ||
-    url.pathname.startsWith(`${MEMORY_MCP_PATH}/`);
-  if (isMemoryPath && !(await isMemoryEnabled(env, ctx))) {
-    return withSecurityHeaders(
-      errorJson(404, "not_found", "Not found"),
-      appHostOpts(env, req.method, url.pathname),
-    );
-  }
   const endpoint: McpEndpoint | null =
     url.pathname === MCP_PATH
       ? MCP_PATH
@@ -572,7 +547,7 @@ async function serve(
   // only — never allow main /mcp machine tokens to cross into /memory/mcp.
   const machine =
     !pat && url.pathname === MCP_PATH ? MACHINE_BEARER.exec(authHeader) : null;
-  // PATs at /mcp and /memory/mcp (when memory.enabled is on) and machine tokens
+  // PATs at /mcp and /memory/mcp and machine tokens
   // at /mcp; everything else through the OAuth servers: OAuth bearer at either
   // endpoint, the token/register/metadata endpoints, then the app.
   const res =

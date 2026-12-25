@@ -42,19 +42,13 @@ const project: FolderDetail = {
 };
 const url = fixtures.me.instance.appUrl + MEMORY_MCP_PATH;
 
-async function install(
-  page: Page,
-  hosted: boolean,
-  enabled: boolean,
-  bus = false,
-) {
+async function install(page: Page, hosted: boolean, bus = false) {
   const handlers = createHandlers({
     hosted,
     bus,
     seedFolders: true,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
-      "memory.enabled": enabled,
     },
   });
   const grant = fixtures.oauthClients[0];
@@ -111,7 +105,7 @@ async function install(
 }
 
 async function installWebStarter(page: Page, hosted: boolean) {
-  const routes = await install(page, hosted, true, true);
+  const routes = await install(page, hosted, true);
   const grants = routes.get(R.oauthClients);
   routes.set(R.folders, { items: [], nextCursor: null });
   routes.set(R.oauthClients, [
@@ -209,7 +203,7 @@ for (const hosted of [false, true]) {
     page,
     context,
   }) => {
-    await install(page, hosted, true);
+    await install(page, hosted);
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.goto("/memory?mock=off");
     await expect(page.getByText("Writing style")).toBeVisible();
@@ -266,32 +260,5 @@ for (const hosted of [false, true]) {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     ).toBe(true);
-  });
-
-  test(`${mode} hides Memory setup and cached grants when disabled`, async ({
-    page,
-  }) => {
-    await install(page, hosted, false);
-    await page.goto("/memory?mock=off");
-    await expect(
-      page.getByRole("heading", { name: "Page not found" }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Connect agent" }),
-    ).toHaveCount(0);
-    await page.goto("/settings/connections?mock=off#memory-mcp");
-    await expect(page.getByLabel("MCP server URL")).toHaveValue(
-      fixtures.me.instance.mcpUrl,
-    );
-    await expect(
-      page.getByText("Example MCP client", { exact: false }).first(),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("radiogroup", { name: "MCP server" }),
-    ).toHaveCount(0);
-    await expect(page.locator("[data-conn-filter-group]")).toHaveCount(0);
-    await expect(
-      page.getByText(/\/memory\/mcp|load_memory|open-artifacts-memory/),
-    ).toHaveCount(0);
   });
 }

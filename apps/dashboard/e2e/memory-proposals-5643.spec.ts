@@ -98,7 +98,6 @@ async function setupRoutes(
     seedFolders: true,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
-      "memory.enabled": true,
       [CONTEXT_BOOTSTRAP_FLAG]: bootstrap,
       "agents.hosted_ai": true,
     },
@@ -114,7 +113,6 @@ async function setupRoutes(
           instance: { ...fixtures.me.instance, hosted },
           flags: {
             ...DEFAULT_RUNTIME_FLAGS,
-            "memory.enabled": true,
             [CONTEXT_BOOTSTRAP_FLAG]: bootstrap,
             "agents.hosted_ai": true,
           },

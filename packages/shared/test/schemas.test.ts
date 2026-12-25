@@ -414,7 +414,6 @@ describe("fix round 3", () => {
         "artifacts.streams": false,
         "artifacts.slug_urls": false,
         "artifacts.esigning": false,
-        "memory.enabled": false,
       },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);

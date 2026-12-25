@@ -24,7 +24,6 @@ import {
   useLabelOAuthClient,
   useToggleOAuthClientGithubReads,
 } from "../api/queries";
-import { useFlag } from "../api/useFlag";
 import { useFrozen } from "../auth/permissions";
 import { AppMark, appName, MachineIcon } from "../bus/AgentApp";
 import { parseNamespace } from "../bus/namespaces";
@@ -218,8 +217,7 @@ export function AgentRow({
   liveAgents?: readonly BusAgent[];
 }) {
   const frozen = useFrozen();
-  const memoryEnabled = useFlag("memory.enabled");
-  const isMemory = memoryEnabled && isMemoryResource(c.resource);
+  const isMemory = isMemoryResource(c.resource);
   const endpoint = resourceEndpointPath(c.resource);
   const mute = useMuteToggle(
     {
@@ -341,12 +339,7 @@ export function AgentRow({
     );
 
   return (
-    <li
-      className={ROW}
-      data-conn-scope={
-        memoryEnabled ? (isMemory ? "memory" : "main") : undefined
-      }
-    >
+    <li className={ROW} data-conn-scope={isMemory ? "memory" : "main"}>
       <Face c={c} />
       <div className="grid min-w-0 flex-1 gap-[2px] text-[length:var(--oa-text-sm)]">
         <ReportedLine>
@@ -365,23 +358,22 @@ export function AgentRow({
               {reported}
             </b>
           )}
-          {memoryEnabled &&
-            (isMemory ? (
-              <span
-                className="oa-mem-badge oa-mem-badge-memory"
-                data-connection-badge="memory"
-              >
-                <Lock aria-hidden="true" />
-                Memory
-              </span>
-            ) : (
-              <span
-                className="oa-mem-badge oa-mem-badge-main"
-                data-connection-badge="main"
-              >
-                Main
-              </span>
-            ))}
+          {isMemory ? (
+            <span
+              className="oa-mem-badge oa-mem-badge-memory"
+              data-connection-badge="memory"
+            >
+              <Lock aria-hidden="true" />
+              Memory
+            </span>
+          ) : (
+            <span
+              className="oa-mem-badge oa-mem-badge-main"
+              data-connection-badge="main"
+            >
+              Main
+            </span>
+          )}
           {mute.muted && (
             // #2921: the state is a tag; the menu item is the action.
             <span
@@ -394,22 +386,14 @@ export function AgentRow({
         </ReportedLine>
         {old ? (
           <span className={`${muted} italic`}>
-            {memoryEnabled && (
-              <>
-                <span className="font-mono not-italic">{endpoint}</span> ·{" "}
-              </>
-            )}
-            Connected {day.format(new Date(c.createdAt))}, before these details
-            were recorded.
+            <span className="font-mono not-italic">{endpoint}</span> · Connected{" "}
+            {day.format(new Date(c.createdAt))}, before these details were
+            recorded.
           </span>
         ) : (
           <span className={muted}>
-            {memoryEnabled && (
-              <>
-                <span className="font-mono">{endpoint}</span>
-                {" · "}
-              </>
-            )}
+            <span className="font-mono">{endpoint}</span>
+            {" · "}
             {[
               c.redirectKind === "computer" && "Runs on a computer",
               c.redirectKind === "hosted" && c.redirectHost && (

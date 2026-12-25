@@ -1,0 +1,15 @@
+{
+  "compatibility": "compatible",
+  "tests": "memory.enabled has been globally ON in prod since 2026-12-18T14:48:03Z (7-day soak cleared 2026-12-25T14:48:03Z); retiring keeps Shared Memory always on while keeping onboarding.context_bootstrap and memory.semantic_recall gated and /api/v1/me wire-compatible via LEGACY_GA_WIRE_FLAGS. Covered by shared, server (flags, early-access, memory, mcp store-readiness, mcp analytics, authz, json-shapes.snapshot, page-reads-module-lint), and dashboard tests.",
+  "changes": [
+    "change routes GET /api/v1/memory/proposals",
+    "change routes GET /api/v1/memory/proposals/distill/:receiptId",
+    "change routes PATCH /api/v1/memory/proposals/:id",
+    "change routes POST /api/v1/memory/proposals",
+    "change routes POST /api/v1/memory/proposals/distill",
+    "change routes POST /api/v1/memory/proposals/review",
+    "change tools memory_read",
+    "change tools memory_search",
+    "remove runtimeFlags memory.enabled"
+  ]
+}

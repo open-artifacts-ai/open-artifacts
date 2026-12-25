@@ -273,16 +273,7 @@ describe("folders exclusion (REST + MCP)", () => {
     expect(ids(patFolders)).not.toContain(projFolderId);
     expect(ids(patFolders)).toContain(normalFolderId);
 
-    // Browser session with memory.enabled=false also sees zero sealed folders (#3846).
-    const browserOffRes = await api(app, R.folders, cookie, {}, FOLDERS_ON);
-    expect(browserOffRes.status).toBe(200);
-    const browserOffFolders = (await browserOffRes.json()) as {
-      items: { id: string }[];
-    };
-    expect(ids(browserOffFolders)).not.toContain(rootFolderId);
-    expect(ids(browserOffFolders)).toContain(normalFolderId);
-
-    // Browser session with memory.enabled=true sees the sealed Memory root.
+    // Browser session sees the sealed Memory root.
     const browserRes = await api(
       app,
       R.folders,

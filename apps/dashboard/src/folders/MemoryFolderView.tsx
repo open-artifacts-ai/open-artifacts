@@ -551,7 +551,7 @@ function MemoryItemRow({
 /**
  * #3846 Sealed Library > Memory folder view (DoR K1HXhLzgqsb4pV48).
  * #4383 Pending approval badge, scope subtitles, owner move controls.
- * Rendered inside FolderView when `memory.enabled` is ON and `folder.kind === "sealed"`.
+ * Rendered inside FolderView when `folder.kind === "sealed"`.
  */
 export function MemoryFolderView({
   folder,

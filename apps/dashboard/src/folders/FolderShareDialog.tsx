@@ -26,7 +26,6 @@ import {
   useFolderShares,
   usePutFolderShare,
 } from "../api/folders";
-import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
@@ -68,8 +67,7 @@ export function FolderShareDialog({
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
 
-  const memoryEnabled = useFlag("memory.enabled");
-  const memoryLocked = memoryEnabled && folder.kind === "sealed";
+  const memoryLocked = folder.kind === "sealed";
   const directQ = useFolderShares(folder.id, { enabled: !memoryLocked });
   const inheritedQ = useFolderInheritedShares(folder.id, {
     enabled: !memoryLocked,

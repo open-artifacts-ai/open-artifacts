@@ -28,7 +28,6 @@ import {
 } from "./http/middleware.js";
 import { cancelUnreadOnRefusal } from "./http/unread-body.js";
 import { LLMS_PATH, serveLlms } from "./mcp/llms.js";
-import { isMemoryEnabled } from "./mcp/oauth-api.js";
 import { mountOAuthCopy } from "./mcp/oauth-copy.js";
 import { oauthStoreHealth } from "./mcp/oauth-store.js";
 import {
@@ -45,7 +44,6 @@ import {
 } from "./routes/apple-app-site-association.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
-import { within } from "./services/bus.js";
 import { memberIndexKick } from "./services/member-index.js";
 import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
@@ -255,14 +253,10 @@ export function createApp(
   // KV writes are off; one D1 read, no writes (no counts, no keys), and null
   // when D1 can't be read.
   app.get("/healthz", async (c) => {
-    // Only the CLI asks for setup hints. Ordinary health probes never wait
-    // for Quonfig. A slow or unavailable flag service must not fail doctor.
+    // Only the CLI asks for setup hints.
     c.header("Vary", "X-OA-Bus-Capabilities", { append: true });
     const wantsMemory = c.req.header("X-OA-Bus-Capabilities") === "memory";
     if (wantsMemory) c.header("Cache-Control", "no-store");
-    const memory = wantsMemory
-      ? within(isMemoryEnabled(c.env, execCtx(c)), 250).catch(() => false)
-      : false;
     const installId = c.env.INSTALL_ID?.trim();
     const oauthStore = await oauthStoreHealth(c.env);
     return c.json({
@@ -272,7 +266,7 @@ export function createApp(
       oauthStore,
       // Whether list_user_decisions can match by meaning right now.
       recall: await recallMode(c.env),
-      ...((await memory) === true ? { memory: true } : {}),
+      ...(wantsMemory ? { memory: true } : {}),
       // Only where hooks are on (the redline bundle); absent means off, so
       // production's /healthz bytes are unchanged.
       ...(hooks && hooks.testHooksOn(c.env) ? { testHooks: true } : {}),

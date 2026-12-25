@@ -34,10 +34,10 @@ async function installNotFoundObserver(page: Page) {
   });
 }
 
-async function mockApiWithDeferredMe(page: Page, memoryEnabled: boolean) {
+async function mockApiWithDeferredMe(page: Page, authed: boolean) {
   const handlers = createHandlers({
     seedFolders: true,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": memoryEnabled },
+    flags: { ...DEFAULT_RUNTIME_FLAGS },
   });
   let markMeRequested!: () => void;
   const meRequested = new Promise<void>((resolve) => {
@@ -57,6 +57,15 @@ async function mockApiWithDeferredMe(page: Page, memoryEnabled: boolean) {
     if (url.pathname === R.me) {
       markMeRequested();
       await meGate;
+      if (!authed) {
+        return route.fulfill({
+          status: 401,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: { code: "unauthorized", message: "Sign in required" },
+          }),
+        });
+      }
     }
     const response = await getResponse(
       handlers,
@@ -122,7 +131,7 @@ test("/f/:folderId never flashes Page not found while /api/v1/me is pending", as
   ).toBe(false);
 });
 
-test("/memory fails closed to Page not found once /api/v1/me resolves with memory.enabled: false", async ({
+test("/memory fails closed to Page not found once /api/v1/me resolves with 401", async ({
   page,
 }) => {
   await installNotFoundObserver(page);

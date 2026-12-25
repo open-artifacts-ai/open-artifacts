@@ -77,7 +77,6 @@ function enableFlags(
     seedFolders: opts.folders ?? true,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
-      ...(opts.memory !== undefined ? { "memory.enabled": opts.memory } : {}),
     },
   });
   server.use(...handlers);

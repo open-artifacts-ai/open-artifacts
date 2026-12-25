@@ -140,19 +140,18 @@ const waiting = async (cookie: string, e: Env) =>
 afterEach(() => registerHostedAiMeter(null));
 
 describe("distill (#5643)", () => {
-  it.each([
-    "onboarding.context_bootstrap",
-    "agents.hosted_ai",
-    "memory.enabled",
-  ])("answers 404 with %s off", async (flag) => {
-    const u = await person();
-    const m = model({ memories: [note("Pnpm")] });
-    const e = envWith(m.AI, {
-      FLAG_OVERRIDES: FLAGS.replace(`${flag}=true`, `${flag}=false`),
-    });
-    expect((await distill(u.cookie, packet(), e)).status).toBe(404);
-    expect(m.calls).toEqual([]);
-  });
+  it.each(["onboarding.context_bootstrap", "agents.hosted_ai"])(
+    "answers 404 with %s off",
+    async (flag) => {
+      const u = await person();
+      const m = model({ memories: [note("Pnpm")] });
+      const e = envWith(m.AI, {
+        FLAG_OVERRIDES: FLAGS.replace(`${flag}=true`, `${flag}=false`),
+      });
+      expect((await distill(u.cookie, packet(), e)).status).toBe(404);
+      expect(m.calls).toEqual([]);
+    },
+  );
 
   it("stages deduped, checked notes and saves no memory", async () => {
     const u = await person();

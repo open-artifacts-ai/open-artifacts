@@ -2079,8 +2079,7 @@ function Viewer({
   // do. Only people who can change the page's permissions, on a live page of
   // their own code, see it. The count follows the server's capabilities, so
   // an unsaved edit never clears it.
-  const memoryLocked =
-    useFlag("memory.enabled") && Boolean(artifact.folderSealed);
+  const memoryLocked = Boolean(artifact.folderSealed);
   const agentOwner =
     useFlag("artifacts.agent_actions") && !!meId && meId === artifact.owner.id;
   const permissionCue =
