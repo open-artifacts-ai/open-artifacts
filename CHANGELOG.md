@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.649.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.648.0...v0.649.0) (2026-12-25)
+
+
+### Features
+
+* **desktop,ci:** publish Desktop releases under immutable v*-desktop tags ([#5701](https://github.com/open-artifacts-ai/open-artifacts/issues/5701)) ([#5835](https://github.com/open-artifacts-ai/open-artifacts/issues/5835)) ([80255d2](https://github.com/open-artifacts-ai/open-artifacts/commit/80255d2e9338d0b7a6feaae1e2c54fe4b41b657b))
+
+
+### Bug Fixes
+
+* **ai:** scope peer outreach to the current request ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5837](https://github.com/open-artifacts-ai/open-artifacts/issues/5837)) ([705780a](https://github.com/open-artifacts-ai/open-artifacts/commit/705780a78c74c1a33c0faf871cd8b310f7440af0))
+
 ## [0.648.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.647.0...v0.648.0) (2026-12-25)
 
 
