@@ -1,17 +1,20 @@
 import { OaApiClient } from "./api-client.ts";
 import { refreshAccessToken } from "./oauth.ts";
 import {
+  type InstanceAuth,
   type InstanceConfig,
   type StorageLike,
   updateInstanceAuth,
 } from "./storage.ts";
 
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
+const inFlightRefreshes = new Map<string, Promise<InstanceAuth>>();
 
 /**
  * Returns an `OaApiClient` configured with the instance's `authMode` (`"oauth"` or `"pat"`),
  * automatically refreshing an expired (or soon-expiring) OAuth access token and persisting
- * the refreshed credentials to storage.
+ * the refreshed credentials to storage. Concurrent refreshes for the same instance share
+ * a single in-flight request to avoid single-use refresh token races.
  */
 export async function getValidAuthClient(
   instance: InstanceConfig,
@@ -30,13 +33,27 @@ export async function getValidAuthClient(
     typeof auth.expiresAt === "number" &&
     Date.now() >= auth.expiresAt - TOKEN_REFRESH_MARGIN_MS
   ) {
-    auth = await refreshAccessToken({
-      instanceUrl: instance.url,
-      refreshToken: auth.refreshToken,
-      storage: options.storage,
-      fetchFn: options.fetchFn,
-    });
-    await updateInstanceAuth(instance.id, auth, options.storage);
+    const refreshKey = `${instance.id}::${instance.url}`;
+    let pending = inFlightRefreshes.get(refreshKey);
+    if (!pending) {
+      const refreshToken = auth.refreshToken;
+      pending = (async () => {
+        const refreshed = await refreshAccessToken({
+          instanceUrl: instance.url,
+          refreshToken,
+          storage: options.storage,
+          fetchFn: options.fetchFn,
+        });
+        await updateInstanceAuth(instance.id, refreshed, options.storage);
+        return refreshed;
+      })().finally(() => {
+        if (inFlightRefreshes.get(refreshKey) === pending) {
+          inFlightRefreshes.delete(refreshKey);
+        }
+      });
+      inFlightRefreshes.set(refreshKey, pending);
+    }
+    auth = await pending;
   }
 
   return new OaApiClient({

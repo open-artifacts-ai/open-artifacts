@@ -72,7 +72,11 @@ export async function captureDomDocument(
   const sourceUrl = options.baseUrl ?? doc.URL ?? "about:blank";
   const inlineAssets = options.inlineAssets ?? true;
   const fetchFn =
-    options.fetchFn ?? (typeof fetch !== "undefined" ? fetch : undefined);
+    options.fetchFn ??
+    (typeof globalThis.fetch === "function"
+      ? (input: RequestInfo | URL, init?: RequestInit) =>
+          globalThis.fetch(input, init)
+      : undefined);
 
   const clone = doc.cloneNode(true) as Document;
   const head =

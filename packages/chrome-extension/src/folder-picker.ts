@@ -2,7 +2,11 @@ import { sanitizeCommitMessage } from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
 import { readDirectoryHandle } from "./lib/folder-upload.ts";
 import { requestInstanceOriginPermission } from "./lib/permissions.ts";
-import { getActiveInstance, getLastFolderId } from "./lib/storage.ts";
+import {
+  getActiveInstance,
+  getLastFolderId,
+  resolveDefaultCaptureFolderId,
+} from "./lib/storage.ts";
 import { assertInstanceTargetUrl } from "./lib/url.ts";
 
 function el<T extends HTMLElement>(id: string): T {
@@ -34,7 +38,7 @@ async function init(): Promise<void> {
     return;
   }
   if (!instance.auth?.accessToken) {
-    instanceEl.textContent = `Instance: ${instance.label} (${instance.url}) — Not signed in.`;
+    instanceEl.textContent = `Instance: ${instance.label} (${instance.url}). Not signed in.`;
     pickBtn.disabled = true;
     return;
   }
@@ -64,7 +68,9 @@ pickBtn.addEventListener("click", () => {
       const bundle = await readDirectoryHandle(dirHandle);
       const title =
         titleInput.value.trim() || dirHandle.name || "Local Folder Artifact";
-      const folderId = await getLastFolderId(instance.url);
+      const folderId = resolveDefaultCaptureFolderId(
+        await getLastFolderId(instance.url),
+      );
       const skippedNote =
         bundle.skippedEmptyFiles && bundle.skippedEmptyFiles.length > 0
           ? ` (skipped ${bundle.skippedEmptyFiles.length} empty file${bundle.skippedEmptyFiles.length === 1 ? "" : "s"})`
@@ -76,7 +82,7 @@ pickBtn.addEventListener("click", () => {
       );
 
       const client = await getValidAuthClient(instance);
-      const result = await client.publishFiles({
+      const result = await client.saveCapture({
         title,
         format: bundle.format,
         entry: bundle.entry,

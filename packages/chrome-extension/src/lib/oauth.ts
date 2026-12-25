@@ -1,3 +1,4 @@
+import { OaApiError } from "./api-client.ts";
 import { OAUTH_CLIENT_NAME, OAUTH_SCOPE } from "./constants.ts";
 import {
   getOAuthClientRegistration,
@@ -54,13 +55,20 @@ export function generateState(): string {
   return generateCodeVerifier(16);
 }
 
+function defaultFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  return globalThis.fetch(input, init);
+}
+
 /**
  * Discovers OAuth 2.1 endpoints from `/.well-known/oauth-authorization-server`
  * with safe same-origin fallback to Open Artifacts' standard `/oauth/*` routes.
  */
 export async function discoverOAuthMetadata(
   instanceUrl: string,
-  fetchFn: typeof fetch = fetch,
+  fetchFn: typeof fetch = defaultFetch,
 ): Promise<OAuthMetadata> {
   const origin = validateInstanceUrl(instanceUrl);
   const fallback: OAuthMetadata = {
@@ -116,7 +124,7 @@ export async function ensureOAuthClient(params: {
   fetchFn?: typeof fetch;
 }): Promise<string> {
   const origin = validateInstanceUrl(params.instanceUrl);
-  const fetchFn = params.fetchFn ?? fetch;
+  const fetchFn = params.fetchFn ?? defaultFetch;
 
   const existing = await getOAuthClientRegistration(origin, params.storage);
   if (existing && existing.redirectUri === params.redirectUri) {
@@ -204,7 +212,7 @@ export async function exchangeCodeForToken(params: {
   if (!isSameOrigin(origin, params.tokenEndpoint)) {
     throw new Error("OAuth token endpoint must match instance origin.");
   }
-  const fetchFn = params.fetchFn ?? fetch;
+  const fetchFn = params.fetchFn ?? defaultFetch;
 
   const body = new URLSearchParams({
     grant_type: "authorization_code",
@@ -255,11 +263,14 @@ export async function refreshAccessToken(params: {
   fetchFn?: typeof fetch;
 }): Promise<InstanceAuth> {
   const origin = validateInstanceUrl(params.instanceUrl);
-  const fetchFn = params.fetchFn ?? fetch;
+  const fetchFn = params.fetchFn ?? defaultFetch;
   const meta = await discoverOAuthMetadata(origin, fetchFn);
   const reg = await getOAuthClientRegistration(origin, params.storage);
   if (!reg) {
-    throw new Error("OAuth client is not registered for this instance.");
+    throw new OaApiError(
+      "OAuth client is not registered for this instance. Sign in again to reconnect.",
+      { status: 401, kind: "unauthorized" },
+    );
   }
   if (!isSameOrigin(origin, meta.tokenEndpoint)) {
     throw new Error("OAuth token endpoint must match instance origin.");
@@ -284,6 +295,24 @@ export async function refreshAccessToken(params: {
     throw new Error("OAuth token refresh refused unexpected redirect.");
   }
   if (!res.ok) {
+    if (res.status === 400 || res.status === 401) {
+      let detail = "";
+      try {
+        const errJson = (await res.json()) as {
+          error?: string;
+          error_description?: string;
+        };
+        detail = errJson.error_description || errJson.error || "";
+      } catch {
+        // Ignore non-JSON body
+      }
+      throw new OaApiError(
+        detail
+          ? `OAuth session expired (${detail}). Sign in again.`
+          : `OAuth token refresh failed (HTTP ${res.status}). Sign in again.`,
+        { status: 401, kind: "unauthorized" },
+      );
+    }
     throw new Error(`OAuth token refresh failed (HTTP ${res.status}).`);
   }
   const json = (await res.json()) as OAuthTokenResponse;
@@ -309,7 +338,7 @@ export async function refreshAccessToken(params: {
 export async function signInWithOAuth(
   instanceUrl: string,
   storage?: StorageLike,
-  fetchFn: typeof fetch = fetch,
+  fetchFn: typeof fetch = defaultFetch,
 ): Promise<InstanceAuth> {
   const origin = validateInstanceUrl(instanceUrl);
   const redirectUri = chrome.identity.getRedirectURL("oauth-callback");

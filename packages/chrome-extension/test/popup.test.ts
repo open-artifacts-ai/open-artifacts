@@ -464,4 +464,65 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
       "Could not save. Try again.",
     );
   });
+
+  it("re-runs selection preview when switching workspaces while in Selection mode", async () => {
+    setupChromeMock({
+      instances: [
+        {
+          id: "inst_1",
+          label: "Studio",
+          url: "https://studio.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_1" },
+        },
+        {
+          id: "inst_2",
+          label: "HQ",
+          url: "https://hq.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_2" },
+        },
+      ],
+      activeInstanceId: "inst_1",
+      selectionText: "Highlighted paragraph",
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    document.getElementById("tab-selection")?.click();
+    await flushUi();
+    expect(document.getElementById("preview-subtitle")?.textContent).toContain(
+      "Highlighted paragraph",
+    );
+
+    const select = document.getElementById(
+      "instance-select",
+    ) as HTMLSelectElement;
+    select.value = "inst_2";
+    select.dispatchEvent(new Event("change"));
+    await flushUi();
+
+    expect(document.getElementById("preview-subtitle")?.textContent).toContain(
+      "Highlighted paragraph",
+    );
+    expect(
+      (document.getElementById("capture-btn") as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it("honors saved Library root default even when folder listing fails offline", async () => {
+    setupChromeMock({
+      foldersStatus: 503,
+      lastFolderByInstance: {
+        "https://oa.example.com": "__root__",
+      },
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    expect(document.getElementById("folder-btn-label")?.textContent).toBe(
+      "None (Library root)",
+    );
+    expect(document.getElementById("folder-hint")?.textContent).toBe(
+      "Default folder",
+    );
+  });
 });
