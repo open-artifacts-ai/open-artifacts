@@ -151,6 +151,56 @@ describe("a reconnecting adapter's name keeps its name_chosen (#3652)", () => {
   }, 10_000);
 });
 
+describe("a first hello's name_chosen reaches the hub for pi and CyberStrike (#3652)", () => {
+  async function firstUp(
+    kind: "pi" | "cyberstrike",
+    name: string,
+    chosen: boolean,
+  ) {
+    const h = await daemonHarness({ claude: { syncMs: 20 } });
+    h.toDaemon({
+      id: "w",
+      type: "hello_ok",
+      machine_id: "1".repeat(16),
+      machine_label: "laptop",
+      server_version: "1",
+      caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
+    });
+    await h.quiet();
+    await h.adapter(
+      "A",
+      hello({
+        kind,
+        agent_ref: "A",
+        pid: 1,
+        cwd: "/x",
+        proposed_name: name,
+        ...(chosen ? { name_chosen: true as const } : {}),
+      }),
+    );
+    return h.next("agent_up");
+  }
+
+  for (const kind of ["pi", "cyberstrike"] as const) {
+    it(`${kind}: a person's name registers as chosen`, async () => {
+      expect(await firstUp(kind, "OA Security", true)).toMatchObject({
+        kind,
+        proposed_name: "OA Security",
+        name_chosen: true,
+      });
+    }, 10_000);
+
+    it(`${kind}: a name with no provenance stays unnamed`, async () => {
+      const up = await firstUp(
+        kind,
+        kind === "pi" ? "pi-2" : "opencode-2",
+        false,
+      );
+      expect(up).not.toHaveProperty("name_chosen");
+    }, 10_000);
+  }
+});
+
 describe("CyberStrike's own default names stay unnamed (#3652)", () => {
   for (const name of ["cyberstrike", "cyberstrike-2", "opencode", "opencode-3"])
     it(`"${name}" is a harness default`, () => {
