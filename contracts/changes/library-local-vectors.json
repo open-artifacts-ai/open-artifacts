@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "test/library-local.test.ts (D1) and test/multitenant/library-local.test.ts (WorkspaceDbDO) cover local ranking behind search.semantic_library: order and score floor, sparse ACL, unshare and trash, one ranked RPC, fallback to the shared index for pages without a local vector, backfill, and copy cleanup. Flag-off stays covered by test/library-search.test.ts. The migration adds three nullable columns and one partial index and changes no existing row.",
+  "changes": ["add migrations 0143_library_local_vectors.sql"]
+}

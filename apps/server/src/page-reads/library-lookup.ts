@@ -10,6 +10,7 @@ import {
   memoryReadCredentialGuardSql,
   verifyMemoryReadCredential,
 } from "../mcp/memory-auth.js";
+import type { RankingDatabase } from "../multitenant/d1.js";
 import {
   LIBRARY_DEADLINE_MS,
   LIBRARY_WINDOW,
@@ -28,9 +29,14 @@ import {
   normalizeFloat32,
   sanitizeTimingLog,
 } from "../services/library-search-adapters.js";
+import {
+  LIBRARY_MAX_PAGES,
+  libraryRanking,
+  RANKED_SLOT,
+} from "../services/library-vectors.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { listFilterSql } from "./authz-sql.js";
-import { pageDb } from "./db.js";
+import { type PageDb, pageDb } from "./db.js";
 import {
   callerFromFresh,
   callerNow,
@@ -49,17 +55,131 @@ export const matchedPagesSql = (vectorIds: string[]): SQL =>
     and ${notSealedPageSql()}`;
 
 /** The page's own vector ID, to put matched pages back in index order. */
-export const pageVectorSql = (): SQL<string | null> =>
+export const pageVectorSql = () =>
   sql<
     string | null
-  >`(select ls.active_id from library_search_state ls where ls.artifact_id = ${artifacts.id})`;
+  >`(select ls.active_id from library_search_state ls where ls.artifact_id = ${artifacts.id})`.as(
+    "library_vector_id",
+  );
 
 /** The start of a page's text, for a hit that has no matching words to show. */
 export const pageOpeningSql = (): SQL<string> =>
   sql<string>`coalesce((select substr(s.body, 1, 400) from artifact_search s where s.rowid = ${artifacts}.rowid), '')`;
 
+/** The search SELECT of one request, ready to run or to read as SQL. */
+export type RowsQuery<T> = Promise<T[]> & {
+  toSQL(): { sql: string; params: unknown[] };
+};
+type Rows<T> = (
+  m: string | null,
+  offset: number,
+  limit: number,
+  only?: SQL,
+  db?: PageDb,
+) => RowsQuery<T>;
+
+/** How many candidates one D1 read brings to the Worker. */
+const CANDIDATE_PAGE = 1000;
+
+/** Pages with a vector that matchedPagesSql would serve, on record to stay. */
+const rankablePagesSql = (): SQL =>
+  sql`${artifacts.id} in (select ls.artifact_id from library_search_state ls
+    where ls.active_id is not null and ls.indexed_seq = ls.source_seq
+      and not exists (select 1 from library_search_changes lc where lc.artifact_id = ls.artifact_id)
+      and exists (select 1 from recall_vectors rv where rv.vector_id = ls.active_id)
+      and not exists (select 1 from user_word_vector_deletes vd where vd.vector_id = ls.active_id))
+    and ${notSealedPageSql()}`;
+
+/**
+ * Rank the local vectors of the pages this request may read and read the best
+ * ones (#5706): one call to a workspace database, or pages of candidates and
+ * then one read on D1. The candidates are the rows of the request's own search
+ * SELECT, so every filter and access rule applies before anything is ranked.
+ * Null: some such page has no local vector, and the shared index answers.
+ */
+export async function localMatches<T extends { vector: string | null }>(
+  env: Env,
+  rows: Rows<T>,
+  vector: number[],
+  adapter: LibraryEncoderAdapter,
+): Promise<T[] | null> {
+  const spec = {
+    query: vector,
+    model: adapter.generation,
+    prefix: adapter.vectorPrefix,
+    minScore: adapter.minScore,
+    topK: LIBRARY_WINDOW,
+  };
+  const allowed = rows(null, 0, LIBRARY_MAX_PAGES, rankablePagesSql()).toSQL();
+  const candidates = (tail = "", ...more: unknown[]) => ({
+    sql: `select ls.active_id, ls.vector, ls.vector_model, ls.vector_dims, ls.artifact_id
+      from (${allowed.sql}) q join library_search_state ls on ls.active_id = q.library_vector_id${tail}`,
+    params: [...allowed.params, ...more],
+  });
+  const ordered = (found: T[], ids: string[]) => {
+    const rank = new Map(ids.map((id, i) => [id, i]));
+    const at = (r: T) => rank.get(r.vector ?? "") ?? rank.size;
+    return found.sort((a, b) => at(a) - at(b));
+  };
+
+  const ranked = (env.DB as RankingDatabase).rankedRead;
+  if (ranked) {
+    let ids: string[] | null = null;
+    // Stands in for the database for one statement: drizzle maps the rows.
+    const replay = {
+      prepare: (text: string) => ({
+        bind: (...params: unknown[]) => ({
+          raw: async () => {
+            const found = await ranked(
+              candidates(),
+              { sql: text, params },
+              spec,
+            );
+            ids = found.rows && found.ids;
+            return found.rows ?? [];
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+    const found = await rows(
+      null,
+      0,
+      LIBRARY_WINDOW,
+      matchedPagesSql([RANKED_SLOT]),
+      pageDb({ DB: replay }),
+    );
+    return ids && ordered(found, ids);
+  }
+
+  const ranking = libraryRanking(spec);
+  for (let after = ""; ; ) {
+    const page = candidates(
+      " where ls.artifact_id > ? order by ls.artifact_id limit ?",
+      after,
+      CANDIDATE_PAGE,
+    );
+    const found = await env.DB.prepare(page.sql)
+      .bind(...page.params)
+      .raw<[string, number[] | null, string | null, number | null, string]>();
+    for (const [id, blob, model, dims] of found)
+      ranking.add(id, blob, model, dims);
+    if (!ranking.complete) return null;
+    if (found.length < CANDIDATE_PAGE) break;
+    after = found[found.length - 1]?.[4] as string;
+  }
+  const ids = ranking.result();
+  if (!ids) return null;
+  if (!ids.length) return [];
+  return ordered(await rows(null, 0, ids.length, matchedPagesSql(ids)), ids);
+}
+
 /** Optional overrides used solely by the staging 4-path benchmark (#5706). */
-export type SemanticPagesOptions = {
+export type SemanticPagesOptions<T = never> = {
+  /** Tried before the shared index; null falls through to it. */
+  localMatches?: (
+    vector: number[],
+    adapter: LibraryEncoderAdapter,
+  ) => Promise<T[] | null>;
   adapter?: LibraryEncoderAdapter;
   index?: Vectorize;
   /** When null, disables score cutoff for uncalibrated challenger models. */
@@ -89,13 +209,17 @@ export async function semanticPages<T extends { vector: string | null }>(
   userId: string,
   q: string,
   resolve: (vectorIds: string[]) => Promise<T[]>,
-  opts?: SemanticPagesOptions,
+  opts?: SemanticPagesOptions<T>,
 ): Promise<T[] | null> {
   const adapter = opts?.adapter ?? EMBEDDING_GEMMA_2_ADAPTER;
   const index = opts?.index ?? env[adapter.indexBinding];
   const useLocal = typeof opts?.localRank === "function";
   const hasPrecomputed = opts?.precomputedQueryVector !== undefined;
-  if ((!useLocal && !index) || (!hasPrecomputed && !env.AI) || !userId)
+  if (
+    (!useLocal && !opts?.localMatches && !index) ||
+    (!hasPrecomputed && !env.AI) ||
+    !userId
+  )
     return null;
   const start = Date.now();
   let stage: LibraryStage = "reserve";
@@ -144,6 +268,10 @@ export async function semanticPages<T extends { vector: string | null }>(
         )
       : ((await embedWithAdapter(env, adapter, [q], "query"))[0] as number[]);
     next("query");
+    const local = await opts?.localMatches?.(vector, adapter);
+    if (local) return local;
+    if (!useLocal && !index) throw new Error("library_index_unbound");
+    if (opts?.localMatches) next("query");
     const rank = new Map<string, number>();
     if (useLocal && opts?.localRank) {
       const hits = await opts.localRank(vector, adapter);

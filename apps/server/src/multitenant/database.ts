@@ -1,4 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  type LibraryRankSpec,
+  libraryRanking,
+  RANKED_SLOT,
+} from "../services/library-vectors.js";
 import migrations from "./migrations.gen.json";
 import { restore, type Snapshot, snapshot } from "./snapshot.js";
 
@@ -78,6 +83,9 @@ function execute(sql: SqlStorage, query: Query): Reply {
   };
 }
 
+/** null `reply`: a candidate has no local vector, so nothing was read. */
+export type Ranked = { ids: string[]; reply: Reply | null };
+
 export class WorkspaceDbDO extends DurableObject<unknown> {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -103,6 +111,32 @@ export class WorkspaceDbDO extends DurableObject<unknown> {
         throw new Error("Snapshot migration mismatch");
       storage.kv.put("used", true);
     });
+  }
+
+  /**
+   * Library search by meaning in one call (#5706): score the vectors of the
+   * pages `candidates` picks (vector ID, vector, model, size), then run `then`
+   * with the best IDs in its slot. Read only.
+   */
+  ranked(candidates: Query, then: Query, spec: LibraryRankSpec): Ranked {
+    const { sql } = this.ctx.storage;
+    const ranking = libraryRanking(spec);
+    for (const [id, vector, model, dims] of sql
+      .exec(candidates.sql, ...candidates.params)
+      .raw())
+      ranking.add(
+        id as string,
+        vector as ArrayBuffer | null,
+        model as string | null,
+        dims as number | null,
+      );
+    const ids = ranking.result();
+    if (!ids) return { ids: [], reply: null };
+    const slot = JSON.stringify([RANKED_SLOT]);
+    const params = then.params.map((p) =>
+      p === slot ? JSON.stringify(ids) : p,
+    );
+    return { ids, reply: execute(sql, { sql: then.sql, params }) };
   }
 
   batch(queries: Query[]): Reply[] {

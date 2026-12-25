@@ -596,13 +596,15 @@ export function searchQuery(
   } = {},
   designEnabled = true,
   nowMs = Date.now(),
+  /** The one whose database ranks and reads together (#5706). */
+  db: Pick<ReturnType<typeof getDb>, "select"> = getDb(env),
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
   // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
-  const base = getDb(env)
+  const base = db
     .select({
       a: artifactColumns,
       ownerEmail: users.email,
@@ -755,7 +757,7 @@ export async function search(
       filters.agent === undefined &&
       filters.asks === undefined &&
       !sealedFolder,
-    rows: (m, offset, limit, only) =>
+    rows: (m, offset, limit, only, db) =>
       searchQuery(
         env,
         caller,
@@ -766,6 +768,8 @@ export async function search(
         agentVia,
         only ? { ...opts, only } : opts,
         designOn,
+        undefined,
+        db,
       ),
   });
   const page = slice.rows.map(({ r }) => r);

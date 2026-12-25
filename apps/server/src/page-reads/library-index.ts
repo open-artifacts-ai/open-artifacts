@@ -22,6 +22,11 @@ import {
   pauseLibrary,
   summaryHash,
 } from "../services/library-search.js";
+import { EMBEDDING_GEMMA_2_ADAPTER } from "../services/library-search-adapters.js";
+import {
+  encodeVector,
+  LIBRARY_MAX_PAGES,
+} from "../services/library-vectors.js";
 import type { ManifestEntry } from "../services/manifest.js";
 import { extractHeadings, INDEX_INPUT_BYTES } from "../services/search.js";
 import { consumeSlidesManifest } from "../services/slides.js";
@@ -66,9 +71,10 @@ const WRITE_PAUSE_MS = 15 * 60 * 1000;
 /** 64 pages every 2 minutes on Workers Paid: 1,000 pages in about 32 minutes. */
 const BATCHES = { free: 1, paid: 4 } as const;
 /** Pages with a vector, and vectors counting the ones still being removed. */
-export const LIBRARY_MAX_PAGES = 10_000;
 export const LIBRARY_MAX_VECTORS = 12_000;
 const SAMPLE = 20;
+/** Vectorize's limit for one getByIds. */
+const GET_BY_IDS = 20;
 
 const FORMATS = new Set<string>(["html", "markdown", "doc", "code", "slides"]);
 
@@ -186,6 +192,50 @@ async function headingsOf(
   return extractHeadings("html", await obj.text());
 }
 
+/** Keep a copy of each vector for local ranking, where the page took it. */
+function storeVectorStmts(
+  env: Env,
+  rows: { vector: string; values: number[] }[],
+): D1PreparedStatement[] {
+  const adapter = EMBEDDING_GEMMA_2_ADAPTER;
+  const usable = rows.flatMap((r) => {
+    const blob = encodeVector(r.values, adapter.dimensions);
+    return blob ? [{ id: r.vector, blob }] : [];
+  });
+  const out: D1PreparedStatement[] = [];
+  // Two of D1's 100 parameters each, and two shared.
+  for (let i = 0; i < usable.length; i += 49) {
+    const part = usable.slice(i, i + 49);
+    out.push(
+      env.DB.prepare(
+        `with v(id,vector) as (values ${part.map((_, n) => `(?${2 * n + 3},?${2 * n + 4})`).join(",")})
+         update library_search_state as t set vector=v.vector, vector_model=?1, vector_dims=?2
+         from v where t.active_id=v.id
+           and not exists (select 1 from user_word_vector_deletes d where d.vector_id=v.id)`,
+      ).bind(
+        adapter.generation,
+        adapter.dimensions,
+        ...part.flatMap((r) => [r.id, r.blob]),
+      ),
+    );
+  }
+  return out;
+}
+
+/** A row that gives up its vector gives up the local copy with it. */
+const NO_COPY = "vector=null, vector_model=null, vector_dims=null";
+
+/**
+ * Copies whose vector was removed by a path that does not write this table,
+ * such as an erasure. They are already out of search (the ranking asks for a
+ * vector on record); this removes the data.
+ */
+const dropStaleCopies = (env: Env) =>
+  env.DB.prepare(
+    `update library_search_state as t set ${NO_COPY}
+     where t.vector is not null and (t.active_id is null or not ${KEPT("t.active_id")})`,
+  );
+
 /** Drop the vector of each row still at `seq`; `done` rows need no new one. */
 function retireStmts(
   env: Env,
@@ -200,7 +250,7 @@ function retireStmts(
        select s.active_id ${current} where s.active_id is not null`,
     ).bind(input),
     env.DB.prepare(
-      `update library_search_state as t set active_id=null, projection_hash=null,
+      `update library_search_state as t set active_id=null, projection_hash=null, ${NO_COPY},
          indexed_seq=case when i.value->>'$.done' then t.source_seq else t.indexed_seq end
        from json_each(?1) i
        where t.artifact_id=i.value->>'$.id' and t.source_seq=i.value->>'$.seq'`,
@@ -417,6 +467,10 @@ export async function writeLibraryVectors(
        from (select s.artifact_id as id, i.value->>'$.vector' as vector, i.value->>'$.hash' as hash ${won}) w
        where t.artifact_id=w.id`,
     ).bind(data, token),
+    ...storeVectorStmts(
+      env,
+      batch.filter((r) => ids.has(r.vector)),
+    ),
     DB.prepare(
       `insert or ignore into user_word_vector_deletes(vector_id)
        select r.vector_id from recall_vectors r where r.lease=?1
@@ -445,7 +499,8 @@ async function takeChanges(env: Env) {
       `update library_search_state as t set source_seq=t.source_seq+1, due_at=0, attempts=0,
          priority=case when t.indexed_seq=0 and exists (
            select 1 from artifacts a where a.id=t.artifact_id and a.import_key is not null) then 1 else 0 end,
-         active_id=case when ${KEPT("t.active_id")} then t.active_id end
+         active_id=case when ${KEPT("t.active_id")} then t.active_id end,
+         vector=case when ${KEPT("t.active_id")} then t.vector end
        where t.artifact_id in ${changed}`,
     ),
     env.DB.prepare(
@@ -511,18 +566,61 @@ async function requeueLost(env: Env, index: Vectorize, now: number) {
     return;
   }
   logWarn("library_index_empty", undefined, { checked: lost.length });
-  const ids = JSON.stringify(lost);
+  await requeue(env, lost);
+}
+
+/** Embed the pages of these vectors again. */
+async function requeue(env: Env, vectorIds: string[]) {
+  const ids = JSON.stringify(vectorIds);
   await env.DB.batch([
     env.DB.prepare(
       `insert or ignore into user_word_vector_deletes(vector_id)
        select active_id from library_search_state where active_id in (select value from json_each(?1))`,
     ).bind(ids),
     env.DB.prepare(
-      `update library_search_state set active_id=null, projection_hash=null,
+      `update library_search_state set active_id=null, projection_hash=null, ${NO_COPY},
          source_seq=source_seq+1, due_at=0, priority=1
        where active_id in (select value from json_each(?1))`,
     ).bind(ids),
   ]);
+}
+
+/**
+ * Vectors written before local ranking (#5706) have no copy here. Read them
+ * back from the index, 20 at a time, without the model. One the index no
+ * longer has, though its write is long done, is embedded again.
+ */
+async function backfillVectors(env: Env, index: Vectorize, now: number) {
+  const { results } = await env.DB.prepare(
+    `select s.active_id as id, r.write_mutation as mutation, r.write_at as at
+       from library_search_state s join recall_vectors r on r.vector_id=s.active_id
+      where s.vector is null and s.active_id is not null and s.indexed_seq=s.source_seq
+        and r.lease is null and ${KEPT("s.active_id")}
+      order by s.artifact_id limit ?1`,
+  )
+    .bind(GET_BY_IDS * BATCHES[workerPlanOf(env)])
+    .all<{ id: string; mutation: string | null; at: number }>();
+  if (!results.length) return;
+  const found: { vector: string; values: number[] }[] = [];
+  for (let i = 0; i < results.length; i += GET_BY_IDS) {
+    const part = results.slice(i, i + GET_BY_IDS).map((r) => r.id);
+    for (const v of await index.getByIds(part))
+      if (v.values) found.push({ vector: v.id, values: Array.from(v.values) });
+  }
+  const stmts = storeVectorStmts(env, found);
+  if (stmts.length) await env.DB.batch(stmts);
+  const have = new Set(found.map((v) => v.vector));
+  const absent = results.filter((r) => !have.has(r.id));
+  if (!absent.length) return;
+  const { done } = await processedMutations(index);
+  const lost = absent.filter(
+    (r) => r.mutation && r.at < now - 10 * 60_000 && done(r.mutation, r.at),
+  );
+  if (lost.length)
+    await requeue(
+      env,
+      lost.map((r) => r.id),
+    );
 }
 
 /**
@@ -548,8 +646,11 @@ export async function indexLibrary(env: Env, now = Date.now()): Promise<void> {
       await setting(env, TRACKING_KEY, "1").run();
     await takeChanges(env);
     await sweep(env, settings.get(SWEEP_KEY), now);
-    if (now - Number(settings.get(CHECKED_KEY) ?? 0) >= CHECK_AGAIN_MS)
+    if (now - Number(settings.get(CHECKED_KEY) ?? 0) >= CHECK_AGAIN_MS) {
+      await dropStaleCopies(env).run();
       await requeueLost(env, index, now);
+    }
+    await backfillVectors(env, index, now);
 
     const limits = libraryDailyLimits(env);
     const day = new Date(now).toISOString().slice(0, 10);

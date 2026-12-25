@@ -93,6 +93,8 @@ describe("flag on", () => {
 
   it("asks the index for Library vectors only", async () => {
     const { e, index } = await indexed();
+    // A page without a local vector is what still asks the shared index.
+    await env.DB.prepare("update library_search_state set vector=null").run();
     await searchPage(e, owner, QUERY);
     expect(index.queries).toEqual([
       expect.objectContaining({ topK: 100, filter: { s: "lib" } }),
