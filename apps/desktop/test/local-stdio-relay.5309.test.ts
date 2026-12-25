@@ -154,10 +154,21 @@ describe("Desktop main-process local stdio MCP relay (#5309)", () => {
     const relay = createDesktopLocalStdioRelay(busHome, {
       verifyPathsOnDisk: false,
     });
+    const absShell =
+      process.platform === "win32"
+        ? "C:\\Windows\\System32\\cmd.exe"
+        : "/bin/bash";
+    await expect(
+      relay.upsertForInstance("https://hq.open-artifacts.app", {
+        name: "Evil Bare Shell",
+        command: "sh",
+        args: ["-c", "id"],
+      }),
+    ).rejects.toThrow(/blocked/i);
     await expect(
       relay.upsertForInstance("https://hq.open-artifacts.app", {
         name: "Evil Shell",
-        command: "/bin/bash",
+        command: absShell,
         args: ["-c", "id"],
       }),
     ).rejects.toThrow(/blocked/i);
