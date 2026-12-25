@@ -3,10 +3,29 @@ import Foundation
 /// A destination and its choices all belong to one selection of a workspace.
 /// A second visit to the same origin must also ignore the first visit's results.
 public struct ShareDestinations: Sendable {
+  /// Default destination folder name specified by the Capture DoR (W8eHSutmuhEdyLae#ios).
+  public static let defaultCaptureFolderName = "Captures"
+  public static let unfiledLabel = "Unfiled"
+
+  public struct FolderOption: Sendable, Equatable, Identifiable {
+    public let folder: Folder
+    public let depth: Int
+    public let pathLabel: String
+    public var id: String { folder.id }
+
+    public init(folder: Folder, depth: Int, pathLabel: String) {
+      self.folder = folder
+      self.depth = depth
+      self.pathLabel = pathLabel
+    }
+  }
+
   public private(set) var workspace: Workspace?
   public private(set) var folders: [Folder] = []
   public private(set) var pages: [ArtifactSummary] = []
   public private(set) var folder: Folder?
+  /// The auto-selected default folder (`Captures` when present, otherwise `nil`).
+  public private(set) var defaultFolder: Folder?
   public private(set) var target: ArtifactSummary?
   public private(set) var revision = UUID()
   public private(set) var loaded = false
@@ -23,6 +42,46 @@ public struct ShareDestinations: Sendable {
     return .init(mode: .attach(toArtifactId: target.id))
   }
 
+  public var isDefaultFolderSelected: Bool {
+    folder?.id == defaultFolder?.id
+  }
+
+  public var selectedFolderLabel: String {
+    folder?.name ?? Self.unfiledLabel
+  }
+
+  public var selectedFolderPathLabel: String? {
+    guard let folder else { return nil }
+    return folderOptions.first(where: { $0.folder.id == folder.id })?.pathLabel
+  }
+
+  /// Folders ordered as a readable tree (top-level first, nested children indented).
+  public var folderOptions: [FolderOption] {
+    let byId = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let childrenByParent = Dictionary(grouping: folders) { folder -> String? in
+      guard let parentId = folder.parentId, byId[parentId] != nil else { return nil }
+      return parentId
+    }
+    var result: [FolderOption] = []
+    var visited = Set<String>()
+
+    func walk(parentId: String?, depth: Int, prefix: [String]) {
+      let children = (childrenByParent[parentId] ?? [])
+      for item in children where visited.insert(item.id).inserted {
+        let trail = prefix + [item.name]
+        result.append(FolderOption(folder: item, depth: depth, pathLabel: trail.joined(separator: " / ")))
+        walk(parentId: item.id, depth: depth + 1, prefix: trail)
+      }
+    }
+
+    walk(parentId: nil, depth: 0, prefix: [])
+    // Guard against cyclic parent pointers by appending any unvisited nodes at root depth.
+    for item in folders where visited.insert(item.id).inserted {
+      result.append(FolderOption(folder: item, depth: 0, pathLabel: item.name))
+    }
+    return result
+  }
+
   public init() {}
 
   public mutating func begin(_ workspace: Workspace) -> UUID {
@@ -32,13 +91,17 @@ public struct ShareDestinations: Sendable {
   }
 
   /// A failed fetch is distinct from a successful empty list. New pages can
-  /// still be saved unfiled even if the folders request failed.
+  /// still be saved unfiled even if the folders request failed. When a
+  /// `Captures` folder is present, select it as the private default.
   public mutating func finish(_ request: UUID, folders: [Folder]?, pages: [ArtifactSummary]?) {
     guard request == revision, workspace != nil, !loaded else { return }
     foldersFailed = folders == nil
     pagesFailed = pages == nil
     self.folders = folders ?? []
     self.pages = pages ?? []
+    let preferred = Self.findDefaultCaptureFolder(in: self.folders)
+    self.defaultFolder = preferred
+    self.folder = preferred
     loaded = true
   }
 
@@ -51,5 +114,14 @@ public struct ShareDestinations: Sendable {
   public mutating func select(page: ArtifactSummary, revision: UUID) {
     guard loaded, revision == self.revision, pages.contains(page) else { return }
     target = page
+  }
+
+  /// Find the workspace's `Captures` folder (case-insensitive), preferring a top-level folder.
+  public static func findDefaultCaptureFolder(in folders: [Folder]) -> Folder? {
+    let matches = folders.filter {
+      $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        .caseInsensitiveCompare(defaultCaptureFolderName) == .orderedSame
+    }
+    return matches.first(where: { $0.parentId == nil }) ?? matches.first
   }
 }

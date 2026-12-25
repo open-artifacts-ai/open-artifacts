@@ -2,8 +2,8 @@ import Foundation
 
 /// Something another app shared into Open Artifacts.
 public enum SharedItem: Sendable, Equatable {
-  /// A Safari or app link, with the page title when the host gave one.
-  case url(URL, title: String?)
+  /// A Safari or app link, with the page title and optional selected text when the host gave them.
+  case url(URL, title: String?, excerpt: String? = nil)
   /// Selected or copied text (Markdown renders as-is).
   case text(String)
   /// A file: image, PDF, Markdown, HTML or plain text.
@@ -12,7 +12,7 @@ public enum SharedItem: Sendable, Equatable {
   /// "Q4-Vendor-Contract.pdf", "openartifacts.com", "Shared note".
   public var displayName: String {
     switch self {
-    case .url(let url, let title): title?.nonEmpty ?? url.host ?? url.absoluteString
+    case .url(let url, let title, _): title?.nonEmpty ?? url.host ?? url.absoluteString
     case .text(let text): ShareComposer.title(fromText: text)
     case .file(_, let name, _): name
     }
@@ -30,8 +30,13 @@ public enum SharedItem: Sendable, Equatable {
   /// "PDF Document · 1.4 MB", "Link · openartifacts.com", "Text · 42 words".
   public var detail: String {
     switch self {
-    case .url(let url, _):
-      return "Link · \(url.host ?? url.absoluteString)"
+    case .url(let url, _, let excerpt):
+      let host = url.host ?? url.absoluteString
+      if let excerpt = excerpt?.nonEmpty {
+        let preview = excerpt.count > 72 ? String(excerpt.prefix(71)) + "\u{2026}" : excerpt
+        return "\(host) · \u{201C}\(preview)\u{201D}"
+      }
+      return "Link · \(host)"
     case .text(let text):
       let words = text.split { $0.isWhitespace || $0.isNewline }.count
       return "Text · \(words) \(words == 1 ? "word" : "words")"
@@ -157,12 +162,19 @@ public enum ShareComposer {
 
   static func normalizedFile(_ item: SharedItem) throws -> NormalizedFile {
     switch item {
-    case .url(let url, let pageTitle):
+    case .url(let url, let pageTitle, let excerpt):
       guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
         throw ShareError.unsupported("\(url.scheme ?? "this") link")
       }
       let title = pageTitle?.nonEmpty ?? url.host ?? "Shared link"
-      let md = "# \(escapeHeading(title))\n\n<\(url.absoluteString)>\n"
+      var md = "# \(escapeHeading(title))\n\n<\(url.absoluteString)>\n"
+      if let excerpt = excerpt?.nonEmpty {
+        let quoted = excerpt
+          .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+          .map { "> \($0)" }
+          .joined(separator: "\n")
+        md += "\n\(quoted)\n"
+      }
       return NormalizedFile(
         data: Data(md.utf8), filename: slug(title) + ".md", contentType: "text/markdown", title: String(title.prefix(200))
       )

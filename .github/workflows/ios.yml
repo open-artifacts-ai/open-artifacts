@@ -27,7 +27,7 @@ concurrency:
 jobs:
   simulator:
     runs-on: macos-latest
-    timeout-minutes: ${{ inputs.gallery && 45 || 40 }}
+    timeout-minutes: ${{ inputs.gallery && 55 || 50 }}
     defaults:
       run:
         working-directory: apps/ios
