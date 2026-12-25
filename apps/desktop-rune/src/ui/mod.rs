@@ -30,7 +30,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     let main_area = if !is_secondary && s.screen == DesktopScreen::Settings {
-        instances_ui::settings_view(s, &t)
+        instances_ui::settings_view(s, cx.window_width() <= 640.0, &t)
     } else {
         workspace_pane::workspace_pane_view(s, cx, &t)
     };
@@ -65,7 +65,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     if let Some((kind, ref dirty)) = s.quit_prompt {
-        root = root.child(overlays::quit_guard_modal(kind, dirty, &t));
+        root = root.child(overlays::quit_guard_modal(kind, dirty, &s.folders, &t));
     }
 
     root

@@ -63,6 +63,14 @@ pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
             .menu("File"),
             "mod+,",
         ),
+        with_shortcut(
+            MenuItem::new("Presenter View", |s: &mut AppState, _tx: &mut Tx| {
+                s.request_presenter();
+            })
+            .id("presenter")
+            .menu("Presentation"),
+            "mod+shift+p",
+        ),
         MenuItem::separator().menu("File"),
         with_shortcut(
             MenuItem::new("Close Tab", |s: &mut AppState, tx: &mut Tx| {
@@ -106,6 +114,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             false
         }
+        Key::Command('p' | 'P') if ev.mods.shift => {
+            s.request_presenter();
+            true
+        }
         Key::Command('k') => {
             s.open_quick_open();
             true
@@ -143,8 +155,9 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn request_quit(s: &mut AppState, tx: &mut Tx) {
+    s.rescan_folders();
     let dirty = s.all_dirty_tabs();
-    if dirty.is_empty() {
+    if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
         tx.quit();
     } else {
@@ -170,8 +183,9 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
         s.memory.cancel_scan();
         return QuitResponse::Quit;
     }
+    s.rescan_folders();
     let dirty = s.all_dirty_tabs();
-    if dirty.is_empty() {
+    if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
         QuitResponse::Quit
     } else {

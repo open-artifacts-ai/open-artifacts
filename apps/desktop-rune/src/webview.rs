@@ -252,6 +252,16 @@ pub enum WorkspaceBridgeRequest {
     Presenter {
         url: String,
     },
+    OpenPresenter {
+        url: String,
+    },
+    OpenExternal {
+        url: String,
+    },
+    CopyLink {
+        url: String,
+    },
+    WorkspaceReady,
 }
 
 const MAX_BRIDGE_URL_LEN: usize = 4096;
@@ -260,6 +270,107 @@ const MAX_BRIDGE_FOLDER_ID_LEN: usize = 64;
 
 fn has_control_char(s: &str) -> bool {
     s.bytes().any(|b| b <= 0x1f || b == 0x7f)
+}
+
+/// The only links the page may hand to the OS browser or clipboard: `https`, no credentials.
+pub fn https_url(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > MAX_BRIDGE_URL_LEN || has_control_char(raw) {
+        return Err("Link must be 1..=4096 printable characters".into());
+    }
+    let parsed = Url::parse(raw).map_err(|_| "Invalid link")?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none_or(str::is_empty)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Only https links without credentials are allowed".into());
+    }
+    Ok(parsed.into())
+}
+
+fn is_id_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// A presenter window pinned to the active instance. The rules are `presenterUrl` in
+/// `apps/desktop/src/main/page-commands.ts`, plus https outside dev loopback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenterWindowSpec {
+    url: String,
+    instance_origin: String,
+}
+
+impl PresenterWindowSpec {
+    pub const KEY: &str = "presenter";
+    pub const TITLE: &str = "Presenter";
+    pub const SIZE: (f32, f32) = (1100.0, 760.0);
+    pub const MIN_SIZE: (f32, f32) = (390.0, 540.0);
+
+    pub fn new(
+        source_url: &str,
+        target_url: &str,
+        instance_origin: &str,
+        allow_dev_http: bool,
+    ) -> Result<Self, &'static str> {
+        const REFUSED: &str = "Presenter URL refused";
+        if target_url.len() > MAX_BRIDGE_URL_LEN || has_control_char(target_url) {
+            return Err(REFUSED);
+        }
+        let origin =
+            normalize_instance_origin(instance_origin, NormalizeOriginOptions { allow_dev_http })
+                .map_err(|_| REFUSED)?;
+        let from = Url::parse(source_url).map_err(|_| REFUSED)?;
+        let to = Url::parse(target_url).map_err(|_| REFUSED)?;
+        let pinned = |u: &Url| u.origin().ascii_serialization() == origin;
+        // `normalize_instance_origin` admits http only for dev loopback.
+        if !pinned(&from)
+            || !pinned(&to)
+            || !to.username().is_empty()
+            || to.password().is_some()
+            || to.query().is_some_and(|q| !q.is_empty())
+        {
+            return Err(REFUSED);
+        }
+        let segments = |u: &Url| u.path().split('/').map(str::to_owned).collect::<Vec<_>>();
+        let id_ok = |id: &str| !id.is_empty() && id.bytes().all(is_id_char);
+        let version_ok = |v: &str| {
+            !v.starts_with('0')
+                && !v.is_empty()
+                && v.bytes().all(|b| b.is_ascii_digit())
+                && v.parse::<u64>().is_ok_and(|n| n <= 9_007_199_254_740_991)
+        };
+        let (from_path, to_path) = (segments(&from), segments(&to));
+        let from_parts: Vec<&str> = from_path.iter().map(String::as_str).collect();
+        let to_parts: Vec<&str> = to_path.iter().map(String::as_str).collect();
+        let deck = match from_parts.as_slice() {
+            ["", "a", id] | ["", "a", id, "full"] => *id,
+            ["", "a", id, "v", v] if v.parse::<u64>().is_ok_and(|n| n > 0) => *id,
+            _ => return Err(REFUSED),
+        };
+        let session_ok = to
+            .fragment()
+            .and_then(|f| f.strip_prefix("session="))
+            .is_some_and(|s| (22..=128).contains(&s.len()) && s.bytes().all(is_id_char));
+        match to_parts.as_slice() {
+            ["", "a", id, "v", v, "presenter"]
+                if *id == deck && id_ok(id) && version_ok(v) && session_ok =>
+            {
+                Ok(Self {
+                    url: to.into(),
+                    instance_origin: origin,
+                })
+            }
+            _ => Err(REFUSED),
+        }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn instance_origin(&self) -> &str {
+        &self.instance_origin
+    }
 }
 
 /// Verifies that an inbound JS-to-native bridge message came strictly from the main frame
@@ -315,7 +426,8 @@ pub fn handle_workspace_bridge_message(
         | "agents"
         | "settings"
         | "pick"
-        | "theme-preference" => &["action"],
+        | "theme-preference"
+        | "workspace-ready" => &["action"],
         "folders" => &["action", "folderId"],
         "theme" => {
             if obj.contains_key("preference") && obj.contains_key("themePreference") {
@@ -328,7 +440,7 @@ pub fn handle_workspace_bridge_message(
         }
         "history" => &["action", "direction", "source"],
         "tab" => &["action", "url", "title"],
-        "presenter" => &["action", "url"],
+        "presenter" | "open-presenter" | "open-external" | "copy-link" => &["action", "url"],
         _ => return Err(format!("Unknown bridge action: {action}")),
     };
     for key in obj.keys() {
@@ -370,7 +482,11 @@ pub fn handle_workspace_bridge_message(
                 return Err("Tab URL must stay on the active workspace origin".into());
             }
         }
-        WorkspaceBridgeRequest::Presenter { url } => {
+        WorkspaceBridgeRequest::OpenExternal { url } | WorkspaceBridgeRequest::CopyLink { url } => {
+            *url = https_url(url)?;
+        }
+        WorkspaceBridgeRequest::Presenter { url }
+        | WorkspaceBridgeRequest::OpenPresenter { url } => {
             if url.is_empty() || url.len() > MAX_BRIDGE_URL_LEN || has_control_char(url) {
                 return Err("Presenter URL must be 1..=4096 printable characters".into());
             }

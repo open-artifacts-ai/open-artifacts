@@ -11,7 +11,9 @@ use rune::{Align, Color, Cx, El, ScrollSpec, Side, Tx, col, el, row, spacer, tex
 
 use crate::bus_bridge::BusRuntimeState;
 use crate::instances::InstanceConnectionStatus;
-use crate::state::{AppState, DesktopScreen, OnboardingStep, QuickOpenKind, QuitPromptKind};
+use crate::state::{
+    AppState, DesktopScreen, OnboardingStep, QuickOpenKind, QuitPromptKind, SyncedFolderInfo,
+};
 use crate::tabs::DesktopTab;
 use crate::theme::{
     RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, RADIUS_SM, StudioTheme, fonts,
@@ -439,7 +441,12 @@ pub fn find_bar_overlay(s: &AppState, t: &StudioTheme) -> El {
         )
 }
 
-pub fn quit_guard_modal(kind: QuitPromptKind, dirty_tabs: &[DesktopTab], t: &StudioTheme) -> El {
+pub fn quit_guard_modal(
+    kind: QuitPromptKind,
+    dirty_tabs: &[DesktopTab],
+    folders: &[SyncedFolderInfo],
+    t: &StudioTheme,
+) -> El {
     let heading = match kind {
         QuitPromptKind::CloseTab => "Unsaved edits in this tab",
         QuitPromptKind::CloseWindow => "Unsaved edits before closing window",
@@ -463,6 +470,32 @@ pub fn quit_guard_modal(kind: QuitPromptKind, dirty_tabs: &[DesktopTab], t: &Stu
                     text(tab.title.as_str())
                         .font(fonts::SM_MEDIUM)
                         .color(t.text),
+                ),
+        );
+    }
+
+    // Closing a tab or window leaves folder sync running; only quitting interrupts it.
+    let pending_folders = folders
+        .iter()
+        .filter(|f| kind == QuitPromptKind::QuitApp && f.pending_changes > 0);
+    for folder in pending_folders {
+        let noun = if folder.pending_changes == 1 {
+            "change"
+        } else {
+            "changes"
+        };
+        tab_list = tab_list.child(
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.amber))
+                .child(
+                    text(format!(
+                        "{}: {} pending {noun}",
+                        folder.display_name, folder.pending_changes
+                    ))
+                    .font(fonts::SM_MEDIUM)
+                    .color(t.text),
                 ),
         );
     }
@@ -555,6 +588,9 @@ pub fn quit_guard_modal(kind: QuitPromptKind, dirty_tabs: &[DesktopTab], t: &Stu
                         }
                         s.quit_prompt = None;
                         s.status_line = "Synced pending tab edits cleanly".into();
+                        if kind == QuitPromptKind::QuitApp {
+                            s.sync_all_folders();
+                        }
                     },
                 )),
         );

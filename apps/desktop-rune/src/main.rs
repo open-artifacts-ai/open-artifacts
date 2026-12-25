@@ -21,7 +21,7 @@ use open_artifacts_desktop_rune::single_instance::{
 };
 use open_artifacts_desktop_rune::state::{APP_ID, AppState, SECONDARY_WINDOW_KEY};
 use open_artifacts_desktop_rune::theme::TITLEBAR_HEIGHT;
-use open_artifacts_desktop_rune::{desktop, ui};
+use open_artifacts_desktop_rune::{desktop, folder_sync, ui};
 use rune::{App, AppSpec, SharedWindowSpec, Titlebar, Tray, WindowHandle};
 
 type SceneEntry = (&'static str, fn(&mut AppState));
@@ -43,6 +43,12 @@ const SCENES: &[SceneEntry] = &[
     ("find-bar", |s| s.apply_scene("find-bar")),
     ("tab-overflow", |s| s.apply_scene("tab-overflow")),
     ("quit-guard", |s| s.apply_scene("quit-guard")),
+    ("synced-folders-light", |s| {
+        s.apply_scene("synced-folders-light")
+    }),
+    ("synced-folders-dark", |s| {
+        s.apply_scene("synced-folders-dark")
+    }),
     ("signin", |s| s.apply_scene("signin")),
     ("onboarding-handoff", |s| {
         s.apply_scene("onboarding-handoff")
@@ -151,6 +157,13 @@ fn main() {
         s.credentials = open_artifacts_desktop_rune::credentials::InstanceCredentialStore::system();
         s.app_handle = Some(init_handle);
         s.secondary_window = Some(init_secondary);
+        // The demo folders are scene data; the real app shows only registered ones.
+        if !headless {
+            s.load_synced_folders(match folder_sync::default_data_dir() {
+                Some(dir) => folder_sync::FolderSyncEngine::open(&dir),
+                None => folder_sync::FolderSyncEngine::in_memory(),
+            });
+        }
         s
     })
     .on_ready(move |_: &WindowHandle| {
@@ -170,6 +183,7 @@ fn main() {
                 .take();
             ready_handle.update(move |s: &mut AppState, _| {
                 desktop::spawn_bus_probe(s);
+                s.rescan_folders();
                 if let Some(url) = cold_launch_url {
                     let _ = s.handle_deep_link(&url);
                 }
