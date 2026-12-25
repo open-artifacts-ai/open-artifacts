@@ -13,6 +13,7 @@ import {
   OAuthOriginMismatchError,
   originTokenKey,
   parseDesktopHandoffLink,
+  partitionForInstanceOrigin,
   type QuickCapturePayload,
   resolveWorkspaceLink,
   updateInstanceStatus,
@@ -1864,8 +1865,24 @@ export function createDesktopRuntime(
     }
   }
 
+  let deepLinkRouteGeneration = 0;
+
+  function openOrActivateWorkspaceUrl(url: string) {
+    const existing = wrappedTabManager
+      .listTabs()
+      .find((tab) => tab.zone === "server" && tab.url === url);
+    if (existing) {
+      wrappedTabManager.activateTab(existing.id);
+      sendTabs();
+    } else {
+      openWorkspaceTab(url);
+    }
+    opts.windowHost.sendToChrome("app:state-changed", { screen: "workspace" });
+  }
+
   function handleWorkspaceLink(link: string) {
     if (stopped) return;
+    const routeGen = ++deepLinkRouteGeneration;
     const handoff = parseDesktopHandoffLink(link, {
       allowDevHttp: opts.allowDevHttp,
     });
@@ -1890,11 +1907,42 @@ export function createDesktopRuntime(
       void redeemDesktopHandoff(handoff.origin, handoff.code);
       return;
     }
-    const decision = resolveWorkspaceLink(link, signedInOrigin(), {
+    const current = signedInOrigin();
+    const decision = resolveWorkspaceLink(link, current, {
       allowDevHttp: opts.allowDevHttp,
     });
     opts.windowHost.focus();
     if (decision.action === "reject") {
+      if (decision.reason === "mismatch" && current && instanceCoordinator) {
+        for (const inst of instanceCoordinator.list().instances) {
+          if (inst.status !== "connected") continue;
+          const alt = resolveWorkspaceLink(link, inst.origin, {
+            allowDevHttp: opts.allowDevHttp,
+          });
+          if (alt.action !== "open") continue;
+          void (async () => {
+            try {
+              const switched = await switchToInstance(inst.instanceId);
+              if (stopped || routeGen !== deepLinkRouteGeneration) return;
+              const failed =
+                switched &&
+                typeof switched === "object" &&
+                "ok" in switched &&
+                (switched as { ok?: unknown }).ok === false;
+              if (failed || signedInOrigin() !== inst.origin) {
+                opts.windowHost.showLinkNotice?.("mismatch");
+                return;
+              }
+              openOrActivateWorkspaceUrl(alt.url);
+            } catch {
+              if (!stopped && routeGen === deepLinkRouteGeneration) {
+                opts.windowHost.showLinkNotice?.("mismatch");
+              }
+            }
+          })();
+          return;
+        }
+      }
       opts.windowHost.showLinkNotice?.(decision.reason);
       return;
     }
@@ -1902,16 +1950,7 @@ export function createDesktopRuntime(
       pendingLink = link;
       return;
     }
-    const existing = wrappedTabManager
-      .listTabs()
-      .find((tab) => tab.zone === "server" && tab.url === decision.url);
-    if (existing) {
-      wrappedTabManager.activateTab(existing.id);
-      sendTabs();
-    } else {
-      openWorkspaceTab(decision.url);
-    }
-    opts.windowHost.sendToChrome("app:state-changed", { screen: "workspace" });
+    openOrActivateWorkspaceUrl(decision.url);
   }
   function completeSignIn() {
     cancelConnectorSession();
@@ -2304,6 +2343,7 @@ export function createDesktopRuntime(
   }
 
   const teardownSignedInRuntime = async (forgetBus = true): Promise<void> => {
+    deepLinkRouteGeneration += 1;
     clearWorkspace();
     opts.tabSession?.clear();
     closingTab = undefined;
@@ -2382,24 +2422,24 @@ export function createDesktopRuntime(
     opts.instanceConfigStore?.setInstanceOrigin(target.origin);
     authIssue = undefined;
 
-    resetViews();
-    const savedUrls = target.savedTabs?.urls ?? [];
-    await wrappedTabManager.navigateHome(savedUrls[0] ?? `${target.origin}/`);
-    if (signInGeneration !== generation || stopped) {
-      return instanceCoordinator.list();
-    }
-    if (savedUrls.length > 1) {
-      restoringTabs = true;
-      try {
+    restoringTabs = true;
+    try {
+      resetViews();
+      const savedUrls = target.savedTabs?.urls ?? [];
+      await wrappedTabManager.navigateHome(savedUrls[0] ?? `${target.origin}/`);
+      if (signInGeneration !== generation || stopped) {
+        return instanceCoordinator.list();
+      }
+      if (savedUrls.length > 1) {
         const ids = [tabManager.getTabBarSnapshot().homeTab.id];
         for (const url of savedUrls.slice(1)) {
           ids.push(wrappedTabManager.openTab(url).id);
         }
         const activeIdx = target.savedTabs?.activeIndex ?? 0;
         wrappedTabManager.activateTab(ids[activeIdx] ?? "tab_home");
-      } finally {
-        restoringTabs = false;
       }
+    } finally {
+      restoringTabs = false;
     }
 
     completeSignIn();
@@ -3070,6 +3110,7 @@ export function createDesktopRuntime(
         await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
       onSignOut: async () => {
+        deepLinkRouteGeneration += 1;
         clearWorkspace();
         opts.tabSession?.clear();
         closingTab = undefined;
@@ -3607,7 +3648,10 @@ export function createDesktopRuntime(
           instances: {
             list: () => instanceCoordinator.list(),
             add: (input) => instanceCoordinator.addInstance(input),
-            switch: (instanceId) => switchToInstance(instanceId),
+            switch: (instanceId) => {
+              deepLinkRouteGeneration += 1;
+              return switchToInstance(instanceId);
+            },
             openWindow: async (instanceId) => {
               const target = instanceCoordinator.getInstance(instanceId);
               if (!target) {
@@ -3690,6 +3734,20 @@ export function createDesktopRuntime(
                 } else {
                   await teardownSignedInRuntime(true);
                 }
+              }
+              if (targetBefore?.origin && opts.onClearInstancePartitionData) {
+                const removedPartition = partitionForInstanceOrigin(
+                  targetBefore.origin,
+                  { allowDevHttp: opts.allowDevHttp },
+                );
+                await Promise.resolve()
+                  .then(() =>
+                    opts.onClearInstancePartitionData?.(
+                      targetBefore.origin,
+                      removedPartition,
+                    ),
+                  )
+                  .catch(() => {});
               }
               const latest = instanceCoordinator.list();
               return {
