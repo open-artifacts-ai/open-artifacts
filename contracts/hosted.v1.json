@@ -2238,6 +2238,13 @@
         "capture.email"
       ]
     },
+    "POST /api/v1/capture/meeting": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.meetings"
+      ]
+    },
     "POST /api/v1/design": {
       "action": "artifact.create",
       "auth": "org"
@@ -2921,6 +2928,10 @@
       "tier": "internal"
     },
     "capture.email": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "capture.meetings": {
       "defaultEnabled": false,
       "tier": "internal"
     },

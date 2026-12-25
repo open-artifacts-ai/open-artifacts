@@ -36,6 +36,7 @@ export * from "./inline-edit.js";
 export * from "./instance-config.js";
 export * from "./knowledge-graph.js";
 export * from "./limits.js";
+export * from "./meeting-capture.js";
 export * from "./memory.js";
 export * from "./memory-proposals.js";
 export * from "./meta.js";

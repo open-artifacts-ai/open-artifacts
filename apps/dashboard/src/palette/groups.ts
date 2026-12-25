@@ -25,7 +25,8 @@ export type IconName =
   | "history"
   | "theme"
   | "tab"
-  | "search";
+  | "search"
+  | "meeting";
 
 export type PaletteItem = {
   id: string;
@@ -69,6 +70,7 @@ export type PaletteAccess = {
   foldersEnabled: boolean;
   designEnabled: boolean;
   memoryEnabled: boolean;
+  meetingsCaptureEnabled?: boolean;
 };
 
 const FMT_ICON: Partial<Record<Format, IconName>> = {
@@ -160,6 +162,8 @@ export type QuickActionHandlers = {
   newFolder?: () => void;
   /** Present only where the Library shell can open its file picker. */
   upload?: () => void;
+  /** Present only while `capture.meetings` is on. */
+  captureMeeting?: () => void;
   toggleTheme: () => void;
 };
 
@@ -204,6 +208,14 @@ export function quickActionItems(
       "New Design",
       "Open an HTML artboard canvas",
       h.newDesign,
+    );
+  if (a.canCreateArtifacts && a.meetingsCaptureEnabled && h.captureMeeting)
+    row(
+      "qa-meeting",
+      "meeting",
+      "Meeting transcript",
+      "Paste text or import a transcript",
+      h.captureMeeting,
     );
   if (a.foldersEnabled && a.canCreateFolder && h.newFolder)
     row(
