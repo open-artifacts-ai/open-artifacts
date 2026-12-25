@@ -180,22 +180,20 @@ export function mountReviewerAuth(app: AppType): void {
     const site = c.req.header("sec-fetch-site");
     const origin = c.req.header("origin");
     const expectedOrigin = appOrigin(c.env);
-    if (site === "cross-site") {
-      throw new ApiError("csrf", "Cross-site login request refused");
-    }
-    if (isJson) {
-      const sameOrigin = site
-        ? site === "same-origin"
-        : origin === expectedOrigin;
-      if (!sameOrigin || c.req.header(CSRF_HEADER) !== "1") {
-        throw new ApiError("csrf", "Cross-site or malformed login request");
-      }
-    } else if (
-      origin !== undefined &&
-      origin !== expectedOrigin &&
-      !(origin === "null" && site === "same-origin")
+    if (
+      (site !== undefined && site !== "same-origin") ||
+      (origin !== undefined &&
+        origin !== expectedOrigin &&
+        !(isForm && origin === "null" && site === "same-origin"))
     ) {
       throw new ApiError("csrf", "Cross-site login request refused");
+    }
+    if (
+      isJson &&
+      ((site !== "same-origin" && origin !== expectedOrigin) ||
+        c.req.header(CSRF_HEADER) !== "1")
+    ) {
+      throw new ApiError("csrf", "Cross-site or malformed login request");
     }
 
     const raw = await readCapped(c, MAX_BODY_BYTES);
@@ -251,7 +249,9 @@ export function mountReviewerAuth(app: AppType): void {
           limited.status === 429 ? "rate_limited" : "internal",
           limited.message,
           undefined,
-          limited.status === 429 ? { "retry-after": "60" } : undefined,
+          limited.status === 429
+            ? { "cache-control": "no-store", "retry-after": "60" }
+            : { "cache-control": "no-store" },
         );
       }
       return renderLoginPage(c, {
@@ -264,7 +264,9 @@ export function mountReviewerAuth(app: AppType): void {
     const failUnauthorized = (stage: string) => {
       logAuth({ provider: "reviewer", outcome: "refused", stage });
       if (isJson) {
-        return errorJson(401, "unauthorized", INVALID_MESSAGE);
+        return errorJson(401, "unauthorized", INVALID_MESSAGE, undefined, {
+          "cache-control": "no-store",
+        });
       }
       return renderLoginPage(c, {
         next,

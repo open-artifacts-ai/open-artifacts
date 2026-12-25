@@ -1,13 +1,19 @@
 import { env } from "cloudflare:workers";
-import { AUTH, newId, R } from "@oa/shared";
+import { AUTH, DESKTOP_APP_FLAG, newId, R } from "@oa/shared";
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   hashReviewerPassword,
   parseReviewerPasswordHash,
+  REVIEWER_SESSION_MAX_AGE_S,
   reviewerLoginConfig,
 } from "../src/auth/reviewer.js";
-import { sessionCookieName } from "../src/auth/session.js";
+import {
+  readSignedSession,
+  renewalDue,
+  sessionCookieName,
+  signSession,
+} from "../src/auth/session.js";
 import { getDb } from "../src/db/client.js";
 import { users } from "../src/db/schema.js";
 import { upsertWithRole } from "../src/services/users.js";
@@ -234,6 +240,8 @@ describe("Reviewer sandbox auth (#5661 Deliverable 3): security & rate limits", 
 
     expect(wrongPass.status).toBe(401);
     expect(wrongEmail.status).toBe(401);
+    expect(wrongPass.headers.get("cache-control")).toBe("no-store");
+    expect(wrongEmail.headers.get("cache-control")).toBe("no-store");
     expect(sessionCookieFrom(wrongPass)).toBeNull();
     expect(sessionCookieFrom(wrongEmail)).toBeNull();
     expect(await wrongPass.json()).toEqual(await wrongEmail.json());
@@ -259,6 +267,66 @@ describe("Reviewer sandbox auth (#5661 Deliverable 3): security & rate limits", 
       e,
     );
     expect(noHeader.status).toBe(403);
+
+    // Mismatched Origin even with Sec-Fetch-Site: same-origin (JSON)
+    const mismatchedOriginJson = await callWorker(
+      new Request(`${APP}${AUTH.reviewerLogin}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example",
+          "sec-fetch-site": "same-origin",
+          "x-oa-request": "1",
+          "cf-connecting-ip": nextIp(),
+        },
+        body: JSON.stringify({
+          email: REVIEWER_EMAIL,
+          password: REVIEWER_PASSWORD,
+        }),
+      }),
+      e,
+    );
+    expect(mismatchedOriginJson.status).toBe(403);
+
+    // Sec-Fetch-Site: same-site (non-same-origin) is rejected
+    const sameSite = await callWorker(
+      new Request(`${APP}${AUTH.reviewerLogin}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: APP,
+          "sec-fetch-site": "same-site",
+          "x-oa-request": "1",
+          "cf-connecting-ip": nextIp(),
+        },
+        body: JSON.stringify({
+          email: REVIEWER_EMAIL,
+          password: REVIEWER_PASSWORD,
+        }),
+      }),
+      e,
+    );
+    expect(sameSite.status).toBe(403);
+
+    // Mismatched Origin with Sec-Fetch-Site: same-origin (form POST)
+    const mismatchedOriginForm = await callWorker(
+      new Request(`${APP}${AUTH.reviewerLogin}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "https://evil.example",
+          "sec-fetch-site": "same-origin",
+          "cf-connecting-ip": nextIp(),
+        },
+        body: new URLSearchParams({
+          csrf: "12345.fake",
+          email: REVIEWER_EMAIL,
+          password: REVIEWER_PASSWORD,
+        }).toString(),
+      }),
+      e,
+    );
+    expect(mismatchedOriginForm.status).toBe(403);
 
     // Cross-site request
     const crossSite = await callWorker(
@@ -321,6 +389,7 @@ describe("Reviewer sandbox auth (#5661 Deliverable 3): security & rate limits", 
       noRlEnv,
     );
     expect(unboundRes.status).toBe(503);
+    expect(unboundRes.headers.get("cache-control")).toBe("no-store");
 
     // Per-IP limit (2 allowed, 3rd -> 429 even with different emails)
     const ipLim = limiter(2);
@@ -365,6 +434,7 @@ describe("Reviewer sandbox auth (#5661 Deliverable 3): security & rate limits", 
     );
     expect(blockedByIp.status).toBe(429);
     expect(blockedByIp.headers.get("retry-after")).toBe("60");
+    expect(blockedByIp.headers.get("cache-control")).toBe("no-store");
 
     // Per-email limit across distinct IPs (2 allowed, 3rd -> 429)
     const emailLim = limiter(2);
@@ -407,6 +477,113 @@ describe("Reviewer sandbox auth (#5661 Deliverable 3): security & rate limits", 
       emailEnv,
     );
     expect(blockedByEmail.status).toBe(429);
+    expect(blockedByEmail.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("caps reviewer sessions to 8h without rolling renewal and prevents desktop-auth from minting reviewer web sessions", async () => {
+    const e = reviewerEnv({ FLAG_OVERRIDES: `${DESKTOP_APP_FLAG}=true` });
+    const now = Date.now();
+
+    // (a) signSession defense-in-depth: even if maxAgeS is omitted or > 8h, cap to 8h and omit renewedAt.
+    for (const maxAgeS of [undefined, 30 * 86_400] as const) {
+      const signed = await signSession(e, reviewerUserId, now, {
+        provider: "reviewer",
+        epoch: 0,
+        ...(maxAgeS !== undefined ? { maxAgeS } : {}),
+      });
+      const parsed = await readSignedSession(e, signed, now);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.p).toBe("reviewer");
+      expect(parsed?.renewedAt).toBeUndefined();
+      expect((parsed?.exp ?? 0) - (parsed?.iat ?? 0)).toBe(
+        REVIEWER_SESSION_MAX_AGE_S * 1000,
+      );
+      if (parsed) {
+        expect(renewalDue(parsed, now + 2 * 86_400_000)).toBe(false);
+        expect(
+          renewalDue({ ...parsed, renewedAt: now }, now + 2 * 86_400_000),
+        ).toBe(false);
+      }
+    }
+
+    // (b) desktop-auth refuses to carry or mint a "reviewer" web session cookie.
+    const loginRes = await formSignIn(
+      REVIEWER_EMAIL,
+      REVIEWER_PASSWORD,
+      "/",
+      e,
+    );
+    expect(loginRes.status).toBe(302);
+    const revCookie = sessionCookieFrom(loginRes);
+    if (!revCookie) throw new Error("expected reviewer session cookie");
+
+    const { verifier, challenge } = await pkce();
+    const redirectUri = "http://127.0.0.1:49211/auth/callback";
+    const q = new URLSearchParams({
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "rev-desktop-state",
+      redirect_uri: redirectUri,
+    });
+    const consentRes = await callWorker(
+      new Request(`${APP}/auth/desktop/authorize?${q.toString()}`, {
+        method: "GET",
+        headers: { cookie: revCookie },
+      }),
+      e,
+    );
+    expect(consentRes.status).toBe(200);
+    const consentHtml = await consentRes.text();
+    const csrf = extractField(consentHtml, "csrf");
+    const requestId = extractField(consentHtml, "request");
+
+    const approveRes = await callWorker(
+      new Request(`${APP}/auth/desktop/authorize`, {
+        method: "POST",
+        headers: {
+          cookie: revCookie,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          csrf,
+          request: requestId,
+          decision: "approve",
+        }).toString(),
+      }),
+      e,
+    );
+    expect(approveRes.status).toBe(302);
+    const cb = new URL(approveRes.headers.get("location") ?? "");
+    const code = cb.searchParams.get("code") ?? "";
+    expect(code.length).toBeGreaterThanOrEqual(32);
+
+    const tokenRes = await callWorker(
+      new Request(`${APP}/auth/desktop/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "cf-connecting-ip": nextIp(),
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          code_verifier: verifier,
+          redirect_uri: redirectUri,
+        }).toString(),
+      }),
+      e,
+    );
+    expect(tokenRes.status).toBe(200);
+    expect(sessionCookieFrom(tokenRes)).toBeNull();
+    const tokenJson = (await tokenRes.json()) as {
+      access_token?: string;
+      session_cookie?: unknown;
+      sessionCookie?: unknown;
+    };
+    expect(tokenJson.access_token).toBeTruthy();
+    expect(tokenJson.session_cookie).toBeUndefined();
+    expect(tokenJson.sessionCookie).toBeUndefined();
   });
 
   it("refuses admin, guest, unprovisioned, and non-configured users (never creates or escalates)", async () => {

@@ -12,6 +12,7 @@ import { utf8Decoder, utf8Encoder } from "../util/text.js";
 import { authConfig } from "./config.js";
 import { cookieKeys } from "./keys.js";
 import { isLinkOnlyProvider, providerGeneration } from "./provider-sessions.js";
+import { REVIEWER_SESSION_MAX_AGE_S } from "./reviewer.js";
 
 /**
  * The __Host-oa_session payload (#359 SessionPayload): uid, exp, iat (ms),
@@ -81,12 +82,21 @@ export async function signSession(
     : null;
   if (isLinkOnlyProvider(opts.provider) && !generation)
     throw new Error("Sign-in method is disabled");
+  const isReviewer = opts.provider === "reviewer";
+  const effectiveMaxAgeS = isReviewer
+    ? Math.min(
+        opts.maxAgeS ?? REVIEWER_SESSION_MAX_AGE_S,
+        REVIEWER_SESSION_MAX_AGE_S,
+      )
+    : opts.maxAgeS;
   const payload: Session = {
     ...(generation ? { g: generation } : {}),
     uid,
     sid: crypto.randomUUID(),
-    ...(opts.maxAgeS === undefined ? { renewedAt: now } : {}),
-    exp: now + (opts.maxAgeS ?? MAX_AGE_S) * 1000,
+    ...(!isReviewer && effectiveMaxAgeS === undefined
+      ? { renewedAt: now }
+      : {}),
+    exp: now + (effectiveMaxAgeS ?? MAX_AGE_S) * 1000,
     iat: now,
     p: opts.provider,
     ...(opts.tenant ? { t: opts.tenant } : {}),
@@ -249,7 +259,11 @@ export async function sweepRevokedSessions(
 }
 
 export function renewalDue(s: Session, now: number): boolean {
-  return s.renewedAt !== undefined && now - s.renewedAt >= DAY_MS;
+  return (
+    s.p !== "reviewer" &&
+    s.renewedAt !== undefined &&
+    now - s.renewedAt >= DAY_MS
+  );
 }
 
 export async function renewSession(env: Env, s: Session, now: number) {
