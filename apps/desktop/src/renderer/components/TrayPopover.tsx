@@ -118,6 +118,7 @@ export function TrayPopover({
             <div className="oa-pop-sep" />
           </>
         )}
+        {!signedIn && row("open-workspace", "Sign in")}
         {signedIn && (
           <>
             {state.instances && state.instances.length > 0 && (

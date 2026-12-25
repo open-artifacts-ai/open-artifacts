@@ -484,9 +484,281 @@ describe("DesktopApp multi-instance flows (#4283)", () => {
       screen.queryByRole("button", { name: /Switch instance/ }),
     ).toBeNull();
   });
+
+  it("preserves InstanceDialog input, folder destination, and checkbox state across background refreshes", () => {
+    const noop = vi.fn();
+    const baseProps = {
+      target: null,
+      instances: [INST_HQ, INST_PERSONAL],
+      activeInstanceId: INST_HQ.instanceId,
+      connector: { id: "claude-code" as const, displayName: "Claude Code" },
+      connectorGrants: [INST_HQ.instanceId],
+      onClose: noop,
+      onAddSubmit: noop,
+      onOpenWindow: noop,
+      onOpenSignOut: noop,
+      onOpenRemove: noop,
+      onSignIn: noop,
+      onConfirmSignOut: noop,
+      onConfirmRemove: noop,
+      onReconnect: noop,
+      onPickFolderForInstance: noop,
+      onSaveConnectorGrants: noop,
+    };
+
+    // 1. Add dialog preserves typed address and label across fresh instances array references.
+    const { rerender } = render(<InstanceDialog {...baseProps} mode="add" />);
+    const addrInput = screen.getByLabelText("Instance address");
+    const labelInput = screen.getByLabelText("Label (optional)");
+    fireEvent.change(addrInput, { target: { value: "team.example.com" } });
+    fireEvent.change(labelInput, { target: { value: "Team" } });
+    rerender(
+      <InstanceDialog
+        {...baseProps}
+        mode="add"
+        instances={[{ ...INST_HQ }, { ...INST_PERSONAL }]}
+      />,
+    );
+    expect(addrInput).toHaveValue("team.example.com");
+    expect(labelInput).toHaveValue("Team");
+
+    // 2. Folder destination dialog preserves chosen destination across background refresh.
+    rerender(<InstanceDialog {...baseProps} mode="folder" />);
+    const select = screen.getByLabelText("Instance");
+    fireEvent.change(select, { target: { value: INST_PERSONAL.instanceId } });
+    rerender(
+      <InstanceDialog
+        {...baseProps}
+        mode="folder"
+        instances={[{ ...INST_HQ }, { ...INST_PERSONAL }]}
+      />,
+    );
+    expect(select).toHaveValue(INST_PERSONAL.instanceId);
+
+    // 3. AI apps dialog preserves toggled checkboxes across background refresh.
+    rerender(<InstanceDialog {...baseProps} mode="apps" />);
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes[1]).not.toBeChecked();
+    fireEvent.click(boxes[1]);
+    expect(boxes[1]).toBeChecked();
+    rerender(
+      <InstanceDialog
+        {...baseProps}
+        mode="apps"
+        instances={[{ ...INST_HQ }, { ...INST_PERSONAL }]}
+        connectorGrants={[INST_HQ.instanceId]}
+      />,
+    );
+    expect(boxes[1]).toBeChecked();
+  });
+
+  it("surfaces switch rollback and open-window errors visibly on workspace and hides webview", async () => {
+    const setViewVisible = vi.fn().mockResolvedValue({ ok: true });
+    const { bridge, instancesApi } = makeMultiBridge();
+    const bridgeWithView: ChromeDesktopApi = {
+      ...bridge,
+      app: { ...bridge.app, setViewVisible },
+    };
+    instancesApi.switch.mockResolvedValueOnce({
+      ok: false,
+      error: "Session expired for artifacts.example.org.",
+    });
+    instancesApi.openWindow.mockResolvedValueOnce({
+      ok: false,
+      error: "Opening a separate window is unavailable.",
+    });
+
+    render(<DesktopApp bridge={bridgeWithView} />);
+    const switcher = await screen.findByRole("button", {
+      name: /Switch instance/,
+    });
+
+    // Switch failure on workspace shows visible alert and rolls back switcher label.
+    fireEvent.click(switcher);
+    fireEvent.click(screen.getByText("artifacts.example.org"));
+    expect(
+      await screen.findByText("Session expired for artifacts.example.org."),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Session expired for artifacts.example.org.",
+    );
+    expect(setViewVisible).toHaveBeenCalledWith(false, true);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(
+      screen.queryByText("Session expired for artifacts.example.org."),
+    ).toBeNull();
+
+    // Open-window failure from switcher popover on workspace shows visible alert.
+    fireEvent.click(switcher);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open artifacts.example.org in new window",
+      }),
+    );
+    expect(
+      await screen.findByText("Opening a separate window is unavailable."),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(
+      screen.queryByText("Opening a separate window is unavailable."),
+    ).toBeNull();
+  });
+
+  it("guards stale multiFolders responses against race conditions in refreshState", async () => {
+    let resolveSlow!: (folders: unknown[]) => void;
+    let stateChangedListener: ((payload: unknown) => void) | undefined;
+    const { bridge, instancesApi } = makeMultiBridge({
+      events: {
+        onQuitGuard: () => () => {},
+        onStateChanged: (fn) => {
+          stateChangedListener = fn;
+          return () => {};
+        },
+      },
+    });
+    let callNum = 0;
+    instancesApi.listFolders.mockImplementation((id: string) => {
+      callNum += 1;
+      // First refresh's HQ folder list resolves slowly with stale folder name.
+      if (callNum === 1 && id === INST_HQ.instanceId) {
+        return new Promise((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      if (id === INST_HQ.instanceId) {
+        return Promise.resolve([
+          {
+            folderId: "fld_fresh",
+            instanceId: INST_HQ.instanceId,
+            instanceOrigin: INST_HQ.origin,
+            remoteFolderId: "rem_fresh",
+            rootPath: "/Users/leo/Fresh",
+            displayName: "Fresh Folder",
+            paused: false,
+            status: "synced",
+            pendingCount: 0,
+          },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(resolveSlow).toBeDefined());
+
+    // Trigger a newer refresh before the first refresh finishes.
+    stateChangedListener?.({});
+    const switcher = await screen.findByRole("button", {
+      name: /Switch instance/,
+    });
+    fireEvent.click(switcher);
+    fireEvent.click(screen.getByRole("button", { name: "Manage instances" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Synced folders" }),
+    );
+    expect(await screen.findByText(/Fresh Folder/)).toBeVisible();
+
+    // Now resolve the stale first request and confirm Fresh Folder is NOT overwritten.
+    resolveSlow([
+      {
+        folderId: "fld_stale",
+        instanceId: INST_HQ.instanceId,
+        instanceOrigin: INST_HQ.origin,
+        remoteFolderId: "rem_stale",
+        rootPath: "/Users/leo/Stale",
+        displayName: "Stale Folder",
+        paused: false,
+        status: "synced",
+        pendingCount: 0,
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Fresh Folder/)).toBeVisible();
+      expect(screen.queryByText(/Stale Folder/)).toBeNull();
+    });
+  });
+
+  it("allows http://[::1] dev HTTP origins in DesktopApp Add Instance dialog", async () => {
+    const ipv6Inst: InstanceUiSummary = {
+      ...INST_HQ,
+      origin: "http://[::1]:8787",
+      host: "[::1]:8787",
+      label: "Local IPv6",
+    };
+    const { bridge, instancesApi } = makeMultiBridge({
+      auth: {
+        startSignIn: vi.fn().mockResolvedValue({ ok: true }),
+        signOut: vi.fn().mockResolvedValue({ ok: true }),
+        status: vi.fn().mockResolvedValue({
+          signedIn: true,
+          instanceOrigin: "http://[::1]:8787",
+        }),
+      },
+    });
+    instancesApi.list.mockResolvedValue({
+      activeInstanceId: ipv6Inst.instanceId,
+      instances: [ipv6Inst],
+      connectorGrants: {},
+    });
+    instancesApi.add.mockResolvedValue({
+      ok: true,
+      instance: {
+        instanceId: "inst_ipv6_2",
+        origin: "http://[::1]:9797",
+        host: "[::1]:9797",
+      },
+      snapshot: {
+        activeInstanceId: ipv6Inst.instanceId,
+        instances: [ipv6Inst],
+        connectorGrants: {},
+      },
+    });
+
+    render(<DesktopApp bridge={bridge} />);
+    const switcher = await screen.findByRole("button", {
+      name: /Switch instance/,
+    });
+    fireEvent.click(switcher);
+    fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
+    fireEvent.change(screen.getByLabelText("Instance address"), {
+      target: { value: "http://[::1]:9797" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(instancesApi.add).toHaveBeenCalledWith({
+        origin: "http://[::1]:9797",
+        setActive: false,
+      }),
+    );
+  });
 });
 
 describe("TrayPopover multi-instance status (#4283)", () => {
+  it("keeps Sign in visible when signed out and triggers open-workspace", () => {
+    const onAction = vi.fn();
+    render(
+      <TrayPopover
+        os="mac"
+        trayState={{
+          platform: "darwin",
+          signedIn: false,
+          syncStatus: "synced",
+          pendingDecisions: 0,
+          paused: false,
+          folders: [],
+        }}
+        onAction={onAction}
+      />,
+    );
+    expect(screen.getByText("Signed out")).toBeVisible();
+    const signInBtn = screen.getByRole("button", { name: "Sign in" });
+    expect(signInBtn).toBeVisible();
+    fireEvent.click(signInBtn);
+    expect(onAction).toHaveBeenCalledWith("open-workspace");
+    expect(
+      screen.getByRole("button", { name: /Quit Open Artifacts/ }),
+    ).toBeVisible();
+  });
   it("renders per-host helper and folder status rows and emits instance:<id>", () => {
     const onAction = vi.fn();
     render(

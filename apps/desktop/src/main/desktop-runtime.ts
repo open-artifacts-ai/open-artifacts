@@ -8,9 +8,13 @@ import {
   type ConnectorId,
   type DesktopAuthIssue,
   type HardenedWebPreferences,
+  type InstanceRecord,
   normalizeInstanceOrigin,
+  OAuthOriginMismatchError,
+  originTokenKey,
   type QuickCapturePayload,
   resolveWorkspaceLink,
+  updateInstanceStatus,
 } from "@oa/desktop-core";
 import {
   createFolderSyncEngine,
@@ -165,6 +169,7 @@ export interface DesktopTrayHost {
 export interface InstanceConfigStore {
   getInstanceOrigin(): string | null;
   setInstanceOrigin(origin: string): void;
+  clearInstanceOrigin?(): void;
 }
 
 export interface DesktopFolderSummary {
@@ -299,6 +304,19 @@ export interface DesktopRuntimeOptions {
     origin: string,
     partition: `persist:oa-${string}`,
   ) => Promise<void> | void;
+  /** Optional hook to open a dedicated secondary BrowserWindow for an instance (#4283). */
+  onOpenInstanceWindow?: (
+    instance: InstanceRecord,
+    partition: `persist:oa-${string}`,
+  ) => Promise<unknown> | unknown;
+  /** Optional hook to close secondary windows bound to an instance on sign-out/removal (#4283). */
+  onCloseInstanceWindows?: (instanceId: string) => Promise<void> | void;
+  /** Optional hook to apply AI app connector grants across instances (#4283). */
+  onApplyConnectorGrants?: (
+    connectorId: ConnectorId,
+    targetInstances: readonly InstanceRecord[],
+    allInstances: readonly InstanceRecord[],
+  ) => Promise<{ ok: boolean; error?: string }>;
   /**
    * Interval in ms between periodic `desktop.local_sync` re-checks while signed in
    * (supports runtime kill-switch enforcement and offline-start recovery). Defaults
@@ -442,21 +460,6 @@ export function createDesktopRuntime(
   let currentInstanceOrigin = defaultOrigin;
   let initialHomeUrl = opts.homeUrl;
 
-  const persistedOrigin = opts.instanceConfigStore?.getInstanceOrigin();
-  if (persistedOrigin) {
-    try {
-      const normalizedPersisted = normalizeInstanceOrigin(persistedOrigin, {
-        allowDevHttp: opts.allowDevHttp,
-      });
-      currentInstanceOrigin = normalizedPersisted;
-      if (normalizedPersisted !== defaultOrigin) {
-        initialHomeUrl = `${normalizedPersisted}/`;
-      }
-    } catch {
-      // Ignore corrupt persisted origin fail-closed.
-    }
-  }
-
   // Home needs the new origin before it can verify a browser hand-off.
   // Keep the durable workspace unchanged until that navigation settles.
   type PendingHome = {
@@ -478,7 +481,147 @@ export function createDesktopRuntime(
           allowDevHttp: opts.allowDevHttp,
           legacyTokenKey: tokenKey,
           onClearPartitionData: opts.onClearInstancePartitionData,
-          onClearSessionCookies: opts.onClearInstanceCookies,
+          onClearSessionCookies:
+            opts.onClearInstanceCookies ?? opts.onClearSessionCookies,
+          onRevokeRemoteSession: opts.revokeSession,
+          onOpenInstanceWindow: opts.onOpenInstanceWindow,
+          onClearInstanceTabs: (instanceId) => {
+            const inst = instanceCoordinator?.getInstance(instanceId);
+            if (!inst || inst.origin === currentInstanceOrigin) {
+              opts.tabSession?.clear();
+            }
+          },
+          getExtraPendingChanges: (_instanceId, origin) => {
+            if (
+              !coordinatorReady ||
+              !signedIn ||
+              origin !== currentInstanceOrigin
+            )
+              return 0;
+            return tabManager
+              .listTabs()
+              .filter(
+                (t) =>
+                  t.dirty &&
+                  t.zone === "server" &&
+                  URL.parse(t.url)?.origin === origin,
+              ).length;
+          },
+          getHelperStatus: (inst) => {
+            if (inst.status === "paused") return "paused";
+            if (inst.status !== "connected") return "offline";
+            if (inst.origin === currentInstanceOrigin && opts.busSupervisor) {
+              const st = opts.busSupervisor.getStatus();
+              if (st.state === "running" && st.hubConnected !== false) {
+                return "connected";
+              }
+              if (st.state === "starting") {
+                return "starting";
+              }
+              if (st.state === "error") return "error";
+              return "offline";
+            }
+            return "connected";
+          },
+          onApplyConnectorGrants: async (connectorId, targetInstances) => {
+            const allInstances =
+              opts.instanceRegistryStore?.getState().instances ?? [];
+            if (opts.onApplyConnectorGrants) {
+              return opts.onApplyConnectorGrants(
+                connectorId,
+                targetInstances,
+                allInstances,
+              );
+            }
+            const wantsCurrent = targetInstances.some(
+              (i) => i.origin === currentInstanceOrigin,
+            );
+            if (wantsCurrent) {
+              const res = await opts.connectConnectorFn(connectorId);
+              if (!res.ok) {
+                return {
+                  ok: false,
+                  error: res.error || "Could not update AI app access.",
+                };
+              }
+              return { ok: true };
+            }
+            if (targetInstances.length === 0 && opts.disconnectConnectorFn) {
+              const res = await opts.disconnectConnectorFn(connectorId);
+              if (!res.ok) {
+                return {
+                  ok: false,
+                  error: res.error || "Could not update AI app access.",
+                };
+              }
+            }
+            return { ok: true };
+          },
+          onInstanceFolderAction: async (action, instance, folderId) => {
+            const engine =
+              liveSyncEngine !== null &&
+              liveSyncActiveOrigin === instance.origin
+                ? liveSyncEngine
+                : null;
+            if (action === "pause") {
+              if (engine) {
+                engine.pauseFolder(folderId);
+              }
+              syncOfflineState();
+              notifyStateChanged();
+              return;
+            }
+            if (action === "resume") {
+              if (engine) {
+                await engine.resumeFolder(folderId);
+              } else if (
+                instance.origin === currentInstanceOrigin &&
+                signedIn &&
+                opts.localSyncEnabled !== false
+              ) {
+                pendingRetryFolderIds.add(folderId);
+                ensureFlagPollTimer();
+                void startOrRefreshLiveSync();
+              }
+              notifyStateChanged();
+              return;
+            }
+            if (action === "remove") {
+              pendingDocs.delete(folderId);
+              pendingRetryFolderIds.delete(folderId);
+              if (engine) {
+                engine.stopFolder(folderId);
+              }
+              folderSnapshots.delete(folderId);
+              folderScanCache.delete(folderId);
+              syncOfflineState();
+              notifyStateChanged();
+              return;
+            }
+            if (action === "retry") {
+              const rec = syncStore.getFolder(instance.origin, folderId);
+              if (rec) {
+                scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
+              }
+              if (engine && rec && !rec.paused) {
+                if (engine.getSnapshot(folderId)) {
+                  await engine.syncNow(folderId);
+                } else {
+                  await engine.startFolder(folderId);
+                }
+              } else if (
+                instance.origin === currentInstanceOrigin &&
+                signedIn &&
+                opts.localSyncEnabled !== false
+              ) {
+                pendingRetryFolderIds.add(folderId);
+                ensureFlagPollTimer();
+                void startOrRefreshLiveSync();
+              }
+              notifyStateChanged();
+              return { retried: true };
+            }
+          },
           onStateChanged: () => {
             if (!coordinatorReady || stopped) return;
             refreshTrayMenu();
@@ -486,6 +629,32 @@ export function createDesktopRuntime(
           },
         })
       : undefined);
+
+  const persistedOrigin =
+    opts.instanceRegistryStore?.getInstanceOrigin() ??
+    (instanceCoordinator
+      ? (() => {
+          const snap = instanceCoordinator.list();
+          return (
+            snap.instances.find((i) => i.instanceId === snap.activeInstanceId)
+              ?.origin ?? null
+          );
+        })()
+      : null) ??
+    opts.instanceConfigStore?.getInstanceOrigin();
+  if (persistedOrigin) {
+    try {
+      const normalizedPersisted = normalizeInstanceOrigin(persistedOrigin, {
+        allowDevHttp: opts.allowDevHttp,
+      });
+      currentInstanceOrigin = normalizedPersisted;
+      if (normalizedPersisted !== defaultOrigin) {
+        initialHomeUrl = `${normalizedPersisted}/`;
+      }
+    } catch {
+      // Ignore corrupt persisted origin fail-closed.
+    }
+  }
 
   const getAllowedInstanceOrigins = (): readonly string[] => {
     const set = new Set<string>(opts.allowedInstanceOrigins);
@@ -779,23 +948,31 @@ export function createDesktopRuntime(
   const flagPollIntervalMs =
     opts.flagPollIntervalMs ?? DEFAULT_FLAG_POLL_INTERVAL_MS;
 
-  const readTokenBlob = (): Buffer | null => {
-    const direct = opts.tokenStore.get(tokenKey);
-    if (direct) return direct;
-    if (instanceCoordinator) {
-      const inst = instanceCoordinator.getInstanceByOrigin(
-        currentInstanceOrigin,
-      );
-      if (inst) return instanceCoordinator.getTokenBlob(inst.instanceId);
+  const readTokenBlob = (
+    origin: string = currentInstanceOrigin,
+  ): Buffer | null => {
+    let normalized: string;
+    try {
+      normalized = normalizeInstanceOrigin(origin, {
+        allowDevHttp: opts.allowDevHttp,
+      });
+    } catch {
+      return null;
     }
-    return null;
+    if (instanceCoordinator) {
+      const inst = instanceCoordinator.getInstanceByOrigin(normalized);
+      return inst ? instanceCoordinator.getTokenBlob(inst.instanceId) : null;
+    }
+    return normalized === currentInstanceOrigin
+      ? opts.tokenStore.get(tokenKey)
+      : null;
   };
 
   // Bind offline access to this saved sign-in, even across a cold launch.
   // Never send a token, local path or Yjs binary to the renderer.
   const cacheSession = () => {
     if (!signedIn || stopped || opts.localSyncEnabled === false) return null;
-    const encrypted = readTokenBlob();
+    const encrypted = readTokenBlob(currentInstanceOrigin);
     return encrypted
       ? createHash("sha256").update(encrypted).digest("hex")
       : null;
@@ -803,23 +980,44 @@ export function createDesktopRuntime(
 
   const storedSession = async (origin: string) => {
     try {
-      const encrypted = readTokenBlob();
+      const normalized = normalizeInstanceOrigin(origin, {
+        allowDevHttp: opts.allowDevHttp,
+      });
+      const encrypted = readTokenBlob(normalized);
       if (!encrypted) return null;
       if (!(await opts.safeStorage.isEncryptionAvailable())) return null;
       const plain = (await opts.safeStorage.decryptString(encrypted)).trim();
       if (!plain) return null;
-      // Previous releases encrypted just the PAT. Keep the token id bound
-      // to the same origin and ciphertext for sign-out after a relaunch.
-      if (!plain.startsWith("{"))
+      // Previous releases encrypted just the PAT. Never accept an origin-less
+      // token for any origin other than the exact single persisted origin.
+      if (!plain.startsWith("{")) {
+        const singleLegacyOrigin = instanceCoordinator
+          ? (() => {
+              const list = instanceCoordinator.list().instances;
+              return list.length === 1 && list[0]?.origin === normalized
+                ? list[0].origin
+                : null;
+            })()
+          : (opts.instanceConfigStore?.getInstanceOrigin() ??
+            currentInstanceOrigin);
+        if (singleLegacyOrigin !== normalized) return null;
         return { token: plain, tokenId: undefined, machineId: undefined };
+      }
       const saved = JSON.parse(plain) as {
-        origin: string;
-        token: string;
+        origin?: string;
+        token?: string;
         tokenId?: string;
         machineId?: string;
       };
-      return saved.origin === origin && typeof saved.token === "string"
-        ? saved
+      return saved.origin === normalized &&
+        typeof saved.token === "string" &&
+        saved.token.length > 0
+        ? {
+            origin: saved.origin,
+            token: saved.token,
+            tokenId: saved.tokenId,
+            machineId: saved.machineId,
+          }
         : null;
     } catch {
       return null;
@@ -1167,8 +1365,12 @@ export function createDesktopRuntime(
 
   function persistTabs() {
     const origin = signedInOrigin();
-    if (!opts.tabSession || !origin || restoringTabs) return;
-    const token = readTokenBlob();
+    if (!origin || restoringTabs) return;
+    if (instanceCoordinator) {
+      saveCurrentInstanceTabs();
+    }
+    if (!opts.tabSession) return;
+    const token = readTokenBlob(origin);
     if (token)
       opts.tabSession.save(
         origin,
@@ -1269,6 +1471,7 @@ export function createDesktopRuntime(
 
   const tabManager = createTabManager({
     homeUrl: initialHomeUrl,
+    perInstancePartition: Boolean(instanceCoordinator),
     onTabsChanged: () => sendTabs(),
     openWorkspaceTab: (url, origin) => {
       if (origin !== signedInOrigin()) return false;
@@ -1639,9 +1842,14 @@ export function createDesktopRuntime(
   let restore: Promise<void> | undefined;
   const restoreSession = async (generation: number): Promise<void> => {
     if (stopped) return;
-    if (!readTokenBlob()) return;
+    if (!readTokenBlob(currentInstanceOrigin)) return;
     if (opts.hasWebSession) {
-      if (!opts.instanceConfigStore?.getInstanceOrigin()) return;
+      const hasPersisted = instanceCoordinator
+        ? Boolean(
+            instanceCoordinator.getInstanceByOrigin(currentInstanceOrigin),
+          )
+        : Boolean(opts.instanceConfigStore?.getInstanceOrigin());
+      if (!hasPersisted) return;
       if (!(await opts.hasWebSession(currentInstanceOrigin))) return;
       if (signInGeneration !== generation || stopped) return;
     }
@@ -1654,10 +1862,19 @@ export function createDesktopRuntime(
       return;
     }
     authIssue = undefined;
-    const encrypted = readTokenBlob();
-    const saved = encrypted
-      ? opts.tabSession?.read(currentInstanceOrigin, encrypted)
-      : undefined;
+    const encrypted = readTokenBlob(currentInstanceOrigin);
+    const instSavedTabs = instanceCoordinator?.getInstanceByOrigin(
+      currentInstanceOrigin,
+    )?.savedTabs;
+    const saved =
+      instSavedTabs && instSavedTabs.urls.length > 0
+        ? {
+            urls: [...instSavedTabs.urls],
+            active: instSavedTabs.activeIndex,
+          }
+        : encrypted
+          ? opts.tabSession?.read(currentInstanceOrigin, encrypted)
+          : undefined;
     if (opts.hasWebSession) {
       await wrappedTabManager.navigateHome(
         saved?.urls[0] ?? `${currentInstanceOrigin}/`,
@@ -1722,6 +1939,138 @@ export function createDesktopRuntime(
     notifySidebar();
     refreshTrayMenu();
     opts.windowHost.sendToChrome("app:state-changed", {});
+  };
+
+  function saveCurrentInstanceTabs() {
+    if (!instanceCoordinator || !signedIn || restoringTabs) return;
+    const currentInst = instanceCoordinator.getInstanceByOrigin(
+      currentInstanceOrigin,
+    );
+    if (!currentInst) return;
+    const liveTabs = tabManager
+      .listTabs()
+      .filter(
+        (t) =>
+          t.zone === "server" &&
+          URL.parse(t.url)?.origin === currentInst.origin,
+      );
+    if (liveTabs.length === 0) return;
+    const activeId = tabManager.getTabBarSnapshot().activeTabId;
+    const activeIndex = Math.max(
+      0,
+      liveTabs.findIndex((t) => t.id === activeId),
+    );
+    try {
+      instanceCoordinator.saveInstanceTabs(currentInst.instanceId, {
+        urls: liveTabs.map((t) => t.url),
+        activeIndex,
+      });
+    } catch {
+      // Ignore if instance was just removed.
+    }
+  }
+
+  const teardownSignedInRuntime = async (forgetBus = true): Promise<void> => {
+    clearWorkspace();
+    opts.tabSession?.clear();
+    closingTab = undefined;
+    pendingLink = undefined;
+    syncStore.setCacheSession(currentInstanceOrigin, null);
+    signInGeneration += 1;
+    signInCommittingGeneration = null;
+    signedIn = false;
+    const busStop = opts.busSupervisor?.stop(forgetBus);
+    stopRoster();
+    resetViews();
+    authIssue = undefined;
+    syncBoundsAndVisibility();
+    clearFlagPollTimer();
+    stopLiveSync();
+    refreshTrayMenu();
+    await busStop;
+    notifyStateChanged();
+  };
+
+  const switchToInstance = async (instanceId: string) => {
+    if (!instanceCoordinator) {
+      throw new Error("Multi-instance unavailable");
+    }
+    const target = instanceCoordinator.getInstance(instanceId);
+    if (!target) {
+      // Let coordinator throw InstanceNotFoundError so ipc-router formats it.
+      return instanceCoordinator.switchInstance(instanceId);
+    }
+    if (target.status !== "connected") {
+      return {
+        ok: false as const,
+        code: "INSTANCE_NOT_CONNECTED" as const,
+        error: `Sign in to ${target.origin} before switching.`,
+      };
+    }
+    const session = await storedSession(target.origin);
+    if (!session?.token) {
+      return {
+        ok: false as const,
+        code: "INSTANCE_NOT_CONNECTED" as const,
+        error: `Sign in to ${target.origin} before switching.`,
+      };
+    }
+    if (opts.hasWebSession && !(await opts.hasWebSession(target.origin))) {
+      return {
+        ok: false as const,
+        code: "INSTANCE_NOT_CONNECTED" as const,
+        error: `Session expired for ${target.origin}. Sign in again.`,
+      };
+    }
+    if (
+      signedIn &&
+      currentInstanceOrigin === target.origin &&
+      instanceCoordinator.list().activeInstanceId === target.instanceId
+    ) {
+      return instanceCoordinator.list();
+    }
+
+    saveCurrentInstanceTabs();
+    const generation = ++signInGeneration;
+    signInCommittingGeneration = null;
+    clearWorkspace();
+    stopLiveSync();
+    stopRoster();
+    void opts.busSupervisor?.stop(false);
+
+    const snapshot = instanceCoordinator.switchInstance(target.instanceId);
+    currentInstanceOrigin = target.origin;
+    opts.instanceConfigStore?.setInstanceOrigin(target.origin);
+    authIssue = undefined;
+
+    resetViews();
+    const savedUrls = target.savedTabs?.urls ?? [];
+    await wrappedTabManager.navigateHome(savedUrls[0] ?? `${target.origin}/`);
+    if (signInGeneration !== generation || stopped) {
+      return instanceCoordinator.list();
+    }
+    if (savedUrls.length > 1) {
+      restoringTabs = true;
+      try {
+        const ids = [tabManager.getTabBarSnapshot().homeTab.id];
+        for (const url of savedUrls.slice(1)) {
+          ids.push(wrappedTabManager.openTab(url).id);
+        }
+        const activeIdx = target.savedTabs?.activeIndex ?? 0;
+        wrappedTabManager.activateTab(ids[activeIdx] ?? "tab_home");
+      } finally {
+        restoringTabs = false;
+      }
+    }
+
+    completeSignIn();
+    sendTabs();
+    opts.busSupervisor?.start(target.origin, undefined, session.machineId);
+    startRoster(session.token);
+    ensureFlagPollTimer();
+    void startOrRefreshLiveSync(session.token);
+    notifyStateChanged();
+    return snapshot;
   };
 
   let decisionGeneration = 0;
@@ -2143,6 +2492,14 @@ export function createDesktopRuntime(
             if (generation !== signInGeneration || stopped) {
               throw new SignInError("cancelled");
             }
+            if (origin !== SIGNUP_ORIGIN) {
+              const expectedOrigin = normalizeInstanceOrigin(origin, {
+                allowDevHttp: opts.allowDevHttp,
+              });
+              if (nextOrigin !== expectedOrigin) {
+                throw new OAuthOriginMismatchError(expectedOrigin, nextOrigin);
+              }
+            }
             if (opts.hasWebSession && !result.webSessionCookie) {
               throw new Error(
                 "Sign-in failed: missing workspace session cookie",
@@ -2155,14 +2512,14 @@ export function createDesktopRuntime(
               if (generation !== signInGeneration || stopped)
                 throw new SignInError("cancelled");
               encrypted = await opts.safeStorage.encryptString(
-                result.tokenId || machine
-                  ? JSON.stringify({
-                      origin: nextOrigin,
-                      token: result.sessionToken,
-                      tokenId: result.tokenId,
-                      machineId: machine?.machine_id,
-                    })
-                  : result.sessionToken,
+                JSON.stringify({
+                  origin: nextOrigin,
+                  token: result.sessionToken,
+                  ...(result.tokenId ? { tokenId: result.tokenId } : {}),
+                  ...(machine?.machine_id
+                    ? { machineId: machine.machine_id }
+                    : {}),
+                }),
               );
             } catch {
               if (generation !== signInGeneration || stopped)
@@ -2217,41 +2574,97 @@ export function createDesktopRuntime(
                 throw new SignInError("cancelled");
               if (authIssue) throw new Error("Workspace session expired");
 
-              // Capture the old encrypted record before replacing the token.
-              // There are no awaits between the last cancellation check and commit.
-              const oldSession = switching
-                ? storedSession(previousOrigin)
-                : undefined;
-              if (switching) clearWorkspace();
-              opts.tokenStore.set(tokenKey, encrypted);
-              opts.tabSession?.clear();
-              opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
-              stopLiveSync();
-              stopRoster();
-              if (candidate && nextView) {
-                void opts.busSupervisor?.stop(true);
-                candidate.commit();
-                viewsByTabId.clear();
-                folderScanCache.clear();
-                viewsByTabId.set(
-                  tabManager.getTabBarSnapshot().homeTab.id,
-                  nextView,
-                );
-                sendTabs();
-                if (oldSession)
+              if (instanceCoordinator) {
+                // Multi-instance mode: persist token strictly under the target
+                // instance's scoped keychain key and NEVER revoke/clear another
+                // connected instance's credentials, cookies, or bus enrollment.
+                if (switching && previousOrigin !== nextOrigin) {
+                  saveCurrentInstanceTabs();
+                }
+                let targetInst =
+                  instanceCoordinator.getInstanceByOrigin(nextOrigin);
+                if (!targetInst) {
+                  targetInst = instanceCoordinator.addInstance({
+                    origin: nextOrigin,
+                    setActive: false,
+                    status: "needs_signin",
+                  }).instance;
+                }
+                await instanceCoordinator.completeInstanceSignIn({
+                  instanceId: targetInst.instanceId,
+                  callbackOrigin: nextOrigin,
+                  sessionToken: result.sessionToken,
+                  tokenId: result.tokenId,
+                  machineId: machine?.machine_id,
+                });
+                if (pendingHome !== pending || stopped) {
+                  throw new SignInError("cancelled");
+                }
+                if (switching) clearWorkspace();
+                instanceCoordinator.switchInstance(targetInst.instanceId);
+                opts.tabSession?.clear();
+                opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
+                stopLiveSync();
+                stopRoster();
+                if (candidate && nextView) {
+                  void opts.busSupervisor?.stop(false);
+                  candidate.commit();
+                  viewsByTabId.clear();
+                  folderScanCache.clear();
+                  viewsByTabId.set(
+                    tabManager.getTabBarSnapshot().homeTab.id,
+                    nextView,
+                  );
+                  sendTabs();
+                }
+                if (
+                  !switching &&
+                  previousOrigin !== nextOrigin &&
+                  !instanceCoordinator.getInstanceByOrigin(previousOrigin)
+                ) {
                   cleanup.push(
-                    oldSession.then((saved) =>
-                      revokeSaved(previousOrigin, saved),
+                    writeCookies(() =>
+                      opts.onClearSessionCookies?.(previousOrigin),
                     ),
                   );
-              }
-              if (previousOrigin !== nextOrigin) {
-                cleanup.push(
-                  writeCookies(() =>
-                    opts.onClearSessionCookies?.(previousOrigin),
-                  ),
-                );
-                syncStore.setCacheSession(previousOrigin, null);
+                  syncStore.setCacheSession(previousOrigin, null);
+                }
+              } else {
+                // Legacy single-instance mode (no multi-instance registry).
+                const oldSession = switching
+                  ? storedSession(previousOrigin)
+                  : undefined;
+                if (switching) clearWorkspace();
+                opts.tokenStore.set(tokenKey, encrypted);
+                opts.tabSession?.clear();
+                opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
+                stopLiveSync();
+                stopRoster();
+                if (candidate && nextView) {
+                  void opts.busSupervisor?.stop(true);
+                  candidate.commit();
+                  viewsByTabId.clear();
+                  folderScanCache.clear();
+                  viewsByTabId.set(
+                    tabManager.getTabBarSnapshot().homeTab.id,
+                    nextView,
+                  );
+                  sendTabs();
+                  if (oldSession)
+                    cleanup.push(
+                      oldSession.then((saved) =>
+                        revokeSaved(previousOrigin, saved),
+                      ),
+                    );
+                }
+                if (previousOrigin !== nextOrigin) {
+                  cleanup.push(
+                    writeCookies(() =>
+                      opts.onClearSessionCookies?.(previousOrigin),
+                    ),
+                  );
+                  syncStore.setCacheSession(previousOrigin, null);
+                }
               }
               currentInstanceOrigin = nextOrigin;
               pendingHome = undefined;
@@ -2324,6 +2737,25 @@ export function createDesktopRuntime(
         const revoke = storedSession(origin).then((saved) =>
           revokeSaved(origin, saved),
         );
+        if (instanceCoordinator) {
+          const activeInst = instanceCoordinator.getInstanceByOrigin(origin);
+          if (activeInst) {
+            opts.tokenStore.delete(originTokenKey(activeInst.instanceId));
+            await opts.onCloseInstanceWindows?.(activeInst.instanceId);
+            if (opts.instanceRegistryStore) {
+              const state = opts.instanceRegistryStore.getState();
+              if (
+                state.instances.some(
+                  (i) => i.instanceId === activeInst.instanceId,
+                )
+              ) {
+                opts.instanceRegistryStore.save(
+                  updateInstanceStatus(state, activeInst.instanceId, "paused"),
+                );
+              }
+            }
+          }
+        }
         stopRoster();
         refreshTrayMenu();
         resetViews();
@@ -2818,14 +3250,94 @@ export function createDesktopRuntime(
           instances: {
             list: () => instanceCoordinator.list(),
             add: (input) => instanceCoordinator.addInstance(input),
-            switch: (instanceId) =>
-              instanceCoordinator.switchInstance(instanceId),
-            openWindow: (instanceId) =>
-              instanceCoordinator.openInstanceWindow(instanceId),
-            signOut: (instanceId) =>
-              instanceCoordinator.signOutInstance(instanceId),
-            remove: (instanceId) =>
-              instanceCoordinator.removeInstance(instanceId),
+            switch: (instanceId) => switchToInstance(instanceId),
+            openWindow: async (instanceId) => {
+              const target = instanceCoordinator.getInstance(instanceId);
+              if (!target) {
+                return instanceCoordinator.openInstanceWindow(instanceId);
+              }
+              if (target.status !== "connected") {
+                return {
+                  ok: false as const,
+                  code: "INSTANCE_NOT_CONNECTED" as const,
+                  error: `Sign in to ${target.origin} before opening a new window.`,
+                };
+              }
+              if (!opts.onOpenInstanceWindow && !opts.instanceCoordinator) {
+                return {
+                  ok: false as const,
+                  code: "WINDOW_UNSUPPORTED" as const,
+                  error: "Opening a separate window is unavailable.",
+                };
+              }
+              try {
+                return await instanceCoordinator.openInstanceWindow(instanceId);
+              } catch (error) {
+                return {
+                  ok: false as const,
+                  error:
+                    error instanceof Error
+                      ? error.message
+                      : "Could not open instance in a new window.",
+                };
+              }
+            },
+            signOut: async (instanceId) => {
+              const targetBefore = instanceCoordinator.getInstance(instanceId);
+              const wasActive = targetBefore?.origin === currentInstanceOrigin;
+              const res = await instanceCoordinator.signOutInstance(instanceId);
+              await opts.onCloseInstanceWindows?.(instanceId);
+              const nextConnected = res.snapshot.instances.find(
+                (i) => i.status === "connected",
+              );
+              if (wasActive || !nextConnected) {
+                if (nextConnected) {
+                  await switchToInstance(nextConnected.instanceId);
+                } else {
+                  await teardownSignedInRuntime(true);
+                }
+              }
+              return {
+                ...res,
+                requiresSignIn: !nextConnected,
+                snapshot: instanceCoordinator.list(),
+              };
+            },
+            remove: async (instanceId) => {
+              const targetBefore = instanceCoordinator.getInstance(instanceId);
+              const wasActive = targetBefore?.origin === currentInstanceOrigin;
+              const res = await instanceCoordinator.removeInstance(instanceId);
+              await opts.onCloseInstanceWindows?.(instanceId);
+              if (res.remainingCount === 0) {
+                opts.instanceConfigStore?.clearInstanceOrigin?.();
+                await teardownSignedInRuntime(true);
+              } else if (wasActive) {
+                const preferred = res.snapshot.activeInstanceId
+                  ? res.snapshot.instances.find(
+                      (i) => i.instanceId === res.snapshot.activeInstanceId,
+                    )
+                  : undefined;
+                const nextConnected =
+                  preferred?.status === "connected"
+                    ? preferred
+                    : res.snapshot.instances.find(
+                        (i) => i.status === "connected",
+                      );
+                if (nextConnected) {
+                  await switchToInstance(nextConnected.instanceId);
+                } else {
+                  await teardownSignedInRuntime(true);
+                }
+              }
+              const latest = instanceCoordinator.list();
+              return {
+                ...res,
+                requiresSignIn:
+                  res.remainingCount === 0 ||
+                  !latest.instances.some((i) => i.status === "connected"),
+                snapshot: latest,
+              };
+            },
             getConnectorGrants: (connectorId) =>
               instanceCoordinator.getConnectorGrants(
                 connectorId as ConnectorId,
@@ -2837,8 +3349,29 @@ export function createDesktopRuntime(
               ),
             listFolders: (instanceId) =>
               instanceCoordinator.listFolders(instanceId),
-            addPickedFolder: (instanceId, pickedPath) =>
-              instanceCoordinator.addFolderForInstance(instanceId, pickedPath),
+            addPickedFolder: (instanceId, pickedPath) => {
+              const res = instanceCoordinator.addFolderForInstance(
+                instanceId,
+                pickedPath,
+              );
+              if (
+                res.ok &&
+                res.folder.instanceOrigin === currentInstanceOrigin
+              ) {
+                scanAndCacheFolderSafe(
+                  res.folder.folderId,
+                  res.folder.rootPath,
+                );
+                if (
+                  liveSyncEngine &&
+                  liveSyncActiveOrigin === currentInstanceOrigin
+                ) {
+                  void liveSyncEngine.startFolder(res.folder.folderId);
+                }
+                notifyStateChanged();
+              }
+              return res;
+            },
             removeFolder: (instanceId, folderId) =>
               instanceCoordinator.removeFolderForInstance(instanceId, folderId),
             pauseFolder: (instanceId, folderId) =>
@@ -2967,18 +3500,33 @@ export function createDesktopRuntime(
       await handleCloseAttempt();
       return;
     }
-    if (itemId.startsWith("instance:") && instanceCoordinator) {
-      const instanceId = itemId.slice("instance:".length);
-      if (instanceCoordinator.getInstance(instanceId)) {
-        instanceCoordinator.switchInstance(instanceId);
-        opts.windowHost.focus();
-        show("workspace");
-      }
-      return;
-    }
     const origin = signedInOrigin();
     if (!origin) {
       opts.windowHost.focus();
+      return;
+    }
+    if (itemId.startsWith("instance:") && instanceCoordinator) {
+      const instanceId = itemId.slice("instance:".length);
+      const inst = instanceCoordinator.getInstance(instanceId);
+      if (!inst) return;
+      if (inst.status !== "connected") {
+        opts.windowHost.focus();
+        show("settings");
+        return;
+      }
+      const switched = await switchToInstance(instanceId);
+      if (
+        switched &&
+        typeof switched === "object" &&
+        "ok" in switched &&
+        (switched as { ok?: unknown }).ok === false
+      ) {
+        opts.windowHost.focus();
+        show("settings");
+        return;
+      }
+      opts.windowHost.focus();
+      show("workspace");
       return;
     }
     if (itemId === "open-workspace") {

@@ -887,9 +887,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
 
         const parsedInstances = parseMultiInstanceSnapshot(instancesRaw);
         if (parsedInstances) {
-          setMultiInstances(parsedInstances.instances);
-          setActiveInstanceId(parsedInstances.activeInstanceId);
-          setConnectorGrants(parsedInstances.connectorGrants);
+          if (request === folderRefresh.current) {
+            setMultiInstances(parsedInstances.instances);
+            setActiveInstanceId(parsedInstances.activeInstanceId);
+            setConnectorGrants(parsedInstances.connectorGrants);
+          }
           const instancesApi = bridge.instances;
           if (instancesApi && parsedInstances.instances.length > 0) {
             const folderLists = await Promise.all(
@@ -900,8 +902,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                   .catch(() => [] as InstanceUiFolder[]),
               ),
             );
-            setMultiFolders(folderLists.flat());
-          } else {
+            if (request === folderRefresh.current) {
+              setMultiFolders(folderLists.flat());
+            }
+          } else if (request === folderRefresh.current) {
             setMultiFolders([]);
           }
         }
@@ -1170,7 +1174,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   })();
 
   const handleStartSignIn = useCallback(
-    (origin: string) => {
+    (
+      origin: string,
+      opts?: { onInstanceFailure?: (message: string) => void },
+    ) => {
       const attemptId = Symbol();
       signInAttemptRef.current = attemptId;
       signInWaitingAttemptRef.current = attemptId;
@@ -1201,6 +1208,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               }
             }
             setSignInMode(failure);
+            opts?.onInstanceFailure?.(
+              SWITCH_ERRORS[failure] ??
+                "Could not finish signing in. Try again.",
+            );
             return;
           }
           setConnectorOutcomes({});
@@ -1214,7 +1225,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         .catch(() => {
           if (signInWaitingAttemptRef.current === attemptId)
             signInWaitingAttemptRef.current = null;
-          if (signInAttemptRef.current === attemptId) setSignInMode("error");
+          if (signInAttemptRef.current === attemptId) {
+            setSignInMode("error");
+            opts?.onInstanceFailure?.(
+              "Could not finish signing in. Try again.",
+            );
+          }
         })
         .finally(() => {
           if (signInWaitingAttemptRef.current === attemptId)
@@ -1440,7 +1456,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         const res = (await bridge.instances.add({
           origin,
           label,
-          setActive: true,
+          setActive: false,
         })) as
           | {
               ok?: boolean;
@@ -1465,7 +1481,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setInstanceNotice(
           `Added ${new URL(origin).host}. Review AI apps and synced folders separately.`,
         );
-        handleStartSignIn(origin);
+        handleStartSignIn(origin, {
+          onInstanceFailure: (message) => setInstanceError(message),
+        });
       } catch {
         setInstanceError("Could not add this instance. Try again.");
       } finally {
@@ -1486,6 +1504,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               ok?: boolean;
               error?: string;
               origin?: string;
+              requiresSignIn?: boolean;
               snapshot?: unknown;
             }
           | undefined;
@@ -1500,6 +1519,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           multiInstances.find((i) => i.instanceId === instanceId)?.host ??
           "instance";
         closeInstanceDialog();
+        if (res?.requiresSignIn) {
+          setScreen("signin");
+          return;
+        }
         setInstanceNotice(
           `${host} signed out. Other instances stay connected.`,
         );
@@ -1573,7 +1596,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       if (!target) return;
       closeInstanceDialog();
       setInstanceNotice(`Reconnecting to ${target.host}.`);
-      handleStartSignIn(target.origin);
+      handleStartSignIn(target.origin, {
+        onInstanceFailure: (message) => setInstanceError(message),
+      });
     },
     [multiInstances, closeInstanceDialog, handleStartSignIn],
   );
@@ -2010,7 +2035,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     quickCaptureOpen && Boolean(bridge?.capture) && !quitGuardDirtyTabs.length;
   const allowDevHttp =
     workspaceOrigin.startsWith("http://127.0.0.1") ||
-    workspaceOrigin.startsWith("http://localhost");
+    workspaceOrigin.startsWith("http://localhost") ||
+    workspaceOrigin.startsWith("http://[::1]");
+  const showWorkspaceInstanceError =
+    Boolean(instanceError) &&
+    instanceDialogMode === null &&
+    screen !== "settings" &&
+    screen !== "signin";
   const instanceDialogTarget =
     multiInstances.find((i) => i.instanceId === instanceDialogTargetId) ?? null;
   const connectorAccessRows =
@@ -2147,7 +2178,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         !!importState ||
         dialogOpen ||
         showQuickCapture ||
-        instanceDialogMode !== null
+        instanceDialogMode !== null ||
+        showWorkspaceInstanceError
       }
       instances={multiInstances.length > 0 ? multiInstances : undefined}
       activeInstanceId={activeInstanceId}
@@ -2686,6 +2718,30 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               void handleSaveConnectorGrants(cid, ids)
             }
           />
+        )}
+        {showWorkspaceInstanceError && (
+          <div className="oa-inst-veil">
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="oa-inst-error-heading"
+              className="oa-inst-modal"
+            >
+              <h2 id="oa-inst-error-heading">Instance action failed</h2>
+              <div className="oa-inst-feedback" role="alert">
+                {instanceError}
+              </div>
+              <footer className="oa-inst-modal-footer">
+                <button
+                  type="button"
+                  className="oa-inst-btn primary"
+                  onClick={() => setInstanceError("")}
+                >
+                  Dismiss
+                </button>
+              </footer>
+            </div>
+          </div>
         )}
         {dialogOpen && (
           <div className="oa-glass-scrim">

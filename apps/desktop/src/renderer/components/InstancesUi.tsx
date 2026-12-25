@@ -455,29 +455,60 @@ export function InstanceDialog({
 
   useDialogFocusTrap(dialogRef, mode !== null, onClose);
 
+  const latestRef = useRef({ instances, activeInstanceId, connectorGrants });
+  latestRef.current = { instances, activeInstanceId, connectorGrants };
+  const dialogKey = mode
+    ? `${mode}:${target?.instanceId ?? ""}:${connector?.id ?? ""}`
+    : null;
+  const prevBusyRef = useRef(busy);
+
   useEffect(() => {
+    if (!dialogKey || !mode) return;
+    const {
+      instances: currentInstances,
+      activeInstanceId: currentActiveId,
+      connectorGrants: currentGrants,
+    } = latestRef.current;
     setLocalError("");
     if (mode === "add") {
       setAddress("");
       setLabel("");
     }
     if (mode === "folder") {
-      const connected = instances.filter((i) => i.status === "connected");
+      const connectedList = currentInstances.filter(
+        (i) => i.status === "connected",
+      );
       const preferred =
-        connected.find((i) => i.instanceId === activeInstanceId) ??
-        connected[0];
+        connectedList.find((i) => i.instanceId === currentActiveId) ??
+        connectedList[0];
       setDestId(preferred?.instanceId ?? "");
     }
     if (mode === "apps") {
       // Strictly preserve existing grants; newly added instances start unchecked.
       const connectedIds = new Set(
-        instances
+        currentInstances
           .filter((i) => i.status === "connected")
           .map((i) => i.instanceId),
       );
-      setSelectedIds(connectorGrants.filter((id) => connectedIds.has(id)));
+      setSelectedIds(currentGrants.filter((id) => connectedIds.has(id)));
     }
-  }, [mode, instances, activeInstanceId, connectorGrants]);
+  }, [dialogKey, mode]);
+
+  // Reconcile checkboxes back to rolled-back grants when Save access finishes with an error.
+  useEffect(() => {
+    const wasBusy = prevBusyRef.current;
+    prevBusyRef.current = busy;
+    if (wasBusy && !busy && mode === "apps" && error) {
+      const { instances: currentInstances, connectorGrants: currentGrants } =
+        latestRef.current;
+      const connectedIds = new Set(
+        currentInstances
+          .filter((i) => i.status === "connected")
+          .map((i) => i.instanceId),
+      );
+      setSelectedIds(currentGrants.filter((id) => connectedIds.has(id)));
+    }
+  }, [busy, mode, error]);
 
   if (!mode) return null;
 
