@@ -82,12 +82,16 @@ async function bound(proof: string) {
 function spyHubs(over?: Partial<BusHubRpc>) {
   const real = e.BUS_HUB as unknown as DurableObjectNamespace;
   const asked: string[] = [];
+  const releaseLagId = real.idFromName("bus:~release-lag");
   const BUS_HUB = {
     idFromName: (n: string) => {
-      asked.push(n);
+      if (n !== "bus:~release-lag") asked.push(n);
       return real.idFromName(n);
     },
-    get: (id: DurableObjectId) => (over ? { ...over } : real.get(id)),
+    get: (id: DurableObjectId) => {
+      if (id.equals(releaseLagId)) return real.get(id);
+      return over ? { ...over } : real.get(id);
+    },
   };
   return { asked, ev: E({ BUS_HUB }) };
 }
@@ -214,13 +218,15 @@ function spyResolve() {
   const real = e.BUS_HUB as unknown as DurableObjectNamespace;
   const asked: string[] = [];
   const hashes: string[] = [];
+  const releaseLagId = real.idFromName("bus:~release-lag");
   const BUS_HUB = {
     idFromName: (n: string) => {
-      asked.push(n);
+      if (n !== "bus:~release-lag") asked.push(n);
       return real.idFromName(n);
     },
     get: (id: DurableObjectId) => {
       const stub = real.get(id) as unknown as BusHubRpc;
+      if (id.equals(releaseLagId)) return stub;
       return {
         ...stub,
         agentByProof: (h: string) => {

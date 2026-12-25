@@ -43,7 +43,7 @@ _MARK = "_oa_proof_wrapper"
 _CFG = "_oa_proof_cfg"
 
 
-def proof_servers():
+def proof_servers(home=None):
     """Map exact server keys to (origin, managed stdio) for this Hermes profile."""
     try:
         from hermes_cli.config import load_config
@@ -53,8 +53,9 @@ def proof_servers():
         servers = config.get("mcp_servers") if isinstance(config, dict) else None
         if not isinstance(servers, dict):
             return {}
+        bus_dir = Path(home if home is not None else bus_home())
         try:
-            entries = json.loads((Path(bus_home()) / "hermes-machine-proxy.json").read_text(encoding="utf-8"))
+            entries = json.loads((bus_dir / "hermes-machine-proxy.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
             # Older direct HTTP installations used the default key.
             entry = servers.get("open-artifacts")
@@ -65,9 +66,11 @@ def proof_servers():
                     return {"open-artifacts": (f"{u.scheme}://{u.netloc}", False)}
             return {}
         result = {}
+        file_real = file.resolve()
         for row in entries:
             path = row["path"]
-            if Path(row["file"]) != file or len(path) != 2 or path[0] != "mcp_servers":
+            row_file = Path(row["file"])
+            if (row_file != file and row_file.resolve() != file_real) or len(path) != 2 or path[0] != "mcp_servers":
                 continue
             entry = servers.get(path[1])
             if not isinstance(entry, dict) or entry != row["installed"]:
@@ -91,14 +94,23 @@ def _wire_wrapper(original, cfg):
             else:
                 args, server_name = (a[3], a[1]) if len(a) > 3 else (None, None)
             proof = _CALLS.get(id(args)) if isinstance(args, dict) else None
-            target = cfg["installed"].get(server_name) if proof else None
-            if target and target[0] == proof[0] and cfg["servers"]().get(server_name) == target:
-                origin, value = proof
-                send = {**args, ARG: {"origin": origin, "proof": value} if target[1] else value}
-                if "args" in kw:
-                    kw2 = {**kw, "args": send}
+            if proof:
+                if len(proof) == 3:
+                    origin, value, link_open = proof
                 else:
-                    a2 = a[:3] + (send,) + a[4:]
+                    origin, value, link_open = proof[0], proof[1], True
+                target = cfg["installed"].get(server_name)
+                if (
+                    target
+                    and target[0] == origin
+                    and (link_open or not target[1])
+                    and cfg["servers"]().get(server_name) == target
+                ):
+                    send = {**args, ARG: {"origin": origin, "proof": value} if target[1] else value}
+                    if "args" in kw:
+                        kw2 = {**kw, "args": send}
+                    else:
+                        a2 = a[:3] + (send,) + a[4:]
         except Exception:
             a2, kw2 = a, kw
         return await original(*a2, **kw2)
@@ -116,7 +128,8 @@ def _dispatch_wrapper(original, cfg):
         try:
             bus = cfg["bus"]
             if bus is not None and isinstance(name, str) and name.startswith("mcp__") and isinstance(args, dict):
-                proof = bus.proof_for(kwargs.get("session_id"))
+                lookup = getattr(bus, "proof_for_call", None) or bus.proof_for
+                proof = lookup(kwargs.get("session_id"))
                 if proof:
                     sent = dict(args)  # a copy with a identity of its own, and the same content
                     key = id(sent)
