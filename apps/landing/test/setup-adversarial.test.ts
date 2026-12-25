@@ -10,7 +10,10 @@ import { describe, expect, it } from "vitest";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const llms = readFileSync(join(dist, "llms.txt"), "utf8");
-const setupMd = readFileSync(join(dist, "docs/setup.md"), "utf8");
+const setupMd =
+  readFileSync(join(dist, "llms-full.txt"), "utf8")
+    .split("# Self-host Open Artifacts\n")[1]
+    ?.split("\n---\n")[0] ?? "";
 
 // The documented invocation, e.g. `pnpm oa:setup` or `pnpm --reporter=silent oa:setup`.
 const invocation = (

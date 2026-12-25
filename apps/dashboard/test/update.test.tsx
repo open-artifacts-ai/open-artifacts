@@ -128,7 +128,7 @@ describe("Settings → Instance Version card", () => {
     );
     expect(screen.getByRole("link", { name: /upgrade guide/ })).toHaveAttribute(
       "href",
-      "https://open-artifacts.com/docs/upgrade/",
+      "https://docs.open-artifacts.com/technical-details/self-hosting-run-it#upgrade",
     );
     expect(screen.queryByRole("button", { name: "Upgrade" })).toBeNull();
     expect(c).not.toHaveTextContent("Update available");

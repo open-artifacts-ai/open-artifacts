@@ -36,7 +36,7 @@ We will:
 
 ## 3. Security measures
 
-We implement and maintain appropriate technical and organizational measures to protect Customer Personal Data against accidental or unlawful destruction, loss, alteration, unauthorized disclosure, or access, as described in **Annex II** and our [Security Model](/docs/security/). We may update these measures as the Service evolves, provided we do not materially reduce the overall security of the Service during your subscription term.
+We implement and maintain appropriate technical and organizational measures to protect Customer Personal Data against accidental or unlawful destruction, loss, alteration, unauthorized disclosure, or access, as described in **Annex II** and our [Security Model](https://docs.open-artifacts.com/technical-details/security-model). We may update these measures as the Service evolves, provided we do not materially reduce the overall security of the Service during your subscription term.
 
 ## 4. Sub-processors
 
@@ -101,7 +101,7 @@ If written documentation and questionnaire responses do not reasonably satisfy y
 
 ## Annex II: Technical and organizational security measures
 
-Leo Urbina Consulting LLC maintains the following technical and organizational measures (also documented at [open-artifacts.com/docs/security/](/docs/security/)):
+Leo Urbina Consulting LLC maintains the following technical and organizational measures (also documented at [docs.open-artifacts.com/technical-details/security-model](https://docs.open-artifacts.com/technical-details/security-model)):
 
 - **Two-host isolation and opaque-origin sandboxing:** Each instance uses separate app and content hostnames. The content host serves raw artifact files and never sets cookies. Artifacts render inside sandboxed iframes (`allow-scripts allow-forms allow-popups allow-modals allow-downloads`, never `allow-same-origin` or `allow-top-navigation`) reinforced by `Content-Security-Policy: sandbox` on direct requests. Image and SVG artifacts are served with strict no-script CSP headers (`default-src 'none'`) and `X-Content-Type-Options: nosniff`.
 - **Tenant isolation:** Each hosted instance has its own dedicated database (D1) and isolated file storage (R2).

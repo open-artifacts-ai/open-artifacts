@@ -9,7 +9,7 @@ import PlanIcon from "./PlanIcon.astro";
     const { name, monthly, yearly, perCreator, primary, pop } = plan;
     const free = monthly === null || yearly === null;
     const action = free ? "Self-host it" : primary ? "Sign up" : "Contact us";
-    const href = free ? "/docs/setup/" : primary ? signup : new URL("/contact", signup).href;
+    const href = free ? "https://docs.open-artifacts.com/technical-details/self-hosting-set-up" : primary ? signup : new URL("/contact", signup).href;
     return (
       <article class={`tile pp-card pp-${index}`} data-plan-key={plan.key} id={free ? "self-host" : undefined} aria-labelledby={`plan${index}`}>
         <div>

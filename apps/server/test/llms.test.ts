@@ -741,7 +741,7 @@ describe("the bus install step (#2543)", () => {
     );
     expect(step).toContain("They approve this machine once, in their browser");
     expect(step).toContain(
-      "https://open-artifacts.com/docs/agent-bus.md#t3-code",
+      "https://docs.open-artifacts.com/technical-details/the-bus.md",
     );
     expect(step).toContain("only into T3 Code's sign-in page");
     expect(step).not.toMatch(/npx @open-artifacts\/bus[ @]install/);

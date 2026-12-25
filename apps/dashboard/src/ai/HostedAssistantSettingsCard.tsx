@@ -337,7 +337,7 @@ export function HostedAssistantSettingsCard() {
             </div>
             <Button size="sm" variant="outline" asChild>
               <a
-                href="https://open-artifacts.com/docs/self-hosting-costs/"
+                href="https://docs.open-artifacts.com/technical-details/self-hosting-run-it#costs"
                 target="_blank"
                 rel="noopener noreferrer"
               >
