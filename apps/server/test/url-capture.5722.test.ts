@@ -16,6 +16,7 @@ import {
   fetchPublicUrl,
   formatUrlCaptureMarkdown,
   htmlToMarkdown,
+  previewPublicUrl,
 } from "../src/services/url-capture.js";
 import { getUser } from "../src/services/users.js";
 import { fetchAndWait, login } from "./helpers.js";
@@ -93,12 +94,18 @@ describe("URL Quick Capture SSRF guard (#5722)", () => {
     "http://[::ffff:169.254.169.254]/",
     "http://[64:ff9b::1]/",
     "http://[2001:db8::1]/",
-    // Numeric, hex, and octal IP aliases.
+    // Numeric, hex, and octal IP aliases (including `..` WHATWG domain fallbacks).
     "http://2130706433/",
     "http://0x7f000001/",
     "http://0177.0.0.1/",
     "http://0x7f.0x0.0x0.0x1/",
     "http://0251.0376.0251.0376/",
+    "http://0177.0.0.1../",
+    "http://0x7f.0.0.1../",
+    "http://127.1../",
+    "http://.example.org/",
+    "http://example.org..com/",
+    "http://foo.0x7f/",
     // Non-http schemes.
     "file:///etc/passwd",
     "ftp://example.org/file.txt",
@@ -283,6 +290,78 @@ describe("HTML reader-mode Markdown extraction (#5722)", () => {
     );
     expect(md).toBe("Visible text");
   });
+
+  it("handles raw-text scripts with quotes/nested tags, parens in URLs, triple backticks, and opacity: 0 !important / 0.0", () => {
+    const md = htmlToMarkdown(
+      `<script>const x = "<script>evil"; if (a < b) { s = "hi"; }</script>
+       <div style="opacity: 0 !important">Hidden 1</div>
+       <div style="opacity: 0.0">Hidden 2</div>
+       <p>See <a href="https://example.org/wiki/Foo_(bar)">Foo</a>.</p>
+       <pre><code class="language-md">\`\`\`js\nconsole.log(1)\n\`\`\`</code></pre>`,
+      "https://example.org/",
+    );
+    expect(md).not.toContain("evil");
+    expect(md).not.toContain("Hidden 1");
+    expect(md).not.toContain("Hidden 2");
+    expect(md).toContain("[Foo](https://example.org/wiki/Foo_%28bar%29)");
+    expect(md).toContain("````md\n```js\nconsole.log(1)\n```\n````");
+  });
+
+  it("ignores cross-origin canonical URLs to prevent source spoofing", () => {
+    const extracted = extractReaderMarkdown({
+      finalUrl: "https://evil.example/page",
+      contentType: "text/html",
+      body: `<html><head><title>Spoof</title><link rel="canonical" href="https://trusted.org/policy" /></head><body><p>Body text</p></body></html>`,
+    });
+    expect(extracted.sourceUrl).toBe("https://evil.example/page");
+    expect(extracted.sourceDomain).toBe("evil.example");
+  });
+
+  it("validates PDF magic bytes and supports PDF capture and preview", async () => {
+    const fakePdf = async () =>
+      new Response(new Uint8Array([1, 2, 3, 4, 5]), {
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+      });
+    await expect(
+      fetchPublicUrl("https://example.org/fake.pdf", fakePdf),
+    ).rejects.toMatchObject({
+      message: "The file at this URL is not a valid PDF.",
+    });
+
+    const realPdfBytes = new TextEncoder().encode("%PDF-1.4\n%test\n%%EOF\n");
+    const realPdfFetch = async () =>
+      new Response(realPdfBytes, {
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+      });
+    const onEnv = makeEnv(FLAG_ON);
+    const { userId } = await login(`url-pdf-${newId()}@x.com`, "member");
+    const user = await getUser(onEnv, userId);
+    const preview = await previewPublicUrl(
+      onEnv,
+      user!,
+      { url: "https://example.org/docs/launch-brief.pdf" },
+      Date.UTC(2026, 11, 25, 6, 0, 0),
+      realPdfFetch,
+    );
+    expect(preview).toMatchObject({
+      sourceDomain: "example.org",
+      title: "launch brief",
+      kind: "pdf",
+      author: null,
+    });
+    const saved = await capturePublicUrl(
+      onEnv,
+      user!,
+      { url: "https://example.org/docs/launch-brief.pdf" },
+      undefined,
+      Date.UTC(2026, 11, 25, 6, 1, 0),
+      realPdfFetch,
+    );
+    expect(saved.format).toBe("pdf");
+    expect(saved.visibility).toBe("private");
+  });
 });
 
 describe("POST /api/v1/capture/url (#5722)", () => {
@@ -402,5 +481,127 @@ describe("POST /api/v1/capture/url (#5722)", () => {
       onEnv,
     );
     expect(guestRes.status).toBe(403);
+
+    // Preview route also fails closed when flag is off.
+    const previewOff = await fetchAndWait(
+      app,
+      makeReq(R.captureUrlPreview, {
+        cookie: member.cookie,
+        body: { url: "https://example.org/post" },
+      }),
+      makeEnv(),
+    );
+    expect(previewOff.status).toBe(404);
+  });
+
+  it("returns uniform 404 for sealed, cross-user, and trashed-ancestor folders and refuses shared folders", async () => {
+    const onEnv = makeEnv(FLAG_ON);
+    const alice = await login(`url-a-${newId()}@x.com`, "member");
+    const bob = await login(`url-b-${newId()}@x.com`, "member");
+    const aliceUser = await getUser(onEnv, alice.userId);
+    const now = Date.now();
+
+    const sealedId = newId();
+    const bobFolderId = newId();
+    const sharedId = newId();
+    const trashedParentId = newId();
+    const trashedChildId = newId();
+
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at) values (?1, ?2, null, 'Memory', 'sealed', 1, ?2, ?3, ?3)",
+      ).bind(sealedId, alice.userId, now),
+      env.DB.prepare(
+        "insert into folder_paths (folder_id, ancestor_id, distance) values (?1, ?1, 0)",
+      ).bind(sealedId),
+      env.DB.prepare(
+        "insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at) values (?1, ?2, null, 'Bob Secret', 'normal', 1, ?2, ?3, ?3)",
+      ).bind(bobFolderId, bob.userId, now),
+      env.DB.prepare(
+        "insert into folder_paths (folder_id, ancestor_id, distance) values (?1, ?1, 0)",
+      ).bind(bobFolderId),
+      env.DB.prepare(
+        "insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at) values (?1, ?2, null, 'Shared', 'normal', 1, ?2, ?3, ?3)",
+      ).bind(sharedId, alice.userId, now),
+      env.DB.prepare(
+        "insert into folder_paths (folder_id, ancestor_id, distance) values (?1, ?1, 0)",
+      ).bind(sharedId),
+      env.DB.prepare(
+        "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_at, created_by) values (?1, 'folder', ?2, 'email', 'other@x.com', 'viewer', ?3, ?4)",
+      ).bind(newId(), sharedId, now, alice.userId),
+      env.DB.prepare(
+        "insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at, deleted_at) values (?1, ?2, null, 'OldParent', 'normal', 1, ?2, ?3, ?3, ?3)",
+      ).bind(trashedParentId, alice.userId, now),
+      env.DB.prepare(
+        "insert into folder_paths (folder_id, ancestor_id, distance) values (?1, ?1, 0)",
+      ).bind(trashedParentId),
+      env.DB.prepare(
+        "insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at) values (?1, ?2, ?3, 'Child', 'normal', 2, ?2, ?4, ?4)",
+      ).bind(trashedChildId, alice.userId, trashedParentId, now),
+      env.DB.prepare(
+        "insert into folder_paths (folder_id, ancestor_id, distance) values (?1, ?1, 0)",
+      ).bind(trashedChildId),
+      env.DB.prepare(
+        "insert into folder_paths (folder_id, ancestor_id, distance) values (?1, ?2, 1)",
+      ).bind(trashedChildId, trashedParentId),
+    ]);
+
+    const neverFetch = vi.fn(async () => {
+      throw new Error("must not fetch before folder check passes");
+    });
+
+    for (const badId of [sealedId, bobFolderId, trashedChildId]) {
+      await expect(
+        capturePublicUrl(
+          onEnv,
+          aliceUser!,
+          { url: "https://example.org/post", folderId: badId },
+          undefined,
+          now,
+          neverFetch,
+        ),
+      ).rejects.toMatchObject({ code: "not_found" });
+    }
+
+    await expect(
+      capturePublicUrl(
+        onEnv,
+        aliceUser!,
+        { url: "https://example.org/post", folderId: sharedId },
+        undefined,
+        now,
+        neverFetch,
+      ),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    expect(neverFetch).not.toHaveBeenCalled();
+  });
+
+  it("does not refund rate-limit quota on failed outbound fetches", async () => {
+    const onEnv = makeEnv(FLAG_ON);
+    const { userId } = await login(`url-rl-${newId()}@x.com`, "member");
+    const user = await getUser(onEnv, userId);
+    const now = Date.UTC(2026, 11, 25, 7, 0, 0);
+    const failingFetch: typeof fetch = async () =>
+      new Response("boom", {
+        status: 500,
+        headers: { "content-type": "text/plain" },
+      });
+
+    await expect(
+      capturePublicUrl(
+        onEnv,
+        user!,
+        { url: "https://example.org/fail" },
+        undefined,
+        now,
+        failingFetch,
+      ),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    const row = await env.DB.prepare("select n from counters where key = ?1")
+      .bind(`cap_url:h:${userId}`)
+      .first<{ n: number }>();
+    expect(row?.n).toBe(1);
   });
 });

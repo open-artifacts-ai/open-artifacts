@@ -54,6 +54,12 @@ const FETCHES: Record<string, string> = {
     "Apple Push (#4453 Slice 2): api.push.apple.com or api.sandbox.push.apple.com only (apnsHost, a fixed pair); only with all four APNS_* secrets and mobile.apns_push on; never a broker",
   "services/release.ts: checkLatestRelease: alias":
     "the default fetcher for the GitHub releases API and latest-release page",
+  "services/url-capture.ts: capturePublicUrl: alias":
+    "SSRF-hardened public URL capture fetcher (manual redirects, no cookies/credentials, #5722)",
+  "services/url-capture.ts: fetchPublicUrl: alias":
+    "SSRF-hardened public URL capture fetcher (manual redirects, no cookies/credentials, #5722)",
+  "services/url-capture.ts: previewPublicUrl: alias":
+    "SSRF-hardened public URL preview fetcher (manual redirects, no cookies/credentials, #5722)",
   "services/github-app.ts: githubApiFetch: url.toString()":
     "SSRF-pinned https://api.github.com client (#2619 Step 2); never calls any broker",
   "flags/index.ts: refresh: alias":

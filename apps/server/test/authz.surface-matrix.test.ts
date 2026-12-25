@@ -581,7 +581,10 @@ const CAPTURE_EMAIL_ON = {
  * url-capture.5722.test.ts proves member-only interactive access with it on).
  */
 const CAPTURE_URL_OFF = true;
-const CAPTURE_URL_OFF_ROUTES = new Set(["POST /api/v1/capture/url"]);
+const CAPTURE_URL_OFF_ROUTES = new Set([
+  "POST /api/v1/capture/url",
+  "POST /api/v1/capture/url/preview",
+]);
 const CAPTURE_URL_ON = {
   ...E,
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},capture.url=true`,

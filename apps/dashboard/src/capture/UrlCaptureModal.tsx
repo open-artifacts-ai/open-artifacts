@@ -5,6 +5,8 @@ import {
   CAPTURE_URL_FLAG,
   DEFAULT_CAPTURE_FOLDER_NAME,
   R,
+  type UrlCapturePreview,
+  UrlCapturePreviewSchema,
   type UrlCaptureResult,
   UrlCaptureResultSchema,
 } from "@oa/shared";
@@ -25,6 +27,7 @@ import {
   ArrowRight,
   Bookmark,
   CircleCheck,
+  FileText,
   Folder as FolderIcon,
   LayoutGrid,
   Link2,
@@ -47,6 +50,7 @@ import "./urlCaptureModal.css";
 
 const ROOT_VALUE = "__root__";
 const AUTO_CAPTURES_VALUE = "__captures__";
+export const PREVIEW_DEBOUNCE_MS = 450;
 
 function isClientValidUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -134,12 +138,45 @@ function UrlCaptureDialog({
   const [mode, setMode] = useState<ModalMode>("form");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<UrlCaptureResult | null>(null);
+  const [preview, setPreview] = useState<UrlCapturePreview | null>(null);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
     };
   }, []);
+
+  // Fetch a lightweight SSRF-hardened preview card (title, site, author, kind)
+  // when a valid public URL is entered. Fails silently so saving still works.
+  useEffect(() => {
+    if (mode !== "form") return;
+    const trimmed = url.trim();
+    if (!isClientValidUrl(trimmed)) {
+      setPreview(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void api
+        .send(
+          "POST",
+          R.captureUrlPreview,
+          { url: trimmed },
+          UrlCapturePreviewSchema,
+          controller.signal,
+        )
+        .then((res) => {
+          if (!controller.signal.aborted) setPreview(res);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setPreview(null);
+        });
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mode, url]);
 
   // Reconcile virtual Captures selection to real folder ID once loaded.
   const resolvedValue = useMemo(() => {
@@ -373,13 +410,40 @@ function UrlCaptureDialog({
                   value={url}
                   onChange={(e) => {
                     setUrl(e.target.value);
+                    setPreview(null);
                     if (error) setError(null);
                   }}
                 />
               </div>
-              <p className="oa-uc-help">
-                Public web pages, Markdown, and plain text.
-              </p>
+              <p className="oa-uc-help">Public pages and PDFs.</p>
+              {preview && (
+                <div
+                  className="oa-uc-preview"
+                  data-testid="url-capture-preview"
+                >
+                  <div
+                    className={`oa-uc-preview-thumb${preview.kind === "pdf" ? " pdf" : ""}`}
+                    aria-hidden="true"
+                  >
+                    {preview.kind === "pdf" ? (
+                      <FileText size={20} strokeWidth={1.6} />
+                    ) : (
+                      <Link2 size={20} strokeWidth={1.6} />
+                    )}
+                  </div>
+                  <div className="oa-uc-preview-body">
+                    <b className="oa-uc-preview-title">{preview.title}</b>
+                    <p className="oa-uc-preview-meta">
+                      {[
+                        preview.sourceDomain,
+                        preview.kind === "pdf" ? "PDF" : preview.author,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             <section className="oa-uc-pick">

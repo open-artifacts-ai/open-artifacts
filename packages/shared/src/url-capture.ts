@@ -34,6 +34,7 @@ export const CAPTURE_URL_ALLOWED_CONTENT_TYPES = [
   "text/markdown",
   "text/x-markdown",
   "text/plain",
+  "application/pdf",
 ] as const;
 
 /** POST /api/v1/capture/url request body. */
@@ -51,6 +52,26 @@ export const UrlCaptureInputSchema = z
   .strict();
 export type UrlCaptureInput = z.infer<typeof UrlCaptureInputSchema>;
 
+/** POST /api/v1/capture/url/preview request body. */
+export const UrlCapturePreviewInputSchema = z
+  .object({
+    url: z.string().trim().min(1).max(CAPTURE_URL_LIMITS.maxUrlChars),
+  })
+  .strict();
+export type UrlCapturePreviewInput = z.infer<
+  typeof UrlCapturePreviewInputSchema
+>;
+
+/** POST /api/v1/capture/url/preview response body (no DB/R2 writes). */
+export const UrlCapturePreviewSchema = z.object({
+  sourceUrl: z.string(),
+  sourceDomain: z.string(),
+  title: z.string(),
+  author: z.string().nullable(),
+  kind: z.enum(["page", "pdf"]),
+});
+export type UrlCapturePreview = z.infer<typeof UrlCapturePreviewSchema>;
+
 /** POST /api/v1/capture/url response body. */
 export const UrlCaptureResultSchema = z.object({
   id: z.string(),
@@ -64,5 +85,6 @@ export const UrlCaptureResultSchema = z.object({
   folderId: z.string().nullable(),
   folderName: z.string(),
   visibility: z.literal("private"),
+  format: z.enum(["markdown", "pdf"]).optional(),
 });
 export type UrlCaptureResult = z.infer<typeof UrlCaptureResultSchema>;

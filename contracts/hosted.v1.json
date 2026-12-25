@@ -2244,6 +2244,13 @@
         "capture.url"
       ]
     },
+    "POST /api/v1/capture/url/preview": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.url"
+      ]
+    },
     "POST /api/v1/design": {
       "action": "artifact.create",
       "auth": "org"

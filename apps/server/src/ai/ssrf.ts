@@ -11,7 +11,11 @@ function blocked(): never {
  * literals and compresses IPv6 addresses).
  */
 export function assertPublicHostname(hostname: string): void {
-  const h = hostname.toLowerCase().replace(/\.+$/, "");
+  const raw = hostname.toLowerCase();
+  if (!raw || raw.startsWith(".") || raw.includes("..")) blocked();
+  // Strip at most a single trailing FQDN root dot AFTER rejecting `..` so
+  // WHATWG fallback domain strings like `0177.0.0.1..` or `127.1..` cannot bypass.
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
   if (!h) blocked();
   if (h.startsWith("[")) {
     // Only global unicast IPv6 (2000::/3). Excludes loopback (::1),
@@ -47,8 +51,9 @@ export function assertPublicHostname(hostname: string): void {
     /\.(localhost|local|internal|localdomain|home\.arpa)$/.test(h) ||
     h === "metadata.google.internal" ||
     h === "metadata.goog" ||
-    // Reject bare numeric/hex/octal host tokens if any slipped past URL parsing.
-    /^(0x[\da-f]+|\d+)$/i.test(h)
+    // Reject bare numeric/hex/octal host tokens or dotted hosts ending in numeric/hex labels.
+    /^(0x[\da-f]+|\d+)$/i.test(h) ||
+    /\.(?:\d+|0x[\da-f]+)$/i.test(h)
   )
     blocked();
 }

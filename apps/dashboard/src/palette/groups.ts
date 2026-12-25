@@ -213,7 +213,7 @@ export function quickActionItems(
       "qa-capture-url",
       "link",
       "Save from URL",
-      "Save a public web page privately",
+      "Save an article or PDF privately",
       h.captureUrl,
     );
   if (a.foldersEnabled && a.canCreateFolder && h.newFolder)

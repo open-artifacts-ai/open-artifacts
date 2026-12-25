@@ -1,10 +1,11 @@
 import {
   CAPTURE_URL_ALLOWED_CONTENT_TYPES,
   CAPTURE_URL_LIMITS,
-  DEFAULT_CAPTURE_FOLDER_NAME,
   type Member,
   stripNameControls,
   type UrlCaptureInput,
+  type UrlCapturePreview,
+  type UrlCapturePreviewInput,
   type UrlCaptureResult,
 } from "@oa/shared";
 import { decodeHTML } from "entities";
@@ -17,34 +18,44 @@ import {
 } from "../auth/authz.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import { isViewOnly } from "../billing/plan.js";
-import { stmt } from "../db/stmt.js";
-import { type Cap, refundAll, takeAll } from "../email/send.js";
+import { type Cap, takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { readCappedRequest } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
-import { makeFolder, publishOrdinary } from "../page-reads/index.js";
+import {
+  publishCapturedPdf,
+  publishOrdinary,
+  resolvePrivateCaptureFolder,
+} from "../page-reads/index.js";
 
 // #5722: URL Quick Capture backend (behind Quonfig flag `capture.url`).
 // Fetches a public http/https URL safely (zero cookies/credentials, strict SSRF
 // check on every redirect hop), extracts clean reader-mode Markdown with YAML
-// frontmatter, and saves privately (`Only me`) into the chosen folder (default
-// `Captures`, or Library root when `folderId` is null). Zero automatic LLM calls.
+// frontmatter (or verifies and stores a public PDF), and saves privately
+// (`Only me`) into the chosen folder (default `Captures`, or Library root when
+// `folderId` is null). Zero automatic LLM calls.
 
 const ALLOWED_CT_SET = new Set<string>(CAPTURE_URL_ALLOWED_CONTENT_TYPES);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-const STRIP_CONTAINER_TAGS = new Set([
-  "head",
+// HTML5 raw-text / embedded elements whose bodies must be skipped directly to
+// their matching closing tag without quote-aware tag scanning or nesting.
+const RAW_TEXT_TAGS = new Set([
   "script",
   "style",
+  "noscript",
+  "textarea",
   "iframe",
+]);
+
+const STRIP_CONTAINER_TAGS = new Set([
+  "head",
   "frame",
   "frameset",
   "object",
   "embed",
   "applet",
-  "noscript",
   "template",
   "svg",
   "canvas",
@@ -54,7 +65,6 @@ const STRIP_CONTAINER_TAGS = new Set([
   "button",
   "input",
   "select",
-  "textarea",
   "option",
   "nav",
   "aside",
@@ -111,6 +121,7 @@ export type FetchedPublicPage = {
   finalUrl: string;
   contentType: string;
   body: string;
+  rawBytes?: Uint8Array;
 };
 
 export type ExtractedPage = {
@@ -121,6 +132,22 @@ export type ExtractedPage = {
   publishedAt: string | null;
   markdownBody: string;
 };
+
+function isTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === "TimeoutError" || err.name === "AbortError";
+}
+
+function isPdfMagicBytes(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  );
+}
 
 function parseContentType(header: string | null): {
   mime: string;
@@ -162,13 +189,16 @@ function decodeText(bytes: Uint8Array, charsetRaw: string): string {
 /**
  * Fetch a public `http:` or `https:` URL with strict SSRF protection on the
  * initial URL and every redirect hop (`redirect: "manual"`, max 5 hops).
- * Forwards zero auth headers or cookies and caps response bytes & timeout.
+ * Shares a single deadline across all redirects and body streaming, forwards
+ * zero auth headers or cookies, and enforces a strict content-type allowlist
+ * and streaming byte cap.
  */
 export async function fetchPublicUrl(
   rawUrl: string,
   send: typeof fetch = fetch,
 ): Promise<FetchedPublicPage> {
   let current = captureUrl(rawUrl);
+  const deadlineSignal = AbortSignal.timeout(CAPTURE_URL_LIMITS.timeoutMs);
 
   for (let hop = 0; hop <= CAPTURE_URL_LIMITS.maxRedirects; hop++) {
     let res: Response;
@@ -179,15 +209,14 @@ export async function fetchPublicUrl(
         credentials: "omit",
         headers: {
           Accept:
-            "text/html, application/xhtml+xml, text/markdown, text/plain;q=0.9",
+            "text/html, application/xhtml+xml, text/markdown, text/plain, application/pdf;q=0.9",
           "User-Agent": "OpenArtifacts-Capture/1.0",
         },
-        signal: AbortSignal.timeout(CAPTURE_URL_LIMITS.timeoutMs),
+        signal: deadlineSignal,
       });
     } catch (err) {
       if (err instanceof ApiError) throw err;
-      const name = err instanceof Error ? err.name : "";
-      if (name === "TimeoutError" || name === "AbortError") {
+      if (isTimeoutError(err) || deadlineSignal.aborted) {
         throw new ApiError("bad_request", "The page took too long to respond.");
       }
       throw new ApiError("bad_request", "Couldn't reach that URL.");
@@ -234,7 +263,7 @@ export async function fetchPublicUrl(
       await res.body?.cancel().catch(() => {});
       throw new ApiError(
         "bad_request",
-        "Only HTML, Markdown, and plain-text pages are supported.",
+        "Only HTML, Markdown, plain-text, and PDF URLs are supported.",
       );
     }
 
@@ -254,7 +283,25 @@ export async function fetchPublicUrl(
       if (e instanceof ApiError && e.code === "too_large") {
         throw new ApiError("too_large", "This page is too large to capture.");
       }
+      if (isTimeoutError(e) || deadlineSignal.aborted) {
+        throw new ApiError("bad_request", "The page took too long to respond.");
+      }
       throw e;
+    }
+
+    if (mime === "application/pdf") {
+      if (!isPdfMagicBytes(bytes)) {
+        throw new ApiError(
+          "bad_request",
+          "The file at this URL is not a valid PDF.",
+        );
+      }
+      return {
+        finalUrl: current.href,
+        contentType: mime,
+        body: "",
+        rawBytes: bytes,
+      };
     }
 
     return {
@@ -296,6 +343,14 @@ function findTagEnd(html: string, lt: number): number {
   return -1;
 }
 
+/** Find the index immediately after the closing tag of an HTML5 raw-text element. */
+function skipToClosingTag(html: string, from: number, tagName: string): number {
+  const closeRe = new RegExp(`<\\/${tagName}(?=[\\s/>])[^>]*>`, "gi");
+  closeRe.lastIndex = from;
+  const m = closeRe.exec(html);
+  return m ? m.index + m[0].length : html.length;
+}
+
 const ATTR_RE =
   /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
@@ -319,7 +374,7 @@ function isHiddenByAttrs(attrs: Record<string, string>): boolean {
   if (
     /display\s*:\s*none\b/.test(style) ||
     /visibility\s*:\s*hidden\b/.test(style) ||
-    /opacity\s*:\s*0(?:\s*;|\s*$)/.test(style)
+    /opacity\s*:\s*0(?:\.0+)?\s*(?:!important\s*)?(?:;|$)/.test(style)
   ) {
     return true;
   }
@@ -363,6 +418,11 @@ function escapeMdLinkText(text: string): string {
   return text.replace(/[[\]]/g, (ch) => `\\${ch}`);
 }
 
+/** Percent-encode parentheses so Markdown link/image destinations never break early. */
+function encodeMdDest(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+
 function extractMetadata(
   html: string,
   fallbackUrl: string,
@@ -377,6 +437,13 @@ function extractMetadata(
   let author: string | null = null;
   let publishedAt: string | null = null;
   let canonicalUrl: string | null = null;
+
+  let fallbackOrigin: string | null = null;
+  try {
+    fallbackOrigin = new URL(fallbackUrl).origin;
+  } catch {
+    fallbackOrigin = null;
+  }
 
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   if (titleMatch?.[1]) {
@@ -424,7 +491,11 @@ function extractMetadata(
       const resolved = safeResolveHttpUrl(attrs.href, fallbackUrl);
       if (resolved) {
         try {
-          canonicalUrl = captureUrl(resolved).href;
+          const parsed = captureUrl(resolved);
+          // Only honor same-origin canonical URLs so untrusted pages cannot spoof source_domain.
+          if (fallbackOrigin && parsed.origin === fallbackOrigin) {
+            canonicalUrl = parsed.href;
+          }
         } catch {
           // Ignore unsafe canonical links.
         }
@@ -485,7 +556,6 @@ export function htmlToMarkdown(html: string, baseUrl: string): string {
   let firstRowInTable = false;
   let linkHref: string | null = null;
   let linkBuf = "";
-  let firstH1: string | null = null;
 
   const isSkipping = () => skipStack.length > 0;
 
@@ -512,10 +582,11 @@ export function htmlToMarkdown(html: string, baseUrl: string): string {
       if (label) buf += label;
       return;
     }
+    const safeDest = encodeMdDest(href);
     if (label && label !== href) {
-      buf += `[${escapeMdLinkText(label)}](${href})`;
+      buf += `[${escapeMdLinkText(label)}](${safeDest})`;
     } else {
-      buf += `<${href}>`;
+      buf += `<${safeDest}>`;
     }
   };
 
@@ -527,12 +598,19 @@ export function htmlToMarkdown(html: string, baseUrl: string): string {
   const flushBlock = () => {
     finishLink();
     if (inPre) {
-      const code = stripNameControls(preBuf)
+      const code = preBuf
         .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "\n")
+        .split("\n")
+        .map((line) => stripNameControls(line))
+        .join("\n")
         .replace(/\n+$/, "");
       preBuf = "";
       if (code.length > 0) {
-        blocks.push(`\`\`\`${preLang}\n${code}\n\`\`\``);
+        const runs = code.match(/`+/g) ?? [];
+        const maxTicks = runs.reduce((max, r) => Math.max(max, r.length), 0);
+        const fence = "`".repeat(Math.max(3, maxTicks + 1));
+        blocks.push(`${fence}${preLang}\n${code}\n${fence}`);
       }
       preLang = "";
       return;
@@ -541,7 +619,6 @@ export function htmlToMarkdown(html: string, baseUrl: string): string {
     buf = "";
     if (!text) return;
     if (heading > 0) {
-      if (heading === 1 && !firstH1) firstH1 = text;
       blocks.push(`${"#".repeat(heading)} ${text}`);
       return;
     }
@@ -623,7 +700,14 @@ export function htmlToMarkdown(html: string, baseUrl: string): string {
     const tag = (m[2] as string).toLowerCase();
     const selfClosing =
       !closing && (rawTag.trimEnd().endsWith("/") || VOID_TAGS.has(tag));
-    const attrs = closing ? {} : parseAttrs(rawTag.slice(m[0].length));
+
+    // Skip HTML5 raw-text elements directly to their matching closing tag.
+    if (RAW_TEXT_TAGS.has(tag)) {
+      if (!closing && !selfClosing) {
+        i = skipToClosingTag(html, i, tag);
+      }
+      continue;
+    }
 
     if (isSkipping()) {
       const top = skipStack[skipStack.length - 1];
@@ -634,6 +718,8 @@ export function htmlToMarkdown(html: string, baseUrl: string): string {
       }
       continue;
     }
+
+    const attrs = closing ? {} : parseAttrs(rawTag.slice(m[0].length));
 
     if (STRIP_CONTAINER_TAGS.has(tag)) {
       if (!closing && !selfClosing) {
@@ -654,7 +740,7 @@ export function htmlToMarkdown(html: string, baseUrl: string): string {
         const src = safeResolveHttpUrl(attrs.src, baseUrl);
         const alt = cleanInline(attrs.alt ?? "", 160);
         if (src && alt) {
-          writeText(`![${escapeMdLinkText(alt)}](${src})`);
+          writeText(`![${escapeMdLinkText(alt)}](${encodeMdDest(src)})`);
         }
       }
       continue;
@@ -839,6 +925,41 @@ function titleFromUrl(urlStr: string): string {
   }
 }
 
+function pdfEntryPathFromUrl(urlStr: string): {
+  title: string;
+  entryPath: string;
+} {
+  let stem = "document";
+  try {
+    const u = new URL(urlStr);
+    const seg = u.pathname.split("/").filter(Boolean).pop();
+    if (seg) {
+      const decoded = decodeURIComponent(seg)
+        .replace(/\.pdf$/i, "")
+        .replace(/[^a-zA-Z0-9._ -]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (decoded.length >= 1) stem = decoded.slice(0, 80);
+    }
+  } catch {
+    // Keep default stem.
+  }
+  const title =
+    cleanInline(
+      stem.replace(/[-_]+/g, " "),
+      CAPTURE_URL_LIMITS.maxTitleChars,
+    ) || "Captured PDF";
+  const safeFile =
+    stem
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "document";
+  return {
+    title,
+    entryPath: safeFile.endsWith(".pdf") ? safeFile : `${safeFile}.pdf`,
+  };
+}
+
 export function extractReaderMarkdown(page: FetchedPublicPage): ExtractedPage {
   let sourceDomain = "unknown";
   try {
@@ -934,7 +1055,7 @@ export function formatUrlCaptureMarkdown(
   ];
   const dateLabel = capturedAtIso.slice(0, 10);
   const bylineParts = [
-    `[${extracted.sourceDomain}](${extracted.sourceUrl})`,
+    `[${extracted.sourceDomain}](${encodeMdDest(extracted.sourceUrl)})`,
     ...(extracted.author ? [extracted.author] : []),
     `Captured ${dateLabel}`,
   ];
@@ -951,72 +1072,7 @@ export function formatUrlCaptureMarkdown(
   ].join("\n");
 }
 
-// ------------------------------------------------------------ Folder helper
-
-async function ensureCapturesFolder(
-  env: Env,
-  user: Member,
-): Promise<{ id: string; name: string }> {
-  const findExisting = () =>
-    stmt(
-      env.DB,
-      `select id, name from folders
-       where space_id = ?1 and parent_id is null
-         and name = ?2 collate nocase and deleted_at is null and kind = 'normal'
-       limit 1`,
-    )
-      .bind(user.id, DEFAULT_CAPTURE_FOLDER_NAME)
-      .first<{ id: string; name: string }>();
-
-  const existing = await findExisting();
-  if (existing) return existing;
-
-  try {
-    const created = await makeFolder(env, user, {
-      name: DEFAULT_CAPTURE_FOLDER_NAME,
-      spaceId: user.id,
-    });
-    return { id: created.id, name: created.name };
-  } catch (e) {
-    if (e instanceof ApiError && e.code === "conflict") {
-      const winner = await findExisting();
-      if (winner) return winner;
-    }
-    throw e;
-  }
-}
-
-async function resolveTargetFolder(
-  env: Env,
-  user: Member,
-  requested: string | null | undefined,
-): Promise<{ id: string | null; name: string }> {
-  if (requested === null) {
-    return { id: null, name: "Library" };
-  }
-  if (requested === undefined) {
-    return ensureCapturesFolder(env, user);
-  }
-  const row = await stmt(
-    env.DB,
-    `select id, name, kind, space_id, deleted_at from folders where id = ?1`,
-  )
-    .bind(requested)
-    .first<{
-      id: string;
-      name: string;
-      kind: string;
-      space_id: string;
-      deleted_at: number | null;
-    }>();
-  if (!row || row.deleted_at !== null || row.kind === "memory") {
-    throw new ApiError("not_found", "Folder not found.");
-  }
-  if (row.space_id !== user.id) {
-    throw new ApiError("forbidden", "Choose a private folder you own.");
-  }
-  return { id: row.id, name: row.name };
-}
+// ------------------------------------------------------------ Rate limits
 
 function splitUrlRateCaps(userId: string, now: number): Cap[] {
   const iso = new Date(now).toISOString();
@@ -1026,14 +1082,15 @@ function splitUrlRateCaps(userId: string, now: number): Cap[] {
   ];
 }
 
-export async function capturePublicUrl(
-  env: Env,
-  user: Member,
-  input: UrlCaptureInput,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-  now = Date.now(),
-  send: typeof fetch = fetch,
-): Promise<UrlCaptureResult> {
+function splitUrlPreviewRateCaps(userId: string, now: number): Cap[] {
+  const iso = new Date(now).toISOString();
+  return [
+    [`cap_url:ph:${userId}`, 60, iso.slice(0, 13)],
+    [`cap_url:pd:${userId}`, 200, iso.slice(0, 10)],
+  ];
+}
+
+function assertMemberCanCapture(user: Member): void {
   if (
     isGuestRole(user.role) ||
     !orgCan(user, "artifact.create", {
@@ -1044,13 +1101,71 @@ export async function capturePublicUrl(
   ) {
     throw new ApiError("forbidden", "You cannot save captures right now.");
   }
+}
 
-  // Validate URL syntax and SSRF rules BEFORE consuming rate limit or creating folders.
+export async function previewPublicUrl(
+  env: Env,
+  user: Member,
+  input: UrlCapturePreviewInput,
+  now = Date.now(),
+  send: typeof fetch = fetch,
+): Promise<UrlCapturePreview> {
+  assertMemberCanCapture(user);
   const validated = captureUrl(input.url);
 
-  // Validate explicit folder choice early before outbound fetch.
+  const caps = splitUrlPreviewRateCaps(user.id, now);
+  const refusedCap = await takeAll(env, caps);
+  if (refusedCap !== -1) {
+    throw new ApiError(
+      "rate_limited",
+      refusedCap === 0
+        ? "Hourly URL capture limit reached. Try again later."
+        : "Daily URL capture limit reached. Try again tomorrow.",
+    );
+  }
+
+  const page = await fetchPublicUrl(validated.href, send);
+  if (page.contentType === "application/pdf") {
+    const { title } = pdfEntryPathFromUrl(page.finalUrl);
+    let sourceDomain = "unknown";
+    try {
+      sourceDomain = new URL(page.finalUrl).hostname.toLowerCase();
+    } catch {
+      // Keep fallback domain.
+    }
+    return {
+      sourceUrl: page.finalUrl,
+      sourceDomain,
+      title,
+      author: null,
+      kind: "pdf",
+    };
+  }
+
+  const extracted = extractReaderMarkdown(page);
+  return {
+    sourceUrl: extracted.sourceUrl,
+    sourceDomain: extracted.sourceDomain,
+    title: extracted.title,
+    author: extracted.author,
+    kind: "page",
+  };
+}
+
+export async function capturePublicUrl(
+  env: Env,
+  user: Member,
+  input: UrlCaptureInput,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  now = Date.now(),
+  send: typeof fetch = fetch,
+): Promise<UrlCaptureResult> {
+  assertMemberCanCapture(user);
+
+  // Validate URL syntax/SSRF and explicit folder choice BEFORE consuming quota.
+  const validated = captureUrl(input.url);
   if (typeof input.folderId === "string") {
-    await resolveTargetFolder(env, user, input.folderId);
+    await resolvePrivateCaptureFolder(env, user, input.folderId);
   }
 
   const caps = splitUrlRateCaps(user.id, now);
@@ -1064,12 +1179,61 @@ export async function capturePublicUrl(
     );
   }
 
+  // Do NOT refund rate-limit slots after the outbound fetch attempt begins.
   try {
     const page = await fetchPublicUrl(validated.href, send);
-    const extracted = extractReaderMarkdown(page);
     const capturedAt = new Date(now).toISOString();
+    const folder = await resolvePrivateCaptureFolder(env, user, input.folderId);
+
+    if (page.contentType === "application/pdf") {
+      if (!page.rawBytes || !isPdfMagicBytes(page.rawBytes)) {
+        throw new ApiError(
+          "bad_request",
+          "The file at this URL is not a valid PDF.",
+        );
+      }
+      const { title, entryPath } = pdfEntryPathFromUrl(page.finalUrl);
+      let sourceDomain = "unknown";
+      try {
+        sourceDomain = new URL(page.finalUrl).hostname.toLowerCase();
+      } catch {
+        // Keep fallback domain.
+      }
+      const published = await publishCapturedPdf(
+        env,
+        user,
+        {
+          title,
+          description: `Captured PDF from ${sourceDomain} (${capturedAt.slice(0, 10)})`,
+          entryPath,
+          content: page.rawBytes,
+          folderId: folder.id,
+        },
+        now,
+        ctx,
+      );
+      logInfo("url_captured", {
+        contentType: page.contentType,
+        bytes: page.rawBytes.byteLength,
+      });
+      return {
+        id: published.id,
+        url: published.url,
+        title,
+        sourceUrl: page.finalUrl,
+        sourceDomain,
+        author: null,
+        publishedAt: null,
+        capturedAt,
+        folderId: folder.id,
+        folderName: folder.name,
+        visibility: "private",
+        format: "pdf",
+      };
+    }
+
+    const extracted = extractReaderMarkdown(page);
     const markdown = formatUrlCaptureMarkdown(extracted, capturedAt);
-    const folder = await resolveTargetFolder(env, user, input.folderId);
 
     const published = await publishOrdinary(
       env,
@@ -1105,9 +1269,9 @@ export async function capturePublicUrl(
       folderId: folder.id,
       folderName: folder.name,
       visibility: "private",
+      format: "markdown",
     };
   } catch (err) {
-    await refundAll(env, caps).catch(() => {});
     if (err instanceof ApiError) throw err;
     logWarn("url_capture_failed", err);
     throw new ApiError("bad_request", "Couldn't save this URL right now.");

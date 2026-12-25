@@ -3497,6 +3497,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("ssrf_blocked"),
     },
   },
+  "POST /api/v1/capture/url/preview": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { url: "http://127.0.0.1/" } }),
+      allow: code("ssrf_blocked"),
+    },
+  },
   "PATCH /api/v1/ai/github-reads": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
@@ -4529,6 +4536,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/capture/email", U],
   ["POST /api/v1/capture/email/rotate", U],
   ["POST /api/v1/capture/url", U],
+  ["POST /api/v1/capture/url/preview", U],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/byok", org("byok.remove"), [200]],

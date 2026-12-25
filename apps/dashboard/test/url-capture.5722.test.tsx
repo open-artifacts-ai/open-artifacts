@@ -187,6 +187,21 @@ describe("URL Quick Capture UI (#5722)", () => {
     const fetchSpy = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(R.captureUrlPreview) && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              sourceUrl: "https://example.org/field-notes",
+              sourceDomain: "example.org",
+              title: "A quieter way to launch",
+              author: "Maya Chen",
+              kind: "page",
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
         if (url.includes(R.captureUrl) && init?.method === "POST") {
           savedBody = JSON.parse(String(init.body ?? "{}"));
           return new Response(
@@ -226,6 +241,7 @@ describe("URL Quick Capture UI (#5722)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /New/i }));
     const captureItem = await screen.findByText("From URL");
+    expect(screen.getByText("Save an article or PDF")).toBeTruthy();
     fireEvent.click(captureItem);
 
     const dialog = await screen.findByTestId("url-capture-dialog");
@@ -239,10 +255,13 @@ describe("URL Quick Capture UI (#5722)", () => {
       await screen.findByText("Enter a complete public HTTP or HTTPS link."),
     ).toBeTruthy();
 
-    // Valid URL saves cleanly with Captures default (folderId omitted).
+    // Valid URL fetches preview card and saves cleanly with Captures default (folderId omitted).
     fireEvent.change(input, {
       target: { value: "https://example.org/field-notes" },
     });
+    const previewCard = await screen.findByTestId("url-capture-preview");
+    expect(previewCard.textContent).toContain("A quieter way to launch");
+    expect(previewCard.textContent).toContain("example.org · Maya Chen");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByTestId("url-capture-saved")).toBeTruthy();
@@ -255,6 +274,21 @@ describe("URL Quick Capture UI (#5722)", () => {
     const fetchSpy = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(R.captureUrlPreview) && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              sourceUrl: "https://example.org/field-notes",
+              sourceDomain: "example.org",
+              title: "A quieter way to launch",
+              author: "Maya Chen",
+              kind: "page",
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
         if (url.includes(R.captureUrl) && init?.method === "POST") {
           return new Response(
             JSON.stringify({

@@ -818,7 +818,7 @@ function useCreateArtifactItems(
           />
         ),
         name: "From URL",
-        hint: "Save a public web page",
+        hint: "Save an article or PDF",
         onSelect: () => {
           onSelectClose();
           openUrlCapture();
@@ -1004,7 +1004,7 @@ function CreateArtifactMenuList({
       <span className={`oa-cm-ic ${item.iconClass}`}>{item.icon}</span>
       <span className="oa-cm-text">
         <span className="oa-cm-name">{item.name}</span>
-        {(!mobile || item.group === "primary") && (
+        {(!mobile || item.group === "primary" || item.group === "capture") && (
           <>
             {" "}
             <span className="oa-cm-hint">{item.hint}</span>
