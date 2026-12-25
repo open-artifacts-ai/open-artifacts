@@ -101,7 +101,6 @@ export const SHAPE = {
   notification_prefs: 5_000, // #2512 S4: members who changed a notification choice
   agent_grants: 50_000,
   bus_machines: 20_000,
-  bus_send_keys: 500, // #3808: occasional CI alert credentials
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   desktop_auth_codes: 500,
@@ -1446,24 +1445,6 @@ export const RULES: Record<string, Rule> = {
         created_at: c.time(),
         last_used_at: c.rand() < 0.7 ? c.time() : null,
         revoked_at: c.rand() < 0.2 ? c.time() : null,
-      };
-    },
-  },
-  bus_send_keys: {
-    rows: (c) => Math.min(c.count("bus_send_keys"), c.busMachines.length),
-    row(i, c) {
-      const m = c.busMachines[i];
-      if (!m) return null;
-      return {
-        user_id: m.userId,
-        name: `alert-${i}`,
-        token_hash: `${c.id("bs")}${i}`,
-        epoch: 0,
-        machine_id: m.id,
-        agent_id: c.id("ba"),
-        namespace: "releases",
-        agent_name: "Manager",
-        created_at: c.time(),
       };
     },
   },
