@@ -54,6 +54,7 @@ const API = [
   "embedUserWords",
   "decodeLibraryCursor",
   "indexLibrary",
+  "runTestLibraryIndex",
   "runLibraryBenchMatrix",
   "runLibraryBenchQuery",
   "searchSlice",
