@@ -16,33 +16,17 @@ afterAll(async () => {
   await server.close();
 });
 
-it("keeps the board and written guides intact without a published video URL", async () => {
+it("keeps the board intact without a published video URL", async () => {
   const page = await browser.newPage();
-  for (const path of [
+  await page.goto(new URL("/", base).href);
+  expect(
+    await page
+      .locator("#watch, #movie, .videoUnit, video, .transcript")
+      .count(),
     "/",
-    "/docs/get-started/",
-    "/docs/asks-and-comments/",
-    "/docs/formats/",
-    "/docs/memory/",
-    "/docs/sharing/",
-  ]) {
-    await page.goto(new URL(path, base).href);
-    expect(
-      await page
-        .locator("#watch, #movie, .videoUnit, video, .transcript")
-        .count(),
-      path,
-    ).toBe(0);
-    if (path === "/") {
-      expect(await page.locator("#pause").isVisible()).toBe(true);
-      expect(await page.locator("[data-demo]").getAttribute("href")).toBe(
-        "#asks",
-      );
-    } else {
-      expect(await page.locator(".prose .lede").isVisible()).toBe(true);
-      expect(await page.locator(".prose h2").first().isVisible()).toBe(true);
-    }
-  }
+  ).toBe(0);
+  expect(await page.locator("#pause").isVisible()).toBe(true);
+  expect(await page.locator("[data-demo]").getAttribute("href")).toBe("#asks");
   await page.close();
 });
 
@@ -77,9 +61,13 @@ for (const width of [1440, 390]) {
         await page.locator('.try, .notes-d, a[href*="/releases"]').count(),
       ).toBe(0);
       expect(await page.locator('a[href="/pricing"]').count()).toBe(3);
-      expect(await page.locator('a[href="/docs/get-started/"]').count()).toBe(
-        3,
-      );
+      expect(
+        await page
+          .locator(
+            'a[href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts"]',
+          )
+          .count(),
+      ).toBe(3);
       await page.locator(".hero-top [data-theme-toggle]").click();
       const other = colorScheme === "light" ? "dark" : "light";
       expect(await page.evaluate(() => localStorage.getItem("oa-theme"))).toBe(
@@ -164,11 +152,15 @@ for (const width of [1440, 390]) {
       const monthly = ["$5/mo", "$10/mo", "$25/mo", "Free"];
       expect(await prices.allTextContents()).toEqual(monthly);
       expect(await page.locator("#self-host a").getAttribute("href")).toBe(
-        "/docs/setup/",
+        "https://docs.open-artifacts.com/technical-details/self-hosting-set-up",
       );
-      expect(await page.locator('a[href="/docs/get-started/"]').count()).toBe(
-        2,
-      );
+      expect(
+        await page
+          .locator(
+            'a[href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts"]',
+          )
+          .count(),
+      ).toBe(2);
       expect(await page.locator(".pp-2 a").getAttribute("href")).toMatch(
         /\/contact$/,
       );
@@ -516,16 +508,25 @@ it("sends the board deck section to slide editing, Kimi Code, connections and As
   );
   expect(await section.locator(".tray li").count()).toBe(6);
   for (const [name, href] of [
-    ["How to edit a slide", "/docs/formats/#edit-a-slide"],
-    ["Kimi Code", "/docs/connectors/kimi-code/"],
-    ["All connections", "/docs/connect-agents/"],
-    ["Start with @Assistant", "/docs/assistant/#start-in-the-library"],
+    [
+      "How to edit a slide",
+      "https://docs.open-artifacts.com/working-with-artifacts/presentations-and-signatures",
+    ],
+    [
+      "Kimi Code",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+    ],
+    [
+      "All connections",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+    ],
+    [
+      "Start with @Assistant",
+      "https://docs.open-artifacts.com/working-with-artifacts/desktop-and-assistant#@assistant",
+    ],
   ] as const) {
     const link = section.getByRole("link", { name });
     expect(await link.getAttribute("href"), name).toBe(href);
-    expect((await page.request.get(new URL(href, base).href)).status()).toBe(
-      200,
-    );
   }
   expect(
     await section

@@ -119,7 +119,7 @@ describe("Settings > Login, per state", () => {
     expect(screen.getByText("--auth-domains")).toBeVisible();
     expect(screen.getByRole("link", { name: "How" })).toHaveAttribute(
       "href",
-      "https://open-artifacts.com/docs/setup/#setup-flags",
+      "https://docs.open-artifacts.com/technical-details/self-hosting-set-up#setup-flags",
     );
     expect(screen.queryByRole("switch", SWITCH)).toBeNull();
   });

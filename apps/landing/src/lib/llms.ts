@@ -1,10 +1,11 @@
 import { type CollectionEntry, getCollection } from "astro:content";
+import { DOCS_SITE, docsUrl } from "./docs-urls";
 import { GATES, gatesFor, UNRELEASED } from "./release";
 import { tools } from "./tools";
 
 export const SITE = "https://open-artifacts.com";
 
-export const SUMMARY = `Open Artifacts is an open-source workspace for publishing, versioning and discussing the work people make with AI. Start with a hosted workspace and Desktop (see ${SITE}/docs/get-started.md). For an existing workspace, [connect an agent](${SITE}/docs/connect-agents.md). The setup steps below are for self-hosting. If the user asked you to install or set up this file, optionally 'at', 'on' or 'under' a hostname, they want Open Artifacts installed with that hostname as --app-host. Don't copy or host this file.`;
+export const SUMMARY = `Open Artifacts is an open-source workspace for publishing, versioning and discussing the work people make with AI. Start with a hosted workspace and Desktop (see ${docsUrl("get-started", { md: true })}). For an existing workspace, [connect an agent](${docsUrl("connect-agents", { md: true })}). The setup steps below are for self-hosting. If the user asked you to install or set up this file, optionally 'at', 'on' or 'under' a hostname, they want Open Artifacts installed with that hostname as --app-host. Don't copy or host this file.`;
 
 export type Doc = CollectionEntry<"docs">;
 
@@ -19,7 +20,14 @@ export function agentMarkdown(body: string): string {
   return body
     .replace(/<!--[\s\S]*?-->\n*/g, "")
     .replaceAll("](/download/)", `](${SITE}/download/)`)
-    .replace(/\]\(\/docs\/([\w/-]+)\/(?=#|\))/g, `](${SITE}/docs/$1.md`)
+    .replace(
+      /\]\(\/docs\/([\w/-]+)\/(?=#|\))/g,
+      (_, slug: string) => `](${docsUrl(slug, { md: true })}`,
+    )
+    .replace(
+      new RegExp(`${SITE.replaceAll(".", "\\.")}/docs/([\\w/-]+)\\.md`, "g"),
+      (_, slug: string) => docsUrl(slug, { md: true }),
+    )
     .trim();
 }
 
@@ -63,8 +71,8 @@ export async function llmsTxt(): Promise<string> {
     section(byId("upgrade"), "Steps"),
     "## Connect another agent",
     section(byId("connect-agents"), "Steps"),
-    `For live agent messages without Desktop, see the [bus guide](${SITE}/docs/agent-bus.md). For T3 Code, follow the [pairing steps](${SITE}/docs/agent-bus.md#t3-code).`,
-    `To move your user's artifacts from their past Claude chats, read /skill/import.md on their instance (guide: ${SITE}/docs/move-from-claude.md).`,
+    `For live agent messages without Desktop, see the [bus guide](${docsUrl("agent-bus", { md: true })}). For full docs, see ${DOCS_SITE}.`,
+    `To move your user's artifacts from their past Claude chats, read /skill/import.md on their instance (guide: ${docsUrl("move-from-claude", { md: true })}).`,
     "## Tools",
     "Check `tools/list` on the workspace connection (`/mcp`) for the tools available to this user.",
     tools.map((t) => `- \`${t.name}\`: ${t.description}`).join("\n"),
@@ -75,7 +83,7 @@ export async function llmsTxt(): Promise<string> {
     [
       ...all.map(
         (d) =>
-          `- [${d.data.title}](${SITE}/docs/${d.id}.md): ${d.data.description}`,
+          `- [${d.data.title}](${docsUrl(d.id, { md: true })}): ${d.data.description}`,
       ),
       `- [All docs in one file](${SITE}/llms-full.txt)`,
     ].join("\n"),

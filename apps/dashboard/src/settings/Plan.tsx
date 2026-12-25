@@ -38,7 +38,8 @@ import { boughtOffer } from "./pricing";
 import { muted, SettingsCard, STACK } from "./ui";
 
 /** The public docs page on leaving hosted (#2108). */
-const LEAVE_HOSTED_URL = "https://open-artifacts.com/docs/hosted/";
+const LEAVE_HOSTED_URL =
+  "https://docs.open-artifacts.com/technical-details/hosted";
 
 type Buy = Pick<BillingCheckoutInput, "tier" | "interval" | "seats">;
 

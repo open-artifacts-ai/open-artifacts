@@ -105,7 +105,7 @@ describe("email templates", () => {
       expect(part).toContain("https://app.example.com/mcp");
       expect(part).toContain(starterPrompt);
       expect(part).toContain(
-        "https://open-artifacts.com/docs/claude-and-chatgpt/",
+        "https://docs.open-artifacts.com/getting-started/connect-your-agents",
       );
     }
     const g = inviteEmail({ ...common, guest: true });

@@ -14,7 +14,7 @@ export const FIRST_CHAT_PROMPT =
   "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.";
 
 export const CONNECTOR_DOCS_URL =
-  "https://open-artifacts.com/docs/claude-and-chatgpt/";
+  "https://docs.open-artifacts.com/getting-started/connect-your-agents";
 
 /** Claude Desktop terracotta sparkle brand mark (matches the real app icon). */
 function IconClaudeSpark({ size = 15 }: { size?: number }) {

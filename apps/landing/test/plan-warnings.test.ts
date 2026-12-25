@@ -9,7 +9,10 @@ import { planWarnings } from "../src/lib/plan-warnings";
 const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const src = read("../src/content/docs/setup.md");
-const built = read("../dist/docs/setup.md");
+const built =
+  read("../dist/llms-full.txt")
+    .split("# Self-host Open Artifacts\n")[1]
+    ?.split("\n---\n")[0] ?? "";
 const section = built.split("## Plan warnings")[1]?.split("\n## ")[0] ?? "";
 const prereqs = read("../../../scripts/setup/src/steps/prereqs.ts");
 

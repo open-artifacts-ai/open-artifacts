@@ -291,7 +291,7 @@ describe("a member's Library card", () => {
     );
     const link = screen.getByRole("link", { name: "Step-by-step guide" });
     expect(link.getAttribute("href")).toBe(
-      "https://open-artifacts.com/docs/claude-and-chatgpt/",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
     );
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toContain("noopener");

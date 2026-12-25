@@ -107,7 +107,7 @@ describe("CPU banner", () => {
     expect(
       screen.getByRole("link", { name: /Learn more/ }).getAttribute("href"),
     ).toBe(
-      "https://open-artifacts.com/docs/self-hosting-costs/#hitting-the-cpu-limit",
+      "https://docs.open-artifacts.com/technical-details/self-hosting-run-it#hitting-the-cpu-limit",
     );
     expect(screen.queryByText(/Ask your instance owner/)).toBeNull();
   });

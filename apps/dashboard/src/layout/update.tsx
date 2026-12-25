@@ -46,7 +46,8 @@ export const upgradePrompt = (host = location.origin, u?: InstanceUpdate) => {
 };
 
 export const COPIED = "Copied, paste this into your agent";
-export const UPGRADE_GUIDE = "https://open-artifacts.com/docs/upgrade/";
+export const UPGRADE_GUIDE =
+  "https://docs.open-artifacts.com/technical-details/self-hosting-run-it#upgrade";
 
 const svg = (size: number, width: number, d: string) => (
   <svg
