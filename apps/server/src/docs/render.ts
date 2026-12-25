@@ -8,6 +8,7 @@ import {
   isAllowedArtifactId,
   isAllowedHref,
   isAllowedIsoDate,
+  parseDocImageWidthPx,
 } from "@oa/doc-schema";
 
 const esc = (s: string) =>
@@ -117,7 +118,11 @@ function renderDocImage(n: DocJSON, artifactId: string | null): string {
   const a = n.attrs ?? {};
   const imageId = typeof a.imageId === "string" ? a.imageId : "";
   if (!artifactId || !IMAGE_ID_RE.test(imageId)) return "";
-  const width = IMAGE_WIDTHS.has(String(a.width)) ? String(a.width) : "fit";
+  const customPx = parseDocImageWidthPx(a.width);
+  const widthAttr =
+    customPx !== null
+      ? ` data-width="${customPx}px" style="width:${customPx}px;max-width:100%"`
+      : ` data-width="${IMAGE_WIDTHS.has(String(a.width)) ? String(a.width) : "fit"}"`;
   const alt = typeof a.alt === "string" ? a.alt : "";
   const caption = typeof a.caption === "string" ? a.caption : "";
   const src = `/api/v1/artifacts/${encodeURIComponent(artifactId)}/doc/images/${imageId}`;
@@ -139,7 +144,7 @@ function renderDocImage(n: DocJSON, artifactId: string | null): string {
     sug === "insert" || sug === "delete"
       ? ` class="oa-sug-fig oa-sug-fig-${sug}" data-suggestion="${sug}"`
       : "";
-  return `<figure${mark} data-width="${width}"><img src="${esc(src)}" alt="${esc(alt)}">${figcaption}</figure>`;
+  return `<figure${mark}${widthAttr}><img src="${esc(src)}" alt="${esc(alt)}">${figcaption}</figure>`;
 }
 
 // The id of the artifact being rendered, for image URLs (set per render: the

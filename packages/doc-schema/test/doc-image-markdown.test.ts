@@ -1,6 +1,17 @@
 // #4400 Slice 2: docImage in doc.md: ![alt](oa-doc-image://<id>) then *caption*.
 import { describe, expect, it } from "vitest";
-import { type DocJSON, docToMarkdown, markdownToDoc } from "../src/index.ts";
+import * as Y from "yjs";
+import {
+  type DocJSON,
+  docFragment,
+  docSchema,
+  docToMarkdown,
+  docToYXmlFragment,
+  isAllowedDocImageWidth,
+  markdownToDoc,
+  parseDocImageWidthPx,
+  yXmlFragmentToDoc,
+} from "../src/index.ts";
 
 const img = (attrs: Record<string, unknown>): DocJSON => ({
   type: "doc",
@@ -56,5 +67,43 @@ describe("docImage markdown (#4400)", () => {
     const back = markdownToDoc("![x](https://example.com/a.png)\n");
     expect(back.json.content?.[0]?.type).toBe("paragraph");
     expect(back.changes.map((c) => c.kind)).toContain("image");
+  });
+
+  it("validates and round-trips custom pixel widths through Yjs (#5785)", () => {
+    for (const ok of ["fit", "wide", "full", "80px", "240px", "2000px"]) {
+      expect(isAllowedDocImageWidth(ok), ok).toBe(true);
+    }
+    for (const bad of [
+      "79px",
+      "0px",
+      "080px",
+      "2001px",
+      "240.5px",
+      "-100px",
+      "240px;color:red",
+      "50%",
+      "huge",
+      "",
+      null,
+      240,
+    ]) {
+      expect(isAllowedDocImageWidth(bad), String(bad)).toBe(false);
+    }
+    expect(parseDocImageWidthPx("240px")).toBe(240);
+    expect(parseDocImageWidthPx("fit")).toBeNull();
+    expect(parseDocImageWidthPx("40px")).toBeNull();
+
+    const ydoc = new Y.Doc();
+    docToYXmlFragment(
+      img({ imageId: "img_small", width: "180px" }),
+      docFragment(ydoc),
+    );
+    const read = yXmlFragmentToDoc(docFragment(ydoc));
+    expect(read.child(1).attrs.width).toBe("180px");
+    expect(docToMarkdown(read)).toContain("![](oa-doc-image://img_small)");
+
+    expect(() =>
+      docSchema.nodes.docImage.create({ imageId: "img_bad", width: "40px" }),
+    ).toThrow(/Invalid docImage width/);
   });
 });
