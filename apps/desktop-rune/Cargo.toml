@@ -31,12 +31,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 url = "2"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+rustls-native-certs = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 # Constants only (`O_NOFOLLOW`, `O_NONBLOCK`); the crate stays `forbid(unsafe_code)`.
 libc = "0.2"
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
-rustls-native-certs = "0.8"
 
 [profile.dev]
 debug = "line-tables-only"
