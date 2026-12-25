@@ -278,7 +278,7 @@ const setupBlock = (
 export const CHAT_APPS_TITLE = "First: check what app you are in";
 export const CODING_AGENTS_TITLE = "For coding agents";
 export const CHAT_APPS_DOCS =
-  "https://docs.open-artifacts.com/getting-started/connect-your-agents";
+  "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps";
 const chatAppsBlock = (
   mcpUrl: string,
   origin: string,

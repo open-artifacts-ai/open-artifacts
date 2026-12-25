@@ -101,7 +101,7 @@ export const INVITE_HTML = `<!doctype html>
                   <p class="oa-text" style="margin:0;font-size:13px;line-height:20px;font-weight:600;color:#15181C;">Option 2: Using Claude on the web / mobile or ChatGPT?</p>
                   <p class="oa-text-2" style="margin:6px 0 0 0;font-size:13px;line-height:20px;color:#454C56;">Do not paste the line above into a regular chat. Instead, open <strong>Settings → Connectors</strong>, add <strong>Open Artifacts</strong> with <span style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;">{{connectorUrl}}</span>, sign in, then send:</p>
                   <p class="oa-text-2" style="margin:6px 0 0 0;font-size:13px;line-height:20px;color:#454C56;font-style:italic;">"Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me."</p>
-                  <p class="oa-link" style="margin:6px 0 0 0;font-size:12.5px;line-height:18px;font-weight:500;color:#1D45B8;">Step-by-step guide: https://docs.open-artifacts.com/getting-started/connect-your-agents</p>
+                  <p style="margin:6px 0 0 0;font-size:12.5px;line-height:18px;font-weight:500;"><a href="https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps" target="_blank" class="oa-link" style="color:#1D45B8;text-decoration:underline;">Step-by-step guide</a></p>
                 </td>
               </tr>
             </table>
@@ -154,7 +154,7 @@ Do not paste the line above into a regular chat. Instead, open Settings -> Conne
 
 "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me."
 
-Step-by-step guide: https://docs.open-artifacts.com/getting-started/connect-your-agents
+Step-by-step guide: https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps
 <!--/setup-->
 
 --

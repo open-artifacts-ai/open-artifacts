@@ -43,9 +43,9 @@ export type ConnectorDocsId = ConnectorId;
 export const CONNECTOR_DOCS_URLS: Readonly<Record<ConnectorDocsId, string>> =
   Object.freeze({
     "claude-desktop":
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-desktop",
     vscode:
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#vs-code",
     cursor:
       "https://docs.open-artifacts.com/getting-started/connect-your-agents",
     "claude-code":
@@ -53,15 +53,15 @@ export const CONNECTOR_DOCS_URLS: Readonly<Record<ConnectorDocsId, string>> =
     codex:
       "https://docs.open-artifacts.com/getting-started/connect-your-agents",
     antigravity:
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#antigravity",
     opencode:
       "https://docs.open-artifacts.com/getting-started/connect-your-agents",
     windsurf:
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#windsurf",
     chatgpt:
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#chatgpt",
     gemini:
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#gemini",
   });
 
 export {

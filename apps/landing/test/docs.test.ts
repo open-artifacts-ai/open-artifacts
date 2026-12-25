@@ -68,8 +68,25 @@ describe("Mintlify docs consolidation (#5747)", () => {
     }
 
     for (const id of CONNECTOR_SLUGS) {
-      expect(byFrom.get(`/docs/connectors/${id}/`)?.to).toBe(
-        `${DOCS_SITE}/getting-started/connect-your-agents`,
+      expect(byFrom.get(`/docs/connectors/${id}/`)?.to, id).toBe(
+        docsUrl(`connectors/${id}`),
+      );
+    }
+
+    for (const [id, hash] of [
+      ["claude-web", "#claude-web"],
+      ["chatgpt", "#chatgpt"],
+      ["kimi-code", "#kimi-code"],
+      ["kimi-work", "#kimi-work"],
+      ["gemini", "#gemini"],
+      ["gemini-cli", "#gemini-cli"],
+      ["claude-desktop", "#claude-desktop"],
+      ["vscode", "#vs-code"],
+      ["antigravity", "#antigravity"],
+      ["windsurf", "#windsurf"],
+    ] as const) {
+      expect(byFrom.get(`/docs/connectors/${id}`)?.to, id).toBe(
+        `${DOCS_SITE}/getting-started/connect-your-agents${hash}`,
       );
     }
 
@@ -105,9 +122,24 @@ describe("Mintlify docs consolidation (#5747)", () => {
   });
 
   it("points Desktop connector docs URLs to docs.open-artifacts.com", () => {
+    const expectedAnchors: Record<string, string> = {
+      "claude-desktop": "#claude-desktop",
+      vscode: "#vs-code",
+      antigravity: "#antigravity",
+      windsurf: "#windsurf",
+      chatgpt: "#chatgpt",
+      gemini: "#gemini",
+    };
     for (const [id, url] of Object.entries(CONNECTOR_DOCS_URLS)) {
-      expect(url, id).toBe(`${DOCS_SITE}/getting-started/connect-your-agents`);
+      expect(url, id).toBe(
+        `${DOCS_SITE}/getting-started/connect-your-agents${expectedAnchors[id] ?? ""}`,
+      );
     }
+  });
+
+  it("strips obsolete Astro #fragment suffixes from .md links in llms output", () => {
+    expect(index).not.toMatch(/\.md#/);
+    expect(full).not.toMatch(/\.md#/);
   });
 
   it("keeps llms-full.txt content complete with source docs", () => {

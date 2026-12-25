@@ -514,7 +514,7 @@ it("sends the board deck section to slide editing, Kimi Code, connections and As
     ],
     [
       "Kimi Code",
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#kimi-code",
     ],
     [
       "All connections",

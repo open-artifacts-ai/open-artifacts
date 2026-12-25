@@ -35,12 +35,20 @@ it("serves 301 redirects for retired /docs/* routes and preserves /llms.txt", as
       "https://docs.open-artifacts.com/getting-started/connect-your-agents",
     ],
     [
+      "/docs/connectors/claude-web",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-web",
+    ],
+    [
+      "/docs/connectors/chatgpt/",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#chatgpt",
+    ],
+    [
       "/docs/connectors/codex",
       "https://docs.open-artifacts.com/getting-started/connect-your-agents",
     ],
     [
       "/docs/connectors/kimi-code/",
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#kimi-code",
     ],
     [
       "/docs/desktop/",

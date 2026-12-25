@@ -21,11 +21,14 @@ export function agentMarkdown(body: string): string {
     .replace(/<!--[\s\S]*?-->\n*/g, "")
     .replaceAll("](/download/)", `](${SITE}/download/)`)
     .replace(
-      /\]\(\/docs\/([\w/-]+)\/(?=#|\))/g,
-      (_, slug: string) => `](${docsUrl(slug, { md: true })}`,
+      /\]\(\/docs\/([\w/-]+)\/?(?:#[^)\s]+)?\)/g,
+      (_, slug: string) => `](${docsUrl(slug, { md: true })})`,
     )
     .replace(
-      new RegExp(`${SITE.replaceAll(".", "\\.")}/docs/([\\w/-]+)\\.md`, "g"),
+      new RegExp(
+        `${SITE.replaceAll(".", "\\.")}/docs/([\\w/-]+)\\.md(?:#[^)\\s]+)?`,
+        "g",
+      ),
       (_, slug: string) => docsUrl(slug, { md: true }),
     )
     .trim();

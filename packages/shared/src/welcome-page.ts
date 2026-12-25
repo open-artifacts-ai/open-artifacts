@@ -214,7 +214,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
 <p class="note">Open <strong>Settings → Connectors</strong>, add <strong>Open Artifacts</strong> with the address below, sign in, then paste the starter message in any chat:</p>
 <div class="copy-box"><pre id="connector-url">${o}/mcp</pre><button class="copy" id="connector-copy" type="button" aria-label="Copy connector address">Copy URL</button></div>
 <div class="copy-box"><pre id="first-prompt">${firstPrompt}</pre><button class="copy" id="first-prompt-copy" type="button" aria-label="Copy first prompt">Copy prompt</button></div>
-<p class="note">Regular chats see new comments and answers only when you ask them to check. <a href="https://docs.open-artifacts.com/getting-started/connect-your-agents" target="_blank" rel="noopener">Step-by-step guide</a></p>
+<p class="note">Regular chats see new comments and answers only when you ask them to check. <a href="https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps" target="_blank" rel="noopener">Step-by-step guide</a></p>
 </div>
 
 <h2>Get started</h2>

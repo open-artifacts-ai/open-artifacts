@@ -383,7 +383,7 @@ describe("a member's Welcome", () => {
       "Using Claude on the web / mobile or ChatGPT instead?",
     );
     expect(ownerConn.querySelector("a")?.getAttribute("href")).toBe(
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps",
     );
     (document.getElementById("connector-copy") as HTMLElement).click();
     await vi.advanceTimersByTimeAsync(0);
@@ -415,7 +415,7 @@ describe("a member's Welcome", () => {
       "Using Claude on the web / mobile or ChatGPT instead?",
     );
     expect(c.querySelector("a")?.getAttribute("href")).toBe(
-      "https://docs.open-artifacts.com/getting-started/connect-your-agents",
+      "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps",
     );
     (document.getElementById("connector-copy") as HTMLElement).click();
     await vi.advanceTimersByTimeAsync(0);

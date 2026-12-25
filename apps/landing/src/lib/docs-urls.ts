@@ -27,6 +27,16 @@ export const DOC_ANCHORS: Readonly<Record<string, string>> = Object.freeze({
   "self-hosting-costs": "#costs",
   uninstall: "#uninstall",
   upgrade: "#upgrade",
+  "connectors/antigravity": "#antigravity",
+  "connectors/chatgpt": "#chatgpt",
+  "connectors/claude-desktop": "#claude-desktop",
+  "connectors/claude-web": "#claude-web",
+  "connectors/gemini": "#gemini",
+  "connectors/gemini-cli": "#gemini-cli",
+  "connectors/kimi-code": "#kimi-code",
+  "connectors/kimi-work": "#kimi-work",
+  "connectors/vscode": "#vs-code",
+  "connectors/windsurf": "#windsurf",
 });
 
 export const CONNECTOR_SLUGS = [
@@ -34,6 +44,7 @@ export const CONNECTOR_SLUGS = [
   "chatgpt",
   "claude-code",
   "claude-desktop",
+  "claude-web",
   "codex",
   "cursor",
   "gemini",

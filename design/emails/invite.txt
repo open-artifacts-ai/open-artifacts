@@ -19,7 +19,7 @@ Do not paste the line above into a regular chat. Instead, open Settings -> Conne
 
 "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me."
 
-Step-by-step guide: https://docs.open-artifacts.com/getting-started/connect-your-agents
+Step-by-step guide: https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps
 <!--/setup-->
 
 --
