@@ -50,6 +50,17 @@ async function fakeHub() {
     of: (type: string) => frames().filter((f) => f.type === type),
     send: (f: object) =>
       (sock as WebSocket).send(JSON.stringify({ v: 1, ...f })),
+    /**
+     * Fences frames sent to the daemon so far: the daemon's websocket receiver
+     * answers a ping only after dispatching every earlier message (such as
+     * `hello_ok`), so once this resolves its synchronous reaction has run.
+     */
+    quiet: () =>
+      new Promise<void>((resolve) => {
+        const ws = sock as WebSocket;
+        ws.once("pong", () => resolve());
+        ws.ping();
+      }),
     close: (code: number) => (sock as WebSocket).close(code),
     revoke: (code = 4403) => {
       rejectUpgrades(401);
@@ -155,6 +166,9 @@ async function setup() {
   await vi.waitFor(() => expect(hubB.upgrades).toHaveLength(1));
   h.toDaemon(helloOk());
   hubB.send(helloOk());
+  // Wait for both hello_ok frames to be dispatched (setting lane.link = true)
+  // before returning; agent_up is sent on open and does not wait for hello_ok.
+  await Promise.all([h.quiet(), hubB.quiet()]);
   await vi.waitFor(() => expect(hubB.of("agent_up")).toHaveLength(1));
   await h.next("agent_up");
   return { h, hubB, home, dirA, dirB, logs, mail, sessions };
