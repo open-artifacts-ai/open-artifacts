@@ -37,6 +37,11 @@ import {
   LEGACY_MAX_CAPS,
   LIMITS,
   LinkProofHashSchema,
+  LOCAL_STDIO_LIMITS,
+  type LocalStdioAdvertisedConnector,
+  type LocalStdioErrorCode,
+  type LocalStdioResponseFrame,
+  type LocalStdioWireTool,
   MAILBOX_BYTES_CAP,
   MAILBOX_PENDING_CAP,
   MAILBOX_RETAIN_MS,
@@ -545,6 +550,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.rosterNameChosen,
   BUS_CAPS.sessionName,
   BUS_CAPS.selfRole,
+  BUS_CAPS.localStdioMcp,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
@@ -594,6 +600,12 @@ const PROOF_WAITERS_MAX = 64;
 const codexCheckGated = (ws: WebSocket): boolean => {
   const caps = attachmentOf(ws)?.caps;
   return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.codexCheck);
+};
+
+/** #5309: `local_stdio_request` goes to, and `local_stdio_response` comes from, only a socket whose hello listed BUS_CAPS.localStdioMcp. */
+const localStdioMcpGated = (ws: WebSocket): boolean => {
+  const caps = attachmentOf(ws)?.caps;
+  return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.localStdioMcp);
 };
 
 /** #2759: `owner_away` goes only to a socket whose hello listed BUS_CAPS.ownerAway. */
@@ -7020,6 +7032,17 @@ export class BusHub extends DurableObject<Env> {
       done: (ok: boolean) => Promise<void> | undefined;
     }
   >();
+  /**
+   * #5309: in-flight `local_stdio_request` correlation map, keyed by frame id.
+   * Only the exact WebSocket that received the request may settle it.
+   */
+  #localStdioPending = new Map<
+    string,
+    {
+      ws: WebSocket;
+      resolve: (frame: LocalStdioResponseFrame | null) => void;
+    }
+  >();
   #versions = new PendingVersionLinks<WebSocket>(
     async (ticket, target, identity) => {
       const owner = this.#userId();
@@ -7330,6 +7353,215 @@ export class BusHub extends DurableObject<Env> {
       clearTimeout(timer);
       for (const id of frameIds)
         if (id !== retained) this.#codexPending.delete(id);
+    }
+  }
+
+  #machineLabel(machineId: string): string {
+    const row = this.ctx.storage.sql
+      .exec<{ label: string }>(
+        "select label from machines where id = ?",
+        machineId,
+      )
+      .toArray()[0];
+    return row?.label || machineId;
+  }
+
+  /**
+   * #5309: fans out `local_stdio_request { op: "list_connectors" }` to every
+   * live daemon of this member that negotiated `BUS_CAPS.localStdioMcp`.
+   */
+  async listLocalStdioConnectors(timeoutMs = 5_000): Promise<{
+    machinesOnline: number;
+    connectors: Array<
+      LocalStdioAdvertisedConnector & {
+        machineId: string;
+        machineLabel: string;
+      }
+    >;
+  }> {
+    const boundedMs = Math.min(
+      Math.max(Math.trunc(timeoutMs), LOCAL_STDIO_LIMITS.minTimeoutMs),
+      LOCAL_STDIO_LIMITS.maxTimeoutMs,
+    );
+    const sockets = this.ctx
+      .getWebSockets(DAEMON_TAG)
+      .filter(
+        (ws) =>
+          ws.readyState === OPEN && !isReplaced(ws) && localStdioMcpGated(ws),
+      );
+    if (sockets.length === 0) {
+      return { machinesOnline: 0, connectors: [] };
+    }
+    const perMachine = await Promise.all(
+      sockets.map(async (ws) => {
+        const att = attachmentOf(ws);
+        if (!att?.machineId) return [];
+        const reply = await this.#sendLocalStdioFrame(
+          ws,
+          { op: "list_connectors", timeout_ms: boundedMs },
+          boundedMs,
+        );
+        if (!reply?.ok || !reply.connectors) return [];
+        const machineLabel = this.#machineLabel(att.machineId);
+        return reply.connectors.map((c) => ({
+          ...c,
+          machineId: att.machineId,
+          machineLabel,
+        }));
+      }),
+    );
+    return {
+      machinesOnline: sockets.length,
+      connectors: perMachine.flat(),
+    };
+  }
+
+  /**
+   * #5309: dispatches a single `list_tools` or `call_tool` relay request to
+   * one authenticated live machine of this member. Never carries command/args/cwd/env.
+   */
+  async localStdioRequest(req: {
+    op: "list_tools" | "call_tool";
+    connectorId: string;
+    machineId?: string;
+    tool?: string;
+    argumentsJson?: string;
+    timeoutMs?: number;
+  }): Promise<{
+    ok: boolean;
+    machineId?: string;
+    machineLabel?: string;
+    tools?: LocalStdioWireTool[];
+    resultJson?: string;
+    errorCode?: LocalStdioErrorCode;
+    error?: string;
+  }> {
+    const boundedMs = Math.min(
+      Math.max(
+        Math.trunc(req.timeoutMs ?? LOCAL_STDIO_LIMITS.defaultTimeoutMs),
+        LOCAL_STDIO_LIMITS.minTimeoutMs,
+      ),
+      LOCAL_STDIO_LIMITS.maxTimeoutMs,
+    );
+    const sockets = this.ctx
+      .getWebSockets(DAEMON_TAG)
+      .filter(
+        (ws) =>
+          ws.readyState === OPEN && !isReplaced(ws) && localStdioMcpGated(ws),
+      );
+
+    let target: WebSocket | undefined;
+    if (req.machineId) {
+      target = sockets.find(
+        (ws) => attachmentOf(ws)?.machineId === req.machineId,
+      );
+      if (!target) {
+        return {
+          ok: false,
+          errorCode: "not_found",
+          error:
+            "Selected machine is offline or does not support local stdio connectors.",
+        };
+      }
+    } else if (sockets.length === 0) {
+      return {
+        ok: false,
+        errorCode: "not_found",
+        error: "No online Desktop helper supports local stdio connectors.",
+      };
+    } else if (sockets.length > 1) {
+      return {
+        ok: false,
+        errorCode: "invalid_request",
+        error: "Multiple machines are online; specify machineId.",
+      };
+    } else {
+      target = sockets[0];
+    }
+
+    const att = target ? attachmentOf(target) : undefined;
+    if (!target || !att?.machineId) {
+      return {
+        ok: false,
+        errorCode: "not_found",
+        error: "No online Desktop helper supports local stdio connectors.",
+      };
+    }
+
+    const reply = await this.#sendLocalStdioFrame(
+      target,
+      {
+        op: req.op,
+        connector_id: req.connectorId,
+        ...(req.tool !== undefined ? { tool: req.tool } : {}),
+        ...(req.argumentsJson !== undefined
+          ? { arguments_json: req.argumentsJson }
+          : {}),
+        timeout_ms: boundedMs,
+      },
+      boundedMs,
+    );
+    const machineLabel = this.#machineLabel(att.machineId);
+    if (!reply) {
+      return {
+        ok: false,
+        machineId: att.machineId,
+        machineLabel,
+        errorCode: "timeout",
+        error: "Timed out waiting for local stdio helper response.",
+      };
+    }
+    return {
+      ok: reply.ok,
+      machineId: att.machineId,
+      machineLabel,
+      ...(reply.tools !== undefined ? { tools: reply.tools } : {}),
+      ...(reply.result_json !== undefined
+        ? { resultJson: reply.result_json }
+        : {}),
+      ...(reply.error_code !== undefined
+        ? { errorCode: reply.error_code }
+        : {}),
+      ...(reply.error !== undefined ? { error: reply.error } : {}),
+    };
+  }
+
+  async #sendLocalStdioFrame(
+    ws: WebSocket,
+    payload: {
+      op: "list_connectors" | "list_tools" | "call_tool";
+      connector_id?: string;
+      tool?: string;
+      arguments_json?: string;
+      timeout_ms?: number;
+    },
+    timeoutMs: number,
+  ): Promise<LocalStdioResponseFrame | null> {
+    if (this.#localStdioPending.size >= 128) return null;
+    const id = frameId();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const wait = new Promise<LocalStdioResponseFrame | null>((resolve) => {
+        this.#localStdioPending.set(id, { ws, resolve });
+        timer = setTimeout(() => {
+          if (this.#localStdioPending.delete(id)) resolve(null);
+        }, timeoutMs);
+      });
+      if (
+        !trySendFrame(ws, {
+          v: 1,
+          id,
+          type: "local_stdio_request",
+          ...payload,
+        } as ServerFrame)
+      ) {
+        this.#localStdioPending.delete(id);
+        return null;
+      }
+      return await wait;
+    } finally {
+      clearTimeout(timer);
+      this.#localStdioPending.delete(id);
     }
   }
 
@@ -9214,6 +9446,12 @@ export class BusHub extends DurableObject<Env> {
       return;
     }
 
+    // #5309: as unknown as it is to an older hub without the cap.
+    if (f.type === "local_stdio_response" && !localStdioMcpGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
     // #2552: as unknown as it is to an older hub without the cap.
     if (f.type === "update_report" && !runVersionGated(ws)) {
       reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
@@ -9624,6 +9862,15 @@ export class BusHub extends DurableObject<Env> {
         if (w && w.ws === ws) {
           this.#codexPending.delete(f.re);
           return w.done(f.ok);
+        }
+        return;
+      }
+      case "local_stdio_response": {
+        // #5309: settles only a request sent to this exact socket.
+        const w = this.#localStdioPending.get(f.re);
+        if (w && w.ws === ws) {
+          this.#localStdioPending.delete(f.re);
+          w.resolve(f);
         }
         return;
       }
@@ -10886,8 +11133,17 @@ export class BusHub extends DurableObject<Env> {
     }
   }
 
+  #closeLocalStdioSocket(ws: WebSocket): void {
+    for (const [id, entry] of this.#localStdioPending) {
+      if (entry.ws !== ws) continue;
+      this.#localStdioPending.delete(id);
+      entry.resolve(null);
+    }
+  }
+
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
+    this.#closeLocalStdioSocket(ws);
     if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();
     const machineId = machineOf(ws);

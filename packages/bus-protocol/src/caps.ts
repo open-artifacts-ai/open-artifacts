@@ -192,6 +192,12 @@ export const BUS_CAPS = {
   /** Status roster includes name origin for Claude sessions. */
   rosterNameChosen: "roster_name_chosen",
   selfRole: "self_role",
+  /**
+   * #5309: local stdio MCP connector relay over the authenticated bus.
+   * Negotiated above the legacy 16-cap ceiling (#3242), so older hubs and
+   * daemons never see `local_stdio_request` or `local_stdio_response`.
+   */
+  localStdioMcp: "local_stdio_mcp",
 } as const;
 /** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
 export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";

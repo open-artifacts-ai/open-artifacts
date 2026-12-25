@@ -7,6 +7,7 @@ export * from "./ids.ts";
 export * from "./kinds.ts";
 export * from "./leads.ts";
 export * from "./limits.ts";
+export * from "./local-stdio.ts";
 export * from "./meta.ts";
 export * from "./names.ts";
 export * from "./namespace.ts";

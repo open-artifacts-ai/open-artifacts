@@ -16,6 +16,9 @@ import {
   LINK_WHY_HEADER,
   LinkProofReasonSchema,
   LinkProofSchema,
+  type LocalStdioAdvertisedConnector,
+  type LocalStdioErrorCode,
+  type LocalStdioWireTool,
   semverGte,
 } from "@oa/bus-protocol";
 import {
@@ -191,6 +194,33 @@ export type BusHubRpc = {
   runVersionChanged(): Promise<void>;
   /** #2759: the member saved their prefs; tell their cap'd sockets when quiet hours end. */
   ownerAwayChanged(): Promise<void>;
+  /** #5309: fans out local stdio connector discovery to live capable machines of this member. */
+  listLocalStdioConnectors(timeoutMs?: number): Promise<{
+    machinesOnline: number;
+    connectors: Array<
+      LocalStdioAdvertisedConnector & {
+        machineId: string;
+        machineLabel: string;
+      }
+    >;
+  }>;
+  /** #5309: dispatches a local stdio list_tools or call_tool request to one authenticated machine. */
+  localStdioRequest(req: {
+    op: "list_tools" | "call_tool";
+    connectorId: string;
+    machineId?: string;
+    tool?: string;
+    argumentsJson?: string;
+    timeoutMs?: number;
+  }): Promise<{
+    ok: boolean;
+    machineId?: string;
+    machineLabel?: string;
+    tools?: LocalStdioWireTool[];
+    resultJson?: string;
+    errorCode?: LocalStdioErrorCode;
+    error?: string;
+  }>;
   /** #3108: the Codex session a proof-less tools/call came from, asked of this member's daemons; null when none vouches. */
   codexCallCheck(check: unknown): Promise<AgentIdentity | null>;
   codexVersionTarget(
