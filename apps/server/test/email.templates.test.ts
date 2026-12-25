@@ -48,7 +48,9 @@ function clean(m: { subject: string; text: string; html: string }) {
   expect(m.html).toContain("&amp;amp;");
   expect(m.html).toContain('src="https://app.example.com/email/logo@2x.png"');
   for (const href of m.html.matchAll(/href="([^"]*)"/g))
-    expect(href[1]).toMatch(/^https:\/\/app\.example\.com\//);
+    expect(href[1]).toMatch(
+      /^(?:https:\/\/app\.example\.com\/|https:\/\/docs\.open-artifacts\.com\/getting-started\/connect-your-agents#web-and-mobile-apps$)/,
+    );
 }
 
 describe("email templates", () => {
@@ -105,9 +107,18 @@ describe("email templates", () => {
       expect(part).toContain("https://app.example.com/mcp");
       expect(part).toContain(starterPrompt);
       expect(part).toContain(
-        "https://open-artifacts.com/docs/claude-and-chatgpt/",
+        "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps",
       );
     }
+    expect(m.html).toContain(
+      '<a href="https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps" target="_blank" class="oa-link" style="color:#1D45B8;text-decoration:underline;">Step-by-step guide</a>',
+    );
+    expect(m.html).not.toContain(
+      "Step-by-step guide: https://docs.open-artifacts.com/",
+    );
+    expect(m.text).toContain(
+      "Step-by-step guide: https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps",
+    );
     const g = inviteEmail({ ...common, guest: true });
     for (const part of [g.text, g.html]) {
       expect(part).not.toContain("llms.txt");

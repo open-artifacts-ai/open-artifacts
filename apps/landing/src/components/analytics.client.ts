@@ -24,7 +24,11 @@ export function observe(allowed: () => boolean) {
         "nav",
         "pricing",
       ],
-      ['.nav a[href^="/docs/"], .nav-home a[href^="/docs/"]', "nav", "docs"],
+      [
+        '.nav a[href^="https://docs.open-artifacts.com"], .nav-home a[href^="https://docs.open-artifacts.com"]',
+        "nav",
+        "docs",
+      ],
       ['.nav a[href="#get"], .nav [data-signup]', "nav", "get_started"],
       ['.nav-home a[href="#self-host"]', "nav", "self_host"],
       [".nav-home .login", "nav", "sign_in"],
@@ -33,7 +37,7 @@ export function observe(allowed: () => boolean) {
       ['.facts a[href="/pricing#self-host"]', "download", "self_host"],
       ['.facts a[href="/download/"]', "download", "download_desktop"],
       ["#get [data-signup], .x-close .btns .p", "closer", "get_started"],
-      ['footer a[href^="/docs/"]', "footer", "docs"],
+      ['footer a[href^="https://docs.open-artifacts.com"]', "footer", "docs"],
       ['footer a[href="/pricing"]', "footer", "pricing"],
     ] as const) {
       for (const link of document.querySelectorAll(selector)) {
@@ -47,29 +51,6 @@ export function observe(allowed: () => boolean) {
   if (path === "/" || path === "/pricing/") {
     observeDownloads(capture, path === "/");
     observePricing(capture, path === "/pricing/");
-  }
-  if (
-    path === "/docs/get-started/" ||
-    path === "/docs/desktop/" ||
-    path.startsWith("/docs/connectors/")
-  ) {
-    for (const link of document.querySelectorAll(
-      ".prose a[href]:not(.md-link a)",
-    )) {
-      link.addEventListener("click", () =>
-        capture("docs_cta_clicked", { page_path: path }),
-      );
-    }
-    document.addEventListener("copy", () => {
-      const selection = document.getSelection();
-      if (!selection || selection.isCollapsed) return;
-      const range = selection.getRangeAt(0);
-      const node = range.commonAncestorContainer;
-      const element = node instanceof Element ? node : node.parentElement;
-      if (element?.closest(".prose :is(pre, code, blockquote)")) {
-        capture("docs_snippet_copied", { page_path: path });
-      }
-    });
   }
 
   for (const video of document.querySelectorAll<HTMLVideoElement>(

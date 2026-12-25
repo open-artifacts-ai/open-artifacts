@@ -355,7 +355,9 @@ describe("landing sections", () => {
       )?.[0] ?? "";
     expect(nav).toContain('<a href="#pricing">Pricing</a>');
     expect(nav).toContain('<a href="#self-host">Self-host</a>');
-    expect(nav).toContain('<a href="/docs/get-started/">Docs</a>');
+    expect(nav).toContain(
+      '<a href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts">Docs</a>',
+    );
     expect(nav).toMatch(
       /<a class="gh" href="https:\/\/github\.com[^"]*">GitHub<\/a>/,
     );
@@ -622,23 +624,25 @@ describe("landing sections", () => {
       const visible = stripHtml(readFileSync(pricingPath, "utf8"));
       expect(visible, "../dist/pricing/index.html").not.toMatch(forbidden);
     }
-    for (const rel of [
-      "../dist/docs/mcp-tools.md",
-      "../dist/docs/security.md",
-      "../dist/docs/formats.md",
-      "../dist/docs/runtime-api.md",
+    const full = readFileSync(
+      fileURLToPath(new URL("../dist/llms-full.txt", import.meta.url)),
+      "utf8",
+    );
+    for (const heading of [
+      "# MCP tools",
+      "# Security model",
+      "# Formats",
+      "# Runtime API",
     ]) {
-      const raw = readFileSync(
-        fileURLToPath(new URL(rel, import.meta.url)),
-        "utf8",
-      );
+      const raw = full.split(`${heading}\n`)[1]?.split("\n---\n")[0] ?? "";
+      expect(raw.length, heading).toBeGreaterThan(0);
       // #5486 explicitly approved disclosing "Cloudflare Workers AI" in the
       // Security Model's Built-in AI ZDR sub-processor disclosure.
       const md =
-        rel === "../dist/docs/security.md"
+        heading === "# Security model"
           ? raw.replaceAll("Cloudflare Workers AI", "")
           : raw;
-      expect(md, rel).not.toMatch(forbidden);
+      expect(md, heading).not.toMatch(forbidden);
     }
     for (const plan of PLAN_LIST) {
       expect(`${plan.name} ${plan.blurb} ${plan.detail}`, plan.key).not.toMatch(

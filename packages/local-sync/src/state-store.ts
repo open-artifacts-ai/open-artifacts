@@ -10,16 +10,32 @@ import {
   realpathSync,
   type Stats,
 } from "node:fs";
-import { dirname, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { diskIdentity, isStrictlyInside } from "./path-utils.ts";
+import { diskIdentity, pathsOverlap } from "./path-utils.ts";
 import type { SyncFileKind } from "./safety.ts";
 import { mergeYjsUpdates } from "./yjs-doc-sync.ts";
 
 export type SyncedFileState = "synced" | "pending" | "offline" | "error";
 
+export class FolderPathOverlapError extends Error {
+  readonly code = "FOLDER_PATH_OVERLAP" as const;
+  constructor(
+    readonly candidatePath: string,
+    readonly existingPath: string,
+    readonly existingOrigin: string,
+    readonly existingFolderId: string,
+  ) {
+    super(
+      `This folder overlaps an existing synced folder (${existingPath}) bound to ${existingOrigin}.`,
+    );
+    this.name = "FolderPathOverlapError";
+  }
+}
+
 export interface SyncedFolderRecord {
   readonly rootId?: string | null;
+  readonly instanceId?: string | null;
   readonly folderId: string;
   readonly instanceOrigin: string;
   readonly remoteFolderId: string | null;
@@ -31,6 +47,7 @@ export interface SyncedFolderRecord {
 
 export interface AddFolderInput {
   folderId: string;
+  instanceId?: string | null;
   instanceOrigin: string;
   remoteFolderId?: string | null;
   rootPath: string;
@@ -124,6 +141,18 @@ export interface SyncStateStore {
   ): SyncedFolderRecord | null;
   /** Lists folders strictly scoped to a single `instanceOrigin` (`#4283` tenant isolation). */
   listFolders(instanceOrigin: string): SyncedFolderRecord[];
+  /** Lists folders explicitly bound to an `instanceId` (`#4283`). */
+  listFoldersByInstanceId(instanceId: string): SyncedFolderRecord[];
+  /** Backfills `instanceId` on an existing folder binding during single-to-multi migration. */
+  setFolderInstanceId(
+    instanceOrigin: string,
+    folderId: string,
+    instanceId: string,
+  ): void;
+  /** Counts pending/offline/error file sync records and queued doc edits for an instance. */
+  countPendingChanges(instanceOrigin: string): number;
+  /** Removes all folder & file sync metadata for an instance — NEVER touches local files. */
+  removeAllFoldersForInstance(instanceOrigin: string): number;
   /** Main-process startup/admin helper listing folders across all configured instances. */
   listAllFolders(): SyncedFolderRecord[];
   setFolderPaused(
@@ -146,10 +175,12 @@ export interface SyncStateStore {
 
 interface FolderRow {
   root_id: string | null;
+  instance_id: string | null;
   folder_id: string;
   instance_origin: string;
   remote_folder_id: string | null;
   root_path: string;
+  root_path_key: string;
   display_name: string;
   paused: number;
   created_at: number;
@@ -172,7 +203,7 @@ interface FileRow {
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 function normalizeInstanceOrigin(raw: string): string {
   let url: URL;
@@ -209,20 +240,46 @@ function isCaseInsensitivePlatform(platform: NodeJS.Platform): boolean {
   return platform === "darwin" || platform === "win32";
 }
 
+function isWindowsDriveRoot(path: string): boolean {
+  return /^[A-Za-z]:[\\/]+$/i.test(path);
+}
+
+function resolveWithExistingAncestor(trimmed: string): string {
+  const absolute = resolve(trimmed);
+  const existing = lstatOrNull(absolute);
+  if (existing) {
+    return realpathSync.native(absolute);
+  }
+  const missingSegments: string[] = [];
+  let cursor = absolute;
+  for (;;) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      return absolute;
+    }
+    missingSegments.unshift(basename(cursor));
+    cursor = parent;
+    if (lstatOrNull(cursor)) {
+      const realAncestor = realpathSync.native(cursor);
+      return join(realAncestor, ...missingSegments);
+    }
+  }
+}
+
 function normalizeRootPath(
   rawPath: string,
   platform: NodeJS.Platform,
 ): { rootPath: string; rootPathKey: string } {
   const trimmed = rawPath.trim();
   if (!trimmed) throw new Error("rootPath must not be empty");
-  let canonical: string;
-  const existing = lstatOrNull(trimmed);
-  if (existing) {
-    canonical = realpathSync.native(trimmed);
-  } else {
-    canonical = resolve(trimmed);
-  }
-  while (canonical.length > 1 && canonical.endsWith(sep)) {
+  let canonical = resolveWithExistingAncestor(trimmed);
+  while (
+    canonical.length > 1 &&
+    !isWindowsDriveRoot(canonical) &&
+    (canonical.endsWith(sep) ||
+      canonical.endsWith("/") ||
+      canonical.endsWith("\\"))
+  ) {
     canonical = canonical.slice(0, -1);
   }
   const rootPathKey = isCaseInsensitivePlatform(platform)
@@ -241,6 +298,7 @@ function normalizeRelPathKey(
 function rowToFolder(row: FolderRow): SyncedFolderRecord {
   return {
     folderId: row.folder_id,
+    instanceId: row.instance_id ?? null,
     instanceOrigin: row.instance_origin,
     remoteFolderId: row.remote_folder_id,
     rootPath: row.root_path,
@@ -471,6 +529,22 @@ export function openSyncStateStore(
         SELECT folder_id FROM synced_folders WHERE remote_folder_id IS NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_synced_folders_remote
         ON synced_folders(instance_origin, remote_folder_id) WHERE remote_folder_id IS NOT NULL;
+      PRAGMA user_version = 2;
+      COMMIT;`);
+  }
+  if (Number(version) < 3) {
+    db.exec("BEGIN IMMEDIATE");
+    if (
+      !db
+        .prepare("PRAGMA table_info(synced_folders)")
+        .all()
+        .some((c) => c.name === "instance_id")
+    ) {
+      db.exec("ALTER TABLE synced_folders ADD COLUMN instance_id TEXT");
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_synced_folders_instance_id
+        ON synced_folders(instance_id);
       PRAGMA user_version = ${SCHEMA_VERSION};
       COMMIT;`);
   }
@@ -487,8 +561,8 @@ export function openSyncStateStore(
 
   const insertFolderStmt = db.prepare(`
     INSERT INTO synced_folders (
-      folder_id, instance_origin, remote_folder_id, root_path, root_path_key, display_name, paused, created_at, root_id
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+      folder_id, instance_id, instance_origin, remote_folder_id, root_path, root_path_key, display_name, paused, created_at, root_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
   `);
   const getFolderStmt = db.prepare(
     "SELECT * FROM synced_folders WHERE instance_origin = ? AND folder_id = ?",
@@ -499,6 +573,31 @@ export function openSyncStateStore(
   const listOriginFoldersStmt = db.prepare(
     "SELECT * FROM synced_folders WHERE instance_origin = ? ORDER BY created_at ASC, folder_id ASC",
   );
+  const listByInstanceIdStmt = db.prepare(
+    "SELECT * FROM synced_folders WHERE instance_id = ? ORDER BY created_at ASC, folder_id ASC",
+  );
+  const setFolderInstanceIdStmt = db.prepare(
+    "UPDATE synced_folders SET instance_id = ? WHERE instance_origin = ? AND folder_id = ?",
+  );
+  const deleteAllOriginFoldersStmt = db.prepare(
+    "DELETE FROM synced_folders WHERE instance_origin = ?",
+  );
+  const countPendingFilesStmt = db.prepare(`
+    SELECT COUNT(*) AS count FROM synced_files sf
+    INNER JOIN synced_folders f ON f.folder_id = sf.folder_id
+    WHERE f.instance_origin = ? AND sf.sync_state IN ('pending', 'offline', 'error')
+  `);
+  const countPendingDocEditsStmt = db.prepare(`
+    SELECT COUNT(*) AS count FROM pending_doc_edits p
+    INNER JOIN synced_folders f ON f.folder_id = p.folder_id
+    WHERE f.instance_origin = ?
+      AND NOT EXISTS (
+        SELECT 1 FROM synced_files sf
+        WHERE sf.folder_id = p.folder_id
+          AND sf.artifact_id = p.artifact_id
+          AND sf.sync_state IN ('pending', 'offline', 'error')
+      )
+  `);
   const setPausedStmt = db.prepare(
     "UPDATE synced_folders SET paused = ? WHERE instance_origin = ? AND folder_id = ?",
   );
@@ -704,20 +803,25 @@ export function openSyncStateStore(
         input.rootPath,
         platform,
       );
-      for (const row of listAllFoldersStmt.all()) {
+      for (const row of listAllFoldersStmt.all() as unknown as FolderRow[]) {
         const other = String(row.root_path_key);
-        if (
-          isStrictlyInside(other, rootPathKey) ||
-          isStrictlyInside(rootPathKey, other)
-        )
-          throw new Error("This folder overlaps another synced folder.");
+        if (pathsOverlap(other, rootPathKey)) {
+          throw new FolderPathOverlapError(
+            rootPath,
+            row.root_path,
+            row.instance_origin,
+            row.folder_id,
+          );
+        }
       }
+      const instanceId = input.instanceId?.trim() || null;
       const remoteFolderId = input.remoteFolderId?.trim() || null;
       const createdAt = input.createdAt ?? Date.now();
       const stat = lstatOrNull(rootPath);
       const rootId = stat ? diskIdentity(stat) : null;
       insertFolderStmt.run(
         input.folderId,
+        instanceId,
         origin,
         remoteFolderId,
         rootPath,
@@ -729,6 +833,7 @@ export function openSyncStateStore(
       ensureWalHardened();
       return {
         folderId: input.folderId,
+        instanceId,
         instanceOrigin: origin,
         remoteFolderId,
         rootPath,
@@ -752,6 +857,42 @@ export function openSyncStateStore(
       const origin = normalizeInstanceOrigin(instanceOrigin);
       const rows = listOriginFoldersStmt.all(origin) as unknown as FolderRow[];
       return rows.map(rowToFolder);
+    },
+
+    listFoldersByInstanceId(instanceId: string): SyncedFolderRecord[] {
+      const rows = listByInstanceIdStmt.all(
+        instanceId,
+      ) as unknown as FolderRow[];
+      return rows.map(rowToFolder);
+    },
+
+    setFolderInstanceId(
+      instanceOrigin: string,
+      folderId: string,
+      instanceId: string,
+    ): void {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      requireFolder(origin, folderId);
+      setFolderInstanceIdStmt.run(instanceId, origin, folderId);
+      ensureWalHardened();
+    },
+
+    countPendingChanges(instanceOrigin: string): number {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      const fileRow = countPendingFilesStmt.get(origin) as
+        | { count: number }
+        | undefined;
+      const docRow = countPendingDocEditsStmt.get(origin) as
+        | { count: number }
+        | undefined;
+      return Number(fileRow?.count ?? 0) + Number(docRow?.count ?? 0);
+    },
+
+    removeAllFoldersForInstance(instanceOrigin: string): number {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      const res = deleteAllOriginFoldersStmt.run(origin);
+      ensureWalHardened();
+      return Number(res.changes ?? 0);
     },
 
     listAllFolders(): SyncedFolderRecord[] {
@@ -867,12 +1008,7 @@ export function openSyncStateStore(
       for (const row of listAllFoldersStmt.all()) {
         if (row.folder_id === folderId) continue;
         const other = String(row.root_path_key);
-        if (
-          other === rootPathKey ||
-          isStrictlyInside(other, rootPathKey) ||
-          isStrictlyInside(rootPathKey, other)
-        )
-          return false;
+        if (pathsOverlap(other, rootPathKey)) return false;
       }
       db.prepare(
         "UPDATE synced_folders SET root_path=?,root_path_key=? WHERE instance_origin=? AND folder_id=?",

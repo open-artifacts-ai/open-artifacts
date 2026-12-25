@@ -447,15 +447,15 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "upgrade guide copy",
     statements: {
-      "renderUpgradeTemplate [95e46389c3a9] export function renderUpgradeTemplate(): string { ret...": 1,
-      'renderUpgradeTemplate [ae5c1edf70b9] return `--- name: ${T("name")} description: "Open Art...': 1,
+      "renderUpgradeTemplate [faca37ffc1ce] export function renderUpgradeTemplate(): string { ret...": 1,
+      'renderUpgradeTemplate [0eca3d2ab54a] return `--- name: ${T("name")} description: "Open Art...': 1,
     },
   },
   "mcp/upgrade.generated.ts": {
     tag: "prose",
     reason: "generated upgrade guide copy",
     statements: {
-      "UPGRADE_TEMPLATE [0c2bc3ed7dfc] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
+      "UPGRADE_TEMPLATE [dd723504b2df] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
     },
   },
   "onboarding/untouched.ts": {

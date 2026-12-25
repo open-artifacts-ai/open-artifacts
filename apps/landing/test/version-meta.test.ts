@@ -11,11 +11,7 @@ const root = JSON.parse(
     "utf8",
   ),
 ) as { version: string };
-const pages = [
-  "index.html",
-  "docs/setup/index.html",
-  "docs/upgrade/index.html",
-];
+const pages = ["index.html", "download/index.html", "privacy/index.html"];
 
 describe("oa-version meta", () => {
   for (const page of pages)

@@ -11,10 +11,13 @@ const page = (p: string) =>
 const privacy = page("privacy");
 const terms = page("terms");
 const dpa = page("dpa");
-const security = readFileSync(
-  fileURLToPath(new URL("../dist/docs/security.md", import.meta.url)),
-  "utf8",
-);
+const security =
+  readFileSync(
+    fileURLToPath(new URL("../dist/llms-full.txt", import.meta.url)),
+    "utf8",
+  )
+    .split("# Security model\n")[1]
+    ?.split("\n---\n")[0] ?? "";
 const home = readFileSync(
   fileURLToPath(new URL("../dist/index.html", import.meta.url)),
   "utf8",

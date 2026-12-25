@@ -50,13 +50,13 @@ const { homeNav = false, loginHref, ...meta } = Astro.props;
           <nav aria-label="Site" class="nav-home">
             <a href="#pricing">Pricing</a>
             <a href="#self-host">Self-host</a>
-            <a href="/docs/get-started/">Docs</a>
+            <a href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts">Docs</a>
             {loginHref && <a class="login" href={loginHref}>Log in</a>}
             <a class="gh" href={REPO_URL}>GitHub</a>
           </nav>
         ) : (
           <nav aria-label="Site">
-            <a href="/docs/get-started/">Docs</a>
+            <a href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts">Docs</a>
             <a href="/llms.txt">llms.txt</a>
             <a href={REPO_URL}>GitHub</a>
           </nav>
@@ -70,7 +70,7 @@ const { homeNav = false, loginHref, ...meta } = Astro.props;
       <div class="wrap foot-row">
         <p>Open Artifacts. Open source, MIT licensed.</p>
         <nav aria-label="Footer">
-          <a href="/docs/get-started/">Docs</a>
+          <a href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts">Docs</a>
           <a href="/llms.txt">llms.txt</a>
           <a href={REPO_URL}>Source on GitHub</a>
           <a href="/privacy/">Privacy</a>

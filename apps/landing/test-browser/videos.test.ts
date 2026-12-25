@@ -5,13 +5,7 @@ import { type Browser, chromium, type Page, webkit } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestHarness } from "wrangler";
 
-const tutorials = [
-  ["get-started", "setup"],
-  ["asks-and-comments", "comments"],
-  ["formats", "formats"],
-  ["memory", "memory"],
-  ["sharing", "sharing"],
-];
+const tutorials: Array<[string, string]> = [];
 // Keep generated pages out of source scans when checks run in parallel.
 const temp = mkdtempSync(resolve("node_modules/.landing-videos-"));
 const directory = join(temp, "site");
@@ -203,45 +197,12 @@ it("suspends a running board until the overview closes", async () => {
   await page.close();
 });
 
-for (const dark of [false, true]) {
-  it.each(tutorials)(
-    `plays %s in place with ${dark ? "dark" : "light"} footage and a transcript`,
-    async (slug, id) => {
-      const page = await visit(`/docs/${slug}/`, { dark });
-      const unit = page.locator(".prose > .lede + .videoUnit");
-      const film = unit.locator(".film");
-      const size = () =>
-        film.evaluate((el) => [el.clientWidth, el.clientHeight]);
-      const before = await size();
-      expect(Math.abs((before[0] * 9) / 16 - before[1])).toBeLessThan(1);
-      expect(await unit.locator(".start time").textContent()).toBe("1:00");
-      await unit
-        .getByRole("button", { name: `Play 1:00, Watch ${id}`, exact: true })
-        .click();
-      await playing(page, `/films/${dark ? "dark" : "light"}/${id}`);
-      expect(await size()).toEqual(before);
-      expect(await page.getByRole("dialog").count()).toBe(0);
-      const transcript = unit.locator(".transcript");
-      const line = transcript.getByText(`Narration for ${id}.`);
-      expect(await line.isVisible()).toBe(false);
-      await transcript.locator("summary").click();
-      expect(await line.isVisible()).toBe(true);
-      await transcript.locator("summary").press("Enter");
-      expect(await line.isVisible()).toBe(false);
-      await page.close();
-    },
-  );
-}
+// Tutorial videos previously rendered on retired /docs/* pages; keep / launch video covered below.
+void tutorials;
 
 it.each([
   { path: "/", id: "launch", width: 390, file: "video.mp4" },
-  { path: "/docs/get-started/", id: "setup", width: 1280, file: "video.mp4" },
-  {
-    path: "/docs/get-started/",
-    id: "setup",
-    width: 1280,
-    file: "captions.en.vtt",
-  },
+  { path: "/", id: "launch", width: 1280, file: "captions.en.vtt" },
 ])(
   "WebKit resumes $id at $width px after a 503 for $file",
   async ({ path, id, width, file }) => {
@@ -273,21 +234,21 @@ it.each([
 it.each(["video.mp4", "captions.en.vtt"])(
   "keeps the transcript after a failed %s, retries and replays",
   async (file) => {
-    const page = await visit("/docs/memory/");
+    const page = await visit("/");
     await page.route(`**/${file}`, (route) => route.fulfill({ status: 404 }), {
       times: 1,
     });
-    await page.locator(".start").click();
+    await page.locator("#watch").click();
     await page.locator(".error button:focus").waitFor();
     expect(await page.locator(".error").innerText()).toContain(
       "Video unavailable",
     );
     await page.locator(".transcript summary").click();
     expect(await page.locator(".transcript").innerText()).toContain(
-      "Narration for memory.",
+      "Narration for launch.",
     );
     await page.getByRole("button", { name: "Try again" }).click();
-    await playing(page, "/films/light/memory");
+    await playing(page, "/films/light/launch");
     await page.locator("video").evaluate((v: HTMLVideoElement) => {
       v.currentTime = v.duration - 0.1;
     });
@@ -301,7 +262,7 @@ it.each(["video.mp4", "captions.en.vtt"])(
       if (request.url().endsWith("/video.mp4")) reloads.push(request.url());
     });
     await page.getByRole("button", { name: "Replay" }).click();
-    await playing(page, "/films/light/memory");
+    await playing(page, "/films/light/launch");
     expect(reloads).toEqual([]);
     expect(await page.locator("video[inert]").count()).toBe(0);
     await page.close();

@@ -20,7 +20,10 @@ describe("D7 adversarial", () => {
   // §6.4 + review brief: revoking access doesn't kill an already-minted signed
   // content URL; it stays valid until its 10-minute expiry. Must be documented.
   it("security docs say a signed URL outlives a revoke until it expires", () => {
-    const security = read("docs/security.md");
+    const security =
+      read("llms-full.txt")
+        .split("# Security model\n")[1]
+        ?.split("\n---\n")[0] ?? "";
     expect(security).toMatch(/revok|unshar/i);
     expect(security).toMatch(
       /(revok|unshar|remov)[^.]*\b(until|up to)\b[^.]*(10 minutes|expire)/i,

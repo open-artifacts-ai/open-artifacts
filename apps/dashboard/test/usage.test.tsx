@@ -329,7 +329,9 @@ describe("usage CPU card", () => {
         screen
           .getByRole("link", { name: /Compare plans/ })
           .getAttribute("href"),
-      ).toBe("https://open-artifacts.com/docs/self-hosting-costs/");
+      ).toBe(
+        "https://docs.open-artifacts.com/technical-details/self-hosting-run-it#costs",
+      );
       cleanup();
     }
   });

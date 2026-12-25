@@ -4,6 +4,7 @@ import {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
   normalizeInstanceOrigin,
+  validateCanonicalInstanceOrigin,
 } from "./origins.ts";
 import { QuickCapturePayloadSchema } from "./quick-capture.ts";
 
@@ -106,6 +107,20 @@ export const DESKTOP_IPC_CHANNELS = [
   "capture:open-quick-capture",
   "capture:list-folders",
   "capture:quick-save",
+  "instances:list",
+  "instances:add",
+  "instances:switch",
+  "instances:open-window",
+  "instances:sign-out",
+  "instances:remove",
+  "instances:get-connector-grants",
+  "instances:set-connector-grants",
+  "instances:list-folders",
+  "instances:pick-and-add-folder",
+  "instances:remove-folder",
+  "instances:pause-folder",
+  "instances:resume-folder",
+  "instances:retry-folder",
   "window:minimize",
   "window:maximize",
   "window:close",
@@ -138,6 +153,21 @@ const TabIdPayload = z
   .strict();
 const FolderIdPayload = z
   .object({ folderId: z.string().regex(OPAQUE_ID_RE) })
+  .strict();
+const InstanceIdPayload = z
+  .object({ instanceId: z.string().regex(OPAQUE_ID_RE) })
+  .strict();
+const InstanceFolderPayload = z
+  .object({
+    instanceId: z.string().regex(OPAQUE_ID_RE),
+    folderId: z.string().regex(OPAQUE_ID_RE),
+  })
+  .strict();
+const ConnectorGrantsSetPayload = z
+  .object({
+    connectorId: z.enum(CONNECTOR_IDS).exclude(["chatgpt", "gemini"]),
+    instanceIds: z.array(z.string().regex(OPAQUE_ID_RE)).max(128),
+  })
   .strict();
 const ConnectorConnectPayload = z
   .object({ connectorId: z.enum(CONNECTOR_IDS).exclude(["chatgpt", "gemini"]) })
@@ -268,6 +298,38 @@ function authStartPayloadSchema(allowDevHttp: boolean) {
     });
 }
 
+function instanceAddPayloadSchema(allowDevHttp: boolean) {
+  return z
+    .object({
+      origin: z.string().min(1).max(2048),
+      label: z.string().trim().min(1).max(64).optional(),
+      setActive: z.boolean().optional(),
+    })
+    .strict()
+    .transform((data, ctx) => {
+      try {
+        const origin = validateCanonicalInstanceOrigin(data.origin, {
+          allowDevHttp,
+          allowBareHost: true,
+        });
+        return {
+          origin,
+          ...(data.label !== undefined ? { label: data.label } : {}),
+          ...(data.setActive !== undefined
+            ? { setActive: data.setActive }
+            : {}),
+        };
+      } catch (err) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            err instanceof Error ? err.message : "Invalid instance origin",
+        });
+        return z.NEVER;
+      }
+    });
+}
+
 /**
  * Validates an incoming Chrome -> Main IPC request against the strict channel allowlist,
  * pinned `app://desktop` main-frame sender check, and payload schema. Throws `IpcValidationError` on violation.
@@ -321,6 +383,7 @@ function schemaForChannel(
     case "app:restart-to-update":
     case "capture:open-quick-capture":
     case "capture:list-folders":
+    case "instances:list":
     case "window:minimize":
     case "window:maximize":
     case "window:close":
@@ -400,5 +463,23 @@ function schemaForChannel(
       return ViewVisiblePayload;
     case "capture:quick-save":
       return QuickCapturePayloadSchema;
+    case "instances:add":
+      return instanceAddPayloadSchema(allowDevHttp);
+    case "instances:switch":
+    case "instances:open-window":
+    case "instances:sign-out":
+    case "instances:remove":
+    case "instances:list-folders":
+    case "instances:pick-and-add-folder":
+      return InstanceIdPayload;
+    case "instances:get-connector-grants":
+      return ConnectorDocsPayload;
+    case "instances:set-connector-grants":
+      return ConnectorGrantsSetPayload;
+    case "instances:remove-folder":
+    case "instances:pause-folder":
+    case "instances:resume-folder":
+    case "instances:retry-folder":
+      return InstanceFolderPayload;
   }
 }
