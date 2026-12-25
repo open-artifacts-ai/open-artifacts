@@ -168,7 +168,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
-      "asks.human_create": false,
     });
   });
 });
@@ -769,7 +768,6 @@ describe("GET /api/v1/me flags payload", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
-      "asks.human_create": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

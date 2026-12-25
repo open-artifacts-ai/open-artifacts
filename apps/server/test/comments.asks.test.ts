@@ -580,7 +580,7 @@ describe("asks", () => {
     await rejects({}, []);
   });
 
-  it("an ask needs a logged-in asker; REST asks fail closed (404) when asks.human_create is off", async () => {
+  it("an ask needs a logged-in asker; the REST bodies refuse an ask field", async () => {
     const s = await setup({ visibility: "public" });
     const guest: CommentWho = {
       kind: "guest",
@@ -601,11 +601,11 @@ describe("asks", () => {
         { moderator: true },
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
-    // With asks.human_create off (default), REST ask creation fails closed (404).
+    // A browser/cookie session cannot create an ask card: the REST body's ask is refused.
     const r = await post(s.id, owner, {
       ask: { question: "q", options: OPTS, to: [{ key: viewer.userId }] },
     });
-    expect(r.status).toBe(404);
+    expect(r.status).toBe(400);
   });
 
   it("keeps the ask on edit, and deleting the comment deletes its ask and targets", async () => {
@@ -3008,26 +3008,22 @@ describe("people ask (#2381 S7)", () => {
     expect(found).not.toHaveProperty("recordedAt");
   });
 
-  it("refuses retired personAsk (400) and fails closed (404) on REST ask when asks.human_create is off, while agent path still works (#2666)", async () => {
+  it("refuses a browser ask on POST /comments and /commentReplies, while the agent path still creates one", async () => {
     const s = await setup();
-    // The retired `personAsk` shape is always refused (400), never silently dropped.
-    expect(
-      (
-        await post(s.id, owner, {
-          personAsk: { options: ["First", "Second"], decider: "me" },
-        })
-      ).status,
-    ).toBe(400);
-    // With asks.human_create off (default), REST `ask` fails closed (404).
-    const flagOffRes = await post(s.id, owner, {
-      ask: {
-        question: "Which?",
-        options: OPTS,
-        to: [{ key: viewer.userId }],
+    // The old browser `personAsk` shape and the raw `ask` shape are both refused, never silently dropped.
+    for (const extra of [
+      { personAsk: { options: ["First", "Second"], decider: "me" } },
+      {
+        ask: {
+          question: "Which?",
+          options: OPTS,
+          to: [{ key: viewer.userId }],
+        },
       },
-    });
-    expect(flagOffRes.status).toBe(404);
-    // A reply still refuses retired `personAsk`.
+    ]) {
+      expect((await post(s.id, owner, extra)).status).toBe(400);
+    }
+    // A reply can't carry one either.
     const plain = (await (await post(s.id, owner, {})).json()) as Thread;
     const reply = await api(
       app,

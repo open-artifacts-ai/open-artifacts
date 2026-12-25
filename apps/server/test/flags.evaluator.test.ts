@@ -116,7 +116,6 @@ describe("evaluateSnapshot (#3947)", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
-      "asks.human_create": false,
     });
   });
 
