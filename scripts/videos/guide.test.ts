@@ -15,14 +15,16 @@ describe("offline Get started guide renderer", () => {
     expect(html).not.toContain("<!-- Tutorial 1 video");
   });
 
-  it("escapes raw HTML and strips untrusted link protocols", () => {
+  it("escapes raw HTML and strips untrusted or protocol-relative link URLs", () => {
     const html = renderGuideHtml(
-      "---\ntitle: Demo <script>\n---\n\n[Click](javascript:alert(1)) **bold** `<tag>`",
+      "---\ntitle: Demo <script>\n---\n\n[Click](javascript:alert(1)) [Evil](//evil.example/phish) **bold** `<tag>`",
     );
     expect(html).toContain("Demo &lt;script&gt;");
     expect(html).toContain('<a href="#">Click</a>');
+    expect(html).toContain('<a href="#">Evil</a>');
     expect(html).toContain("<strong>bold</strong>");
     expect(html).toContain("<code>&lt;tag&gt;</code>");
     expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("evil.example");
   });
 });

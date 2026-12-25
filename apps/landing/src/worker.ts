@@ -15,11 +15,19 @@ export interface VideoR2Object {
   body?: ReadableStream<Uint8Array> | null;
 }
 
+export interface VideoR2Conditional {
+  etagMatches?: string;
+  etagDoesNotMatch?: string;
+}
+
 export interface VideoR2Bucket {
   head(key: string): Promise<VideoR2Object | null>;
   get(
     key: string,
-    options?: { range?: { offset?: number; length?: number; suffix?: number } },
+    options?: {
+      range?: { offset?: number; length?: number; suffix?: number };
+      onlyIf?: VideoR2Conditional;
+    },
   ): Promise<VideoR2Object | null>;
 }
 
@@ -141,13 +149,43 @@ function mediaHeaders(
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Cross-Origin-Resource-Policy": "same-site",
+    Vary: "Origin",
   });
   if (etag) headers.set("ETag", etag);
   if (request.headers.get("Origin") === DOCS_ORIGIN) {
     headers.set("Access-Control-Allow-Origin", DOCS_ORIGIN);
-    headers.set("Vary", "Origin");
   }
   return headers;
+}
+
+function rawEtag(
+  obj: Pick<VideoR2Object, "etag" | "httpEtag">,
+): string | undefined {
+  const raw = obj.etag ?? obj.httpEtag;
+  if (!raw) return undefined;
+  return raw.trim().replace(/^W\//, "").replace(/^"|"$/g, "") || undefined;
+}
+
+function isR2RangeError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes("(10039)") ||
+    /\b10039\b/.test(message) ||
+    /range\s+not\s+satisfiable/i.test(message)
+  );
+}
+
+function matchesIfRange(header: string, etag?: string): boolean {
+  if (!etag) return false;
+  const trimmed = header.trim();
+  // RFC 9110 §13.1.5 requires strong comparison; weak ETags never match If-Range.
+  if (!trimmed || trimmed.startsWith("W/") || etag.trim().startsWith("W/")) {
+    return false;
+  }
+  const normalizedTarget = etag.trim().startsWith('"')
+    ? etag.trim()
+    : `"${etag.trim()}"`;
+  return trimmed === normalizedTarget;
 }
 
 function matchesIfNoneMatch(header: string | null, etag?: string): boolean {
@@ -182,12 +220,14 @@ export async function handleVideoRequest(
   if (request.method === "HEAD") {
     const head = await bucket.head(key);
     if (!head) return errorResponse(404);
-    const headers = mediaHeaders(
-      request,
-      key,
-      contentType,
-      head.httpEtag ?? head.etag,
-    );
+    const etag = head.httpEtag ?? head.etag;
+    if (matchesIfNoneMatch(request.headers.get("If-None-Match"), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: mediaHeaders(request, key, contentType, etag),
+      });
+    }
+    const headers = mediaHeaders(request, key, contentType, etag);
     headers.set("Content-Length", String(head.size));
     return new Response(null, { status: 200, headers });
   }
@@ -196,30 +236,63 @@ export async function handleVideoRequest(
   if (rangeHeader !== null) {
     const head = await bucket.head(key);
     if (!head) return errorResponse(404);
-    const parsed = parseByteRange(rangeHeader, head.size);
-    if (!parsed.ok) {
-      return errorResponse(416, {
-        "Accept-Ranges": "bytes",
-        "Content-Range": `bytes */${head.size}`,
-      });
+    const headEtag = head.httpEtag ?? head.etag;
+    const ifRange = request.headers.get("If-Range");
+    const rangeAllowed = ifRange === null || matchesIfRange(ifRange, headEtag);
+
+    if (rangeAllowed) {
+      const parsed = parseByteRange(rangeHeader, head.size);
+      if (!parsed.ok) {
+        return errorResponse(416, {
+          "Accept-Ranges": "bytes",
+          "Content-Range": `bytes */${head.size}`,
+        });
+      }
+      const length = parsed.end - parsed.start + 1;
+      const expectedEtag = rawEtag(head);
+      let obj: VideoR2Object | null;
+      try {
+        obj = await bucket.get(key, {
+          range: { offset: parsed.start, length },
+          ...(expectedEtag ? { onlyIf: { etagMatches: expectedEtag } } : {}),
+        });
+      } catch (error) {
+        if (isR2RangeError(error)) {
+          const latest = await bucket.head(key);
+          const total = latest?.size ?? head.size;
+          return errorResponse(416, {
+            "Accept-Ranges": "bytes",
+            "Content-Range": `bytes */${total}`,
+          });
+        }
+        throw error;
+      }
+      if (!obj) return errorResponse(404);
+
+      const objEtag = rawEtag(obj);
+      const drifted =
+        !obj.body ||
+        obj.size !== head.size ||
+        (expectedEtag !== undefined &&
+          objEtag !== undefined &&
+          objEtag !== expectedEtag);
+      if (drifted) {
+        await obj.body?.cancel();
+      } else {
+        const headers = mediaHeaders(
+          request,
+          key,
+          contentType,
+          obj.httpEtag ?? obj.etag ?? headEtag,
+        );
+        headers.set("Content-Length", String(length));
+        headers.set(
+          "Content-Range",
+          `bytes ${parsed.start}-${parsed.end}/${head.size}`,
+        );
+        return new Response(obj.body, { status: 206, headers });
+      }
     }
-    const length = parsed.end - parsed.start + 1;
-    const obj = await bucket.get(key, {
-      range: { offset: parsed.start, length },
-    });
-    if (!obj?.body) return errorResponse(404);
-    const headers = mediaHeaders(
-      request,
-      key,
-      contentType,
-      obj.httpEtag ?? obj.etag ?? head.httpEtag ?? head.etag,
-    );
-    headers.set("Content-Length", String(length));
-    headers.set(
-      "Content-Range",
-      `bytes ${parsed.start}-${parsed.end}/${head.size}`,
-    );
-    return new Response(obj.body, { status: 206, headers });
   }
 
   const obj = await bucket.get(key);

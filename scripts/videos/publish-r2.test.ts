@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  MAX_PREFIX_LENGTH,
   parsePublishArgs,
   planR2Uploads,
   publishToR2,
@@ -141,7 +142,11 @@ describe("publish-r2", () => {
     );
     expect(live.uploaded).toBe(4);
     expect(runner).toHaveBeenCalledTimes(4);
-    expect(runner).toHaveBeenNthCalledWith(1, "wrangler", [
+    expect(runner).toHaveBeenNthCalledWith(1, "pnpm", [
+      "--filter",
+      "@oa/landing",
+      "exec",
+      "wrangler",
       "r2",
       "object",
       "put",
@@ -154,7 +159,11 @@ describe("publish-r2", () => {
       "public, max-age=31536000, immutable",
       "--remote",
     ]);
-    expect(runner).toHaveBeenNthCalledWith(3, "wrangler", [
+    expect(runner).toHaveBeenNthCalledWith(3, "pnpm", [
+      "--filter",
+      "@oa/landing",
+      "exec",
+      "wrangler",
       "r2",
       "object",
       "put",
@@ -170,9 +179,20 @@ describe("publish-r2", () => {
   });
 
   it("rejects unsafe prefixes, invalid bucket names, empty manifests, and missing assets", () => {
-    for (const bad of ["", "..", "v1/../x", "UPPER", "v1?a=1", "v1/.."]) {
+    for (const bad of [
+      "",
+      "..",
+      "v1/../x",
+      "UPPER",
+      "v1?a=1",
+      "v1/..",
+      "a".repeat(MAX_PREFIX_LENGTH + 1),
+    ]) {
       expect(() => validatePrefix(bad), bad).toThrow(/Invalid R2 key prefix/);
     }
+    expect(validatePrefix("a".repeat(MAX_PREFIX_LENGTH))).toBe(
+      "a".repeat(MAX_PREFIX_LENGTH),
+    );
     for (const bad of ["", "AB", "bad_bucket", "-leading", "a"]) {
       expect(() => validateBucket(bad), bad).toThrow(/Invalid R2 bucket name/);
     }

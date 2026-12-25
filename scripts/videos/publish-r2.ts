@@ -33,6 +33,7 @@ export type PublishOptions = {
 
 export type CommandRunner = (command: string, args: string[]) => void;
 
+export const MAX_PREFIX_LENGTH = 180;
 const PREFIX_RE = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*$/;
 const BUCKET_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
@@ -61,9 +62,14 @@ const VALID_FILM_IDS: ReadonlySet<string> = new Set(filmIds);
 
 export function validatePrefix(raw: string): string {
   const prefix = raw.trim().replace(/^\/+|\/+$/g, "");
-  if (!prefix || prefix.includes("..") || !PREFIX_RE.test(prefix)) {
+  if (
+    !prefix ||
+    prefix.length > MAX_PREFIX_LENGTH ||
+    prefix.includes("..") ||
+    !PREFIX_RE.test(prefix)
+  ) {
     throw new Error(
-      `Invalid R2 key prefix "${raw}". Use lowercase path segments like "v1" or "v1/launch".`,
+      `Invalid R2 key prefix "${raw}". Use lowercase path segments (at most ${MAX_PREFIX_LENGTH} chars) like "v1" or "v1/launch".`,
     );
   }
   return prefix;
@@ -214,6 +220,23 @@ export function wranglerPutArgs(
   return args;
 }
 
+export function wranglerPutCommand(
+  bucket: string,
+  item: R2UploadItem,
+  remote: boolean,
+): { command: string; args: string[] } {
+  return {
+    command: "pnpm",
+    args: [
+      "--filter",
+      "@oa/landing",
+      "exec",
+      "wrangler",
+      ...wranglerPutArgs(bucket, item, remote),
+    ],
+  };
+}
+
 export function publishToR2(
   options: Pick<
     PublishOptions,
@@ -231,7 +254,12 @@ export function publishToR2(
   let uploaded = 0;
   if (!options.dryRun) {
     for (const item of plan.uploads) {
-      runner("wrangler", wranglerPutArgs(bucket, item, options.remote));
+      const { command, args } = wranglerPutCommand(
+        bucket,
+        item,
+        options.remote,
+      );
+      runner(command, args);
       uploaded++;
     }
   }

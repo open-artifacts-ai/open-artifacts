@@ -25,7 +25,9 @@ function renderInline(text: string): string {
     const index = match.index ?? 0;
     out += escapeHtml(text.slice(last, index));
     if (match[1] !== undefined && match[2] !== undefined) {
-      const href = /^(?:\/|https?:\/\/|#)/.test(match[2]) ? match[2] : "#";
+      const href = /^(?:\/(?!\/)|https?:\/\/|#)/.test(match[2])
+        ? match[2]
+        : "#";
       out += `<a href="${escapeHtml(href)}">${escapeHtml(match[1])}</a>`;
     } else if (match[3] !== undefined) {
       out += `<strong>${escapeHtml(match[3])}</strong>`;

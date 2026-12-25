@@ -40,10 +40,25 @@ function createMemoryBucket(
       const offset = options?.range?.offset ?? 0;
       const length = options?.range?.length ?? entry.bytes.byteLength - offset;
       const slice = entry.bytes.subarray(offset, offset + length);
+      const etag = entry.etag ?? `"etag-${key}"`;
+      const raw = etag.replace(/^W\//, "").replace(/^"|"$/g, "");
+      if (
+        options?.onlyIf?.etagMatches &&
+        options.onlyIf.etagMatches !== raw &&
+        options.onlyIf.etagMatches !== etag
+      ) {
+        return {
+          key,
+          size: entry.bytes.byteLength,
+          etag: raw,
+          httpEtag: etag,
+        };
+      }
       return {
         key,
         size: entry.bytes.byteLength,
-        httpEtag: entry.etag ?? `"etag-${key}"`,
+        etag: raw,
+        httpEtag: etag,
         body: streamFromBytes(slice, () => {
           state.cancels++;
         }),
@@ -210,6 +225,8 @@ describe("landing worker /videos/* route", () => {
       expect(res.headers.get("cross-origin-resource-policy"), path).toBe(
         "same-site",
       );
+      expect(res.headers.get("vary"), path).toBe("Origin");
+      expect(res.headers.get("access-control-allow-origin"), path).toBeNull();
       expect((await res.arrayBuffer()).byteLength, path).toBe(size);
     }
   });
@@ -360,6 +377,16 @@ describe("landing worker /videos/* route", () => {
       env,
     );
     expect(otherOrigin.headers.get("access-control-allow-origin")).toBeNull();
+    expect(otherOrigin.headers.get("vary")).toBe("Origin");
+
+    const noOrigin = await worker.fetch(
+      new Request(
+        "https://open-artifacts.com/videos/v1/light/setup/captions.en.vtt",
+      ),
+      env,
+    );
+    expect(noOrigin.headers.get("access-control-allow-origin")).toBeNull();
+    expect(noOrigin.headers.get("vary")).toBe("Origin");
 
     const home = await worker.fetch(
       new Request("https://open-artifacts.com/"),
@@ -368,5 +395,174 @@ describe("landing worker /videos/* route", () => {
     expect(home.status).toBe(200);
     expect(await home.text()).toBe("home");
     expect(assetFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("evaluates If-None-Match on HEAD and If-Range on 206 range requests", async () => {
+    const mp4 = enc("0123456789abcdef");
+    const { bucket } = createMemoryBucket({
+      "v1/light/launch/video.mp4": { bytes: mp4, etag: '"mp4-v1"' },
+    });
+    const env: LandingWorkerEnv = { VIDEOS_BUCKET: bucket };
+    const url = "https://open-artifacts.com/videos/v1/light/launch/video.mp4";
+
+    const headNotModified = await worker.fetch(
+      new Request(url, {
+        method: "HEAD",
+        headers: { "If-None-Match": '"mp4-v1"' },
+      }),
+      env,
+    );
+    expect(headNotModified.status).toBe(304);
+    expect(headNotModified.headers.get("etag")).toBe('"mp4-v1"');
+    expect(headNotModified.headers.get("vary")).toBe("Origin");
+
+    const headChanged = await worker.fetch(
+      new Request(url, {
+        method: "HEAD",
+        headers: { "If-None-Match": '"mp4-old"' },
+      }),
+      env,
+    );
+    expect(headChanged.status).toBe(200);
+    expect(headChanged.headers.get("content-length")).toBe("16");
+
+    const matchingIfRange = await worker.fetch(
+      new Request(url, {
+        headers: { Range: "bytes=0-3", "If-Range": '"mp4-v1"' },
+      }),
+      env,
+    );
+    expect(matchingIfRange.status).toBe(206);
+    expect(matchingIfRange.headers.get("content-range")).toBe("bytes 0-3/16");
+    expect(await matchingIfRange.text()).toBe("0123");
+
+    const mismatchedIfRange = await worker.fetch(
+      new Request(url, {
+        headers: { Range: "bytes=0-3", "If-Range": '"mp4-old"' },
+      }),
+      env,
+    );
+    expect(mismatchedIfRange.status).toBe(200);
+    expect(mismatchedIfRange.headers.get("content-range")).toBeNull();
+    expect(await mismatchedIfRange.text()).toBe("0123456789abcdef");
+
+    const weakIfRange = await worker.fetch(
+      new Request(url, {
+        headers: { Range: "bytes=0-3", "If-Range": 'W/"mp4-v1"' },
+      }),
+      env,
+    );
+    expect(weakIfRange.status).toBe(200);
+    expect(await weakIfRange.text()).toBe("0123456789abcdef");
+  });
+
+  it("guards 206 against ETag/size TOCTOU drift and cancels drifted streams", async () => {
+    const v1 = enc("0123456789abcdef");
+    const v2 = enc("ABCDEFGHIJKLMNOPQRST");
+    let driftedCancels = 0;
+    const seenOnlyIf: Array<string | undefined> = [];
+
+    // Case 1: real R2 returns no body when onlyIf.etagMatches fails after overwrite.
+    let calls = 0;
+    const onlyIfBucket: VideoR2Bucket = {
+      async head(key) {
+        return { key, size: v1.byteLength, etag: "v1", httpEtag: '"v1"' };
+      },
+      async get(key, options) {
+        calls++;
+        seenOnlyIf.push(options?.onlyIf?.etagMatches);
+        if (options?.range) {
+          return { key, size: v2.byteLength, etag: "v2", httpEtag: '"v2"' };
+        }
+        return {
+          key,
+          size: v2.byteLength,
+          etag: "v2",
+          httpEtag: '"v2"',
+          body: streamFromBytes(v2),
+        };
+      },
+    };
+    const res1 = await worker.fetch(
+      new Request(
+        "https://open-artifacts.com/videos/v1/light/launch/video.mp4",
+        { headers: { Range: "bytes=0-3" } },
+      ),
+      { VIDEOS_BUCKET: onlyIfBucket },
+    );
+    expect(seenOnlyIf[0]).toBe("v1");
+    expect(calls).toBe(2);
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get("etag")).toBe('"v2"');
+    expect(res1.headers.get("content-length")).toBe(String(v2.byteLength));
+    expect(await res1.text()).toBe("ABCDEFGHIJKLMNOPQRST");
+
+    // Case 2: provider ignores onlyIf and returns a drifted body -> cancel & fallback to 200.
+    const driftBucket: VideoR2Bucket = {
+      async head(key) {
+        return { key, size: v1.byteLength, etag: "v1", httpEtag: '"v1"' };
+      },
+      async get(key, options) {
+        if (options?.range) {
+          return {
+            key,
+            size: v2.byteLength,
+            etag: "v2",
+            httpEtag: '"v2"',
+            body: streamFromBytes(v2.subarray(0, 4), () => {
+              driftedCancels++;
+            }),
+          };
+        }
+        return {
+          key,
+          size: v2.byteLength,
+          etag: "v2",
+          httpEtag: '"v2"',
+          body: streamFromBytes(v2),
+        };
+      },
+    };
+    const res2 = await worker.fetch(
+      new Request(
+        "https://open-artifacts.com/videos/v1/light/launch/video.mp4",
+        { headers: { Range: "bytes=0-3" } },
+      ),
+      { VIDEOS_BUCKET: driftBucket },
+    );
+    expect(driftedCancels).toBe(1);
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get("etag")).toBe('"v2"');
+    expect(await res2.text()).toBe("ABCDEFGHIJKLMNOPQRST");
+  });
+
+  it("converts R2 (10039) range errors into 416 Range Not Satisfiable", async () => {
+    let headCount = 0;
+    const shrunkBucket: VideoR2Bucket = {
+      async head(key) {
+        headCount++;
+        // First head sees 16 bytes; second head after 10039 sees shrunk 4-byte object.
+        return {
+          key,
+          size: headCount === 1 ? 16 : 4,
+          etag: headCount === 1 ? "v1" : "v2",
+          httpEtag: headCount === 1 ? '"v1"' : '"v2"',
+        };
+      },
+      async get() {
+        throw new Error("The requested range is not satisfiable (10039)");
+      },
+    };
+
+    const res = await worker.fetch(
+      new Request(
+        "https://open-artifacts.com/videos/v1/light/launch/video.mp4",
+        { headers: { Range: "bytes=8-15" } },
+      ),
+      { VIDEOS_BUCKET: shrunkBucket },
+    );
+    expect(res.status).toBe(416);
+    expect(res.headers.get("content-range")).toBe("bytes */4");
+    expect(res.headers.get("accept-ranges")).toBe("bytes");
   });
 });
