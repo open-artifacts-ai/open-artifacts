@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.655.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.2...v0.655.0) (2026-12-25)
+
+
+### Features
+
+* **auth:** add opt-in directory reviewer sandbox sign-in and workspace seeder ([#5661](https://github.com/open-artifacts-ai/open-artifacts/issues/5661)) ([#5882](https://github.com/open-artifacts-ai/open-artifacts/issues/5882)) ([1fbcfeb](https://github.com/open-artifacts-ai/open-artifacts/commit/1fbcfeb997e78f690095e2441c9d29f130823a6b))
+
 ## [0.654.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.1...v0.654.2) (2026-12-25)
 
 
