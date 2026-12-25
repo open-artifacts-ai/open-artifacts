@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.661.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.660.0...v0.661.0) (2026-12-25)
+
+
+### Features
+
+* **onboarding:** Desktop-first onboarding behind onboarding.desktop_first ([#5851](https://github.com/open-artifacts-ai/open-artifacts/issues/5851)) ([#5898](https://github.com/open-artifacts-ai/open-artifacts/issues/5898)) ([fb50464](https://github.com/open-artifacts-ai/open-artifacts/commit/fb50464c7d08e6c49e7a7f0a7671e54928520248))
+
+
+### Bug Fixes
+
+* **server:** defer heavy top-level Worker startup work to fix code 10021 ([#5899](https://github.com/open-artifacts-ai/open-artifacts/issues/5899)) ([#5904](https://github.com/open-artifacts-ai/open-artifacts/issues/5904)) ([b7b50ea](https://github.com/open-artifacts-ai/open-artifacts/commit/b7b50eadcf719ce2518e47ffed681542f8ab0346))
+
 ## [0.660.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.659.0...v0.660.0) (2026-12-25)
 
 
