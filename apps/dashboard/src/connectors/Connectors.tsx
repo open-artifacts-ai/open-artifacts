@@ -20,6 +20,7 @@ import { NotFound } from "../pages/NotFound";
 import { SettingsCard } from "../settings/ui";
 import { AddConnector } from "./AddConnector";
 import { ConnectorHandoffModal } from "./ConnectorHandoffModal";
+import { callbackErrorTitle } from "./oauthErrors";
 import "./connectors.css";
 
 const statuses = {
@@ -306,7 +307,7 @@ function PersonalConnectors() {
     toast(
       failed
         ? {
-            title: "Authorization failed. Try connecting again.",
+            title: callbackErrorTitle(params.get("oauth_error")),
             tone: "danger",
           }
         : {
@@ -369,10 +370,14 @@ function PersonalConnectors() {
                 .map((p) => (
                   <div className="preset-card" key={p.presetId}>
                     <strong className="text-foreground">{p.name}</strong>
-                    <span>{p.description}</span>
+                    <span>
+                      {p.available === false
+                        ? (p.unavailableReason ?? p.description)
+                        : p.description}
+                    </span>
                     <button
                       type="button"
-                      disabled={oauth.isPending}
+                      disabled={oauth.isPending || p.available === false}
                       className="btn primary sm mt-auto"
                       onClick={() => oauth.mutate({ presetId: p.presetId })}
                     >

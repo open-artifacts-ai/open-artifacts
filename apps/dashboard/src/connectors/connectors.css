@@ -156,6 +156,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .conn-sub.conn-sub-wrap {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
   .oa-row-controls {
     display: flex;
     flex-wrap: wrap;

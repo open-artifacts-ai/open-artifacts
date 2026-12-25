@@ -58,6 +58,12 @@ export function publicHttps(value: string) {
   }
 }
 
+// A preset this workspace can't connect says why instead of failing on click.
+const blurb = (p: ConnectorCatalogItem) =>
+  p.available === false
+    ? (p.unavailableReason ?? p.description)
+    : p.description;
+
 type Tab = "directory" | "custom";
 export function AddConnector({
   initial,
@@ -113,15 +119,22 @@ export function AddConnector({
                     <div className="conn-mark">{p.mark}</div>
                     <div className="conn-text">
                       <div className="conn-name">{p.name}</div>
-                      <div className="conn-sub" title={p.description}>
-                        {p.description}
+                      <div
+                        className={
+                          p.available === false
+                            ? "conn-sub conn-sub-wrap"
+                            : "conn-sub"
+                        }
+                        title={blurb(p)}
+                      >
+                        {blurb(p)}
                       </div>
                     </div>
                   </div>
                   <button
                     type="button"
                     aria-label={`Connect ${p.name}`}
-                    disabled={oauth.isPending}
+                    disabled={oauth.isPending || p.available === false}
                     className="btn primary sm"
                     onClick={() => oauth.mutate({ presetId: p.presetId })}
                   >

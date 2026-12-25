@@ -34,8 +34,10 @@ export const GATE_ROUTES: Readonly<Record<BrokerKind, readonly string[]>> = {
     "/google/redeem",
     "/connectors/github/redeem",
     "/connectors/github/refresh",
+    "/connectors/github/status",
     "/connectors/slack/redeem",
     "/connectors/slack/refresh",
+    "/connectors/slack/status",
   ],
   directory: ["/google/directory/token", "/google/directory/revoke"],
 };

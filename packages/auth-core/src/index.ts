@@ -21,6 +21,7 @@ export {
 export {
   brokerConnectorRedeemRequest,
   brokerConnectorRefreshRequest,
+  brokerConnectorStatusRequest,
   CONNECTOR_CALLBACK_PATH,
   CONNECTOR_OAUTH_SPECS,
   type ConnectorOAuthSpec,
