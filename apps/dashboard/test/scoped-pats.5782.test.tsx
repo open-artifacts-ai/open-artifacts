@@ -126,9 +126,12 @@ describe("Scoped PATs Settings UI (#5782)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText("No tokens yet");
 
-    fireEvent.click(screen.getByRole("button", { name: "Create token" }));
+    const createBtn = screen.getByRole("button", { name: "Create token" });
+    createBtn.focus();
+    fireEvent.click(createBtn);
     const dialog = await screen.findByRole("dialog", { name: "Create token" });
     const labelInput = within(dialog).getByLabelText("Label");
+    expect(document.activeElement).toBe(labelInput);
     fireEvent.change(labelInput, { target: { value: "Release updates" } });
     const submit = within(dialog).getByRole("button", { name: "Create token" });
     expect((submit as HTMLButtonElement).disabled).toBe(true);
@@ -154,12 +157,14 @@ describe("Scoped PATs Settings UI (#5782)", () => {
     fireEvent.click(submit);
 
     await screen.findByText("Copy this token now. You won’t see it again.");
+    const copyBtn = screen.getByRole("button", { name: "Copy token" });
+    expect(document.activeElement).toBe(copyBtn);
     expect(postBodies[0]).toMatchObject({
       label: "Release updates",
       scopes: ["bus:send"],
       busRecipient: "@Design",
     });
-    fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
+    fireEvent.click(copyBtn);
     await screen.findByText("Copied");
     expect(writeText).toHaveBeenCalledWith(
       "oa_pat_SECRET_ONE_TIME_VALUE_1234567890",
@@ -171,6 +176,9 @@ describe("Scoped PATs Settings UI (#5782)", () => {
         screen.queryByText("oa_pat_SECRET_ONE_TIME_VALUE_1234567890"),
       ).toBeNull();
     });
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Create token" }),
+    );
     await screen.findByText("Release updates");
     expect(screen.getByText("Send messages to @Design")).toBeTruthy();
   });
@@ -236,10 +244,26 @@ describe("Scoped PATs Settings UI (#5782)", () => {
       screen.getByRole("switch", { name: "GitHub repo reads for Legacy full" }),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Recreate" })[0]);
+    const detailsBtn = screen.getByRole("button", { name: "Details" });
+    detailsBtn.focus();
+    fireEvent.click(detailsBtn);
+    const detailsDialog = await screen.findByRole("dialog", {
+      name: "Token details",
+    });
+    const doneBtn = within(detailsDialog).getByRole("button", { name: "Done" });
+    expect(document.activeElement).toBe(doneBtn);
+    fireEvent.click(doneBtn);
+    expect(document.activeElement).toBe(detailsBtn);
+
+    const recreateBtn = screen.getAllByRole("button", { name: "Recreate" })[0];
+    recreateBtn.focus();
+    fireEvent.click(recreateBtn);
     const recreateDialog = await screen.findByRole("dialog", {
       name: "Recreate token",
     });
+    expect(document.activeElement).toBe(
+      within(recreateDialog).getByLabelText("Label"),
+    );
     await within(recreateDialog).findByText(
       "This recipient is no longer available. Choose another recipient.",
     );
@@ -253,9 +277,15 @@ describe("Scoped PATs Settings UI (#5782)", () => {
     fireEvent.click(
       within(recreateDialog).getByRole("button", { name: "Cancel" }),
     );
+    expect(document.activeElement).toBe(recreateBtn);
 
-    fireEvent.click(screen.getByRole("button", { name: "Revoke Alert key" }));
+    const revokeBtn = screen.getByRole("button", { name: "Revoke Alert key" });
+    revokeBtn.focus();
+    fireEvent.click(revokeBtn);
     await screen.findByText("Revoke token?");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Revoke token" }));
     await screen.findByText(
       "The server refused revocation. This token is still active.",
@@ -263,5 +293,8 @@ describe("Scoped PATs Settings UI (#5782)", () => {
     refuseDelete = false;
     fireEvent.click(screen.getByRole("button", { name: "Revoke token" }));
     await screen.findByText("Revoked “Alert key”. Access removed.");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Create token" }),
+    );
   });
 });

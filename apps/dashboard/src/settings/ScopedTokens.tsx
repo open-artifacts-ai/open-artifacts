@@ -154,12 +154,19 @@ function KeyMark() {
   );
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+
 function DialogShell({
   title,
   onClose,
   busy = false,
   footer,
   onSubmit,
+  initialFocusRef,
+  returnFocusRef,
+  fallbackFocusRef,
+  skipRestoreRef,
   children,
 }: {
   title: string;
@@ -167,14 +174,72 @@ function DialogShell({
   busy?: boolean;
   footer: React.ReactNode;
   onSubmit?: () => void;
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+  fallbackFocusRef?: React.RefObject<HTMLElement | null>;
+  skipRestoreRef?: React.RefObject<boolean>;
   children: React.ReactNode;
 }) {
   const headingId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const captured =
+      returnFocusRef?.current ??
+      (document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null);
+    const surface = dialogRef.current;
+    const target =
+      initialFocusRef?.current ??
+      surface?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ??
+      surface;
+    target?.focus();
+    return () => {
+      if (skipRestoreRef?.current) return;
+      const restore =
+        returnFocusRef?.current && returnFocusRef.current.isConnected
+          ? returnFocusRef.current
+          : captured && captured.isConnected
+            ? captured
+            : fallbackFocusRef?.current && fallbackFocusRef.current.isConnected
+              ? fallbackFocusRef.current
+              : null;
+      if (restore && restore !== document.body) {
+        restore.focus();
+      }
+    };
+  }, [initialFocusRef, returnFocusRef, fallbackFocusRef, skipRestoreRef]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const surface = dialogRef.current;
+      if (!surface) return;
+      const focusable = Array.from(
+        surface.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ).filter((el) => !el.closest("[hidden]"));
+      if (focusable.length === 0) {
+        e.preventDefault();
+        surface.focus();
+        return;
+      }
+      const first = focusable[0] as HTMLElement;
+      const last = focusable[focusable.length - 1] as HTMLElement;
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !surface.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !surface.contains(active)) {
+        e.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -210,7 +275,7 @@ function DialogShell({
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
-      <div className="oa-pats-dialog">
+      <div ref={dialogRef} className="oa-pats-dialog" tabIndex={-1}>
         {onSubmit ? (
           <form
             onSubmit={(e) => {
@@ -250,10 +315,14 @@ function useRecipientOptions(enabled: boolean): string[] {
 
 function CreateScopedDialog({
   recreate,
+  returnFocusRef,
+  fallbackFocusRef,
   onClose,
   onCreated,
 }: {
   recreate: Token | null;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
+  fallbackFocusRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   onCreated: (created: TokenCreated) => void;
 }) {
@@ -280,6 +349,8 @@ function CreateScopedDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errRef = useRef<HTMLDivElement>(null);
+  const labelInputRef = useRef<HTMLInputElement>(null);
+  const handedOffRef = useRef(false);
 
   const hasBusSend = selected.includes("bus:send");
   const today = utcDay(0);
@@ -373,6 +444,7 @@ function CreateScopedDialog({
         TokenCreatedSchema,
       );
       void qc.invalidateQueries({ queryKey: qk.tokens });
+      handedOffRef.current = true;
       onCreated(created);
     } catch (e) {
       setError(
@@ -391,6 +463,10 @@ function CreateScopedDialog({
       title={recreate ? "Recreate token" : "Create token"}
       onClose={onClose}
       busy={busy}
+      initialFocusRef={labelInputRef}
+      returnFocusRef={returnFocusRef}
+      fallbackFocusRef={fallbackFocusRef}
+      skipRestoreRef={handedOffRef}
       onSubmit={() => void submit()}
       footer={
         <>
@@ -422,6 +498,7 @@ function CreateScopedDialog({
       <label className="oa-pats-field">
         Label
         <input
+          ref={labelInputRef}
           className="oa-pats-input"
           maxLength={80}
           autoComplete="off"
@@ -522,12 +599,17 @@ function CreateScopedDialog({
 
 function ShowOnceDialog({
   created,
+  returnFocusRef,
+  fallbackFocusRef,
   onClose,
 }: {
   created: TokenCreated;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
+  fallbackFocusRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
   const [copyMsg, setCopyMsg] = useState("");
+  const copyBtnRef = useRef<HTMLButtonElement>(null);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(created.token);
@@ -540,6 +622,9 @@ function ShowOnceDialog({
     <DialogShell
       title="Token created"
       onClose={onClose}
+      initialFocusRef={copyBtnRef}
+      returnFocusRef={returnFocusRef}
+      fallbackFocusRef={fallbackFocusRef}
       footer={
         <button type="button" className="oa-pats-btn main" onClick={onClose}>
           Done
@@ -551,6 +636,7 @@ function ShowOnceDialog({
         <small>{created.label}</small>
         <code className="oa-pats-secret">{created.token}</code>
         <button
+          ref={copyBtnRef}
           type="button"
           className="oa-pats-btn"
           onClick={() => void copy()}
@@ -579,11 +665,16 @@ function ShowOnceDialog({
 
 function DetailsDialog({
   token,
+  returnFocusRef,
+  fallbackFocusRef,
   onClose,
 }: {
   token: Token;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
+  fallbackFocusRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
+  const doneBtnRef = useRef<HTMLButtonElement>(null);
   const codes =
     token.scopes && token.scopes.length > 0
       ? token.scopes
@@ -594,8 +685,16 @@ function DetailsDialog({
     <DialogShell
       title="Token details"
       onClose={onClose}
+      initialFocusRef={doneBtnRef}
+      returnFocusRef={returnFocusRef}
+      fallbackFocusRef={fallbackFocusRef}
       footer={
-        <button type="button" className="oa-pats-btn main" onClick={onClose}>
+        <button
+          ref={doneBtnRef}
+          type="button"
+          className="oa-pats-btn main"
+          onClick={onClose}
+        >
           Done
         </button>
       }
@@ -616,15 +715,20 @@ function DetailsDialog({
 
 function RevokeDialog({
   token,
+  returnFocusRef,
+  fallbackFocusRef,
   onClose,
   onRevoked,
 }: {
   token: Token;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
+  fallbackFocusRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   onRevoked: (label: string) => void;
 }) {
   const qc = useQueryClient();
   const revoke = useRevokeToken();
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
   const confirm = async () => {
     setError(null);
@@ -647,10 +751,14 @@ function RevokeDialog({
       title="Revoke token?"
       onClose={onClose}
       busy={revoke.isPending}
+      initialFocusRef={cancelBtnRef}
+      returnFocusRef={returnFocusRef}
+      fallbackFocusRef={fallbackFocusRef}
       onSubmit={() => void confirm()}
       footer={
         <>
           <button
+            ref={cancelBtnRef}
             type="button"
             className="oa-pats-btn"
             disabled={revoke.isPending}
@@ -696,6 +804,10 @@ export function ScopedTokensCard() {
   const [createdSecret, setCreatedSecret] = useState<TokenCreated | null>(null);
   const [detailsTarget, setDetailsTarget] = useState<Token | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<Token | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const createBtnRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const fallbackFocusRef = revokeOnly ? headingRef : createBtnRef;
 
   if (revokeOnly && !q.isError && !q.data?.length) return null;
 
@@ -710,13 +822,17 @@ export function ScopedTokensCard() {
       )}
       <section className="oa-pats-card" aria-labelledby="oa-pat-h">
         <header className="oa-pats-header">
-          <h2 id="oa-pat-h">Personal access tokens</h2>
+          <h2 id="oa-pat-h" ref={headingRef} tabIndex={-1}>
+            Personal access tokens
+          </h2>
           {!revokeOnly && (
             <WriteLock>
               <button
+                ref={createBtnRef}
                 type="button"
                 className="oa-pats-btn"
-                onClick={() => {
+                onClick={(e) => {
+                  returnFocusRef.current = e.currentTarget;
                   setRecreateTarget(null);
                   setCreating(true);
                 }}
@@ -783,7 +899,8 @@ export function ScopedTokensCard() {
                     <button
                       type="button"
                       className="oa-pats-btn"
-                      onClick={() => {
+                      onClick={(e) => {
+                        returnFocusRef.current = e.currentTarget;
                         if (exp.due) {
                           setRecreateTarget(t);
                           setCreating(true);
@@ -800,7 +917,10 @@ export function ScopedTokensCard() {
                       type="button"
                       className="oa-pats-btn danger"
                       aria-label={`Revoke ${t.label}`}
-                      onClick={() => setRevokeTarget(t)}
+                      onClick={(e) => {
+                        returnFocusRef.current = e.currentTarget;
+                        setRevokeTarget(t);
+                      }}
                     >
                       Revoke
                     </button>
@@ -845,6 +965,8 @@ export function ScopedTokensCard() {
       {creating && (
         <CreateScopedDialog
           recreate={recreateTarget}
+          returnFocusRef={returnFocusRef}
+          fallbackFocusRef={fallbackFocusRef}
           onClose={() => {
             setCreating(false);
             setRecreateTarget(null);
@@ -861,6 +983,8 @@ export function ScopedTokensCard() {
       {createdSecret && (
         <ShowOnceDialog
           created={createdSecret}
+          returnFocusRef={returnFocusRef}
+          fallbackFocusRef={fallbackFocusRef}
           onClose={() => setCreatedSecret(null)}
         />
       )}
@@ -868,6 +992,8 @@ export function ScopedTokensCard() {
       {detailsTarget && (
         <DetailsDialog
           token={detailsTarget}
+          returnFocusRef={returnFocusRef}
+          fallbackFocusRef={fallbackFocusRef}
           onClose={() => setDetailsTarget(null)}
         />
       )}
@@ -875,6 +1001,8 @@ export function ScopedTokensCard() {
       {revokeTarget && (
         <RevokeDialog
           token={revokeTarget}
+          returnFocusRef={returnFocusRef}
+          fallbackFocusRef={fallbackFocusRef}
           onClose={() => setRevokeTarget(null)}
           onRevoked={(label) => {
             setRevokeTarget(null);
