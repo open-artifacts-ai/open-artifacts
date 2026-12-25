@@ -1,8 +1,14 @@
+import { createHash } from "node:crypto";
+
 export const PARTITION_SERVERS = "persist:oa-servers" as const;
 export const PARTITION_LOCAL_PAGES = "persist:oa-local-pages" as const;
+export const INSTANCE_PARTITION_PREFIX = "persist:oa-" as const;
 export const APP_SCHEME = "app:" as const;
 export const CHROME_ORIGIN_HOST = "desktop" as const;
 export const DEEP_LINK_SCHEME = "open-artifacts:" as const;
+
+const INSTANCE_PARTITION_RE = /^persist:oa-[a-f0-9]{24}$/;
+const OPAQUE_INSTANCE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type DesktopZone = "chrome" | "server" | "local-page";
 
@@ -21,6 +27,11 @@ export type NavigationDecision =
 
 export interface NormalizeOriginOptions {
   allowDevHttp?: boolean;
+}
+
+export interface ValidateCanonicalOriginOptions extends NormalizeOriginOptions {
+  /** Allow entering a bare hostname like `team.example.com` (normalized to `https://team.example.com`). */
+  allowBareHost?: boolean;
 }
 
 export interface NavigationInput {
@@ -57,6 +68,7 @@ export interface HardenedWebPreferences {
   partition:
     | typeof PARTITION_SERVERS
     | typeof PARTITION_LOCAL_PAGES
+    | `persist:oa-${string}`
     | undefined;
   preload: string | undefined;
 }
@@ -133,6 +145,123 @@ export function normalizeInstanceOrigin(
     throw new Error("Instance URL must include a valid hostname");
   }
   return url.origin;
+}
+
+function hasValidDnsLabels(hostname: string): boolean {
+  if (hostname.startsWith("[") && hostname.endsWith("]")) {
+    return true;
+  }
+  const labels = hostname.split(".");
+  return labels.every(
+    (label) =>
+      label.length > 0 &&
+      label.length <= 63 &&
+      !label.startsWith("-") &&
+      !label.endsWith("-"),
+  );
+}
+
+/**
+ * Strict canonical origin validator for adding or registering Desktop instances (#4283).
+ * Unlike `normalizeInstanceOrigin`, rejects non-root paths, query strings, fragments,
+ * and bare single-label hostnames outside loopback dev mode.
+ */
+export function validateCanonicalInstanceOrigin(
+  raw: string,
+  opts: ValidateCanonicalOriginOptions = {},
+): string {
+  if (!raw || CONTROL_CHAR_RE.test(raw)) {
+    throw new Error("Invalid instance origin");
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error("Invalid instance origin");
+  }
+  const candidate =
+    opts.allowBareHost && !trimmed.includes("://")
+      ? `https://${trimmed}`
+      : trimmed;
+  const url = parseSafeUrl(candidate);
+  if (!url) {
+    throw new Error("Invalid instance URL");
+  }
+  if (url.username || url.password) {
+    throw new Error("Instance URL must not contain credentials");
+  }
+  const allowDevHttp = opts.allowDevHttp === true;
+  if (!isAllowedHttpUrl(url, allowDevHttp)) {
+    throw new Error(
+      `Disallowed instance URL protocol or host: ${url.protocol}`,
+    );
+  }
+  if (!url.hostname || url.origin === "null") {
+    throw new Error("Instance URL must include a valid hostname");
+  }
+  const isLoopback = LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+  if (!isLoopback && !url.hostname.includes(".")) {
+    throw new Error("Instance hostname must include a domain");
+  }
+  if (!hasValidDnsLabels(url.hostname)) {
+    throw new Error("Instance hostname contains an invalid domain label");
+  }
+  if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
+    throw new Error(
+      "Instance origin must not include a path, query string, or fragment",
+    );
+  }
+  return url.origin;
+}
+
+/**
+ * Deterministic isolated Electron session partition per canonical instance origin (#4283).
+ * Cookies, localStorage, caches, and `y-indexeddb` drafts never mix across origins.
+ */
+export function partitionForInstanceOrigin(
+  origin: string,
+  opts: NormalizeOriginOptions = {},
+): `persist:oa-${string}` {
+  const normalized = normalizeInstanceOrigin(origin, opts);
+  const hash = createHash("sha256")
+    .update(normalized)
+    .digest("hex")
+    .slice(0, 24);
+  return `${INSTANCE_PARTITION_PREFIX}${hash}`;
+}
+
+/** Returns `true` for the legacy shared server partition or any per-instance partition. */
+export function isServerPartition(partition: string | undefined): boolean {
+  if (!partition) return false;
+  return (
+    partition === PARTITION_SERVERS || INSTANCE_PARTITION_RE.test(partition)
+  );
+}
+
+/**
+ * OS keychain (`safeStorage`) key scoped strictly to an instance ID (#4283).
+ */
+export function originTokenKey(instanceId: string): string {
+  if (!OPAQUE_INSTANCE_ID_RE.test(instanceId)) {
+    throw new Error("Invalid instanceId for token storage");
+  }
+  return `instance_${instanceId}_session_token`;
+}
+
+/**
+ * Strictly asserts that an OAuth sign-in callback's origin matches the target instance origin.
+ */
+export function assertOAuthCallbackOriginMatch(
+  expectedOrigin: string,
+  callbackOrigin: string,
+  opts: NormalizeOriginOptions = {},
+): string {
+  const expected = normalizeInstanceOrigin(expectedOrigin, opts);
+  const actual = normalizeInstanceOrigin(callbackOrigin, opts);
+  if (expected !== actual) {
+    throw new Error(
+      `OAuth callback origin mismatch: expected ${expected}, got ${actual}`,
+    );
+  }
+  return expected;
 }
 
 // A CSP host-source can restrict paths, match wildcards or omit the scheme.
@@ -373,7 +502,12 @@ function assertValidPreloadPath(preloadPath: string): string {
  */
 export function webPreferencesForZone(
   zone: DesktopZone,
-  opts: { preloadPath?: string; workspacePreloadPath?: string } = {},
+  opts: {
+    preloadPath?: string;
+    workspacePreloadPath?: string;
+    instanceOrigin?: string;
+    allowDevHttp?: boolean;
+  } = {},
 ): HardenedWebPreferences {
   const base = {
     contextIsolation: true as const,
@@ -406,7 +540,14 @@ export function webPreferencesForZone(
 
   return {
     ...base,
-    partition: zone === "server" ? PARTITION_SERVERS : PARTITION_LOCAL_PAGES,
+    partition:
+      zone === "server"
+        ? opts.instanceOrigin
+          ? partitionForInstanceOrigin(opts.instanceOrigin, {
+              allowDevHttp: opts.allowDevHttp,
+            })
+          : PARTITION_SERVERS
+        : PARTITION_LOCAL_PAGES,
     preload: undefined,
   };
 }

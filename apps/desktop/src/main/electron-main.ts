@@ -19,6 +19,7 @@ import {
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
+  partitionForInstanceOrigin,
   readClipboardCapture,
   webPreferencesForZone,
 } from "@oa/desktop-core";
@@ -115,6 +116,11 @@ export interface ElectronSessionLike {
   };
   fetch?(url: string, init: RequestInit): Promise<Response>;
   cookies?: ElectronCookiesLike;
+  clearStorageData?(opts?: {
+    storages?: string[];
+    origin?: string;
+  }): Promise<void>;
+  clearCache?(): Promise<void>;
   setPermissionRequestHandler?(
     handler: (
       webContents: unknown,
@@ -504,6 +510,56 @@ export function registerDesktopSchemes(
       },
     },
   ]);
+}
+
+/**
+ * Resolves the isolated Electron session for a specific canonical instance origin (#4283).
+ */
+export function partitionSessionForOrigin(
+  electron: Pick<ElectronModuleLike, "session">,
+  origin: string,
+  opts: { allowDevHttp?: boolean } = {},
+): {
+  partition: `persist:oa-${string}`;
+  session: ElectronSessionLike | undefined;
+} {
+  const partition = partitionForInstanceOrigin(origin, opts);
+  return {
+    partition,
+    session: electron.session?.fromPartition(partition),
+  };
+}
+
+/**
+ * Clears cookies, caches, localStorage, and IndexedDB (`y-indexeddb` drafts) strictly
+ * for a single instance's isolated partition (#4283). Never affects other instances.
+ */
+export async function clearInstancePartitionData(
+  electron: Pick<ElectronModuleLike, "session">,
+  origin: string,
+  opts: { allowDevHttp?: boolean } = {},
+): Promise<`persist:oa-${string}`> {
+  const { partition, session } = partitionSessionForOrigin(
+    electron,
+    origin,
+    opts,
+  );
+  if (session?.clearStorageData) {
+    await session.clearStorageData({
+      storages: [
+        "cookies",
+        "localstorage",
+        "indexdb",
+        "cachestorage",
+        "serviceworkers",
+        "shadercache",
+      ],
+    });
+  }
+  if (session?.clearCache) {
+    await session.clearCache();
+  }
+  return partition;
 }
 
 export function createFileTokenStore(tokenDir: string): EncryptedTokenStore {

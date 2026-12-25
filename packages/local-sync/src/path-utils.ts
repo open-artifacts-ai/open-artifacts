@@ -15,6 +15,19 @@ export function isStrictlyInside(rootDir: string, candidate: string): boolean {
   );
 }
 
+/**
+ * Returns `true` iff two canonical local folder path keys overlap: exact match,
+ * `a` inside `b`, or `b` inside `a`. Path-boundary safe (`/foo/bar` and `/foo/bar2`
+ * do NOT overlap).
+ */
+export function pathsOverlap(keyA: string, keyB: string): boolean {
+  return (
+    keyA === keyB ||
+    isStrictlyInside(keyA, keyB) ||
+    isStrictlyInside(keyB, keyA)
+  );
+}
+
 // Birth time protects against reuse of a recently deleted inode. On file
 // systems without stable inode numbers we fall back to content hashes.
 export function diskIdentity(st: Stats): string | null {
