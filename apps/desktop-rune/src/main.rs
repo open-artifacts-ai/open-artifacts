@@ -109,6 +109,7 @@ fn main() {
 
     app.init(move || {
         let mut s = AppState::default_demo();
+        s.credentials = open_artifacts_desktop_rune::credentials::InstanceCredentialStore::system();
         s.app_handle = Some(init_handle);
         s.secondary_window = Some(init_secondary);
         s

@@ -443,25 +443,47 @@ fn history_btn(
 }
 
 fn status_pill(s: &AppState, compact: bool, t: &StudioTheme) -> El {
-    if let UpdateBannerState::Ready { version } = &s.update_state {
-        return row()
-            .key("update-ready-pill")
-            .role("button")
-            .label(format!("Update ready v{version}"))
-            .focusable(true)
-            .h(22.0)
-            .px(8.0)
-            .gap(5.0)
-            .items_center()
-            .radius(RADIUS_SM)
-            .fill(t.accent_soft)
-            .border(1.0, t.accent)
-            .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent).a11y_hidden())
-            .child(
-                text(format!("Update ready · v{version}"))
-                    .font(fonts::XS_MEDIUM)
-                    .color(t.accent_fg),
-            );
+    match &s.update_state {
+        UpdateBannerState::Ready { version } => {
+            return row()
+                .key("update-ready-pill")
+                .role("button")
+                .label(format!("Update ready v{version}"))
+                .focusable(true)
+                .h(22.0)
+                .px(8.0)
+                .gap(5.0)
+                .items_center()
+                .radius(RADIUS_SM)
+                .fill(t.accent_soft)
+                .border(1.0, t.accent)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent).a11y_hidden())
+                .child(
+                    text(format!("Update ready · v{version}"))
+                        .font(fonts::XS_MEDIUM)
+                        .color(t.accent_fg),
+                );
+        }
+        UpdateBannerState::Downloading { version, percent } => {
+            return row()
+                .key("update-downloading-pill")
+                .role("status")
+                .label(format!("Downloading update v{version}"))
+                .h(22.0)
+                .px(8.0)
+                .gap(5.0)
+                .items_center()
+                .radius(RADIUS_SM)
+                .fill(t.accent_soft)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent).a11y_hidden())
+                .child(
+                    text(format!("Downloading v{version} · {percent}%"))
+                        .font(fonts::XS_MEDIUM)
+                        .color(t.accent_fg),
+                );
+        }
+        UpdateBannerState::Checking | UpdateBannerState::Idle | UpdateBannerState::Error { .. } => {
+        }
     }
 
     let (bg, fg, dot, label) = if s.offline {
