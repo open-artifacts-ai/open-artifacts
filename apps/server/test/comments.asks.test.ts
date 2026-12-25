@@ -3387,28 +3387,31 @@ describe("own words, 'Something else' (#2895)", () => {
     ).toBe(200);
   });
 
-  it("an agent option with the id 'other' is refused when the ask is posted", () => {
-    const base = {
-      question: "Ship?",
-      to: [{ key: "someone" }],
-    };
-    const ok = AskInputSchema.safeParse({
-      ...base,
-      options: [
-        { id: "yes", label: "Yes" },
-        { id: "no", label: "No" },
-      ],
-    });
-    expect(ok.success).toBe(true);
-    const bad = AskInputSchema.safeParse({
-      ...base,
-      options: [
-        { id: "merge", label: "Merge", action: "merge" },
-        { id: "other", label: "Something else" },
-      ],
-    });
-    expect(bad.success).toBe(false);
-  });
+  it.each(["other", "__own"])(
+    "an agent option with the id '%s' is refused when the ask is posted",
+    (reserved) => {
+      const base = {
+        question: "Ship?",
+        to: [{ key: "someone" }],
+      };
+      const ok = AskInputSchema.safeParse({
+        ...base,
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+      });
+      expect(ok.success).toBe(true);
+      const bad = AskInputSchema.safeParse({
+        ...base,
+        options: [
+          { id: "merge", label: "Merge", action: "merge" },
+          { id: reserved, label: "Something else" },
+        ],
+      });
+      expect(bad.success).toBe(false);
+    },
+  );
 
   it("an action ask: own words by the decider are never a yes and are not an approval", async () => {
     const s = await setup();
