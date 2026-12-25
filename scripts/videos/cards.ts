@@ -80,7 +80,7 @@ export function card(id: FilmId, film: Film, { key }: Shot): string {
 export const css = `
 :root { --page:#e9ecf0; --surface:#fff; --t1:#15181c; --t2:#454c56; --t3:#7b838f; --line:#d5d9e0; --accent:#2350d0; --accent-soft:#e7edfc;
  --shadow:0 2px 4px rgba(21,24,28,.05),0 40px 80px -30px rgba(21,24,28,.34) }
-:root[data-theme=dark] { --page:#0b0d0f; --surface:#1c1f23; --t1:#e9ebee; --t2:#b7bdc6; --t3:#7f8793; --line:#33383f; --accent:#7f9cff; --accent-soft:#1f2a4a;
+:root[data-theme=dark] { --page:#0b0d0f; --surface:#1c1f23; --t1:#e9ebee; --t2:#b7bdc6; --t3:#7f8793; --accent:#7f9cff; --accent-soft:#1f2a4a;
  --shadow:0 2px 4px rgba(0,0,0,.5),0 40px 90px -30px #000; --line:#3a414b; --bezel:#2b3038 }
 * { box-sizing:border-box; margin:0 }
 body { width:1920px; height:1080px; overflow:hidden; background:var(--page); color:var(--t1); font-family:Geist; -webkit-font-smoothing:antialiased }

@@ -82,6 +82,43 @@ it("changes course from the middle of a move without a jump", () => {
   expect([glide(-1), glide(0.5), glide(2)]).toEqual([0, 0.5, 1]);
 });
 
+it("hides the pointer until its next move, then brings it in from the side", () => {
+  const typed = take();
+  typed.shots[0].steps = [
+    still(0, "a.png"),
+    { at: 0, do: "pointer", x: 300, y: 200, frames: 20 },
+    { at: 40, do: "hide" },
+    { at: 55, do: "hide" },
+    { at: 80, do: "pointer", x: 600, y: 400, frames: 20 },
+  ];
+  const at = (n: number) => {
+    const [{ pointer, image }] = director(film, typed)(n).tiles;
+    return (
+      pointer && {
+        x: ((pointer.x - image.x) / image.width) * view.width,
+        opacity: pointer.opacity,
+      }
+    );
+  };
+  expect(at(39)?.opacity).toBe(1);
+  expect(at(45)?.opacity).toBe(0.5);
+  for (const n of [50, 55, 60, 79]) expect(at(n)).toBeUndefined();
+  // It comes back beside its new target, not from where it was hidden.
+  expect(at(81)?.x).toBeGreaterThan(700);
+  expect(at(110)?.x).toBeCloseTo(600, 5);
+  expect(at(110)?.opacity).toBe(1);
+});
+
+it("hides a pointer on the very first frame", () => {
+  const typed = take();
+  typed.shots[0].steps = [
+    still(0, "a.png"),
+    { at: 0, do: "pointer", x: 300, y: 200, frames: 20 },
+    { at: 0, do: "hide" },
+  ];
+  expect(director(film, typed)(30).tiles[0].pointer).toBeUndefined();
+});
+
 it("keeps every window inside the picture", () => {
   for (const { x, y, width, height } of Object.values(layouts)) {
     expect(Math.min(x, y)).toBeGreaterThanOrEqual(0);

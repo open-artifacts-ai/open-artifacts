@@ -91,7 +91,8 @@ type Run = {
   lens: Key<Box & { radius: number }>[];
   camera: Key<View>[];
   pointer: Key<Point>[];
-  hides: number[];
+  /** Each time the pointer appears or goes away. */
+  seen: { at: number; shown: boolean }[];
   presses: number[];
   rings: { at: number; box: Box | null }[];
 };
@@ -132,7 +133,7 @@ export function runs(film: Film, take: Take): Run[] {
               },
             ],
             pointer: [],
-            hides: [],
+            seen: [],
             presses: [],
             rings: [],
           };
@@ -147,19 +148,20 @@ export function runs(film: Film, take: Take): Run[] {
       if (!run) throw new Error(`${key} moves before its first still`);
       if (step.do === "pointer") {
         const value = { x: step.x, y: step.y };
-        // The first move enters from below and to the right of its target.
-        if (!run.pointer.length || run.hides.length > 0) {
-          run.hides = [];
+        // A pointer that is out of sight enters from below and to the right.
+        if (!run.seen.at(-1)?.shown) {
+          run.seen.push({ at, shown: true });
           run.pointer.push({
             at,
-            frames: 1,
+            frames: 0,
             value: { x: value.x + 190, y: value.y + 150 },
           });
         }
         run.pointer.push({ at, frames: step.frames, value });
       } else if (step.do === "press") run.presses.push(at);
-      else if (step.do === "hide") run.hides.push(at);
-      else if (step.do === "ring") run.rings.push({ at, box: step.box });
+      else if (step.do === "hide") {
+        if (run.seen.at(-1)?.shown) run.seen.push({ at, shown: false });
+      } else if (step.do === "ring") run.rings.push({ at, box: step.box });
       else {
         const { box, zoom, frames } = step;
         const { width, height } = run.view;
@@ -237,14 +239,12 @@ export function tile(run: Run, frame: number): Tile {
     image,
   };
 
-  const first = run.pointer[0];
-  if (first && at >= first.at) {
-    const gone = run.hides.filter((hide) => hide <= at).at(-1);
+  const seen = run.seen[reached(run.seen, at)];
+  if (seen) {
     const press = run.presses.filter((n) => n <= at).at(-1);
     const since = press === undefined ? Number.POSITIVE_INFINITY : at - press;
-    const opacity = gone
-      ? 1 - clamp((at - gone) / 10)
-      : clamp((at - first.at) / 10);
+    const change = clamp((at - seen.at) / 10);
+    const opacity = seen.shown ? change : 1 - change;
     if (opacity > 0)
       shown.pointer = {
         ...place(follow(run.pointer, at)),

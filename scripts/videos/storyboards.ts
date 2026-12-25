@@ -64,14 +64,14 @@ export const films = {
         6,
         "One switch per app.",
         "Flip a switch to connect the AI apps you already use.",
-        "Turn on two apps. Each settles on Connected.",
+        "Turn on three apps. Each settles on Connected.",
       ),
       shot(
         "remember",
         6,
         "They start out knowing you.",
         "Bring your preferences along. Nothing is saved until you say so.",
-        "Open the private review queue. Approve one suggested note.",
+        "Open the private review queue. Select all three notes and point to Import.",
       ),
       shot(
         "publish",
