@@ -130,7 +130,7 @@ describe("agent_turn frames", () => {
   ) => {
     const id = crypto.randomUUID();
     d.send({ v: 1, id, type: "list", from_ref: ref });
-    await waitFor(d, "roster", (f) => f.id === id);
+    expect((await waitFor(d, "roster")).id).toBe(id);
   };
 
   it("records turns without writing the self-report, and keeps the start across heartbeats", async () => {
@@ -199,7 +199,8 @@ describe("agent_turn frames", () => {
       from_ref: ref,
       state: "working",
     });
-    expect(await waitFor(d, "error", (f) => f.id === "t")).toMatchObject({
+    expect(await waitFor(d, "error")).toMatchObject({
+      id: "t",
       code: "bad_frame",
     });
     expect((await row(ref)).turnState).toBeNull();
