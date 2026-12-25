@@ -331,6 +331,8 @@ it("attributes both navs, hero, download, closer and footer links without collec
   const { page, events, verify } = await visit("/");
   const actions = [
     [".hero-top .nav-price", "nav", "pricing"],
+    [".hero-top .nav-download", "nav", "download_desktop"],
+    ["#bar a[href='/download/']", "nav", "download_desktop"],
     [
       "#bar a[href='https://docs.open-artifacts.com/getting-started/what-is-open-artifacts']",
       "nav",
@@ -346,6 +348,7 @@ it("attributes both navs, hero, download, closer and footer links without collec
       "footer",
       "docs",
     ],
+    ["footer a[href='/download/']", "footer", "download_desktop"],
   ];
   for (const [selector] of actions) {
     await page.locator(selector).evaluate((el: HTMLElement) => el.click());

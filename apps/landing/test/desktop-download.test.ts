@@ -166,6 +166,30 @@ describe("Desktop installer detection", () => {
     [windows, "Windows", "x86", "32", null],
     [windows, "Windows", "arm", "64", null],
     [mac, "Linux", "x86", "64", null],
+    [
+      {
+        platform: "iPhone",
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+        maxTouchPoints: 5,
+      },
+      "iOS",
+      "arm",
+      "64",
+      null,
+    ],
+    [
+      {
+        platform: "Linux armv8l",
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36",
+        maxTouchPoints: 5,
+      },
+      "Android",
+      "arm",
+      "64",
+      null,
+    ],
   ] as const)(
     "uses the reported platform and chip %#",
     async (browser, platform, architecture, bitness, expected) => {
