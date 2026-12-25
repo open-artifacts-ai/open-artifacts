@@ -95,7 +95,14 @@ it("does the same inside the Add connector directory", async () => {
     "Connect GitHub",
   )) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
-  expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
+  const reasons = screen.getAllByText(reason);
+  expect(reasons.length).toBeGreaterThan(0);
+  expect(reasons.every((el) => el.classList.contains("conn-sub-wrap"))).toBe(
+    true,
+  );
+  expect(
+    screen.getByText("Linear things").classList.contains("conn-sub-wrap"),
+  ).toBe(false);
   expect(
     (screen.getByLabelText("Connect Linear") as HTMLButtonElement).disabled,
   ).toBe(false);

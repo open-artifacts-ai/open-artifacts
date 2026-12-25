@@ -119,7 +119,14 @@ export function AddConnector({
                     <div className="conn-mark">{p.mark}</div>
                     <div className="conn-text">
                       <div className="conn-name">{p.name}</div>
-                      <div className="conn-sub" title={blurb(p)}>
+                      <div
+                        className={
+                          p.available === false
+                            ? "conn-sub conn-sub-wrap"
+                            : "conn-sub"
+                        }
+                        title={blurb(p)}
+                      >
                         {blurb(p)}
                       </div>
                     </div>
