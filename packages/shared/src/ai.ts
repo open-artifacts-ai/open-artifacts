@@ -252,6 +252,10 @@ export const LibraryThreadEntrySchema = z.object({
   steps: z.array(z.string()).optional(),
   /** An answer that can be saved as a page with `promote`. */
   saveable: z.boolean().optional(),
+  /** On a reply: the `seq` of the message it answers. */
+  replyTo: z.number().int().optional(),
+  /** On a reply that made or revised the living draft. */
+  drafted: z.boolean().optional(),
   /** The agent that wrote an `agent` entry. */
   agent: z.string().optional(),
   /** Agents this message was passed to, with the bus receipt state. */
@@ -262,6 +266,8 @@ export const LibraryThreadEntrySchema = z.object({
       id: z.string(),
       title: z.string(),
       audience: z.lazy(() => LibraryAudienceSchema),
+      /** The folder's name, or "Library" for the member's own root. */
+      place: z.string().optional(),
     })
     .optional(),
 });

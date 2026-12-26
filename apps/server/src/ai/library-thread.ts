@@ -29,6 +29,7 @@ import {
 } from "../page-reads/index.js";
 import { getSummary } from "../services/artifacts.js";
 import { busOn } from "../services/bus.js";
+import { docsCreationEnabled } from "../services/docs-available.js";
 import * as db from "../services/library-thread.js";
 import { assistant } from "./assistant-stub.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
@@ -111,10 +112,11 @@ export async function readLibraryThread(
   const { env, user } = who;
   requireEligible(env, user);
   await db.expireStaleRun(env, user.id);
-  const [row, found, sent] = await Promise.all([
+  const [row, found, sent, docs] = await Promise.all([
     db.threadRow(env, user.id),
     db.entries(env, user.id, PAGE_SIZE + 1, who.before),
     db.sends(env, user.id),
+    docsCreationEnabled(env, user, who.exec),
   ]);
   const hasEarlier = found.length > PAGE_SIZE;
   const rows = hasEarlier ? found.slice(1) : found;
@@ -138,7 +140,9 @@ export async function readLibraryThread(
       ...(meta.steps?.length
         ? { steps: await stepLines(who, meta.steps) }
         : {}),
-      ...(meta.pageId ? { saveable: true } : {}),
+      ...(meta.pageId && docs ? { saveable: true } : {}),
+      ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
+      ...(meta.drafted ? { drafted: true } : {}),
       ...(meta.agent ? { agent: meta.agent } : {}),
       ...(to.length ? { sentTo: to } : {}),
       ...(meta.made
@@ -456,6 +460,8 @@ export async function runLibraryTurn(
         id: newId(),
         body: turn.reply,
         meta: {
+          replyTo: message.seq,
+          ...(preview ? { drafted: true } : {}),
           ...(turn.effects.read?.length
             ? { sources: turn.effects.read.slice(0, 20) }
             : {}),
@@ -584,7 +590,7 @@ export async function promoteLibraryThread(
   } else {
     const entry = await db.entryById(env, user.id, input.entryId ?? "");
     const meta = entry ? db.metaOf(entry) : {};
-    if (!entry || entry.author !== "assistant" || !meta.pageId)
+    if (!entry || entry.author === "user" || !meta.pageId)
       throw new ApiError("not_found", "That answer can’t be saved.");
     pageId = meta.pageId;
     if (await libraryPageMade(env, user.id, pageId)) return { id: pageId };
@@ -611,12 +617,23 @@ export async function promoteLibraryThread(
     },
   });
   if (input.draftId) await db.clearDraft(env, user.id, input.draftId);
+  // The destination was just authorized, so its name is the member's to see.
+  const place = input.folderId
+    ? await libraryFolderName(env, input.folderId)
+    : input.spaceId
+      ? null
+      : "Library";
   await db.appendEntry(env, user.id, {
     id: newId(),
     author: "assistant",
     body: `Created “${body.title}”.`,
     meta: {
-      made: { id: made.id, title: body.title, audience: input.audience },
+      made: {
+        id: made.id,
+        title: body.title,
+        audience: input.audience,
+        ...(place ? { place } : {}),
+      },
     },
   });
   return made;

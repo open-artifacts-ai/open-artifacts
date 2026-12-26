@@ -47,7 +47,7 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "../library/agentCatalog";
-import { LibraryAssistant } from "../library/assistant/LibraryAssistant";
+import { LibraryAssistant } from "../library/assistant/LibraryAssistantSwitch";
 import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
 import {

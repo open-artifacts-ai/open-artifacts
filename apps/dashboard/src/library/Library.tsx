@@ -58,10 +58,8 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "./agentCatalog";
-import {
-  LibraryAssistant,
-  LibraryAssistantStarter,
-} from "./assistant/LibraryAssistant";
+import { LibraryAssistantStarter } from "./assistant/LibraryAssistant";
+import { LibraryAssistant } from "./assistant/LibraryAssistantSwitch";
 import { BrowseExamplesGallery } from "./BrowseExamplesGallery";
 import { folderCanForSpace } from "./ContextMenu";
 import { CreateArtifactMenu } from "./CreateArtifactMenu";

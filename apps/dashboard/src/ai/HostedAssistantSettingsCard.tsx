@@ -1,4 +1,8 @@
-import { AI_BYOK_FLAG, HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
+import {
+  AI_BYOK_FLAG,
+  HOSTED_AI_AGENT_HANDLE,
+  LIBRARY_THREAD_FLAG,
+} from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import {
   HOSTED_AI_MODEL_OPTIONS,
@@ -14,6 +18,7 @@ import { AssistantConnectors } from "../connectors/AssistantConnectors";
 import { AppLink } from "../library/AppLink";
 import { SettingsCard } from "../settings/ui";
 import { AssistantGithubReads } from "./AssistantGithubReads";
+import { AssistantThreadErase } from "./AssistantThreadErase";
 import { ByokSettings } from "./ByokSettings";
 import { HostedAiMark } from "./HostedAiBits";
 import { PersonalCredits } from "./PersonalCredits";
@@ -33,6 +38,7 @@ export function HostedAssistantSettingsCard() {
   const searchOn = useFlag("ai.tool_search");
   const readsOn = useFlag("ai.workspace_reads");
   const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const threadOn = useFlag(LIBRARY_THREAD_FLAG);
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
@@ -387,6 +393,10 @@ export function HostedAssistantSettingsCard() {
           />
         </div>
       </div>
+
+      {threadOn && assistantOn && me.user.role !== "guest" && (
+        <AssistantThreadErase key={me.user.id} />
+      )}
     </SettingsCard>
   );
 }

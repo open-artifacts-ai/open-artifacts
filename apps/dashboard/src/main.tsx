@@ -1128,6 +1128,11 @@ async function startMocks() {
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
     // &folders=1 (#1499): seed demo folders in mock mode (demo data stays opt-in).
     seedFolders: params.get("folders") === "1",
+    // #5948 (with &flags=agents.hosted_ai,ai.library_thread): the thread's states.
+    libraryThread: {
+      state: params.get("thread") ?? undefined,
+      fail: params.get("threadfail") ?? undefined,
+    },
     // #4336: Settings > Experimental's Always-on limit; &memlimit=10000 a
     // stored override, &memusage=14200 the usage, &memceiling=150000 the
     // install ceiling, &memfail=1 every limit save refused, &memhold=1 every

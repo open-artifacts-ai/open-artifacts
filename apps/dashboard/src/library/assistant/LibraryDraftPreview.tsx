@@ -27,9 +27,6 @@ export function LibraryDraftPreview({
   selectRef: Ref<HTMLSelectElement>;
   onFormat: (format: LibraryDraftFormat) => void;
 }) {
-  const [page, setPage] = useState(0);
-  const slides = draft.slides ?? [];
-  const slide = slides[Math.min(page, slides.length - 1)];
   return (
     <div className="oa-lib-preview">
       <div className="oa-lib-row">
@@ -49,6 +46,22 @@ export function LibraryDraftPreview({
           ))}
         </select>
       </div>
+      <DraftBody draft={draft} />
+    </div>
+  );
+}
+
+/** The page itself, as both the preview and the thread's draft card show it. */
+export function DraftBody({
+  draft,
+}: {
+  draft: Pick<LibraryDraft, "format" | "title" | "content" | "slides">;
+}) {
+  const [page, setPage] = useState(0);
+  const slides = draft.slides ?? [];
+  const slide = slides[Math.min(page, slides.length - 1)];
+  return (
+    <>
       <div className="oa-lib-slide">
         {draft.format === "slides" && slide ? (
           <>
@@ -98,6 +111,6 @@ export function LibraryDraftPreview({
           )}
         </div>
       )}
-    </div>
+    </>
   );
 }

@@ -1,0 +1,1097 @@
+import {
+  AI_BYOK_FLAG,
+  HOSTED_AI_AGENT_HANDLE,
+  HOSTED_AI_ASK_PROMPT_MAX,
+  type LibraryAudience,
+  type LibraryDraftFormat,
+  type LibraryThread,
+  type LibraryThreadEntry,
+  type LibraryThreadSend,
+  viewerPath,
+} from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowUp,
+  ArrowUpRight,
+  BookOpen,
+  Bot,
+  Check,
+  CircleAlert,
+  CircleHelp,
+  Clock,
+  FileText,
+  Folder,
+  Lock,
+  Presentation,
+  Square,
+  X,
+} from "lucide-react";
+import { Dialog } from "radix-ui";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
+import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
+import { aiQk } from "../../api/ai";
+import { byokComposerCueText } from "../../api/byok";
+import { ApiClientError } from "../../api/client";
+import { errorCopy } from "../../api/errorCopy";
+import {
+  useForgetLibraryAvailability,
+  useLibraryAudience,
+  useLibraryAvailability,
+} from "../../api/libraryAssistant";
+import {
+  discardThreadDraft,
+  earlierThread,
+  libraryThreadQk,
+  promoteThread,
+  readThreadUpTo,
+  sendThreadMessage,
+  stopThread,
+  threadBusy,
+  useLibraryThread,
+} from "../../api/libraryThread";
+import { useTurnCredits } from "../../api/personalCredits";
+import { useFlag } from "../../api/useFlag";
+import { useMe } from "../../auth/useMe";
+import { Markdown } from "../../viewer/comments/Markdown";
+import { syncViewportVar } from "../../viewer/comments/viewport";
+import { AppLink } from "../AppLink";
+import {
+  AssistantMark,
+  AUDIENCE_WORDS,
+  type LibraryDestination,
+  useColumn,
+  useKeyboardRoom,
+} from "./LibraryAssistant";
+import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
+import "./libraryAssistant.css";
+import "./libraryThread.css";
+
+/** A message on its way: shown at once, with no receipt until the server has it. */
+type Outgoing = { key: number; text: string };
+type Card =
+  | { kind: "draft" }
+  | { kind: "answer"; entryId: string; title: string; content: string };
+
+const FOLLOW_UP = "Make it shorter";
+
+const dayLabel = (iso: string) => {
+  const d = new Date(iso);
+  const now = new Date();
+  const days = Math.round(
+    (new Date(now.toDateString()).getTime() -
+      new Date(d.toDateString()).getTime()) /
+      86_400_000,
+  );
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+};
+
+const later = (from: string | undefined, to: string) => {
+  if (!from) return null;
+  const min = Math.round((Date.parse(to) - Date.parse(from)) / 60_000);
+  if (min < 1) return "just now";
+  const [n, unit] =
+    min < 60
+      ? [min, "minute"]
+      : min < 1_440
+        ? [Math.round(min / 60), "hour"]
+        : [Math.round(min / 1_440), "day"];
+  return `${n} ${unit}${n === 1 ? "" : "s"} later`;
+};
+
+/** A reply sits under the message it answers, even when a follow-up is queued. */
+const inOrder = (entries: readonly LibraryThreadEntry[]) =>
+  [...entries].sort(
+    (a, b) =>
+      (a.replyTo ?? a.seq) - (b.replyTo ?? b.seq) ||
+      Number(!!a.replyTo) - Number(!!b.replyTo) ||
+      a.seq - b.seq,
+  );
+
+/** A search that opened nothing and cites nothing found nothing. */
+const foundNothing = (e: LibraryThreadEntry) =>
+  e.role === "assistant" &&
+  !e.drafted &&
+  !e.made &&
+  !e.sources?.length &&
+  !!e.steps?.some((s) => s.startsWith("Searched")) &&
+  !e.steps.some((s) => s.startsWith("Read"));
+
+const nowStep = (step: string) =>
+  step.replace(/^Searched/, "Searching").replace(/^Read/, "Reading");
+
+export function LibraryThreadAssistant({
+  destination,
+  docs,
+  slides,
+  open,
+  onOpenChange,
+  hidden,
+}: {
+  destination: LibraryDestination;
+  docs: boolean;
+  slides: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  hidden: boolean;
+}) {
+  const meState = useMe();
+  const me = meState.status === "authed" ? meState.me : null;
+  const hosted = me?.instance.hosted === true;
+  const canManageBilling =
+    hosted && (me?.user.role === "owner" || me?.user.role === "admin");
+  const tier = me?.instance.billing?.tier ?? "free";
+  const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const avail = useLibraryAvailability();
+  const byok = byokFlagOn ? (avail?.byok ?? null) : null;
+  const forget = useForgetLibraryAvailability();
+  const column = useColumn();
+  const credits = useTurnCredits(me, canManageBilling, open && !byok);
+  const blocked = !byok && credits.blocked;
+
+  const qc = useQueryClient();
+  const query = useLibraryThread();
+  const thread = query.data;
+
+  const [q, setQ] = useState("");
+  const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
+  const [stopping, setStopping] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [creating, setCreating] = useState<LibraryDraftFormat | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [earlier, setEarlier] = useState<LibraryThreadEntry[]>([]);
+  const [noEarlier, setNoEarlier] = useState(false);
+  const [answer, setAnswer] = useState<Extract<
+    Card,
+    { kind: "answer" }
+  > | null>(null);
+  const [dismissedFolder, setDismissedFolder] = useState<string | null>(null);
+  const folderOff =
+    !!destination.folderId && dismissedFolder === destination.folderId;
+  const [agentTo, setAgentTo] = useState<string | null>(null);
+  const [agreed, setAgreed] = useState<string | null>(null);
+  const [picked, setPicked] = useState<LibraryDraftFormat | null>(null);
+  const nextKey = useRef(0);
+
+  const refresh = () => qc.invalidateQueries({ queryKey: libraryThreadQk });
+  const spent = () => {
+    void qc.invalidateQueries({ queryKey: ["ai", "personal-credits"] });
+    void qc.invalidateQueries({ queryKey: aiQk.credits });
+  };
+  const refusedHere = (err: unknown) => {
+    if (err instanceof ApiClientError && [401, 403, 404].includes(err.status)) {
+      onOpenChange(false);
+      void forget();
+      return true;
+    }
+    return false;
+  };
+
+  const fail = (err: unknown, fallback: string) => {
+    if (refusedHere(err)) return;
+    if (err instanceof ApiClientError && err.status >= 500) {
+      setFailure(fallback);
+      return;
+    }
+    setFailure(errorCopy(err, fallback));
+  };
+
+  const send = async (
+    text: string,
+    extra?: Partial<LibraryThreadSend>,
+  ): Promise<void> => {
+    const prompt = text.trim();
+    if (!prompt || blocked) return;
+    const key = nextKey.current++;
+    const to = agentTo;
+    setFailure(null);
+    setOutgoing((o) => [...o, { key, text: prompt }]);
+    setQ("");
+    setAgentTo(null);
+    setAnswer(null);
+    setPicked(null);
+    try {
+      await sendThreadMessage({
+        prompt,
+        ...(destination.folderId && !folderOff
+          ? { context: { folderId: destination.folderId } }
+          : {}),
+        ...(to ? { to: { name: to } } : {}),
+        ...extra,
+      });
+      await refresh();
+    } catch (err) {
+      setQ((now) => now || prompt);
+      setAgentTo(to);
+      fail(err, "Couldn’t send. Your message is still here.");
+    } finally {
+      setOutgoing((o) => o.filter((m) => m.key !== key));
+      spent();
+    }
+  };
+
+  const stop = async () => {
+    setStopping(true);
+    setFailure(null);
+    try {
+      await stopThread();
+      await refresh();
+    } catch (err) {
+      fail(err, "Couldn’t stop. It is still running.");
+    } finally {
+      setStopping(false);
+      spent();
+    }
+  };
+
+  const discard = async () => {
+    setFailure(null);
+    if (answer) return setAnswer(null);
+    setDiscarding(true);
+    try {
+      await discardThreadDraft();
+      await refresh();
+    } catch (err) {
+      fail(err, "Couldn’t discard the draft. It is still here.");
+    } finally {
+      setDiscarding(false);
+    }
+  };
+
+  const dest = {
+    spaceId: destination.spaceId,
+    folderId: destination.folderId,
+  };
+  const draft = discarding ? null : (thread?.draft ?? null);
+  const card: Card | null = answer ?? (draft ? { kind: "draft" } : null);
+  const cardId = answer ? answer.entryId : draft?.id;
+  const who = useLibraryAudience(
+    dest,
+    open && cardId && !destination.readOnly ? cardId : undefined,
+  );
+  const agreeKey = cardId && who.audience ? `${cardId}:${who.audience}` : null;
+  const needsAgreement = !!who.audience && who.audience !== "private";
+  const checked = agreeKey !== null && agreed === agreeKey;
+
+  const create = async (
+    format: LibraryDraftFormat,
+    audience: LibraryAudience,
+  ) => {
+    if (!cardId) return;
+    setFailure(null);
+    setCreating(format);
+    try {
+      await promoteThread({
+        ...(answer ? { entryId: cardId } : { draftId: cardId }),
+        ...dest,
+        audience,
+      });
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      void qc.invalidateQueries({ queryKey: ["folders"] });
+      await refresh();
+      setAnswer(null);
+    } catch (err) {
+      if (
+        err instanceof ApiClientError &&
+        (err.details as { reason?: unknown } | undefined)?.reason ===
+          "audience_changed"
+      ) {
+        setAgreed(null);
+        who.retry();
+      } else if (err instanceof ApiClientError && err.status === 401) {
+        refusedHere(err);
+      } else if (err instanceof ApiClientError && err.status >= 500) {
+        setFailure("Couldn’t create the page.");
+      } else {
+        setFailure(errorCopy(err, "Couldn’t create the page."));
+      }
+    } finally {
+      setCreating(null);
+    }
+  };
+
+  const all = inOrder([
+    ...earlier.filter((e) => !thread?.entries.some((n) => n.id === e.id)),
+    ...(thread?.entries ?? []),
+  ]);
+  const busy = outgoing.length > 0 || (threadBusy(thread) && !stopping);
+  const empty = !!thread?.empty && all.length === 0 && outgoing.length === 0;
+  const hasEarlier = !noEarlier && !!thread?.hasEarlier;
+  const loadFailed = query.isError && !thread;
+
+  const showEarlier = async () => {
+    const before = Math.min(...all.map((e) => e.seq));
+    const el = trail.current;
+    const fromEnd = el ? el.scrollHeight - el.scrollTop : 0;
+    try {
+      const page = await earlierThread(before);
+      setEarlier((now) => [...page.entries, ...now]);
+      if (!page.hasEarlier) setNoEarlier(true);
+      requestAnimationFrame(() => {
+        if (el) el.scrollTop = el.scrollHeight - fromEnd;
+      });
+    } catch (err) {
+      fail(err, "Couldn’t load earlier messages.");
+    }
+  };
+
+  const trail = useRef<HTMLDivElement>(null);
+  const prompt = useRef<HTMLTextAreaElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const pill = useRef<HTMLButtonElement>(null);
+  const keyboard = useKeyboardRoom(open, trail, prompt);
+  const newest = thread?.entries.at(-1)?.seq;
+  // The portal mounts the trail a commit after `open`.
+  const [trailShown, setTrailShown] = useState(false);
+  const setTrail = useCallback((el: HTMLDivElement | null) => {
+    trail.current = el;
+    setTrailShown(!!el);
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to the newest part when the conversation changes
+  useLayoutEffect(() => {
+    const el = trail.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [
+    trailShown,
+    who.audience,
+    newest,
+    thread?.status,
+    thread?.steps.length,
+    thread?.draft?.revision,
+    outgoing.length,
+    answer,
+    failure,
+  ]);
+
+  // Opening the panel reads the conversation. The dot goes at once.
+  const unread = !!thread?.unread;
+  useEffect(() => {
+    if (!open || !unread || newest === undefined) return;
+    qc.setQueryData<LibraryThread>(libraryThreadQk, (t) =>
+      t ? { ...t, unread: false } : t,
+    );
+    void readThreadUpTo(newest).catch(() => {});
+  }, [open, unread, newest, qc]);
+
+  const fill = (text: string) => {
+    setQ(text);
+    prompt.current?.focus({ preventScroll: true });
+    syncViewportVar();
+  };
+  const keepFocus = (e: React.MouseEvent) => e.preventDefault();
+  const suggestSlides = slides
+    ? "Create slides about recent changes"
+    : "Make a page about recent changes";
+
+  const viewOnly = `${
+    destination.folderId
+      ? "This folder"
+      : destination.spaceId
+        ? "This space"
+        : "Your Library"
+  } is view only.`;
+
+  // What the latest turns offer: only the newest can be retried or saved.
+  const lastAsked = [...all].reverse().find((e) => e.role === "user");
+  const lastAnswer = [...all].reverse().find((e) => e.role !== "user");
+  const lastDrafted = [...all].reverse().find((e) => e.drafted);
+  const running = all.find(
+    (e) => e.status === "working" || e.status === "delivered",
+  );
+
+  const chips = [
+    ...(agentTo
+      ? [
+          {
+            key: "to",
+            icon: <Bot aria-hidden="true" />,
+            text: `To ${agentTo}`,
+            remove: () => setAgentTo(null),
+          },
+        ]
+      : []),
+    ...(destination.folderId && !folderOff && !loadFailed
+      ? [
+          {
+            key: "folder",
+            icon: <Folder aria-hidden="true" />,
+            text: `${destination.label} folder`,
+            remove: () => setDismissedFolder(destination.folderId ?? null),
+          },
+        ]
+      : []),
+  ];
+
+  const draftCard = () => {
+    if (!card) return null;
+    const format = answer ? "doc" : (draft?.format ?? "doc");
+    const title = answer ? answer.title : (draft?.title ?? "");
+    const redraftTo = picked && picked !== format ? picked : null;
+    const where = destination.readOnly
+      ? "View only"
+      : who.failed
+        ? `${destination.label} · Access unavailable`
+        : who.audience
+          ? `${destination.label} · ${AUDIENCE_WORDS[who.audience][0]}`
+          : destination.label;
+    return (
+      <div className="oa-lib-preview">
+        <div className="oa-lib-row">
+          <b>{title}</b>
+          <small className="oa-lib-dim">
+            Draft, not saved
+            {!answer && (draft?.revision ?? 1) > 1 ? " · updated just now" : ""}
+          </small>
+          <select
+            className="oa-lib-btn oa-lib-push"
+            aria-label="Format"
+            value={redraftTo ?? format}
+            disabled={destination.readOnly || !!answer || busy}
+            onChange={(e) => {
+              setAgreed(null);
+              setPicked(e.target.value as LibraryDraftFormat);
+            }}
+          >
+            {[
+              ...(docs ? (["doc"] as const) : []),
+              "html" as const,
+              ...(slides ? (["slides"] as const) : []),
+            ].map((f) => (
+              <option key={f} value={f}>
+                {FORMAT_LABEL[f]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <DraftBody
+          key={`${cardId}:${draft?.revision}`}
+          draft={
+            answer
+              ? { format: "doc", title, content: answer.content }
+              : (draft as NonNullable<typeof draft>)
+          }
+        />
+        {redraftTo ? (
+          <div className="oa-lib-row oa-lib-acts">
+            <small className="oa-lib-dim">
+              {hosted
+                ? byok
+                  ? "Redrafting sends another request to your workspace key."
+                  : "Redrafting uses another Assistant turn and may spend credits."
+                : "Redrafting sends another request to your configured model."}
+            </small>
+            <button
+              type="button"
+              className="oa-lib-btn"
+              onClick={() => setPicked(null)}
+            >
+              Keep {FORMAT_LABEL[format]}
+            </button>
+            <button
+              type="button"
+              className="oa-lib-btn oa-lib-solid oa-lib-push"
+              disabled={blocked}
+              onClick={() =>
+                void send(`Redraft the draft as ${FORMAT_LABEL[redraftTo]}`, {
+                  format: redraftTo,
+                })
+              }
+            >
+              Redraft as {FORMAT_LABEL[redraftTo]}
+            </button>
+          </div>
+        ) : (
+          <div className="oa-lib-row oa-lib-acts">
+            <small className="oa-lib-dim">
+              <Folder aria-hidden="true" /> {where}
+            </small>
+            {!destination.readOnly && who.failed && (
+              <div className="oa-lib-access" role="alert">
+                Couldn’t verify who can access this page.{" "}
+                <button
+                  type="button"
+                  className="oa-lib-btn"
+                  onClick={who.retry}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {!destination.readOnly && needsAgreement && who.audience && (
+              <label className="oa-lib-access">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) =>
+                    setAgreed(e.target.checked ? agreeKey : null)
+                  }
+                />
+                I understand all {AUDIENCE_WORDS[who.audience][1]} members can
+                access this page.
+              </label>
+            )}
+            <button
+              type="button"
+              className="oa-lib-btn oa-lib-push"
+              onClick={() => void discard()}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              className="oa-lib-btn oa-lib-solid"
+              disabled={
+                destination.readOnly ||
+                !who.audience ||
+                (needsAgreement && !checked)
+              }
+              onClick={() => who.audience && void create(format, who.audience)}
+            >
+              Create {FORMAT_LABEL[format]}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const saveAsPage = (e: LibraryThreadEntry) => {
+    const asked = [...all]
+      .reverse()
+      .find((a) => a.role === "user" && a.seq < e.seq);
+    const line = (asked?.body ?? "Answer").split(/\r?\n/, 1)[0].trim();
+    setFailure(null);
+    setAnswer({
+      kind: "answer",
+      entryId: e.id,
+      title: line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`,
+      content: e.body,
+    });
+  };
+
+  const saveButton = (e: LibraryThreadEntry, className: string) => (
+    <button
+      type="button"
+      className={className}
+      disabled={destination.readOnly}
+      onClick={() => saveAsPage(e)}
+    >
+      <FileText aria-hidden="true" /> Save as page
+    </button>
+  );
+
+  const entry = (e: LibraryThreadEntry) => {
+    const saveable =
+      docs && e.saveable && e === lastAnswer && !busy && !card && !creating;
+    if (e.made)
+      return (
+        <AppLink className="oa-lib-made" href={viewerPath(e.made.id)}>
+          <FileText aria-hidden="true" />
+          <span>
+            <b>{e.made.title}</b>
+            <small>
+              {e.made.place ? `Created in ${e.made.place}` : "Created"} ·{" "}
+              {AUDIENCE_WORDS[e.made.audience][0]}
+            </small>
+          </span>
+          <ArrowUpRight aria-hidden="true" />
+        </AppLink>
+      );
+    if (e.role === "agent") {
+      const asked = [...all]
+        .reverse()
+        .find(
+          (a) => a.seq < e.seq && a.sentTo?.some((s) => s.name === e.agent),
+        );
+      return (
+        <div className="oa-lib-agent">
+          <div className="oa-lib-agent-h">
+            <span className="oa-lib-av" aria-hidden="true">
+              {e.agent?.[0]?.toUpperCase()}
+            </span>
+            <b>{e.agent} replied</b>
+            <small>{later(asked?.createdAt, e.createdAt)}</small>
+          </div>
+          <p>{e.body}</p>
+          <div className="oa-lib-row">
+            <button
+              type="button"
+              className="oa-lib-btn"
+              onClick={() => {
+                setAgentTo(e.agent ?? null);
+                prompt.current?.focus({ preventScroll: true });
+              }}
+            >
+              Reply to {e.agent}
+            </button>
+            {docs && e.saveable && !card && saveButton(e, "oa-lib-btn")}
+          </div>
+        </div>
+      );
+    }
+    if (e.role === "assistant") {
+      const read = e.steps?.filter((s) => s.startsWith("Read")).length ?? 0;
+      if (foundNothing(e)) {
+        const asked = all.find((a) => a.seq === e.replyTo)?.body;
+        return (
+          <div className="oa-lib-none">
+            <Markdown body={e.body} />
+            <div className="oa-lib-row">
+              <button
+                type="button"
+                className="oa-lib-btn"
+                onClick={() => fill("Ask ")}
+              >
+                <Bot aria-hidden="true" /> Ask an agent
+              </button>
+              {asked && (
+                <button
+                  type="button"
+                  className="oa-lib-btn"
+                  onClick={() => fill(`Draft a page about: ${asked}`)}
+                >
+                  <FileText aria-hidden="true" /> Draft this page
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+      return (
+        <>
+          {e.drafted && e !== lastDrafted && draft && (
+            <div className="oa-lib-did">
+              <FileText aria-hidden="true" /> Draft replaced by the one below
+            </div>
+          )}
+          {read > 0 && (
+            <div className="oa-lib-did">
+              <Check aria-hidden="true" /> Read {read}{" "}
+              {read === 1 ? "page" : "pages"}
+            </div>
+          )}
+          <div className="oa-lib-reply">
+            <Markdown body={e.body} />
+            {e.sources?.map((s) =>
+              "id" in s ? (
+                <a
+                  key={s.id}
+                  href={viewerPath(s.id)}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  <BookOpen aria-hidden="true" />
+                  <span>{s.title}</span>
+                  <ArrowUpRight aria-hidden="true" />
+                </a>
+              ) : null,
+            )}
+          </div>
+          {e.sources?.some((s) => "gone" in s) && (
+            <div className="oa-lib-gone">
+              <Lock aria-hidden="true" />
+              <span>A page you can no longer open</span>
+            </div>
+          )}
+          {saveable && (
+            <>
+              {saveButton(e, "oa-lib-btn oa-lib-save")}
+              {destination.readOnly && (
+                <div className="oa-lib-meta">{viewOnly}</div>
+              )}
+            </>
+          )}
+        </>
+      );
+    }
+    // The member's own message and what became of it.
+    const isLast = e === lastAsked;
+    const stopped =
+      e.status === "stopped" ||
+      (stopping && (e === running || e.status === "queued"));
+    const lastStopped = stopped && isLast;
+    return (
+      <>
+        <div className="oa-lib-bubble">{e.body}</div>
+        {!stopping && e.status === "delivered" && (
+          <div className="oa-lib-receipt">
+            <Check aria-hidden="true" />
+            <span>Delivered</span>
+          </div>
+        )}
+        {!stopping && e.status === "queued" && (
+          <div className="oa-lib-receipt">
+            <Clock aria-hidden="true" />
+            <span>Queued. Goes next.</span>
+          </div>
+        )}
+        {!stopping && e.status === "working" && (
+          <ul className="oa-lib-steps" role="status">
+            {(thread?.steps.length ? thread.steps : ["Working on it…"]).map(
+              (s, i, list) => {
+                const now = i === list.length - 1;
+                return (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: steps only append
+                  <li key={i} className={now ? "now" : "done"}>
+                    {now ? (
+                      <i className="oa-lib-spin" />
+                    ) : (
+                      <Check aria-hidden="true" />
+                    )}
+                    <span>{now ? nowStep(s) : s}</span>
+                  </li>
+                );
+              },
+            )}
+          </ul>
+        )}
+        {e.sentTo?.map((s) =>
+          s.state === "delivered" ? (
+            <div className="oa-lib-receipt" key={s.name}>
+              <Check aria-hidden="true" />
+              <span>Delivered to {s.name}</span>
+            </div>
+          ) : s.state === "pending" || s.state === "queued" ? (
+            <div className="oa-lib-away" key={s.name}>
+              <Clock aria-hidden="true" />
+              <span>{s.name} is away. They get it when they are back.</span>
+            </div>
+          ) : null,
+        )}
+        {lastStopped && (
+          <div className="oa-lib-stopped">
+            <Square aria-hidden="true" />
+            <span>Stopped. Nothing was saved.</span>
+            <button
+              type="button"
+              className="oa-lib-btn oa-lib-push"
+              onClick={() => void send(e.body)}
+            >
+              Try again
+            </button>
+          </div>
+        )}
+        {e.status === "failed" && (
+          <div className="oa-lib-result" role="alert">
+            <CircleAlert aria-hidden="true" />
+            <span>
+              {e.error ?? "Assistant couldn’t finish. Your message is kept."}
+            </span>
+            {isLast && (
+              <button
+                type="button"
+                className="oa-lib-btn oa-lib-push"
+                onClick={() => void send(e.body)}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+      </>
+    );
+  };
+
+  let day = "";
+  // The draft follows the reply that made it; otherwise it closes the thread.
+  const cardAfter = answer
+    ? answer.entryId
+    : all.some((e) => e === lastDrafted)
+      ? lastDrafted?.id
+      : null;
+
+  const pillState = threadBusy(thread)
+    ? "working"
+    : thread?.unread
+      ? "new reply"
+      : null;
+
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          setAgreed(null);
+          setPicked(null);
+        }
+        onOpenChange(next);
+      }}
+    >
+      {!open && (
+        <div className="oa-lib-space" style={column} data-library-assistant="">
+          {!hidden && (
+            <button
+              ref={pill}
+              type="button"
+              className="oa-lib-open"
+              aria-haspopup="dialog"
+              aria-label={
+                pillState ? `Open Assistant, ${pillState}` : "Open Assistant"
+              }
+              onClick={() => onOpenChange(true)}
+            >
+              <AssistantMark />
+              {HOSTED_AI_AGENT_HANDLE}
+              {pillState === "working" ? (
+                <i className="oa-lib-spin" />
+              ) : pillState ? (
+                <i className="oa-lib-dot" />
+              ) : (
+                <ArrowUpRight aria-hidden="true" />
+              )}
+              <span className="oa-lib-rim" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+      <Dialog.Portal>
+        <Dialog.Overlay className="oa-lib-veil" />
+        <Dialog.Content
+          className="oa-lib-panel oa-lib-thread"
+          style={column}
+          data-keyboard={keyboard || undefined}
+          aria-describedby={undefined}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            (prompt.current ?? close.current)?.focus({ preventScroll: true });
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            pill.current?.focus({ preventScroll: true });
+          }}
+          onEscapeKeyDown={(e) => {
+            // Escape closes the model menu first.
+            if (document.querySelector(".oa-lib-panel .oa-ai-mp-menu"))
+              e.preventDefault();
+          }}
+        >
+          <header>
+            <AssistantMark />
+            <Dialog.Title asChild>
+              <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
+            </Dialog.Title>
+            <small>Library</small>
+            <Dialog.Close asChild>
+              <button
+                ref={close}
+                type="button"
+                className="oa-lib-quiet oa-lib-push"
+                aria-label="Close"
+              >
+                <X aria-hidden="true" />
+              </button>
+            </Dialog.Close>
+          </header>
+          <div className="oa-lib-trail" ref={setTrail} aria-live="polite">
+            {loadFailed && (
+              <div className="oa-lib-result" role="alert">
+                <CircleAlert aria-hidden="true" />
+                <span>Couldn’t load your conversation. Nothing is lost.</span>
+                <button
+                  type="button"
+                  className="oa-lib-btn oa-lib-push"
+                  onClick={() => void query.refetch()}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {hasEarlier && (
+              <button
+                type="button"
+                className="oa-lib-older"
+                onClick={() => void showEarlier()}
+              >
+                Show earlier messages
+              </button>
+            )}
+            {thread?.summarized && (
+              <div className="oa-lib-fold">
+                Older messages are summarized for @Assistant. You can still read
+                them.
+              </div>
+            )}
+            {all.map((e) => {
+              const label = dayLabel(e.createdAt);
+              const head = label !== day;
+              day = label;
+              return (
+                <Fragment key={e.id}>
+                  {head && (
+                    <div className="oa-lib-day">
+                      <span>{label}</span>
+                    </div>
+                  )}
+                  {entry(e)}
+                  {cardAfter === e.id && !creating && draftCard()}
+                </Fragment>
+              );
+            })}
+            {!cardAfter && !creating && draftCard()}
+            {outgoing.map((m) => (
+              <div className="oa-lib-bubble" key={m.key}>
+                {m.text}
+              </div>
+            ))}
+            {empty && !q && !failure && (
+              <>
+                <button
+                  type="button"
+                  className="oa-lib-suggest"
+                  onMouseDown={keepFocus}
+                  onClick={() => fill("What changed recently?")}
+                >
+                  <CircleHelp aria-hidden="true" />
+                  <span>What changed recently?</span>
+                  <ArrowUpRight aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="oa-lib-suggest"
+                  onMouseDown={keepFocus}
+                  onClick={() => fill(suggestSlides)}
+                >
+                  <Presentation aria-hidden="true" />
+                  <span>{suggestSlides}</span>
+                  <ArrowUpRight aria-hidden="true" />
+                </button>
+              </>
+            )}
+            {creating && (
+              <div className="oa-lib-result" role="status">
+                <Clock aria-hidden="true" />
+                <span>
+                  Creating {FORMAT_LABEL[creating]} in {destination.label}…
+                </span>
+              </div>
+            )}
+            {failure && (
+              <div className="oa-lib-result" role="alert">
+                <CircleAlert aria-hidden="true" />
+                <span>{failure}</span>
+              </div>
+            )}
+          </div>
+          {draft && !answer && !busy && !q && (
+            <div className="oa-lib-next">
+              <button
+                type="button"
+                className="oa-lib-suggest"
+                onMouseDown={keepFocus}
+                onClick={() => fill(FOLLOW_UP)}
+              >
+                <ArrowUp aria-hidden="true" />
+                <span>{FOLLOW_UP}</span>
+              </button>
+            </div>
+          )}
+          {!byok && (
+            <div className="oa-lib-notice">
+              <TurnCreditNotice credits={credits} refused={false} />
+            </div>
+          )}
+          <form
+            className="oa-lib-compose"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send(q);
+            }}
+          >
+            {chips.length > 0 && (
+              <div className="oa-lib-chips">
+                {chips.map((c) => (
+                  <span className="oa-lib-chip" key={c.key}>
+                    {c.icon}
+                    <span>{c.text}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${c.text}`}
+                      onClick={c.remove}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <textarea
+              ref={prompt}
+              aria-label="Message @Assistant"
+              placeholder={
+                busy
+                  ? "Add something while it works…"
+                  : empty || loadFailed
+                    ? "Ask or create something…"
+                    : "Ask a follow-up…"
+              }
+              disabled={loadFailed}
+              maxLength={HOSTED_AI_ASK_PROMPT_MAX}
+              value={q}
+              onFocus={() => syncViewportVar()}
+              onChange={(e) => {
+                setQ(e.target.value);
+                syncViewportVar();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+            />
+            <footer>
+              {byok ? (
+                <span
+                  className="oa-byok-composer-cue"
+                  data-byok-composer-cue=""
+                >
+                  {byokComposerCueText(byok)}
+                </span>
+              ) : hosted ? (
+                <HostedAiModelPicker
+                  model="deepseek"
+                  onChange={() => {}}
+                  isPaidPlan={
+                    tier === "solo" || tier === "team" || tier === "business"
+                  }
+                  canManageBilling={canManageBilling}
+                  turnCredits={credits}
+                  creditsRemaining={credits.data?.totalRemainingCredits}
+                  weights={credits.data?.modelCreditWeights}
+                />
+              ) : (
+                <HostedAiModelBadge hosted={false} model="deepseek" />
+              )}
+              {busy && threadBusy(thread) && (
+                <button
+                  type="button"
+                  className="oa-lib-btn oa-lib-push"
+                  onClick={() => void stop()}
+                >
+                  <Square aria-hidden="true" /> Stop
+                </button>
+              )}
+              <button
+                type="submit"
+                className={`oa-lib-btn oa-lib-solid${busy && threadBusy(thread) ? "" : " oa-lib-push"}`}
+                disabled={!q.trim() || blocked || loadFailed}
+              >
+                Send
+                <ArrowUp aria-hidden="true" />
+              </button>
+            </footer>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

@@ -275,10 +275,19 @@ describe.each([
     expect(await json<{ id: string }>(await promote(), 201)).toEqual(made);
     const after = await thread(second.e, who);
     expect(after.draft).toBeNull();
+    expect(
+      after.entries
+        .filter((e) => e.drafted)
+        .map((e) => ({ drafted: e.drafted, replyTo: e.replyTo })),
+    ).toEqual([
+      { drafted: true, replyTo: 1 },
+      { drafted: true, replyTo: 3 },
+    ]);
     expect(after.entries.at(-1)?.made).toEqual({
       id: made.id,
       title: "Launch note",
       audience: "private",
+      place: "Library",
     });
     expect(await pageIsMineAlone(env as Env, who.userId, made.id)).toBe(true);
   });

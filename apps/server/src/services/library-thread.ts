@@ -40,7 +40,9 @@ export type EntryMeta = {
   context?: { folderId?: string; pageIds?: string[] };
   agent?: string;
   sentTo?: { name: string; state: string }[];
-  made?: { id: string; title: string; audience: string };
+  made?: { id: string; title: string; audience: string; place?: string };
+  replyTo?: number;
+  drafted?: boolean;
 };
 
 export type EntryRow = {
@@ -402,16 +404,24 @@ export async function takeReply(
   userId: string,
   chainId: string,
   agent: string,
-  reply: { id: string; body: string },
+  reply: { id: string; body: string; pageId: string },
 ) {
   const open = `exists (select 1 from assistant_thread_sends s
      where s.user_id = ?1 and s.chain_id = ?2 and lower(s.agent) = lower(?3) and s.answered_at is null)`;
   const [added] = await env.DB.batch([
     env.DB.prepare(
       `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
-       select ?1, coalesce(max(seq), 0) + 1, ?4, 'agent', ?5, null, json_object('agent', ?3), ?6
+       select ?1, coalesce(max(seq), 0) + 1, ?4, 'agent', ?5, null, json_object('agent', ?3, 'pageId', ?7), ?6
          from assistant_thread_messages where user_id = ?1 having ${open}`,
-    ).bind(userId, chainId, agent, reply.id, reply.body, Date.now()),
+    ).bind(
+      userId,
+      chainId,
+      agent,
+      reply.id,
+      reply.body,
+      Date.now(),
+      reply.pageId,
+    ),
     env.DB.prepare(
       `update assistant_thread_sends set answered_at = ?4
         where user_id = ?1 and chain_id = ?2 and lower(agent) = lower(?3) and answered_at is null`,
