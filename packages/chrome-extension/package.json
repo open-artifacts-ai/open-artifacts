@@ -10,6 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "zip": "node scripts/build.mjs --zip",
+    "verify:cws": "node scripts/verify-cws.mjs",
     "test": "vitest run",
     "test:browser": "pnpm run build && vitest run -c vitest.browser.config.ts",
     "typecheck": "tsc --noEmit"

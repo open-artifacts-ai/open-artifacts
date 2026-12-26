@@ -165,4 +165,33 @@ describe("chrome-extension options UI", () => {
     expect(feedback).toContain("Saved instance");
     expect(feedback).not.toContain("\u2014");
   });
+
+  it("flags expired OAuth sessions clearly and sets alert role on error feedback", async () => {
+    setupOptionsMocks({
+      instances: [
+        {
+          id: "inst_oauth",
+          label: "HQ OAuth",
+          url: "https://hq.open-artifacts.app",
+          auth: {
+            kind: "oauth",
+            accessToken: "expired_tok",
+            expiresAt: Date.now() - 60_000,
+          },
+        },
+      ],
+      activeInstanceId: "inst_oauth",
+    });
+
+    await import("../src/options.ts");
+    await flushUi();
+
+    const authText =
+      document.querySelector(".instance-auth")?.textContent ?? "";
+    expect(authText).toMatch(/OAuth session expired/i);
+    const feedback = document.getElementById("feedback");
+    expect(feedback?.hidden).toBe(false);
+    expect(feedback?.getAttribute("role")).toBe("alert");
+    expect(feedback?.textContent).toMatch(/Session expired for HQ OAuth/i);
+  });
 });

@@ -1,4 +1,4 @@
-import { OaApiError } from "./api-client.ts";
+import { OaApiError, toNetworkError } from "./api-client.ts";
 import { OAUTH_CLIENT_NAME, OAUTH_SCOPE } from "./constants.ts";
 import {
   getOAuthClientRegistration,
@@ -135,19 +135,24 @@ export async function ensureOAuthClient(params: {
     throw new Error("OAuth registration endpoint must match instance origin.");
   }
 
-  const res = await fetchFn(params.registrationEndpoint, {
-    method: "POST",
-    redirect: "manual",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      client_name: OAUTH_CLIENT_NAME,
-      redirect_uris: [params.redirectUri],
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
-      scope: OAUTH_SCOPE,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetchFn(params.registrationEndpoint, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: OAUTH_CLIENT_NAME,
+        redirect_uris: [params.redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+        scope: OAUTH_SCOPE,
+      }),
+    });
+  } catch (err) {
+    throw await toNetworkError(origin, err);
+  }
   if (
     res.type === "opaqueredirect" ||
     (res.status >= 300 && res.status < 400)
@@ -222,12 +227,17 @@ export async function exchangeCodeForToken(params: {
     code_verifier: params.codeVerifier,
   });
 
-  const res = await fetchFn(params.tokenEndpoint, {
-    method: "POST",
-    redirect: "manual",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: body.toString(),
-  });
+  let res: Response;
+  try {
+    res = await fetchFn(params.tokenEndpoint, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+  } catch (err) {
+    throw await toNetworkError(origin, err);
+  }
   if (
     res.type === "opaqueredirect" ||
     (res.status >= 300 && res.status < 400)
@@ -282,12 +292,17 @@ export async function refreshAccessToken(params: {
     client_id: reg.clientId,
   });
 
-  const res = await fetchFn(meta.tokenEndpoint, {
-    method: "POST",
-    redirect: "manual",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: body.toString(),
-  });
+  let res: Response;
+  try {
+    res = await fetchFn(meta.tokenEndpoint, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+  } catch (err) {
+    throw await toNetworkError(origin, err);
+  }
   if (
     res.type === "opaqueredirect" ||
     (res.status >= 300 && res.status < 400)

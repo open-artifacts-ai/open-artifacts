@@ -525,4 +525,61 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
       "Default folder",
     );
   });
+
+  it("supports keyboard navigation across capture modes and Ctrl+Enter to save", async () => {
+    const mocks = setupChromeMock({
+      selectionText: "Keyboard clipped quote",
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    const tabFull = document.getElementById("tab-full") as HTMLButtonElement;
+    const tabSelection = document.getElementById(
+      "tab-selection",
+    ) as HTMLButtonElement;
+    tabFull.focus();
+    tabFull.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    await flushUi();
+
+    expect(tabSelection.getAttribute("aria-pressed")).toBe("true");
+    expect(document.getElementById("preview-subtitle")?.textContent).toContain(
+      "Keyboard clipped quote",
+    );
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        bubbles: true,
+      }),
+    );
+    await flushUi();
+
+    expect(mocks.sendMessage).toHaveBeenCalledWith({
+      type: "CLIP_MARKDOWN",
+      folderId: undefined,
+      selectionOnly: true,
+    });
+    expect(document.getElementById("view-saved")?.hidden).toBe(false);
+    expect(document.activeElement?.id).toBe("open-saved-btn");
+  });
+
+  it("shows a clear error when optional host permission is denied on Save", async () => {
+    setupChromeMock({
+      permissionPromise: async () => false,
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    document.getElementById("capture-btn")?.click();
+    await flushUi();
+
+    expect(document.getElementById("view-form")?.hidden).toBe(false);
+    expect(document.getElementById("error-banner")?.hidden).toBe(false);
+    expect(document.getElementById("error-banner")?.textContent).toMatch(
+      /Allow site access when prompted or in Extension Options/i,
+    );
+  });
 });

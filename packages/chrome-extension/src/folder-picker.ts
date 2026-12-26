@@ -20,28 +20,34 @@ const titleInput = el<HTMLInputElement>("artifact-title");
 const statusEl = el<HTMLDivElement>("status");
 const instanceEl = el<HTMLDivElement>("instance-info");
 
+let hasSignedInInstance = false;
+
 function setStatus(
   message: string,
   kind: "info" | "error" | "success" = "info",
 ): void {
   statusEl.textContent = message;
   statusEl.dataset.kind = kind;
+  statusEl.setAttribute("role", kind === "error" ? "alert" : "status");
   statusEl.hidden = !message;
 }
 
 async function init(): Promise<void> {
   const instance = await getActiveInstance();
   if (!instance) {
+    hasSignedInInstance = false;
     instanceEl.textContent =
       "No instance configured. Open Extension Options first.";
     pickBtn.disabled = true;
     return;
   }
   if (!instance.auth?.accessToken) {
+    hasSignedInInstance = false;
     instanceEl.textContent = `Instance: ${instance.label} (${instance.url}). Not signed in.`;
     pickBtn.disabled = true;
     return;
   }
+  hasSignedInInstance = true;
   instanceEl.textContent = `Publishing privately to ${instance.label} (${instance.url})`;
 }
 
@@ -58,12 +64,14 @@ pickBtn.addEventListener("click", () => {
 
       const granted = await requestInstanceOriginPermission(instance.url);
       if (!granted) {
-        throw new Error(`Permission to connect to ${instance.url} was denied.`);
+        throw new Error(
+          `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension Options.`,
+        );
       }
 
       const dirHandle = await window.showDirectoryPicker({ mode: "read" });
       pickBtn.disabled = true;
-      setStatus("Validating folder contents…", "info");
+      setStatus("Validating folder contents...", "info");
 
       const bundle = await readDirectoryHandle(dirHandle);
       const title =
@@ -77,7 +85,7 @@ pickBtn.addEventListener("click", () => {
           : "";
 
       setStatus(
-        `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)${skippedNote}…`,
+        `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)${skippedNote}...`,
         "info",
       );
 
@@ -99,18 +107,23 @@ pickBtn.addEventListener("click", () => {
         "artifact URL",
       );
       setStatus(
-        `Published privately${skippedNote}! Opening ${safeResultUrl}…`,
+        `Published privately${skippedNote}! Opening ${safeResultUrl}...`,
         "success",
       );
       await chrome.tabs.create({ url: safeResultUrl, active: true });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setStatus("Folder selection cancelled.", "info");
+      } else if (err instanceof DOMException && err.name === "SecurityError") {
+        setStatus(
+          "Site access was granted. Click 'Choose Local Folder...' again to select your folder.",
+          "info",
+        );
       } else {
         setStatus(err instanceof Error ? err.message : String(err), "error");
       }
     } finally {
-      pickBtn.disabled = false;
+      pickBtn.disabled = !hasSignedInInstance;
     }
   })();
 });
