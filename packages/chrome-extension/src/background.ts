@@ -28,12 +28,14 @@ import { signInWithOAuth } from "./lib/oauth.ts";
 import { normalizeScreenshotPayload } from "./lib/screenshot-capture.ts";
 import { renderSelectionHtml } from "./lib/selection-template.ts";
 import {
+  clearLastCaptureError,
   getActiveInstance,
   getLastFolderId,
   getUrlArtifactMapping,
   listInstances,
   normalizeStoredFolderId,
   resolveDefaultCaptureFolderId,
+  setLastCaptureError,
   setUrlArtifactMapping,
   updateInstanceAuth,
 } from "./lib/storage.ts";
@@ -81,6 +83,47 @@ async function openInNextTab(
     createProps.index = sourceTab.index + 1;
   }
   await chrome.tabs.create(createProps);
+}
+
+function setActionErrorBadge(hasError: boolean): void {
+  if (!hasError) {
+    void clearLastCaptureError().catch(() => {});
+  }
+  if (typeof chrome === "undefined" || !chrome.action?.setBadgeText) return;
+  try {
+    void chrome.action.setBadgeText({ text: hasError ? "!" : "" });
+    if (hasError && chrome.action.setBadgeBackgroundColor) {
+      void chrome.action.setBadgeBackgroundColor({ color: "#a43d22" });
+    }
+  } catch {
+    // Ignore badge API errors in restricted contexts
+  }
+}
+
+export function reportContextMenuCaptureError(
+  context: "Selection" | "Page",
+  err: unknown,
+): void {
+  const message = err instanceof Error ? err.message : String(err);
+  void setLastCaptureError(message).catch(() => {});
+  setActionErrorBadge(true);
+  console.error(`[Open Artifacts] ${context} capture failed:`, message);
+}
+
+async function saveCaptureOrExplain404<T>(
+  existingArtifactId: string | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (existingArtifactId && err instanceof OaApiError && err.status === 404) {
+      throw new Error(
+        "Previously captured page was deleted or is no longer accessible. Check 'Publish as new' to save a new copy.",
+      );
+    }
+    throw err;
+  }
 }
 
 /**
@@ -266,22 +309,24 @@ async function captureTab(
     pageTitle = scriptedCapture.title.trim() || pageTitle;
     const bytes = new TextEncoder().encode(scriptedCapture.html);
     assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
-    result = await client.saveCapture({
-      title: pageTitle,
-      format: "html",
-      entry: "index.html",
-      files: [
-        {
-          path: "index.html",
-          bytes,
-          contentType: "text/html; charset=utf-8",
-        },
-      ],
-      existingArtifactId,
-      folderId: existingArtifactId ? undefined : folderId,
-      defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
-      message: commitMessage,
-    });
+    result = await saveCaptureOrExplain404(existingArtifactId, () =>
+      client.saveCapture({
+        title: pageTitle,
+        format: "html",
+        entry: "index.html",
+        files: [
+          {
+            path: "index.html",
+            bytes,
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        existingArtifactId,
+        folderId: existingArtifactId ? undefined : folderId,
+        defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
+        message: commitMessage,
+      }),
+    );
   } else {
     // Direct raw-file tab (PDF/image/MD/CSV) or fallback when scripting is unavailable.
     // Try activeTab-compatible same-origin fetch inside the tab first; fall back to
@@ -304,7 +349,7 @@ async function captureTab(
         res = await fetch(tabUrl, { credentials: "include" });
       } catch {
         throw new Error(
-          "Could not read this raw file tab (blocked by site permissions or CORS). Download the file and use 'Publish local folder…' instead.",
+          "Could not read this raw file tab (blocked by site permissions or CORS). Download the file and use 'Publish local folder...' instead.",
         );
       }
       if (!res.ok) {
@@ -323,43 +368,47 @@ async function captureTab(
     if (detectedRaw) {
       const filename = deriveFilename(tabUrl, detectedRaw.extension);
       assertFileSizeWithinLimit(rawBytes.byteLength, filename);
-      result = await client.saveCapture({
-        title: pageTitle,
-        format: detectedRaw.format,
-        entry: filename,
-        files: [
-          {
-            path: filename,
-            bytes: rawBytes,
-            contentType: detectedRaw.contentType,
-          },
-        ],
-        existingArtifactId,
-        folderId: existingArtifactId ? undefined : folderId,
-        defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
-        message: commitMessage,
-      });
+      result = await saveCaptureOrExplain404(existingArtifactId, () =>
+        client.saveCapture({
+          title: pageTitle,
+          format: detectedRaw.format,
+          entry: filename,
+          files: [
+            {
+              path: filename,
+              bytes: rawBytes,
+              contentType: detectedRaw.contentType,
+            },
+          ],
+          existingArtifactId,
+          folderId: existingArtifactId ? undefined : folderId,
+          defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
+          message: commitMessage,
+        }),
+      );
     } else {
       const rawHtml = new TextDecoder().decode(rawBytes);
       const sanitizedHtml = sanitizeHtmlDocument(rawHtml);
       const bytes = new TextEncoder().encode(sanitizedHtml);
       assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
-      result = await client.saveCapture({
-        title: pageTitle,
-        format: "html",
-        entry: "index.html",
-        files: [
-          {
-            path: "index.html",
-            bytes,
-            contentType: "text/html; charset=utf-8",
-          },
-        ],
-        existingArtifactId,
-        folderId: existingArtifactId ? undefined : folderId,
-        defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
-        message: commitMessage,
-      });
+      result = await saveCaptureOrExplain404(existingArtifactId, () =>
+        client.saveCapture({
+          title: pageTitle,
+          format: "html",
+          entry: "index.html",
+          files: [
+            {
+              path: "index.html",
+              bytes,
+              contentType: "text/html; charset=utf-8",
+            },
+          ],
+          existingArtifactId,
+          folderId: existingArtifactId ? undefined : folderId,
+          defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
+          message: commitMessage,
+        }),
+      );
     }
   }
 
@@ -378,6 +427,7 @@ async function captureTab(
   });
 
   await openInNextTab(safeResultUrl, tab);
+  setActionErrorBadge(false);
   return { ...result, url: safeResultUrl };
 }
 
@@ -429,6 +479,7 @@ async function captureSelection(
     "artifact URL",
   );
   await openInNextTab(safeResultUrl, tab);
+  setActionErrorBadge(false);
   return { ...result, url: safeResultUrl };
 }
 
@@ -489,10 +540,7 @@ if (typeof chrome !== "undefined" && chrome.contextMenus?.onClicked) {
       if (info.selectionText) {
         void captureSelection(info.selectionText, info.pageUrl, tab).catch(
           (err: unknown) => {
-            console.error(
-              "[Open Artifacts] Selection capture failed:",
-              err instanceof Error ? err.message : String(err),
-            );
+            reportContextMenuCaptureError("Selection", err);
           },
         );
       }
@@ -501,10 +549,7 @@ if (typeof chrome !== "undefined" && chrome.contextMenus?.onClicked) {
 
     if (info.menuItemId === CONTEXT_MENU_IDS.capturePage && tab) {
       void captureTab(tab).catch((err: unknown) => {
-        console.error(
-          "[Open Artifacts] Page capture failed:",
-          err instanceof Error ? err.message : String(err),
-        );
+        reportContextMenuCaptureError("Page", err);
       });
     }
   });
@@ -726,6 +771,7 @@ export async function clipTabAsMarkdown(
       updatedAt: clipped.capturedAt,
     });
   }
+  setActionErrorBadge(false);
   return { ...result, url: safeResultUrl };
 }
 
@@ -777,6 +823,7 @@ async function captureVisibleScreenshot(
     result.url,
     "artifact URL",
   );
+  setActionErrorBadge(false);
   return { ...result, url: safeResultUrl };
 }
 

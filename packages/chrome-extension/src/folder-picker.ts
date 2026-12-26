@@ -29,6 +29,7 @@ const titleInput = el<HTMLInputElement>("artifact-title");
 const statusEl = el<HTMLDivElement>("status");
 const instanceEl = el<HTMLDivElement>("instance-info");
 
+let hasSignedInInstance = false;
 let cachedInstance: InstanceConfig | null = null;
 let cachedHostPermission = false;
 let pendingPermissionPromise: Promise<boolean> | null = null;
@@ -39,6 +40,7 @@ function setStatus(
 ): void {
   statusEl.textContent = message;
   statusEl.dataset.kind = kind;
+  statusEl.setAttribute("role", kind === "error" ? "alert" : "status");
   statusEl.hidden = !message;
 }
 
@@ -46,16 +48,19 @@ async function init(): Promise<void> {
   const instance = await getActiveInstance();
   cachedInstance = instance;
   if (!instance) {
+    hasSignedInInstance = false;
     instanceEl.textContent =
       "No instance configured. Open Extension Options first.";
     pickBtn.disabled = true;
     return;
   }
   if (!instance.auth?.accessToken) {
+    hasSignedInInstance = false;
     instanceEl.textContent = `Instance: ${instance.label} (${instance.url}). Not signed in.`;
     pickBtn.disabled = true;
     return;
   }
+  hasSignedInInstance = true;
   cachedHostPermission = await hasInstanceOriginPermission(instance.url);
   instanceEl.textContent = `Publishing privately to ${instance.label} (${instance.url})`;
 }
@@ -77,7 +82,7 @@ async function uploadFolderBundle(params: {
       : "";
 
   setStatus(
-    `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)${skippedNote}…`,
+    `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)${skippedNote}...`,
     "info",
   );
 
@@ -99,7 +104,7 @@ async function uploadFolderBundle(params: {
     "artifact URL",
   );
   setStatus(
-    `Published privately${skippedNote}! Opening ${safeResultUrl}…`,
+    `Published privately${skippedNote}! Opening ${safeResultUrl}...`,
     "success",
   );
   await chrome.tabs.create({ url: safeResultUrl, active: true });
@@ -131,7 +136,7 @@ pickBtn.addEventListener("click", () => {
         const granted = await permissionPromise;
         if (!granted) {
           throw new Error(
-            `Permission to connect to ${targetInstance.url} was denied.`,
+            `Access to ${targetInstance.url} was not granted. Allow site access when prompted or in Extension Options.`,
           );
         }
         cachedHostPermission = true;
@@ -150,21 +155,46 @@ pickBtn.addEventListener("click", () => {
       const granted = await permissionPromise;
       if (!granted) {
         throw new Error(
-          `Permission to connect to ${targetInstance.url} was denied.`,
+          `Access to ${targetInstance.url} was not granted. Allow site access when prompted or in Extension Options.`,
         );
       }
       cachedHostPermission = true;
 
       const instance = (await getActiveInstance()) ?? targetInstance;
       if (!instance?.auth?.accessToken) {
+        hasSignedInInstance = false;
         throw new Error("Sign in to an Open Artifacts instance first.");
       }
 
-      const dirHandle = await showDirectoryPicker.call(window, {
-        mode: "read",
-      });
+      if (instance.url !== targetInstance.url) {
+        const switchedGranted = await requestInstanceOriginPermission(
+          instance.url,
+        );
+        if (!switchedGranted) {
+          throw new Error(
+            `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension Options.`,
+          );
+        }
+      }
+
+      let dirHandle: FileSystemDirectoryHandle;
+      try {
+        dirHandle = await showDirectoryPicker.call(window, { mode: "read" });
+      } catch (pickerErr) {
+        if (
+          pickerErr instanceof DOMException &&
+          pickerErr.name === "SecurityError"
+        ) {
+          setStatus(
+            "Site access was granted. Click 'Choose Local Folder...' again to select your folder.",
+            "info",
+          );
+          return;
+        }
+        throw pickerErr;
+      }
       pickBtn.disabled = true;
-      setStatus("Validating folder contents…", "info");
+      setStatus("Validating folder contents...", "info");
 
       const bundle = await readDirectoryHandle(dirHandle);
       await uploadFolderBundle({
@@ -179,7 +209,7 @@ pickBtn.addEventListener("click", () => {
         setStatus(err instanceof Error ? err.message : String(err), "error");
       }
     } finally {
-      pickBtn.disabled = false;
+      pickBtn.disabled = !hasSignedInInstance;
     }
   })();
 });
@@ -202,6 +232,7 @@ folderInput.addEventListener("change", () => {
 
       const instance = (await getActiveInstance()) ?? cachedInstance;
       if (!instance?.auth?.accessToken) {
+        hasSignedInInstance = false;
         throw new Error("Sign in to an Open Artifacts instance first.");
       }
 
@@ -209,12 +240,14 @@ folderInput.addEventListener("change", () => {
         ? await permissionPromise
         : await hasInstanceOriginPermission(instance.url);
       if (!granted) {
-        throw new Error(`Permission to connect to ${instance.url} was denied.`);
+        throw new Error(
+          `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension Options.`,
+        );
       }
       cachedHostPermission = true;
 
       pickBtn.disabled = true;
-      setStatus("Validating folder contents…", "info");
+      setStatus("Validating folder contents...", "info");
 
       const { folderName, bundle } = await readWebkitDirectoryFiles(files);
       await uploadFolderBundle({ instance, folderName, bundle });
@@ -222,7 +255,7 @@ folderInput.addEventListener("change", () => {
       setStatus(err instanceof Error ? err.message : String(err), "error");
     } finally {
       folderInput.value = "";
-      pickBtn.disabled = false;
+      pickBtn.disabled = !hasSignedInInstance;
     }
   })();
 });

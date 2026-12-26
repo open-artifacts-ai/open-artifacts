@@ -1,4 +1,5 @@
 import type { BackgroundResponse } from "./background.ts";
+import { OaApiError } from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
 import {
   DEFAULT_CAPTURES_FOLDER_NAME,
@@ -49,6 +50,7 @@ function showFeedback(
 ): void {
   feedbackEl.textContent = message;
   feedbackEl.dataset.kind = kind;
+  feedbackEl.setAttribute("role", kind === "error" ? "alert" : "status");
   feedbackEl.hidden = !message;
 }
 
@@ -76,9 +78,16 @@ function renderInstanceCard(
 
   const authText = document.createElement("div");
   authText.className = "instance-auth";
+  const isExpiredNoRefresh =
+    inst.auth?.kind === "oauth" &&
+    !inst.auth.refreshToken &&
+    typeof inst.auth.expiresAt === "number" &&
+    Date.now() >= inst.auth.expiresAt;
   authText.textContent = inst.auth?.accessToken
     ? inst.auth.kind === "oauth"
-      ? "Signed in via OAuth 2.1 (publish scope)"
+      ? isExpiredNoRefresh
+        ? "OAuth session expired. Click Re-authenticate to sign in again."
+        : "Signed in via OAuth 2.1 (publish scope)"
       : "Signed in via Personal Access Token"
     : "Not signed in";
 
@@ -112,7 +121,7 @@ function renderInstanceCard(
     void (async () => {
       oauthBtn.disabled = true;
       showFeedback(
-        `Starting OAuth 2.1 + PKCE sign-in for ${inst.label}…`,
+        `Starting OAuth 2.1 + PKCE sign-in for ${inst.label}...`,
         "info",
       );
       try {
@@ -146,6 +155,7 @@ function renderInstanceCard(
     testBtn.textContent = "Verify";
     testBtn.addEventListener("click", () => {
       void (async () => {
+        testBtn.disabled = true;
         try {
           const granted = await requestInstanceOriginPermission(inst.url);
           if (!granted) {
@@ -164,6 +174,8 @@ function renderInstanceCard(
             err instanceof Error ? err.message : String(err),
             "error",
           );
+        } finally {
+          testBtn.disabled = false;
         }
       })();
     });
@@ -204,7 +216,7 @@ async function renderInstances(): Promise<void> {
     listInstances(),
     getActiveInstanceId(),
   ]);
-  listContainer.innerHTML = "";
+  listContainer.replaceChildren();
   if (instances.length === 0) {
     const empty = document.createElement("p");
     empty.className = "muted";
@@ -255,7 +267,13 @@ async function renderCaptureDefaults(): Promise<void> {
   try {
     const client = await getValidAuthClient(active);
     folders = await client.listFolders();
-  } catch {
+  } catch (err) {
+    if (err instanceof OaApiError && err.kind === "unauthorized") {
+      showFeedback(
+        `Session expired for ${active.label}. Click Re-authenticate (OAuth) or update your token.`,
+        "error",
+      );
+    }
     // Keep Captures and Library root selectable if offline.
   }
 

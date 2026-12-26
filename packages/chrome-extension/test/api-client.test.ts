@@ -1086,4 +1086,85 @@ describe("file-capture helpers", () => {
     // Must stop immediately once 120 > 100 bytes instead of reading all 5 chunks
     expect(pulledChunks).toBeLessThanOrEqual(2);
   });
+
+  it("rejects expired OAuth tokens without a refresh token as 401 unauthorized", async () => {
+    const storage = createMemoryStorage();
+    const inst: InstanceConfig = {
+      id: "inst_exp",
+      label: "Expired",
+      url: "https://oa.example.com",
+      auth: {
+        kind: "oauth",
+        accessToken: "expired_tok",
+        expiresAt: Date.now() - 10_000,
+      },
+    };
+    await expect(getValidAuthClient(inst, { storage })).rejects.toMatchObject({
+      status: 401,
+      kind: "unauthorized",
+    });
+  });
+
+  it("distinguishes missing optional host permission from general network failures", async () => {
+    const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+    try {
+      (globalThis as { chrome?: unknown }).chrome = {
+        permissions: {
+          contains: async () => false,
+        },
+      };
+      const noPermClient = new OaApiClient({
+        instanceUrl: "https://oa.example.com",
+        accessToken: "oa_pat_tok",
+        authMode: "pat",
+        fetchFn: async () => {
+          throw new TypeError("Failed to fetch");
+        },
+      });
+      await expect(noPermClient.getMe()).rejects.toMatchObject({
+        kind: "permission_required",
+        message: expect.stringMatching(/not granted yet/i),
+      });
+
+      (globalThis as { chrome?: unknown }).chrome = {
+        permissions: {
+          contains: async () => true,
+        },
+      };
+      const offlineClient = new OaApiClient({
+        instanceUrl: "https://oa.example.com",
+        accessToken: "oa_pat_tok",
+        authMode: "pat",
+        fetchFn: async () => {
+          throw new TypeError("Failed to fetch");
+        },
+      });
+      await expect(offlineClient.getMe()).rejects.toMatchObject({
+        kind: "network_error",
+        message: expect.stringMatching(/Could not reach/i),
+        cause: expect.any(TypeError),
+      });
+
+      // Non-TypeError rejections (e.g. AbortError or programming errors) are never swallowed
+      const abortErr = new DOMException(
+        "The operation was aborted.",
+        "AbortError",
+      );
+      const abortClient = new OaApiClient({
+        instanceUrl: "https://oa.example.com",
+        accessToken: "oa_pat_tok",
+        authMode: "pat",
+        fetchFn: async () => {
+          throw abortErr;
+        },
+      });
+      await expect(abortClient.getMe()).rejects.toBe(abortErr);
+    } finally {
+      if (prevChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = prevChrome;
+      }
+    }
+  });
 });

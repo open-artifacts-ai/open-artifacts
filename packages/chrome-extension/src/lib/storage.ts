@@ -184,6 +184,9 @@ export async function updateInstanceAuth(
   const updated: InstanceConfig = { ...instances[idx], auth };
   instances[idx] = updated;
   await saveInstances(instances, storage);
+  if (auth?.accessToken) {
+    await clearLastCaptureError(storage);
+  }
   return updated;
 }
 
@@ -287,4 +290,30 @@ export async function setOAuthClientRegistration(
     [origin]: reg,
   };
   await storage.set({ [STORAGE_KEYS.oauthClients]: map });
+}
+
+export async function getLastCaptureError(
+  storage: StorageLike = defaultStorage(),
+): Promise<string | null> {
+  const data = await storage.get(STORAGE_KEYS.lastCaptureError);
+  const raw = data[STORAGE_KEYS.lastCaptureError];
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+export async function setLastCaptureError(
+  message: string,
+  storage: StorageLike = defaultStorage(),
+): Promise<void> {
+  const trimmed = message.trim();
+  if (!trimmed) {
+    await storage.remove(STORAGE_KEYS.lastCaptureError);
+    return;
+  }
+  await storage.set({ [STORAGE_KEYS.lastCaptureError]: trimmed });
+}
+
+export async function clearLastCaptureError(
+  storage: StorageLike = defaultStorage(),
+): Promise<void> {
+  await storage.remove(STORAGE_KEYS.lastCaptureError);
 }

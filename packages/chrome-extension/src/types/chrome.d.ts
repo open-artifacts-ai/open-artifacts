@@ -116,6 +116,17 @@ declare namespace chrome {
     function contains(permissions: Permissions): Promise<boolean>;
   }
 
+  namespace action {
+    function setBadgeText(details: {
+      text?: string;
+      tabId?: number;
+    }): Promise<void>;
+    function setBadgeBackgroundColor(details: {
+      color: string;
+      tabId?: number;
+    }): Promise<void>;
+  }
+
   namespace scripting {
     interface InjectionResult<T = unknown> {
       result?: T;

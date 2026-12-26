@@ -22,6 +22,7 @@ export const STORAGE_KEYS = {
   urlArtifacts: "oa.urlArtifacts",
   lastFolderByInstance: "oa.lastFolderByInstance",
   oauthClients: "oa.oauthClients",
+  lastCaptureError: "oa.lastCaptureError",
 } as const;
 
 export const CONTEXT_MENU_IDS = {
