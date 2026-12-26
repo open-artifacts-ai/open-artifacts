@@ -538,6 +538,81 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
     );
   });
 
+  it("aborts upload with zero POSTs if the workspace is removed during async file reading", async () => {
+    const { store, uploadedPayloads } = setupFolderPickerEnv({
+      instances: [
+        {
+          id: "inst_a",
+          label: "Workspace A",
+          url: "https://a.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_a" },
+        },
+      ],
+      activeInstanceId: "inst_a",
+    });
+
+    const uploadPostSpy = vi.fn();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (
+          url.endsWith("/api/v1/uploads") ||
+          url.endsWith("/api/v1/artifacts")
+        ) {
+          uploadPostSpy(url);
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    // Simulate removing the workspace mid-read while handle.getFile() is resolving
+    const dirHandle: DirectoryHandleLike = {
+      kind: "directory",
+      name: "demo-site",
+      async *entries() {
+        yield [
+          "index.html",
+          {
+            kind: "file",
+            name: "index.html",
+            async getFile() {
+              store[STORAGE_KEYS.instances] = [];
+              delete store[STORAGE_KEYS.activeInstanceId];
+              return new File(["<h1>Hi</h1>"], "index.html");
+            },
+          },
+        ];
+      },
+    };
+    window.showDirectoryPicker = vi.fn(
+      async () => dirHandle,
+    ) as unknown as Window["showDirectoryPicker"];
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    document.getElementById("pick-folder-btn")?.click();
+
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const progressBar = document.getElementById(
+      "progress-bar",
+    ) as HTMLProgressElement;
+    await vi.waitFor(() => {
+      expect(openSettingsBtn.hidden).toBe(false);
+    });
+
+    expect(uploadPostSpy).not.toHaveBeenCalled();
+    expect(uploadedPayloads).toHaveLength(0);
+    expect(progressBar.hidden).toBe(true);
+    expect(document.getElementById("status")?.textContent).toBe(
+      "Add a workspace in Extension settings before you publish.",
+    );
+  });
+
   it("does not reflect echoed bearer tokens from HTTP 500 error bodies into the UI", async () => {
     setupFolderPickerEnv({
       uploadsStatus: 500,

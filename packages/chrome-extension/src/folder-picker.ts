@@ -206,6 +206,7 @@ async function resolveBoundWorkspace(expected: {
 }): Promise<InstanceConfig | null> {
   const active = await getActiveInstance();
   if (!active || active.id !== expected.id || active.url !== expected.url) {
+    setBusy(false);
     lastPublishedUrl = null;
     await init();
     if (hasSignedInInstance) {
@@ -218,6 +219,7 @@ async function resolveBoundWorkspace(expected: {
     return null;
   }
   if (!active.auth?.accessToken || isExpiredOAuth(active)) {
+    setBusy(false);
     hasSignedInInstance = false;
     cachedInstance = active;
     setStatus(
@@ -328,8 +330,12 @@ pickBtn.addEventListener("click", () => {
       setStatus("Checking your files...", "info");
 
       const bundle = await readDirectoryHandle(dirHandle);
+      const verifiedInstance = await resolveBoundWorkspace(clickedWorkspace);
+      if (!verifiedInstance) {
+        return;
+      }
       await uploadFolderBundle({
-        instance,
+        instance: verifiedInstance,
         folderName: dirHandle.name,
         bundle,
       });
@@ -407,7 +413,15 @@ folderInput.addEventListener("change", () => {
       setStatus("Checking your files...", "info");
 
       const { folderName, bundle } = await readWebkitDirectoryFiles(files);
-      await uploadFolderBundle({ instance, folderName, bundle });
+      const verifiedInstance = await resolveBoundWorkspace(expectedWorkspace);
+      if (!verifiedInstance) {
+        return;
+      }
+      await uploadFolderBundle({
+        instance: verifiedInstance,
+        folderName,
+        bundle,
+      });
     } catch (err) {
       setBusy(false);
       setStatus(
