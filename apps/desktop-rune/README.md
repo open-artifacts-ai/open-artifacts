@@ -101,6 +101,8 @@ Limits:
   `Copy MCP config` (the workspace `/mcp` address only, never a credential), and
   `Install CLI tools`. The last needs a release build and the Desktop helper, and never replaces
   an existing `oa` or `oa-bus`.
+- **Switch workspace** (`src/ui/switch_ui.rs`, `src/workspace_address.rs`): the shipped card and
+  address rules. Back, Cancel, Escape and opening Settings all end the pending browser sign-in.
 - The six Settings tabs share one scrolling row; spacing follows `settings.css` and
   `instances.css` (Design check on PR #5950).
 

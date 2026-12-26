@@ -122,14 +122,15 @@ fn launchers(app: &Path, bus: &[&str]) -> Result<Vec<(&'static str, Launcher)>, 
     ])
 }
 
+/// Whether `cmd.exe` takes a quoted value literally.
+pub fn cmd_safe(value: &str) -> bool {
+    !value.contains(['"', '%', '!', '\r', '\n', '\0'])
+}
+
 #[cfg(not(unix))]
 fn launchers(app: &Path, bus: &[&str]) -> Result<Vec<(&'static str, Launcher)>, String> {
     let app = app.to_string_lossy();
-    if bus
-        .iter()
-        .chain([&app.as_ref()])
-        .any(|a| a.contains(['"', '%']))
-    {
+    if !bus.iter().chain([&app.as_ref()]).all(|a| cmd_safe(a)) {
         return Err("Unsafe path".into());
     }
     let quoted: Vec<String> = bus.iter().map(|a| format!("\"{a}\"")).collect();
@@ -171,19 +172,30 @@ pub fn install_cli_tools(bin: &Path, app: &Path, bus: &BusSpawnSpec) -> Result<(
     Ok(())
 }
 
-/// `<bus home>/logs`, private and never a link.
+/// `<bus home>/logs`, private, with neither folder a link.
 fn private_log_dir(bus_home: &Path) -> std::io::Result<PathBuf> {
+    let real_dir = |path: &Path| -> std::io::Result<()> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        if fs::symlink_metadata(path)?.is_dir() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("log folder is a link"))
+        }
+    };
+    real_dir(bus_home)?;
     let dir = bus_home.join("logs");
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
-    if !fs::symlink_metadata(&dir)?.is_dir() {
-        return Err(std::io::Error::other("log folder is a link"));
+    real_dir(&dir)?;
+    if fs::canonicalize(&dir)?.parent() != Some(fs::canonicalize(bus_home)?.as_path()) {
+        return Err(std::io::Error::other("log folder is outside the bus home"));
     }
     #[cfg(unix)]
     {
@@ -228,10 +240,23 @@ impl AppState {
     }
 
     pub fn cancel_switch_workspace(&mut self) {
-        self.cancel_pending_signin();
-        self.signin_error = None;
-        self.switching_workspace = false;
+        self.end_workspace_switch();
         self.screen = DesktopScreen::Settings;
+    }
+
+    /// Drops a `Switch workspace` in progress, including its browser sign-in.
+    pub fn end_workspace_switch(&mut self) {
+        if self.switching_workspace {
+            self.cancel_pending_signin();
+            self.switching_workspace = false;
+        }
+    }
+
+    /// Whether the `Switch workspace` card is what the sign-in screen shows.
+    pub fn showing_switch_card(&self) -> bool {
+        self.screen == DesktopScreen::SignIn
+            && self.switching_workspace
+            && self.connected_active_instance().is_some()
     }
 
     /// Opens the sign-out dialog, which holds the pending-changes guard.
@@ -275,9 +300,11 @@ impl AppState {
         installed_helper_spec(self.bus_home.as_deref()?, &[], &env).ok()
     }
 
-    /// Whether this is an installed app with its Desktop helper in place.
-    pub fn cli_install_ready(&self) -> bool {
-        self.cli_app_exe.is_some() && self.cli_bin_dir.is_some() && self.cli_helper().is_some()
+    /// Whether this is an installed app with its Desktop helper in place. Reads the disk,
+    /// so the view uses the cached `cli_ready`.
+    pub fn refresh_cli_ready(&mut self) {
+        self.cli_ready =
+            self.cli_app_exe.is_some() && self.cli_bin_dir.is_some() && self.cli_helper().is_some();
     }
 
     pub fn install_cli(&mut self) {

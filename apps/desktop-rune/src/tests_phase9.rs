@@ -209,6 +209,36 @@ fn check_only_reads_the_feed_and_downloads_nothing() {
         )
     };
 
+    let sha = rune_base64::STANDARD.encode([7u8; 64]);
+    for (url, size) in [("https://evil.example/Open-Artifacts.zip", 10), ("", 0)] {
+        let names = [
+            "mac-arm64.zip",
+            "mac-x64.zip",
+            "win-x64-setup.exe",
+            "linux-x86_64.AppImage",
+            "linux-arm64.AppImage",
+        ];
+        let files: String = names
+            .iter()
+            .map(|n| {
+                let good = format!("https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.0-desktop/Open-Artifacts-1.2.0-{n}");
+                let url = if url.is_empty() { good } else { format!("{url}-{n}") };
+                format!("  - url: {url}\n    sha512: {sha}\n    size: {size}\n")
+            })
+            .collect();
+        let bad = Feed {
+            manifest: format!("version: 1.2.0\nfiles:\n{files}"),
+            seen: Mutex::new(Vec::new()),
+        };
+        assert!(controller().check_only(&bad).is_err(), "{url} {size}");
+    }
+    assert!(
+        controller()
+            .with_max_payload_bytes(5)
+            .check_only(&feed("1.2.0"))
+            .is_err()
+    );
+
     let newer = feed("1.2.0");
     assert_eq!(
         controller().check_only(&newer),
@@ -253,13 +283,143 @@ fn review_status_opens_the_helper_status() {
 }
 
 #[test]
-fn switch_workspace_can_be_cancelled_back_to_settings() {
+fn workspace_addresses_resolve_like_the_shipped_field() {
+    use crate::workspace_address::{Address, resolve, saved_input};
+    assert_eq!(resolve("  "), Address::Empty);
+    assert_eq!(
+        resolve("acme"),
+        Address::Valid("https://acme.open-artifacts.app".into())
+    );
+    assert_eq!(
+        resolve("https://Artifacts.Example.com/a/x"),
+        Address::Valid("https://artifacts.example.com".into())
+    );
+    for (raw, error) in [
+        (
+            "http://acme.example.com",
+            "Workspace address must use HTTPS.",
+        ),
+        (
+            "ac me",
+            "Enter a workspace slug (like acme) or a valid HTTPS domain.",
+        ),
+        (
+            "-acme",
+            "Slugs can use lowercase letters, numbers, and hyphens.",
+        ),
+        (
+            "open-artifacts.app",
+            "Include your workspace name before .open-artifacts.app (for example: acme).",
+        ),
+    ] {
+        assert_eq!(resolve(raw), Address::Invalid(error), "{raw}");
+    }
+    assert_eq!(saved_input("https://hq.open-artifacts.app"), "hq");
+    assert_eq!(
+        saved_input("https://artifacts.example.com"),
+        "artifacts.example.com"
+    );
+}
+
+fn switching() -> Runtime<AppState> {
     let mut rt = runtime(scene("tabs-advanced-light"), SIZES[0]);
     rt.click("settings-switch-workspace");
     assert_eq!(rt.state.screen, DesktopScreen::SignIn);
     rt.frame(2.0);
-    rt.click("signin-back");
+    rt
+}
+
+fn assert_switch_ended(s: &AppState) {
+    assert!(!s.switching_workspace);
+    assert!(s.pending_auth.is_none() && s.signin_waiting_origin.is_none());
+}
+
+#[test]
+fn switch_workspace_shows_the_shipped_card() {
+    let rt = switching();
+    let host = rt.state.active_instance().unwrap().host();
+    let shown = texts(&rt);
+    for copy in [
+        "Open Artifacts · Switch Workspace".to_owned(),
+        format!("← Back to {host}"),
+        "Switch workspace".to_owned(),
+        format!("You stay signed into {host} until the new sign-in finishes."),
+        "Workspace address".to_owned(),
+        "Local synced folders on disk are never deleted when switching workspaces.".to_owned(),
+        "Cancel (stay on hq)".to_owned(),
+        "Continue in browser".to_owned(),
+    ] {
+        assert!(shown.contains(&copy), "{copy}\n{shown}");
+    }
+    assert!(!shown.contains("Sign in to your workspace"));
+    assert!(rt.find("signin-back-workspace").is_none());
+}
+
+#[test]
+fn every_way_out_of_the_switch_card_ends_the_pending_sign_in() {
+    for key in ["switch-back", "switch-cancel"] {
+        let mut rt = switching();
+        rt.update(|s: &mut AppState, _| s.signin_input.replace_text("acme"));
+        rt.frame(3.0);
+        rt.click("switch-continue");
+        assert!(rt.state.pending_auth.is_some(), "waiting");
+        rt.frame(4.0);
+        rt.click(key);
+        assert_eq!(rt.state.screen, DesktopScreen::Settings, "{key}");
+        assert_switch_ended(&rt.state);
+    }
+    let mut rt = switching();
+    rt.update(|s: &mut AppState, tx| {
+        let ev = rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        };
+        assert!(crate::desktop::on_key(s, &ev, tx));
+    });
     assert_eq!(rt.state.screen, DesktopScreen::Settings);
+    assert_switch_ended(&rt.state);
+}
+
+#[test]
+fn continue_waits_for_a_new_valid_address() {
+    for (address, enabled) in [("", false), ("ac me", false), ("hq", false), ("acme", true)] {
+        let mut rt = switching();
+        rt.update(|s: &mut AppState, _| s.signin_input.replace_text(address));
+        rt.frame(3.0);
+        if rt
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("switch-continue") && e.focusable)
+        {
+            rt.click("switch-continue");
+        }
+        assert_eq!(rt.state.pending_auth.is_some(), enabled, "{address:?}");
+    }
+}
+
+#[test]
+fn switch_card_shots_fit_at_both_widths() {
+    for size in SIZES {
+        for name in ["switch", "switch-waiting", "switch-error"] {
+            for theme in ["light", "dark"] {
+                let rt = runtime(scene(&format!("{name}-{theme}")), size);
+                let found: Vec<String> = rt
+                    .overflow_warnings()
+                    .into_iter()
+                    .map(|w| w.message)
+                    .collect();
+                assert!(found.is_empty(), "{name} {size:?}: {found:#?}");
+                let card = rect(&rt, "switch-card");
+                assert!(card[2] <= 440.0 && card[0] >= 0.0 && card[0] + card[2] <= size.0);
+                let shown = texts(&rt);
+                assert_eq!(
+                    shown.contains("Waiting for sign-in in your browser..."),
+                    name == "switch-waiting"
+                );
+                assert_eq!(shown.contains("timed out"), name == "switch-error");
+            }
+        }
+    }
 }
 
 #[test]
@@ -354,6 +514,53 @@ fn show_logs_refuses_a_linked_log_folder() {
 }
 
 #[cfg(unix)]
+#[test]
+fn show_logs_refuses_a_linked_bus_home() {
+    let tmp = TempDir::new();
+    let elsewhere = TempDir::new();
+    let link = tmp.0.join("home");
+    std::os::unix::fs::symlink(&elsewhere.0, &link).unwrap();
+    let mut s = scene("tabs-advanced-light");
+    s.bus_home = Some(link);
+    let mut rt = runtime(s, SIZES[0]);
+    rt.click("settings-show-logs");
+    assert!(rt.take_path_requests().is_empty());
+    assert!(!elsewhere.0.join("logs").exists());
+}
+
+#[test]
+fn windows_launchers_refuse_characters_cmd_would_expand() {
+    use crate::advanced_actions::cmd_safe;
+    assert!(cmd_safe(r"C:\Users\me\app.exe"));
+    for bad in ["a\"b", "a%b", "a\rb", "a\nb", "a\0b", "a!b"] {
+        assert!(!cmd_safe(bad), "{bad:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_readiness_is_cached_until_refreshed() {
+    let tmp = TempDir::new();
+    let mut s = scene("tabs-advanced-light");
+    s.bus_home = Some(tmp.0.clone());
+    s.cli_bin_dir = Some(tmp.0.join("bin"));
+    s.cli_app_exe = Some(tmp.0.join("app"));
+    s.refresh_cli_ready();
+    assert!(!s.cli_ready);
+    let _ = helper(&tmp);
+    use std::os::unix::fs::PermissionsExt;
+    for dir in ["runtime", "runtime/desktop"] {
+        fs::set_permissions(tmp.0.join(dir), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut rt = runtime(s, SIZES[0]);
+    assert!(texts(&rt).contains("Available in the installed desktop app"));
+    rt.click("nav-settings-advanced");
+    rt.frame(2.0);
+    assert!(rt.state.cli_ready);
+    assert!(texts(&rt).contains("Install oa and oa-bus in"));
+}
+
+#[cfg(unix)]
 fn helper(tmp: &TempDir) -> BusSpawnSpec {
     use std::os::unix::fs::PermissionsExt;
     let dir = tmp.0.join("runtime/desktop");
@@ -435,6 +642,15 @@ fn instances_subtitle_sits_4px_below_the_heading() {
     let [_, y, _, h] = rect(&rt, "settings-instances-title");
     let sub = rect(&rt, "settings-instances-sub");
     assert!(close(sub[1] - (y + h), 4.0), "{}", sub[1] - (y + h));
+}
+
+#[test]
+fn heading_row_starts_at_the_pane_padding() {
+    for (size, pad) in [(SIZES[0], 24.0), (SIZES[1], 16.0)] {
+        let rt = runtime(scene("tabs-advanced-light"), size);
+        let top = rect(&rt, "settings-head")[1] - rect(&rt, "settings-root")[1];
+        assert!(close(top, pad), "{size:?}: {top}");
+    }
 }
 
 #[test]

@@ -146,7 +146,7 @@ pub fn advanced_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     } else {
         host.clone()
     };
-    let cli_ready = s.cli_install_ready();
+    let cli_ready = s.cli_ready;
     let cli_detail = if cli_ready {
         format!("Install oa and oa-bus in {}.", cli_bin_label())
     } else {

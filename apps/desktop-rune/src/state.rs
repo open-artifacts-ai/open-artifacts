@@ -276,6 +276,8 @@ pub struct AppState {
     pub switching_workspace: bool,
     /// Where `Install CLI tools` writes `oa` and `oa-bus`.
     pub cli_bin_dir: Option<PathBuf>,
+    /// `refresh_cli_ready`, cached for the view.
+    pub cli_ready: bool,
     /// The installed app `oa` points at; `None` for a development build.
     pub cli_app_exe: Option<PathBuf>,
 
@@ -588,6 +590,7 @@ impl AppState {
             update_checker: Arc::new(crate::advanced_actions::check_release_feed),
             settings_note: None,
             switching_workspace: false,
+            cli_ready: false,
             cli_bin_dir: crate::advanced_actions::default_cli_bin_dir(),
             cli_app_exe: crate::advanced_actions::installed_app_exe(),
             signin_input: TextEdit::new(""),
@@ -876,6 +879,7 @@ impl AppState {
 
     pub fn switch_instance(&mut self, instance_id: &str) {
         if self.registry.switch_active(instance_id).is_ok() {
+            self.end_workspace_switch();
             self.dismiss_popovers();
             self.reset_workspace_local_state();
             self.refresh_local_stdio_status();
@@ -2034,6 +2038,25 @@ impl AppState {
                 self.overflow_open = true;
             }
             _ if scene.starts_with("synced-folders") => self.apply_folder_scene(scene),
+            "switch-light"
+            | "switch-dark"
+            | "switch-waiting-light"
+            | "switch-waiting-dark"
+            | "switch-error-light"
+            | "switch-error-dark" => {
+                self.theme_override = Some(scene.ends_with("-dark"));
+                self.dismiss_all_overlays();
+                self.switch_workspace();
+                if scene.starts_with("switch-waiting") {
+                    self.signin_input.replace_text("acme");
+                    self.signin_waiting_origin = Some("https://acme.open-artifacts.app".into());
+                } else if scene.starts_with("switch-error") {
+                    self.signin_input.replace_text("acme");
+                    self.signin_error = Some(
+                        "Sign-in timed out. Start a new sign-in to connect this workspace.".into(),
+                    );
+                }
+            }
             "tabs-instances-empty-light" | "tabs-instances-empty-dark" => {
                 self.apply_scene(if scene.ends_with("-dark") {
                     "tabs-instances-dark"

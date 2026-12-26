@@ -666,19 +666,6 @@ pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
                 ),
         );
 
-    if s.switching_workspace
-        && let Some(inst) = s.connected_active_instance()
-    {
-        card = card.child(crate::ui::instances_ui::studio_button(
-            "signin-back",
-            format!("← Back to {}", inst.host()),
-            crate::ui::instances_ui::ButtonVariant::Default,
-            false,
-            t,
-            |s, _| s.cancel_switch_workspace(),
-        ));
-    }
-
     if let Some(err) = &s.signin_error {
         card = card.child(
             row()

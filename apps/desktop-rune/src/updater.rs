@@ -400,14 +400,53 @@ impl DesktopUpdateController {
                 "No release for this platform".into(),
             )),
             FeedOutcome::Available(candidate) => {
-                let version = candidate.offer.version;
-                if is_stable_semver(&version) {
-                    Ok(Some(version))
-                } else {
-                    Err(UpdaterError::InvalidVersion(version))
-                }
+                let version = candidate.offer.version.clone();
+                self.validate_offer(
+                    &version,
+                    candidate
+                        .offer
+                        .payload
+                        .as_ref()
+                        .map(|p| (p.url.as_str(), p.size)),
+                )?;
+                Ok(Some(version))
             }
         }
+    }
+
+    /// The checks an offered release passes before it is reported or downloaded.
+    fn validate_offer(
+        &self,
+        version: &str,
+        payload: Option<(&str, u64)>,
+    ) -> Result<(), UpdaterError> {
+        if !is_stable_semver(version) {
+            return Err(UpdaterError::InvalidVersion(format!(
+                "Non-stable update version: {version}"
+            )));
+        }
+        let Some((url, size)) = payload else {
+            return Err(UpdaterError::Verification(
+                "Update feed candidate missing payload".into(),
+            ));
+        };
+        if !is_allowed_update_asset_url(url, version, self.allow_loopback_http) {
+            return Err(UpdaterError::DisallowedAssetUrl(format!(
+                "Disallowed update asset URL: {url}"
+            )));
+        }
+        if size == 0 {
+            return Err(UpdaterError::Verification(
+                "Update payload size must be non-zero".into(),
+            ));
+        }
+        if size > self.max_payload_bytes {
+            return Err(UpdaterError::PayloadTooLarge {
+                size,
+                max: self.max_payload_bytes,
+            });
+        }
+        Ok(())
     }
 
     pub fn check_and_stage_with_transport(
@@ -464,37 +503,16 @@ impl DesktopUpdateController {
         };
 
         let version = candidate.offer.version.clone();
-        if !is_stable_semver(&version) {
-            let err = UpdaterError::InvalidVersion(format!("Non-stable update version: {version}"));
+        let offered = candidate.offer.payload.as_ref();
+        if let Err(err) = self.validate_offer(&version, offered.map(|p| (p.url.as_str(), p.size))) {
             self.fail_check(attempt, err.user_message());
             return Err(err);
         }
         let Some(payload) = candidate.offer.payload else {
-            let err = UpdaterError::Verification("Update feed candidate missing payload".into());
-            self.fail_check(attempt, err.user_message());
-            return Err(err);
-        };
-        if !is_allowed_update_asset_url(&payload.url, &version, self.allow_loopback_http) {
-            let err = UpdaterError::DisallowedAssetUrl(format!(
-                "Disallowed update asset URL: {}",
-                payload.url
+            return Err(UpdaterError::Verification(
+                "Update feed candidate missing payload".into(),
             ));
-            self.fail_check(attempt, err.user_message());
-            return Err(err);
-        }
-        if payload.size == 0 {
-            let err = UpdaterError::Verification("Update payload size must be non-zero".into());
-            self.fail_check(attempt, err.user_message());
-            return Err(err);
-        }
-        if payload.size > self.max_payload_bytes {
-            let err = UpdaterError::PayloadTooLarge {
-                size: payload.size,
-                max: self.max_payload_bytes,
-            };
-            self.fail_check(attempt, err.user_message());
-            return Err(err);
-        }
+        };
 
         // Transition machine: Checking -> Downloading(version).
         self.last_percent = 0;

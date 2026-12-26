@@ -82,6 +82,18 @@ const SCENES: &[SceneEntry] = &[
     ("tabs-advanced-dark", |s| {
         s.apply_scene("tabs-advanced-dark")
     }),
+    ("switch-light", |s| s.apply_scene("switch-light")),
+    ("switch-dark", |s| s.apply_scene("switch-dark")),
+    ("switch-waiting-light", |s| {
+        s.apply_scene("switch-waiting-light")
+    }),
+    ("switch-waiting-dark", |s| {
+        s.apply_scene("switch-waiting-dark")
+    }),
+    ("switch-error-light", |s| {
+        s.apply_scene("switch-error-light")
+    }),
+    ("switch-error-dark", |s| s.apply_scene("switch-error-dark")),
     ("synced-folders-light", |s| {
         s.apply_scene("synced-folders-light")
     }),

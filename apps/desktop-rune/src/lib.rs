@@ -39,6 +39,7 @@ pub mod updater;
 pub mod webview;
 pub mod webview_platform;
 mod workspace_actions;
+pub mod workspace_address;
 
 #[cfg(test)]
 mod tests;

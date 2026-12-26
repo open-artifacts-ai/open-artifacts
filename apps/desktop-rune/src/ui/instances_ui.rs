@@ -287,7 +287,6 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         .key("settings-head")
         .w_full()
         .py(10.0)
-        .mt(-10.0)
         .gap(8.0)
         .items_center()
         .fill(t.bg)
@@ -354,6 +353,9 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             settings_tab(key, label, s.settings_section == section, t, move |s| {
                 s.settings_section = section;
                 s.settings_note = None;
+                if section == SettingsSection::Advanced {
+                    s.refresh_cli_ready();
+                }
                 if section == SettingsSection::SyncedFolders {
                     s.rescan_folders();
                 }
@@ -390,7 +392,7 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         .w_full()
         .max_w(880.0)
         .child(head)
-        .child(col().w_full().mt(12.0).mb(10.0).child(groups))
+        .child(col().w_full().mt(2.0).mb(10.0).child(groups))
         .child(body);
 
     col()

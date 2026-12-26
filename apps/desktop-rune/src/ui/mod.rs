@@ -5,6 +5,7 @@ pub mod instances_ui;
 pub mod memory_ui;
 pub mod overlays;
 pub mod settings_tabs;
+pub mod switch_ui;
 pub mod titlebar;
 pub mod workspace_pane;
 
@@ -31,6 +32,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     if !is_secondary {
         match s.screen {
+            DesktopScreen::SignIn if s.showing_switch_card() => {
+                return switch_ui::switch_screen(s, cx.window_width() <= 640.0, &t);
+            }
             DesktopScreen::SignIn => return overlays::signin_screen(s, &t),
             DesktopScreen::Onboarding => return overlays::onboarding_screen(s, &t),
             DesktopScreen::MemoryImport => {
