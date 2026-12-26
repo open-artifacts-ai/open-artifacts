@@ -14,6 +14,7 @@ import {
   searchPage,
   stateOf,
   type U,
+  vectorCount,
   vectorsOf,
 } from "./library-fakes.js";
 
@@ -136,7 +137,7 @@ describe("POST /__test/library-index (#5706)", () => {
     expect(await stateOf(id)).toBeNull();
   });
 
-  it("runs production indexLibrary(env), populates library_search_state + recall index, and enables semantic search", async () => {
+  it("runs production indexLibrary(env), populates library_search_state, and enables semantic search", async () => {
     const id1 = await page(author, {
       title: "Paella Guide",
       content: "saffron saffron saffron",
@@ -160,12 +161,12 @@ describe("POST /__test/library-index (#5706)", () => {
     expect(out.remaining).toBe(0);
     expect(out.durationMs).toBeGreaterThanOrEqual(0);
 
-    // Both pages are now tracked in library_search_state and present in RECALL_INDEX.
+    // Both pages are now tracked in library_search_state and on the ledger.
     for (const id of [id1, id2]) {
       const st = await stateOf(id);
       expect(st?.active_id).toBeTruthy();
       expect(st?.indexed_seq).toBe(st?.source_seq);
-      expect(vectorsOf(index, id)).toEqual([st?.active_id]);
+      expect(await vectorsOf(id)).toEqual([st?.active_id]);
     }
 
     // Real semantic Library search now finds the indexed page by meaning.
@@ -213,7 +214,8 @@ describe("POST /__test/library-index (#5706)", () => {
     expect(r2.deleted).toBe(0);
     expect(r2.remaining).toBe(0);
 
-    expect(index.store.size).toBe(20);
+    expect(await vectorCount()).toBe(20);
+    expect(index.upserts).toEqual([]);
     for (const id of ids) {
       const st = await stateOf(id);
       expect(st?.active_id).toBeTruthy();
@@ -237,7 +239,8 @@ describe("POST /__test/library-index (#5706)", () => {
     expect(out.indexed).toBe(20);
     expect(out.deleted).toBe(0);
     expect(out.remaining).toBe(0);
-    expect(index.store.size).toBe(20);
+    expect(await vectorCount()).toBe(20);
+    expect(index.upserts).toEqual([]);
   });
 
   it("tracks deleted vectors when a page is removed and stops early when paused", async () => {
@@ -253,9 +256,9 @@ describe("POST /__test/library-index (#5706)", () => {
     expect(
       TestLibraryIndexResultSchema.parse(await idxRes.json()).indexed,
     ).toBe(1);
-    expect(vectorsOf(index, id)).toHaveLength(1);
+    expect(await vectorsOf(id)).toHaveLength(1);
 
-    // Soft-delete triggers library_page_changed -> hook retires state + drains RECALL_INDEX.
+    // Soft-delete triggers library_page_changed -> hook retires state + drains the removal queue.
     await E.DB.prepare("update artifacts set deleted_at = ?1 where id = ?2")
       .bind(Date.now(), id)
       .run();
@@ -267,7 +270,7 @@ describe("POST /__test/library-index (#5706)", () => {
     expect(delOut.deleted).toBe(1);
     expect(delOut.remaining).toBe(0);
     expect((await stateOf(id))?.active_id).toBeNull();
-    expect(vectorsOf(index, id)).toHaveLength(0);
+    expect(await vectorsOf(id)).toHaveLength(0);
 
     // When Library indexing is paused, hook exits after 1 tick instead of spinning maxTicks.
     await page(author, {

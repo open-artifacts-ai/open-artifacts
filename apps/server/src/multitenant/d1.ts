@@ -29,14 +29,14 @@ function result<T>({ columns, rows, meta }: Reply): D1Result<T> {
 
 /**
  * The workspace database ranks and reads in one call (#5706). `rows` are the
- * second statement's, raw; `ids` is null when a candidate had no local vector.
+ * second statement's, raw.
  */
 export type RankedRead = (
   candidates: { sql: string; params: unknown[] },
   then: { sql: string; params: unknown[] },
   slot: number,
   spec: LibraryRankSpec,
-) => Promise<{ ids: string[] | null; rows: unknown[][] }>;
+) => Promise<{ ids: string[]; rows: unknown[][] }>;
 export type RankingDatabase = D1Database & { rankedRead?: RankedRead };
 
 // Statements retain only the namespace, never an invocation's RPC stub.

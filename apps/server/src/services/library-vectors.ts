@@ -50,8 +50,9 @@ function bytesOf(blob: Blob): ArrayBuffer | null {
 
 /**
  * Take one candidate at a time, so memory stays at the best `topK`. `result`
- * is their vector IDs, best first, or null when any candidate has no vector of
- * this model: the list would miss it, so the shared index has to answer.
+ * is their vector IDs, best first. A candidate with no vector of this model
+ * is left out: another encoder's numbers cannot be compared, and keyword
+ * search still finds the page.
  */
 export function libraryRanking(spec: LibraryRankSpec) {
   const dims = spec.query.length;
@@ -59,8 +60,6 @@ export function libraryRanking(spec: LibraryRankSpec) {
   const query = encoded ? new Float32Array(encoded) : new Float32Array(dims);
   const floor = spec.minScore ?? Number.NEGATIVE_INFINITY;
   let best: { id: string; score: number }[] = [];
-  // A query nothing compares with must not read as "no matches".
-  let complete = encoded !== null && spec.topK > 0;
   const trim = () => {
     best.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
     best = best.slice(0, spec.topK);
@@ -69,27 +68,22 @@ export function libraryRanking(spec: LibraryRankSpec) {
     add(id: string, blob: Blob, model: string | null, size: number | null) {
       const buffer = bytesOf(blob);
       if (
+        !encoded ||
         model !== spec.model ||
         size !== dims ||
-        buffer?.byteLength !== dims * 4
-      ) {
-        complete = false;
+        buffer?.byteLength !== dims * 4 ||
+        !id.startsWith(spec.prefix)
+      )
         return;
-      }
-      if (!id.startsWith(spec.prefix)) return;
       const row = new Float32Array(buffer);
       let score = 0;
       for (let i = 0; i < dims; i++)
         score += (row[i] as number) * (query[i] as number);
       if (!Number.isFinite(score) || score < floor) return;
       best.push({ id, score });
-      if (best.length >= spec.topK * 2) trim();
+      if (best.length > spec.topK * 2) trim();
     },
-    get complete() {
-      return complete;
-    },
-    result(): string[] | null {
-      if (!complete) return null;
+    result(): string[] {
       trim();
       return best.map((h) => h.id);
     },

@@ -3,22 +3,17 @@ import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
 import {
-  embedTexts,
   isAllowanceError,
   nextMidnightUtc,
-  RECALL_DIMENSIONS,
-  RECALL_DOCUMENT_PREFIX,
-  RECALL_MODEL,
-  RECALL_QUERY_PREFIX,
   recallBound,
 } from "./user-word-recall.js";
 
 /**
  * Library search by meaning (#5705), next to the keyword list: what one page
  * is summarized to, which queries ask for meaning, how both lists are fused,
- * and the Library's own quotas. It shares the model and the index with Memory
- * recall and nothing else: no counter, pause or limit here is read or written
- * by Memory, and none of Memory's is touched here. page-reads/library-index.ts
+ * and the Library's own quotas. It shares nothing with Memory recall: its own
+ * encoder, its vectors in the workspace database, and no counter, pause or
+ * limit read or written by the other. page-reads/library-index.ts
  * owns the page reads, the vectors and the access checks.
  */
 
@@ -29,13 +24,15 @@ export const LIBRARY_VECTOR_PREFIX = "l:";
 export const LIBRARY_DEADLINE_MS = 350;
 /** Results fused from each list. */
 export const LIBRARY_WINDOW = 100;
+/** The Library's encoder; Memory recall has its own (user-word-recall.ts). */
+export const LIBRARY_MODEL = "@cf/baai/bge-small-en-v1.5";
+export const LIBRARY_DIMENSIONS = 384;
 /**
- * The lowest cosine similarity that counts as a match. It starts at the floor
- * measured for this model and size on recorded decisions (#4726), where
- * unrelated questions reached 0.7544. Recalibrate on judged Library queries
- * before the flag goes on for everyone.
+ * The lowest cosine similarity that counts as a match, as measured for this
+ * model on judged Library queries (#5706): none of the 4 unrelated queries
+ * matched.
  */
-export const LIBRARY_MIN_SCORE = 0.76;
+export const LIBRARY_MIN_SCORE = 0.59;
 
 // ------------------------------------------------------------------ quotas
 
@@ -110,26 +107,22 @@ async function reserve(
 
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 
-/** Embed page summaries. Every input counts, retries too; none is refunded. */
-export async function embedLibraryPages(
+/** Every embedded input counts, retries too; none is refunded. */
+export async function reserveLibraryPages(
   env: Env,
-  texts: string[],
+  pages: number,
   bulk: number,
   now: number,
-): Promise<number[][]> {
+): Promise<void> {
   const day = utcDay(now);
   const limits = libraryDailyLimits(env);
   await reserve(
     env,
     [
-      { key: LIBRARY_COUNTERS.docs, n: texts.length, limit: limits.docs, day },
+      { key: LIBRARY_COUNTERS.docs, n: pages, limit: limits.docs, day },
       { key: LIBRARY_COUNTERS.bulk, n: bulk, limit: limits.bulk, day },
     ],
     now,
-  );
-  return embedTexts(
-    env,
-    texts.map((t) => RECALL_DOCUMENT_PREFIX + t),
   );
 }
 
@@ -160,14 +153,6 @@ export async function reserveLibraryQuery(
     ],
     now,
   );
-}
-
-export async function embedLibraryQuery(
-  env: Env,
-  q: string,
-): Promise<number[]> {
-  const [vector] = await embedTexts(env, [RECALL_QUERY_PREFIX + q]);
-  return vector as number[];
 }
 
 /** Stops Library work only; Memory keeps its own pause. */
@@ -367,9 +352,8 @@ export async function summaryHash(summary: string): Promise<string> {
     new TextEncoder().encode(
       JSON.stringify([
         SUMMARY_REVISION,
-        RECALL_MODEL,
-        RECALL_DIMENSIONS,
-        RECALL_DOCUMENT_PREFIX,
+        LIBRARY_MODEL,
+        LIBRARY_DIMENSIONS,
         summary,
       ]),
     ),

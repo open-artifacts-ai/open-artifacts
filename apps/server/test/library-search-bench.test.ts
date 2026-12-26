@@ -25,8 +25,8 @@ import {
   person,
   resetLibrary,
   stateOf,
+  toLegacy,
   type U,
-  vectorsOf,
 } from "./library-fakes.js";
 import { embedText, fakeVectorize } from "./recall-fakes.js";
 
@@ -135,9 +135,13 @@ async function seedDualBench(flags = LIBRARY_ON) {
   });
 
   await indexLibrary(e);
-  const recipeVid = vectorsOf(currentIndex, recipe)[0];
-  const decoyVid = vectorsOf(currentIndex, decoy)[0];
-  const sharedVid = vectorsOf(currentIndex, shared)[0];
+  // The benchmark's "current" paths read the former encoder's vectors.
+  const [recipeVid, decoyVid, sharedVid] = await toLegacy(
+    currentIndex,
+    recipe,
+    decoy,
+    shared,
+  );
 
   // Reuse identical float32 document vectors in both stores per encoder.
   const currentRows =

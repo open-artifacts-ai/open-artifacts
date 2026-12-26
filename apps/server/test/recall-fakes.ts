@@ -1,4 +1,5 @@
 import type { Env } from "../src/env.js";
+import { BGE_SMALL_EN_ADAPTER } from "../src/services/library-search-adapters.js";
 import {
   RECALL_DIMENSIONS,
   RECALL_DOCUMENT_PREFIX,
@@ -74,6 +75,9 @@ export function embedText(text: string): number[] {
 
 export type AiCall = { model: string; input: string[]; dimensions: number };
 
+/** The Library's encoder takes `{ text }` and no size; Memory's takes both. */
+const LIBRARY = BGE_SMALL_EN_ADAPTER;
+
 export function fakeAi() {
   const calls: AiCall[] = [];
   const ai = {
@@ -86,8 +90,16 @@ export function fakeAi() {
     hang: false,
     /** The next call parks after recording itself: entered() fires, then it waits for release. */
     holdNext: null as { entered: () => void; release: Promise<void> } | null,
-    async run(model: string, body: { input: string[]; dimensions: number }) {
-      calls.push({ model, input: body.input, dimensions: body.dimensions });
+    async run(
+      model: string,
+      body: { input?: string[]; dimensions?: number; text?: string[] },
+    ) {
+      const library = model === LIBRARY.model;
+      const input = (library ? body.text : body.input) ?? [];
+      const dimensions = library
+        ? LIBRARY.dimensions
+        : (body.dimensions as number);
+      calls.push({ model, input, dimensions });
       const hold = ai.holdNext;
       if (hold) {
         ai.holdNext = null;
@@ -95,25 +107,44 @@ export function fakeAi() {
         await hold.release;
       }
       if (ai.failWith) throw ai.failWith;
-      if (ai.failWhen && body.input.some(ai.failWhen))
+      if (ai.failWhen && input.some(ai.failWhen))
         throw new Error("input rejected");
       if (ai.hang) return new Promise<never>(() => {});
+      if (library)
+        // BGE answers with plain arrays. Its query instruction carries no idea.
+        return {
+          data: input.map((t) => {
+            const v = embedText(t.replace(LIBRARY.queryPrefix, ""));
+            while (v.length < dimensions) v.push(0);
+            return v;
+          }),
+        };
       if (model !== RECALL_MODEL) throw new Error(`unexpected model ${model}`);
       return {
-        data: body.input.map((t) => ({
-          embedding: embedText(t).slice(0, body.dimensions),
+        data: input.map((t) => ({
+          embedding: embedText(t).slice(0, dimensions),
         })),
       };
     },
     /** Every embedded text that was a document (not a query). */
     documents: () =>
-      calls
-        .flatMap((c) => c.input)
-        .filter((t) => t.startsWith(RECALL_DOCUMENT_PREFIX)),
+      calls.flatMap((c) =>
+        c.input.filter((t) =>
+          c.model === LIBRARY.model
+            ? !t.startsWith(LIBRARY.queryPrefix)
+            : t.startsWith(RECALL_DOCUMENT_PREFIX),
+        ),
+      ),
     queries: () =>
-      calls
-        .flatMap((c) => c.input)
-        .filter((t) => t.startsWith(RECALL_QUERY_PREFIX)),
+      calls.flatMap((c) =>
+        c.input.filter((t) =>
+          t.startsWith(
+            c.model === LIBRARY.model
+              ? LIBRARY.queryPrefix
+              : RECALL_QUERY_PREFIX,
+          ),
+        ),
+      ),
   };
   return ai;
 }
