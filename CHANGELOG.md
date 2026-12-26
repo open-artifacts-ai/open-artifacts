@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.673.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.672.0...v0.673.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 10 verified updater install, native notifications, and tray/find/menu wiring ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5965](https://github.com/open-artifacts-ai/open-artifacts/issues/5965)) ([6a41c6a](https://github.com/open-artifacts-ai/open-artifacts/commit/6a41c6a7d4d1ef6bc0fe0b4a7b3883802cb4a219))
+* **release:** build and attach Chrome extension zip and SHA-256 to GitHub Releases ([#5969](https://github.com/open-artifacts-ai/open-artifacts/issues/5969)) ([#5971](https://github.com/open-artifacts-ai/open-artifacts/issues/5971)) ([e9ac899](https://github.com/open-artifacts-ai/open-artifacts/commit/e9ac899167f4dd641f5cb6255cac3422a394578d))
+
 ## [0.672.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.671.0...v0.672.0) (2026-12-26)
 
 
