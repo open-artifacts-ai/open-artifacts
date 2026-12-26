@@ -23,7 +23,6 @@ import { createPat } from "../src/auth/pat.js";
 import { mw } from "../src/auth/route-policy.js";
 import { readSession, sessionCookieName } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
-import { FAVICON_TAGS } from "../src/http/head.js";
 import { type AppVariables, session } from "../src/http/middleware.js";
 import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { b64urlEncode } from "../src/util/crypto.js";
@@ -187,6 +186,12 @@ const later = async <T>(ms: number, f: () => Promise<T>): Promise<T> => {
   } finally {
     vi.useRealTimers();
   }
+};
+
+/** A second state failure: the sign-in page, never another /auth/login. */
+const expectStopped = (r: Response) => {
+  expect(r.status).toBe(302);
+  expect(r.headers.get("location")).toMatch(/^\/sign-in\?error=expired&next=/);
 };
 
 function expectRetry(r: Response, next = "/") {
@@ -782,7 +787,7 @@ describe("resilient OIDC state", () => {
     expect(clearedNames(r.res)).toEqual(["oa_oidc_AAAAAAAAAA"]);
   });
 
-  it("expired state → retry once, then the static page", async () => {
+  it("expired state → retry once, then the sign-in page", async () => {
     const b = await begin({ email: "slow@x.com" }, "/a/q");
     const r1 = await later(16 * 60_000, () => callback(b, b.oidc));
     expectRetry(r1, "/a/q");
@@ -793,51 +798,37 @@ describe("resilient OIDC state", () => {
     });
     expect(decode(b2.oidc ?? "").retry).toBe(true);
     const r2 = await later(16 * 60_000, () => callback(b2, b2.oidc));
-    expect(r2.status).toBe(400);
-    expect(r2.headers.get("content-type")).toMatch(/^text\/html/);
-    expect(r2.headers.get("content-security-policy")).toMatch(
-      /default-src 'none'/,
-    );
-    expect(r2.headers.get("x-frame-options")).toBe("DENY");
-    expect(r2.headers.get("location")).toBeNull();
-    const html = await r2.text();
-    expect(html).toContain(
-      "Login took too long or was opened in another tab. Try again.",
-    );
-    expect(html).toContain('href="/auth/login?next=%2Fa%2Fq"');
-    expect(html).toContain(`${FAVICON_TAGS}\n</head>`);
-    expect(r2.headers.get("content-security-policy")).toContain(
-      "img-src 'self'",
+    expect(r2.status).toBe(302);
+    expect(r2.headers.get("location")).toBe(
+      "/sign-in?error=expired&next=%2Fa%2Fq",
     );
     expect(clearedNames(r2)).toEqual([b2.cname]);
   });
 
-  it("mismatch goes to retry, and on a retry attempt to the page", async () => {
+  it("mismatch goes to retry, and on a retry attempt to the sign-in page", async () => {
     const b = await begin({ email: "m@x.com" });
     expectRetry(await callback({ ...b, state: `${b.state}x` }, b.oidc));
     const b2 = await begin({}, "/", env, undefined, { retry: true });
     const r = await callback({ ...b2, state: `${b2.state}x` }, b2.oidc);
-    expect(r.status).toBe(400);
+    expectStopped(r);
   });
 
   it("retry loop can't happen even when no state cookie comes back", async () => {
     const b = await begin({}, "/a/z", env, undefined, { retry: true });
-    const r = await callback(b, undefined);
-    expect(r.status).toBe(400);
-    expect(r.headers.get("location")).toBeNull();
-    // bad signature on a retry attempt → page too
+    expectStopped(await callback(b, undefined));
+    // bad signature on a retry attempt → the sign-in page too
     const b2 = await begin({}, "/", env, undefined, { retry: true });
-    expect((await callback(b2, `${b2.oidc}x`)).status).toBe(400);
+    expectStopped(await callback(b2, `${b2.oidc}x`));
   });
 
-  it("the page escapes next and contains no other user input", async () => {
+  it("the sign-in redirect encodes next and carries no other user input", async () => {
     const next = `/a?x='"><img src=x onerror=alert(1)>`;
     const b = await begin({}, next, env, undefined, { retry: true });
     const r = await later(16 * 60_000, () => callback(b, b.oidc));
-    const html = await r.text();
-    expect(html).not.toContain("<img");
-    expect(html).not.toContain(b.state);
-    expect(html).not.toMatch(/onerror=alert/i);
+    const location = r.headers.get("location") ?? "";
+    expectStopped(r);
+    expect(location).not.toContain("<img");
+    expect(location).not.toContain(b.state);
   });
 
   it("legacy oa_oidc cookie is no longer accepted", async () => {

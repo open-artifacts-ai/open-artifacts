@@ -101,7 +101,7 @@ async function askForCode(browser: Browser, address: string): Promise<Page> {
     (r) =>
       r.url().endsWith("/auth/code/request") && r.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "Send code" }).click();
+  await page.getByRole("button", { name: "Email me a code" }).click();
   const res = await sent;
   expect(res.request().postDataJSON()).toMatchObject({
     turnstileToken: TURNSTILE_DUMMY_TOKEN,
@@ -169,7 +169,7 @@ test("an invited member outside the domain signs in by code and lands on Library
       res.request().method() === "POST",
   );
   await page.getByRole("textbox", { name: "Code" }).fill(got.code);
-  await page.getByRole("button", { name: "Verify" }).click();
+  await page.getByRole("button", { name: "Log in", exact: true }).click();
   // Only the status: the page does a full load to `next` at once, so the
   // response body is gone by the time it could be read. /me below checks
   // the identity and that the session is not capped.
@@ -250,7 +250,7 @@ test("an outside guest logs in by code, sees only Shared with me, and is read-on
   if (!("code" in got))
     throw new Error(`no code for the guest (${got.outcome})`);
   await page.getByRole("textbox", { name: "Code" }).fill(got.code);
-  await page.getByRole("button", { name: "Verify" }).click();
+  await page.getByRole("button", { name: "Log in", exact: true }).click();
 
   // A guest's home is Shared with you (#2590), and it's the only place they can go.
   await expect(page).toHaveURL(/\/shared$/);
