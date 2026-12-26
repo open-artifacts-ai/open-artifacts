@@ -16,7 +16,7 @@ import {
   R,
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TurnTimeoutError } from "../src/ai/abort.js";
+import { createStepSignal, TurnTimeoutError } from "../src/ai/abort.js";
 import * as admissionModule from "../src/ai/admission.js";
 import { assistant } from "../src/ai/assistant-stub.js";
 import * as byokModule from "../src/ai/byok.js";
@@ -1841,6 +1841,147 @@ describe.each([
       await Promise.resolve();
 
       expect(endedIds).toEqual([leakedAdmissionId]);
+    });
+
+    it("waits for a slow 2.5s settleTurn within a 10s turn deadline and confirms settlement without returning early", async () => {
+      if (HOSTED !== "1") return;
+      const who = await person();
+      const e = envWith(scriptedModel(["Confirmed reply after slow meter"]).AI);
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+
+      const settleStarted = deferred<void>();
+      const slowSettle = deferred<typeof NO_CHARGE>();
+      let settleCalls = 0;
+      let releaseCalls = 0;
+      const confirmedSettlement = {
+        ...NO_CHARGE,
+        chargedMicroUsd: 42,
+      };
+      const customMeter: HostedAiMeter = {
+        reserveTurn: async () => ({
+          allowed: true,
+          reservationId: newId(),
+          reservedMicroUsd: 100,
+        }),
+        settleTurn: async () => {
+          settleCalls += 1;
+          settleStarted.resolve();
+          return slowSettle.promise;
+        },
+        releaseTurn: async () => {
+          releaseCalls += 1;
+        },
+      };
+
+      vi.useFakeTimers();
+      const deadline = createStepSignal(undefined, 10_000);
+      try {
+        let completed = false;
+        const turnPromise = runHostedAiTurn({
+          env: e,
+          user: auth.user,
+          caller: auth.caller,
+          prompt: "Slow meter confirmation",
+          entryPoint: "library",
+          meter: customMeter,
+          signal: deadline.signal,
+        }).then((res) => {
+          completed = true;
+          return res;
+        });
+
+        await settleStarted.promise;
+        expect(settleCalls).toBe(1);
+
+        // Advancing 2,500ms (past CLEANUP_TIMEOUT_MS=2,000ms) MUST NOT return completed early!
+        await vi.advanceTimersByTimeAsync(2_500);
+        expect(completed).toBe(false);
+
+        slowSettle.resolve(confirmedSettlement);
+        const result = await turnPromise;
+
+        expect(completed).toBe(true);
+        expect(result.stoppedReason).toBe("completed");
+        expect(result.reply).toBe("Confirmed reply after slow meter");
+        expect(result.settlement).toEqual(confirmedSettlement);
+        expect(settleCalls).toBe(1);
+        expect(releaseCalls).toBe(0);
+      } finally {
+        deadline.cleanup();
+      }
+    });
+
+    it("rejects with TurnTimeoutError when settleTurn stalls past the real turn deadline timer", async () => {
+      if (HOSTED !== "1") return;
+      const who = await person();
+      const e = envWith(scriptedModel(["Reply whose settleTurn hangs"]).AI);
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+
+      const settleStarted = deferred<void>();
+      const stalledSettle = deferred<typeof NO_CHARGE>();
+      let settleCalls = 0;
+      let releaseCalls = 0;
+      const customMeter: HostedAiMeter = {
+        reserveTurn: async () => ({
+          allowed: true,
+          reservationId: newId(),
+          reservedMicroUsd: 100,
+        }),
+        settleTurn: async () => {
+          settleCalls += 1;
+          settleStarted.resolve();
+          return stalledSettle.promise;
+        },
+        releaseTurn: async () => {
+          releaseCalls += 1;
+        },
+      };
+
+      vi.useFakeTimers();
+      const deadline = createStepSignal(undefined, 5_000);
+      try {
+        let settledEarly = false;
+        const turnPromise = runHostedAiTurn({
+          env: e,
+          user: auth.user,
+          caller: auth.caller,
+          prompt: "Stalled settlement past deadline",
+          entryPoint: "library",
+          meter: customMeter,
+          signal: deadline.signal,
+        })
+          .then((res) => {
+            settledEarly = true;
+            return res;
+          })
+          .catch((err) => err);
+
+        await settleStarted.promise;
+        expect(settleCalls).toBe(1);
+
+        // At 2,500ms still waiting for settleTurn (not silently returning completed)
+        await vi.advanceTimersByTimeAsync(2_500);
+        expect(settledEarly).toBe(false);
+
+        // Advancing past the 5,000ms turn deadline timer fires TurnTimeoutError cleanly
+        await vi.advanceTimersByTimeAsync(2_600);
+        const outcome = await turnPromise;
+
+        expect(settledEarly).toBe(false);
+        expect(outcome).toBeInstanceOf(TurnTimeoutError);
+        expect(settleCalls).toBe(1);
+        expect(releaseCalls).toBe(0);
+      } finally {
+        deadline.cleanup();
+      }
     });
   },
 );

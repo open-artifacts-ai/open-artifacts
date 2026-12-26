@@ -856,12 +856,12 @@ export async function runHostedAiTurn(
 
   const CLEANUP_TIMEOUT_MS = 2_000;
 
-  // Bounds a live in-turn metering/cleanup call against both `opts.signal` and
-  // `CLEANUP_TIMEOUT_MS` so an abort/timeout exits promptly without hanging (#6029).
-  const boundLiveWait = <T>(p: Promise<T>): Promise<T | null> => {
+  // Bounds a live in-turn accounting call strictly against `opts.signal` (never
+  // a silent short timeout that could return `completed` before settlement is
+  // confirmed or start a fallback reservation before BYOK `endTurn` finishes).
+  const boundLiveWait = <T>(p: Promise<T>): Promise<T> => {
     if (!opts.signal) return p;
-    p.catch(() => {});
-    return raceWithSignal(within(p, CLEANUP_TIMEOUT_MS), opts.signal);
+    return raceWithSignal(p, opts.signal);
   };
 
   // Bounds a catch/finally cleanup call: when `opts.signal` is already aborted,
