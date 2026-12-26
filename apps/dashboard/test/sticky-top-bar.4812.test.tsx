@@ -98,6 +98,7 @@ const folderReady = () =>
   screen.findByRole("heading", { name: "Customer research" });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   delete (window as { oaDesktop?: unknown }).oaDesktop;
 });
 
@@ -233,6 +234,35 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     expect(within(nav).getByText("Customer research")).toBeInTheDocument();
     expect(within(nav).queryByText("Launch")).toBeNull();
     expect(inBar().getByRole("button", { name: /^New/ })).toBeInTheDocument();
+  });
+
+  it("drops the parent with its arrow when the path does not fit", async () => {
+    // jsdom lays nothing out: the folder name reads as cut while the parent shows.
+    const cut = () =>
+      document.querySelector(".oa-sticky-path")?.textContent?.includes("Q4")
+        ? 200
+        : 100;
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
+      cut,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(100);
+    setup({ hosted });
+    mount(`/f/${FOLDER}`);
+    await folderReady();
+    scrollTo(400);
+    const nav = inBar().getByRole("navigation", { name: "Folder path" });
+    expect(nav).toHaveTextContent(/^…Customer research$/);
+    expect(nav.querySelectorAll("svg")).toHaveLength(1);
+  });
+
+  it("uses the phone set up to 1100px", async () => {
+    viewport(1100);
+    setup({ hosted });
+    mount("/");
+    await ready();
+    scrollTo(400);
+    expect(inBar().queryByRole("button", { name: "Select" })).toBeNull();
+    expect(inBar().getByRole("button", { name: /Filter/ })).toBeInTheDocument();
   });
 
   it("shows the phone set: folder name, search, filter and New", async () => {

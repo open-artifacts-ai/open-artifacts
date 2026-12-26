@@ -82,6 +82,7 @@ import { MemoryFolderView } from "./MemoryFolderView";
 import { Loading } from "./ProjectLinkStates";
 import { LinkedProjects, LinkProjects, ProjectMenuItem } from "./ProjectLinks";
 import { folderCountLabel, SharedBreadcrumb } from "./SharedBreadcrumb";
+import { StickyFolderPath } from "./StickyFolderPath";
 
 function BreadcrumbDropLink({
   href,
@@ -565,7 +566,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       }
     />
   );
-  // #4812: the root and every ancestor, cut to "…, parent, folder" when deep.
+  // #4812: the root and every ancestor.
   const path = [
     { id: null, name: spaceLabel, href: spaceRootHref },
     ...folder.breadcrumb.map((c) => ({
@@ -574,43 +575,29 @@ export function FolderView({ folderId }: { folderId: string }) {
       href: `/f/${encodeURIComponent(c.id)}`,
     })),
   ];
-  const barPath = path.flatMap((c, i) => {
-    if (path.length < 4 || i >= path.length - 2) return [c];
-    return i === 0 ? [{ ...c, label: "…" }] : [];
-  });
   const barTitle = (compact: boolean) =>
     compact ? (
       <span className="oa-sticky-title" title={folder.name}>
         {folder.name}
       </span>
     ) : (
-      <nav aria-label="Folder path" className="oa-sticky-path">
-        {barPath.map((c, i) => (
-          <span key={c.id ?? "root"}>
-            {i > 0 && (
-              <ChevronRight className="size-3.5 flex-none" aria-hidden="true" />
-            )}
-            {i === barPath.length - 1 ? (
-              <span aria-current="page" className="font-medium text-foreground">
-                {c.name}
-              </span>
-            ) : (
-              <BreadcrumbDropLink
-                href={c.href}
-                label={"label" in c ? (c.label as string) : c.name}
-                name={"label" in c ? c.name : undefined}
-                dropInfo={{
-                  folderId: c.id,
-                  name: c.name,
-                  spaceId: folder.spaceId ?? null,
-                  readOnly: isDirectShare || !canMove,
-                }}
-                className="rounded-sm py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
-              />
-            )}
-          </span>
-        ))}
-      </nav>
+      <StickyFolderPath
+        path={path}
+        link={(c, label, name) => (
+          <BreadcrumbDropLink
+            href={c.href}
+            label={label}
+            name={name}
+            dropInfo={{
+              folderId: c.id,
+              name: c.name,
+              spaceId: folder.spaceId ?? null,
+              readOnly: isDirectShare || !canMove,
+            }}
+            className="rounded-sm px-1 py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+          />
+        )}
+      />
     );
   return (
     <section className={PAGE} data-folder-view={folder.id}>

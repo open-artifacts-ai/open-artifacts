@@ -119,6 +119,15 @@ export function stickyTopBarSpec() {
           if (!phone) {
             const view = bar(page).locator(".libv2-seg");
             expect((await view.boundingBox())?.height).toBe(30);
+            const seg = await view
+              .locator(".libv2-seg-btn")
+              .first()
+              .boundingBox();
+            const box = await view.boundingBox();
+            expect(seg?.height).toBe(24);
+            expect((seg?.y ?? 0) - (box?.y ?? 0)).toBe(3);
+            // Whole pixels, as drawn.
+            expect(box?.y).toBe(18);
           }
           await shot("scrolled");
           await bar(page).getByRole("button", { name: "Search" }).click();
@@ -198,6 +207,28 @@ export function stickyTopBarSpec() {
             await expect(path).not.toContainText("Launch");
           }
           await shot("deep-scrolled");
+          if (!phone) {
+            // A long name costs the parent and its arrow, then itself.
+            const nav = bar(page).getByRole("navigation", {
+              name: "Folder path",
+            });
+            const long = "Customer research interviews and follow ups ".repeat(
+              2,
+            );
+            await expect(
+              await page.request.patch(R.folder(folder), {
+                headers: { "X-OA-Request": "1" },
+                data: { name: long.trim() },
+              }),
+            ).toBeOK();
+            await page.reload();
+            await expect(cards.first()).toBeVisible();
+            await scrollTo(page, 900);
+            await expect(nav).not.toContainText("Q4 rollout");
+            await expect(nav.locator("svg")).toHaveCount(1);
+            await expect(nav.locator("[aria-current]")).toBeInViewport();
+            await shot("deep-long");
+          }
 
           if (!phone) {
             await bar(page).getByRole("button", { name: "Select" }).click();

@@ -4,7 +4,6 @@
 // <StickyTopBar>; every other route keeps today's header. With
 // dashboard.sticky_top_bar off (or inside the desktop app) there is no context
 // and nothing here renders.
-import { Search as SearchIcon } from "lucide-react";
 import {
   createContext,
   type FocusEvent,
@@ -32,7 +31,7 @@ const PAST = { desktop: 150, phone: 170 };
 /** How far back above that it returns, so jitter at the line cannot flap. */
 const DEADBAND = 24;
 /** Below this width the bar holds the phone set: search, Filter and New. */
-const COMPACT_MAX = 900;
+const COMPACT_MAX = 1100;
 /** Below this width the selection bar is the fixed bottom bar, as today. */
 const SELECT_PHONE_MAX = 600;
 const EASE = "cubic-bezier(.2,.8,.2,1)";
@@ -57,7 +56,7 @@ const canAnimate = (el: Element) =>
   !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** A fading, inert copy of what is about to leave the bar. */
-function ghost(el: HTMLElement | null, to: Keyframe, ms: number) {
+function ghost(el: HTMLElement | null) {
   if (!el || !canAnimate(el)) return;
   const r = el.getBoundingClientRect();
   if (!r.width) return;
@@ -83,13 +82,15 @@ function ghost(el: HTMLElement | null, to: Keyframe, ms: number) {
   });
   document.body.appendChild(copy);
   const done = () => copy.remove();
-  copy
-    .animate([{ opacity: 1, transform: "none" }, to], {
-      duration: ms,
-      easing: EASE,
-      fill: "forwards",
-    })
-    .finished.then(done, done);
+  return (to: Keyframe, ms: number) => {
+    copy
+      .animate([{ opacity: 1, transform: "none", width: `${r.width}px` }, to], {
+        duration: ms,
+        easing: EASE,
+        fill: "forwards",
+      })
+      .finished.then(done, done);
+  };
 }
 
 const searchField = (header: HTMLElement | null) =>
@@ -126,8 +127,7 @@ export function useStickyTopBarShell(headerRef: RefObject<HTMLElement | null>) {
       const leaving = on
         ? searchField(headerRef.current)?.parentElement
         : headerRef.current?.querySelector<HTMLElement>(".oa-sticky-slot");
-      ghost(
-        leaving ?? null,
+      ghost(leaving ?? null)?.(
         { opacity: 0, transform: "translateY(-6px)" },
         140,
       );
@@ -165,13 +165,19 @@ export function useStickyTopBarShell(headerRef: RefObject<HTMLElement | null>) {
       const header = headerRef.current;
       const field = searchField(header)?.parentElement ?? null;
       const from = field?.getBoundingClientRect();
-      if (field && from)
-        ghost(
-          field,
-          { opacity: 0, transform: `translateX(${from.width - 30}px)` },
+      const leave = ghost(field);
+      flushSync(() => setSearching(false));
+      // The box narrows onto the search button that takes its place.
+      const to = searchButton(header)?.getBoundingClientRect();
+      if (from && to)
+        leave?.(
+          {
+            opacity: 0,
+            transform: `translateX(${to.left - from.left}px)`,
+            width: `${to.width}px`,
+          },
           260,
         );
-      flushSync(() => setSearching(false));
       if (refocus) searchButton(header)?.focus({ preventScroll: true });
     },
     [headerRef],
@@ -315,7 +321,17 @@ function ScrolledBar({ ctx, title, controls }: BarProps & { ctx: Ctx }) {
         aria-label="Search"
         onClick={ctx.openSearch}
       >
-        <SearchIcon aria-hidden="true" />
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
       </button>
       {controls(compact)}
     </>,

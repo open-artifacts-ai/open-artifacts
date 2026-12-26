@@ -10,6 +10,11 @@
 .oa-shell-header[data-sticky="bar"] {
   column-gap: 8px;
 }
+/* The design's 1px: controls land on whole pixels above the bottom border. */
+.oa-shell-header[data-sticky="bar"],
+.oa-shell-header[data-sticky="selecting"] {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 1px);
+}
 .oa-shell-header[data-sticky="selecting"] {
   background: var(--oa-accent-soft);
 }
@@ -32,11 +37,13 @@
   line-height: 20px;
   color: var(--oa-text);
 }
+/* Takes the free room, so its width says whether the path fits. */
 .oa-sticky-path {
   display: flex;
+  flex: 1 1 0%;
   min-width: 0;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   overflow: hidden;
   white-space: nowrap;
   font-size: var(--oa-text-sm);
@@ -44,18 +51,19 @@
 }
 .oa-sticky-path > span {
   display: inline-flex;
-  min-width: 0;
+  flex: none;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
-.oa-sticky-path > span:not(:last-child) {
-  flex: 0 100 auto;
+/* Only the folder's own name gives way. */
+.oa-sticky-path > span:last-child {
+  flex: 0 1 auto;
+  min-width: 0;
 }
-.oa-sticky-path a,
 .oa-sticky-path [aria-current] {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* One size for every control in the bar. */
@@ -79,6 +87,9 @@
 .oa-sticky-content .libv2-seg {
   height: 30px;
   padding: 2px;
+}
+.oa-sticky-content .libv2-seg-btn {
+  height: 24px;
 }
 .oa-sticky-content .libv2-toolbar-right {
   margin: 0;
@@ -134,9 +145,21 @@
   position: relative;
   height: 30px;
   padding: 0 10px;
+  font-size: 12.5px;
+}
+/* A folder's actions group on the right, as the Library's do. */
+.oa-sticky-selection .libv2-folder-sel-bar {
+  gap: 6px;
+}
+.oa-sticky-selection .libv2-folder-sel-bar > span {
+  margin-right: auto;
+}
+.oa-sticky-selection .libv2-folder-sel-bar > .libv2-btn-ghost {
+  margin-left: 0;
 }
 
 .oa-sticky-ghost {
+  overflow: hidden;
   position: fixed;
   z-index: 40;
   margin: 0;
