@@ -315,17 +315,21 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
     const stopBtn = panel.getByRole("button", { name: "Stop" });
     await waitFor(() => expect(sendCalls).toBe(1));
 
-    // Click Stop -> aborts the hung fetch via AbortController, no POST /stop needed.
+    // Click Stop -> aborts the hung fetch via AbortController and calls best-effort POST /stop to reconcile.
     fireEvent.click(stopBtn);
     await waitFor(() => expect(aborted).toBe(true));
-    expect(stopCalls).toBe(0);
+    await waitFor(() => expect(stopCalls).toBe(1));
     expect(panel.getByText("Stopped. Nothing was saved.")).toBeTruthy();
     expect(panel.queryByRole("status")).toBeNull();
     expect(panel.queryByRole("button", { name: "Stop" })).toBeNull();
     expect(input.disabled).toBe(false);
 
-    // Clicking "Try again" resends cleanly and resolves to the answer.
-    fireEvent.click(panel.getByRole("button", { name: "Try again" }));
+    // Clicking "Try again" once reconciliation settles resends cleanly and resolves to the answer.
+    const tryAgain = panel.getByRole("button", {
+      name: "Try again",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(tryAgain.disabled).toBe(false));
+    fireEvent.click(tryAgain);
     expect(await panel.findByText("Q4 notes are ready.")).toBeTruthy();
     expect(sendCalls).toBe(2);
   });
@@ -347,6 +351,9 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
 
     server.use(
       http.get("*/api/v1/assistant/thread", () => HttpResponse.json(current)),
+      http.post("*/api/v1/assistant/thread/stop", () =>
+        HttpResponse.json({ stopped: false }),
+      ),
       http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
         sendCalls += 1;
         if (sendCalls === 1) {
@@ -751,5 +758,560 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
     });
     expect(pill.querySelector(".oa-lib-spin")).toBeTruthy();
     sendGate.resolve();
+  });
+
+  it("keeps unsynced outgoing send and forceBusy polling alive if an intermediate stale GET returns empty after prior history", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    let threadReads = 0;
+    let current: LibraryThread = {
+      status: "answered",
+      entries: [
+        {
+          id: "entryOld10000001",
+          seq: 1,
+          role: "user",
+          body: "Old question",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryOld20000002",
+          seq: 2,
+          role: "assistant",
+          replyTo: 1,
+          body: "Old answer",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => {
+        threadReads += 1;
+        return HttpResponse.json(current);
+      }),
+      http.post("*/api/v1/assistant/thread/messages", () => {
+        // Stale intermediate GET right after 202 returns empty before the new entry appears.
+        current = emptyThread();
+        return HttpResponse.json(
+          { id: "entryNew30000003", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    renderPanel({ threadFlag: true, stallTimeoutMs: 30_000 });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(panel.getByText("Old answer")).toBeTruthy();
+
+    const input = panel.getByLabelText("Message @Assistant");
+    fireEvent.change(input, { target: { value: "Follow-up question" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // Even after the stale empty GET settled, unsynced outgoing send stays visible and polling continues!
+    expect(panel.getByText("Follow-up question")).toBeTruthy();
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+    const readsAfterEmpty = threadReads;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_200);
+    });
+    expect(threadReads).toBeGreaterThan(readsAfterEmpty);
+    expect(panel.getByText("Follow-up question")).toBeTruthy();
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+
+    // Once the server catches up with the real entry + answer, everything reconciles cleanly.
+    current = {
+      status: "answered",
+      entries: [
+        {
+          id: "entryNew30000003",
+          seq: 3,
+          role: "user",
+          body: "Follow-up question",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryAns40000004",
+          seq: 4,
+          role: "assistant",
+          replyTo: 3,
+          body: "Follow-up answer",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+    });
+    expect(panel.getByText("Follow-up answer")).toBeTruthy();
+    expect(document.querySelectorAll(".oa-lib-bubble")).toHaveLength(1);
+    expect(panel.queryByRole("status")).toBeNull();
+  });
+
+  it("suppresses duplicate bubbles when GET beats POST 202 and clears forceBusy polling once answered", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    const postGate = deferred();
+    let threadReads = 0;
+    let current: LibraryThread = {
+      status: "answered",
+      entries: [
+        {
+          id: "entryBase1000001",
+          seq: 1,
+          role: "user",
+          body: "Initial",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => {
+        threadReads += 1;
+        return HttpResponse.json(current);
+      }),
+      http.post("*/api/v1/assistant/thread/messages", async () => {
+        await postGate.promise;
+        return HttpResponse.json(
+          { id: "entryFast2000002", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const input = panel.getByLabelText("Message @Assistant");
+    fireEvent.change(input, { target: { value: "Fast committed prompt" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    expect(document.querySelectorAll(".oa-lib-bubble")).toHaveLength(2);
+
+    // Server already committed & answered the entry BEFORE POST 202 returns!
+    current = {
+      status: "answered",
+      entries: [
+        ...current.entries,
+        {
+          id: "entryFast2000002",
+          seq: 2,
+          role: "user",
+          body: "Fast committed prompt",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryFastAns0003",
+          seq: 3,
+          role: "assistant",
+          replyTo: 2,
+          body: "Fast reply",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    await act(async () => {
+      await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // Must render ZERO duplicate bubbles even while POST 202 is still pending!
+    expect(panel.getByText("Fast reply")).toBeTruthy();
+    expect(panel.getAllByText("Fast committed prompt")).toHaveLength(1);
+
+    // Now POST 202 resolves late -> outgoing prunes immediately and forceBusy polling stops!
+    postGate.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const readsAfterSettle = threadReads;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(threadReads).toBe(readsAfterSettle);
+    expect(panel.getAllByText("Fast committed prompt")).toHaveLength(1);
+  });
+
+  it("reconciles Stop and send timeout against a server-accepted in-flight POST without leaving a running turn or duplicate stub", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    let stopCalls = 0;
+    let sendCalls = 0;
+    let current: LibraryThread = emptyThread();
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => HttpResponse.json(current)),
+      http.post("*/api/v1/assistant/thread/stop", () => {
+        stopCalls += 1;
+        current = {
+          ...current,
+          status: "stopped",
+          steps: [],
+          entries: current.entries.map((e) =>
+            e.status === "working" || e.status === "delivered"
+              ? { ...e, status: "stopped" }
+              : e,
+          ),
+        };
+        return HttpResponse.json({ stopped: true });
+      }),
+      http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+        sendCalls += 1;
+        const body = (await request.json()) as { prompt: string };
+        // Server accepts & starts the turn even though the HTTP response hangs until client aborts!
+        const seq = current.entries.length + 1;
+        current = {
+          ...current,
+          empty: false,
+          status: "working",
+          entries: [
+            ...current.entries,
+            {
+              id: `entryAcc6025000${seq}`,
+              seq,
+              role: "user",
+              body: body.prompt,
+              status: "working",
+              createdAt: nowIso(),
+            },
+          ],
+        };
+        const gate = deferred();
+        request.signal.addEventListener("abort", () => gate.resolve(), {
+          once: true,
+        });
+        await gate.promise;
+        return new HttpResponse(null, { status: 499 });
+      }),
+    );
+
+    renderPanel({ threadFlag: true, sendTimeoutMs: 5_000 });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const input = panel.getByLabelText("Message @Assistant");
+
+    // 1. User clicks Stop on hung POST that server already accepted -> stops server turn & drops duplicate stub.
+    fireEvent.change(input, { target: { value: "Accepted then stopped" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sendCalls).toBe(1);
+
+    fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(stopCalls).toBe(1);
+    expect(current.status).toBe("stopped");
+    expect(panel.getAllByText("Accepted then stopped")).toHaveLength(1);
+    expect(panel.getByText("Stopped. Nothing was saved.")).toBeTruthy();
+
+    // 2. Hung POST times out after server already accepted it -> stops server turn & anchors Retry on single server entry.
+    fireEvent.change(input, { target: { value: "Accepted then timed out" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_200);
+    });
+    expect(stopCalls).toBe(2);
+    expect(current.status).toBe("stopped");
+    expect(panel.getAllByText("Accepted then timed out")).toHaveLength(1);
+    expect(panel.getByRole("alert").textContent).toContain(
+      "This is taking longer than expected",
+    );
+    expect(panel.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("triggers the stall timeout escape hatch on a queued-only snapshot with no running row", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    let stopCalls = 0;
+    let sendCalls = 0;
+    let current: LibraryThread = {
+      status: "idle",
+      entries: [
+        {
+          id: "entryQueuedOnly1",
+          seq: 1,
+          role: "user",
+          body: "Stuck in queue",
+          status: "queued",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => HttpResponse.json(current)),
+      http.post("*/api/v1/assistant/thread/stop", () => {
+        stopCalls += 1;
+        current = {
+          ...current,
+          status: "stopped",
+          entries: current.entries.map((e) =>
+            e.status === "queued" ? { ...e, status: "stopped" } : e,
+          ),
+        };
+        return HttpResponse.json({ stopped: true });
+      }),
+      http.post("*/api/v1/assistant/thread/messages", () => {
+        sendCalls += 1;
+        current = {
+          status: "answered",
+          entries: [
+            ...current.entries,
+            {
+              id: "entryQueuedRetr2",
+              seq: 2,
+              role: "user",
+              body: "Stuck in queue",
+              status: "answered",
+              createdAt: nowIso(),
+            },
+            {
+              id: "entryQueuedAns03",
+              seq: 3,
+              role: "assistant",
+              replyTo: 2,
+              body: "Queue cleared and answered.",
+              createdAt: nowIso(),
+            },
+          ],
+          hasEarlier: false,
+          summarized: false,
+          draft: null,
+          steps: [],
+          pending: [],
+          unread: false,
+          empty: false,
+        };
+        return HttpResponse.json(
+          { id: "entryQueuedRetr2", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    renderPanel({ threadFlag: true, stallTimeoutMs: 6_000 });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(panel.getByText("Queued. Goes next.")).toBeTruthy();
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+
+    // Advance past stallTimeoutMs -> transitions cleanly to stuck/error alert with Retry!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_200);
+    });
+    expect(stopCalls).toBe(1);
+    expect(panel.getByRole("alert").textContent).toContain(
+      "This is taking longer than expected",
+    );
+    expect(panel.queryByRole("status")).toBeNull();
+
+    // Retry succeeds cleanly.
+    fireEvent.click(panel.getByRole("button", { name: "Retry" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(panel.getByText("Queue cleared and answered.")).toBeTruthy();
+    expect(sendCalls).toBe(1);
+  });
+
+  it("gates Retry on an in-flight automatic stall stopThread() and never fires a duplicate automatic stop for an already-stalled run", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    const stopGate = deferred();
+    const events: string[] = [];
+    let stopCalls = 0;
+    let sendCalls = 0;
+    let current: LibraryThread = {
+      status: "working",
+      entries: [
+        {
+          id: "entryRaceStall01",
+          seq: 1,
+          role: "user",
+          body: "Check stall race",
+          status: "working",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: ["Searched “race”"],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => HttpResponse.json(current)),
+      http.post("*/api/v1/assistant/thread/stop", async () => {
+        stopCalls += 1;
+        events.push(`stop-start:${stopCalls}`);
+        await stopGate.promise;
+        events.push(`stop-end:${stopCalls}`);
+        // Deliberately leave current still returning old working row briefly to prove no second stall stop fires!
+        return HttpResponse.json({ stopped: true });
+      }),
+      http.post("*/api/v1/assistant/thread/messages", () => {
+        sendCalls += 1;
+        events.push(`send:${sendCalls}`);
+        current = {
+          status: "working",
+          entries: [
+            { ...current.entries[0], status: "stopped" },
+            {
+              id: "entryRetriedRun2",
+              seq: 2,
+              role: "user",
+              body: "Check stall race",
+              status: "working",
+              createdAt: nowIso(),
+            },
+          ],
+          hasEarlier: false,
+          summarized: false,
+          draft: null,
+          steps: [],
+          pending: [],
+          unread: false,
+          empty: false,
+        };
+        return HttpResponse.json(
+          { id: "entryRetriedRun2", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    renderPanel({ threadFlag: true, stallTimeoutMs: 5_000 });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // Trigger first stall -> automatic stopThread() starts and stays in flight on stopGate.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_200);
+    });
+    expect(stopCalls).toBe(1);
+    const retryBtn = panel.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    // Retry is disabled while automatic stopThread() is still in flight.
+    expect(retryBtn.disabled).toBe(true);
+
+    // Even if another full stall window passes while GET still shows the old working row,
+    // NO duplicate automatic stopThread() may fire for entryRaceStall01!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(stopCalls).toBe(1);
+
+    // Settle the in-flight stop -> Retry unlocks and dispatches strictly AFTER stop ended.
+    stopGate.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(retryBtn.disabled).toBe(false);
+
+    fireEvent.click(retryBtn);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sendCalls).toBe(1);
+    expect(events).toEqual(["stop-start:1", "stop-end:1", "send:1"]);
+    // Still only 1 stop call (never killed the newly retried turn).
+    expect(stopCalls).toBe(1);
   });
 });
