@@ -444,11 +444,10 @@ export async function inviteMemberOutcome(
         await getDb(env).batch([
           getDb(env)
             .update(users)
-            .set(
-              input.name
-                ? { displayName: input.name }
-                : { invitedAt: users.invitedAt },
-            )
+            .set({
+              invitedAt: users.invitedAt,
+              ...(input.name ? { displayName: input.name } : {}),
+            })
             .where(
               and(
                 eq(users.email, email),
