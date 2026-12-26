@@ -137,7 +137,7 @@ final class ShareSheetLayoutTests: XCTestCase {
 
     // Actual rendered header sits right at the 4pt top padding inside ScrollView (never vertically centered).
     XCTAssertLessThanOrEqual(scrollView.contentOffset.y + scrollView.adjustedContentInset.top, 1)
-    XCTAssertEqual(headerRect.minY, scrollRect.minY + 4, accuracy: 4)
+    XCTAssertEqual(headerRect.minY, scrollRect.minY + 4, accuracy: 2)
     XCTAssertGreaterThanOrEqual(headerRect.height, 44)
     XCTAssertGreaterThan(scrollView.contentSize.height, 0)
     XCTAssertLessThan(scrollView.contentSize.height, scrollView.bounds.height)
@@ -174,26 +174,34 @@ final class ShareSheetLayoutTests: XCTestCase {
     XCTAssertLessThanOrEqual(scrollRect.maxY, compactSize.height + 1)
     XCTAssertGreaterThan(scrollRect.height, 0)
 
-    // Tall accessibility content starts with the bottom primary action below the fold.
+    // Tall accessibility content starts with the bottom primary action strictly below the fold.
     XCTAssertGreaterThan(scrollView.contentSize.height, scrollView.bounds.height)
-    XCTAssertGreaterThan(initialButtonRect.maxY, scrollRect.maxY)
+    XCTAssertGreaterThan(initialButtonRect.minY, scrollRect.maxY)
 
-    // Convert button rect into scroll content coordinates, scroll to the bottom, and verify visibility + hitTest.
-    let buttonInScrollContent = mounted.window.convert(initialButtonRect, to: scrollView)
+    // Scroll to the bottom, flush layout + frames, and re-read the live probed button frame.
     let maxOffsetY = max(
       0,
       scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
     )
     XCTAssertGreaterThan(maxOffsetY, 20)
+    probe.bottomActionFrame = nil
     UIView.performWithoutAnimation {
       scrollView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+      scrollView.setNeedsLayout()
       scrollView.layoutIfNeeded()
+      mounted.window.layoutIfNeeded()
+    }
+    await nextFrame()
+    UIView.performWithoutAnimation {
       mounted.window.layoutIfNeeded()
     }
     await nextFrame()
     XCTAssertEqual(scrollView.contentOffset.y, maxOffsetY, accuracy: 1)
 
-    let visibleButtonRect = scrollView.convert(buttonInScrollContent, to: mounted.window)
+    let visibleButtonRect = try XCTUnwrap(
+      probe.bottomActionFrame,
+      "ShareSheetView did not emit an updated Retry note button frame after scrolling"
+    )
     XCTAssertGreaterThanOrEqual(visibleButtonRect.minY, scrollRect.minY - 1)
     XCTAssertLessThanOrEqual(visibleButtonRect.maxY, scrollRect.maxY + 1)
     XCTAssertGreaterThanOrEqual(visibleButtonRect.height, 44)
