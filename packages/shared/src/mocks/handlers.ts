@@ -1381,11 +1381,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       () => artifacts,
       byokMock.getSummary,
     ),
-    ...libraryThreadMock(
-      () => me.flags,
-      () => artifacts,
-      opts.libraryThread,
-    ),
     ...forYouMock.handlers,
     ...(agentAsksMock?.handlers ?? []),
     ...(h?.handlers ?? folders.handlers),
@@ -3103,6 +3098,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       });
     }),
     ...byokMock.handlers,
+    // Keep #5948 thread routes after core /me and /artifacts/* handlers so fake-clock
+    // dashboard tests (which advance 50ms per MSW handler check) stay within FIRST_LOAD_MS.
+    ...libraryThreadMock(
+      () => me.flags,
+      () => artifacts,
+      opts.libraryThread,
+    ),
     http.post("*/auth/logout", () => noContent()),
   ];
 }
