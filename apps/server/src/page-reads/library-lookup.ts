@@ -101,14 +101,24 @@ type CandidateId = {
 const CANDIDATE_PAGE = 2000;
 /** Max missing vector IDs hydrated per D1 statement on a cold/partial cache miss. */
 const VECTOR_FETCH_CHUNK = 2000;
+
 /**
- * Extra ranked candidate slots passed to `matchedPagesSql` on D1 paths whose
- * candidate scan overlaps `embed`. If a page in the top `LIBRARY_WINDOW` is
- * revoked, edited, sealed, or trashed while `embed` is in flight, live ACL
- * filtering drops it and readable runner-ups fill the window in the same
- * single D1 round-trip before slicing to `LIBRARY_WINDOW`.
+ * Ranked live-ACL resolve projection for D1 (#5706): joins ALL score-qualified
+ * vector IDs in descending semantic rank order (`json_each.key`) against
+ * `library_search_state` inside the request's own live-ACL search SELECT,
+ * ordered by semantic rank and capped at `LIBRARY_WINDOW` in one D1 round-trip.
+ * Even bulk mid-embed revocations (e.g. a whole folder) never crowd out
+ * readable runner-ups, and D1 never hydrates more than `LIBRARY_WINDOW` rows.
  */
-const RESOLVE_OVERFETCH = 32;
+const rankedMatchedProjection = (vectorIds: string[]): SearchProjection => ({
+  table: sql`(select ls.artifact_id as artifact_id, cast(je.key as integer) as rank
+    from json_each(${JSON.stringify(vectorIds)}) je
+    join library_search_state ls on ls.active_id = je.value
+    where ls.indexed_seq = ls.source_seq
+      and not exists (select 1 from library_search_changes lc where lc.artifact_id = ls.artifact_id)) mr`,
+  on: sql`mr.artifact_id = ${artifacts.id}`,
+  order: sql`mr.rank`,
+});
 
 /**
  * Self-hosted D1 single-tenant path only: hosted WorkspaceDbDO (`rankedRead`)
@@ -570,7 +580,23 @@ export async function localMatches<T extends { vector: string | null }>(
     return ordered(found, ids);
   }
 
-  const d1Spec = { ...spec, topK: LIBRARY_WINDOW + RESOLVE_OVERFETCH };
+  // Keep all score-qualified candidates on D1 so live ACL filtering in
+  // `rankedMatchedProjection` resolves the top LIBRARY_WINDOW readable hits
+  // in one D1 round-trip without mid-embed revocations crowding out runner-ups.
+  const d1Spec = { ...spec, topK: LIBRARY_MAX_PAGES };
+  const resolveRanked = async (matchedIds: string[]): Promise<T[]> => {
+    if (!matchedIds.length) return [];
+    opts?.onResolve?.();
+    const resolved = await rows(
+      null,
+      0,
+      LIBRARY_WINDOW,
+      notSealedPageSql(),
+      undefined,
+      rankedMatchedProjection(matchedIds),
+    );
+    return ordered(resolved, matchedIds).slice(0, LIBRARY_WINDOW);
+  };
 
   if (useIsolateVectorCache(env)) {
     const idCandidates = candidateIdRows(rows, adapter);
@@ -616,13 +642,7 @@ export async function localMatches<T extends { vector: string | null }>(
       if (!after) break;
     }
     if (shouldAbort?.()) return [];
-    const matchedIds = ranking.result();
-    if (!matchedIds.length) return [];
-    opts?.onResolve?.();
-    return ordered(
-      await rows(null, 0, matchedIds.length, matchedPagesSql(matchedIds)),
-      matchedIds,
-    ).slice(0, LIBRARY_WINDOW);
+    return resolveRanked(ranking.result());
   }
 
   const ranking = libraryRanking(d1Spec);
@@ -648,13 +668,7 @@ export async function localMatches<T extends { vector: string | null }>(
     after = found[found.length - 1]?.page as string;
   }
   if (shouldAbort?.()) return [];
-  const ids = ranking.result();
-  if (!ids.length) return [];
-  opts?.onResolve?.();
-  return ordered(
-    await rows(null, 0, ids.length, matchedPagesSql(ids)),
-    ids,
-  ).slice(0, LIBRARY_WINDOW);
+  return resolveRanked(ranking.result());
 }
 
 /** Optional overrides used solely by the staging 4-path benchmark (#5706). */

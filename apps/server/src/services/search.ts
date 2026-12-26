@@ -573,8 +573,8 @@ export function pickSnippet(body: string, desc: string, title: string): string {
  * search would return: same joins, same WHERE. Only without words.
  */
 export type SearchProjection = {
-  /** Typed `never` so the SELECT keeps the hit's row type; the caller casts. */
-  columns: never;
+  /** Typed `never` so the SELECT keeps the hit's row type; the caller casts. Omit to keep normal search hit columns while using the projection's join and order. */
+  columns?: never;
   table: SQL;
   on: SQL;
   order: SQL;

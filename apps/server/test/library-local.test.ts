@@ -1382,9 +1382,9 @@ describe("self-hosted D1 isolate vector cache (#5706)", () => {
     expect(spy.hexBatches).toHaveLength(0);
   });
 
-  it("preserves a readable runner-up in a full LIBRARY_WINDOW when a top page is revoked mid-embed with zero extra D1 RTTs", async () => {
+  it("preserves rank #133 in a full LIBRARY_WINDOW when the top 33 pages are revoked mid-embed with zero extra D1 RTTs", async () => {
     const lib = library();
-    const revokedPage = await page(owner, {
+    const revokedSeed = await page(owner, {
       title: "Top Revoked",
       content: "saffron saffron saffron",
     });
@@ -1394,9 +1394,12 @@ describe("self-hosted D1 isolate vector cache (#5706)", () => {
     });
     await indexLibrary(lib.e);
 
-    // Add 99 mid-scoring clones so reader starts with 101 readable matching pages:
-    // #1 revokedPage (0.99), #2..#100 clones (0.85), #101 runnerUp (0.70).
-    await clone(revokedPage, 99);
+    // 133 matching pages shared to reader:
+    // - #1..#33: revokedSeed + 32 revoked clones (score 0.99) -> all 33 revoked mid-embed
+    // - #34..#132: 99 surviving clones (score 0.85)
+    // - #133: runnerUp (score 0.70)
+    await clone(revokedSeed, 32);
+    await clone(runnerUp, 99);
     const unit = (x: number) => {
       const v = new Float32Array(384);
       v[0] = x;
@@ -1404,25 +1407,37 @@ describe("self-hosted D1 isolate vector cache (#5706)", () => {
       return v;
     };
     const { email } = reader.member;
-    await putShare(E, owner.member, revokedPage, { email, role: "viewer" });
+    await putShare(E, owner.member, revokedSeed, { email, role: "viewer" });
     await putShare(E, owner.member, runnerUp, { email, role: "viewer" });
     await E.DB.batch([
       E.DB.prepare(
-        "update library_search_state set vector=?1 where artifact_id=?2",
-      ).bind(unit(0.99).buffer, revokedPage),
+        "update library_search_state set vector=?1 where artifact_id=?2 or artifact_id like ?3",
+      ).bind(unit(0.99).buffer, revokedSeed, `%-clone-${revokedSeed}-%`),
       E.DB.prepare(
         "update library_search_state set vector=?1 where artifact_id like ?2",
-      ).bind(unit(0.85).buffer, `%-clone-${revokedPage}-%`),
+      ).bind(unit(0.85).buffer, `%-clone-${runnerUp}-%`),
       E.DB.prepare(
         "update library_search_state set vector=?1 where artifact_id=?2",
       ).bind(unit(0.7).buffer, runnerUp),
       E.DB.prepare(
         `insert into shares(artifact_id,email,role,created_by,created_at)
          select id, lower(?1), 'viewer', ?2, 1 from artifacts
-         where id like ?3`,
-      ).bind(email, owner.userId, `%-clone-${revokedPage}-%`),
+         where id like ?3 or id like ?4`,
+      ).bind(
+        email,
+        owner.userId,
+        `%-clone-${revokedSeed}-%`,
+        `%-clone-${runnerUp}-%`,
+      ),
       E.DB.prepare("delete from library_search_changes"),
     ]);
+
+    const revokedIds = (
+      await E.DB.prepare("select id from artifacts where id=?1 or id like ?2")
+        .bind(revokedSeed, `%-clone-${revokedSeed}-%`)
+        .all<{ id: string }>()
+    ).results.map((r) => r.id);
+    expect(revokedIds).toHaveLength(33);
 
     const entered = deferred<void>();
     const release = deferred<void>();
@@ -1439,11 +1454,7 @@ describe("self-hosted D1 isolate vector cache (#5706)", () => {
         const v = Reflect.get(db, key);
         if (key !== "prepare") return typeof v === "function" ? v.bind(db) : v;
         return (query: string) => {
-          if (
-            query.includes(
-              "in (select ls.artifact_id from library_search_state ls",
-            )
-          )
+          if (query.includes("cast(je.key as integer) as rank"))
             resolveQueries++;
           return db.prepare(query);
         };
@@ -1452,14 +1463,18 @@ describe("self-hosted D1 isolate vector cache (#5706)", () => {
 
     const running = searchPage({ ...lib.e, DB }, reader, QUERY, "&limit=100");
     await entered.promise;
-    // Revoke reader's access to the #1 page while embed is in flight (after ACL IDs prefetch).
-    await deleteShare(E, owner.member, revokedPage, email);
+    // Bulk-revoke all 33 top-ranked pages while embed is in flight (after ACL IDs prefetch).
+    await E.DB.prepare(
+      "delete from shares where email=lower(?1) and (artifact_id=?2 or artifact_id like ?3)",
+    )
+      .bind(email, revokedSeed, `%-clone-${revokedSeed}-%`)
+      .run();
     release.resolve();
 
     const found = await running;
     const matchedIds = ids(found);
     expect(matchedIds).toHaveLength(100);
-    expect(matchedIds).not.toContain(revokedPage);
+    for (const revId of revokedIds) expect(matchedIds).not.toContain(revId);
     expect(matchedIds[99]).toBe(runnerUp);
     expect(resolveQueries).toBe(1);
   });
