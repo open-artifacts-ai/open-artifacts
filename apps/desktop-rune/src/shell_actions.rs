@@ -276,7 +276,7 @@ impl AppState {
         self.set_update_check(UpdateCheck::Available { version });
     }
 
-    /// `Restart to install`: the same guard as quitting, then the platform handoff.
+    /// `Restart to update`: the same guard as quitting, then the platform handoff.
     pub fn restart_to_install(&mut self, tx: &mut Tx) {
         if !matches!(
             self.update_check,
@@ -292,9 +292,14 @@ impl AppState {
         let dirty = self.all_dirty_tabs();
         if !dirty.is_empty() || self.pending_folder_changes() > 0 {
             self.dismiss_all_overlays();
-            self.quit_prompt = Some((QuitPromptKind::QuitApp, dirty));
+            self.quit_prompt = Some((QuitPromptKind::InstallUpdate, dirty));
             return;
         }
+        self.launch_installer(tx);
+    }
+
+    /// Hands the verified download to the platform and quits.
+    pub(crate) fn launch_installer(&mut self, tx: &mut Tx) {
         let Some(staged) = self.updates.staged.clone() else {
             return;
         };
@@ -404,6 +409,13 @@ impl AppState {
         } else {
             return;
         }
+        self.pending_decisions = self.feed.center.pending_asks();
+        self.refresh_tray();
+    }
+
+    /// Drops a workspace's feed state, so its counts leave the tray.
+    pub(crate) fn forget_feed(&mut self, instance_id: &str) {
+        self.feed.center.forget(instance_id);
         self.pending_decisions = self.feed.center.pending_asks();
         self.refresh_tray();
     }

@@ -137,6 +137,8 @@ pub enum InstanceDialogMode {
 pub enum QuitPromptKind {
     CloseWindow,
     QuitApp,
+    /// `Restart to update`: quitting also opens the installer.
+    InstallUpdate,
     CloseTab,
 }
 
@@ -271,6 +273,8 @@ pub struct AppState {
     /// Interactive overlays, popovers, and modal dialogs.
     pub instance_menu_open: bool,
     pub overflow_open: bool,
+    /// The update card under the title bar pill.
+    pub update_open: bool,
     pub helper_open: bool,
     pub quick_open: bool,
     pub quick_open_query: TextEdit,
@@ -598,6 +602,7 @@ impl AppState {
             pending_decisions: 2,
             instance_menu_open: false,
             overflow_open: false,
+            update_open: false,
             helper_open: false,
             quick_open: false,
             quick_open_query: TextEdit::new(""),
@@ -862,6 +867,7 @@ impl AppState {
         self.screen == DesktopScreen::Workspace
             && !self.instance_menu_open
             && !self.overflow_open
+            && !self.update_open
             && !self.helper_open
             && !self.quick_open
             && self.instance_dialog.is_none()
@@ -875,6 +881,7 @@ impl AppState {
         self.instance_menu_open = false;
         self.overflow_open = false;
         self.helper_open = false;
+        self.update_open = false;
     }
 
     pub fn dismiss_all_overlays(&mut self) {
@@ -1067,6 +1074,7 @@ impl AppState {
                 ));
                 self.sync_active_webview(None);
                 self.persist_registry();
+                self.refresh_tray();
                 true
             }
             Err(err) => {
@@ -1122,6 +1130,7 @@ impl AppState {
                         .clear_partition_for_origin(&partition);
                 }
                 self.set_instance_folders_paused(instance_id, true);
+                self.forget_feed(instance_id);
                 self.instance_dialog = None;
                 self.dialog_error = None;
                 self.settings_notice =
@@ -1171,6 +1180,7 @@ impl AppState {
                     .backend_mut()
                     .clear_partition_for_origin(&removed_partition);
                 self.tab_managers.remove(instance_id);
+                self.forget_feed(instance_id);
                 if let Err(err) = self.folder_sync.remove_for_origin(&removed.origin) {
                     self.folder_error = Some(err);
                 }
@@ -1490,6 +1500,9 @@ impl AppState {
                 }
                 HandoffOutcome::Rejected(_) => false,
             },
+            DeepLinkTarget::Notification { instance, url } => {
+                self.open_notification(&instance, &url)
+            }
             DeepLinkTarget::Settings => {
                 self.screen = DesktopScreen::Settings;
                 true
@@ -1871,6 +1884,7 @@ impl AppState {
         }
         self.bus_status = status;
         self.refresh_local_stdio_status();
+        self.refresh_tray();
     }
 
     /// Step 2 of onboarding; asks the workspace whether import is enabled.
@@ -2200,24 +2214,40 @@ impl AppState {
                     tm.set_tab_load_failure(&active, Some("net::ERR_CONNECTION_REFUSED"));
                 }
             }
-            name if name.starts_with("updates-") => {
+            name if name.starts_with("updates-") || name.starts_with("update-card-") => {
                 let theme = if name.ends_with("-dark") {
                     "dark"
                 } else {
                     "light"
                 };
+                let card = name.starts_with("update-card-");
                 self.apply_scene(&format!("tabs-updates-{theme}"));
+                if card {
+                    self.screen = DesktopScreen::Workspace;
+                }
                 let version = "0.680.0".to_owned();
-                self.set_update_check(if name.starts_with("updates-downloading") {
+                self.set_update_check(if name.contains("-available-") {
+                    UpdateCheck::Available { version }
+                } else if name.contains("-downloading-") {
                     UpdateCheck::Downloading {
                         version,
                         percent: 40,
                     }
-                } else if name.starts_with("updates-ready") {
+                } else if name.contains("-verifying-") {
+                    UpdateCheck::Verifying { version }
+                } else if name.contains("-ready-") {
                     UpdateCheck::Ready { version }
+                } else if name.contains("-install-error-") {
+                    UpdateCheck::InstallFailed { version }
                 } else {
                     UpdateCheck::DownloadFailed { version }
                 });
+                self.update_open = card;
+            }
+            name if name.starts_with("find-") && name != "find-bar" => {
+                self.apply_scene("find-bar");
+                self.theme_override = Some(name.ends_with("-dark"));
+                self.find_counted = !name.starts_with("find-nocount-");
             }
             "update-ready" => {
                 self.theme_override = Some(false);
@@ -2240,10 +2270,20 @@ impl AppState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLinkTarget {
-    Artifact { id: String },
-    AuthCallback { raw_url: String, state: String },
+    Artifact {
+        id: String,
+    },
+    AuthCallback {
+        raw_url: String,
+        state: String,
+    },
     Handoff(DesktopHandoffLink),
     Settings,
+    /// A Windows toast reports its click as a link.
+    Notification {
+        instance: String,
+        url: String,
+    },
 }
 
 /// Redacts all query parameter values (and strips fragments) from an `open-artifacts://` deep
@@ -2313,6 +2353,13 @@ pub fn parse_open_artifacts_deep_link_with_options(
             .ok()
             .map(DeepLinkTarget::Handoff),
         "settings" => Some(DeepLinkTarget::Settings),
+        "notification" => {
+            let click = rune_notify::click_from_url_with_scheme(trimmed, DEEP_LINK_SCHEME)?;
+            Some(DeepLinkTarget::Notification {
+                instance: click.get("instance")?.to_owned(),
+                url: click.get("url")?.to_owned(),
+            })
+        }
         _ => None,
     }
 }

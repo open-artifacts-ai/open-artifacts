@@ -126,7 +126,8 @@ Limits:
   before it ships beyond dogfood.
 - The release feed publishes the Electron app's files, and none for Linux. Installing one replaces
   nothing until this shell is what the feed ships; on macOS the archive is only opened.
-- The titlebar pill opens `Updates`; there is no release-notes popover.
+- The update card under the titlebar pill shows no release notes, and does not promise restored
+  tabs, which this shell does not have yet.
 - There is no quick capture window. The `open:quick_capture` tray action opens Quick Open.
 - Native webviews report no match counts, and `window.find` does not search sandboxed artifact
   frames.

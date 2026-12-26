@@ -198,6 +198,7 @@ pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
 pub fn register_notifications() {
     let identity = Identity::new(APP_ID, "Open Artifacts").activation("open-artifacts");
     let _ = rune_notify::register(&identity);
+    rune_notify::prepare();
 }
 
 /// Routes notification clicks back to the workspace and artifact they named.

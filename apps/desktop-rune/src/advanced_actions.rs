@@ -218,16 +218,16 @@ impl AppState {
         }
         let checker = Arc::clone(&self.update_checker);
         let Some(handle) = self.app_handle.clone() else {
-            self.update_check = checker();
+            self.set_update_check(checker());
             return;
         };
-        self.update_check = UpdateCheck::Checking;
+        self.set_update_check(UpdateCheck::Checking);
         let spawned = rune::task::spawn("oa-update-check", move || {
             let result = checker();
-            handle.update(move |s: &mut AppState, _| s.update_check = result);
+            handle.update(move |s: &mut AppState, _| s.set_update_check(result));
         });
         if spawned.is_err() {
-            self.update_check = UpdateCheck::Failed;
+            self.set_update_check(UpdateCheck::Failed);
         }
     }
 

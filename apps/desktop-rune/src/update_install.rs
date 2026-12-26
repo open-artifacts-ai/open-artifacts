@@ -25,7 +25,7 @@ use crate::auth::tls_http_client;
 use crate::folder_sync::default_data_dir;
 use crate::updater::{
     DESKTOP_RELEASES_DOWNLOAD_PREFIX, DESKTOP_UPDATE_FEED_URL, DesktopUpdateController,
-    UpdateOffer, UpdaterError, current_target_platform,
+    MAX_UPDATE_PAYLOAD_BYTES, UpdateOffer, UpdaterError, current_target_platform,
 };
 
 /// Where GitHub serves release assets from, besides the release path itself.
@@ -56,7 +56,10 @@ pub fn is_allowed_redirect(url: &str, allow_loopback_http: bool) -> bool {
     }
     parsed.scheme() == "https"
         && parsed.port().is_none()
-        && (url.starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
+        && !parsed.path().to_ascii_lowercase().contains("%2e")
+        && (parsed
+            .as_str()
+            .starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
             || parsed.host_str().is_some_and(|h| ASSET_HOSTS.contains(&h)))
 }
 
@@ -90,6 +93,10 @@ impl Transport for AssetTransport {
                     "refusing update host: {url}"
                 )));
             }
+            // Send the normalized form, which is the one that was checked.
+            url = Url::parse(&url)
+                .map_err(|e| TransportError::Network(e.to_string()))?
+                .into();
             let response = client
                 .send(&Request::get(&url).timeout(timeout))
                 .map_err(|e| TransportError::Network(e.to_string()))?;
@@ -161,7 +168,21 @@ fn io_error(what: &str) -> impl Fn(io::Error) -> UpdaterError {
 
 /// Creates `dir` owner-only and refuses a link or a file in its place.
 fn private_dir(dir: &Path) -> Result<(), UpdaterError> {
-    fs::create_dir_all(dir).map_err(io_error("update cache"))?;
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).map_err(io_error("update cache"))?;
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            return Err(io_error("update cache")(e));
+        }
+        _ => {}
+    }
     let meta = fs::symlink_metadata(dir).map_err(io_error("update cache"))?;
     if !meta.is_dir() {
         return Err(UpdaterError::Verification(
@@ -255,6 +276,27 @@ pub fn verify_staged(staged: &StagedArtifact) -> Result<(), UpdaterError> {
     Ok(())
 }
 
+/// One update is kept. A fresh partial file may belong to another attempt, so only an old one,
+/// left by an interrupted run, is removed.
+fn remove_old_downloads(dir: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        let partial = path.extension().is_some_and(|e| e == "part");
+        let stale = || {
+            fs::symlink_metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age > DOWNLOAD_TIMEOUT * 2)
+        };
+        if path != keep && (!partial || stale()) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Downloads `offer` into `dir`. On any failure or cancellation nothing is left behind.
 pub fn download_update(
     transport: &dyn Transport,
@@ -264,21 +306,28 @@ pub fn download_update(
     mut on_percent: impl FnMut(u8),
     on_verifying: impl FnOnce(),
 ) -> Result<StagedArtifact, UpdaterError> {
-    private_dir(dir)?;
-    // One update is kept at a time; this also clears what an interrupted run left.
-    for entry in fs::read_dir(dir)
-        .map_err(io_error("update cache"))?
-        .flatten()
-    {
-        let _ = fs::remove_file(entry.path());
+    if offer.size == 0 || offer.size > MAX_UPDATE_PAYLOAD_BYTES {
+        return Err(UpdaterError::Verification(
+            "Update size is out of bounds".into(),
+        ));
     }
     let name = offer
         .url
         .rsplit('/')
         .next()
-        .filter(|n| !n.is_empty() && !n.starts_with('.') && !n.contains(['\\', '?', '#']))
+        .filter(|n| {
+            !n.is_empty()
+                && !n.starts_with('.')
+                && !n.contains(['\\', '?', '#', ':'])
+                && !n.chars().any(char::is_control)
+        })
         .ok_or_else(|| UpdaterError::DisallowedAssetUrl("Unusable asset name".into()))?;
-    let part = dir.join(format!("{name}.part"));
+    private_dir(dir)?;
+    // Each attempt has its own file, so a cancelled one can only remove its own.
+    let mut suffix = [0u8; 8];
+    rune_rand::fill_os_random(&mut suffix)
+        .map_err(|_| UpdaterError::Verification("No random source".into()))?;
+    let part = dir.join(format!("{name}.{}.part", hex(&suffix)));
     let target = dir.join(name);
 
     let result = (|| {
@@ -345,6 +394,7 @@ pub fn download_update(
         };
         verify_staged(&staged)?;
         fs::rename(&part, &target).map_err(io_error("update file"))?;
+        remove_old_downloads(dir, &target);
         Ok(StagedArtifact {
             path: target.clone(),
             ..staged
@@ -402,12 +452,18 @@ pub fn replace_and_launch(
     };
     let (next, backup) = (sibling(".next"), sibling(".previous"));
     let _ = fs::remove_file(&next);
-    fs::copy(source, &next)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&next, fs::Permissions::from_mode(0o755))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o755);
     }
+    let mut out = options.open(&next)?;
+    io::copy(&mut File::open(source)?, &mut out)?;
+    out.sync_all()?;
+    // Closed before launch: a file open for writing cannot be executed.
+    drop(out);
     fs::rename(target, &backup)?;
     let launched = fs::rename(&next, target).and_then(|()| launch(target));
     if launched.is_err() {
@@ -417,6 +473,12 @@ pub fn replace_and_launch(
         let _ = fs::remove_file(&backup);
     }
     launched
+}
+
+/// `APPIMAGE` is only replaced when it names a real file by its absolute path.
+pub fn usable_appimage(value: OsString) -> Option<PathBuf> {
+    let path = PathBuf::from(value);
+    (path.is_absolute() && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())).then_some(path)
 }
 
 pub trait UpdateInstaller: Send + Sync {
@@ -430,7 +492,7 @@ impl UpdateInstaller for SystemInstaller {
     fn install(&self, artifact: &StagedArtifact) -> Result<(), String> {
         verify_staged(artifact).map_err(|e| e.to_string())?;
         let os = TargetOs::current().unwrap_or(TargetOs::Linux);
-        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        let appimage = std::env::var_os("APPIMAGE").and_then(usable_appimage);
         match handoff_for(os, &artifact.path, appimage.as_deref()) {
             Handoff::Spawn { program, args } => Command::new(program)
                 .args(args)

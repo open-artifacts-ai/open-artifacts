@@ -134,7 +134,7 @@ pub fn updates_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             button("settings-cancel-update", "Cancel", |s, _| s.cancel_update())
         }
         UpdateCheck::Ready { .. } => {
-            button("settings-install-update", "Restart to install", |s, tx| {
+            button("settings-install-update", "Restart to update", |s, tx| {
                 s.restart_to_install(tx)
             })
         }

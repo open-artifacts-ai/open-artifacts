@@ -7,16 +7,20 @@
 //! - `signin_screen`: First-run / workspace sign-in solo window
 //! - `tray_popover_screen`: Multi-instance Menu Bar / System Tray status popover
 
-use rune::{Align, Color, Cx, El, ScrollSpec, Side, Tx, col, el, row, spacer, text, text_input};
+use rune::{
+    Align, Color, Cx, El, Icon, ScrollSpec, Side, Tx, col, el, icon, row, spacer, text, text_input,
+};
 
 use crate::bus_bridge::BusRuntimeState;
 use crate::instances::InstanceConnectionStatus;
 use crate::state::{
     AppState, DesktopScreen, OnboardingStep, QuickOpenKind, QuitPromptKind, SyncedFolderInfo,
+    UpdateBannerState,
 };
 use crate::tabs::DesktopTab;
 use crate::theme::{
-    RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, RADIUS_SM, StudioTheme, fonts,
+    RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, RADIUS_SM, StudioTheme, TITLEBAR_HEIGHT,
+    fonts,
 };
 use crate::ui::instances_ui::{ButtonVariant, studio_button};
 use crate::ui::titlebar::{instance_mark, oa_brand_mark};
@@ -369,76 +373,285 @@ pub fn quick_open_modal(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El 
 }
 
 /// Floating Find-in-Page bar rendered natively by Rune (no second Electron `WebContentsView`).
-pub fn find_bar_overlay(s: &AppState, t: &StudioTheme) -> El {
-    let counter = if s.find_query.text.trim().is_empty() || !s.find_counted {
-        String::new()
-    } else {
-        format!("{}/{}", s.find_active_match, s.find_total_matches)
-    };
+const SEARCH_ICON: Icon = find_icon(
+    "find-search",
+    r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></g>"#,
+);
+const PREV_ICON: Icon = find_icon(
+    "find-previous",
+    r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></g>"#,
+);
+const NEXT_ICON: Icon = find_icon(
+    "find-next",
+    r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>"#,
+);
+const CLOSE_ICON: Icon = find_icon(
+    "find-close",
+    r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M6 18 18 6"/></g>"#,
+);
 
-    row()
-        .key("oa-find-bar")
-        .role("dialog")
-        .label("Find in page")
-        .on_escape(|s: &mut AppState, _| s.close_find())
-        .pin(None, Some(52.0), Some(16.0), None)
-        .w(376.0)
-        .h(42.0)
-        .px(10.0)
-        .gap(6.0)
+const fn find_icon(name: &'static str, body: &'static str) -> Icon {
+    Icon {
+        name,
+        view: 24.0,
+        body,
+    }
+}
+
+fn find_button(
+    key: &'static str,
+    label: &'static str,
+    image: &'static Icon,
+    enabled: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let mut button = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .size(30.0, 30.0)
+        .radius(RADIUS_MD)
+        .center()
+        .child(
+            icon(image, 16.0)
+                .color(if enabled { t.text_2 } else { t.text_muted })
+                .a11y_hidden(),
+        );
+    if enabled {
+        button = button.focusable(true).hover(t.sunken).on_press(on_press);
+    }
+    button
+}
+
+/// `FindBar.tsx` and `find.css`: a 44px bar, placed by `findBounds`.
+pub fn find_bar_overlay(s: &AppState, window_width: f32, t: &StudioTheme) -> El {
+    let inset = if window_width <= 520.0 { 10.0 } else { 12.0 };
+    let width = (window_width - 2.0 * inset).clamp(0.0, 378.0);
+    let empty = s.find_query.text.trim().is_empty();
+    let counted = !empty && s.find_counted;
+    let counter = if counted {
+        format!("{} / {}", s.find_active_match, s.find_total_matches)
+    } else {
+        String::new()
+    };
+    let none = counted && s.find_total_matches == 0;
+    // A native webview reports no count, so only a counted zero disables stepping.
+    let can_step = !empty && !none;
+
+    let mut field = row()
+        .key("find-field")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(30.0)
+        .px(9.0)
+        .gap(8.0)
+        .mr(4.0)
         .items_center()
-        .radius(RADIUS_POPOVER)
-        .fill(t.surface)
+        .radius(RADIUS_MD)
+        .fill(t.surface_2)
         .border(1.0, t.border_strong)
-        .shadow(6.0, 18.0, t.shadow_color)
+        .focus_within_ring(2.0, 0.0, t.accent)
+        .child(icon(&SEARCH_ICON, 16.0).color(t.text_muted).a11y_hidden())
         .child(
             text_input(&s.find_query, fonts::SM)
                 .key("find-bar-input")
                 .label("Find in page")
-                .placeholder("Find in artifact…", t.text_muted)
+                .placeholder("Find in page", t.text_muted)
                 .color(t.text)
                 .grow(1.0)
+                .min_w(0.0)
                 .on_edit(|s: &mut AppState| &mut s.find_query)
                 .on_input_change(|s: &mut AppState, _| s.recompute_find_matches())
                 .on_submit(|s: &mut AppState, _| s.step_find_match(true)),
-        )
-        .child(text(counter).font(fonts::MONO_XS).color(t.text_muted))
+        );
+    if counted {
+        field = field.child(text(counter).font(fonts::STEP).color(if none {
+            t.danger
+        } else {
+            t.text_muted
+        }));
+    }
+
+    row()
+        .key("oa-find-bar")
+        .role("search")
+        .label("Find in page")
+        .on_escape(|s: &mut AppState, _| s.close_find())
+        .pin(None, Some(TITLEBAR_HEIGHT + 1.0 + inset), Some(inset), None)
+        .w(width)
+        .h(44.0)
+        .padding(6.0)
+        .gap(2.0)
+        .items_center()
+        .radius(RADIUS_LG)
+        .fill(t.surface)
+        .border(1.0, t.divider)
+        .shadow(6.0, 18.0, t.shadow_color)
+        .child(field)
+        .child(find_button(
+            "find-prev",
+            "Previous match",
+            &PREV_ICON,
+            can_step,
+            t,
+            |s, _| s.step_find_match(false),
+        ))
+        .child(find_button(
+            "find-next",
+            "Next match",
+            &NEXT_ICON,
+            can_step,
+            t,
+            |s, _| s.step_find_match(true),
+        ))
+        .child(el().w(1.0).h(16.0).mx(3.0).fill(t.divider).a11y_hidden())
+        .child(find_button(
+            "find-close",
+            "Close Find",
+            &CLOSE_ICON,
+            true,
+            t,
+            |s, _| s.close_find(),
+        ))
+}
+
+fn card_button(
+    key: &'static str,
+    label: &'static str,
+    accent: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(24.0)
+        .px(8.0)
+        .center()
+        .radius(RADIUS_MD)
+        .fill(if accent { t.accent } else { Color::TRANSPARENT })
+        .hover(if accent { t.accent_fg } else { t.sunken })
+        .on_press(on_press)
         .child(
-            el().key("find-prev")
-                .role("button")
-                .label("Previous match")
-                .focusable(true)
-                .size(24.0, 24.0)
-                .radius(RADIUS_SM)
-                .center()
-                .hover(t.sunken)
-                .on_press(|s: &mut AppState| s.step_find_match(false))
-                .child(text("↑").font(fonts::XS).color(t.text_2)),
+            text(label)
+                .font(fonts::XS_MEDIUM)
+                .color(if accent { t.accent_text } else { t.text_2 })
+                .a11y_hidden(),
         )
-        .child(
-            el().key("find-next")
-                .role("button")
-                .label("Next match")
-                .focusable(true)
-                .size(24.0, 24.0)
-                .radius(RADIUS_SM)
-                .center()
-                .hover(t.sunken)
-                .on_press(|s: &mut AppState| s.step_find_match(true))
-                .child(text("↓").font(fonts::XS).color(t.text_2)),
-        )
-        .child(
-            el().key("find-close")
-                .role("button")
-                .label("Close find")
-                .focusable(true)
-                .size(24.0, 24.0)
-                .radius(RADIUS_SM)
-                .center()
-                .hover(t.sunken)
-                .on_press(|s: &mut AppState| s.close_find())
-                .child(text("×").font(fonts::SM).color(t.text_2)),
-        )
+}
+
+fn card_tag(label: String, fill: Color, color: Color) -> El {
+    row()
+        .h(18.0)
+        .px(6.0)
+        .center()
+        .radius(RADIUS_SM)
+        .fill(fill)
+        .child(text(label).font(fonts::XS_MEDIUM).color(color))
+}
+
+/// `UpdatePopover.tsx`, under the title bar pill. Tabs do not restore here yet, so the card
+/// does not promise it.
+pub fn update_card(s: &AppState, window_width: f32, t: &StudioTheme) -> Option<El> {
+    let compact = window_width <= 560.0;
+    let shell = |name: String| {
+        col()
+            .key("update-card")
+            .role("dialog")
+            .label(name)
+            .on_escape(|s: &mut AppState, _| s.update_open = false)
+            .pin(compact.then_some(8.0), Some(46.0), Some(8.0), None)
+            .w(if compact { window_width - 16.0 } else { 278.0 })
+            .padding(15.0)
+            .gap(9.0)
+            .radius(RADIUS_LG)
+            .fill(t.surface)
+            .border(1.0, t.divider)
+            .shadow(6.0, 18.0, t.shadow_color)
+    };
+    let header = |title: String, font, tag: El| {
+        row()
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .child(text(title).font(font).color(t.text))
+            .child(spacer())
+            .child(tag)
+    };
+    match &s.update_state {
+        UpdateBannerState::Downloading { version, percent } => {
+            let title = format!("Downloading v{version}");
+            let percent = (*percent).min(100);
+            let track = window_width.min(if compact { window_width - 16.0 } else { 278.0 }) - 32.0;
+            Some(
+                shell(title.clone())
+                    .child(header(
+                        title,
+                        fonts::SM_SEMI,
+                        card_tag(format!("{percent}%"), t.accent_soft, t.accent_fg),
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .h(6.0)
+                            .radius(3.0)
+                            .fill(t.sunken)
+                            .role("progressbar")
+                            .label(format!("Download progress for Open Artifacts {version}"))
+                            .child(
+                                el().w(track * f32::from(percent) / 100.0)
+                                    .h(6.0)
+                                    .radius(3.0)
+                                    .fill(t.accent),
+                            ),
+                    )
+                    .child(
+                        text(
+                            "Downloading quietly in the background. Keep writing without \
+                             interruption.",
+                        )
+                        .font(fonts::XS)
+                        .color(t.text_muted)
+                        .wrap(),
+                    ),
+            )
+        }
+        UpdateBannerState::Ready { version } => {
+            let title = format!("Open Artifacts {version}");
+            Some(
+                shell(format!("{title} ready"))
+                    .child(header(
+                        title,
+                        fonts::MD_SEMI,
+                        card_tag("Ready".into(), t.success_soft, t.success_fg),
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .mt(2.0)
+                            .child(spacer())
+                            .child(card_button("update-later", "Later", false, t, |s, _| {
+                                s.update_open = false;
+                            }))
+                            .child(card_button(
+                                "update-restart",
+                                "Restart to update",
+                                true,
+                                t,
+                                |s, tx| {
+                                    s.update_open = false;
+                                    s.restart_to_install(tx);
+                                },
+                            )),
+                    ),
+            )
+        }
+        _ => None,
+    }
 }
 
 pub fn quit_guard_modal(
@@ -451,6 +664,7 @@ pub fn quit_guard_modal(
         QuitPromptKind::CloseTab => "Unsaved edits in this tab",
         QuitPromptKind::CloseWindow => "Unsaved edits before closing window",
         QuitPromptKind::QuitApp => "Unsaved edits before quitting",
+        QuitPromptKind::InstallUpdate => "Unsaved edits before updating",
     };
 
     let mut tab_list = col()
@@ -475,9 +689,12 @@ pub fn quit_guard_modal(
     }
 
     // Closing a tab or window leaves folder sync running; only quitting interrupts it.
-    let pending_folders = folders
-        .iter()
-        .filter(|f| kind == QuitPromptKind::QuitApp && f.pending_changes > 0);
+    let pending_folders = folders.iter().filter(|f| {
+        matches!(
+            kind,
+            QuitPromptKind::QuitApp | QuitPromptKind::InstallUpdate
+        ) && f.pending_changes > 0
+    });
     for folder in pending_folders {
         let noun = if folder.pending_changes == 1 {
             "change"
@@ -542,6 +759,8 @@ pub fn quit_guard_modal(
                     "quit-guard-discard",
                     if kind == QuitPromptKind::CloseTab {
                         "Close anyway"
+                    } else if kind == QuitPromptKind::InstallUpdate {
+                        "Update anyway"
                     } else {
                         "Quit anyway"
                     },
@@ -566,6 +785,13 @@ pub fn quit_guard_modal(
                                     tm.clear_all_dirty();
                                 }
                                 tx.close_window();
+                            }
+                            QuitPromptKind::InstallUpdate => {
+                                for tm in s.tab_managers.values_mut() {
+                                    tm.clear_all_dirty();
+                                }
+                                s.folder_sync.cancel_all_uploads();
+                                s.launch_installer(tx);
                             }
                             QuitPromptKind::QuitApp => {
                                 for tm in s.tab_managers.values_mut() {
@@ -592,7 +818,10 @@ pub fn quit_guard_modal(
                         }
                         s.quit_prompt = None;
                         s.status_line = "Synced pending tab edits cleanly".into();
-                        if kind == QuitPromptKind::QuitApp {
+                        if matches!(
+                            kind,
+                            QuitPromptKind::QuitApp | QuitPromptKind::InstallUpdate
+                        ) {
                             s.sync_all_folders();
                         }
                     },

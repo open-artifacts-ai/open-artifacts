@@ -163,6 +163,42 @@ const SCENES: &[SceneEntry] = &[
     ("tray", |s| s.apply_scene("tray")),
     ("tab-failed", |s| s.apply_scene("tab-failed")),
     ("update-ready", |s| s.apply_scene("update-ready")),
+    ("updates-available-light", |s| {
+        s.apply_scene("updates-available-light")
+    }),
+    ("updates-available-dark", |s| {
+        s.apply_scene("updates-available-dark")
+    }),
+    ("updates-verifying-light", |s| {
+        s.apply_scene("updates-verifying-light")
+    }),
+    ("updates-verifying-dark", |s| {
+        s.apply_scene("updates-verifying-dark")
+    }),
+    ("updates-install-error-light", |s| {
+        s.apply_scene("updates-install-error-light")
+    }),
+    ("updates-install-error-dark", |s| {
+        s.apply_scene("updates-install-error-dark")
+    }),
+    ("update-card-ready-light", |s| {
+        s.apply_scene("update-card-ready-light")
+    }),
+    ("update-card-ready-dark", |s| {
+        s.apply_scene("update-card-ready-dark")
+    }),
+    ("update-card-downloading-light", |s| {
+        s.apply_scene("update-card-downloading-light")
+    }),
+    ("update-card-downloading-dark", |s| {
+        s.apply_scene("update-card-downloading-dark")
+    }),
+    ("find-count-light", |s| s.apply_scene("find-count-light")),
+    ("find-count-dark", |s| s.apply_scene("find-count-dark")),
+    ("find-nocount-light", |s| {
+        s.apply_scene("find-nocount-light")
+    }),
+    ("find-nocount-dark", |s| s.apply_scene("find-nocount-dark")),
     ("updates-downloading-light", |s| {
         s.apply_scene("updates-downloading-light")
     }),
@@ -280,6 +316,11 @@ fn main() {
     let ready_ipc = Arc::clone(&ipc_slot);
     let ready_launch_url = Arc::new(Mutex::new(launch_deep_link));
 
+    // Before the loop starts, so a click that launched the app is not lost.
+    if !headless {
+        desktop::route_notification_clicks(app_handle.clone());
+    }
+
     app.init(move || {
         let mut s = AppState::default_demo();
         s.credentials = open_artifacts_desktop_rune::credentials::InstanceCredentialStore::system();
@@ -296,7 +337,6 @@ fn main() {
     .on_ready(move |_: &WindowHandle| {
         rune::handoff::signal_ready();
         if !headless && !ready_once.swap(true, Ordering::AcqRel) {
-            desktop::route_notification_clicks(ready_handle.clone());
             let tray = Arc::clone(&ready_tray);
             let tray_handle = ready_handle.clone();
             *ready_ipc.lock().unwrap_or_else(|e| e.into_inner()) =

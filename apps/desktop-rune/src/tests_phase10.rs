@@ -19,11 +19,11 @@ use crate::desktop::{TrayAction, TrayMenuEntry, TrayMenuModel, apply_tray_action
 use crate::notifications::{
     MemoryNotifications, NotificationCenter, artifact_url, parse_feed, sanitize,
 };
-use crate::state::{AppState, DesktopScreen, SettingsSection, UpdateBannerState, UpdateCheck};
+use crate::state::{AppState, DesktopScreen, UpdateBannerState, UpdateCheck};
 use crate::tests_phase6::TempDir;
 use crate::update_install::{
     AssetTransport, Handoff, StagedArtifact, UpdateInstaller, UpdateService, download_update,
-    handoff_for, is_allowed_redirect, replace_and_launch, verify_staged,
+    handoff_for, is_allowed_redirect, replace_and_launch, usable_appimage, verify_staged,
 };
 use crate::updater::{DesktopUpdateController, UpdaterError, current_target_platform, sha256_hex};
 use crate::webview_platform::WebViewHostCoordinator;
@@ -526,7 +526,7 @@ fn states() -> [(UpdateCheck, &'static str, &'static str); 6] {
         (
             UpdateCheck::Ready { version: v() },
             "Version 9.9.9 is ready to install.",
-            "Restart to install",
+            "Restart to update",
         ),
         (
             UpdateCheck::DownloadFailed { version: v() },
@@ -564,11 +564,166 @@ fn update_states_fit_both_widths_and_themes() {
 }
 
 #[test]
-fn titlebar_pill_opens_the_updates_tab() {
+fn titlebar_pill_opens_the_update_card_and_later_closes_it() {
     let mut rt = runtime(scene("update-ready"), (1280.0, 800.0));
     rt.click("update-ready-pill");
-    assert_eq!(rt.state.screen, DesktopScreen::Settings);
-    assert_eq!(rt.state.settings_section, SettingsSection::Updates);
+    rt.frame(2.0);
+    assert!(rt.state.update_open);
+    assert_eq!(rt.state.screen, DesktopScreen::Workspace);
+    assert!(!rt.state.webview_visible_for_window(None));
+    let shown = texts(&rt);
+    assert!(shown.contains("Restart to update"), "{shown}");
+    assert!(
+        !shown.contains("restore"),
+        "tabs do not restore yet: {shown}"
+    );
+    rt.click("update-later");
+    assert!(!rt.state.update_open);
+}
+
+#[test]
+fn compact_pills_are_short_and_keep_the_full_accessible_name() {
+    for (name, key, short, full) in [
+        (
+            "update-card-ready-light",
+            "update-ready-pill",
+            "Update ready",
+            "Update ready · v0.680.0",
+        ),
+        (
+            "update-card-downloading-dark",
+            "update-downloading-pill",
+            "Updating 40%",
+            "Downloading 0.680.0 · 40%",
+        ),
+    ] {
+        for (size, shown) in [((390.0, 844.0), short), ((1280.0, 800.0), full)] {
+            let rt = runtime(scene(name), size);
+            let pill = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref().is_some_and(|k| k.ends_with(key)))
+                .expect(key);
+            assert_eq!(pill.label.as_deref(), Some(full), "{size:?}");
+            assert!(texts(&rt).lines().any(|l| l == shown), "{shown}");
+            // The trailing drag spacer may be squeezed; no control may be.
+            let clipped: Vec<String> = rt
+                .overflow_warnings()
+                .into_iter()
+                .map(|w| w.message)
+                .filter(|m| !m.contains("oa-tab-strip/#"))
+                .collect();
+            assert!(clipped.is_empty(), "{size:?} {name} {clipped:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_attempt_leaves_another_attempts_partial_file() {
+    let tmp = TempDir::new();
+    let dir = tmp.0.join("updates");
+    fs::create_dir(&dir).unwrap();
+    let other = dir.join("Open-Artifacts-9.9.9.zip.0011.part");
+    fs::write(&other, b"in progress").unwrap();
+    let cancel = AtomicBool::new(true);
+    assert!(fetch(&FakeRelease::new(PAYLOAD), &dir, &cancel).is_err());
+    assert!(other.exists());
+    let staged = fetch(&FakeRelease::new(PAYLOAD), &dir, &AtomicBool::new(false)).unwrap();
+    assert!(
+        other.exists(),
+        "a fresh partial file may still be written to"
+    );
+    assert!(staged.path.exists());
+}
+
+#[test]
+fn dot_segments_cannot_leave_the_release_path() {
+    let prefix = crate::updater::DESKTOP_RELEASES_DOWNLOAD_PREFIX;
+    for bad in [
+        format!("{prefix}v1/../../../../evil/repo/releases/download/x"),
+        format!("{prefix}%2e%2e/%2E%2E/x"),
+    ] {
+        assert!(!is_allowed_redirect(&bad, false), "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn appimage_must_be_an_absolute_regular_file() {
+    let tmp = TempDir::new();
+    let app = tmp.0.join("app");
+    fs::write(&app, b"app").unwrap();
+    let link = tmp.0.join("link");
+    std::os::unix::fs::symlink(&app, &link).unwrap();
+    assert_eq!(usable_appimage(app.clone().into()), Some(app));
+    for bad in [PathBuf::new(), PathBuf::from("app"), link, tmp.0.clone()] {
+        assert_eq!(usable_appimage(bad.clone().into()), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_windows_notification_link_opens_the_artifact() {
+    let (mut s, other, origin) = two_instances();
+    let target: String =
+        url::form_urlencoded::byte_serialize(format!("{origin}/a/abc").as_bytes()).collect();
+    let link = format!("open-artifacts://notification/1?instance={other}&url={target}");
+    assert!(crate::single_instance::validate_forwardable_deep_link(&link, false).is_ok());
+    s.screen = DesktopScreen::Settings;
+    assert!(s.handle_deep_link(&link));
+    assert_eq!(s.screen, DesktopScreen::Workspace);
+    assert_eq!(
+        s.tab_managers[&other].active_tab().url,
+        format!("{origin}/a/abc")
+    );
+    let evil = format!(
+        "open-artifacts://notification/1?instance={other}&url=https%3A%2F%2Fevil.example%2Fa%2Fabc"
+    );
+    assert!(!s.handle_deep_link(&evil));
+}
+
+#[test]
+fn signing_out_drops_that_workspaces_tray_counts() {
+    let (mut s, other, _) = two_instances();
+    s.apply_desktop_feed(&other, 200, &feed("", ""), 0, true);
+    assert_eq!(s.pending_decisions, 1);
+    assert!(s.confirm_sign_out_instance(&other));
+    assert_eq!(s.pending_decisions, 0);
+}
+
+#[test]
+fn update_anyway_past_unsaved_work_still_launches_the_installer() {
+    let tmp = TempDir::new();
+    let (mut s, installer) = update_app(FakeRelease::new(PAYLOAD), &tmp.0);
+    s.download_update();
+    let id = s.registry.active_instance_id.clone().unwrap();
+    let tm = s.tab_managers.get_mut(&id).unwrap();
+    let tab = tm
+        .open_tab(&format!("{}/a/abc", tm.instance_origin), None)
+        .unwrap();
+    tm.mark_tab_dirty(&tab.id, true);
+    let mut rt = runtime(s, (1280.0, 800.0));
+    rt.update(|s: &mut AppState, tx: &mut Tx| s.restart_to_install(tx));
+    rt.frame(2.0);
+    rt.click("quit-guard-discard");
+    assert_eq!(*installer.installed.lock().unwrap(), vec!["9.9.9"]);
+}
+
+#[test]
+fn find_bar_shows_a_count_only_when_the_webview_reports_one() {
+    for (name, count) in [("find-count-light", true), ("find-nocount-dark", false)] {
+        for size in [(1280.0, 800.0), (390.0, 844.0)] {
+            let rt = runtime(scene(name), size);
+            assert_eq!(texts(&rt).contains("2 / 7"), count, "{name}");
+            // Only the bar's own layout; the title bar is covered elsewhere.
+            let clipped: Vec<String> = rt
+                .overflow_warnings()
+                .into_iter()
+                .map(|w| w.message)
+                .filter(|m| m.contains("oa-find-bar"))
+                .collect();
+            assert!(clipped.is_empty(), "{size:?} {name} {clipped:#?}");
+        }
+    }
 }
 
 const ORIGIN: &str = "https://hq.open-artifacts.app";

@@ -111,6 +111,9 @@ pub fn run_menu_action(s: &mut AppState, action: MenuAction, tx: &mut Tx) {
         MenuAction::Find => {
             s.find_window = window.map(str::to_owned);
             s.toggle_find_bar();
+            if s.find_open {
+                tx.focus("find-bar-input", false);
+            }
         }
         MenuAction::Reload => s.reload_tab(window),
         MenuAction::Back => s.navigate_history(window, false),

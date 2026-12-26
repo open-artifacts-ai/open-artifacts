@@ -700,7 +700,7 @@ pub fn find_script(query: &str, forward: bool) -> String {
 }
 
 /// Removes the highlight `window.find` leaves.
-pub const CLEAR_FIND_SCRIPT: &str = "window.getSelection().removeAllRanges()";
+pub const CLEAR_FIND_SCRIPT: &str = "window.getSelection()?.removeAllRanges()";
 
 /// Platform-agnostic single-threaded UI-thread backend contract plugged into Rune's [`NativeView`].
 pub trait NativeWebViewBackend {
