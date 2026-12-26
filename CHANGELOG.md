@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.666.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.665.2...v0.666.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 5 local folder sync engine and sandboxed presenter bridge ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5944](https://github.com/open-artifacts-ai/open-artifacts/issues/5944)) ([54bd761](https://github.com/open-artifacts-ai/open-artifacts/commit/54bd7613fceed9c7e7b18d5e5f61d9d7177e3848))
+
 ## [0.665.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.665.1...v0.665.2) (2026-12-26)
 
 
