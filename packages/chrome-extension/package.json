@@ -9,7 +9,11 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:firefox": "node scripts/build-firefox.mjs",
     "zip": "node scripts/build.mjs --zip",
+    "zip:firefox": "node scripts/build-firefox.mjs --zip",
+    "source:firefox": "node scripts/build-firefox.mjs --source",
+    "verify:cws": "node scripts/verify-cws.mjs",
     "test": "vitest run",
     "test:browser": "pnpm run build && vitest run -c vitest.browser.config.ts",
     "typecheck": "tsc --noEmit"

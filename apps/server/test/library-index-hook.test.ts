@@ -112,9 +112,7 @@ describe("POST /__test/library-index (#5706)", () => {
     const flagOff = await callHook({ ...e, FLAG_OVERRIDES: "" } as Env);
     expect(flagOff.status).toBe(404);
 
-    // Missing RECALL_INDEX or AI binding -> 404 refused.
-    const noIdx = await callHook({ ...e, RECALL_INDEX: undefined } as Env);
-    expect(noIdx.status).toBe(404);
+    // Missing AI binding -> 404 refused (RECALL_INDEX is not required for local Library vectors).
     const noAi = await callHook({ ...e, AI: undefined } as Env);
     expect(noAi.status).toBe(404);
 
@@ -180,6 +178,22 @@ describe("POST /__test/library-index (#5706)", () => {
     expect(audit?.detail).toContain('"outcome":"ok"');
     expect(audit?.detail).not.toContain(id1);
     expect(audit?.detail).not.toContain("Paella");
+  });
+
+  it("runs without RECALL_INDEX when env.AI is bound", async () => {
+    const id = await page(author, {
+      title: "Local Only Page",
+      content: "saffron paprika cardamom",
+      visibility: "private",
+    });
+    const { e } = hookEnv({ RECALL_INDEX: undefined });
+    const res = await callHook(e);
+    expect(res.status, await res.clone().text()).toBe(200);
+    const out = TestLibraryIndexResultSchema.parse(await res.json());
+    expect(out.indexed).toBe(1);
+    expect(out.remaining).toBe(0);
+    const hits = await searchPage(e, author, "golden spice dish");
+    expect(hits.items.some((h) => h.id === id)).toBe(true);
   });
 
   it("drains across multiple bounded ticks and clamps maxTicks", async () => {

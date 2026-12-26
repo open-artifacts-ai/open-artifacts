@@ -274,3 +274,110 @@ export async function readDirectoryHandle(
   }
   return bundle;
 }
+
+export interface WebkitDirectoryResult {
+  folderName: string;
+  bundle: ValidatedFolderBundle;
+}
+
+/**
+ * Collects and validates files from a `<input type="file" webkitdirectory multiple>`
+ * file list (used on Firefox and other browsers without `window.showDirectoryPicker`).
+ * Enforces the same path validation, `.DS_Store`/`Thumbs.db`/`.git` exclusions,
+ * max depth, 0-byte skipping, file-count, and size limits as `readDirectoryHandle`.
+ */
+export async function readWebkitDirectoryFiles(
+  fileList: Iterable<File> | ArrayLike<File>,
+  limits: {
+    maxFiles?: number;
+    maxFileBytes?: number;
+    maxTotalBytes?: number;
+    maxDepth?: number;
+  } = {},
+): Promise<WebkitDirectoryResult> {
+  const maxFiles = limits.maxFiles ?? MAX_FOLDER_FILES;
+  const maxFileBytes = limits.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotalBytes = limits.maxTotalBytes ?? MAX_PUBLISH_BYTES;
+  const maxDepth = limits.maxDepth ?? MAX_FOLDER_DEPTH;
+
+  const files = Array.from(fileList);
+  if (files.length === 0) {
+    throw new Error("Selected folder contains no publishable files.");
+  }
+
+  const collected: LocalFolderFile[] = [];
+  const skippedEmptyFiles: string[] = [];
+  let runningBytes = 0;
+  let folderName = "";
+
+  for (const file of files) {
+    const rawPath = file.webkitRelativePath || file.name;
+    // Validate the full raw path (including the root folder segment) before
+    // stripping the top-level directory prefix so traversal (`..`), null bytes,
+    // control chars, backslashes, or reserved names can never slip past.
+    const validatedFull = validateRelativePath(rawPath);
+    const segments = validatedFull.split("/");
+
+    let relSegments: string[];
+    if (segments.length >= 2) {
+      const rootSegment = segments[0];
+      if (!folderName) {
+        folderName = rootSegment;
+      } else if (folderName !== rootSegment) {
+        throw new Error(
+          `Inconsistent root folder in selection ("${rootSegment}" vs "${folderName}").`,
+        );
+      }
+      relSegments = segments.slice(1);
+    } else {
+      relSegments = segments;
+    }
+
+    if (relSegments.some((seg) => IGNORED_NAMES.has(seg))) {
+      continue;
+    }
+
+    const dirDepth = relSegments.length - 1;
+    if (dirDepth > maxDepth) {
+      throw new Error(
+        `Folder nesting exceeds maximum depth of ${maxDepth} levels.`,
+      );
+    }
+
+    const relPath = validateRelativePath(relSegments.join("/"));
+
+    if (collected.length >= maxFiles) {
+      throw new Error(`Folder exceeds the ${maxFiles}-file limit.`);
+    }
+    if (file.size === 0) {
+      skippedEmptyFiles.push(relPath);
+      continue;
+    }
+    if (file.size > maxFileBytes) {
+      const mb = (maxFileBytes / (1024 * 1024)).toFixed(0);
+      throw new Error(`File "${relPath}" exceeds the ${mb} MB per-file limit.`);
+    }
+    runningBytes += file.size;
+    if (runningBytes > maxTotalBytes) {
+      const mb = (maxTotalBytes / (1024 * 1024)).toFixed(0);
+      throw new Error(`Folder total size exceeds the ${mb} MB publish limit.`);
+    }
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength === 0) {
+      skippedEmptyFiles.push(relPath);
+      continue;
+    }
+    collected.push({
+      path: relPath,
+      bytes,
+      contentType: file.type || contentTypeForPath(relPath),
+    });
+  }
+
+  const bundle = validateFolderFiles(collected, limits);
+  if (skippedEmptyFiles.length > 0) {
+    bundle.skippedEmptyFiles = skippedEmptyFiles;
+  }
+  return { folderName, bundle };
+}

@@ -9,6 +9,7 @@ import {
   type ArtifactFormat,
   assertFileSizeWithinLimit,
 } from "./file-capture.ts";
+import { hasInstanceOriginPermission } from "./permissions.ts";
 import type { AuthKind } from "./storage.ts";
 import {
   assertInstanceTargetUrl,
@@ -246,6 +247,8 @@ export type OaApiErrorKind =
   | "server_error"
   | "bad_request"
   | "unexpected_redirect"
+  | "permission_required"
+  | "network_error"
   | "unknown";
 
 export class OaApiError extends Error {
@@ -255,9 +258,17 @@ export class OaApiError extends Error {
 
   constructor(
     message: string,
-    opts: { status: number; kind: OaApiErrorKind; retryAfterMs?: number },
+    opts: {
+      status: number;
+      kind: OaApiErrorKind;
+      retryAfterMs?: number;
+      cause?: unknown;
+    },
   ) {
-    super(message);
+    super(
+      message,
+      opts.cause !== undefined ? { cause: opts.cause } : undefined,
+    );
     this.name = "OaApiError";
     this.status = opts.status;
     this.kind = opts.kind;
@@ -317,6 +328,36 @@ function isRedirectResponse(res: Response): boolean {
   );
 }
 
+/**
+ * Translates a Fetch API network `TypeError` into a clear, actionable `OaApiError`
+ * distinguishing missing optional host permission from general network errors.
+ * Non-`TypeError` errors (such as `AbortError` or programming errors) are returned untouched.
+ */
+export async function toNetworkError(
+  origin: string,
+  err: unknown,
+): Promise<unknown> {
+  if (!(err instanceof TypeError) || /illegal invocation/i.test(err.message)) {
+    return err;
+  }
+  let hasPermission = true;
+  try {
+    hasPermission = await hasInstanceOriginPermission(origin);
+  } catch {
+    hasPermission = true;
+  }
+  if (!hasPermission) {
+    return new OaApiError(
+      `Access to ${origin} is not granted yet. Allow site access when prompted or in Extension Options.`,
+      { status: 0, kind: "permission_required", cause: err },
+    );
+  }
+  return new OaApiError(
+    `Could not reach ${origin}. Check your network connection and workspace URL in Extension Options.`,
+    { status: 0, kind: "network_error", cause: err },
+  );
+}
+
 export class OaApiClient {
   readonly origin: string;
   readonly authMode: AuthKind;
@@ -354,12 +395,17 @@ export class OaApiClient {
     if (init.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    const res = await this.fetchFn(targetUrl, {
-      ...init,
-      credentials: "omit",
-      redirect: "manual",
-      headers,
-    });
+    let res: Response;
+    try {
+      res = await this.fetchFn(targetUrl, {
+        ...init,
+        credentials: "omit",
+        redirect: "manual",
+        headers,
+      });
+    } catch (err) {
+      throw await toNetworkError(this.origin, err);
+    }
     if (isRedirectResponse(res)) {
       throw new OaApiError(
         `Refusing unexpected redirect (HTTP ${res.status || 302}) on authenticated request.`,
@@ -738,13 +784,18 @@ export class OaApiClient {
     );
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    const res = await this.fetchFn(safeUrl, {
-      method: "PUT",
-      credentials: "omit",
-      redirect: "manual",
-      headers: { "Content-Type": contentType },
-      body: copy,
-    });
+    let res: Response;
+    try {
+      res = await this.fetchFn(safeUrl, {
+        method: "PUT",
+        credentials: "omit",
+        redirect: "manual",
+        headers: { "Content-Type": contentType },
+        body: copy,
+      });
+    } catch (err) {
+      throw await toNetworkError(this.origin, err);
+    }
     if (isRedirectResponse(res)) {
       throw new OaApiError(
         `File upload refused unexpected redirect (HTTP ${res.status || 302}).`,

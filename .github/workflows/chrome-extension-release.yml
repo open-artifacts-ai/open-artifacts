@@ -1,0 +1,94 @@
+# Attaches the Chrome extension zip and its SHA-256 to a stable GitHub Release
+# (#5969). Its own workflow, so it never holds a deploy or an npm publish.
+# release-please creates releases with the release App's token, so the
+# published event fires (a GITHUB_TOKEN release would trigger nothing).
+name: chrome-extension-release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release tag (vX.Y.Z) to build and attach to
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: chrome-extension-release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  build:
+    # Prereleases and v*-desktop releases carry no extension.
+    if: ${{ (github.event_name == 'release' && !github.event.release.prerelease && !contains(github.event.release.tag_name, '-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Require a stable release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a stable vX.Y.Z tag"; exit 1; }
+          pre=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease -q .isPrerelease)
+          [ "$pre" = false ] || { echo "::error::$TAG is a pre-release"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      # No dependency cache: a main-scoped pnpm store would feed the published bytes.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @oa/chrome-extension typecheck
+      - run: pnpm --filter @oa/chrome-extension test
+      # A tag from before --version ignores the flag and writes no .sha256, so
+      # the manifest is also stamped in this throwaway checkout and a missing
+      # checksum is written here. Everything still builds from the tag.
+      - name: Build, zip and check version and checksum
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          manifest=packages/chrome-extension/public/manifest.json
+          jq --arg v "$version" '.version = $v' "$manifest" > "$RUNNER_TEMP/manifest.json"
+          cp "$RUNNER_TEMP/manifest.json" "$manifest"
+          pnpm --filter @oa/chrome-extension build --version "$version"
+          pnpm --filter @oa/chrome-extension zip --version "$version"
+          cd packages/chrome-extension/dist
+          zip=open-artifacts-chrome-extension.zip
+          [ -f "$zip.sha256" ] || sha256sum "$zip" > "$zip.sha256"
+          sha256sum -c "$zip.sha256"
+          got=$(unzip -p "$zip" manifest.json | jq -r .version)
+          [ "$got" = "$version" ] || { echo "::error::the zip is version $got, not $version"; exit 1; }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chrome-extension
+          path: |
+            packages/chrome-extension/dist/open-artifacts-chrome-extension.zip
+            packages/chrome-extension/dist/open-artifacts-chrome-extension.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+  # The only job that can write, and it runs no repository code.
+  upload:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: chrome-extension
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c open-artifacts-chrome-extension.zip.sha256
+          gh release upload "$TAG" open-artifacts-chrome-extension.zip open-artifacts-chrome-extension.zip.sha256 --repo "$GITHUB_REPOSITORY" --clobber

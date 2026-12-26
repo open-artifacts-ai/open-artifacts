@@ -3164,6 +3164,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "dashboard.sticky_top_bar": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "design.enabled": {
       "defaultEnabled": false,
       "tier": "beta"

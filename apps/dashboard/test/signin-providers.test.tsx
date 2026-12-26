@@ -57,9 +57,7 @@ describe("Sign-in page provider buttons (#3087)", () => {
       expect(svg).toHaveAttribute("aria-hidden", "true");
     }
 
-    expect(
-      screen.getByRole("link", { name: "Get a login code" }),
-    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Email me a code" })).toBeVisible();
   });
 
   it("omits disabled providers cleanly", async () => {
@@ -79,7 +77,7 @@ describe("Sign-in page provider buttons (#3087)", () => {
     expect(
       screen.queryByRole("link", { name: "Continue with Apple" }),
     ).toBeNull();
-    expect(screen.queryByRole("link", { name: "Get a login code" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Email me a code" })).toBeNull();
   });
 
   it("works when Google is off and only Microsoft/GitHub/Apple are enabled", async () => {

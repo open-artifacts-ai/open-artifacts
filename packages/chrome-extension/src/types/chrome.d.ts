@@ -116,6 +116,17 @@ declare namespace chrome {
     function contains(permissions: Permissions): Promise<boolean>;
   }
 
+  namespace action {
+    function setBadgeText(details: {
+      text?: string;
+      tabId?: number;
+    }): Promise<void>;
+    function setBadgeBackgroundColor(details: {
+      color: string;
+      tabId?: number;
+    }): Promise<void>;
+  }
+
   namespace scripting {
     interface InjectionResult<T = unknown> {
       result?: T;
@@ -147,6 +158,25 @@ interface FileSystemDirectoryHandle extends FileSystemHandle {
   entries(): AsyncIterableIterator<
     [string, FileSystemFileHandle | FileSystemDirectoryHandle]
   >;
+}
+
+declare namespace browser {
+  namespace identity {
+    function getRedirectURL(path?: string): string;
+    function launchWebAuthFlow(details: {
+      url: string;
+      interactive: boolean;
+    }): Promise<string | undefined>;
+  }
+
+  namespace permissions {
+    function request(
+      permissions: chrome.permissions.Permissions,
+    ): Promise<boolean>;
+    function contains(
+      permissions: chrome.permissions.Permissions,
+    ): Promise<boolean>;
+  }
 }
 
 interface Window {

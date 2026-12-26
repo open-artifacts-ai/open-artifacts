@@ -5,6 +5,7 @@ import {
   normalizeStoredFolderId,
   parseBackgroundMessage,
   registerContextMenus,
+  reportContextMenuCaptureError,
   resolveDefaultCaptureFolderId,
 } from "../src/background.ts";
 import {
@@ -505,5 +506,48 @@ describe("background message sender & payload validation", () => {
         title: "Deleted",
       }),
     ).rejects.toThrow(/Publish as new/i);
+  });
+
+  it("persists context-menu capture errors and sets the action error badge", async () => {
+    const store: Record<string, unknown> = {};
+    const setBadgeText = vi.fn(async () => {});
+    const setBadgeBackgroundColor = vi.fn(async () => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    vi.stubGlobal("chrome", {
+      storage: {
+        local: {
+          async get(keys: string | string[]) {
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out: Record<string, unknown> = {};
+            for (const k of list) if (k in store) out[k] = store[k];
+            return out;
+          },
+          async set(items: Record<string, unknown>) {
+            Object.assign(store, items);
+          },
+          async remove(keys: string | string[]) {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) delete store[k];
+          },
+        },
+      },
+      action: {
+        setBadgeText,
+        setBadgeBackgroundColor,
+      },
+    });
+
+    reportContextMenuCaptureError(
+      "Page",
+      new Error("Check 'Publish as new' to save a new copy."),
+    );
+    await Promise.resolve();
+
+    expect(store[STORAGE_KEYS.lastCaptureError]).toBe(
+      "Check 'Publish as new' to save a new copy.",
+    );
+    expect(setBadgeText).toHaveBeenCalledWith({ text: "!" });
+    expect(errSpy).toHaveBeenCalledTimes(1);
   });
 });

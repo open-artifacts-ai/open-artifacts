@@ -12,7 +12,6 @@ const DASHBOARD_SRC = join(import.meta.dirname, "..", "src");
  */
 const CLOUDFLARE_ACCESS_IDP_ALLOWLIST = new Set([
   "auth/ProviderIcon.tsx",
-  "pages/SignIn.tsx",
   "settings/SignInMethods.tsx",
 ]);
 

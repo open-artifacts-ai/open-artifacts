@@ -616,6 +616,7 @@ export const MCP_CLIENT_PRODUCTS = [
   "t3_code",
   "pi",
   "hermes",
+  "orca",
   "other",
 ] as const;
 export type McpClientProduct = (typeof MCP_CLIENT_PRODUCTS)[number];
@@ -716,6 +717,7 @@ export function normalizeMcpClientProduct(
   if (/freehand/i.test(s)) return "freehand";
   if (/t3[\s_-]*code|\bt3code\b/i.test(s)) return "t3_code";
   if (/\bhermes\b|hermes[-_]/i.test(s)) return "hermes";
+  if (/^orca(?:$|[\s_-])|\borca[-_]?ide\b/i.test(s)) return "orca";
   if (/^pi(?:$|[-_\s/])|\bpi[-_](?:code|mcp|agent)\b/i.test(s)) return "pi";
   return "other";
 }

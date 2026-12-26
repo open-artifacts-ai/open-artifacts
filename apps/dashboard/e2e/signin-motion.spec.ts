@@ -19,10 +19,6 @@ async function mockAccessProviders(page: Page) {
   }, accessProviders);
 }
 
-/** A fixed start for the paused clock. */
-const T0 = new Date("2026-01-01T09:00:00Z").getTime();
-const DAY = 24 * 60 * 60 * 1000;
-
 const masters = [
   "mark.svg",
   "mark-light.svg",
@@ -30,6 +26,7 @@ const masters = [
   "mark-on-accent.svg",
   "logo.svg",
   "logo-dark.svg",
+  "logo-sky.svg",
 ].map((name) => ({
   name,
   source: readFileSync(
@@ -78,96 +75,141 @@ test("standard brand masters have a centered core and four equal gaps", async ({
   }
 });
 
-test("sign-in stays available while formation plays once, then holds", async ({
-  page,
-}) => {
+const signIn = async (page: Page) => {
   await mockAccessProviders(page);
-  // Paused before the page loads, at a fixed time: the formation can't play on
-  // the real clock while the test looks, and pauseAt never races a moving clock
-  // into the past ("fast-forward to the past", which ejected #3590). The
-  // blank page's clock runs from install, so it starts a day early: however
-  // long the runner stalls, pauseAt(T0) is still ahead of it.
-  await page.clock.install({ time: T0 - DAY });
-  await page.clock.pauseAt(T0);
   await page.goto("/sign-in");
-  const canvas = page.locator(".oa-formation canvas");
-  const link = page.getByRole("link", {
-    name: "Continue with Cloudflare Access",
+  await expect(
+    page.getByRole("link", { name: "Continue with single sign-on" }),
+  ).toHaveAttribute("href", "/auth/login");
+};
+
+/** The play state of the picture's repeating message dot. */
+const dot = (page: Page) =>
+  page
+    .locator(".oa-auth .scene .dot")
+    .evaluate((el) => getComputedStyle(el).animationPlayState);
+
+for (const [width, height] of [
+  [1280, 820],
+  [390, 844],
+]) {
+  test(`the picture plays, pauses and resumes at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    await expect.poll(() => dot(page)).toBe("running");
+    await page.getByRole("button", { name: "Pause animation" }).click();
+    expect(await dot(page)).toBe("paused");
+    await page.getByRole("button", { name: "Play animation" }).click();
+    expect(await dot(page)).toBe("running");
+    await expect(
+      page.locator("body").evaluate((el) => el.scrollWidth),
+    ).resolves.toBeLessThanOrEqual(width);
   });
-  // Loading needs its timers: step the paused clock a frame at a time until
-  // sign-in shows. The formation starts with it and has played a few frames.
-  let stepped = 0;
-  await expect
-    .poll(async () => {
-      await page.clock.runFor(16);
-      stepped += 16;
-      return link.isVisible();
-    })
-    .toBe(true);
-  expect(stepped).toBeLessThan(1000);
-  await expect(link).toHaveAttribute("href", "/auth/login");
-  // Mid-formation (one more frame, whatever mounted last): the canvas plays
-  // and sign-in stays usable.
-  await page.clock.runFor(16);
-  await expect(canvas).toBeVisible();
-  await expect(link).toBeVisible();
-  await page.clock.runFor(2300);
-  await expect(canvas).toBeHidden();
-  await expect(page.locator(".oa-formation svg")).toBeVisible();
-  await page.clock.runFor(5000);
-  await expect(canvas).toBeHidden();
-  await expect(
-    page.getByRole("button", { name: "Replay logo animation" }),
-  ).toHaveCount(0);
-});
 
-test("reduced motion stops an active formation on the final mark", async ({
-  page,
-}) => {
-  await mockAccessProviders(page);
-  await page.clock.install();
-  await page.goto("/sign-in");
-  await expect(page.locator(".oa-formation canvas")).toBeVisible();
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(page.locator(".oa-formation canvas")).toBeHidden();
-  await expect(page.locator(".oa-formation svg")).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "Continue with Cloudflare Access" }),
-  ).toBeVisible();
-});
+  test(`reduced motion starts still and the button plays it at ${width}px`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width, height });
+    await signIn(page);
+    expect(await dot(page)).toBe("paused");
+    await page.getByRole("button", { name: "Play animation" }).click();
+    expect(await dot(page)).toBe("running");
+  });
+}
 
-test("provider loading does not move the animation", async ({ page }) => {
-  await page.addInitScript((providers) => {
-    const originalFetch = window.fetch;
-    window.fetch = async (...args: Parameters<typeof fetch>) => {
-      const input = args[0];
-      const url = String(input instanceof Request ? input.url : input);
-      if (url.includes("/auth/providers")) {
-        await new Promise<void>((resolve) => {
-          (
-            window as Window & { releaseProviders?: () => void }
-          ).releaseProviders = resolve;
-        });
-        return Response.json(providers);
-      }
-      return originalFetch(...args);
-    };
-  }, accessProviders);
-  await page.goto("/sign-in");
-  await page.locator(".oa-formation").waitFor();
-  await page.waitForFunction(() => "releaseProviders" in window);
+/** Rightmost rendered edge of the pitch text lines (accounts for text-wrap: balance). */
+const pitchTextRight = async (page: Page) => {
   await page.evaluate(() => document.fonts.ready);
-  const loading = await page.locator(".oa-formation").boundingBox();
-  await expect(page.getByText("Self-hosted workspace")).toHaveCount(0);
-  await page.evaluate(() => {
-    const release = (window as Window & { releaseProviders?: () => void })
-      .releaseProviders;
-    if (!release) throw new Error("Provider request did not start");
-    release();
+  return page.locator(".oa-auth .tag").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = [...range.getClientRects()];
+    if (rects.length === 0) throw new Error("Pitch text has no rendered lines");
+    return Math.max(...rects.map((r) => r.right));
   });
-  await expect(
-    page.getByRole("heading", { name: "Log in", exact: true }),
-  ).toBeVisible();
-  const ready = await page.locator(".oa-formation").boundingBox();
-  expect(ready).toEqual(loading);
+};
+
+for (const width of [901, 960, 1000]) {
+  test(`reduced-motion play button is a 44px circle clearing the pitch at ${width}px (#5964)`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width, height: 820 });
+    await signIn(page);
+
+    const play = page.getByRole("button", { name: "Play animation" });
+    await expect(play).toBeVisible();
+    await expect(play).toHaveAccessibleName("Play animation");
+    await expect(play.locator("span")).toBeHidden();
+
+    const btnBox = await play.boundingBox();
+    const textRight = await pitchTextRight(page);
+    if (!btnBox) throw new Error("Play button has no bounding box");
+    expect(Math.round(btnBox.width)).toBe(44);
+    expect(Math.round(btnBox.height)).toBe(44);
+    expect(btnBox.x).toBeGreaterThan(textRight);
+
+    await expect(
+      page.locator("body").evaluate((el) => el.scrollWidth),
+    ).resolves.toBeLessThanOrEqual(width);
+
+    await play.click();
+    expect(await dot(page)).toBe("running");
+  });
+}
+
+test("reduced-motion play button keeps its label at 1001px and clears the pitch (#5964)", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1001, height: 820 });
+  await signIn(page);
+
+  const play = page.getByRole("button", { name: "Play animation" });
+  await expect(play).toBeVisible();
+  await expect(play).toHaveAccessibleName("Play animation");
+  await expect(play.locator("span")).toBeVisible();
+  await expect(play.locator("span")).toHaveText("Play animation");
+
+  const btnBox = await play.boundingBox();
+  const textRight = await pitchTextRight(page);
+  if (!btnBox) throw new Error("Play button has no bounding box");
+  expect(btnBox.width).toBeGreaterThan(44);
+  expect(Math.round(btnBox.height)).toBe(44);
+  expect(btnBox.x).toBeGreaterThan(textRight);
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  for (const [width, height, expectText] of [
+    [1280, 820, true],
+    [390, 844, false],
+  ] as const) {
+    test(`reduced-motion play button clears the pitch at ${width}px in ${colorScheme} mode (#5964)`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: "reduce", colorScheme });
+      await page.setViewportSize({ width, height });
+      await signIn(page);
+
+      const play = page.getByRole("button", { name: "Play animation" });
+      await expect(play).toBeVisible();
+      await expect(play).toHaveAccessibleName("Play animation");
+      if (expectText) {
+        await expect(play.locator("span")).toBeVisible();
+        await expect(play.locator("span")).toHaveText("Play animation");
+      } else {
+        await expect(play.locator("span")).toBeHidden();
+      }
+
+      const btnBox = await play.boundingBox();
+      const textRight = await pitchTextRight(page);
+      if (!btnBox) throw new Error("Play button has no bounding box");
+      expect(Math.round(btnBox.height)).toBe(44);
+      if (!expectText) expect(Math.round(btnBox.width)).toBe(44);
+      expect(btnBox.x).toBeGreaterThan(textRight);
+    });
+  }
+}

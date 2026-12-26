@@ -1,4 +1,4 @@
-import { OaApiClient } from "./api-client.ts";
+import { OaApiClient, OaApiError } from "./api-client.ts";
 import { refreshAccessToken } from "./oauth.ts";
 import {
   type InstanceAuth,
@@ -54,6 +54,16 @@ export async function getValidAuthClient(
       inFlightRefreshes.set(refreshKey, pending);
     }
     auth = await pending;
+  } else if (
+    auth.kind === "oauth" &&
+    !auth.refreshToken &&
+    typeof auth.expiresAt === "number" &&
+    Date.now() >= auth.expiresAt
+  ) {
+    throw new OaApiError("OAuth session expired. Sign in again.", {
+      status: 401,
+      kind: "unauthorized",
+    });
   }
 
   return new OaApiClient({

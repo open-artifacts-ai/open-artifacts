@@ -1,6 +1,7 @@
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
 import { physicalVectorId, processedMutations } from "../multitenant/vector.js";
+import { LIBRARY_ADAPTER } from "../services/library-search-adapters.js";
 import { revisionSql } from "../services/user-word-recall.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -385,7 +386,7 @@ const dropQueuedLocal = (DB: D1Database) =>
     DB.prepare(
       `delete from recall_vectors where vector_id in (${QUEUED_LOCAL})`,
     ),
-    DB.prepare(`delete from user_word_vector_deletes where vector_id like 'b:%'
+    DB.prepare(`delete from user_word_vector_deletes where vector_id like '${LIBRARY_ADAPTER.vectorPrefix}%'
       and not exists (select 1 from recall_vectors r
         where r.vector_id=user_word_vector_deletes.vector_id)`),
   ]);
@@ -413,7 +414,17 @@ export async function drainRecallDeletes(
         .bind(scope.member)
         .run();
     }
-    if (scope || !index) await dropQueuedLocal(DB);
+    if (scope) {
+      await dropQueuedLocal(DB);
+    } else if (!index) {
+      if (
+        target ||
+        (await DB.prepare(
+          "select 1 from user_word_vector_deletes limit 1",
+        ).first())
+      )
+        await dropQueuedLocal(DB);
+    }
     if (index) {
       const clock = Date.now();
       // Keep an idle cron (including a hosted install with recall disabled)

@@ -89,7 +89,7 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(panel).toBeVisible();
-    expect(screen.getAllByText("Not detected")).toHaveLength(10);
+    expect(screen.getAllByText("Not detected")).toHaveLength(11);
     expect(onConnect).not.toHaveBeenCalled();
     const retry = button("Re-check");
     retry.focus();
@@ -115,7 +115,7 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
     fireEvent.click(button("Re-check Cursor"));
     expect(onConnect).not.toHaveBeenCalled();
     const host = "research-and-international-collaboration-studio.example.org";
-    rerender(view({ guided: ["t3code", "pi"] }, apps, host));
+    rerender(view({ guided: ["t3code", "pi", "orca"] }, apps, host));
     expect(screen.getByText(/These apps use/)).toHaveTextContent(host);
     expect(screen.queryByText("Hide other apps")).toBeNull();
     expect(
@@ -166,6 +166,31 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
     expect(screen.queryByText("oa-bus doctor")).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.queryByRole("switch", { name: `Toggle ${name}` })).toBeNull();
+    expect(onConnect).not.toHaveBeenCalled();
+  });
+  it("guides Orca setup under Publish only without writing or claiming proof", () => {
+    const { rerender, container } = render(view({}, apps));
+    fireEvent.click(button("Show all supported apps"));
+    const row = container.querySelector<HTMLElement>('[data-setup-row="orca"]');
+    const mark = row?.querySelector("img");
+    expect(mark).toHaveAttribute("width", "18");
+    expect(decodeURIComponent(mark?.src ?? "")).toContain("#e9ebee");
+    fireEvent.click(button("Set up Orca"));
+    expect(button("Re-check Orca")).toHaveFocus();
+    expect(screen.getByText("https://hq.open-artifacts.app/mcp")).toBeVisible();
+    expect(
+      screen.getByText(
+        /For live comments in Orca worktrees, connect Claude Code, Codex, or OpenCode above instead\./,
+      ),
+    ).toBeVisible();
+    rerender(view({ guided: ["orca"] }, apps));
+    const group = screen.getByRole("group", { name: "Publish only" });
+    expect(within(group).getByText("Orca")).toBeVisible();
+    fireEvent.click(button("Set up Orca"));
+    expect(screen.queryByText("Re-check Orca")).toBeNull();
+    expect(button("Done")).toHaveFocus();
+    fireEvent.click(button("Done"));
+    expect(screen.queryByRole("switch", { name: "Toggle Orca" })).toBeNull();
     expect(onConnect).not.toHaveBeenCalled();
   });
 });

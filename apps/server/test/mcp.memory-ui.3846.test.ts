@@ -68,6 +68,9 @@ describe("Shared Memory UI server (#3846): consent template and helper", () => {
     expect(consentClientMarkId("Antigravity")).toBe("antigravity");
     expect(consentClientMarkId("Codex CLI")).toBe("codex");
     expect(consentClientMarkId("Cursor")).toBe("cursor");
+    expect(consentClientMarkId("Orca")).toBe("orca");
+    expect(consentClientMarkId("orca-ide")).toBe("orca");
+    expect(consentClientMarkId("Orchestrator")).toBe("unknown");
     expect(consentClientMarkId("Unknown Custom Agent")).toBe("unknown");
     expect(consentClientIcon("Claude Code")).toContain(
       'data-client-mark="claude-code"',
@@ -78,6 +81,7 @@ describe("Shared Memory UI server (#3846): consent template and helper", () => {
     );
     expect(consentClientIcon("Codex")).toContain('data-client-mark="codex"');
     expect(consentClientIcon("Cursor")).toContain('data-client-mark="cursor"');
+    expect(consentClientIcon("Orca")).toContain('data-client-mark="orca"');
     expect(consentClientIcon("Unknown Custom Agent")).toContain(
       'data-client-mark="unknown"',
     );

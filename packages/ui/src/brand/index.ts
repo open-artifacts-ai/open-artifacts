@@ -10,6 +10,8 @@ export const brand = {
   markOnAccent: asset("mark-on-accent.svg"),
   logo: asset("logo.svg"),
   logoDark: asset("logo-dark.svg"),
+  /** For the blue sky tile of the sign-in page: white ink, pale accent. */
+  logoSky: asset("logo-sky.svg"),
   /** 16px-tuned; switches to dark ink under prefers-color-scheme: dark. */
   favicon: asset("favicon.svg"),
 } as const;

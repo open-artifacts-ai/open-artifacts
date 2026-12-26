@@ -3,6 +3,7 @@ import {
   type DirectoryHandleLike,
   type FileHandleLike,
   readDirectoryHandle,
+  readWebkitDirectoryFiles,
   validateFolderFiles,
   validateRelativePath,
 } from "../src/lib/folder-upload.ts";
@@ -237,5 +238,107 @@ describe("readDirectoryHandle", () => {
       },
     };
     await expect(readDirectoryHandle(cyclic)).rejects.toThrow(/cycle/i);
+  });
+});
+
+describe("readWebkitDirectoryFiles (Firefox webkitdirectory fallback)", () => {
+  const makeWebkitFile = (relativePath: string, content: string): File => {
+    const name = relativePath.split("/").pop() ?? relativePath;
+    const file = new File([content], name);
+    Object.defineProperty(file, "webkitRelativePath", {
+      value: relativePath,
+      configurable: true,
+    });
+    return file;
+  };
+
+  it("preserves nested relative paths, strips the root folder prefix, and skips ignored OS/.git and 0-byte files", async () => {
+    const { folderName, bundle } = await readWebkitDirectoryFiles([
+      makeWebkitFile("my-demo/.DS_Store", "mac"),
+      makeWebkitFile("my-demo/Thumbs.db", "win"),
+      makeWebkitFile("my-demo/.git/HEAD", "ref: refs/heads/main"),
+      makeWebkitFile("my-demo/index.html", "<h1>Hello Firefox</h1>"),
+      makeWebkitFile("my-demo/assets/css/app.css", "body { color: black; }"),
+      makeWebkitFile("my-demo/assets/empty.js", ""),
+    ]);
+
+    expect(folderName).toBe("my-demo");
+    expect(bundle.entry).toBe("index.html");
+    expect(bundle.files.map((f) => f.path)).toEqual([
+      "index.html",
+      "assets/css/app.css",
+    ]);
+    expect(bundle.skippedEmptyFiles).toEqual(["assets/empty.js"]);
+  });
+
+  it("rejects path traversal, null bytes, backslashes, reserved segments, and mismatched root folders", async () => {
+    await expect(
+      readWebkitDirectoryFiles([makeWebkitFile("site/../secret.txt", "bad")]),
+    ).rejects.toThrow(/traversal/i);
+
+    await expect(
+      readWebkitDirectoryFiles([makeWebkitFile("../site/index.html", "bad")]),
+    ).rejects.toThrow(/traversal/i);
+
+    await expect(
+      readWebkitDirectoryFiles([makeWebkitFile("site/bad\0.html", "bad")]),
+    ).rejects.toThrow(/control/i);
+
+    await expect(
+      readWebkitDirectoryFiles([makeWebkitFile("site\\index.html", "bad")]),
+    ).rejects.toThrow(/Backslashes/i);
+
+    await expect(
+      readWebkitDirectoryFiles([
+        makeWebkitFile("site/__proto__/index.html", "bad"),
+      ]),
+    ).rejects.toThrow(/Reserved/i);
+
+    await expect(
+      readWebkitDirectoryFiles([
+        makeWebkitFile("site-a/index.html", "<h1>A</h1>"),
+        makeWebkitFile("site-b/style.css", "body {}"),
+      ]),
+    ).rejects.toThrow(/Inconsistent root folder/i);
+  });
+
+  it("enforces maxDepth, maxFiles, maxFileBytes, and maxTotalBytes", async () => {
+    await expect(
+      readWebkitDirectoryFiles(
+        [
+          makeWebkitFile("root/index.html", "<h1>ok</h1>"),
+          makeWebkitFile("root/d1/d2/d3/deep.txt", "deep"),
+        ],
+        { maxDepth: 2 },
+      ),
+    ).rejects.toThrow(/maximum depth/i);
+
+    await expect(
+      readWebkitDirectoryFiles(
+        [
+          makeWebkitFile("root/index.html", "a"),
+          makeWebkitFile("root/a.txt", "b"),
+          makeWebkitFile("root/b.txt", "c"),
+        ],
+        { maxFiles: 2 },
+      ),
+    ).rejects.toThrow(/limit/i);
+
+    await expect(
+      readWebkitDirectoryFiles(
+        [makeWebkitFile("root/index.html", "x".repeat(64))],
+        { maxFileBytes: 32 },
+      ),
+    ).rejects.toThrow(/per-file limit/i);
+
+    await expect(
+      readWebkitDirectoryFiles(
+        [
+          makeWebkitFile("root/index.html", "x".repeat(30)),
+          makeWebkitFile("root/app.js", "y".repeat(30)),
+        ],
+        { maxFileBytes: 50, maxTotalBytes: 40 },
+      ),
+    ).rejects.toThrow(/total size/i);
   });
 });

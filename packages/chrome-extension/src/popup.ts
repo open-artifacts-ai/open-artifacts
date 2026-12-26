@@ -1,5 +1,9 @@
 import type { BackgroundResponse } from "./background.ts";
-import type { FolderItem, PublishResult } from "./lib/api-client.ts";
+import {
+  type FolderItem,
+  OaApiError,
+  type PublishResult,
+} from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
 import {
   DEFAULT_CAPTURES_FOLDER_NAME,
@@ -7,7 +11,9 @@ import {
 } from "./lib/constants.ts";
 import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import {
+  clearLastCaptureError,
   getActiveInstance,
+  getLastCaptureError,
   getLastFolderId,
   getUrlArtifactMapping,
   type InstanceConfig,
@@ -175,13 +181,21 @@ function selectedFolderPayloadId(): string | null | undefined {
   return selectedFolderValue;
 }
 
-function setView(next: ViewState): void {
+function setView(
+  next: ViewState,
+  options: { focusPrimary?: boolean } = {},
+): void {
   viewForm.hidden = next !== "form";
   viewSignedOut.hidden = next !== "signed-out";
   viewBusy.hidden = next !== "busy";
   viewSaved.hidden = next !== "saved";
   if (next !== "form") {
     closeFolderMenu(false);
+  }
+  if (next === "saved") {
+    openSavedBtn.focus?.();
+  } else if (options.focusPrimary) {
+    captureBtn.focus?.();
   }
 }
 
@@ -622,6 +636,11 @@ async function loadFoldersForInstance(
       showReauthView(instance, true);
       return;
     }
+    if (err instanceof OaApiError && err.kind === "permission_required") {
+      setError(
+        `Site access for ${hostOf(instance.url) || instance.url} is not granted yet. Click Save to grant access, or allow it in Extension Options.`,
+      );
+    }
     folderBtn.disabled = false;
   }
 }
@@ -639,12 +658,20 @@ async function refreshUI(): Promise<void> {
   publishAsNewCheckbox.checked = false;
   setError("");
 
-  const [instances, active, tabs] = await Promise.all([
+  const [instances, active, tabs, pendingCaptureError] = await Promise.all([
     listInstances(),
     getActiveInstance(),
     chrome.tabs.query({ active: true, currentWindow: true }),
+    getLastCaptureError().catch(() => null),
   ]);
   if (gen !== refreshGen) return;
+
+  if (pendingCaptureError) {
+    void clearLastCaptureError().catch(() => {});
+  }
+  if (typeof chrome !== "undefined" && chrome.action?.setBadgeText) {
+    void chrome.action.setBadgeText({ text: "" });
+  }
 
   activeTab = tabs[0] ?? null;
   currentInstance = active;
@@ -674,7 +701,15 @@ async function refreshUI(): Promise<void> {
     return;
   }
 
+  if (pendingCaptureError && isUnauthorizedError(pendingCaptureError)) {
+    showReauthView(active, true);
+    return;
+  }
+
   setView("form");
+  if (pendingCaptureError) {
+    setError(pendingCaptureError);
+  }
   renderMode();
   if (currentMode === "selection" && selectionStatus === "idle") {
     void readSelectionPreview();
@@ -748,7 +783,9 @@ function handleSave(): void {
       const granted = await requestInstanceOriginPermission(instance.url);
       if (attemptId !== captureAttemptId) return;
       if (!granted) {
-        throw new Error(`Permission to connect to ${instance.url} was denied.`);
+        throw new Error(
+          `Access to ${hostOf(instance.url) || instance.url} was not granted. Allow site access when prompted or in Extension Options to save captures.`,
+        );
       }
 
       const payload =
@@ -807,15 +844,36 @@ function handleSave(): void {
   })();
 }
 
-tabFull.addEventListener("click", () => {
-  void selectMode("full");
-});
-tabSelection.addEventListener("click", () => {
-  void selectMode("selection");
-});
-tabScreenshot.addEventListener("click", () => {
-  void selectMode("screenshot");
-});
+const modeButtons: Array<{ el: HTMLButtonElement; mode: CaptureMode }> = [
+  { el: tabFull, mode: "full" },
+  { el: tabSelection, mode: "selection" },
+  { el: tabScreenshot, mode: "screenshot" },
+];
+
+for (let i = 0; i < modeButtons.length; i += 1) {
+  const { el: btn, mode } = modeButtons[i];
+  btn.addEventListener("click", () => {
+    void selectMode(mode);
+  });
+  btn.addEventListener("keydown", (ev) => {
+    let nextIdx = -1;
+    if (ev.key === "ArrowRight") {
+      nextIdx = (i + 1) % modeButtons.length;
+    } else if (ev.key === "ArrowLeft") {
+      nextIdx = (i - 1 + modeButtons.length) % modeButtons.length;
+    } else if (ev.key === "Home") {
+      nextIdx = 0;
+    } else if (ev.key === "End") {
+      nextIdx = modeButtons.length - 1;
+    }
+    if (nextIdx >= 0) {
+      ev.preventDefault();
+      const target = modeButtons[nextIdx];
+      target.el.focus();
+      void selectMode(target.mode);
+    }
+  });
+}
 
 instanceSelect.addEventListener("change", () => {
   void (async () => {
@@ -896,6 +954,16 @@ document.addEventListener("keydown", (ev) => {
       return;
     }
     window.close();
+  } else if (
+    ev.key === "Enter" &&
+    !ev.repeat &&
+    (ev.ctrlKey || ev.metaKey) &&
+    !viewForm.hidden &&
+    folderList.hidden &&
+    !captureBtn.disabled
+  ) {
+    ev.preventDefault();
+    handleSave();
   }
 });
 
@@ -907,7 +975,7 @@ captureBtn.addEventListener("click", handleSave);
 
 cancelBusyBtn.addEventListener("click", () => {
   captureAttemptId += 1;
-  setView("form");
+  setView("form", { focusPrimary: true });
   renderMode();
 });
 

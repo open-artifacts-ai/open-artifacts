@@ -468,6 +468,11 @@ button.link-action:hover:not(:disabled) {
   outline: none;
 }
 
+.folder-option:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
 .folder-option[aria-selected="true"] {
   font-weight: 600;
   background: var(--tint);

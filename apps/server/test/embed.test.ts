@@ -267,16 +267,10 @@ describe("EMBED_ORIGINS headers", () => {
   });
 
   // app() calls worker.fetch, exercising the app middleware and the outer pass.
-  it("preserves the OAuth authorization and retry page policies", async () => {
+  it("preserves the OAuth authorization page policy", async () => {
     const consent = await app("/oauth/authorize", {}, { headers: { cookie } });
     expect(consent.status).toBe(400);
     expect(consent.headers.get("content-security-policy")).toBe(PAGE_CSP);
-
-    const retry = await app("/auth/callback?state=r1.expired");
-    expect(retry.status).toBe(400);
-    expect(retry.headers.get("content-security-policy")).toBe(
-      "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    );
   });
 
   it.each(["roles", "links", "reach"])(

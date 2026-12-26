@@ -129,3 +129,53 @@ it("ranks inside the workspace database in one call, by the reader's access", as
   expect(index.upserts).toEqual([]);
   expect(index.queries).toEqual([]);
 });
+
+it("indexes, ranks in WorkspaceDbDO, and drains deletes without RECALL_INDEX", async () => {
+  const calls: string[] = [];
+  const base = {
+    ...env,
+    AI: fakeAi(),
+    RECALL_INDEX: undefined,
+    WORKSPACE_DB: counted((env as unknown as SharedEnv).WORKSPACE_DB, calls),
+  } as unknown as SharedEnv;
+  const config = tenant("ilibraryloc3");
+  Object.assign(config.vars, { FLAG_OVERRIDES: "search.semantic_library" });
+  const e = withTenantEnv(base, config);
+  await e.DB.batch([
+    e.DB.prepare(
+      "insert into users(id,email,name,role,created_at) values('u',?,'Owner','owner',1)",
+    ).bind(e.OWNER_EMAIL),
+    e.DB.prepare(
+      "insert into artifacts(id,owner_id,title,format,current_version,created_at,updated_at) values('mine','u','Notes','markdown',1,1,1)",
+    ),
+    e.DB.prepare(
+      "insert into versions(artifact_id,version,entry,manifest,created_by,created_at,text_indexed) values('mine',1,'index.md','[]','u',1,1)",
+    ),
+    e.DB.prepare(
+      "insert into artifact_search(rowid,artifact_id,title,body) select rowid,id,title,'saffron saffron' from artifacts where id='mine'",
+    ),
+  ]);
+  const ctx1 = createExecutionContext();
+  await scheduled({ cron: DIRECTORY_SYNC_CRON }, e, ctx1);
+  await waitOnExecutionContext(ctx1);
+
+  const owner = callerOf(await getUser(e, "u"));
+  calls.length = 0;
+  const found = (await search(e, owner, "spice paprika")).items;
+  expect(found).toMatchObject([{ id: "mine", matchKind: "semantic" }]);
+  expect(calls.filter((c) => c === "ranked")).toHaveLength(1);
+
+  // Trashing and running cron drains local delete ledger with no RECALL_INDEX.
+  await e.DB.prepare("update artifacts set deleted_at=1 where id='mine'").run();
+  const ctx2 = createExecutionContext();
+  await scheduled({ cron: DIRECTORY_SYNC_CRON }, e, ctx2);
+  await waitOnExecutionContext(ctx2);
+  expect(
+    await e.DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
+  expect(
+    await e.DB.prepare(
+      "select count(*) as n from user_word_vector_deletes",
+    ).first("n"),
+  ).toBe(0);
+});

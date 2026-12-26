@@ -304,6 +304,10 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
         self.find_state.clone()
     }
 
+    fn counts_matches(&self) -> bool {
+        true
+    }
+
     fn clear_find(&mut self) {
         self.find_state = FindInPageResult::default();
     }

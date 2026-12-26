@@ -26,7 +26,7 @@ For [ChatGPT](/docs/connectors/chatgpt/), [Gemini](/docs/connectors/gemini/) or 
 
 [Kimi Work on macOS](/docs/connectors/kimi-work/), the [Kimi Code](/docs/connectors/kimi-code/) terminal client and [Gemini CLI](/docs/connectors/gemini-cli/) use manual workspace connections. Kimi Work and Kimi Code are separate apps with separate settings. The [bus installer](/docs/agent-bus/#install) can add their local tools and skills. Ask the agent to follow a page, then call `self` on the next turn to pick up other members’ comments. Kimi Code also picks them up with your next prompt and when a turn ends. An idle chat stays idle.
 
-Using Orca? Choose the client that actually runs the agent. See [Worktrees and pods](/docs/agent-bus/#worktrees-and-pods) to check which workspace receives its messages.
+Using Orca? Follow the [Orca guide](/docs/connectors/orca/) to connect via Orca's MCP settings, project `.mcp.json`, or `oa-bus` in Git worktrees, or see [Worktrees and pods](/docs/agent-bus/#worktrees-and-pods) for other worktree and pod tools.
 
 ## Manual setup
 

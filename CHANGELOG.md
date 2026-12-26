@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.676.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.675.0...v0.676.0) (2026-12-26)
+
+
+### Features
+
+* **dashboard:** sticky morphing top bar for Library & Folders behind dashboard.sticky_top_bar ([#4812](https://github.com/open-artifacts-ai/open-artifacts/issues/4812) Slice 1) ([#5982](https://github.com/open-artifacts-ai/open-artifacts/issues/5982)) ([118d27d](https://github.com/open-artifacts-ai/open-artifacts/commit/118d27dee4408fa4aa8850fb64618483affcae63))
+
+## [0.675.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.674.0...v0.675.0) (2026-12-26)
+
+
+### Features
+
+* **connectors,bus:** add first-class support for Orca.dev ([#5970](https://github.com/open-artifacts-ai/open-artifacts/issues/5970)) ([#5978](https://github.com/open-artifacts-ai/open-artifacts/issues/5978)) ([63c0a00](https://github.com/open-artifacts-ai/open-artifacts/commit/63c0a001cb5680b17560ca9383229deae711f9ff))
+
+## [0.674.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.673.1...v0.674.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 11 cross-platform release packaging, update feeds & publish workflow ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5973](https://github.com/open-artifacts-ai/open-artifacts/issues/5973)) ([ab6cac2](https://github.com/open-artifacts-ai/open-artifacts/commit/ab6cac242b27d6ff681c19d2d0c2df3f8ab32567))
+* **extension:** add Firefox MV3 support, OAuth redirect & AMO packaging ([#5976](https://github.com/open-artifacts-ai/open-artifacts/issues/5976)) ([#5979](https://github.com/open-artifacts-ai/open-artifacts/issues/5979)) ([503e360](https://github.com/open-artifacts-ai/open-artifacts/commit/503e3609a362de0597a377743142bb827a737e0f))
+
+
+### Bug Fixes
+
+* **search:** resolve end-to-end semantic Library search gaps ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5980](https://github.com/open-artifacts-ai/open-artifacts/issues/5980)) ([20a3c59](https://github.com/open-artifacts-ai/open-artifacts/commit/20a3c59dac1d9d93f967ac9264b86e8f7ac9656a))
+
+## [0.673.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.673.0...v0.673.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth:** switch reduced-motion play button to 44px circle at &lt;=1000px ([#5964](https://github.com/open-artifacts-ai/open-artifacts/issues/5964)) ([#5974](https://github.com/open-artifacts-ai/open-artifacts/issues/5974)) ([ba12d73](https://github.com/open-artifacts-ai/open-artifacts/commit/ba12d73048a358647cd3dcf25792f3674787499c))
+
+## [0.673.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.672.0...v0.673.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 10 verified updater install, native notifications, and tray/find/menu wiring ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5965](https://github.com/open-artifacts-ai/open-artifacts/issues/5965)) ([6a41c6a](https://github.com/open-artifacts-ai/open-artifacts/commit/6a41c6a7d4d1ef6bc0fe0b4a7b3883802cb4a219))
+* **release:** build and attach Chrome extension zip and SHA-256 to GitHub Releases ([#5969](https://github.com/open-artifacts-ai/open-artifacts/issues/5969)) ([#5971](https://github.com/open-artifacts-ai/open-artifacts/issues/5971)) ([e9ac899](https://github.com/open-artifacts-ai/open-artifacts/commit/e9ac899167f4dd641f5cb6255cac3422a394578d))
+
+## [0.672.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.671.0...v0.672.0) (2026-12-26)
+
+
+### Features
+
+* **auth:** restyle SignIn, CodeSignIn, and auth routes to v10 Landing refresh ([#5959](https://github.com/open-artifacts-ai/open-artifacts/issues/5959)) ([#5962](https://github.com/open-artifacts-ai/open-artifacts/issues/5962)) ([9de84dc](https://github.com/open-artifacts-ai/open-artifacts/commit/9de84dc9c3d91a2524819f83afa86c775332fa7c))
+
 ## [0.671.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.670.0...v0.671.0) (2026-12-26)
 
 

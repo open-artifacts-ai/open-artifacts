@@ -84,6 +84,11 @@ import {
   MEMORY_CONSENT_TEMPLATE,
 } from "./consent-template.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
+import {
+  checkExtensionRegistrationRedirects,
+  isExtensionRedirectDomain,
+  validateExtensionRedirectUri,
+} from "./extension-oauth.js";
 import { oauthTokenIdOf } from "./memory-auth.js";
 import { createMemoryServer, loadPerUserAlwaysOn } from "./memory-server.js";
 import {
@@ -604,6 +609,39 @@ export type AppHandler = {
   ): Response | Promise<Response>;
 };
 
+/**
+ * Enforces strict extension redirect URI validation on POST /oauth/register
+ * whenever any requested redirect URI targets (or spoofs) Chrome's
+ * `*.chromiumapp.org` or Firefox's `*.extensions.allizom.org` domains.
+ */
+async function checkExtensionRegistration(
+  req: Request,
+): Promise<Response | null> {
+  if (req.method !== "POST" || new URL(req.url).pathname !== OAUTH.register)
+    return null;
+  let body: { redirect_uris?: unknown };
+  try {
+    body = (await req.clone().json()) as { redirect_uris?: unknown };
+  } catch {
+    return null;
+  }
+  const error = checkExtensionRegistrationRedirects(body?.redirect_uris);
+  if (!error) return null;
+  return new Response(
+    JSON.stringify({
+      error: "invalid_client_metadata",
+      error_description: error,
+    }),
+    {
+      status: 400,
+      headers: {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      },
+    },
+  );
+}
+
 /** Everything on the app host except PAT-authenticated /mcp and /memory/mcp. */
 export async function serveAppHost(
   req: Request,
@@ -613,6 +651,8 @@ export async function serveAppHost(
 ): Promise<Response> {
   const limited = await registrationLimited(req, env);
   if (limited) return limited;
+  const invalidExtReg = await checkExtensionRegistration(req);
+  if (invalidExtReg) return invalidExtReg;
   if (isTokenRequest(req)) {
     const gated = await tokenGate(req, env);
     if (gated instanceof Response) return gated;
@@ -759,6 +799,19 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     const request = await oauth.parseAuthRequest(
       asIssuerRequest(c.req.raw, c.env),
     );
+    try {
+      const parsedRedirect = new URL(request.redirectUri);
+      if (isExtensionRedirectDomain(parsedRedirect.hostname)) {
+        const extCheck = validateExtensionRedirectUri(request.redirectUri);
+        if (!extCheck.ok) {
+          throw new AuthorizationError("invalid_request", {
+            description: extCheck.reason,
+          });
+        }
+      }
+    } catch (err) {
+      if (err instanceof AuthorizationError) throw err;
+    }
     requirePkce(request);
     const isMemoryTarget =
       request.resource === mcpResource(c.env, MEMORY_MCP_PATH);
