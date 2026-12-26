@@ -101,6 +101,14 @@ type CandidateId = {
 const CANDIDATE_PAGE = 2000;
 /** Max missing vector IDs hydrated per D1 statement on a cold/partial cache miss. */
 const VECTOR_FETCH_CHUNK = 2000;
+/**
+ * Extra ranked candidate slots passed to `matchedPagesSql` on D1 paths whose
+ * candidate scan overlaps `embed`. If a page in the top `LIBRARY_WINDOW` is
+ * revoked, edited, sealed, or trashed while `embed` is in flight, live ACL
+ * filtering drops it and readable runner-ups fill the window in the same
+ * single D1 round-trip before slicing to `LIBRARY_WINDOW`.
+ */
+const RESOLVE_OVERFETCH = 32;
 
 /**
  * Self-hosted D1 single-tenant path only: hosted WorkspaceDbDO (`rankedRead`)
@@ -194,37 +202,47 @@ const candidateIdRows = <T>(rows: Rows<T>, adapter: LibraryEncoderAdapter) => {
     );
 };
 
-function collectMissingVectorIds(
+/**
+ * Split candidate IDs into cache hits (pinned in a per-batch map so concurrent
+ * LRU eviction during `embed` cannot drop a match) and cache misses to fetch.
+ */
+function partitionCachedVectors(
   ids: readonly CandidateId[],
   adapter: LibraryEncoderAdapter,
-): string[] {
+): { vectors: Map<string, Float32Array>; missing: string[] } {
+  const vectors = new Map<string, Float32Array>();
   const missing: string[] = [];
-  const seen = new Set<string>();
+  const seenMissing = new Set<string>();
   for (const r of ids) {
-    if (!r.id?.startsWith(adapter.vectorPrefix) || seen.has(r.id)) continue;
-    if (
-      getCachedLocalVector(adapter.generation, r.id, adapter.dimensions) ===
-      undefined
-    ) {
-      seen.add(r.id);
+    if (!r.id?.startsWith(adapter.vectorPrefix)) continue;
+    if (vectors.has(r.id) || seenMissing.has(r.id)) continue;
+    const hit = getCachedLocalVector(
+      adapter.generation,
+      r.id,
+      adapter.dimensions,
+    );
+    if (hit !== undefined) {
+      vectors.set(r.id, hit);
+    } else {
+      seenMissing.add(r.id);
       missing.push(r.id);
     }
   }
-  return missing;
+  return { vectors, missing };
 }
 
 /**
  * Fetch only cache-missing immutable vectors by `active_id` (unique index
- * lookup), decode each into a unit-length Float32Array, populate the bounded
- * isolate LRU cache, and return the freshly decoded vectors for this batch.
+ * lookup), decode each into a unit-length Float32Array, populate BOTH the
+ * bounded isolate LRU cache and the caller's per-batch `target` map.
  */
 async function fetchMissingVectors(
   env: Env,
   adapter: LibraryEncoderAdapter,
   missingIds: readonly string[],
+  target: Map<string, Float32Array> = new Map(),
 ): Promise<Map<string, Float32Array>> {
-  const fetched = new Map<string, Float32Array>();
-  if (!missingIds.length) return fetched;
+  if (!missingIds.length) return target;
   for (let i = 0; i < missingIds.length; i += VECTOR_FETCH_CHUNK) {
     const chunk = missingIds.slice(i, i + VECTOR_FETCH_CHUNK);
     const { results } = await env.DB.prepare(
@@ -242,17 +260,18 @@ async function fetchMissingVectors(
       const decoded = decodeHexVector(r.vector, adapter.dimensions);
       if (!decoded) continue;
       setCachedLocalVector(adapter.generation, r.id, decoded);
-      fetched.set(r.id, decoded);
+      target.set(r.id, decoded);
     }
   }
-  return fetched;
+  return target;
 }
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 type CachedBatchResult = {
   ids: CandidateId[];
-  fetched: Map<string, Float32Array>;
+  /** Per-batch snapshot of both cache hits and fetched misses (immune to concurrent LRU eviction). */
+  vectors: Map<string, Float32Array>;
 };
 
 /** Handle for an in-flight read-only D1 candidate prefetch (#5706). */
@@ -356,12 +375,12 @@ export function prefetchLocalCandidates<T>(
     const startFetchForIds = (
       ids: CandidateId[],
     ): { promise: Promise<Settled<CachedBatchResult>>; fetched: boolean } => {
-      const missing = collectMissingVectorIds(ids, adapter);
+      const { vectors, missing } = partitionCachedVectors(ids, adapter);
       if (!missing.length) {
         return {
           promise: Promise.resolve({
             ok: true,
-            value: { ids, fetched: new Map() },
+            value: { ids, vectors },
           }),
           fetched: false,
         };
@@ -369,10 +388,10 @@ export function prefetchLocalCandidates<T>(
       warmupStartedAt = Date.now();
       const promise = new Promise<Settled<CachedBatchResult>>((resolve) => {
         try {
-          fetchMissingVectors(env, adapter, missing).then(
-            (fetched) => {
+          fetchMissingVectors(env, adapter, missing, vectors).then(
+            (populated) => {
               warmupSettledAt = Date.now();
-              resolve({ ok: true, value: { ids, fetched } });
+              resolve({ ok: true, value: { ids, vectors: populated } });
             },
             (error) => {
               warmupSettledAt = Date.now();
@@ -551,19 +570,21 @@ export async function localMatches<T extends { vector: string | null }>(
     return ordered(found, ids);
   }
 
+  const d1Spec = { ...spec, topK: LIBRARY_WINDOW + RESOLVE_OVERFETCH };
+
   if (useIsolateVectorCache(env)) {
     const idCandidates = candidateIdRows(rows, adapter);
-    const ranking = libraryRanking(spec);
+    const ranking = libraryRanking(d1Spec);
     let after: string | undefined;
     for (let scanned = 0; scanned < LIBRARY_MAX_PAGES; ) {
       if (shouldAbort?.()) return [];
       const batchSize = Math.min(CANDIDATE_PAGE, LIBRARY_MAX_PAGES - scanned);
       let ids: CandidateId[];
-      let fetched: Map<string, Float32Array>;
+      let vectors: Map<string, Float32Array>;
       if (scanned === 0 && opts?.prefetch?.mode === "cached") {
         const batch1 = await opts.prefetch.consumeCached();
         ids = batch1.ids;
-        fetched = batch1.fetched;
+        vectors = batch1.vectors;
       } else {
         const endBatch = opts?.prefetch?.beginBatch();
         try {
@@ -572,19 +593,20 @@ export async function localMatches<T extends { vector: string | null }>(
             after,
           )) as unknown as CandidateId[];
           if (shouldAbort?.()) return [];
-          const missing = collectMissingVectorIds(ids, adapter);
-          fetched = missing.length
-            ? await fetchMissingVectors(env, adapter, missing)
-            : new Map();
+          const { vectors: batchVectors, missing } = partitionCachedVectors(
+            ids,
+            adapter,
+          );
+          vectors = missing.length
+            ? await fetchMissingVectors(env, adapter, missing, batchVectors)
+            : batchVectors;
         } finally {
           endBatch?.();
         }
       }
       if (shouldAbort?.()) return [];
       for (const r of ids) {
-        const vec =
-          fetched.get(r.id) ??
-          getCachedLocalVector(adapter.generation, r.id, adapter.dimensions);
+        const vec = vectors.get(r.id);
         if (!vec) continue;
         ranking.add(r.id, vec, adapter.generation, adapter.dimensions);
       }
@@ -600,10 +622,10 @@ export async function localMatches<T extends { vector: string | null }>(
     return ordered(
       await rows(null, 0, matchedIds.length, matchedPagesSql(matchedIds)),
       matchedIds,
-    );
+    ).slice(0, LIBRARY_WINDOW);
   }
 
-  const ranking = libraryRanking(spec);
+  const ranking = libraryRanking(d1Spec);
   let after: string | undefined;
   for (let scanned = 0; scanned < LIBRARY_MAX_PAGES; ) {
     if (shouldAbort?.()) return [];
@@ -629,7 +651,10 @@ export async function localMatches<T extends { vector: string | null }>(
   const ids = ranking.result();
   if (!ids.length) return [];
   opts?.onResolve?.();
-  return ordered(await rows(null, 0, ids.length, matchedPagesSql(ids)), ids);
+  return ordered(
+    await rows(null, 0, ids.length, matchedPagesSql(ids)),
+    ids,
+  ).slice(0, LIBRARY_WINDOW);
 }
 
 /** Optional overrides used solely by the staging 4-path benchmark (#5706). */

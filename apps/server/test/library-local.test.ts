@@ -1342,4 +1342,125 @@ describe("self-hosted D1 isolate vector cache (#5706)", () => {
     expect(decodeHexVector("zzzzzzzzzzzzzzzz", 2)).toBeNull();
     expect(decodeHexVector("0011", 2)).toBeNull();
   });
+
+  it("retains warm cache hits in a per-batch snapshot when concurrent LRU eviction happens during embed", async () => {
+    const { e, ai, recipe } = await indexed();
+    const vecId = (await stored(recipe))?.active as string;
+    const spy = spyVectorFetches(e.DB);
+
+    // 1st search warms `recipe` in the isolate LRU cache.
+    expect(ids(await searchPage({ ...e, DB: spy.DB }, owner, QUERY))).toEqual([
+      recipe,
+    ]);
+    expect(spy.hexBatches).toHaveLength(1);
+    expect(getCachedLocalVector(MODEL, vecId, 384)).toBeDefined();
+
+    // 2nd search gets a warm hit in warmVectors(), then embed is held while
+    // 4,096 distinct vectors completely evict `recipe` from the global LRU.
+    spy.hexBatches.length = 0;
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+
+    const running = searchPage({ ...e, DB: spy.DB }, owner, QUERY);
+    await entered.promise;
+    const filler = new Float32Array(384);
+    filler[0] = 1;
+    for (let i = 0; i < LOCAL_VECTOR_CACHE_MAX; i++) {
+      setCachedLocalVector(MODEL, `b:evict-${i}`, filler);
+    }
+    expect(localVectorCacheSize()).toBe(LOCAL_VECTOR_CACHE_MAX);
+    expect(getCachedLocalVector(MODEL, vecId, 384)).toBeUndefined();
+
+    release.resolve();
+    const found = await running;
+    expect(ids(found)).toEqual([recipe]);
+    expect(found.items[0]).toMatchObject({ matchKind: "semantic" });
+    expect(spy.hexBatches).toHaveLength(0);
+  });
+
+  it("preserves a readable runner-up in a full LIBRARY_WINDOW when a top page is revoked mid-embed with zero extra D1 RTTs", async () => {
+    const lib = library();
+    const revokedPage = await page(owner, {
+      title: "Top Revoked",
+      content: "saffron saffron saffron",
+    });
+    const runnerUp = await page(owner, {
+      title: "Readable Runner Up",
+      content: "saffron saffron saffron",
+    });
+    await indexLibrary(lib.e);
+
+    // Add 99 mid-scoring clones so reader starts with 101 readable matching pages:
+    // #1 revokedPage (0.99), #2..#100 clones (0.85), #101 runnerUp (0.70).
+    await clone(revokedPage, 99);
+    const unit = (x: number) => {
+      const v = new Float32Array(384);
+      v[0] = x;
+      v[1] = Math.sqrt(1 - x * x);
+      return v;
+    };
+    const { email } = reader.member;
+    await putShare(E, owner.member, revokedPage, { email, role: "viewer" });
+    await putShare(E, owner.member, runnerUp, { email, role: "viewer" });
+    await E.DB.batch([
+      E.DB.prepare(
+        "update library_search_state set vector=?1 where artifact_id=?2",
+      ).bind(unit(0.99).buffer, revokedPage),
+      E.DB.prepare(
+        "update library_search_state set vector=?1 where artifact_id like ?2",
+      ).bind(unit(0.85).buffer, `%-clone-${revokedPage}-%`),
+      E.DB.prepare(
+        "update library_search_state set vector=?1 where artifact_id=?2",
+      ).bind(unit(0.7).buffer, runnerUp),
+      E.DB.prepare(
+        `insert into shares(artifact_id,email,role,created_by,created_at)
+         select id, lower(?1), 'viewer', ?2, 1 from artifacts
+         where id like ?3`,
+      ).bind(email, owner.userId, `%-clone-${revokedPage}-%`),
+      E.DB.prepare("delete from library_search_changes"),
+    ]);
+
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const ai = lib.e.AI as unknown as { run(): Promise<unknown> };
+    vi.spyOn(ai, "run").mockImplementation(async () => {
+      entered.resolve();
+      await release.promise;
+      return { data: [Array.from(unit(1))] };
+    });
+
+    let resolveQueries = 0;
+    const DB = new Proxy(lib.e.DB, {
+      get(db, key) {
+        const v = Reflect.get(db, key);
+        if (key !== "prepare") return typeof v === "function" ? v.bind(db) : v;
+        return (query: string) => {
+          if (
+            query.includes(
+              "in (select ls.artifact_id from library_search_state ls",
+            )
+          )
+            resolveQueries++;
+          return db.prepare(query);
+        };
+      },
+    });
+
+    const running = searchPage({ ...lib.e, DB }, reader, QUERY, "&limit=100");
+    await entered.promise;
+    // Revoke reader's access to the #1 page while embed is in flight (after ACL IDs prefetch).
+    await deleteShare(E, owner.member, revokedPage, email);
+    release.resolve();
+
+    const found = await running;
+    const matchedIds = ids(found);
+    expect(matchedIds).toHaveLength(100);
+    expect(matchedIds).not.toContain(revokedPage);
+    expect(matchedIds[99]).toBe(runnerUp);
+    expect(resolveQueries).toBe(1);
+  });
 });
