@@ -128,7 +128,7 @@ export async function localMatches<T extends { vector: string | null }>(
       model: sql`ls.vector_model`.as("vector_model"),
       dims: sql`ls.vector_dims`.as("vector_dims"),
       page: sql`ls.artifact_id`.as("page_id"),
-    },
+    } as never,
     table: sql`library_search_state ls`,
     on: sql`ls.artifact_id = ${artifacts.id}`,
     order: sql`ls.artifact_id`,

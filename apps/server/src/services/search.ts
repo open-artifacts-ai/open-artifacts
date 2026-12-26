@@ -573,7 +573,8 @@ export function pickSnippet(body: string, desc: string, title: string): string {
  * search would return: same joins, same WHERE. Only without words.
  */
 export type SearchProjection = {
-  columns: Record<string, SQL | SQL.Aliased>;
+  /** Typed `never` so the SELECT keeps the hit's row type; the caller casts. */
+  columns: never;
   table: SQL;
   on: SQL;
   order: SQL;
@@ -618,27 +619,28 @@ export function searchQuery(
   // description, body. Title outranks description outranks body (#1554).
   // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
   const { project } = filters;
-  const full = {
-    a: artifactColumns,
-    ownerEmail: users.email,
-    lastPub: lastPublisherSql,
-    ownerName: users.name,
-    ownerDisplayName: users.displayName,
-    level: levelSql(caller),
-    shareRole: mergedShareRoleSql(email),
-    commenterPath: commenterPathSql(email),
-    sealed: sealedSql(),
-    shareCount: shareCountSql,
-    // The joined space, for `space` and `can` (withSpace).
-    space: spaceCols(caller),
-    // A page found by meaning shows its opening: it has no matching words.
-    sb: m ? snip(3) : filters.only ? pageOpeningSql() : sql<string>`''`,
-    sd: m ? snip(2) : sql<string>`''`,
-    st: m ? snip(1) : sql<string>`''`,
-    vector: filters.only ? pageVectorSql() : sql<string | null>`null`,
-  };
   const base = db
-    .select((project?.columns ?? full) as typeof full)
+    .select(
+      project?.columns ?? {
+        a: artifactColumns,
+        ownerEmail: users.email,
+        lastPub: lastPublisherSql,
+        ownerName: users.name,
+        ownerDisplayName: users.displayName,
+        level: levelSql(caller),
+        shareRole: mergedShareRoleSql(email),
+        commenterPath: commenterPathSql(email),
+        sealed: sealedSql(),
+        shareCount: shareCountSql,
+        // The joined space, for `space` and `can` (withSpace).
+        space: spaceCols(caller),
+        // A page found by meaning shows its opening: it has no matching words.
+        sb: m ? snip(3) : filters.only ? pageOpeningSql() : sql<string>`''`,
+        sd: m ? snip(2) : sql<string>`''`,
+        st: m ? snip(1) : sql<string>`''`,
+        vector: filters.only ? pageVectorSql() : sql<string | null>`null`,
+      },
+    )
     .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
@@ -650,13 +652,14 @@ export function searchQuery(
       ),
     )
     .$dynamic();
-  const query = m
-    ? base.innerJoin(
-        artifactSearch,
-        sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
-      )
-    : project
-      ? base.innerJoin(project.table, project.on)
+  // With `project`, the other table's join stands where the words' would.
+  const query =
+    m || project
+      ? base.innerJoin(
+          (project?.table as unknown as typeof artifactSearch) ??
+            artifactSearch,
+          project?.on ?? sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
+        )
       : base;
   return query
     .where(
