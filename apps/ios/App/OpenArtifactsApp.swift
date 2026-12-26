@@ -33,6 +33,13 @@ enum LaunchOptions {
     false
     #endif
   }
+  static var resetCaptureDefaults: Bool {
+    #if DEBUG
+    UserDefaults.standard.bool(forKey: "OAResetCaptureDefaults")
+    #else
+    false
+    #endif
+  }
 
   #if DEBUG
   static let allowDevHTTP = true
@@ -71,6 +78,9 @@ struct OpenArtifactsApp: App {
     let appearance = AppearanceStore.shared
     if LaunchOptions.resetAppearance {
       appearance.selection = .system
+    }
+    if LaunchOptions.resetCaptureDefaults {
+      CaptureDefaultsStore().clearAll()
     }
     _appearance = State(initialValue: appearance)
     let router = AppRouter()

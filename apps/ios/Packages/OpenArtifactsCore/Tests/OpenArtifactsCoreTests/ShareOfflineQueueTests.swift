@@ -182,6 +182,12 @@ struct ShareCapturesDefaultTests {
     #expect(fourthShare.defaultFolder?.id == "f-cap")
     #expect(fourthShare.folder?.id == "f-cap")
     #expect(fourthShare.isDefaultFolderSelected)
+
+    // 5. clearAll removes persisted defaults across store instances.
+    reloadedStore.setDefaultFolder(.folder(board.id), forOrigin: ws.address.origin)
+    #expect(CaptureDefaultsStore(suiteName: suite).defaultFolder(forOrigin: ws.address.origin) == .folder(board.id))
+    reloadedStore.clearAll()
+    #expect(CaptureDefaultsStore(suiteName: suite).defaultFolder(forOrigin: ws.address.origin) == nil)
   }
 }
 

@@ -22,7 +22,12 @@ public struct CaptureDefaultsStore: Sendable {
   }
 
   private var defaults: UserDefaults {
-    suiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+    guard let suiteName else { return .standard }
+    if suiteName == AppGroup.identifier,
+       FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.identifier) == nil {
+      return .standard
+    }
+    return UserDefaults(suiteName: suiteName) ?? .standard
   }
 
   public func defaultFolder(forOrigin origin: String) -> CaptureDefaultFolder? {
@@ -41,6 +46,10 @@ public struct CaptureDefaultsStore: Sendable {
     } else if let data = try? JSONEncoder().encode(map) {
       defaults.set(data, forKey: key)
     }
+  }
+
+  public func clearAll() {
+    defaults.removeObject(forKey: key)
   }
 
   private func loadMap() -> [String: CaptureDefaultFolder] {

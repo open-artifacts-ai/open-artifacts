@@ -469,9 +469,6 @@ final class ShareModel {
 
     let failed = screen == "share-dest-error"
     let offlineSave = screen == "share-offline-save"
-    if UserDefaults.standard.bool(forKey: "OAResetCaptureDefaults") {
-      m.captureDefaults.setDefaultFolder(nil, forOrigin: ws.address.origin)
-    }
     let savedDefault = m.captureDefaults.defaultFolder(forOrigin: ws.address.origin)
     m.fixture = DemoFixture(
       folders: [captures, research, board],
