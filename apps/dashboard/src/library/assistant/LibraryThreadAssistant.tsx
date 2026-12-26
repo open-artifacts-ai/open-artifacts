@@ -454,10 +454,14 @@ function LibraryThreadAssistantInner({
 
   /** Track a best-effort server stop + refresh so Retry / new sends wait for it first. */
   const runTrackedAutoStop = useCallback(
-    (afterRefresh?: (freshEntries: readonly LibraryThreadEntry[]) => void) => {
-      const reqScope = currentScopeRef.current;
-      const reqGen = currentLibraryThreadCacheGeneration();
-      const reqEpoch = requestEpochRef.current;
+    (
+      afterRefresh?: (freshEntries: readonly LibraryThreadEntry[]) => void,
+      guard?: { scope: string | null; gen: number; epoch: number },
+    ) => {
+      const reqScope = guard ? guard.scope : currentScopeRef.current;
+      const reqGen = guard ? guard.gen : currentLibraryThreadCacheGeneration();
+      const reqEpoch = guard ? guard.epoch : requestEpochRef.current;
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return Promise.resolve();
       const prev = stopPromiseRef.current;
       setAutoStoppingCount((c) => c + 1);
       const task = (async () => {
@@ -472,7 +476,7 @@ function LibraryThreadAssistantInner({
             ?.entries ?? [];
         afterRefresh?.(latest);
       })().finally(() => {
-        if (mountedRef.current) {
+        if (!isStaleRequest(reqScope, reqGen, reqEpoch)) {
           setAutoStoppingCount((c) => Math.max(0, c - 1));
         }
         if (stopPromiseRef.current === task) {
@@ -755,11 +759,13 @@ function LibraryThreadAssistantInner({
         setFailedNotice(key);
       }
     } finally {
-      if (opts.isRetry) {
-        retryInFlightRef.current = false;
-        if (mountedRef.current) setRetryInFlight(false);
+      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) {
+        if (opts.isRetry) {
+          retryInFlightRef.current = false;
+          setRetryInFlight(false);
+        }
+        spent();
       }
-      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) spent();
     }
   };
 
@@ -1180,10 +1186,15 @@ function LibraryThreadAssistantInner({
 
   useEffect(() => {
     if (!progressSignature) return;
+    const timerScope = scopeKey;
+    const timerGen = currentLibraryThreadCacheGeneration();
+    const timerEpoch = requestEpochRef.current;
+    const guard = { scope: timerScope, gen: timerGen, epoch: timerEpoch };
     const timer = setTimeout(() => {
+      if (isStaleRequest(timerScope, timerGen, timerEpoch)) return;
       if (activeServerTargetId === "__fallback__") {
         setFallbackStalled(true);
-        void runTrackedAutoStop();
+        void runTrackedAutoStop(undefined, guard);
         return;
       }
       if (activeServerTargetId) {
@@ -1193,7 +1204,7 @@ function LibraryThreadAssistantInner({
           return next;
         });
         setStalledEntryId(activeServerTargetId);
-        void runTrackedAutoStop();
+        void runTrackedAutoStop(undefined, guard);
         return;
       }
       const stalledKeys = confirmedOutgoingKeysRef.current;
@@ -1220,7 +1231,7 @@ function LibraryThreadAssistantInner({
               keySet.has(m.key) ? { ...m, reconciling: false } : m,
             ),
           );
-        });
+        }, guard);
       }
     }, stallTimeoutMs);
     return () => clearTimeout(timer);
@@ -1228,6 +1239,8 @@ function LibraryThreadAssistantInner({
     progressSignature,
     activeServerTargetId,
     stallTimeoutMs,
+    scopeKey,
+    isStaleRequest,
     runTrackedAutoStop,
   ]);
 
