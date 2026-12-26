@@ -6,6 +6,7 @@ import { type LibraryThread, R } from "@oa/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-stub.js";
 import { app } from "../../src/app.js";
+import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
 import { api, deferred } from "../helpers.js";
 import {
@@ -152,6 +153,46 @@ it("sends from a turn and takes the reply into the same conversation", async () 
     role: "agent",
     body: "Yes, final.",
   });
+});
+
+it("takes a reply that arrives before the send has returned", async () => {
+  const s = await scene();
+  const send = BusHub.prototype.assistantSendMessage;
+  let admitted: unknown;
+  vi.spyOn(BusHub.prototype, "assistantSendMessage").mockImplementation(
+    async function (this: BusHub, ...args) {
+      const result = await send.apply(this, args);
+      admitted = await assistant(e, s.userId).receiveBusMessage(s.userId, {
+        from: "Design",
+        senderId: "fast",
+        namespace: "project",
+        text: "Instantly.",
+        chainId: args[2],
+        hop: 2,
+      });
+      return result;
+    },
+  );
+  const sent = await s.call(R.assistantThreadMessages, "POST", {
+    prompt: "Status?",
+    to: { name: "Design" },
+  });
+  expect(sent.status).toBe(202);
+  expect(admitted).toBe("accepted");
+  const t = await s.thread();
+  expect(t.entries.map((x) => x.body)).toEqual(["Status?", "Instantly."]);
+  expect(t.pending).toEqual([]);
+});
+
+it("leaves nothing behind when the agent cannot be reached", async () => {
+  const s = await scene();
+  const sent = await s.call(R.assistantThreadMessages, "POST", {
+    prompt: "Status?",
+    to: { name: "Nobody" },
+  });
+  expect(sent.status).toBe(409);
+  expect((await s.thread()).entries).toEqual([]);
+  expect((await s.thread()).pending).toEqual([]);
 });
 
 it("refuses a reply after the conversation was erased, or with the flag off", async () => {

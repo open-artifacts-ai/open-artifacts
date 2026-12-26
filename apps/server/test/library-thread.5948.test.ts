@@ -452,6 +452,98 @@ describe.each([
   const count = (inputs: string[]) =>
     inputs.filter((i) => i.includes(SECRET)).length;
 
+  it("treats live support impersonation as a second reader past the grant's expiry", async () => {
+    const who = await person();
+    const page = await publish(who);
+    const now = Date.now();
+    await env.DB.prepare(
+      `insert into support_access_grants (id, user_id, status, created_at, expires_at, impersonation_expires_at)
+       values (?, ?, 'live', ?, ?, ?)`,
+    )
+      .bind(newId(), who.userId, now - 120_000, now - 60_000, now + 60_000)
+      .run();
+    expect(await pageIsMineAlone(env as Env, who.userId, page)).toBe(false);
+  });
+
+  it("does not resurrect a summary erased while it was being written", async () => {
+    const who = await person();
+    setLibraryThreadBudget({ tokens: 40, keep: 2 });
+    await say(who, `first ${"alpha ".repeat(60)}`, "one");
+    const gate = deferred<void>();
+    const summarizing = deferred<void>();
+    let calls = 0;
+    const m = model(["two", "STALE-SUMMARY", "fresh"], async () => {
+      if (++calls !== 2) return;
+      summarizing.resolve();
+      await gate.promise;
+    });
+    const e = envWith(m.AI);
+    await start(e, who, "second");
+    await summarizing.promise;
+    await json(await call(e, who, R.assistantThread, "DELETE"));
+    setLibraryThreadBudget();
+    await start(quiet(), who, "after erase");
+    gate.resolve();
+    await settle();
+    const t = await thread(e, who);
+    expect(t.summarized).toBe(false);
+    expect(t.entries.map((x) => x.body)).toContain("after erase");
+  });
+
+  it("does not summarize after Stop", async () => {
+    const who = await person();
+    await say(who, "one", "ok");
+    setLibraryThreadBudget({ tokens: 1, keep: 1 });
+    const gate = deferred<void>();
+    const asked = deferred<void>();
+    const m = model(["late"], () => {
+      asked.resolve();
+      return gate.promise;
+    });
+    const e = envWith(m.AI);
+    await start(e, who, "two");
+    await asked.promise;
+    await json(await call(e, who, R.assistantThreadStop, "POST", {}));
+    gate.resolve();
+    await settle();
+    expect(m.inputs).toHaveLength(1);
+  });
+
+  it("names searches and reads in steps, and hides a page that is gone", async () => {
+    const who = await person();
+    const page = await publish(who, { title: "Pricing-Notes" });
+    const { e } = await say(
+      who,
+      "find pricing",
+      [{ name: "search_artifacts", args: { q: "pricing" } }],
+      [{ name: "get_artifact", args: { id: page } }],
+      "Found it.",
+    );
+    const steps = async () =>
+      (await thread(e, who)).entries.at(-1)?.steps ?? [];
+    expect(await steps()).toEqual(["Searched “pricing”", "Read Pricing-Notes"]);
+    expect((await call(e, who, `/api/v1/artifacts/${page}`, "DELETE")).ok).toBe(
+      true,
+    );
+    expect(JSON.stringify(await steps())).not.toContain("Pricing-Notes");
+  });
+
+  it("reports the latest status on an earlier page of history", async () => {
+    const who = await person();
+    const { e } = await say(who, "one", "ok");
+    await send(e, who, "two");
+    await settle();
+    const older = await json<LibraryThread>(
+      await call(e, who, `${R.assistantThread}?before=2`),
+    );
+    expect(older.entries.map((x) => x.body)).toEqual(["one"]);
+    expect([older.status, older.unread, older.empty]).toEqual([
+      "answered",
+      true,
+      false,
+    ]);
+  });
+
   it("gives the conversation to a mention on the member's own private page", async () => {
     const who = await secretive();
     const inputs = await mention(who, await publish(who));

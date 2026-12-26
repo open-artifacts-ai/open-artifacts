@@ -51,7 +51,6 @@ import {
   listThread,
 } from "../services/comments.js";
 import { editDoc } from "../services/doc-edit.js";
-import { recordSend } from "../services/library-thread.js";
 import {
   loadMemory,
   memoryRead,
@@ -882,19 +881,12 @@ export async function executeHostedAiTool(
             ctx.user.id,
             input,
             artifactId && threadId ? { artifactId, threadId } : undefined,
-            !!library,
+            library,
           );
           if (!result) return unavailable;
           if (!result.ok) return { ok: false, output: { ...result } };
           bus.sent++;
-          const { chain_id, ...receipt } = result;
-          if (library)
-            await recordSend(ctx.env, ctx.user.id, {
-              chainId: chain_id ?? "",
-              messageSeq: library.messageSeq,
-              agent: result.to,
-              state: result.state,
-            });
+          const receipt = result;
           return {
             ok: true,
             output:

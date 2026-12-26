@@ -88,6 +88,23 @@ async function sourcesFor(who: Who, ids: readonly string[]) {
   return out;
 }
 
+async function stepLines(who: Who, steps: readonly db.ThreadStep[]) {
+  const out: string[] = [];
+  for (const step of steps) {
+    if (typeof step === "string") {
+      out.push(step);
+      continue;
+    }
+    const [page] = await sourcesFor(who, [step.read]);
+    out.push(
+      page && "id" in page
+        ? `Read ${page.title}`
+        : "Read a page that is no longer available",
+    );
+  }
+  return out;
+}
+
 export async function readLibraryThread(
   who: Who & { before?: number },
 ): Promise<LibraryThread> {
@@ -118,7 +135,9 @@ export async function readLibraryThread(
       ...(meta.sources?.length
         ? { sources: await sourcesFor(who, meta.sources) }
         : {}),
-      ...(meta.steps?.length ? { steps: meta.steps } : {}),
+      ...(meta.steps?.length
+        ? { steps: await stepLines(who, meta.steps) }
+        : {}),
       ...(meta.pageId ? { saveable: true } : {}),
       ...(meta.agent ? { agent: meta.agent } : {}),
       ...(to.length ? { sentTo: to } : {}),
@@ -127,9 +146,13 @@ export async function readLibraryThread(
         : {}),
     });
   }
-  const last = [...rows].reverse().find((r) => r.author === "user" && r.status);
+  // Status, unread and empty describe the conversation, not the page asked for.
+  const latest = who.before ? await db.entries(env, user.id, PAGE_SIZE) : rows;
+  const last = [...latest]
+    .reverse()
+    .find((r) => r.author === "user" && r.status);
   const running = row?.run_id
-    ? rows.find((r) => r.seq === row.run_seq)
+    ? latest.find((r) => r.seq === row.run_seq)
     : undefined;
   const status: LibraryThreadStatus = row?.run_id
     ? running?.status === "delivered"
@@ -140,14 +163,16 @@ export async function readLibraryThread(
         last?.status === "failed"
       ? last.status
       : "idle";
-  const newest = rows.at(-1);
+  const newest = latest.at(-1);
   return {
     status,
     entries: out,
     hasEarlier,
     summarized: !!row?.summary,
     draft: row?.draft_json ? JSON.parse(row.draft_json) : null,
-    steps: row?.steps_json ? JSON.parse(row.steps_json) : [],
+    steps: row?.steps_json
+      ? await stepLines(who, JSON.parse(row.steps_json))
+      : [],
     pending: sent
       .filter((s) => !s.answered_at && Date.now() - s.created_at < 60 * 60_000)
       .map((s) => ({
@@ -156,7 +181,7 @@ export async function readLibraryThread(
       })),
     unread:
       !!newest && newest.author !== "user" && newest.seq > (row?.read_seq ?? 0),
-    empty: rows.length === 0 && !row?.summary && !row?.draft_json,
+    empty: latest.length === 0 && !row?.summary && !row?.draft_json,
   };
 }
 
@@ -221,25 +246,25 @@ async function sendToAgent(
   );
   if (!env.ASSISTANT_AGENT || !busOn(env)) throw unavailable;
   await db.ensureThread(env, user.id);
-  const result = await assistant(env, user.id).sendBusMessage(
-    user.id,
-    { to: to.name, to_namespace: to.namespace, text: input.prompt },
-    undefined,
-    true,
-  );
-  if (!result?.ok) throw unavailable;
   const seq = await db.appendEntry(env, user.id, {
     id,
     author: "user",
     body: input.prompt,
     status: "sent",
   });
-  await db.recordSend(env, user.id, {
-    chainId: result.chain_id ?? "",
-    messageSeq: seq,
-    agent: result.to,
-    state: result.state,
-  });
+  let sent = false;
+  try {
+    const result = await assistant(env, user.id).sendBusMessage(
+      user.id,
+      { to: to.name, to_namespace: to.namespace, text: input.prompt },
+      undefined,
+      { messageSeq: seq },
+    );
+    sent = !!result?.ok;
+  } finally {
+    if (!sent) await db.dropEntry(env, user.id, id);
+  }
+  if (!sent) throw unavailable;
   return { id, status: "sent" };
 }
 
@@ -363,6 +388,8 @@ export async function runLibraryTurn(
   if (!message) return;
   const who = { env, user, caller };
   const meta = db.metaOf(message);
+  // False once Stop or Erase took the run: then nothing more happens.
+  let finished = false;
   try {
     const { docs } = await libraryAvailability(who);
     const formats: LibraryDraftFormat[] = [
@@ -371,8 +398,6 @@ export async function runLibraryTurn(
       "slides",
     ];
     const format = meta.format as LibraryDraftFormat | undefined;
-    const searched: string[] = [];
-    const read: string[] = [];
     const turn = await runHostedAiTurn({
       env,
       user,
@@ -385,15 +410,12 @@ export async function runLibraryTurn(
       libraryThread: { messageSeq: message.seq },
       cancelled: async () => !(await db.runIsCurrent(env, userId, runId)),
       onToolStep: async (name, args) => {
-        let step: string | null = null;
-        if (name === "search_artifacts" && typeof args.query === "string") {
-          searched.push(args.query);
-          step = `Searched “${args.query.slice(0, 60)}”`;
-        } else if (name === "get_artifact" && typeof args.id === "string") {
-          read.push(args.id);
-          const [source] = await sourcesFor(who, [args.id]);
-          if (source && "id" in source) step = `Read ${source.title}`;
-        }
+        const step =
+          name === "search_artifacts" && typeof args.q === "string"
+            ? `Searched “${args.q.slice(0, 60)}”`
+            : name === "get_artifact" && typeof args.id === "string"
+              ? { read: args.id }
+              : null;
         if (step) await db.addStep(env, userId, runId, step);
       },
       maxToolCalls: SYNC_HTTP_MAX_TOOL_CALLS,
@@ -421,7 +443,7 @@ export async function runLibraryTurn(
       throw new ApiError("ai_unavailable", "Assistant couldn’t finish.");
     const steps = (await db.threadRow(env, userId))?.steps_json;
     const previous = (await db.threadRow(env, userId))?.draft_json;
-    await db.finishRun(env, userId, runId, {
+    finished = await db.finishRun(env, userId, runId, {
       status: "answered",
       ...(preview
         ? {
@@ -445,11 +467,12 @@ export async function runLibraryTurn(
       },
     });
   } catch (err) {
+    if (!(await db.runIsCurrent(env, userId, runId))) return;
     logWarn(
       "library_thread_turn_failed",
       err instanceof Error ? err.name : "unknown",
     );
-    await db.finishRun(env, userId, runId, {
+    finished = await db.finishRun(env, userId, runId, {
       status: "failed",
       error:
         err instanceof ApiError &&
@@ -460,6 +483,7 @@ export async function runLibraryTurn(
           : "Assistant couldn’t finish. Your message is kept.",
     });
   }
+  if (!finished || !(await libraryThreadOn(env, user))) return;
   await compactLibraryThread(env, userId).catch((err) =>
     logWarn(
       "library_thread_compact_failed",
@@ -487,7 +511,8 @@ function draftRow(
  */
 export async function compactLibraryThread(env: Env, userId: string) {
   const auth = await mintHostedAiJobCaller(env, userId);
-  if (!auth) return;
+  if (!auth || !isEligibleForHostedAi(env, auth.user)) return;
+  if (!(await libraryThreadOn(env, auth.user))) return;
   const row = await db.threadRow(env, userId);
   if (!row) return;
   const rows = (
@@ -532,7 +557,7 @@ export async function compactLibraryThread(env: Env, userId: string) {
     userId,
     turn.reply.slice(0, 6_000),
     row.summary_through,
-    old[old.length - 1].seq,
+    old[old.length - 1],
   );
 }
 

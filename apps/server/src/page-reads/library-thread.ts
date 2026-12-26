@@ -31,7 +31,10 @@ export async function pageIsMineAlone(
         and not exists (select 1 from signature_requests q where q.artifact_id = a.id)
         and not exists (select 1 from xshare_out x where x.artifact = a.id and x.event = 'grant')
         and not exists (select 1 from support_access_grants g
-          where g.user_id = ?2 and g.status in ('active','live') and g.expires_at > ?3)`,
+          where g.user_id = ?2 and (
+            (g.status = 'active' and g.revoked_at is null and g.expires_at > ?3)
+            or (g.status = 'live' and g.impersonation_ended_at is null
+              and g.impersonation_expires_at > ?3)))`,
   )
     .bind(artifactId, userId, Date.now())
     .first();

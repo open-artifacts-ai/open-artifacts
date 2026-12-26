@@ -281,6 +281,7 @@ function staysOnPage(
 ) {
   return (
     PAGE_WRITES.has(name) &&
+    typeof artifactId === "string" &&
     args.id === artifactId &&
     ["mentions", "ask", "visibility", "spaceId", "folderId"].every(
       (k) => args[k] === undefined,

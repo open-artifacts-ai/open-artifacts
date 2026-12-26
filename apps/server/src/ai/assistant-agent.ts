@@ -23,7 +23,12 @@ import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { busOn } from "../services/bus.js";
-import { takeReply } from "../services/library-thread.js";
+import {
+  dropSend,
+  recordSend,
+  settleSend,
+  takeReply,
+} from "../services/library-thread.js";
 import type { SliceArgs } from "../services/text-window.js";
 import {
   BUS_ACK,
@@ -540,8 +545,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     userId: string,
     input: BusSend,
     thread?: Thread,
-    library = false,
-  ): Promise<(BusReceipt & { chain_id?: string }) | null> {
+    /** #5948: the Library message this send belongs to. */
+    library?: { messageSeq: number },
+  ): Promise<BusReceipt | null> {
     const hub = this.#memberBus(userId);
     if (!hub || !BusSend.safeParse(input).success) return null;
     // Install correlation before delivery. A fast peer can answer before
@@ -555,7 +561,16 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         { ...origin, chainId, peer: input.to, at },
       ]);
     }
-    const clearOrigin = () => {
+    // The row a reply is filed under exists before the agent can answer.
+    if (library)
+      await recordSend(this.env, userId, {
+        chainId,
+        messageSeq: library.messageSeq,
+        agent: input.to,
+        state: "queued",
+      });
+    const clearOrigin = async () => {
+      if (library) await dropSend(this.env, userId, chainId);
       if (origin)
         this.#kv.put(
           BUS_ORIGINS,
@@ -571,7 +586,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         thread?.threadId,
       );
       if (!result.ok) {
-        clearOrigin();
+        await clearOrigin();
         return { ...result };
       }
       const { replaced, ...receipt } = result;
@@ -582,9 +597,14 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           this.#origins(Date.now()).filter((o) => !ids.has(o.chainId)),
         );
       }
-      return library ? { ...receipt, chain_id: chainId } : receipt;
+      if (library)
+        await settleSend(this.env, userId, chainId, {
+          agent: receipt.to,
+          state: receipt.state,
+        });
+      return receipt;
     } catch (error) {
-      clearOrigin();
+      await clearOrigin();
       throw error;
     }
   }

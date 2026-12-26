@@ -347,6 +347,8 @@ export async function runHostedAiAsk(args: {
     (c) => c.artifactId === artifact.id && c.threadId === threadId,
   );
   let replyCommentId = postedInThread?.commentId;
+  // Checked once, right before anything is posted or returned.
+  const replyText = await replyFor(library, turn.reply);
   if (!replyCommentId) {
     const agentAttr = hostedAiAgentAttr(turn.model);
     const agentWho: CommentWho = {
@@ -364,7 +366,7 @@ export async function runHostedAiAsk(args: {
       threadId,
       agentWho,
       agentViewer,
-      clipCommentBody(await replyFor(library, turn.reply)),
+      clipCommentBody(replyText),
       {},
       { moderator, after },
     );
@@ -374,7 +376,7 @@ export async function runHostedAiAsk(args: {
   return {
     threadId,
     ...(replyCommentId ? { commentId: replyCommentId } : {}),
-    reply: await replyFor(library, turn.reply),
+    reply: replyText,
     model: turn.model,
     attribution: turn.attribution,
     steps: turn.steps,

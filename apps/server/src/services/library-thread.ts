@@ -26,9 +26,12 @@ export type EntryStatus =
   | "failed"
   | "sent";
 
+/** A read keeps the page id only, so its title is checked on every read. */
+export type ThreadStep = string | { read: string };
+
 export type EntryMeta = {
   sources?: string[];
-  steps?: string[];
+  steps?: ThreadStep[];
   /** The page id `promote` will use for this answer. */
   pageId?: string;
   error?: string;
@@ -170,15 +173,15 @@ export async function addStep(
   env: Env,
   userId: string,
   runId: string,
-  step: string,
+  step: ThreadStep,
 ) {
   await env.DB.prepare(
     `update assistant_threads
-        set steps_json = json_insert(coalesce(steps_json, '[]'), '$[#]', ?3)
+        set steps_json = json_insert(coalesce(steps_json, '[]'), '$[#]', json(?3))
       where user_id = ?1 and run_id = ?2
         and json_array_length(coalesce(steps_json, '[]')) < 20`,
   )
-    .bind(userId, runId, step)
+    .bind(userId, runId, JSON.stringify(step))
     .run();
 }
 
@@ -276,12 +279,17 @@ export async function setSummary(
   userId: string,
   summary: string,
   from: number,
-  through: number,
+  last: { seq: number; id: string },
 ) {
+  // The id proves these are still the entries summarized: after an erase the
+  // same numbers belong to a new conversation.
   await env.DB.prepare(
-    "update assistant_threads set summary = ?, summary_through = ? where user_id = ? and summary_through = ?",
+    `update assistant_threads set summary = ?1, summary_through = ?2
+      where user_id = ?3 and summary_through = ?4
+        and exists (select 1 from assistant_thread_messages m
+          where m.user_id = ?3 and m.seq = ?2 and m.id = ?5)`,
   )
-    .bind(summary, through, userId, from)
+    .bind(summary, last.seq, userId, from, last.id)
     .run();
 }
 
@@ -315,6 +323,35 @@ export async function setMeta(
     .run();
 }
 
+export async function settleSend(
+  env: Env,
+  userId: string,
+  chainId: string,
+  sent: { agent: string; state: string },
+) {
+  await env.DB.prepare(
+    "update assistant_thread_sends set agent = ?, state = ? where user_id = ? and chain_id = ?",
+  )
+    .bind(sent.agent, sent.state, userId, chainId)
+    .run();
+}
+
+export async function dropSend(env: Env, userId: string, chainId: string) {
+  await env.DB.prepare(
+    "delete from assistant_thread_sends where user_id = ? and chain_id = ?",
+  )
+    .bind(userId, chainId)
+    .run();
+}
+
+export async function dropEntry(env: Env, userId: string, id: string) {
+  await env.DB.prepare(
+    "delete from assistant_thread_messages where user_id = ? and id = ?",
+  )
+    .bind(userId, id)
+    .run();
+}
+
 /** The return address of one message passed to an agent. */
 export async function recordSend(
   env: Env,
@@ -324,7 +361,9 @@ export async function recordSend(
   await env.DB.prepare(
     `insert or ignore into assistant_thread_sends
        (user_id, chain_id, message_seq, agent, state, created_at)
-     values (?, ?, ?, ?, ?, ?)`,
+     select ?1, ?2, ?3, ?4, ?5, ?6
+      where exists (select 1 from assistant_thread_messages
+        where user_id = ?1 and seq = ?3)`,
   )
     .bind(
       userId,

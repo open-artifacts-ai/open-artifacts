@@ -4256,7 +4256,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
         path: "",
         body: { draftId: SOME_ID, audience: "private" },
       }),
-      allow: code("not_found"),
+      allow: ok(201),
     },
   },
   "DELETE /api/v1/assistant/thread/draft": {
