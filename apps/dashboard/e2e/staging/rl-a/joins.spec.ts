@@ -112,7 +112,7 @@ async function askForCode(browser: Browser, address: string): Promise<Page> {
     page.getByRole("heading", { name: "Check your email" }),
   ).toBeVisible();
   await expect(
-    page.getByText(/can log in here, we sent it a code\./),
+    page.getByText(/can log in here, we sent it an? (?:\d+-digit )?code\./),
   ).toBeVisible();
   return page;
 }
