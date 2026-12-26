@@ -10,10 +10,17 @@ import {
   LIBRARY_WINDOW,
   type MatchKind,
 } from "../services/library-search.js";
-import { encodeOffset, MAX_OFFSET } from "../services/search.js";
+import {
+  encodeOffset,
+  MAX_OFFSET,
+  type SearchProjection,
+} from "../services/search.js";
+import type { PageDb } from "./db.js";
 import {
   type LibraryResults,
+  localMatches,
   matchedPagesSql,
+  type RowsQuery,
   readLibraryResults,
   saveLibraryResults,
   semanticPages,
@@ -68,7 +75,11 @@ type SearchRequest<T> = {
     offset: number,
     limit: number,
     only?: SQL,
-  ) => Promise<T[]>;
+    /** Another database to run the same statement on (#5706). */
+    db?: PageDb,
+    /** Candidate columns in place of the rows (#5706). */
+    project?: SearchProjection,
+  ) => RowsQuery<T>;
 };
 
 /**
@@ -197,8 +208,15 @@ async function librarySlice<T extends Row>(
   // Meaning first in line: its quota statement is one row, and the keyword
   // scan would hold it up on a database that runs one statement at a time.
   const [meaning, keyword] = await Promise.all([
-    semanticPages(env, who.user.id, text, (ids) =>
-      rows(null, 0, ids.length, matchedPagesSql(ids)),
+    semanticPages(
+      env,
+      who.user.id,
+      text,
+      (ids) => rows(null, 0, ids.length, matchedPagesSql(ids)),
+      {
+        localMatches: (vector, adapter) =>
+          localMatches(env, rows, vector, adapter),
+      },
     ),
     rows(m, 0, LIBRARY_WINDOW),
   ]);

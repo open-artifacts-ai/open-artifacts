@@ -335,7 +335,8 @@
     "0141_support_access.sql": "additive-reviewed",
     "0142_telemetry_errors.sql": "additive-reviewed",
     "0143_backfill_legacy_ask_effects.sql": "additive-verified",
-    "0144_backfill_notification_interrupt.sql": "non-additive"
+    "0144_backfill_notification_interrupt.sql": "non-additive",
+    "0145_library_local_vectors.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",

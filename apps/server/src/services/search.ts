@@ -569,6 +569,18 @@ export function pickSnippet(body: string, desc: string, title: string): string {
 }
 
 /**
+ * Columns of another table in place of the hit's, over exactly the pages the
+ * search would return: same joins, same WHERE. Only without words.
+ */
+export type SearchProjection = {
+  /** Typed `never` so the SELECT keeps the hit's row type; the caller casts. */
+  columns: never;
+  table: SQL;
+  on: SQL;
+  order: SQL;
+};
+
+/**
  * The search SELECT (exported for the EXPLAIN test): FTS MATCH `m` joined to
  * live, visible artifacts (in `spaceId` when given; from the caller's own
  * connection with `agentVia`, agentViaSql) with the caller's level per hit
@@ -593,35 +605,42 @@ export function searchQuery(
     excludeMemory?: boolean;
     /** #5705: only these pages, on top of every other filter. */
     only?: SQL;
+    /** #5706: other columns over the same pages, for Library ranking. */
+    project?: SearchProjection;
   } = {},
   designEnabled = true,
   nowMs = Date.now(),
+  /** The one whose database ranks and reads together (#5706). */
+  db: Pick<ReturnType<typeof getDb>, "select"> = getDb(env),
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
   // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
-  const base = getDb(env)
-    .select({
-      a: artifactColumns,
-      ownerEmail: users.email,
-      lastPub: lastPublisherSql,
-      ownerName: users.name,
-      ownerDisplayName: users.displayName,
-      level: levelSql(caller),
-      shareRole: mergedShareRoleSql(email),
-      commenterPath: commenterPathSql(email),
-      sealed: sealedSql(),
-      shareCount: shareCountSql,
-      // The joined space, for `space` and `can` (withSpace).
-      space: spaceCols(caller),
-      // A page found by meaning shows its opening: it has no matching words.
-      sb: m ? snip(3) : filters.only ? pageOpeningSql() : sql<string>`''`,
-      sd: m ? snip(2) : sql<string>`''`,
-      st: m ? snip(1) : sql<string>`''`,
-      vector: filters.only ? pageVectorSql() : sql<string | null>`null`,
-    })
+  const { project } = filters;
+  const base = db
+    .select(
+      project?.columns ?? {
+        a: artifactColumns,
+        ownerEmail: users.email,
+        lastPub: lastPublisherSql,
+        ownerName: users.name,
+        ownerDisplayName: users.displayName,
+        level: levelSql(caller),
+        shareRole: mergedShareRoleSql(email),
+        commenterPath: commenterPathSql(email),
+        sealed: sealedSql(),
+        shareCount: shareCountSql,
+        // The joined space, for `space` and `can` (withSpace).
+        space: spaceCols(caller),
+        // A page found by meaning shows its opening: it has no matching words.
+        sb: m ? snip(3) : filters.only ? pageOpeningSql() : sql<string>`''`,
+        sd: m ? snip(2) : sql<string>`''`,
+        st: m ? snip(1) : sql<string>`''`,
+        vector: filters.only ? pageVectorSql() : sql<string | null>`null`,
+      },
+    )
     .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
@@ -633,12 +652,15 @@ export function searchQuery(
       ),
     )
     .$dynamic();
-  const query = m
-    ? base.innerJoin(
-        artifactSearch,
-        sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
-      )
-    : base;
+  // With `project`, the other table's join stands where the words' would.
+  const query =
+    m || project
+      ? base.innerJoin(
+          (project?.table as unknown as typeof artifactSearch) ??
+            artifactSearch,
+          project?.on ?? sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
+        )
+      : base;
   return query
     .where(
       and(
@@ -663,13 +685,17 @@ export function searchQuery(
       ),
     )
     .orderBy(
-      ...(m && filters.sort !== "updated"
-        ? [
-            sql`bm25(${artifactSearch}, 0, 10, 5, 1) * (1.0 + 2.0 / (1.0 + MAX(0.0, (${nowMs} - ${sql.raw('"updated_at"')}) / 604800000.0)))`,
-          ]
-        : []),
-      desc(artifacts.updatedAt),
-      artifacts.id,
+      ...(project
+        ? [project.order]
+        : [
+            ...(m && filters.sort !== "updated"
+              ? [
+                  sql`bm25(${artifactSearch}, 0, 10, 5, 1) * (1.0 + 2.0 / (1.0 + MAX(0.0, (${nowMs} - ${sql.raw('"updated_at"')}) / 604800000.0)))`,
+                ]
+              : []),
+            desc(artifacts.updatedAt),
+            artifacts.id,
+          ]),
     )
     .limit(limit + 1)
     .offset(offset);
@@ -755,7 +781,7 @@ export async function search(
       filters.agent === undefined &&
       filters.asks === undefined &&
       !sealedFolder,
-    rows: (m, offset, limit, only) =>
+    rows: (m, offset, limit, only, db, project) =>
       searchQuery(
         env,
         caller,
@@ -764,8 +790,10 @@ export async function search(
         limit,
         spaceId,
         agentVia,
-        only ? { ...opts, only } : opts,
+        only ? { ...opts, only, project } : opts,
         designOn,
+        undefined,
+        db,
       ),
   });
   const page = slice.rows.map(({ r }) => r);

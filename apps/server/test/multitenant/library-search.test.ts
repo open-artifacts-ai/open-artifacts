@@ -77,6 +77,10 @@ it("keeps workspaces apart in one index, and the purge of one leaves the other",
   expect(await a.find("spice paprika")).toMatchObject([
     { id: "page", matchKind: "semantic" },
   ]);
+  expect(index.queries).toEqual([]);
+  // Without its local vector the workspace asks the shared index, as before.
+  await a.e.DB.prepare("update library_search_state set vector=null").run();
+  expect(await a.find("spice paprika")).toHaveLength(1);
   expect(index.queries.at(-1)).toMatchObject({
     namespace: "ilibrary000a",
     filter: { installId: "ilibrary000a", s: "lib" },

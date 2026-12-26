@@ -363,6 +363,16 @@ async function removeBatch(
  * One bounded batch per call, oldest checks first. A scoped erasure returns
  * false until the last ID is confirmed absent, including in-flight writes.
  */
+/** The columns of library_search_state that copy a page's vector (#5706). */
+export const NO_LIBRARY_COPY =
+  "vector=null, vector_model=null, vector_dims=null";
+/**
+ * A vector on its way out takes its copy with it now, whatever the Library
+ * flag says and before the index confirms: an erasure must not wait.
+ */
+const DROP_QUEUED_COPIES = `update library_search_state set ${NO_LIBRARY_COPY}
+  where vector is not null and active_id in (select vector_id from user_word_vector_deletes)`;
+
 export async function drainRecallDeletes(
   { DB, RECALL_INDEX: index }: Store,
   now = Date.now(),
@@ -386,6 +396,7 @@ export async function drainRecallDeletes(
         .bind(scope.member)
         .run();
     }
+    if (scope) await DB.prepare(DROP_QUEUED_COPIES).run();
     if (index) {
       const clock = Date.now();
       // Keep an idle cron (including a hosted install with recall disabled)
@@ -408,7 +419,7 @@ export async function drainRecallDeletes(
         ? [""]
         : [" and r.kind is not 'lib'", " and r.kind='lib'"];
       // page-read-ok: own-rows expiration of the indexed notes, no content
-      const [, , lease, , , removals] = await DB.batch<Pending>([
+      const [, , , lease, , , removals] = await DB.batch<Pending>([
         DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
           select r.vector_id from memory_meta m join recall_vectors r on m.artifact_id=r.artifact_id
           where m.expires_at<=? and not exists
@@ -417,6 +428,7 @@ export async function drainRecallDeletes(
         DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
           select vector_id from recall_vectors where lease_until<=? and lease like 'w:%'
           limit ${batch}`).bind(clock),
+        DB.prepare(DROP_QUEUED_COPIES),
         DB.prepare(`update recall_vectors set lease=?1,lease_until=?2,checked_at=?3,
           delete_at=case when lease like 'w:%' then ?3 else delete_at end
           where ${lanes
