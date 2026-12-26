@@ -724,6 +724,7 @@ struct ShareSheetView: View {
       }
     }
     .frame(minHeight: 44)
+    .debugShareHeaderProbe()
   }
 
   // MARK: - Form (Ready / Failed)
@@ -1469,6 +1470,7 @@ struct ShareSheetView: View {
           HStack(spacing: 8) {
             Button("Retry note") { Task { await model.retryNote() } }
               .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
+              .debugShareBottomActionProbe()
             Button("Skip & Done", action: model.close)
               .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
           }
@@ -1704,5 +1706,54 @@ private struct RowValue: View {
     .foregroundStyle(accent ? OA.accentFg : OA.text)
     .frame(minHeight: 44, alignment: .trailing)
     .contentShape(Rectangle())
+  }
+}
+
+#if DEBUG
+@MainActor
+@Observable
+final class ShareSheetLayoutProbe {
+  @ObservationIgnored var headerFrame: CGRect?
+  @ObservationIgnored var bottomActionFrame: CGRect?
+}
+
+private struct ShareSheetFrameProbeModifier: ViewModifier {
+  let update: @MainActor (ShareSheetLayoutProbe, CGRect) -> Void
+  @Environment(ShareSheetLayoutProbe.self) private var probe: ShareSheetLayoutProbe?
+
+  func body(content: Content) -> some View {
+    if let probe {
+      content.background {
+        GeometryReader { geo in
+          let rect = geo.frame(in: .global)
+          Color.clear
+            .onAppear { update(probe, rect) }
+            .onChange(of: rect) { _, newRect in update(probe, newRect) }
+        }
+      }
+    } else {
+      content
+    }
+  }
+}
+#endif
+
+private extension View {
+  @ViewBuilder
+  func debugShareHeaderProbe() -> some View {
+    #if DEBUG
+    modifier(ShareSheetFrameProbeModifier { $0.headerFrame = $1 })
+    #else
+    self
+    #endif
+  }
+
+  @ViewBuilder
+  func debugShareBottomActionProbe() -> some View {
+    #if DEBUG
+    modifier(ShareSheetFrameProbeModifier { $0.bottomActionFrame = $1 })
+    #else
+    self
+    #endif
   }
 }
