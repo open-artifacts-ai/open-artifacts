@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.670.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.669.0...v0.670.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 8 background remote sync polling and doc/bundle pull parity ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5956](https://github.com/open-artifacts-ai/open-artifacts/issues/5956)) ([9dd9cf7](https://github.com/open-artifacts-ai/open-artifacts/commit/9dd9cf7fdf39f402e398a2a52d5fc3b2282c2803))
+
 ## [0.669.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.668.0...v0.669.0) (2026-12-26)
 
 
