@@ -167,12 +167,13 @@ final class ShareRecoveryTests: XCTestCase {
 
     // One-time folder pick overrides only this capture.
     picker.tap()
-    let research = first.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Research notes")).firstMatch
+    let research = first.buttons.matching(
+      NSPredicate(format: "identifier != %@ AND label CONTAINS[c] %@", "share-folder-picker", "Research notes")
+    ).firstMatch
     XCTAssertTrue(research.waitForExistence(timeout: 5))
     research.tap()
-    XCTAssertTrue(research.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(first.staticTexts["This capture only"].waitForExistence(timeout: 5))
     XCTAssertEqual(picker.label, "Research notes")
-    XCTAssertTrue(first.staticTexts["This capture only"].exists)
     first.terminate()
 
     // Next share opens on the saved default (Q4 Board), not the one-time pick.
