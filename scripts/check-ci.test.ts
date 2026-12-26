@@ -3692,3 +3692,22 @@ describe("landing-only dispatch of release-please", () => {
     }
   });
 });
+
+describe("chrome-extension-release.yml (#5969)", () => {
+  const w = wf("chrome-extension-release.yml");
+  it("runs on a published release or a tagged dispatch, apart from deploys", () => {
+    expect(triggers(w).sort()).toEqual(["release", "workflow_dispatch"]);
+    expect(w.on.release.types).toEqual(["published"]);
+    expect(w.on.workflow_dispatch.inputs.tag.required).toBe(true);
+    expect(w.jobs.build.if).toContain("!github.event.release.prerelease");
+  });
+  it("lets only the upload job write, and it runs no repository code", () => {
+    expect(w.permissions).toEqual({});
+    expect(w.jobs.build.permissions).toEqual({ contents: "read" });
+    expect(w.jobs.upload.permissions).toEqual({ contents: "write" });
+    expect(JSON.stringify(w.jobs.upload)).not.toMatch(/checkout|pnpm|node /);
+    for (const job of Object.values(w.jobs))
+      for (const s of (job as { steps: { uses?: string }[] }).steps)
+        if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
+  });
+});

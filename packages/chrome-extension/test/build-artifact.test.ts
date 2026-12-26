@@ -1,9 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateRawSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { crc32, createBrandIconPng } from "../scripts/brand-icon.mjs";
+import { parseExtensionVersion } from "../scripts/version.mjs";
 
 const PKG_ROOT = join(import.meta.dirname, "..");
 
@@ -183,5 +185,89 @@ describe("official Open Artifacts brand mark PNGs & build artifact", () => {
     // Built background bundle should not contain unresolved workspace imports
     const bgCode = zipEntries.get("background.js")?.toString("utf8") ?? "";
     expect(bgCode).not.toContain("@oa/");
+  });
+
+  // In this file, not its own: every build rewrites dist/, so they run in turn.
+  const run = (args: string[], env: Record<string, string> = {}) =>
+    spawnSync(
+      process.execPath,
+      [join(PKG_ROOT, "scripts/build.mjs"), ...args],
+      {
+        cwd: PKG_ROOT,
+        encoding: "utf8",
+        env: { ...process.env, OA_EXTENSION_VERSION: "", ...env },
+      },
+    );
+  const zipPath = join(PKG_ROOT, "dist", "open-artifacts-chrome-extension.zip");
+  const zippedVersion = () =>
+    JSON.parse(
+      parseZipEntries(readFileSync(zipPath))
+        .get("manifest.json")
+        ?.toString("utf8") ?? "{}",
+    ).version;
+
+  it("stamps the version into the built manifest only", () => {
+    const source = join(PKG_ROOT, "public", "manifest.json");
+    const before = readFileSync(source);
+
+    expect(run(["--zip", "--version", "v0.672.0"]).status).toBe(0);
+    expect(zippedVersion()).toBe("0.672.0");
+    expect(run(["--zip"], { OA_EXTENSION_VERSION: "1.2.3.4" }).status).toBe(0);
+    expect(zippedVersion()).toBe("1.2.3.4");
+    expect(readFileSync(source).equals(before)).toBe(true);
+  });
+
+  it("writes a deterministic zip with a sha256sum -c line", () => {
+    const build = () => {
+      expect(run(["--zip", "--version", "0.672.0"]).status).toBe(0);
+      return {
+        zip: readFileSync(zipPath),
+        sum: readFileSync(`${zipPath}.sha256`, "utf8"),
+      };
+    };
+    const first = build();
+    const second = build();
+    expect(second.zip.equals(first.zip)).toBe(true);
+    const digest = createHash("sha256").update(first.zip).digest("hex");
+    expect(first.sum).toBe(`${digest}  open-artifacts-chrome-extension.zip\n`);
+    expect(second.sum).toBe(first.sum);
+  });
+
+  it("refuses a prerelease before touching dist", () => {
+    expect(run(["--zip", "--version", "0.672.0"]).status).toBe(0);
+    const bad = run(["--zip", "--version", "v0.673.0-alpha.1"]);
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain("Invalid Chrome extension version");
+    expect(zippedVersion()).toBe("0.672.0");
+  });
+});
+
+describe("parseExtensionVersion", () => {
+  it.each([
+    ["v0.672.0", "0.672.0"],
+    ["1", "1"],
+    ["65535.0.0.1", "65535.0.0.1"],
+  ])("accepts %s", (input, expected) => {
+    expect(parseExtensionVersion(input)).toBe(expected);
+  });
+
+  it.each([
+    "",
+    "v",
+    "vv1.0",
+    "0.0.0",
+    "1.0.0-alpha.1",
+    "1.0.0+build",
+    "v1.0.0-desktop",
+    "65536.0.0",
+    "1.2.3.4.5",
+    "01.2",
+    "1..2",
+    "1.x",
+    " 1.0",
+  ])("rejects %j", (input) => {
+    expect(() => parseExtensionVersion(input)).toThrow(
+      "Invalid Chrome extension version",
+    );
   });
 });
