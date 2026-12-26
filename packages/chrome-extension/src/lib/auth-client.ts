@@ -22,7 +22,7 @@ export async function getValidAuthClient(
 ): Promise<OaApiClient> {
   if (!instance.auth?.accessToken) {
     throw new Error(
-      "Not signed in to this instance. Open Extension Options to sign in.",
+      "Not signed in to this workspace. Open Extension settings to sign in.",
     );
   }
 

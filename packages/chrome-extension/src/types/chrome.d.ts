@@ -97,6 +97,16 @@ declare namespace chrome {
       remove(keys: string | string[]): Promise<void>;
     }
     const local: StorageArea;
+    const onChanged:
+      | {
+          addListener(
+            callback: (
+              changes: Record<string, unknown>,
+              areaName: string,
+            ) => void,
+          ): void;
+        }
+      | undefined;
   }
 
   namespace identity {

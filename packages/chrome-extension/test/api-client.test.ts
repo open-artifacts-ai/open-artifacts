@@ -252,7 +252,7 @@ describe("OaApiClient (PAT mode -> /api/v1/*)", () => {
         new Uint8Array([1, 2, 3]),
         "application/octet-stream",
       ),
-    ).rejects.toThrow(/outside configured instance origin/i);
+    ).rejects.toThrow(/outside configured workspace origin/i);
 
     await expect(
       crossOriginSigned.putSignedUpload(
@@ -317,7 +317,7 @@ describe("OaApiClient (PAT mode -> /api/v1/*)", () => {
           },
         ],
       }),
-    ).rejects.toThrow(/outside configured instance origin/i);
+    ).rejects.toThrow(/outside configured workspace origin/i);
   });
 
   it("filters out sealed folders and handles 404 when folders feature is off", async () => {
@@ -1141,7 +1141,7 @@ describe("file-capture helpers", () => {
       });
       await expect(offlineClient.getMe()).rejects.toMatchObject({
         kind: "network_error",
-        message: expect.stringMatching(/Could not reach/i),
+        message: expect.stringMatching(/Couldn't reach oa\.example\.com/i),
         cause: expect.any(TypeError),
       });
 

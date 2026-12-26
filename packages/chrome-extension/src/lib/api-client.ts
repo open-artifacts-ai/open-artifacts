@@ -160,6 +160,65 @@ async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
   ).join("");
 }
 
+const SECRET_TOKEN_RE =
+  /(?:authorization\s*:\s*)?(?:bearer\s+\S+|oa_pat_[A-Za-z0-9._-]+|oa_[A-Za-z0-9._-]{12,})/gi;
+
+export function redactSensitiveText(text: string): string {
+  return text.replace(SECRET_TOKEN_RE, "[redacted]");
+}
+
+function hostLabel(workspaceUrl?: string): string {
+  if (!workspaceUrl) return "";
+  try {
+    return new URL(workspaceUrl).host;
+  } catch {
+    return workspaceUrl;
+  }
+}
+
+/**
+ * Formats an error for visible extension UI banners without reflecting untrusted
+ * HTTP response bodies or accidental bearer tokens into the DOM.
+ */
+export function formatUserError(
+  err: unknown,
+  opts: { workspaceUrl?: string } = {},
+): string {
+  if (err instanceof OaApiError) {
+    const host = hostLabel(opts.workspaceUrl);
+    switch (err.kind) {
+      case "unauthorized":
+        return "Your session expired. Sign in again to keep saving.";
+      case "forbidden":
+        return "Access denied. Check your workspace permissions and try again.";
+      case "payload_too_large":
+        return "This content exceeds the workspace upload size limit.";
+      case "rate_limited":
+        return "Too many requests. Wait a moment and try again.";
+      case "server_error":
+        return host
+          ? `Couldn't reach ${host} (HTTP ${err.status}). Check your connection and try again.`
+          : `The workspace returned a server error (HTTP ${err.status}). Try again in a moment.`;
+      case "network_error":
+        return host
+          ? `Couldn't reach ${host}. Check your connection and try again.`
+          : redactSensitiveText(err.message);
+      case "permission_required":
+        return redactSensitiveText(err.message);
+      case "unexpected_redirect":
+        return "The workspace returned an unexpected redirect. Check the workspace address and try again.";
+      case "bad_request":
+        return `The workspace rejected this request (HTTP ${err.status}).`;
+      default:
+        return err.status > 0
+          ? `Request failed (HTTP ${err.status}). Try again.`
+          : "Request failed. Try again.";
+    }
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  return redactSensitiveText(raw);
+}
+
 /**
  * Extracts a human-readable error message from OA's `{ error: { code, message } }`
  * response shape, as well as plain `{ message }` / `{ error: string }` fallbacks.
@@ -176,15 +235,14 @@ export async function extractErrorMessage(res: Response): Promise<string> {
       typeof json.error.message === "string" &&
       json.error.message.trim()
     ) {
-      return json.error.code
-        ? `${json.error.code}: ${json.error.message.trim()}`
-        : json.error.message.trim();
+      const msg = redactSensitiveText(json.error.message.trim());
+      return json.error.code ? `${json.error.code}: ${msg}` : msg;
     }
     if (typeof json.message === "string" && json.message.trim()) {
-      return json.message.trim();
+      return redactSensitiveText(json.message.trim());
     }
     if (typeof json.error === "string" && json.error.trim()) {
-      return json.error.trim();
+      return redactSensitiveText(json.error.trim());
     }
   } catch {
     // Ignore non-JSON body
@@ -348,12 +406,12 @@ export async function toNetworkError(
   }
   if (!hasPermission) {
     return new OaApiError(
-      `Access to ${origin} is not granted yet. Allow site access when prompted or in Extension Options.`,
+      `Access to ${origin} is not granted yet. Allow site access when prompted or in Extension settings.`,
       { status: 0, kind: "permission_required", cause: err },
     );
   }
   return new OaApiError(
-    `Could not reach ${origin}. Check your network connection and workspace URL in Extension Options.`,
+    `Couldn't reach ${hostLabel(origin)}. Check your connection and try again.`,
     { status: 0, kind: "network_error", cause: err },
   );
 }
