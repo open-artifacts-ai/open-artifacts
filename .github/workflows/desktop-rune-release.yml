@@ -1,0 +1,322 @@
+name: Desktop Rune Release
+
+on:
+  push:
+    tags:
+      - "v*-rune"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.672.0-rune)"
+        type: string
+        required: true
+      prerelease:
+        description: "Publish as a GitHub prerelease"
+        type: boolean
+        default: true
+      dry_run:
+        description: "Build, package, and verify update feeds without publishing a GitHub Release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-rune-release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate tag & release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            release_tag="${INPUT_TAG}"
+            prerelease="${INPUT_PRERELEASE:-true}"
+            dry_run="${INPUT_DRY_RUN:-false}"
+          else
+            release_tag="${REF_NAME}"
+            prerelease="true"
+            dry_run="false"
+          fi
+
+          if [[ ! "${release_tag}" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))-rune$ ]]; then
+            echo "::error::Invalid Rune release tag '${release_tag}' (expected vX.Y.Z-rune with stable semver)"
+            exit 1
+          fi
+          release_version="${BASH_REMATCH[1]}"
+
+          if [[ "${prerelease}" != "true" && "${prerelease}" != "false" ]]; then
+            echo "::error::Invalid prerelease flag '${prerelease}'"
+            exit 1
+          fi
+          if [[ "${dry_run}" != "true" && "${dry_run}" != "false" ]]; then
+            echo "::error::Invalid dry_run flag '${dry_run}'"
+            exit 1
+          fi
+
+          {
+            echo "tag=${release_tag}"
+            echo "version=${release_version}"
+            echo "prerelease=${prerelease}"
+            echo "dry_run=${dry_run}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build & package (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            rust_target: aarch64-apple-darwin
+            artifact_name: rune-macos-arm64
+          - platform: macos
+            arch: x64
+            runner: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            artifact_name: rune-macos-x64
+          - platform: windows
+            arch: x64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            artifact_name: rune-windows-x64
+          - platform: linux
+            arch: x86_64
+            runner: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            artifact_name: rune-linux-x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust stable toolchain
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "${RUST_TARGET}"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            apps/desktop-rune/target/
+          key: ${{ runner.os }}-${{ matrix.arch }}-desktop-rune-release-${{ hashFiles('apps/desktop-rune/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.arch }}-desktop-rune-release-
+            ${{ runner.os }}-desktop-rune-
+
+      - name: Build release binary
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          cargo build \
+            --manifest-path apps/desktop-rune/Cargo.toml \
+            --release \
+            --features native-webview \
+            --target "${RUST_TARGET}" \
+            --bin open-artifacts-desktop
+
+      - name: Package macOS artifacts
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash apps/desktop-rune/scripts/package-macos.sh \
+            --arch "${ARCH}" \
+            --tag "${RELEASE_TAG}" \
+            --binary "apps/desktop-rune/target/${RUST_TARGET}/release/open-artifacts-desktop" \
+            --out-dir "dist/release"
+
+      - name: Package Windows artifacts
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          ./apps/desktop-rune/scripts/package-windows.ps1 `
+            -Arch "$env:ARCH" `
+            -Tag "$env:RELEASE_TAG" `
+            -Binary "apps/desktop-rune/target/$env:RUST_TARGET/release/open-artifacts-desktop.exe" `
+            -OutDir "dist/release"
+
+      - name: Package Linux artifacts
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash apps/desktop-rune/scripts/package-linux.sh \
+            --arch "${ARCH}" \
+            --tag "${RELEASE_TAG}" \
+            --binary "apps/desktop-rune/target/${RUST_TARGET}/release/open-artifacts-desktop" \
+            --out-dir "dist/release"
+
+      - name: Upload packaged platform artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            dist/release/Open-Artifacts-*.zip
+            dist/release/Open-Artifacts-*.dmg
+            dist/release/Open-Artifacts-*.tar.gz
+            dist/release/Open-Artifacts-*.tar.zst
+            dist/release/Open-Artifacts-*.AppImage
+            dist/release/Open-Artifacts-*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Generate update feeds & publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Download packaged release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: rune-*
+          merge-multiple: true
+          path: dist/release
+
+      - name: Generate latest*.yml update feeds and SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node apps/desktop-rune/scripts/generate-update-feed.mjs \
+            --tag "${RELEASE_TAG}" \
+            --artifacts-dir "dist/release" \
+            --out-dir "dist/release" \
+            --require-platforms mac,win,linux
+          (
+            cd dist/release
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Upload update feeds & checksums artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rune-release-feeds
+          path: |
+            dist/release/latest-mac.yml
+            dist/release/latest.yml
+            dist/release/latest-linux.yml
+            dist/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: needs.prepare.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(
+            dist/release/Open-Artifacts-*.zip
+            dist/release/Open-Artifacts-*.dmg
+            dist/release/Open-Artifacts-*.tar.gz
+            dist/release/Open-Artifacts-*.tar.zst
+            dist/release/Open-Artifacts-*.AppImage
+            dist/release/Open-Artifacts-*.sha256
+            dist/release/latest-mac.yml
+            dist/release/latest.yml
+            dist/release/latest-linux.yml
+            dist/release/SHA256SUMS.txt
+          )
+          if [[ "${#assets[@]}" -eq 0 ]]; then
+            echo "::error::No release assets found to publish"
+            exit 1
+          fi
+
+          title="Open Artifacts Desktop (Rune) ${RELEASE_VERSION}"
+          notes="Open Artifacts Desktop (Rune) release ${RELEASE_TAG} built from commit ${TARGET_SHA}."
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" --clobber "${assets[@]}"
+            edit_args=(release edit "${RELEASE_TAG}" --title "${title}" --notes "${notes}")
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              edit_args+=(--prerelease)
+            else
+              edit_args+=(--prerelease=false)
+            fi
+            gh "${edit_args[@]}"
+          else
+            create_args=(
+              release create "${RELEASE_TAG}"
+              --target "${TARGET_SHA}"
+              --title "${title}"
+              --notes "${notes}"
+            )
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              create_args+=(--prerelease)
+            fi
+            gh "${create_args[@]}" "${assets[@]}"
+          fi

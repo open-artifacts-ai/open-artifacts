@@ -106,6 +106,17 @@ Limits:
 - The six Settings tabs share one scrolling row; spacing follows `settings.css` and
   `instances.css` (Design check on PR #5950).
 
+## Phase 11: Release packaging & update feeds
+
+- **Cross-platform packagers (`apps/desktop-rune/scripts/`):**
+  - `package-macos.sh` (with `package-mac.sh` compat shim): builds `Open Artifacts.app` (`Contents/MacOS/open-artifacts-desktop`, `Contents/Info.plist` with `CFBundleURLTypes` for `open-artifacts://`, `LSMinimumSystemVersion` `13.0`, icon bundling, and optional `codesign` / `xcrun notarytool` hooks with ad-hoc unsigned fallback), emitting `Open-Artifacts-<version>-mac-<arch>.zip`, `.dmg` (when `hdiutil` is available on macOS), and `.sha256` sidecars.
+  - `package-windows.ps1` (with `package-win.ps1` compat shim): stages Windows portable bundles and per-user installer staging (`install-per-user.ps1`, `register-protocol.reg` with `REG_EXPAND_SZ`, `installer-manifest.json`, optional Authenticode signing hook), emitting `Open-Artifacts-<version>-win-<arch>.zip` + `.sha256`.
+  - `package-linux.sh`: builds a Linux AppDir (`AppRun`, `open-artifacts.desktop` with `MimeType=x-scheme-handler/open-artifacts;`, icon, `bundle-manifest.json`), deterministic `.tar.gz` (and `.tar.zst` when `zstd` is installed), plus `.AppImage` when `appimagetool` is present (falling back cleanly to `.tar.gz`).
+- **Update feed & checksum generator (`apps/desktop-rune/scripts/generate-update-feed.mjs`):**
+  - Pure Node (zero external dependencies) emitting exact block-style `latest-mac.yml`, `latest.yml`, and `latest-linux.yml` matching `src/updater.rs` and `rune-update`'s `ElectronYamlFeed` (standard base64 SHA-512, exact byte `size`, `version`, `path`, `releaseDate`) plus `SHA256SUMS.txt`. Rejects prerelease versions, path traversal, escaping symlinks, empty payloads, and corrupt `.sha256` sidecars.
+- **Release workflow (`.github/workflows/desktop-rune-release.yml`):**
+  - Runs on `v*-rune` tag pushes and manual `workflow_dispatch` (`tag`, `prerelease` default `true`, `dry_run` default `false`). Builds release `--features native-webview` binaries on `macos-15` (arm64), `macos-15-intel` (x64), `windows-latest` (x64), and `ubuntu-latest` (x64), generates `latest*.yml` + `SHA256SUMS.txt`, verifies checksums, and publishes a GitHub Release with `--prerelease` (by default) and `--clobber`.
+
 ## Commands
 
 ```bash
