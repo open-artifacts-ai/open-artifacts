@@ -1,0 +1,9 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (auth-v10-screens.5958.test.ts), dashboard unit tests (signin-v10-new-screens.5958.test.tsx), and Playwright E2E (signin-v10-new-screens.spec.ts) cover flag off and flag on for named workspace invites and full no-access screens.",
+  "changes": [
+    "add routes GET /auth/invite",
+    "add routes GET /auth/refused",
+    "add runtimeFlags auth.v10_screens"
+  ]
+}

@@ -267,6 +267,15 @@
   flex: 1;
   border-top: 1px solid color-mix(in srgb, var(--field) 40%, transparent);
 }
+/* #5958: the invite's second button sits right under the first. */
+.oa-auth form > .stack.next:first-child,
+.oa-auth form > .slot + .stack.next {
+  margin-top: 8px;
+}
+.oa-auth .fine b {
+  font-weight: 500;
+  color: var(--t1);
+}
 .oa-auth .or + .stack {
   margin-top: 0;
 }

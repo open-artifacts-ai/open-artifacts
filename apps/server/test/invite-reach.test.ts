@@ -196,7 +196,7 @@ describe("invite reachability (review item 11)", () => {
     expect((await invite(e, cookie, email)).status).toBe(409);
   });
 
-  it("re-invite email: at most one per address per 10 minutes; the refresh still happens", async () => {
+  it("re-invite email: at most one per address per 10 minutes; cooldown preserves the mailed issuance", async () => {
     const { e, sent } = install(direct, {});
     const cookie = await owner();
     const email = uniq("cool", "gmail.com");
@@ -208,9 +208,11 @@ describe("invite reachability (review item 11)", () => {
       )?.a as number;
     expect((await invite(e, cookie, email)).status).toBe(201);
     expect(sent).toHaveLength(1);
-    // Moments later: refreshed, not mailed.
+    // Moments later (within 10m cooldown): not mailed, and invited_at stays put
+    // so the link in the only delivered email remains valid (#5958).
+    const fiveMinAgo = Date.now() - 5 * 60_000;
     await env.DB.prepare("update users set invited_at = ? where email = ?")
-      .bind(Date.now() - 5 * 60_000, email)
+      .bind(fiveMinAgo, email)
       .run();
     const soon = await invite(e, cookie, email);
     expect(soon.status).toBe(200);
@@ -218,14 +220,15 @@ describe("invite reachability (review item 11)", () => {
       emailed: false,
     });
     expect(sent).toHaveLength(1);
-    expect(await invitedAt()).toBeGreaterThan(Date.now() - 60_000);
-    // After the window it mails again.
+    expect(await invitedAt()).toBe(fiveMinAgo);
+    // After the window it refreshes invited_at and mails again.
     await env.DB.prepare("update users set invited_at = ? where email = ?")
       .bind(Date.now() - 11 * 60_000, email)
       .run();
     const later = await invite(e, cookie, email);
     expect(later.status).toBe(200);
     expect(sent).toHaveLength(2);
+    expect(await invitedAt()).toBeGreaterThan(Date.now() - 60_000);
   });
 
   it("Access-only (self-host default): unchanged, any address, no flag", async () => {

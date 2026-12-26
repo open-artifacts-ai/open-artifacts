@@ -53,6 +53,7 @@ describe("runtime flag registry (#3947)", () => {
       "app.command_palette",
       "dashboard.auto_reload",
       "dashboard.sticky_top_bar",
+      "auth.v10_screens",
       "billing.referral_invites",
       "billing.grandfathered_pricing",
       "folders.project_links",

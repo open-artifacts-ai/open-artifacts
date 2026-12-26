@@ -194,7 +194,7 @@ function PresenterRoute() {
 
 /** `/sign-in`: the SPA owns the chooser and the code forms. */
 function SignInRoute() {
-  const { error, next, method, via, link, relay, dead } = useSearch({
+  const { error, next, method, via, link, relay, dead, invite } = useSearch({
     strict: false,
   }) as {
     error?: string;
@@ -204,9 +204,11 @@ function SignInRoute() {
     link?: string;
     relay?: string;
     dead?: string;
+    invite?: string;
   };
   return (
     <SignIn
+      invite={invite}
       dead={dead === "1"}
       error={error}
       next={next}
@@ -868,6 +870,8 @@ const routeTree = root.addChildren([
       const link = s.link === "1" || s.link === 1 ? "1" : undefined;
       // #3087: relay=1 (Apple Hide My Email private relay when codes are off).
       const relay = s.relay === "1" || s.relay === 1 ? "1" : undefined;
+      // #5958: the signed token from an invite email.
+      const invite = str(s.invite);
       // #3029: the dashboard's own redirect from a path it has no route for.
       const dead = s.dead === "1" || s.dead === 1 ? "1" : undefined;
       return {
@@ -878,6 +882,7 @@ const routeTree = root.addChildren([
         ...(via && { via }),
         ...(link && { link }),
         ...(relay && { relay }),
+        ...(invite && { invite }),
       };
     },
     component: SignInRoute,

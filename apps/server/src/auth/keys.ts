@@ -19,6 +19,10 @@ const KEY_OWNERS = {
   "oa:code-email": "session",
   // #2590 G2: the cookie that holds a Google account waiting for its code.
   "oa:glink-cookie": "session",
+  // #5958: the signed token in an invite email's link (display only).
+  "oa:invite-link": "session",
+  // #5958: seals the refused account's address for the no-access page.
+  "oa:refused-account": "session",
   "oa:audit-cursor": "session",
   // #1499: signed confirmation tokens for widening folder shares and moves.
   "oa:confirm-token": "session",

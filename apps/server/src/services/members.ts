@@ -31,6 +31,7 @@ import {
 import { assistant } from "../ai/assistant-stub.js";
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
+import { signInviteLink } from "../auth/invite-link.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
 import {
   billingContactId,
@@ -85,6 +86,7 @@ import {
 import { wipeUserBus } from "./bus.js";
 import { type RecycledAddress, sameGoogleHolderSql } from "./email-move.js";
 import { revokeUserGithubFollows } from "./github.js";
+import { v10Screens } from "./invite-page.js";
 import { memberIndexReady } from "./member-index.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
 import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "./outside.js";
@@ -385,7 +387,9 @@ export async function inviteMemberOutcome(
     const [back] = await getDb(env).batch([
       getDb(env)
         .update(users)
-        .set({ invitedAt: Date.now() })
+        .set({
+          invitedAt: sql`max(${Date.now()}, coalesce(${users.invitedAt}, 0) + 1)`,
+        })
         .where(and(eq(users.id, gone.id), eq(users.status, "active")))
         .returning(),
       inviteCreateAuditByEmail(env, email, inviter.id, restored.role),
@@ -397,17 +401,22 @@ export async function inviteMemberOutcome(
   // A re-invite (#2520): an invited, never-signed-in active row gets a fresh
   // invited_at and its own invite.create row (the existing role, as a first
   // invite records it); the audit commits with the update, only when it hit.
+  // Atomic against the current row so concurrent/delayed writes never reuse an
+  // issuance, never move invited_at backward, and only the single caller that
+  // wins the 10-minute cooldown gate advances invited_at, updates invited_by,
+  // and sends a replacement email (#5958).
   const prior = await stmt(
     env.DB,
     "select role, invited_at as invitedAt from users where email = ?1",
   )
     .bind(email)
     .first<{ role: string; invitedAt: number | null }>();
+  const now = Date.now();
   const [updated] = await getDb(env).batch([
     getDb(env)
       .update(users)
       .set({
-        invitedAt: Date.now(),
+        invitedAt: sql`max(${now}, coalesce(${users.invitedAt}, 0) + 1)`,
         ...(input.name ? { displayName: input.name } : {}),
       })
       .where(
@@ -416,6 +425,7 @@ export async function inviteMemberOutcome(
           eq(users.status, "active"),
           isNull(users.lastSeenAt),
           isNotNull(users.invitedAt),
+          sql`${now} - ${users.invitedAt} >= ${REINVITE_COOLDOWN_MS}`,
           // Same who-may-manage rule as everywhere: only the owner (or the
           // system) refreshes an admin's invite; anyone else gets the 409. Only a
           // re-invite (an existing row) needs the check.
@@ -425,7 +435,38 @@ export async function inviteMemberOutcome(
       .returning(),
     inviteCreateAuditByEmail(env, email, inviter.id, prior?.role ?? input.role),
   ]);
-  const again = updated[0];
+  const refreshed = updated[0];
+  // Pending invite inside the 10-minute email cooldown: preserve invited_at
+  // and invited_by and suppress duplicate email, while keeping 200 + audit.
+  const throttled = refreshed
+    ? undefined
+    : (
+        await getDb(env).batch([
+          getDb(env)
+            .update(users)
+            .set({
+              invitedAt: users.invitedAt,
+              ...(input.name ? { displayName: input.name } : {}),
+            })
+            .where(
+              and(
+                eq(users.email, email),
+                eq(users.status, "active"),
+                isNull(users.lastSeenAt),
+                isNotNull(users.invitedAt),
+                sql`(${prior ? adminsOk(inviter) : 1} = 1 or ${users.role} not in ('owner', 'admin'))`,
+              ),
+            )
+            .returning(),
+          inviteCreateAuditByEmail(
+            env,
+            email,
+            inviter.id,
+            prior?.role ?? input.role,
+          ),
+        ])
+      )[0][0];
+  const again = refreshed ?? throttled;
   // Hosted billing: the first invite on a free instance passes only if the
   // 30-day trial starts (signed POST /trial/start, idempotent). Billing
   // unreachable, no gate or a non-2xx: 503 billing_unavailable and no user
@@ -457,13 +498,9 @@ export async function inviteMemberOutcome(
     row = rows[0];
   }
   if (!row) return existingConflict(env, email);
-  // A re-invite mails at most once per address per 10 minutes (the refresh
-  // itself always happens). sendEmail also caps invites per UTC day: the
-  // instance, 5 per recipient and the inviter's own budget.
-  const cooledDown =
-    !again ||
-    prior?.invitedAt == null ||
-    Date.now() - prior.invitedAt >= REINVITE_COOLDOWN_MS;
+  // Only a brand-new insert or the single caller that won the atomic cooldown
+  // UPDATE above may update invited_by and send an email (#5958).
+  const cooledDown = !throttled;
   return invited(
     env,
     inviter,
@@ -481,7 +518,7 @@ async function invited(
   env: Env,
   inviter: Member,
   email: string,
-  row: Parameters<typeof toMember>[0],
+  row: Parameters<typeof toMember>[0] & { invitedAt?: number | null },
   reach: Awaited<ReturnType<typeof inviteReach>>,
   ways: LoginWay[],
   reinvited: boolean,
@@ -493,29 +530,39 @@ async function invited(
   const signInMethods: SignInProvider[] = reach.googleUncertain
     ? orderSignInMethods([...reach.methods, "google"])
     : reach.methods;
-  // #2632: who added them, for their Welcome and the "is set up" line.
-  await stmt(
-    env.DB,
-    `insert into settings (key, value) values (?1, ?2)
-     on conflict (key) do update set value = excluded.value`,
-  )
-    .bind(invitedByKey(row.id), inviter.id)
-    .run()
-    .catch((e) =>
-      logWarn("invited_by_failed", {
-        code: e instanceof Error ? e.name : "error",
-      }),
-    );
+  // #2632, #5958: who issued the active invite link; leave intact on a
+  // throttled retry so a second admin cannot overwrite the delivered email's inviter.
+  if (cooledDown) {
+    await stmt(
+      env.DB,
+      `insert into settings (key, value) values (?1, ?2)
+       on conflict (key) do update set value = excluded.value`,
+    )
+      .bind(invitedByKey(row.id), inviter.id)
+      .run()
+      .catch((e) =>
+        logWarn("invited_by_failed", {
+          code: e instanceof Error ? e.name : "error",
+        }),
+      );
+  }
   let emailed = false;
   if (cooledDown && emailEnabled(env)) {
     const instance = (await getSettings(env).catch(() => DEFAULT_SETTINGS))
       .name;
+    // #5958: the link names this specific invite issuance, so the page can name
+    // the inviter and supersede older links on re-invite.
+    const inviteToken =
+      (await v10Screens(env)) && env.SESSION_SECRET && row.invitedAt != null
+        ? await signInviteLink(env, row.id, row.invitedAt)
+        : undefined;
     emailed = await sendEmail(
       env,
       inviter.id,
       email,
       () =>
         inviteEmail({
+          inviteToken,
           hosted: env.HOSTED === "1",
           inviter: senderName(inviter),
           instance,

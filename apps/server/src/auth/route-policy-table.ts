@@ -168,6 +168,14 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /auth/code/link": {
     public: "masked address from this browser's link cookie",
   },
+  // #5958: the named invite page and the no-access page, both 404 while
+  // `auth.v10_screens` is off (checked in the handler).
+  "GET /auth/invite": {
+    public: "pending invite display; signed token from the invite email",
+  },
+  "GET /auth/refused": {
+    public: "refused address from this browser's sealed cookie",
+  },
   // #1467 comment-email unsubscribe: a signed token (one person, one flag)
   // is the only credential; GET changes nothing.
   "GET /auth/unsubscribe/comments": {

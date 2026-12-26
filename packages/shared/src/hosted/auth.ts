@@ -120,8 +120,37 @@ export const CodeRequestSchema = z.union([
     email: z.string().trim().pipe(z.email()).optional(),
     ...CodeRequestCommon,
   }),
+  /**
+   * A code for the address a signed invite link names (#5958): the server
+   * reads it from the token's user row, so the page never holds it.
+   */
+  z.strictObject({
+    invite: z.string().min(1).max(256),
+    ...CodeRequestCommon,
+  }),
 ]);
 export type CodeRequest = z.infer<typeof CodeRequestSchema>;
+
+/** AUTH.inviteInfo (#5958): what a named invite page shows. */
+export const InviteInfoSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("active"),
+    inviter: z.string(),
+    workspace: z.string(),
+    /** "d•••@acme.com" */
+    maskedEmail: z.string(),
+    /** The methods that admit this address, of the two the page draws. */
+    methods: z.array(z.enum(["google", "email"])),
+  }),
+  z.object({ status: z.literal("expired"), workspace: z.string() }),
+]);
+export type InviteInfo = z.infer<typeof InviteInfoSchema>;
+
+/** AUTH.refused (#5958): the account this browser was just refused, if known. */
+export const RefusedAccountSchema = z.strictObject({
+  email: z.string().optional(),
+});
+export type RefusedAccount = z.infer<typeof RefusedAccountSchema>;
 
 export const CodeRequestedSchema = z.object({
   /** "b***@acme.com" */

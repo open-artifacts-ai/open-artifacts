@@ -4882,6 +4882,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "POST /auth/code/request",
   "POST /auth/code/verify",
   "GET /auth/code/link",
+  "GET /auth/invite",
+  "GET /auth/refused",
   "GET /auth/unsubscribe/comments",
   "POST /auth/unsubscribe/comments",
   "GET /auth/unsubscribe/setup-reminder",
