@@ -72,10 +72,24 @@ Not done yet:
 
 Limits:
 
-- Live Docs and multi-file bundles are not pulled; subfolders of the workspace folder are not read.
-- There is no periodic remote poll: web changes arrive on Sync now.
+- Subfolders of the workspace folder are not read.
 - The watcher has no polling fallback; if the OS refuses a watch, that root is rescanned as before.
 - A root that disappears and comes back is watched again at the next folder action.
+
+## Phase 8: background sync, live Docs and multi-file pages
+
+- **Background sync** (`src/folder_poller.rs`): every active, signed-in folder is pulled and pushed
+  every 30 s on the folder worker, never two at once. A local edit or relocate syncs at once. While
+  an instance is offline or answers 5xx the wait doubles up to 5 minutes, until a local edit, Sync
+  now or another folder reaching the same instance. A failed background sync shows on its folder,
+  not as a banner.
+- **Live Docs** are pulled as `Title.md` from the latest saved version's `doc.md`. The server saves
+  a version after two idle minutes, so typing shows up then (Electron reads the live Yjs state).
+  Local edits to a Doc are not published; a later web change is saved as a conflict copy.
+- **Multi-file pages** are pulled into a directory named after the page (at most 256 files and
+  25 MiB; an unsafe file name refuses the whole page). Only the file types a folder syncs are
+  written, so `.js` and `.css` are left out and reported. Files in such a directory are never
+  published: local edits stay on this computer. Electron downloads only the entry file.
 
 ## Commands
 

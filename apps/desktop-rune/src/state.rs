@@ -209,6 +209,8 @@ pub struct AppState {
     pub folder_worker: Option<FolderWorker>,
     /// Rescans a folder when its files change on disk.
     pub folder_watcher: Option<crate::folder_watcher::FolderWatcher>,
+    /// Says when a folder is due a background sync.
+    pub folder_poller: Option<crate::folder_poller::FolderPoller>,
     pub after_scan: Option<DeferredAction>,
     /// The deferred quit passed its checks: the next quit request goes through.
     pub quit_cleared: bool,
@@ -524,6 +526,7 @@ impl AppState {
             folder_error: None,
             folder_worker: None,
             folder_watcher: None,
+            folder_poller: None,
             after_scan: None,
             quit_cleared: false,
             folder_details: None,
@@ -1726,6 +1729,9 @@ impl AppState {
             }
             added.instance_id
         };
+
+        // A signed-in instance's folders are polled again.
+        self.watch_folders();
 
         if let Some(cancel) = self.pending_auth_cancel.take() {
             cancel.cancel();

@@ -18,6 +18,7 @@ use crate::bus_bridge::probe_bus_home;
 use crate::bus_bridge::{
     BoundedRunError, bounded_run_channel, installed_helper_spec, run_bounded_command,
 };
+use crate::folder_poller::{FolderPoller, MAX_BACKOFF, POLL_INTERVAL};
 use crate::folder_sync::{FolderSyncEngine, default_data_dir};
 use crate::folder_watcher::FolderWatcher;
 use crate::memory_bootstrap::{
@@ -170,6 +171,7 @@ pub fn finish_quit(s: &mut AppState, tx: &mut Tx) {
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
         s.folder_watcher = None;
+        s.folder_poller = None;
         s.quit_cleared = true;
         tx.quit();
     } else {
@@ -202,6 +204,10 @@ pub fn start_folder_sync(s: &mut AppState, handle: AppHandle<AppState>) {
     s.folder_watcher = FolderWatcher::spawn(move |folder_id| {
         changes.update(move |s: &mut AppState, _| s.folder_changed_on_disk(&folder_id));
     });
+    let polls = handle.clone();
+    s.folder_poller = FolderPoller::spawn(POLL_INTERVAL, MAX_BACKOFF, move |folder_id| {
+        polls.update(move |s: &mut AppState, _| s.poll_folder(&folder_id));
+    });
     s.folder_worker = FolderWorker::spawn(Arc::clone(&s.folder_uploader), move |done| {
         handle.update(move |s: &mut AppState, tx: &mut Tx| {
             s.apply_folder_done(done, Some(tx));
@@ -218,12 +224,14 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
         s.folder_watcher = None;
+        s.folder_poller = None;
         return QuitResponse::Quit;
     }
     if std::mem::take(&mut s.quit_cleared) {
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
         s.folder_watcher = None;
+        s.folder_poller = None;
         return QuitResponse::Quit;
     }
     if s.defer_until_scanned(DeferredAction::Quit) {
@@ -234,6 +242,7 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
         s.folder_watcher = None;
+        s.folder_poller = None;
         QuitResponse::Quit
     } else {
         s.dismiss_all_overlays();

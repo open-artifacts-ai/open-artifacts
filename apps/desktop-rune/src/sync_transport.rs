@@ -4,13 +4,16 @@
 //! under `/api/v1/folders`, pages under `/api/v1/artifacts`, larger or binary files through a
 //! signed `/api/v1/uploads` PUT. A sync first pulls pages changed on the web; a file changed on
 //! both sides keeps its local bytes and gets the web's as a conflict copy. Uploads are guarded
-//! by `expectedVersion`. Markdown publishes as `markdown`, not as a live Doc, and live Docs
-//! are not pulled, because both need the Doc's Yjs room.
+//! by `expectedVersion`. Markdown publishes as `markdown`, not as a live Doc.
+//!
+//! A live Doc is pulled as the `doc.md` of its latest saved version (the room saves after two
+//! idle minutes); editing one needs its Yjs room, so local edits to it stay local. A
+//! multi-file page is pulled into its own directory and is never pushed back.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -22,8 +25,8 @@ use url::Url;
 use crate::auth::tls_http_client;
 use crate::folder_sync::{
     ChangeSet, FileKind, FolderRecord, FolderScan, FolderUploader, RemoteFile, ScanDone, ScanJob,
-    ScanLimits, SyncDone, SyncJob, UploadBatch, UploadError, classify_path, conflict_original,
-    is_conflict_copy, read_bounded, server_id_ok,
+    ScanLimits, SkipReason, SyncDone, SyncJob, UploadBatch, UploadError, classify_path,
+    conflict_original, is_conflict_copy, is_inside, read_bounded, server_id_ok,
 };
 use crate::folder_write::{conflict_stamp, remove_unchanged, write_conflict_copy, write_file};
 use crate::instances::now_millis;
@@ -42,6 +45,16 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ARCHIVES: usize = 5;
 /// Room for one scan and one sync per folder.
 const QUEUE_DEPTH: usize = 256;
+const MAX_BUNDLE_FILES: usize = 256;
+const MAX_BUNDLE_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_REJECTED: usize = 1024;
+/// The file of a live Doc's version that holds its text (`DOC_ENTRY`).
+const DOC_ENTRY: &str = "doc.md";
+const TOO_LARGE: &str = "The instance sent a reply that is too large or invalid";
+
+/// Page versions that can never be written, by id, version and title, so a poll does not
+/// download them again. `None` is one that is silently not a local file.
+type Rejected = Mutex<BTreeMap<(String, u64, String), Option<String>>>;
 
 fn failed(message: impl Into<String>) -> UploadError {
     UploadError::Failed(message.into())
@@ -50,6 +63,7 @@ fn failed(message: impl Into<String>) -> UploadError {
 pub struct HttpsFolderUploader {
     allow_dev_http: bool,
     client: Client,
+    rejected: Rejected,
 }
 
 /// One instance, signed in.
@@ -87,6 +101,7 @@ impl HttpsFolderUploader {
     pub fn new(allow_dev_http: bool) -> Self {
         Self {
             allow_dev_http,
+            rejected: Mutex::default(),
             client: tls_http_client(
                 ClientConfig::new()
                     .connect_timeout(Some(Duration::from_secs(5)))
@@ -123,9 +138,7 @@ impl Session<'_> {
             .read_to_end_limited(limit)
             // Too large or malformed is this request's problem, not the connection's.
             .map_err(|e| match e {
-                rune_http::Error::InvalidResponse(_) => {
-                    failed("The instance sent a reply that is too large or invalid")
-                }
+                rune_http::Error::InvalidResponse(_) => failed(TOO_LARGE),
                 _ => UploadError::Offline,
             })?;
         Ok((status, bytes))
@@ -279,6 +292,12 @@ impl Session<'_> {
             None => "/api/v1/artifacts".to_owned(),
         };
         let reply = self.call(Method::Post, &route, Some(payload))?;
+        if reply.error_code() == Some("use_edit_doc") {
+            return Err(failed(format!(
+                "{path} is a live Doc. Edit it in Open Artifacts; your copy stays on this \
+                 computer."
+            )));
+        }
         if reply.status == 409 {
             return Err(failed(format!(
                 "{path} changed in Open Artifacts. Your copy stays on this computer."
@@ -291,6 +310,8 @@ impl Session<'_> {
                 None => issued_id(&reply, "id")?,
             },
             version: reply.body["version"].as_u64().unwrap_or(1),
+            bundle: None,
+            is_doc: false,
         })
     }
 
@@ -390,6 +411,7 @@ impl FolderUploader for HttpsFolderUploader {
             folder,
             scan,
             batch,
+            rejected: &self.rejected,
             first: None,
         }
         .run(&folder_id)
@@ -516,10 +538,30 @@ struct Page {
     version: u64,
 }
 
-/// The entry file of a page's current version.
+impl Page {
+    fn key(&self) -> (String, u64, String) {
+        (self.id.clone(), self.version, self.title.clone())
+    }
+}
+
+/// The current version of a page.
+struct Version {
+    entry: String,
+    /// Path and declared size of each stored file.
+    files: Vec<(Option<String>, Option<u64>)>,
+}
+
+/// A downloaded file.
 struct Content {
     bytes: Vec<u8>,
     hash: String,
+}
+
+impl Content {
+    fn new(bytes: Vec<u8>) -> Self {
+        let hash = hex(&Sha256::digest(&bytes));
+        Self { bytes, hash }
+    }
 }
 
 /// The local path a page not seen before is written to; `None` if it cannot be a local file.
@@ -527,14 +569,32 @@ fn new_path(page: &Page) -> Option<String> {
     let title = page.title.trim();
     let lower = title.to_lowercase();
     let path = match page.format.as_str() {
-        "markdown" if !(lower.ends_with(".md") || lower.ends_with(".markdown")) => {
+        "markdown" | "doc" if !(lower.ends_with(".md") || lower.ends_with(".markdown")) => {
             format!("{title}.md")
         }
-        "markdown" | "html" | "pdf" | "image" | "code" => title.to_owned(),
+        "markdown" | "doc" | "html" | "pdf" | "image" | "code" => title.to_owned(),
         _ => return None,
     };
     (classify_path(&path).is_ok() && !is_conflict_copy(&path)).then_some(path)
 }
+
+/// The directory a multi-file page is written into.
+fn bundle_dir(title: &str) -> Option<String> {
+    let title = title.trim();
+    let stem = match title.rsplit_once('.') {
+        Some((stem, ext))
+            if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") =>
+        {
+            stem.trim()
+        }
+        _ => title,
+    };
+    (!stem.contains('/') && classify_path(&format!("{stem}/index.html")).is_ok())
+        .then(|| stem.to_owned())
+}
+
+/// The paths of one page already in the folder.
+type Members<'a> = Vec<(&'a String, &'a RemoteFile)>;
 
 /// The three-way reconciliation of one folder: baseline, disk and web.
 struct Pull<'a> {
@@ -542,6 +602,7 @@ struct Pull<'a> {
     folder: &'a FolderRecord,
     scan: &'a FolderScan,
     batch: &'a mut UploadBatch,
+    rejected: &'a Rejected,
     /// A problem with one file, reported after the others have been handled.
     first: Option<UploadError>,
 }
@@ -553,29 +614,134 @@ impl Pull<'_> {
         };
         pages.sort_by(|a, b| a.id.cmp(&b.id));
         let folder = self.folder;
-        let bound: BTreeMap<&str, (&String, &RemoteFile)> = folder
-            .remote_files
-            .iter()
-            .map(|(path, remote)| (remote.artifact_id.as_str(), (path, remote)))
-            .collect();
+        let mut bound: BTreeMap<&str, Members<'_>> = BTreeMap::new();
+        for (path, remote) in &folder.remote_files {
+            bound
+                .entry(remote.artifact_id.as_str())
+                .or_default()
+                .push((path, remote));
+        }
+        // Paths and bundle directories that already belong to a page.
         let mut claimed: BTreeSet<String> = folder.remote_files.keys().cloned().collect();
+        // Nothing else is written inside a bundle's directory.
+        let mut roots: BTreeSet<String> = folder
+            .remote_files
+            .values()
+            .filter_map(|r| r.bundle.clone())
+            .collect();
+        claimed.extend(roots.iter().cloned());
         for page in &pages {
             self.check_stopped()?;
-            let (path, known) = match bound.get(page.id.as_str()) {
-                Some((_, remote)) if remote.version == page.version => continue,
-                Some((path, _)) => ((*path).clone(), true),
-                None => match new_path(page) {
-                    Some(path) if claimed.insert(path.clone()) => (path, false),
-                    _ => continue,
-                },
+            let members = bound.get(page.id.as_str());
+            if members.is_some_and(|m| m.iter().all(|(_, r)| r.version == page.version)) {
+                continue;
+            }
+            if let Some(known) = self.rejection(page) {
+                if let Some(message) = known {
+                    self.keep(failed(message))?;
+                }
+                continue;
+            }
+            let result = match members {
+                Some(members) => self.changed(page, members),
+                None => self.discover(page, &mut claimed, &mut roots),
             };
-            if let Err(error) = self.reconcile(&path, page, known) {
+            if let Err(error) = result {
                 self.keep(error)?;
             }
         }
         let listed: BTreeSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
         self.removed(&bound, &listed)?;
         self.first.map_or(Ok(()), Err)
+    }
+
+    fn rejection(&self, page: &Page) -> Option<Option<String>> {
+        self.rejected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&page.key())
+            .cloned()
+    }
+
+    /// Remembers that this version can never be written.
+    fn reject(&self, page: &Page, message: Option<String>) {
+        let mut rejected = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
+        if rejected.len() >= MAX_REJECTED {
+            rejected.clear();
+        }
+        rejected.insert(page.key(), message);
+    }
+
+    fn refuse(&self, page: &Page, message: String) -> UploadError {
+        self.reject(page, Some(message.clone()));
+        failed(message)
+    }
+
+    /// A page already in the folder has a new version.
+    fn changed(&mut self, page: &Page, members: &Members<'_>) -> Result<(), UploadError> {
+        let bundle = members.iter().find_map(|(_, r)| r.bundle.as_deref());
+        if let Some(root) = bundle {
+            let version = self.version(page)?;
+            return self.bundle(page, root, &version, members);
+        }
+        let Some((path, _)) = members.first() else {
+            return Ok(());
+        };
+        let version = self.version(page)?;
+        // A file that became a multi-file page on the web stays as it is.
+        if page.format != "doc" && version.files.len() > 1 {
+            self.reject(page, None);
+            return Ok(());
+        }
+        self.single(path, page, &version, true)
+    }
+
+    /// A page this folder has not seen.
+    fn discover(
+        &mut self,
+        page: &Page,
+        claimed: &mut BTreeSet<String>,
+        roots: &mut BTreeSet<String>,
+    ) -> Result<(), UploadError> {
+        let inside =
+            |path: &str, roots: &BTreeSet<String>| roots.iter().any(|root| is_inside(path, root));
+        let path = new_path(page);
+        if page.format == "doc" {
+            let Some(path) = path.filter(|p| !inside(p, roots) && claimed.insert(p.clone())) else {
+                return Ok(());
+            };
+            let version = self.version(page)?;
+            return self.single(&path, page, &version, false);
+        }
+        if !matches!(
+            page.format.as_str(),
+            "markdown" | "html" | "pdf" | "image" | "code"
+        ) {
+            return Ok(());
+        }
+        let version = self.version(page)?;
+        if version.files.len() > 1 {
+            let Some(root) = bundle_dir(&page.title) else {
+                self.reject(page, None);
+                return Ok(());
+            };
+            if inside(&root, roots)
+                || claimed.iter().any(|c| is_inside(c, &root))
+                || !claimed.insert(root.clone())
+            {
+                return Ok(());
+            }
+            roots.insert(root.clone());
+            return self.bundle(page, &root, &version, &Vec::new());
+        }
+        let Some(path) = path else {
+            self.reject(page, None);
+            return Ok(());
+        };
+        if inside(&path, roots) || !claimed.insert(path.clone()) {
+            return Ok(());
+        }
+        self.single(&path, page, &version, false)
     }
 
     fn check_stopped(&self) -> Result<(), UploadError> {
@@ -643,19 +809,14 @@ impl Pull<'_> {
         Err(bad())
     }
 
-    /// `None` for a page that cannot be one local file (a live Doc or a bundle).
-    fn content(&self, path: &str, page: &Page) -> Result<Option<Content>, UploadError> {
-        if page.format == "doc" {
-            return Ok(None);
-        }
-        let bad = || failed(format!("Could not download {path}"));
-        let base = format!(
-            "{}/api/v1/artifacts/{}/versions",
-            self.session.origin, page.id
-        );
+    fn version(&self, page: &Page) -> Result<Version, UploadError> {
+        let bad = || failed(format!("Could not download {}", page.title));
         let before = page.version.saturating_add(1);
         let (status, bytes) = self.session.get(
-            &format!("{base}?before={before}"),
+            &format!(
+                "{}/api/v1/artifacts/{}/versions?before={before}",
+                self.session.origin, page.id
+            ),
             "application/json",
             MAX_LIST_BYTES,
         )?;
@@ -668,59 +829,247 @@ impl Pull<'_> {
                     .find(|v| v["version"].as_u64() == Some(page.version))
             })
             .ok_or_else(bad)?;
-        if version["files"].as_array().is_some_and(|f| f.len() > 1) {
-            return Ok(None);
-        }
-        let entry = version["entry"].as_str().ok_or_else(bad)?;
-        let segments: Vec<&str> = entry.split('/').collect();
+        Ok(Version {
+            entry: version["entry"].as_str().ok_or_else(bad)?.to_owned(),
+            files: version["files"]
+                .as_array()
+                .map(|files| {
+                    files
+                        .iter()
+                        .map(|f| (f["path"].as_str().map(str::to_owned), f["size"].as_u64()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+
+    /// One stored file of the page's current version, at most `limit` bytes.
+    fn download(
+        &self,
+        page: &Page,
+        file: &str,
+        name: &str,
+        limit: u64,
+    ) -> Result<Vec<u8>, UploadError> {
+        let bad = || failed(format!("Could not download {name}"));
+        let segments: Vec<&str> = file.split('/').collect();
         if segments.iter().any(|s| matches!(*s, "" | "." | ".."))
-            || entry.chars().any(|c| c == '\\' || c.is_control())
+            || file.chars().any(|c| c == '\\' || c.is_control())
         {
             return Err(bad());
         }
-        let mut url = Url::parse(&format!("{base}/{}/files", page.version)).map_err(|_| bad())?;
+        let mut url = Url::parse(&format!(
+            "{}/api/v1/artifacts/{}/versions/{}/files",
+            self.session.origin, page.id, page.version
+        ))
+        .map_err(|_| bad())?;
         url.path_segments_mut()
             .map_err(|()| bad())?
             .extend(segments);
-        let limit = match classify_path(path).map_err(|_| bad())? {
-            FileKind::Doc => ScanLimits::default().max_doc_bytes,
-            _ => MAX_FILE_BYTES,
-        };
         let limit = usize::try_from(limit).map_err(|_| bad())?;
         let (status, bytes) = self.session.get(url.as_str(), "*/*", limit)?;
         if status != 200 {
             return Err(bad());
         }
-        let hash = hex(&Sha256::digest(&bytes));
-        Ok(Some(Content { bytes, hash }))
+        Ok(bytes)
     }
 
-    /// Applies one new or changed page to `path`.
-    fn reconcile(&mut self, path: &str, page: &Page, known: bool) -> Result<(), UploadError> {
+    fn limit_of(kind: FileKind) -> u64 {
+        match kind {
+            FileKind::Doc => ScanLimits::default().max_doc_bytes,
+            _ => MAX_FILE_BYTES,
+        }
+    }
+
+    /// Applies a page that is one local file.
+    fn single(
+        &mut self,
+        path: &str,
+        page: &Page,
+        version: &Version,
+        known: bool,
+    ) -> Result<(), UploadError> {
         // Something is there that the scan would not read: leave it alone.
         if self.scan.skipped_paths.contains(path) || self.scan.conflicts.contains(path) {
             return Ok(());
         }
-        let Some(content) = self.content(path, page)? else {
-            return Ok(());
+        let kind = classify_path(path)
+            .map_err(|_| failed(format!("Could not save {path} from the web")))?;
+        let file = if page.format == "doc" {
+            DOC_ENTRY
+        } else {
+            &version.entry
+        };
+        let bytes = match self.download(page, file, path, Self::limit_of(kind)) {
+            Err(UploadError::Failed(message)) if message == TOO_LARGE => {
+                return Err(self.refuse(page, message));
+            }
+            other => other?,
         };
         self.check_stopped()?;
-        let root = &self.folder.root_path;
+        let content = Content::new(bytes);
+        let base = self.folder.baseline.get(path).filter(|_| known);
+        let baseline = self.apply(path, &content, base)?;
         let remote = RemoteFile {
             artifact_id: page.id.clone(),
             version: page.version,
+            bundle: None,
+            is_doc: page.format == "doc",
         };
+        self.batch.ack(path, Some(baseline), Some(remote));
+        Ok(())
+    }
+
+    /// Applies a multi-file page under `root`. Every file is checked and downloaded before
+    /// any is written.
+    fn bundle(
+        &mut self,
+        page: &Page,
+        root: &str,
+        version: &Version,
+        members: &Members<'_>,
+    ) -> Result<(), UploadError> {
+        let title = &page.title;
+        let unsafe_name = || format!("{title} has a file name that is not safe to save");
+        let too_big = || format!("{title} is too large to save on this computer");
+        let declared = version
+            .files
+            .iter()
+            .fold(0u64, |sum, (_, size)| sum.saturating_add(size.unwrap_or(0)));
+        if version.files.len() > MAX_BUNDLE_FILES || declared > MAX_BUNDLE_BYTES {
+            return Err(self.refuse(page, too_big()));
+        }
+        let mut listed = BTreeSet::new();
+        let mut plan = Vec::new();
+        let mut left_out = None;
+        for (file, _) in &version.files {
+            let Some(file) = file else {
+                return Err(self.refuse(page, unsafe_name()));
+            };
+            let path = format!("{root}/{file}");
+            if !listed.insert(path.clone()) {
+                return Err(self.refuse(page, unsafe_name()));
+            }
+            match classify_path(&path) {
+                Ok(kind) if !is_conflict_copy(&path) => plan.push((file, path, kind)),
+                Ok(_) | Err(SkipReason::PathTraversal | SkipReason::ReservedName) => {
+                    return Err(self.refuse(page, unsafe_name()));
+                }
+                Err(_) => {
+                    left_out.get_or_insert_with(|| file.clone());
+                }
+            }
+        }
+        let mut total = 0u64;
+        let mut downloaded = Vec::new();
+        for (file, path, kind) in plan {
+            self.check_stopped()?;
+            let limit = Self::limit_of(kind).min(MAX_BUNDLE_BYTES - total);
+            let bytes = match self.download(page, file, &path, limit) {
+                Err(UploadError::Failed(message)) if message == TOO_LARGE => {
+                    return Err(self.refuse(page, too_big()));
+                }
+                other => other?,
+            };
+            total += bytes.len() as u64;
+            downloaded.push((path, Content::new(bytes)));
+        }
+        self.check_stopped()?;
+        let nothing_to_write = downloaded.is_empty();
+
+        let held: BTreeSet<&String> = members.iter().map(|(path, _)| *path).collect();
+        let mut failure = None;
+        let mut applied = Vec::new();
+        for (path, content) in downloaded {
+            let base = self
+                .folder
+                .baseline
+                .get(&path)
+                .filter(|_| held.contains(&path));
+            // Another page's file is never taken over.
+            if self
+                .folder
+                .remote_files
+                .get(&path)
+                .is_some_and(|r| r.artifact_id != page.id)
+            {
+                continue;
+            }
+            // Something the scan would not read: left alone.
+            if self.scan.skipped_paths.contains(&path) || self.scan.conflicts.contains(&path) {
+                if let Some(base) = base {
+                    applied.push((path, Some(base.clone())));
+                }
+                continue;
+            }
+            match self.apply(&path, &content, base) {
+                Ok(baseline) => applied.push((path, Some(baseline))),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        // Files the new version no longer has: only unedited ones are removed.
+        for path in held.iter().filter(|p| !listed.contains(**p)) {
+            match (self.scan.files.get(*path), self.folder.baseline.get(*path)) {
+                (Some(local), Some(base)) if local == base => {
+                    if remove_unchanged(&self.folder.root_path, path, base) {
+                        applied.push(((*path).clone(), None));
+                    }
+                }
+                (Some(_), Some(base)) => applied.push(((*path).clone(), Some(base.clone()))),
+                _ => applied.push(((*path).clone(), None)),
+            }
+        }
+        // A partly written bundle keeps its files bound and is tried again.
+        let at = if failure.is_some() { 0 } else { page.version };
+        for (path, baseline) in applied {
+            let remote = baseline.as_ref().map(|_| RemoteFile {
+                artifact_id: page.id.clone(),
+                version: at,
+                bundle: Some(root.to_owned()),
+                is_doc: false,
+            });
+            self.batch.ack(&path, baseline, remote);
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        match left_out {
+            Some(file) => {
+                let message =
+                    format!("{file} in {title} was not saved: that file type does not sync");
+                if nothing_to_write {
+                    self.reject(page, Some(message.clone()));
+                }
+                Err(failed(message))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Puts the web's content at `path` without losing a local edit, and returns the baseline
+    /// to record.
+    fn apply(
+        &self,
+        path: &str,
+        content: &Content,
+        base: Option<&String>,
+    ) -> Result<String, UploadError> {
+        let root = &self.folder.root_path;
         let local = self.scan.files.get(path);
-        let base = self.folder.baseline.get(path).filter(|_| known);
         let refused = || failed(format!("Could not save {path} from the web"));
-        let baseline = match local {
-            Some(local) if *local == content.hash => content.hash,
+        let web_unchanged = base == Some(&content.hash);
+        Ok(match local {
+            Some(local) if *local == content.hash => content.hash.clone(),
             Some(local) if Some(local) == base => {
                 if !write_file(root, path, &content.bytes, Some(local)) {
                     return Err(refused());
                 }
-                content.hash
+                content.hash.clone()
             }
+            // Only this side changed it (or deleted it): it stays pending.
+            _ if web_unchanged => content.hash.clone(),
             // Changed on both sides: the local file stays, the web's goes beside it.
             Some(_) => {
                 let copies = self
@@ -738,18 +1087,16 @@ impl Pull<'_> {
                 )
                 .ok_or_else(refused)?;
                 // The old baseline keeps the local edit pending until the copy is gone.
-                base.cloned().unwrap_or(content.hash)
+                base.cloned().unwrap_or_else(|| content.hash.clone())
             }
             // New, or deleted here but changed on the web since: the web wins.
             None => {
                 if !write_file(root, path, &content.bytes, None) {
                     return Err(refused());
                 }
-                content.hash
+                content.hash.clone()
             }
-        };
-        self.batch.ack(path, Some(baseline), Some(remote));
-        Ok(())
+        })
     }
 
     /// Whether a page that left the listing was deleted, not just moved to another folder.
@@ -765,17 +1112,17 @@ impl Pull<'_> {
         Ok(reply.status == 404 || (reply.status == 200 && !reply.body["deletedAt"].is_null()))
     }
 
-    /// Removes the local file of a deleted page if it was not edited here. An edited file
+    /// Removes the local files of a deleted page that were not edited here. An edited file
     /// stays and is published again as a new page.
     fn removed(
         &mut self,
-        bound: &BTreeMap<&str, (&String, &RemoteFile)>,
+        bound: &BTreeMap<&str, Members<'_>>,
         listed: &BTreeSet<&str>,
     ) -> Result<(), UploadError> {
-        let missing: Vec<(&String, &RemoteFile)> = bound
+        let missing: Vec<(&str, &Members<'_>)> = bound
             .iter()
             .filter(|(id, _)| !listed.contains(*id))
-            .map(|(_, entry)| *entry)
+            .map(|(id, members)| (*id, members))
             .collect();
         // The same bound as for archiving: a mass removal is never applied unasked.
         if missing.len() > MAX_ARCHIVES || (listed.is_empty() && missing.len() >= 2) {
@@ -784,18 +1131,25 @@ impl Pull<'_> {
                 missing.len()
             )));
         }
-        for (path, remote) in missing {
+        for (id, members) in missing {
             self.check_stopped()?;
-            if self.scan.skipped_paths.contains(path) || !self.is_trashed(&remote.artifact_id)? {
+            let readable: Vec<&String> = members
+                .iter()
+                .map(|(path, _)| *path)
+                .filter(|path| !self.scan.skipped_paths.contains(*path))
+                .collect();
+            if readable.is_empty() || !self.is_trashed(id)? {
                 continue;
             }
-            match (self.scan.files.get(path), self.folder.baseline.get(path)) {
-                (Some(local), Some(base)) if local == base => {
-                    if remove_unchanged(&self.folder.root_path, path, base) {
-                        self.batch.ack(path, None, None);
+            for path in readable {
+                match (self.scan.files.get(path), self.folder.baseline.get(path)) {
+                    (Some(local), Some(base)) if local == base => {
+                        if remove_unchanged(&self.folder.root_path, path, base) {
+                            self.batch.ack(path, None, None);
+                        }
                     }
+                    _ => self.batch.ack(path, None, None),
                 }
-                _ => self.batch.ack(path, None, None),
             }
         }
         Ok(())

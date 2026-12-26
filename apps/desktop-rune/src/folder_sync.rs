@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::credentials::SessionSecret;
+use crate::folder_poller::Reach;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -486,6 +487,18 @@ pub struct FolderRecord {
 pub struct RemoteFile {
     pub artifact_id: String,
     pub version: u64,
+    /// The directory of the multi-file page this file came from. Such files are pulled only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
+    /// A live Doc: pulled only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_doc: bool,
+}
+
+/// Whether `path` is a file under the directory `dir`.
+pub(crate) fn is_inside(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -643,6 +656,16 @@ pub struct SyncDone {
     outcome: Result<(), UploadError>,
 }
 
+impl SyncDone {
+    pub fn reach(&self) -> Reach {
+        match self.outcome {
+            Err(UploadError::Offline | UploadError::AuthRequired) => Reach::Unreachable,
+            _ if self.batch.remote_folder_id.is_some() => Reach::Reached,
+            _ => Reach::Local,
+        }
+    }
+}
+
 impl SyncJob {
     /// Pretends the folder was published before, so a test's first request is the pull.
     #[cfg(test)]
@@ -701,6 +724,49 @@ impl SyncJob {
             ] {
                 list.retain(|path| !held.contains(path));
             }
+            // A multi-file page is pulled only: publishing one of its files would replace it.
+            let roots: BTreeSet<&str> = record
+                .remote_files
+                .values()
+                .filter_map(|remote| remote.bundle.as_deref())
+                .collect();
+            let mut bundled = None;
+            for list in [
+                &mut changes.added,
+                &mut changes.modified,
+                &mut changes.deleted,
+            ] {
+                list.retain(|path| {
+                    let inside = roots.iter().any(|root| is_inside(path, root));
+                    if inside {
+                        bundled.get_or_insert_with(|| path.clone());
+                    }
+                    !inside
+                });
+            }
+            // A live Doc takes edits only through its room: sending the file would be refused
+            // after its bytes had already been uploaded.
+            let is_doc = |path: &String| record.remote_files.get(path).is_some_and(|r| r.is_doc);
+            let renamed: Vec<(String, String)> = changes
+                .deleted
+                .iter()
+                .filter(|old| is_doc(old))
+                .filter_map(|old| {
+                    let hash = record.baseline.get(old)?;
+                    let new = changes
+                        .added
+                        .iter()
+                        .find(|new| scan.files.get(*new) == Some(hash))?;
+                    Some((old.clone(), new.clone()))
+                })
+                .collect();
+            let mut doc_edit = changes.modified.iter().find(|p| is_doc(p)).cloned();
+            changes.modified.retain(|path| !is_doc(path));
+            for (old, new) in renamed {
+                changes.deleted.retain(|path| *path != old);
+                changes.added.retain(|path| *path != new);
+                doc_edit.get_or_insert(new);
+            }
             if !changes.is_empty() {
                 self.batch.scanned = scan.files.clone();
                 let sent = uploader.upload(&record, &changes, &mut self.batch);
@@ -710,6 +776,18 @@ impl SyncJob {
                 outcome = outcome.and(Err(UploadError::Failed(format!(
                     "{path} changed here and on the web. The web version was saved beside it; \
                      merge them, then delete the conflict copy."
+                ))));
+            }
+            if let Some(path) = doc_edit {
+                outcome = outcome.and(Err(UploadError::Failed(format!(
+                    "{path} is a live Doc. Edit it in Open Artifacts; your copy stays on this \
+                     computer."
+                ))));
+            }
+            if let Some(path) = bundled {
+                outcome = outcome.and(Err(UploadError::Failed(format!(
+                    "{path} is part of a multi-file page. Edit it in Open Artifacts; your \
+                     changes stay on this computer."
                 ))));
             }
         }
@@ -753,6 +831,10 @@ struct Folder {
     error_stays: bool,
     /// Set while a sync job is out; setting the flag stops it before its next request.
     syncing: Option<Arc<AtomicBool>>,
+    /// The running sync is a background poll: it shows no spinner and raises no banner.
+    quiet: bool,
+    /// A poll came due while a sync was running.
+    again: bool,
     scanned: bool,
     scan_outstanding: bool,
     scan_again: bool,
@@ -768,6 +850,8 @@ impl Folder {
             offline: false,
             error_stays: false,
             syncing: None,
+            quiet: false,
+            again: false,
             scanned: false,
             scan_outstanding: false,
             scan_again: false,
@@ -786,7 +870,9 @@ impl Folder {
                 SyncState::Paused
             } else if let Some(error) = &self.error {
                 SyncState::Error(error.clone())
-            } else if self.syncing.is_some() || (self.scan_outstanding && !self.scanned) {
+            } else if (self.syncing.is_some() && (!self.quiet || self.pending > 0))
+                || (self.scan_outstanding && !self.scanned)
+            {
                 SyncState::Syncing
             } else if self.offline {
                 SyncState::Offline
@@ -1057,6 +1143,68 @@ impl FolderSyncEngine {
         folder_id: &str,
         token: Option<SessionSecret>,
     ) -> Result<SyncJob, String> {
+        let job = self.start_sync(folder_id, token)?;
+        let index = self.index(folder_id)?;
+        let folder = &mut self.folders[index];
+        folder.quiet = false;
+        folder.offline = false;
+        folder.error = None;
+        folder.error_stays = false;
+        Ok(job)
+    }
+
+    /// [`Self::begin_sync`] for a poll: what the folder shows stays until the result is in.
+    pub fn begin_background_sync(
+        &mut self,
+        folder_id: &str,
+        token: Option<SessionSecret>,
+    ) -> Result<SyncJob, String> {
+        let job = self.start_sync(folder_id, token)?;
+        let index = self.index(folder_id)?;
+        self.folders[index].quiet = true;
+        Ok(job)
+    }
+
+    /// Shows a running background sync as one the user asked for. False if there is none.
+    pub fn promote(&mut self, folder_id: &str) -> bool {
+        let Ok(index) = self.index(folder_id) else {
+            return false;
+        };
+        let folder = &mut self.folders[index];
+        let running = folder.syncing.is_some() && folder.quiet;
+        if running {
+            folder.quiet = false;
+            folder.offline = false;
+            folder.error = None;
+            folder.error_stays = false;
+        }
+        running
+    }
+
+    pub fn is_quiet(&self, folder_id: &str) -> bool {
+        self.index(folder_id).is_ok_and(|i| self.folders[i].quiet)
+    }
+
+    /// True if a sync is running; [`Self::take_again`] then reports it once it has ended.
+    pub fn sync_again_after(&mut self, folder_id: &str) -> bool {
+        let Ok(index) = self.index(folder_id) else {
+            return false;
+        };
+        let folder = &mut self.folders[index];
+        folder.again |= folder.syncing.is_some();
+        folder.syncing.is_some()
+    }
+
+    pub fn take_again(&mut self, folder_id: &str) -> bool {
+        self.index(folder_id)
+            .is_ok_and(|i| std::mem::take(&mut self.folders[i].again))
+    }
+
+    fn start_sync(
+        &mut self,
+        folder_id: &str,
+        token: Option<SessionSecret>,
+    ) -> Result<SyncJob, String> {
         let index = self.index(folder_id)?;
         let limits = self.limits;
         let folder = &mut self.folders[index];
@@ -1068,9 +1216,6 @@ impl FolderSyncEngine {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         folder.syncing = Some(Arc::clone(&cancel));
-        folder.offline = false;
-        folder.error = None;
-        folder.error_stays = false;
         Ok(SyncJob {
             batch: UploadBatch {
                 token,
@@ -1121,6 +1266,7 @@ impl FolderSyncEngine {
         let outcome = match done.outcome {
             Ok(()) => {
                 folder.error = None;
+                folder.offline = false;
                 folder.record.last_synced_at = Some(now_ms);
                 Ok(())
             }
@@ -1194,6 +1340,11 @@ impl FolderRecord {
                 .remote_files
                 .values()
                 .all(|f| server_id_ok(&f.artifact_id))
+            && self.remote_files.iter().all(|(path, f)| {
+                f.bundle.as_deref().is_none_or(|dir| {
+                    classify_path(&format!("{dir}/index.html")).is_ok() && is_inside(path, dir)
+                })
+            })
     }
 }
 
