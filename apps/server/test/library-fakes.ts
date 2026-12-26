@@ -12,9 +12,15 @@ import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { indexLibrary } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
+import { encodeVector } from "../src/services/library-vectors.js";
 import { getUser } from "../src/services/users.js";
 import { api, login, runIndex } from "./helpers.js";
-import { fakeAi, fakeVectorize, withRecall } from "./recall-fakes.js";
+import {
+  embedText,
+  fakeAi,
+  fakeVectorize,
+  withRecall,
+} from "./recall-fakes.js";
 
 /** Shared setup for the Library search suites (#5705). */
 export const LIBRARY_ON = "search.semantic_library=true";
@@ -79,14 +85,57 @@ export async function searchPage(e: Env, u: U, q: string, extra = "") {
 }
 export const ids = (p: { items: { id: string }[] }) => p.items.map((i) => i.id);
 
-/** Every Library vector the page has in the fake index. */
-export const vectorsOf = (
+/** Every Library vector ID still on record for the page. */
+export const vectorsOf = async (id: string) =>
+  (
+    await env.DB.prepare(
+      "select vector_id from recall_vectors where kind='lib' and artifact_id=? order by vector_id",
+    )
+      .bind(id)
+      .all<{ vector_id: string }>()
+  ).results.map((r) => r.vector_id);
+
+/** How many Library vectors the install has on record. */
+export const vectorCount = async () =>
+  (await env.DB.prepare(
+    "select count(*) as n from recall_vectors where kind='lib'",
+  ).first<number>("n")) ?? 0;
+
+/**
+ * Put indexed pages back as the EmbeddingGemma 2 indexer left them: a 256-d
+ * vector in the shared index, its ledger row and its copy next to the state.
+ */
+export async function toLegacy(
   index: ReturnType<typeof fakeVectorize>,
-  id: string,
-) =>
-  [...index.store.entries()]
-    .filter(([, v]) => v.metadata.s === "lib" && v.metadata.a === id)
-    .map(([key]) => key);
+  ...pages: string[]
+) {
+  const legacy: string[] = [];
+  for (const id of pages) {
+    const text = await env.DB.prepare(
+      "select title || ' ' || body as text from artifact_search where artifact_id=?",
+    )
+      .bind(id)
+      .first<string>("text");
+    const vector = `l:${newId()}`;
+    const values = embedText(text ?? "");
+    const blob = encodeVector(values, values.length) as ArrayBuffer;
+    await index.upsert([{ id: vector, values, metadata: { s: "lib", a: id } }]);
+    await env.DB.batch([
+      env.DB.prepare(
+        "delete from recall_vectors where kind='lib' and artifact_id=?",
+      ).bind(id),
+      env.DB.prepare(
+        "insert into recall_vectors(vector_id,physical_id,artifact_id,user_id,kind) select ?1,?1,id,owner_id,'lib' from artifacts where id=?2",
+      ).bind(vector, id),
+      env.DB.prepare(
+        "update library_search_state set active_id=?1, projection_hash='gemma', vector=?2, vector_model='embeddinggemma-2-256d-v1', vector_dims=256 where artifact_id=?3",
+      ).bind(vector, blob, id),
+    ]);
+    legacy.push(vector);
+  }
+  index.upserts.length = 0;
+  return legacy;
+}
 
 export const stateOf = (id: string) =>
   env.DB.prepare("select * from library_search_state where artifact_id=?")

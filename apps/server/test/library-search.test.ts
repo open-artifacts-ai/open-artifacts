@@ -46,7 +46,7 @@ async function indexed(flags?: string) {
   const lib = library(flags);
   const recipe = await page(owner, RECIPE);
   await indexLibrary(lib.e);
-  expect(vectorsOf(lib.index, recipe)).toHaveLength(1);
+  expect(await vectorsOf(recipe)).toHaveLength(1);
   return { ...lib, recipe };
 }
 
@@ -89,16 +89,6 @@ describe("flag on", () => {
     expect(both.items.map((i) => i.matchKind)).toEqual(["semantic"]);
     const hybrid = await searchPage(e, owner, "paella saffron");
     expect(hybrid.items[0]?.matchKind).toBe("hybrid");
-  });
-
-  it("asks the index for Library vectors only", async () => {
-    const { e, index } = await indexed();
-    // A page without a local vector is what still asks the shared index.
-    await env.DB.prepare("update library_search_state set vector=null").run();
-    await searchPage(e, owner, QUERY);
-    expect(index.queries).toEqual([
-      expect.objectContaining({ topK: 100, filter: { s: "lib" } }),
-    ]);
   });
 
   it("pins the exact title first, above better matches by meaning", async () => {
@@ -431,10 +421,11 @@ describe("falling back to keywords", () => {
     },
   );
 
-  it("answers when the index fails, and when the model does", async () => {
+  it("never needs the index, and answers when the model fails", async () => {
     const { e, ai, index, recipe } = await indexed();
     index.failQuery = new Error("down");
-    expect(ids(await searchPage(e, owner, words))).toEqual([recipe]);
+    expect(ids(await searchPage(e, owner, QUERY))).toEqual([recipe]);
+    expect(index.queries).toEqual([]);
     ai.failWith = new Error("down");
     expect(ids(await searchPage(e, owner, words))).toEqual([recipe]);
   });

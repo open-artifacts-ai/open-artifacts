@@ -100,10 +100,32 @@ it("ranks inside the workspace database in one call, by the reader's access", as
   expect(was?.rows).toHaveLength(3);
   expect(now?.rows).toEqual(was?.rows);
 
-  // A page without a local vector sends the search to the shared index.
-  await e.DB.prepare("update library_search_state set vector=null").run();
-  expect((await search(e, reader, "spice paprika")).items).toMatchObject([
+  // A page still on the former encoder is left to keywords, never ranked
+  // against this one, and no index is asked.
+  await e.DB.prepare(
+    "update library_search_state set vector_model='embeddinggemma-2-256d-v1', vector_dims=256 where artifact_id='mine'",
+  ).run();
+  expect((await search(e, reader, "spice paprika")).items).toEqual([]);
+  expect((await search(e, reader, "saffron notes")).items).toMatchObject([
     { id: "mine" },
   ]);
-  expect(index.queries).toHaveLength(1);
+  expect(index.queries).toEqual([]);
+
+  // The next run re-embeds it, in the workspace database only.
+  await e.DB.prepare(
+    "delete from settings where key in ('library:encoder','library:checked_at')",
+  ).run();
+  const again = createExecutionContext();
+  await scheduled({ cron: DIRECTORY_SYNC_CRON }, e, again);
+  await waitOnExecutionContext(again);
+  expect(
+    await e.DB.prepare(
+      "select vector_model as model, vector_dims as dims, length(vector) as bytes from library_search_state where artifact_id='mine'",
+    ).first(),
+  ).toEqual({ model: "@cf/baai/bge-small-en-v1.5", dims: 384, bytes: 1536 });
+  expect((await search(e, reader, "spice paprika")).items).toMatchObject([
+    { id: "mine", matchKind: "semantic" },
+  ]);
+  expect(index.upserts).toEqual([]);
+  expect(index.queries).toEqual([]);
 });

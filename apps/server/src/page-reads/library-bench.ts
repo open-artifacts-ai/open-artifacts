@@ -69,7 +69,7 @@ export type LibraryBenchVectorStores = {
   bge_small?: Float32Matrix;
   /**
    * Optional vectorId -> artifactId map for the BGE Small shared index
-   * (since 384-d benchmark vectors are not stored in library_search_state).
+   * (the benchmark supplies its own 384-d vectors).
    */
   bgeSmallVectorToArtifact?: ReadonlyMap<string, string>;
 };
@@ -278,7 +278,7 @@ export async function runLibraryBenchQuery(
         },
       );
     }
-    // BGE Small 384-d vectors are not in library_search_state; map back to
+    // The benchmark's BGE Small vectors are its own, not the stored ones: map back to
     // artifact IDs while applying every live access and sealed-page guard.
     const pairs = vectorIds.flatMap((vid) => {
       const aid = vectorToArtifact(vid);

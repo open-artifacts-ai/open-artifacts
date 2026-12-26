@@ -21,13 +21,15 @@ At the cap, `/healthz`, `memory_search` and `list_user_decisions` with a query r
 
 ### Library search
 
-`search.semantic_library` (default `false`) adds matches by meaning to Library search, `search_artifacts` and the assistant's page search. It uses the same two bindings and the same vector ledger as Memory recall and is otherwise separate: its own flag, counters (`lib:*`), pause (`library:paused_until`) and vector IDs (`l:`, metadata `s: "lib"`). Memory queries filter on `u`, which Library vectors do not carry.
+`search.semantic_library` (default `false`) adds matches by meaning to Library search, `search_artifacts` and the assistant's page search. It needs the same two bindings and uses the same vector ledger as Memory recall and is otherwise separate: its own flag, encoder (384 dimensions, match floor 0.59), counters (`lib:*`) and pause (`library:paused_until`). Its vectors (`b:`) live in the workspace database only, never in the shared index, which is Memory's size.
+
+Pages indexed by the former encoder (`l:` vectors in the shared index) are re-embedded on the indexer's runs, up to 1,000 queued per run, spending the import quota. Until a page has its new vector, keywords still find it. The old index entries go through the removal queue.
 
 Each install may embed **3,072 pages per UTC day**. Imports and backfill may use 2,560 of them, so 512 stay for edits. Searches get 384 embeddings a day, and each person 10 a minute and 64 a day. Set `LIBRARY_DAILY_LIMIT` to lower the page limit. Zero stops indexing, larger integers clamp to 3,072 on hosted installs, and malformed values stop indexing. Over any limit, past 350 ms, or on any error, search answers from keywords. An install holds vectors for at most 10,000 pages.
 
 One vector covers a page: its title, description, a sample of its headings and its opening. The cron tick writes it, so a change is searchable by meaning after about two minutes. An edited, trashed or sealed page leaves search by meaning at once. Results are read under the caller's access before ranking, and access is checked again before they are returned.
 
-A platform inventory must accept `l:` IDs next to `m:` and `w:`. `purgeTenantRecall` removes all three.
+A platform inventory must accept the former `l:` IDs next to `m:` and `w:`. `purgeTenantRecall` removes all three.
 
 A failed or malformed pause read falls back to keywords. Decision search ranks keys and revisions. After fusion or fallback it reloads the member and MCP credential, then reads the surviving text under current page and comment permissions. A result that loses access during the lookup disappears from that response.
 

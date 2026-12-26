@@ -86,7 +86,7 @@ function execute(sql: SqlStorage, query: Query): Reply {
  * null `ids`: a candidate has no local vector. null `reply`: there was nothing
  * to read, so the second statement did not run.
  */
-export type Ranked = { ids: string[] | null; reply: Reply | null };
+export type Ranked = { ids: string[]; reply: Reply | null };
 
 export class WorkspaceDbDO extends DurableObject<unknown> {
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -137,10 +137,9 @@ export class WorkspaceDbDO extends DurableObject<unknown> {
         model as string | null,
         dims as number | null,
       );
-      if (!ranking.complete) break;
     }
     const ids = ranking.result();
-    if (!ids?.length) return { ids, reply: null };
+    if (!ids.length) return { ids, reply: null };
     if (slot < 0 || slot >= then.params.length)
       throw new Error("No slot for the ranked IDs");
     const params = [...then.params];

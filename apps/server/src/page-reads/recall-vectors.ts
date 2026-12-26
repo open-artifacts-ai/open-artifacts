@@ -373,6 +373,23 @@ export const NO_LIBRARY_COPY =
 const DROP_QUEUED_COPIES = `update library_search_state set ${NO_LIBRARY_COPY}
   where vector is not null and active_id in (select vector_id from user_word_vector_deletes)`;
 
+/** A Library vector kept only in the workspace database (#5706). */
+const QUEUED_LOCAL = `select d.vector_id from user_word_vector_deletes d
+  join recall_vectors r using(vector_id) where r.kind='lib' and r.physical_id is null`;
+
+// There is nothing in the index to remove, so the ledger row goes at once,
+// with or without an index bound.
+const dropQueuedLocal = (DB: D1Database) =>
+  DB.batch([
+    DB.prepare(DROP_QUEUED_COPIES),
+    DB.prepare(
+      `delete from recall_vectors where vector_id in (${QUEUED_LOCAL})`,
+    ),
+    DB.prepare(`delete from user_word_vector_deletes where vector_id like 'b:%'
+      and not exists (select 1 from recall_vectors r
+        where r.vector_id=user_word_vector_deletes.vector_id)`),
+  ]);
+
 export async function drainRecallDeletes(
   { DB, RECALL_INDEX: index }: Store,
   now = Date.now(),
@@ -396,7 +413,7 @@ export async function drainRecallDeletes(
         .bind(scope.member)
         .run();
     }
-    if (scope) await DB.prepare(DROP_QUEUED_COPIES).run();
+    if (scope || !index) await dropQueuedLocal(DB);
     if (index) {
       const clock = Date.now();
       // Keep an idle cron (including a hosted install with recall disabled)
@@ -412,6 +429,7 @@ export async function drainRecallDeletes(
           .first())
       )
         return true;
+      if (!scope) await dropQueuedLocal(DB);
       const batch = target ? DELETE_BATCH : CRON_BATCH;
       // The background pass gives Library vectors (#5705) a batch of their
       // own, so a large re-index never delays the removal of a Memory note.

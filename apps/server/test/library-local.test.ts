@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env.js";
+import { drainRecallDeletes } from "../src/page-reads/index.js";
 import { softDelete } from "../src/services/artifacts.js";
 import {
   deleteFolderShare,
@@ -19,11 +20,14 @@ import {
   person,
   resetLibrary,
   searchPage,
+  stateOf,
+  toLegacy,
   type U,
+  vectorsOf,
 } from "./library-fakes.js";
 
 const E = env as unknown as Env;
-const MODEL = "embeddinggemma-2-256d-v1";
+const MODEL = "@cf/baai/bge-small-en-v1.5";
 let owner: U;
 let reader: U;
 
@@ -69,12 +73,12 @@ async function clone(recipe: string, count: number) {
          select printf('%s-clone-%s-%04d', case when i%2 then '0' else 'z' end, ?2, i), ?1, 'Clone', 'markdown', 1, 1, 1 from n`,
     ).bind(owner.userId, recipe),
     E.DB.prepare(
-      `insert into recall_vectors(vector_id,physical_id,artifact_id,user_id,kind)
-         select 'l:'||a.id, 'l:'||a.id, a.id, ?1, 'lib' from artifacts a where a.id like '%-clone-${recipe}-%'`,
+      `insert into recall_vectors(vector_id,artifact_id,user_id,kind)
+         select 'b:'||a.id, a.id, ?1, 'lib' from artifacts a where a.id like '%-clone-${recipe}-%'`,
     ).bind(owner.userId),
     E.DB.prepare(
       `insert into library_search_state(artifact_id,indexed_seq,active_id,vector,vector_model,vector_dims)
-         select a.id, 1, 'l:'||a.id, s.vector, s.vector_model, s.vector_dims
+         select a.id, 1, 'b:'||a.id, s.vector, s.vector_model, s.vector_dims
            from artifacts a, library_search_state s where s.artifact_id=?1 and a.id like '%-clone-${recipe}-%'`,
     ).bind(recipe),
     E.DB.prepare("delete from library_search_changes"),
@@ -114,7 +118,7 @@ describe("ranking", () => {
     ["empty", []],
     ["all zero", [0, 0]],
     ["not a number", [Number.NaN, 1]],
-  ])("cannot answer a query vector that is %s", (_, query) => {
+  ])("ranks nothing for a query vector that is %s", (_, query) => {
     const r = libraryRanking({
       query,
       model: "m",
@@ -122,10 +126,8 @@ describe("ranking", () => {
       minScore: null,
       topK: 10,
     });
-    expect(r.result()).toBeNull();
-  });
-  it("cannot answer when asked for no results", () => {
-    expect(rank(null, 0).result()).toBeNull();
+    r.add("l:good", blob(1, 0), "m", 2);
+    expect(r.result()).toEqual([]);
   });
   it("never ranks a stored vector that is not a number", () => {
     const r = rank(null);
@@ -141,21 +143,17 @@ describe("ranking", () => {
     r.add("l:array", Array.from(new Uint8Array(blob(0.8, 0.6))), "m", 2);
     expect(r.result()).toEqual(["l:view", "l:array"]);
   });
-  it("cannot answer a BLOB of an unknown shape", () => {
-    const r = rank(null);
-    r.add("l:text", "not bytes" as never, "m", 2);
-    expect(r.result()).toBeNull();
-  });
   it.each([
+    ["a BLOB of an unknown shape", "not bytes" as never, "m", 2],
     ["no vector", null, "m", 2],
     ["another model", blob(1, 0), "other", 2],
     ["another size", blob(1, 0, 0), "m", 3],
     ["a short blob", blob(1), "m", 2],
-  ])("cannot answer when a page has %s", (_, v, model, dims) => {
+  ])("leaves out a page with %s", (_, v, model, dims) => {
     const r = rank(null);
     r.add("l:good", blob(1, 0), "m", 2);
     r.add("l:bad", v, model, dims);
-    expect(r.result()).toBeNull();
+    expect(r.result()).toEqual(["l:good"]);
   });
 });
 
@@ -163,67 +161,44 @@ describe("local vectors", () => {
   it("stores a normalized float32 vector with the page's vector ID", async () => {
     const { recipe } = await indexed();
     const row = await stored(recipe);
-    expect(row).toMatchObject({ model: MODEL, dims: 256 });
+    expect(row).toMatchObject({ model: MODEL, dims: 384 });
     const v = new Float32Array(Uint8Array.from(row?.vector ?? []).buffer);
-    expect(v).toHaveLength(256);
+    expect(v).toHaveLength(384);
     expect(Math.hypot(...v)).toBeCloseTo(1, 5);
   });
 
-  it("answers without asking the shared index", async () => {
-    const { e, index, recipe } = await indexed();
+  it("answers from the workspace's own vectors, never the shared index", async () => {
+    const { e, ai, index, recipe } = await indexed();
     const found = await searchPage(e, owner, QUERY);
     expect(ids(found)).toEqual([recipe]);
     expect(found.items[0]).toMatchObject({ matchKind: "semantic" });
     expect(index.queries).toEqual([]);
+    expect(index.upserts).toEqual([]);
+    expect([...new Set(ai.calls.map((c) => c.model))]).toEqual([MODEL]);
   });
 
-  it("leaves pages under the score floor out", async () => {
+  // Cosine to the query is exactly the first component.
+  it.each([
+    [0.6, true],
+    [0.58, false],
+    [0, false],
+  ])("matches a page at similarity %s: %s", async (score, matches) => {
     const { e, recipe } = await indexed();
-    await page(owner, {
-      title: "Boats",
-      content: "harbours tides sails anchors ropes",
-    });
-    await indexLibrary(e);
-    expect(ids(await searchPage(e, owner, QUERY))).toEqual([recipe]);
-  });
-
-  it("asks the shared index while a page still has no local vector, then backfills without the model", async () => {
-    const { e, ai, index, recipe } = await indexed();
-    await E.DB.prepare(
-      "update library_search_state set vector=null, vector_model=null, vector_dims=null",
-    ).run();
-    expect(ids(await searchPage(e, owner, QUERY))).toEqual([recipe]);
-    expect(index.queries).toHaveLength(1);
-    const documents = ai.documents().length;
-    index.settleWrites();
-    await indexLibrary(e);
-    expect(ai.documents()).toHaveLength(documents);
-    expect(await stored(recipe)).toMatchObject({ model: MODEL, dims: 256 });
-    expect(ids(await searchPage(e, owner, QUERY))).toEqual([recipe]);
-    expect(index.queries).toHaveLength(1);
-  });
-
-  it("embeds again a page whose vector the index no longer has", async () => {
-    const { e, index, recipe } = await indexed();
-    const before = (await stored(recipe))?.active;
-    await E.DB.prepare("update library_search_state set vector=null").run();
-    index.store.clear();
-    await indexLibrary(e, Date.now() + 11 * 60_000);
-    index.settleWrites();
-    await indexLibrary(e, Date.now() + 22 * 60_000);
-    const after = await stored(recipe);
-    expect(after?.active).toBeTruthy();
-    expect(after?.active).not.toBe(before);
-    expect(after?.vector).toHaveLength(1024);
-  });
-
-  it("does not use a vector from another model", async () => {
-    const { e, index } = await indexed();
-    await E.DB.prepare(
-      "update library_search_state set vector_model='other'",
-    ).run();
-    await searchPage(e, owner, QUERY);
-    expect(index.queries).toHaveLength(1);
+    const unit = (x: number) => {
+      const v = new Float32Array(384);
+      v[0] = x;
+      v[1] = Math.sqrt(1 - x * x);
+      return v;
+    };
+    await E.DB.prepare("update library_search_state set vector=?")
+      .bind(unit(score).buffer)
+      .run();
+    vi.spyOn(e.AI as never, "run" as never).mockResolvedValue({
+      data: [Array.from(unit(1))],
+    } as never);
+    expect(ids(await searchPage(e, owner, QUERY))).toEqual(
+      matches ? [recipe] : [],
+    );
   });
 
   it("drops the copy of a trashed page on the next indexing run", async () => {
@@ -268,37 +243,9 @@ describe("local vectors", () => {
     expect(candidates[0]).not.toContain('"updated_at" desc');
   });
 
-  it("backfills past a vector the index returns in another size", async () => {
-    const { e, index, recipe } = await indexed();
-    const before = (await stored(recipe))?.active as string;
-    await E.DB.prepare("update library_search_state set vector=null").run();
-    const kept = index.store.get(before);
-    if (!kept) throw new Error("no vector");
-    kept.values = [1, 0];
-    index.settleWrites();
-    await indexLibrary(e);
-    index.settleWrites();
-    await indexLibrary(e);
-    const after = await stored(recipe);
-    expect(after?.active).not.toBe(before);
-    expect(after?.vector).toHaveLength(1024);
-  });
-
-  it("keeps indexing when the backfill read fails", async () => {
-    const { e, index } = await indexed();
-    await E.DB.prepare("update library_search_state set vector=null").run();
-    vi.spyOn(index, "getByIds").mockRejectedValue(new Error("index down"));
-    const next = await page(owner, {
-      title: "Boats",
-      content: "harbours tides sails anchors ropes",
-    });
-    await indexLibrary(e);
-    expect((await stored(next))?.active).toBeTruthy();
-  });
-
   it("drops an erased member's copies at once, with the flag off", async () => {
     const { off, index, recipe } = await indexed();
-    expect((await stored(recipe))?.vector).toHaveLength(1024);
+    expect((await stored(recipe))?.vector).toHaveLength(1536);
     await E.DB.prepare("update users set status='removed' where id=?")
       .bind(owner.userId)
       .run();
@@ -308,12 +255,11 @@ describe("local vectors", () => {
     )
       .bind(reader.userId, owner.userId)
       .run();
-    // The index refuses the delete, so the erasure stays unfinished.
+    // Nothing of theirs is in the index, so it is not waited for.
     index.failWrites = new Error("still pending");
-    await expect(
-      eraseMember(off, owner.userId, SYSTEM_ACTOR),
-    ).rejects.toMatchObject({ code: "erase_in_progress" });
+    await eraseMember(off, owner.userId, SYSTEM_ACTOR);
     expect((await stored(recipe))?.vector ?? null).toBeNull();
+    expect(await vectorsOf(recipe)).toEqual([]);
   });
 
   it("follows a folder share, its removal and the folder's trash", async () => {
@@ -378,5 +324,88 @@ describe("local vectors", () => {
     const found = await searchPage(e, owner, QUERY, "&limit=100");
     expect(found.items).toHaveLength(100);
     expect(index.queries).toEqual([]);
+  });
+});
+
+describe("moving from the former encoder", () => {
+  const boats = { title: "Boats", content: "harbours tides sails anchors" };
+
+  it("re-embeds a 256-d page without writing to the index, and retires its vector there", async () => {
+    const { e, ai, index, recipe } = await indexed();
+    const [old] = await toLegacy(index, recipe);
+    // Before the indexer runs: found by words, not by meaning, and no error.
+    expect(ids(await searchPage(e, owner, QUERY))).toEqual([]);
+    expect(ids(await searchPage(e, owner, "saffron paella"))).toEqual([recipe]);
+    expect(index.queries).toEqual([]);
+    ai.calls.length = 0;
+    await indexLibrary(e, Date.now() + 2 * 60 * 60_000);
+    expect(await stored(recipe)).toMatchObject({ model: MODEL, dims: 384 });
+    expect(ai.calls.map((c) => c.model)).toEqual([MODEL]);
+    expect(index.upserts).toEqual([]);
+    expect(ids(await searchPage(e, owner, QUERY))).toEqual([recipe]);
+    for (let i = 0; i < 3; i++) {
+      index.settleWrites();
+      await drainRecallDeletes(e);
+    }
+    expect([...index.store.keys()]).not.toContain(old);
+    expect(await vectorsOf(recipe)).toHaveLength(1);
+  });
+
+  it("answers from the pages already moved while the rest wait", async () => {
+    const lib = library();
+    const moved = await page(owner, RECIPE);
+    const waiting = await page(owner, { ...RECIPE, title: "Risotto" });
+    await indexLibrary(lib.e);
+    await toLegacy(lib.index, waiting);
+    expect(ids(await searchPage(lib.e, owner, QUERY))).toEqual([moved]);
+    expect(lib.index.queries).toEqual([]);
+  });
+
+  it("keeps a page's turn through a model error, and leaves Memory's vectors", async () => {
+    const { e, ai, index, recipe } = await indexed();
+    await toLegacy(index, recipe);
+    await index.upsert([
+      { id: "m:kept", values: [1], metadata: { s: "page" } },
+    ]);
+    ai.failWith = new Error("transient");
+    const now = Date.now() + 2 * 60 * 60_000;
+    await indexLibrary(e, now);
+    expect(await stateOf(recipe)).toMatchObject({ attempts: 1, priority: 1 });
+    ai.failWith = null;
+    await indexLibrary(e, now + 11 * 60_000);
+    expect(await stored(recipe)).toMatchObject({ model: MODEL });
+    index.settleWrites();
+    await drainRecallDeletes(e);
+    expect(index.store.has("m:kept")).toBe(true);
+  });
+
+  it("spends only the import quota, so edits still go first", async () => {
+    const lib = library(undefined, { LIBRARY_DAILY_LIMIT: "6" });
+    const old: string[] = [];
+    for (let i = 0; i < 3; i++)
+      old.push(await page(owner, { ...boats, title: `Old ${i}` }));
+    await indexLibrary(lib.e);
+    await toLegacy(lib.index, ...old);
+    const today = new Date().toISOString().slice(0, 10);
+    await E.DB.prepare(
+      "update counters set n=5 where key='lib:embed:bulk' and day=?",
+    )
+      .bind(today)
+      .run();
+    const edit = await page(owner, RECIPE);
+    await indexLibrary(lib.e, Date.now() + 60 * 60_000 + 1);
+    expect(await stored(edit)).toMatchObject({ model: MODEL });
+    for (const id of old)
+      expect(await stateOf(id)).toMatchObject({ active_id: null, attempts: 0 });
+  });
+
+  it("leaves nothing of a trashed page, with the flag off and no index", async () => {
+    const { off, recipe } = await indexed();
+    await softDelete(E, owner.member, recipe);
+    await drainRecallDeletes({ ...off, RECALL_INDEX: undefined }, Date.now(), {
+      artifact: recipe,
+    });
+    expect(await stored(recipe)).toMatchObject({ vector: null });
+    expect(await vectorsOf(recipe)).toEqual([]);
   });
 });

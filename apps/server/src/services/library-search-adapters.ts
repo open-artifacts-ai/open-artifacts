@@ -1,6 +1,8 @@
 import type { Env } from "../env.js";
 import {
+  LIBRARY_DIMENSIONS,
   LIBRARY_MIN_SCORE,
+  LIBRARY_MODEL,
   LIBRARY_SOURCE,
   LIBRARY_VECTOR_PREFIX,
   LIBRARY_WINDOW,
@@ -18,8 +20,8 @@ import {
  * semantic Library search comparison ("Compare smaller model and local
  * ranking", Leo's decision on 2XuMjeTCgcby9zaG?thread=LBJFwT9vByfLCDYa).
  *
- * Strictly isolated from Memory constants: never mutates RECALL_* or
- * LIBRARY_MIN_SCORE. Production search continues using the single v1 baseline.
+ * Strictly isolated from Memory constants: never mutates RECALL_*. Production
+ * search uses LIBRARY_ADAPTER; the other two are the benchmark's.
  */
 
 export type LibraryEncoderId = "current" | "bge_small";
@@ -45,7 +47,7 @@ export type LibraryEncoderAdapter = {
   readonly indexBinding: "RECALL_INDEX" | "LIBRARY_BENCH_INDEX";
 };
 
-/** Release baseline encoder (EmbeddingGemma 2, 256 dimensions). */
+/** The former production encoder (EmbeddingGemma 2, 256 dimensions). */
 export const EMBEDDING_GEMMA_2_ADAPTER: LibraryEncoderAdapter = Object.freeze({
   id: "current",
   model: RECALL_MODEL,
@@ -54,7 +56,7 @@ export const EMBEDDING_GEMMA_2_ADAPTER: LibraryEncoderAdapter = Object.freeze({
   queryPrefix: RECALL_QUERY_PREFIX,
   documentPrefix: RECALL_DOCUMENT_PREFIX,
   inputFormat: "task_prefixed",
-  minScore: LIBRARY_MIN_SCORE,
+  minScore: 0.76,
   source: LIBRARY_SOURCE,
   vectorPrefix: LIBRARY_VECTOR_PREFIX,
   indexBinding: "RECALL_INDEX",
@@ -63,9 +65,9 @@ export const EMBEDDING_GEMMA_2_ADAPTER: LibraryEncoderAdapter = Object.freeze({
 /** Challenger contextual encoder (BGE Small English, 384 dimensions). */
 export const BGE_SMALL_EN_ADAPTER: LibraryEncoderAdapter = Object.freeze({
   id: "bge_small",
-  model: "@cf/baai/bge-small-en-v1.5",
+  model: LIBRARY_MODEL,
   generation: "bge-small-en-v1.5-384d-v1",
-  dimensions: 384,
+  dimensions: LIBRARY_DIMENSIONS,
   queryPrefix: "Represent this sentence for searching relevant passages: ",
   documentPrefix: "",
   inputFormat: "text_array",
@@ -73,6 +75,18 @@ export const BGE_SMALL_EN_ADAPTER: LibraryEncoderAdapter = Object.freeze({
   source: "lib_bge_small",
   vectorPrefix: "b:",
   indexBinding: "LIBRARY_BENCH_INDEX",
+});
+
+/**
+ * What production Library search embeds and ranks with (#5706). Its vectors
+ * live in the workspace database only, so it uses no index. `generation` is
+ * what library_search_state.vector_model records.
+ */
+export const LIBRARY_ADAPTER: LibraryEncoderAdapter = Object.freeze({
+  ...BGE_SMALL_EN_ADAPTER,
+  generation: LIBRARY_MODEL,
+  minScore: LIBRARY_MIN_SCORE,
+  source: LIBRARY_SOURCE,
 });
 
 export const LIBRARY_ENCODER_ADAPTERS: Readonly<
