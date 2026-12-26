@@ -27,6 +27,25 @@ Phases 1, 2, and 3 of the Electron to [`anomalyco/rune`](https://github.com/anom
   - Unsigned dogfood packagers for macOS (`scripts/package-mac.sh` -> `.app` + `.dmg` + `.sha256`) and Windows (`scripts/package-win.ps1` -> portable dir + `.zip` + `.sha256`) plus cross-platform `scripts/verify-packaging.sh` dry-run smoke check (zero secrets required).
   - Strictly path-filtered (`apps/desktop-rune/**` and `.github/workflows/desktop-rune.yml`) Rust CI across `ubuntu-latest`, `macos-latest`, and `windows-latest`.
 
+## Phase 5: folder sync and presenter
+
+- `src/folder_sync.rs`: per-instance folder registry (`synced-folders.json`, atomic `0o600`), a bounded scanner
+  that never follows symlinks (path rules and limits ported from `packages/local-sync/src/safety.ts`), SHA-256
+  change and conflict detection, and pause / resume / sync now / remove. Pending changes block quit, sign-out
+  and instance removal.
+- Presenter: `PresenterWindowSpec` (the rules of Electron's `presenterUrl`), the `open-presenter`,
+  `open-external`, `copy-link` and `workspace-ready` bridge messages, and `mod+shift+p`, which waits for
+  `workspace-ready`.
+
+Not done yet:
+
+- **Nothing uploads.** Sync now reports that upload is unavailable and the changes stay pending.
+- The registry is not Electron's `local-sync.sqlite`; folders synced by the Electron app are not imported.
+- Folders are rescanned at launch, on opening the panel, on actions and before quit, sign-out or removal.
+  There is no file watcher.
+- No presenter window opens: the validated spec is recorded, and the webview adapters still only queue scripts.
+- The web app does not see a `window.oaDesktop` object here, only `window.__oaDesktopBridge`.
+
 ## Commands
 
 ```bash

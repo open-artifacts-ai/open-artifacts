@@ -216,6 +216,14 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
         policy.check_permission(permission, is_main_frame, requesting_url)
     }
 
+    fn evaluate_script(&mut self, js: &str) -> Result<(), WebViewPlatformError> {
+        if self.policy.is_none() {
+            return Err(WebViewPlatformError::NotAttached);
+        }
+        self.evaluated_scripts.push(js.to_owned());
+        Ok(())
+    }
+
     fn dispatch_bridge_message(
         &mut self,
         raw_json: &str,

@@ -275,6 +275,10 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebVi
            value:Object.freeze(api),\
            writable:false,configurable:false,enumerable:false\
          }});\
+\
+         var ready=function(){{post({{action:'workspace-ready'}});}};\
+         if(document.readyState==='complete')ready();\
+         else window.addEventListener('load',ready,{{once:true}});\
          }})();"
     ))
 }
@@ -619,6 +623,8 @@ pub trait NativeWebViewBackend {
         is_main_frame: bool,
         requesting_url: &str,
     ) -> bool;
+    /// Queues a script for the attached top-level workspace document.
+    fn evaluate_script(&mut self, js: &str) -> Result<(), WebViewPlatformError>;
     fn dispatch_bridge_message(
         &mut self,
         raw_json: &str,
