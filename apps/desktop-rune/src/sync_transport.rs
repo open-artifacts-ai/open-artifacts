@@ -2,11 +2,12 @@
 //!
 //! The routes and bodies are those of `packages/local-sync/src/remote-client.ts`: a folder
 //! under `/api/v1/folders`, pages under `/api/v1/artifacts`, larger or binary files through a
-//! signed `/api/v1/uploads` PUT. This shell only pushes: a page edited on the web is reported
-//! (`expectedVersion`), never overwritten. Markdown publishes as `markdown`, not as a live
-//! Doc, because updating a Doc needs its Yjs room.
+//! signed `/api/v1/uploads` PUT. A sync first pulls pages changed on the web; a file changed on
+//! both sides keeps its local bytes and gets the web's as a conflict copy. Uploads are guarded
+//! by `expectedVersion`. Markdown publishes as `markdown`, not as a live Doc, and live Docs
+//! are not pulled, because both need the Doc's Yjs room.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -20,9 +21,12 @@ use url::Url;
 
 use crate::auth::tls_http_client;
 use crate::folder_sync::{
-    ChangeSet, FileKind, FolderRecord, FolderUploader, RemoteFile, ScanDone, ScanJob, ScanLimits,
-    SyncDone, SyncJob, UploadBatch, UploadError, classify_path, read_bounded, server_id_ok,
+    ChangeSet, FileKind, FolderRecord, FolderScan, FolderUploader, RemoteFile, ScanDone, ScanJob,
+    ScanLimits, SyncDone, SyncJob, UploadBatch, UploadError, classify_path, conflict_original,
+    is_conflict_copy, read_bounded, server_id_ok,
 };
+use crate::folder_write::{conflict_stamp, remove_unchanged, write_conflict_copy, write_file};
+use crate::instances::now_millis;
 use crate::origins::{NormalizeOriginOptions, normalize_instance_origin};
 
 /// Larger content goes through `/api/v1/uploads` (`LIMITS.inlineBytes`).
@@ -30,6 +34,9 @@ const INLINE_BYTES: usize = 128 * 1024;
 /// `LIMITS.fileBytes`, the server's upload cap.
 const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+/// A page of 100 artifacts, or a page's version history.
+const MAX_LIST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LIST_PAGES: usize = 200;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Above this many removed files nothing is archived, as in the Electron engine.
 const MAX_ARCHIVES: usize = 5;
@@ -99,7 +106,8 @@ fn issued_id(reply: &Reply, key: &str) -> Result<String, UploadError> {
 }
 
 impl Session<'_> {
-    fn send(&self, request: Request) -> Result<Reply, UploadError> {
+    /// The status and at most `limit` body bytes. Redirects are refused, never followed.
+    fn receive(&self, request: Request, limit: usize) -> Result<(u16, Vec<u8>), UploadError> {
         let response = self
             .client
             .send(&request.timeout(REQUEST_TIMEOUT))
@@ -112,12 +120,26 @@ impl Session<'_> {
             _ => {}
         }
         let bytes = response
-            .read_to_end_limited(MAX_RESPONSE_BYTES)
+            .read_to_end_limited(limit)
             .map_err(|_| UploadError::Offline)?;
+        Ok((status, bytes))
+    }
+
+    fn send(&self, request: Request) -> Result<Reply, UploadError> {
+        let (status, bytes) = self.receive(request, MAX_RESPONSE_BYTES)?;
         Ok(Reply {
             status,
             body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         })
+    }
+
+    fn get(&self, url: &str, accept: &str, limit: usize) -> Result<(u16, Vec<u8>), UploadError> {
+        self.receive(
+            Request::new(Method::Get, url)
+                .header("Authorization", self.bearer.as_str())
+                .header("Accept", accept),
+            limit,
+        )
     }
 
     fn call(&self, method: Method, path: &str, body: Option<Value>) -> Result<Reply, UploadError> {
@@ -319,13 +341,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-impl FolderUploader for HttpsFolderUploader {
-    fn upload(
+impl HttpsFolderUploader {
+    fn session(
         &self,
         folder: &FolderRecord,
-        changes: &ChangeSet,
-        batch: &mut UploadBatch,
-    ) -> Result<(), UploadError> {
+        batch: &UploadBatch,
+    ) -> Result<Session<'_>, UploadError> {
         let origin = normalize_instance_origin(
             &folder.instance_origin,
             NormalizeOriginOptions {
@@ -334,12 +355,47 @@ impl FolderUploader for HttpsFolderUploader {
         )
         .map_err(|_| failed("This instance address is not secure"))?;
         let token = batch.token.as_ref().ok_or(UploadError::AuthRequired)?;
-        let session = Session {
+        Ok(Session {
             client: &self.client,
             origin,
             bearer: format!("Bearer {}", token.expose()),
             allow_dev_http: self.allow_dev_http,
+        })
+    }
+}
+
+impl FolderUploader for HttpsFolderUploader {
+    fn pull(
+        &self,
+        folder: &FolderRecord,
+        scan: &FolderScan,
+        batch: &mut UploadBatch,
+    ) -> Result<(), UploadError> {
+        // Nothing has been published from this folder yet.
+        let Some(folder_id) = batch.remote_folder_id.clone() else {
+            return Ok(());
         };
+        if !server_id_ok(&folder_id) {
+            return Err(failed("Refused an unexpected folder id"));
+        }
+        let session = self.session(folder, batch)?;
+        Pull {
+            session: &session,
+            folder,
+            scan,
+            batch,
+            first: None,
+        }
+        .run(&folder_id)
+    }
+
+    fn upload(
+        &self,
+        folder: &FolderRecord,
+        changes: &ChangeSet,
+        batch: &mut UploadBatch,
+    ) -> Result<(), UploadError> {
+        let session = self.session(folder, batch)?;
         let stopped = |batch: &UploadBatch| {
             if batch.cancelled() {
                 Err(failed("Sync stopped"))
@@ -443,6 +499,298 @@ impl FolderUploader for HttpsFolderUploader {
             }
         }
         first.map_or(Ok(()), Err)
+    }
+}
+
+/// One row of the workspace folder listing.
+struct Page {
+    id: String,
+    title: String,
+    format: String,
+    version: u64,
+}
+
+/// The entry file of a page's current version.
+struct Content {
+    bytes: Vec<u8>,
+    hash: String,
+}
+
+/// The local path a page not seen before is written to; `None` if it cannot be a local file.
+fn new_path(page: &Page) -> Option<String> {
+    let title = page.title.trim();
+    let lower = title.to_lowercase();
+    let path = match page.format.as_str() {
+        "markdown" if !(lower.ends_with(".md") || lower.ends_with(".markdown")) => {
+            format!("{title}.md")
+        }
+        "markdown" | "html" | "pdf" | "image" | "code" => title.to_owned(),
+        _ => return None,
+    };
+    (classify_path(&path).is_ok() && !is_conflict_copy(&path)).then_some(path)
+}
+
+/// The three-way reconciliation of one folder: baseline, disk and web.
+struct Pull<'a> {
+    session: &'a Session<'a>,
+    folder: &'a FolderRecord,
+    scan: &'a FolderScan,
+    batch: &'a mut UploadBatch,
+    /// A problem with one file, reported after the others have been handled.
+    first: Option<UploadError>,
+}
+
+impl Pull<'_> {
+    fn run(mut self, folder_id: &str) -> Result<(), UploadError> {
+        let Some(mut pages) = self.list(folder_id)? else {
+            return Ok(());
+        };
+        pages.sort_by(|a, b| a.id.cmp(&b.id));
+        let folder = self.folder;
+        let bound: BTreeMap<&str, (&String, &RemoteFile)> = folder
+            .remote_files
+            .iter()
+            .map(|(path, remote)| (remote.artifact_id.as_str(), (path, remote)))
+            .collect();
+        let mut claimed: BTreeSet<String> = folder.remote_files.keys().cloned().collect();
+        for page in &pages {
+            self.check_stopped()?;
+            let (path, known) = match bound.get(page.id.as_str()) {
+                Some((_, remote)) if remote.version == page.version => continue,
+                Some((path, _)) => ((*path).clone(), true),
+                None => match new_path(page) {
+                    Some(path) if claimed.insert(path.clone()) => (path, false),
+                    _ => continue,
+                },
+            };
+            if let Err(error) = self.reconcile(&path, page, known) {
+                self.keep(error)?;
+            }
+        }
+        let listed: BTreeSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
+        self.removed(&bound, &listed)?;
+        self.first.map_or(Ok(()), Err)
+    }
+
+    fn check_stopped(&self) -> Result<(), UploadError> {
+        if self.batch.cancelled() {
+            Err(failed("Sync stopped"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn keep(&mut self, error: UploadError) -> Result<(), UploadError> {
+        match error {
+            UploadError::Offline | UploadError::AuthRequired => Err(error),
+            error => {
+                self.first.get_or_insert(error);
+                Ok(())
+            }
+        }
+    }
+
+    /// Every page directly in the workspace folder, or `None` if the folder is not there (then
+    /// nothing is pulled or removed).
+    fn list(&self, folder_id: &str) -> Result<Option<Vec<Page>>, UploadError> {
+        let bad = || failed("The instance sent an unexpected folder listing");
+        let mut pages = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = BTreeSet::new();
+        for _ in 0..MAX_LIST_PAGES {
+            let mut url = Url::parse(&format!("{}/api/v1/artifacts", self.session.origin))
+                .map_err(|_| bad())?;
+            url.query_pairs_mut()
+                .append_pair("limit", "100")
+                .append_pair("folderId", folder_id);
+            if let Some(cursor) = &cursor {
+                url.query_pairs_mut().append_pair("cursor", cursor);
+            }
+            let (status, bytes) =
+                self.session
+                    .get(url.as_str(), "application/json", MAX_LIST_BYTES)?;
+            if status == 404 {
+                return Ok(None);
+            }
+            if status != 200 {
+                return Err(failed(format!("Could not list the folder ({status})")));
+            }
+            let body: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+            for item in body["items"].as_array().ok_or_else(bad)? {
+                let id = item["id"].as_str().filter(|id| server_id_ok(id));
+                if !item["deletedAt"].is_null() {
+                    continue;
+                }
+                pages.push(Page {
+                    id: id.ok_or_else(bad)?.to_owned(),
+                    title: item["title"].as_str().ok_or_else(bad)?.to_owned(),
+                    format: item["format"].as_str().ok_or_else(bad)?.to_owned(),
+                    version: item["currentVersion"].as_u64().ok_or_else(bad)?,
+                });
+            }
+            match body["nextCursor"].as_str() {
+                None if body["nextCursor"].is_null() => return Ok(Some(pages)),
+                Some(next) if seen.insert(next.to_owned()) => cursor = Some(next.to_owned()),
+                _ => return Err(bad()),
+            }
+        }
+        Err(bad())
+    }
+
+    /// `None` for a page that cannot be one local file (a live Doc or a bundle).
+    fn content(&self, path: &str, page: &Page) -> Result<Option<Content>, UploadError> {
+        if page.format == "doc" {
+            return Ok(None);
+        }
+        let bad = || failed(format!("Could not download {path}"));
+        let base = format!(
+            "{}/api/v1/artifacts/{}/versions",
+            self.session.origin, page.id
+        );
+        let before = page.version.saturating_add(1);
+        let (status, bytes) = self.session.get(
+            &format!("{base}?before={before}"),
+            "application/json",
+            MAX_LIST_BYTES,
+        )?;
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+        let version = body
+            .as_array()
+            .filter(|_| status == 200)
+            .and_then(|list| {
+                list.iter()
+                    .find(|v| v["version"].as_u64() == Some(page.version))
+            })
+            .ok_or_else(bad)?;
+        if version["files"].as_array().is_some_and(|f| f.len() > 1) {
+            return Ok(None);
+        }
+        let entry = version["entry"].as_str().ok_or_else(bad)?;
+        let segments: Vec<&str> = entry.split('/').collect();
+        if segments.iter().any(|s| matches!(*s, "" | "." | "..")) {
+            return Err(bad());
+        }
+        let mut url = Url::parse(&format!("{base}/{}/files", page.version)).map_err(|_| bad())?;
+        url.path_segments_mut()
+            .map_err(|()| bad())?
+            .extend(segments);
+        let limit = match classify_path(path).map_err(|_| bad())? {
+            FileKind::Doc => ScanLimits::default().max_doc_bytes,
+            _ => MAX_FILE_BYTES,
+        };
+        let limit = usize::try_from(limit).map_err(|_| bad())?;
+        let (status, bytes) = self.session.get(url.as_str(), "*/*", limit)?;
+        if status != 200 {
+            return Err(bad());
+        }
+        let hash = hex(&Sha256::digest(&bytes));
+        Ok(Some(Content { bytes, hash }))
+    }
+
+    /// Applies one new or changed page to `path`.
+    fn reconcile(&mut self, path: &str, page: &Page, known: bool) -> Result<(), UploadError> {
+        // Something is there that the scan would not read: leave it alone.
+        if self.scan.skipped_paths.contains(path) || self.scan.conflicts.contains(path) {
+            return Ok(());
+        }
+        let Some(content) = self.content(path, page)? else {
+            return Ok(());
+        };
+        self.check_stopped()?;
+        let root = &self.folder.root_path;
+        let remote = RemoteFile {
+            artifact_id: page.id.clone(),
+            version: page.version,
+        };
+        let local = self.scan.files.get(path);
+        let base = self.folder.baseline.get(path).filter(|_| known);
+        let refused = || failed(format!("Could not save {path} from the web"));
+        let baseline = match local {
+            Some(local) if *local == content.hash => content.hash,
+            Some(local) if Some(local) == base => {
+                if !write_file(root, path, &content.bytes, Some(local)) {
+                    return Err(refused());
+                }
+                content.hash
+            }
+            // Changed on both sides: the local file stays, the web's goes beside it.
+            Some(_) => {
+                let copies = self
+                    .scan
+                    .conflicts
+                    .iter()
+                    .filter(|c| conflict_original(c).as_deref() == Some(path))
+                    .cloned();
+                write_conflict_copy(
+                    root,
+                    path,
+                    &content.bytes,
+                    &conflict_stamp(now_millis()),
+                    copies,
+                )
+                .ok_or_else(refused)?;
+                // The old baseline keeps the local edit pending until the copy is gone.
+                base.cloned().unwrap_or(content.hash)
+            }
+            // New, or deleted here but changed on the web since: the web wins.
+            None => {
+                if !write_file(root, path, &content.bytes, None) {
+                    return Err(refused());
+                }
+                content.hash
+            }
+        };
+        self.batch.ack(path, Some(baseline), Some(remote));
+        Ok(())
+    }
+
+    /// Whether a page that left the listing was deleted, not just moved to another folder.
+    fn is_trashed(&self, artifact_id: &str) -> Result<bool, UploadError> {
+        if !server_id_ok(artifact_id) {
+            return Err(failed("Refused an unexpected page id"));
+        }
+        let reply = self.session.call(
+            Method::Get,
+            &format!("/api/v1/artifacts/{artifact_id}"),
+            None,
+        )?;
+        Ok(reply.status == 404 || (reply.status == 200 && !reply.body["deletedAt"].is_null()))
+    }
+
+    /// Removes the local file of a deleted page if it was not edited here. An edited file
+    /// stays and is published again as a new page.
+    fn removed(
+        &mut self,
+        bound: &BTreeMap<&str, (&String, &RemoteFile)>,
+        listed: &BTreeSet<&str>,
+    ) -> Result<(), UploadError> {
+        let missing: Vec<(&String, &RemoteFile)> = bound
+            .iter()
+            .filter(|(id, _)| !listed.contains(*id))
+            .map(|(_, entry)| *entry)
+            .collect();
+        // The same bound as for archiving: a mass removal is never applied unasked.
+        if missing.len() > MAX_ARCHIVES || (listed.is_empty() && missing.len() >= 2) {
+            return self.keep(failed(format!(
+                "{} pages were removed on the web. Your files were kept.",
+                missing.len()
+            )));
+        }
+        for (path, remote) in missing {
+            self.check_stopped()?;
+            if self.scan.skipped_paths.contains(path) || !self.is_trashed(&remote.artifact_id)? {
+                continue;
+            }
+            match (self.scan.files.get(path), self.folder.baseline.get(path)) {
+                (Some(local), Some(base)) if local == base => {
+                    if remove_unchanged(&self.folder.root_path, path, base) {
+                        self.batch.ack(path, None, None);
+                    }
+                }
+                _ => self.batch.ack(path, None, None),
+            }
+        }
+        Ok(())
     }
 }
 

@@ -26,10 +26,10 @@ use crate::webview_platform::{
     workspace_bridge_bootstrap_js,
 };
 
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "oa-rune-p6-{}-{}",
@@ -40,7 +40,7 @@ impl TempDir {
         Self(fs::canonicalize(path).unwrap())
     }
 
-    fn sub(&self, name: &str) -> PathBuf {
+    pub(crate) fn sub(&self, name: &str) -> PathBuf {
         let path = self.0.join(name);
         fs::create_dir_all(&path).unwrap();
         path
@@ -53,18 +53,18 @@ impl Drop for TempDir {
     }
 }
 
-fn write(root: &Path, rel: &str, body: &str) {
+pub(crate) fn write(root: &Path, rel: &str, body: &str) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();
 }
 
 #[derive(Clone, Debug)]
-struct Seen {
-    method: String,
-    path: String,
+pub(crate) struct Seen {
+    pub(crate) method: String,
+    pub(crate) path: String,
     auth: Option<String>,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Seen {
@@ -79,13 +79,13 @@ impl Seen {
 
 /// A one-thread HTTP/1.1 server on an ephemeral loopback port. `respond` picks status and body;
 /// `{origin}` in a body is replaced with the server's origin.
-struct Server {
-    origin: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
+pub(crate) struct Server {
+    pub(crate) origin: String,
+    pub(crate) seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Server {
-    fn start(respond: impl Fn(&Seen) -> (u16, String) + Send + 'static) -> Self {
+    pub(crate) fn start(respond: impl Fn(&Seen) -> (u16, String) + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -141,12 +141,19 @@ impl Server {
         Self { origin, seen }
     }
 
+    /// What was sent to change something. The pull's reads are covered in `tests_phase7`.
     fn lines(&self) -> Vec<String> {
-        self.seen.lock().unwrap().iter().map(Seen::line).collect()
+        let seen = self.seen.lock().unwrap();
+        seen.iter()
+            .filter(|r| r.method != "GET")
+            .map(Seen::line)
+            .collect()
     }
 
     fn take(&self) -> Vec<Seen> {
-        std::mem::take(&mut *self.seen.lock().unwrap())
+        let mut seen = std::mem::take(&mut *self.seen.lock().unwrap());
+        seen.retain(|r| r.method != "GET");
+        seen
     }
 }
 
@@ -174,7 +181,7 @@ fn healthy(request: &Seen) -> (u16, String) {
     }
 }
 
-fn token() -> Option<SessionSecret> {
+pub(crate) fn token() -> Option<SessionSecret> {
     Some(SessionSecret::new("tok-123").unwrap())
 }
 

@@ -203,6 +203,20 @@ pub fn is_conflict_copy(rel_path: &str) -> bool {
     !stamp.is_empty() && !stamp.contains('(') && (rest.is_empty() || numbered)
 }
 
+/// The file a conflict copy stands beside: `a/b (conflict ..).md` gives `a/b.md`.
+pub fn conflict_original(rel_path: &str) -> Option<String> {
+    if !is_conflict_copy(rel_path) {
+        return None;
+    }
+    let at = rel_path.rfind(" (conflict ")?;
+    let tail = &rel_path[at..];
+    let ext = tail
+        .rfind('.')
+        .filter(|dot| !tail[*dot..].contains(')'))
+        .map_or("", |dot| &tail[dot..]);
+    Some(format!("{}{ext}", &rel_path[..at]))
+}
+
 fn has_conflict_markers(bytes: &[u8]) -> bool {
     let line_starts = |marker: &[u8]| {
         bytes
@@ -288,7 +302,7 @@ pub(crate) fn read_bounded(
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -527,6 +541,8 @@ pub struct UploadBatch {
     pub scanned: BTreeMap<String, String>,
     pub acks: BTreeMap<String, Ack>,
     pub remote_folder_id: Option<String>,
+    /// Paths with an unresolved conflict copy: nothing is sent or acknowledged for them.
+    pub held: BTreeSet<String>,
     cancel: Arc<AtomicBool>,
     /// Set when the worker that runs this batch is shutting down.
     stop: Option<Arc<AtomicBool>>,
@@ -549,6 +565,16 @@ impl UploadBatch {
 /// Sends a change set to the instance. Acknowledged files (or `Ok`, for all of them) are
 /// the only thing that clears pending changes.
 pub trait FolderUploader: Send + Sync {
+    /// Brings web changes into the folder before the upload, acknowledging what it wrote.
+    fn pull(
+        &self,
+        _folder: &FolderRecord,
+        _scan: &FolderScan,
+        _batch: &mut UploadBatch,
+    ) -> Result<(), UploadError> {
+        Ok(())
+    }
+
     fn upload(
         &self,
         folder: &FolderRecord,
@@ -609,21 +635,73 @@ pub struct SyncDone {
 }
 
 impl SyncJob {
+    /// Pretends the folder was published before, so a test's first request is the pull.
+    #[cfg(test)]
+    pub(crate) fn set_remote_folder(&mut self, id: &str) {
+        self.batch.remote_folder_id = Some(id.to_owned());
+    }
+
     /// Also stops this job when `stop` is set.
     pub fn stop_with(&mut self, stop: Arc<AtomicBool>) {
         self.batch.stop = Some(stop);
     }
 
+    /// Pulls, then uploads what still differs. A file changed on both sides is left as it
+    /// is, with the web's copy beside it, until that copy is deleted or renamed.
     pub fn run(mut self, uploader: &dyn FolderUploader) -> SyncDone {
-        let scan = scan_folder(&self.record.root_path, &self.limits);
+        let mut scan = scan_folder(&self.record.root_path, &self.limits);
         let mut outcome = Ok(());
+        let mut record = self.record.clone();
+        if let Ok(first) = &scan
+            && !first.truncated
+        {
+            self.batch.scanned = first.files.clone();
+            outcome = uploader.pull(&record, first, &mut self.batch);
+            if !self.batch.acks.is_empty() {
+                apply_acks(&mut record, first, &self.batch.acks);
+                scan = scan_folder(&record.root_path, &self.limits);
+            }
+        }
+        let reachable = !matches!(
+            outcome,
+            Err(UploadError::Offline | UploadError::AuthRequired)
+        );
         if let Ok(scan) = &scan
             && !scan.truncated
+            && reachable
         {
-            let changes = ChangeSet::between(&self.record.baseline, scan);
+            let mut changes = ChangeSet::between(&record.baseline, scan);
+            self.batch.held = scan
+                .conflicts
+                .iter()
+                .filter_map(|copy| conflict_original(copy))
+                .filter(|path| record.remote_files.contains_key(path))
+                .collect();
+            let held = &self.batch.held;
+            let waiting = changes
+                .added
+                .iter()
+                .chain(&changes.modified)
+                .chain(&changes.deleted)
+                .find(|path| held.contains(*path))
+                .cloned();
+            for list in [
+                &mut changes.added,
+                &mut changes.modified,
+                &mut changes.deleted,
+            ] {
+                list.retain(|path| !held.contains(path));
+            }
             if !changes.is_empty() {
                 self.batch.scanned = scan.files.clone();
-                outcome = uploader.upload(&self.record, &changes, &mut self.batch);
+                let sent = uploader.upload(&record, &changes, &mut self.batch);
+                outcome = outcome.and(sent);
+            }
+            if let Some(path) = waiting {
+                outcome = outcome.and(Err(UploadError::Failed(format!(
+                    "{path} changed here and on the web. The web version was saved beside it; \
+                     merge them, then delete the conflict copy."
+                ))));
             }
         }
         SyncDone {
@@ -632,6 +710,26 @@ impl SyncJob {
             scan,
             batch: self.batch,
             outcome,
+        }
+    }
+}
+
+/// Moves a record's baseline and page map for every acknowledged file.
+fn apply_acks(record: &mut FolderRecord, scan: &FolderScan, acks: &BTreeMap<String, Ack>) {
+    for (path, ack) in acks {
+        match &ack.content {
+            Some(hash) => record.baseline.insert(path.clone(), hash.clone()),
+            None => record.baseline.remove(path),
+        };
+        match &ack.remote {
+            Some(remote) => {
+                record.remote_files.insert(path.clone(), remote.clone());
+            }
+            // A file that only became unsyncable keeps its page for when it returns.
+            None if !scan.skipped_paths.contains(path) => {
+                record.remote_files.remove(path);
+            }
+            None => {}
         }
     }
 }
@@ -727,22 +825,7 @@ impl Folder {
         if batch.remote_folder_id.is_some() {
             self.record.remote_folder_id = batch.remote_folder_id;
         }
-        for (path, ack) in batch.acks {
-            match ack.content {
-                Some(hash) => self.record.baseline.insert(path.clone(), hash),
-                None => self.record.baseline.remove(&path),
-            };
-            match ack.remote {
-                Some(remote) => {
-                    self.record.remote_files.insert(path, remote);
-                }
-                // A file that only became unsyncable keeps its page for when it returns.
-                None if !self.scan.skipped_paths.contains(&path) => {
-                    self.record.remote_files.remove(&path);
-                }
-                None => {}
-            }
-        }
+        apply_acks(&mut self.record, &self.scan, &batch.acks);
     }
 }
 
@@ -1009,13 +1092,13 @@ impl FolderSyncEngine {
         if done.outcome.is_ok() {
             let changes = ChangeSet::between(&previous.baseline, &folder.scan);
             for path in changes.added.iter().chain(&changes.modified) {
-                if !batch.acks.contains_key(path) {
+                if !batch.acks.contains_key(path) && !batch.held.contains(path) {
                     let remote = previous.remote_files.get(path).cloned();
                     batch.ack(path, folder.scan.files.get(path).cloned(), remote);
                 }
             }
             for path in &changes.deleted {
-                if !batch.acks.contains_key(path) {
+                if !batch.acks.contains_key(path) && !batch.held.contains(path) {
                     batch.ack(path, None, None);
                 }
             }

@@ -20,6 +20,8 @@ pub mod bus_bridge;
 pub mod credentials;
 pub mod desktop;
 pub mod folder_sync;
+pub mod folder_watcher;
+pub mod folder_write;
 pub mod instances;
 pub mod memory_bootstrap;
 pub mod origins;
@@ -46,3 +48,5 @@ mod tests_phase5;
 
 #[cfg(test)]
 mod tests_phase6;
+#[cfg(test)]
+mod tests_phase7;
