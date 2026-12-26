@@ -118,4 +118,22 @@ final class LiquidGlassChromeTests: XCTestCase {
     let shell = TabShell(initialScreen: "inbox", initialRoute: nil)
     try await studioCapture("slice1-tabshell", env: env, view: shell)
   }
+
+  func testInboxSegmentControlMeasuresWithCountPills() {
+    let segment = InboxSegmentControl(
+      selection: .needsYou,
+      needsYouCount: 3,
+      unreadUpdatesCount: 2,
+      onSelect: { _ in }
+    )
+    let standard = UIHostingController(rootView: segment)
+      .sizeThatFits(in: CGSize(width: 358, height: 100))
+    let accessible = UIHostingController(
+      rootView: segment.environment(\.dynamicTypeSize, .accessibility3)
+    )
+    .sizeThatFits(in: CGSize(width: 358, height: 200))
+    XCTAssertGreaterThan(standard.width, 0)
+    XCTAssertGreaterThan(standard.height, 0)
+    XCTAssertGreaterThanOrEqual(accessible.height, standard.height)
+  }
 }

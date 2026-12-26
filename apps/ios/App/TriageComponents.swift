@@ -43,6 +43,97 @@ struct TriageCaption: View {
   }
 }
 
+/// DoR segmented control for Inbox (`t1ia9hczm6Ud8YjC` v3):
+/// `Needs you` with a high-contrast gold count pill (`#EAB308` / `#281C04`)
+/// and `Updates` with a soft accent count pill (`OA.accentSoft` / `OA.accentFg`).
+struct InboxSegmentControl: View {
+  let selection: InboxModel.Segment?
+  let needsYouCount: Int
+  let unreadUpdatesCount: Int
+  let onSelect: @MainActor (InboxModel.Segment) -> Void
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+  var body: some View {
+    HStack(spacing: 2) {
+      segmentButton(
+        segment: .needsYou,
+        title: "Needs you",
+        count: needsYouCount,
+        pillBackground: OA.gold,
+        pillForeground: OA.goldInk,
+        identifier: "inbox-segment-needs-you"
+      )
+      segmentButton(
+        segment: .updates,
+        title: "Updates",
+        count: unreadUpdatesCount,
+        pillBackground: OA.accentSoft,
+        pillForeground: OA.accentFg,
+        identifier: "inbox-segment-updates"
+      )
+    }
+    .padding(2)
+    .background(OA.fill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Inbox section")
+  }
+
+  private func segmentButton(
+    segment: InboxModel.Segment,
+    title: String,
+    count: Int,
+    pillBackground: Color,
+    pillForeground: Color,
+    identifier: String
+  ) -> some View {
+    let selected = selection == segment
+    let accessibleTitle = count > 0 ? "\(title) (\(count))" : title
+    return Button {
+      onSelect(segment)
+    } label: {
+      HStack(spacing: 5) {
+        Text(title)
+          .font(dynamicTypeSize.isAccessibilitySize
+                ? .subheadline.weight(selected ? .semibold : .medium)
+                : .oa(12.5, selected ? .semibold : .medium))
+          .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+          .minimumScaleFactor(0.85)
+        if count > 0 {
+          Text("\(count)")
+            .font(.oa(11, .semibold))
+            .monospacedDigit()
+            .foregroundStyle(pillForeground)
+            .padding(.horizontal, 7)
+            .frame(minWidth: 18, minHeight: 18)
+            .background(pillBackground, in: Capsule())
+            .accessibilityHidden(true)
+        }
+      }
+      .foregroundStyle(selected ? OA.text : OA.text2)
+      .padding(.horizontal, 6)
+      .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
+      .frame(maxWidth: .infinity, minHeight: 30)
+      .background {
+        if selected {
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(OA.surface)
+            .overlay(
+              RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast))
+            )
+            .shadow(OA.segShadow)
+        }
+      }
+      .contentShape(OAHitArea(minimum: 44))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(accessibleTitle)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityIdentifier(identifier)
+  }
+}
+
 struct FilterChip: View {
   let title: String
   var selected = false

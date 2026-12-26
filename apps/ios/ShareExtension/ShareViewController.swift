@@ -6,10 +6,13 @@ import OpenArtifactsCore
 /// The Share Extension's entry point: reads the shared item, applies the shared
 /// per-device appearance preference (#4657 / #5493), and hosts the SwiftUI sheet.
 final class ShareViewController: UIViewController {
+  private static let fitDetentIdentifier = UISheetPresentationController.Detent.Identifier("oa.share.fit")
+
   private let appearance = AppearanceStore()
   private weak var hostingController: UIViewController?
   private var shareModel: ShareModel?
   private var loadTask: Task<Void, Never>?
+  private var fittedHeight: CGFloat = 0
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -23,7 +26,13 @@ final class ShareViewController: UIViewController {
       self?.extensionContext?.completeRequest(returningItems: nil)
     })
     shareModel = model
-    let host = UIHostingController(rootView: ShareExtensionRoot(model: model, appearance: appearance))
+    let host = UIHostingController(rootView: ShareExtensionRoot(
+      model: model,
+      appearance: appearance,
+      onContentHeightChange: { [weak self] height in
+        self?.updateSheetHeight(height)
+      }
+    ))
     host.view.backgroundColor = .clear
     host.overrideUserInterfaceStyle = appearance.selection.userInterfaceStyle
     hostingController = host
@@ -54,6 +63,7 @@ final class ShareViewController: UIViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     syncAppearance()
+    applySheetDetents(animated: false)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -62,6 +72,35 @@ final class ShareViewController: UIViewController {
       loadTask?.cancel()
       loadTask = nil
       shareModel?.cancelPendingWork()
+    }
+  }
+
+  private func updateSheetHeight(_ height: CGFloat) {
+    let clamped = ceil(max(180, height))
+    guard abs(clamped - fittedHeight) > 1 else { return }
+    fittedHeight = clamped
+    let width = view.bounds.width > 0 ? view.bounds.width : 390
+    preferredContentSize = CGSize(width: width, height: clamped)
+    applySheetDetents(animated: view.window != nil)
+  }
+
+  private func applySheetDetents(animated: Bool) {
+    guard let sheet = sheetPresentationController ?? navigationController?.sheetPresentationController else { return }
+    let fitDetent = UISheetPresentationController.Detent.custom(identifier: Self.fitDetentIdentifier) { [weak self] context in
+      let target = self?.fittedHeight ?? 0
+      guard target > 0 else { return min(context.maximumDetentValue, 420) }
+      return min(context.maximumDetentValue, max(180, target))
+    }
+    let update = {
+      sheet.detents = [fitDetent, .large()]
+      sheet.selectedDetentIdentifier = Self.fitDetentIdentifier
+      sheet.prefersGrabberVisible = false
+      sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+    }
+    if animated {
+      sheet.animateChanges(update)
+    } else {
+      update()
     }
   }
 
@@ -76,9 +115,10 @@ final class ShareViewController: UIViewController {
 private struct ShareExtensionRoot: View {
   let model: ShareModel
   @State var appearance: AppearanceStore
+  let onContentHeightChange: @MainActor (CGFloat) -> Void
 
   var body: some View {
-    ShareSheetView(model: model)
+    ShareSheetView(model: model, onContentHeightChange: onContentHeightChange)
       .environment(appearance)
       .oaAppearance(appearance.selection)
       .tint(OA.accent)

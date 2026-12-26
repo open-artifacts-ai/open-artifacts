@@ -25,6 +25,17 @@ final class VoiceComposerTests: XCTestCase {
     let send = app.buttons["Send now"]
     XCTAssertTrue(stop.waitForExistence(timeout: 10))
     XCTAssertTrue(send.exists)
+    XCTAssertTrue(app.staticTexts["Voice comment"].exists)
+    XCTAssertFalse(app.staticTexts["Voice Comment"].exists)
+    XCTAssertTrue(app.staticTexts["Q4 Board Memo \u{00B7} v4"].exists)
+    XCTAssertTrue(app.buttons["mention-role:design"].waitForExistence(timeout: 5))
+    let listeningIndicator = app.descendants(matching: .any)["voice-listening-indicator"]
+    XCTAssertTrue(listeningIndicator.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.frame.contains(listeningIndicator.frame))
+    XCTAssertTrue(listeningIndicator.label.contains("Listening \u{00B7}"))
+    let transcript = app.descendants(matching: .any)["voice-transcript-card"]
+    XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+    XCTAssertLessThanOrEqual(transcript.frame.maxY, listeningIndicator.frame.minY + 1)
     capture(app, "voice-listening")
     XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
     XCTAssertGreaterThanOrEqual(send.frame.height, 44)
@@ -43,6 +54,26 @@ final class VoiceComposerTests: XCTestCase {
     capture(app, "voice-review")
   }
 
+  func testLongListeningTranscriptAutoScrollsNewestLineIntoView() {
+    let app = launch("voice-listening-long")
+    let listeningIndicator = app.descendants(matching: .any)["voice-listening-indicator"]
+    XCTAssertTrue(listeningIndicator.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.frame.contains(listeningIndicator.frame))
+    XCTAssertTrue(listeningIndicator.label.contains("Listening \u{00B7}"))
+
+    let transcript = app.descendants(matching: .any)["voice-transcript-card"]
+    XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+    XCTAssertTrue(transcript.label.contains("final line stays visible"))
+    XCTAssertLessThanOrEqual(transcript.frame.maxY, listeningIndicator.frame.minY + 1)
+    XCTAssertTrue(app.frame.contains(CGPoint(x: transcript.frame.midX, y: transcript.frame.maxY - 4)))
+    let cancel = app.buttons["Cancel"]
+    XCTAssertTrue(cancel.exists)
+    XCTAssertTrue(cancel.isHittable)
+    XCTAssertTrue(app.frame.contains(cancel.frame))
+    XCTAssertTrue(app.staticTexts["Voice comment"].exists)
+    capture(app, "voice-listening-long")
+  }
+
   func testPermissionPrePromptOffersContinueAndTypeInstead() {
     let app = launch("voice-permission")
     let continueButton = app.buttons["Continue"]
@@ -59,13 +90,24 @@ final class VoiceComposerTests: XCTestCase {
   func testInterruptionAndSilenceStatesPreserveDraftInReview() {
     let interruptedApp = launch("voice-interrupted")
     XCTAssertTrue(interruptedApp.staticTexts["Dictation interrupted"].waitForExistence(timeout: 10))
-    XCTAssertTrue(interruptedApp.buttons["Post comment"].exists)
+    let interruptedPost = interruptedApp.buttons["Post comment"]
+    let interruptedDictate = interruptedApp.buttons["Dictate more"]
+    XCTAssertTrue(interruptedPost.exists)
+    XCTAssertTrue(interruptedDictate.exists)
+    XCTAssertTrue(interruptedApp.frame.contains(interruptedPost.frame))
+    XCTAssertTrue(interruptedApp.frame.contains(interruptedDictate.frame))
     capture(interruptedApp, "voice-interrupted")
     interruptedApp.terminate()
 
     let silenceApp = launch("voice-silence")
     XCTAssertTrue(silenceApp.staticTexts["No speech detected"].waitForExistence(timeout: 10))
-    XCTAssertTrue(silenceApp.buttons["Dictate more"].exists)
+    let silenceDictate = silenceApp.buttons["Dictate more"]
+    let silencePost = silenceApp.buttons["Post comment"]
+    XCTAssertTrue(silenceDictate.exists)
+    XCTAssertTrue(silencePost.exists)
+    XCTAssertTrue(silenceApp.frame.contains(silenceDictate.frame))
+    XCTAssertTrue(silenceApp.frame.contains(silencePost.frame))
+    XCTAssertTrue(silenceDictate.isHittable)
     capture(silenceApp, "voice-silence")
   }
 
@@ -95,7 +137,9 @@ final class VoiceComposerTests: XCTestCase {
     emptyListeningApp.terminate()
 
     let finishingApp = launch("voice-finishing")
-    XCTAssertTrue(finishingApp.descendants(matching: .any)["Finishing dictation. Waiting for the last words."].waitForExistence(timeout: 10))
+    let finishingBanner = finishingApp.descendants(matching: .any)["Finishing dictation. Waiting for the last words."]
+    XCTAssertTrue(finishingBanner.waitForExistence(timeout: 10))
+    XCTAssertTrue(finishingApp.frame.contains(finishingBanner.frame))
     XCTAssertTrue(finishingApp.buttons["Stop & edit"].exists)
     XCTAssertFalse(finishingApp.buttons["Stop & edit"].isEnabled)
     XCTAssertFalse(finishingApp.buttons["Send now"].isEnabled)

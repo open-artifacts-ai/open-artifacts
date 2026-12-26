@@ -1,5 +1,66 @@
 import Foundation
 
+/// A saved default capture folder for a workspace (either a specific folder ID
+/// or an explicit choice to save unfiled at the Library root).
+public enum CaptureDefaultFolder: Codable, Equatable, Sendable {
+  case folder(String)
+  case unfiled
+}
+
+/// Persists per-workspace capture default folders across shares in the shared
+/// App Group `UserDefaults` so both the Share Extension and main app see updates.
+public struct CaptureDefaultsStore: Sendable {
+  public static let storageKey = "oa.capture.defaults.v1"
+
+  private let suiteName: String?
+  private let key: String
+
+  /// `suiteName` nil uses `.standard`; `AppGroup.identifier` shares with the extension.
+  public init(suiteName: String? = AppGroup.identifier, key: String = storageKey) {
+    self.suiteName = suiteName
+    self.key = key
+  }
+
+  private var defaults: UserDefaults {
+    guard let suiteName else { return .standard }
+    if suiteName == AppGroup.identifier,
+       FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.identifier) == nil {
+      return .standard
+    }
+    return UserDefaults(suiteName: suiteName) ?? .standard
+  }
+
+  public func defaultFolder(forOrigin origin: String) -> CaptureDefaultFolder? {
+    loadMap()[origin]
+  }
+
+  public func setDefaultFolder(_ value: CaptureDefaultFolder?, forOrigin origin: String) {
+    var map = loadMap()
+    if let value {
+      map[origin] = value
+    } else {
+      map.removeValue(forKey: origin)
+    }
+    if map.isEmpty {
+      defaults.removeObject(forKey: key)
+    } else if let data = try? JSONEncoder().encode(map) {
+      defaults.set(data, forKey: key)
+    }
+  }
+
+  public func clearAll() {
+    defaults.removeObject(forKey: key)
+  }
+
+  private func loadMap() -> [String: CaptureDefaultFolder] {
+    guard let data = defaults.data(forKey: key),
+          let map = try? JSONDecoder().decode([String: CaptureDefaultFolder].self, from: data) else {
+      return [:]
+    }
+    return map
+  }
+}
+
 /// A destination and its choices all belong to one selection of a workspace.
 /// A second visit to the same origin must also ignore the first visit's results.
 public struct ShareDestinations: Sendable {
@@ -24,7 +85,7 @@ public struct ShareDestinations: Sendable {
   public private(set) var folders: [Folder] = []
   public private(set) var pages: [ArtifactSummary] = []
   public private(set) var folder: Folder?
-  /// The auto-selected default folder (`Captures` when present, otherwise `nil`).
+  /// The workspace's active default folder (saved custom default, otherwise `Captures` or `nil`).
   public private(set) var defaultFolder: Folder?
   public private(set) var target: ArtifactSummary?
   public private(set) var revision = UUID()
@@ -91,23 +152,52 @@ public struct ShareDestinations: Sendable {
   }
 
   /// A failed fetch is distinct from a successful empty list. New pages can
-  /// still be saved unfiled even if the folders request failed. When a
-  /// `Captures` folder is present, select it as the private default.
-  public mutating func finish(_ request: UUID, folders: [Folder]?, pages: [ArtifactSummary]?) {
+  /// still be saved unfiled even if the folders request failed. When a saved
+  /// custom default is present and still exists, select it; otherwise select
+  /// the `Captures` folder when present, or unfiled (`nil`).
+  public mutating func finish(
+    _ request: UUID,
+    folders: [Folder]?,
+    pages: [ArtifactSummary]?,
+    savedDefault: CaptureDefaultFolder? = nil
+  ) {
     guard request == revision, workspace != nil, !loaded else { return }
     foldersFailed = folders == nil
     pagesFailed = pages == nil
     self.folders = folders ?? []
     self.pages = pages ?? []
-    let preferred = Self.findDefaultCaptureFolder(in: self.folders)
+    let preferred: Folder?
+    if foldersFailed {
+      preferred = nil
+    } else {
+      switch savedDefault {
+      case .unfiled:
+        preferred = nil
+      case .folder(let savedId):
+        preferred = self.folders.first(where: { $0.id == savedId })
+          ?? Self.findDefaultCaptureFolder(in: self.folders)
+      case nil:
+        preferred = Self.findDefaultCaptureFolder(in: self.folders)
+      }
+    }
     self.defaultFolder = preferred
     self.folder = preferred
     loaded = true
   }
 
+  /// One-time folder override for the current capture only (does not alter `defaultFolder`).
   public mutating func select(folder: Folder?, revision: UUID) {
     guard loaded, revision == self.revision else { return }
     if let folder, !folders.contains(folder) { return }
+    self.folder = folder
+  }
+
+  /// Update the active default folder (after persisting it in `CaptureDefaultsStore`)
+  /// and apply it to the current capture.
+  public mutating func applyDefault(folder: Folder?, revision: UUID) {
+    guard loaded, !foldersFailed, revision == self.revision else { return }
+    if let folder, !folders.contains(folder) { return }
+    self.defaultFolder = folder
     self.folder = folder
   }
 

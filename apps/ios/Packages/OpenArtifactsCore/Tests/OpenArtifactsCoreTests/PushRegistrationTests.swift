@@ -147,7 +147,7 @@ struct PushRegistrationTests {
   }
 
   @MainActor
-  @Test("A different iPhone on the same account cannot light up APNs Active")
+  @Test("A different iPhone on the same account cannot mark push as On")
   func differentPhone() async {
     let source = DemoDataSource()
     let first = SettingsModel(source: source)
@@ -157,6 +157,6 @@ struct PushRegistrationTests {
     await second.load(systemAuthorized: true)
     #expect(second.deviceCount == 1)
     #expect(second.push == .notDetermined)
-    #expect(second.headerPill == nil)
+    #expect(second.pushPill.text == "Off")
   }
 }

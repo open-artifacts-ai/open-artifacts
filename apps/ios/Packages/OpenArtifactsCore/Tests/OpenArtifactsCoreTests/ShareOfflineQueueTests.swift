@@ -107,6 +107,88 @@ struct ShareCapturesDefaultTests {
     destinations.select(folder: child, revision: req)
     #expect(destinations.selectedFolderPathLabel == "Captures / Research notes")
   }
+
+  @Test("Saved default folder persists across shares while one-time folder override does not")
+  func savedDefaultPersistsAcrossSharesWhileOneTimePickDoesNot() throws {
+    let suite = "oa.test.capture-defaults.\(UUID().uuidString)"
+    defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+    let store = CaptureDefaultsStore(suiteName: suite)
+
+    let ws = Workspace(address: try WorkspaceAddress(raw: "https://acme.open-artifacts.app"))
+    let captures = Folder(id: "f-cap", name: "Captures", createdAt: "", updatedAt: "")
+    let board = Folder(id: "f-q4", name: "Q4 Board", createdAt: "", updatedAt: "")
+    let research = Folder(id: "f-res", name: "Research notes", parentId: "f-cap", createdAt: "", updatedAt: "")
+    let allFolders = [captures, board, research]
+
+    // 1. First share starts on Captures by default, then user saves Q4 Board as the new default.
+    var firstShare = ShareDestinations()
+    let req1 = firstShare.begin(ws)
+    firstShare.finish(req1, folders: allFolders, pages: [], savedDefault: store.defaultFolder(forOrigin: ws.address.origin))
+    #expect(firstShare.defaultFolder?.id == "f-cap")
+    #expect(firstShare.folder?.id == "f-cap")
+    #expect(firstShare.isDefaultFolderSelected)
+
+    store.setDefaultFolder(.folder(board.id), forOrigin: ws.address.origin)
+    firstShare.applyDefault(folder: board, revision: req1)
+    #expect(firstShare.defaultFolder?.id == "f-q4")
+    #expect(firstShare.folder?.id == "f-q4")
+    #expect(firstShare.isDefaultFolderSelected)
+
+    // One-time override in the first share changes only this capture.
+    firstShare.select(folder: research, revision: req1)
+    #expect(firstShare.folder?.id == "f-res")
+    #expect(firstShare.defaultFolder?.id == "f-q4")
+    #expect(!firstShare.isDefaultFolderSelected)
+
+    // 2. Subsequent share (new store instance reading same suite) opens on Q4 Board, not Research notes.
+    let reloadedStore = CaptureDefaultsStore(suiteName: suite)
+    var secondShare = ShareDestinations()
+    let req2 = secondShare.begin(ws)
+    secondShare.finish(
+      req2,
+      folders: allFolders,
+      pages: [],
+      savedDefault: reloadedStore.defaultFolder(forOrigin: ws.address.origin)
+    )
+    #expect(secondShare.defaultFolder?.id == "f-q4")
+    #expect(secondShare.folder?.id == "f-q4")
+    #expect(secondShare.isDefaultFolderSelected)
+
+    // 3. Explicit Unfiled default persists even when Captures exists.
+    reloadedStore.setDefaultFolder(.unfiled, forOrigin: ws.address.origin)
+    var thirdShare = ShareDestinations()
+    let req3 = thirdShare.begin(ws)
+    thirdShare.finish(
+      req3,
+      folders: allFolders,
+      pages: [],
+      savedDefault: CaptureDefaultsStore(suiteName: suite).defaultFolder(forOrigin: ws.address.origin)
+    )
+    #expect(thirdShare.defaultFolder == nil)
+    #expect(thirdShare.folder == nil)
+    #expect(thirdShare.selectedFolderLabel == "Unfiled")
+    #expect(thirdShare.isDefaultFolderSelected)
+
+    // 4. Missing saved folder falls back cleanly to Captures.
+    reloadedStore.setDefaultFolder(.folder("f-deleted"), forOrigin: ws.address.origin)
+    var fourthShare = ShareDestinations()
+    let req4 = fourthShare.begin(ws)
+    fourthShare.finish(
+      req4,
+      folders: allFolders,
+      pages: [],
+      savedDefault: CaptureDefaultsStore(suiteName: suite).defaultFolder(forOrigin: ws.address.origin)
+    )
+    #expect(fourthShare.defaultFolder?.id == "f-cap")
+    #expect(fourthShare.folder?.id == "f-cap")
+    #expect(fourthShare.isDefaultFolderSelected)
+
+    // 5. clearAll removes persisted defaults across store instances.
+    reloadedStore.setDefaultFolder(.folder(board.id), forOrigin: ws.address.origin)
+    #expect(CaptureDefaultsStore(suiteName: suite).defaultFolder(forOrigin: ws.address.origin) == .folder(board.id))
+    reloadedStore.clearAll()
+    #expect(CaptureDefaultsStore(suiteName: suite).defaultFolder(forOrigin: ws.address.origin) == nil)
+  }
 }
 
 @Suite("Safari URL excerpt and private-by-default payloads")

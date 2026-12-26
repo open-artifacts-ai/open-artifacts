@@ -106,7 +106,7 @@ struct DemoFixtureTests {
     #expect(full.contains("Net Dollar Retention"))
     #expect(!short.contains("Sandboxed WKWebView"))
     #expect(!short.contains("Net Dollar Retention"))
-    #expect(short.contains("real-time Docs and collaborative commenting</span> convert at 2.8x the baseline rate."))
+    #expect(short.contains("Net retention reached 124%.</span> Teams that added a second workspace were twice as likely to renew."))
     #expect(short.contains(">Q4 Board Memo</h2>"))
   }
 
