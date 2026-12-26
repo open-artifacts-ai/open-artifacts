@@ -458,6 +458,128 @@ test("shared Create refuses stale draft revision with 409 and resets consent for
   await expect(create).toBeDisabled();
 });
 
+test("delayed reply targeting a prompt outside the 50-row window previews canonical saveTitle before shared consent", async ({
+  page,
+}) => {
+  await openPanel(
+    page,
+    `/f/FldQ4Launch00001?folders=1&${FLAG_ON},folders.enabled&hosted=solo&thread=delayed50`,
+  );
+  await page.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    const promoted: Array<Record<string, unknown>> = [];
+    (window as unknown as { __promoted5948: typeof promoted }).__promoted5948 =
+      promoted;
+    window.fetch = async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (
+        url.includes("/api/v1/assistant/thread/promote") &&
+        method === "POST"
+      ) {
+        promoted.push(JSON.parse(String(init?.body ?? "{}")));
+      }
+      return orig(input, init);
+    };
+  });
+
+  const panel = dialog(page);
+  await expect(panel.getByText("Legal signed off.")).toBeVisible();
+  await panel.getByRole("button", { name: "Save as page" }).click();
+
+  const preview = panel.locator(".oa-lib-preview");
+  await expect(
+    preview.getByText("Confidential Q1 merger brief").first(),
+  ).toBeVisible();
+  await expect(preview.getByText("Saved answer")).toHaveCount(0);
+
+  await panel
+    .getByRole("checkbox", {
+      name: "I understand all folder members can access this page.",
+    })
+    .check();
+  await panel.getByRole("button", { name: "Create Doc" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __promoted5948: unknown[] }).__promoted5948
+            .length,
+      ),
+    )
+    .toBe(1);
+  const promoted = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __promoted5948: Array<Record<string, unknown>>;
+        }
+      ).__promoted5948,
+  );
+  expect(promoted[0]).toMatchObject({
+    title: "Confidential Q1 merger brief",
+    audience: "folder",
+  });
+});
+
+test("Stop keeps Create and Discard disabled while in flight and after a failed Stop", async ({
+  page,
+}) => {
+  await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=draftworking`);
+  await page.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    let releaseStop!: () => void;
+    const holdStop = new Promise<void>((r) => {
+      releaseStop = r;
+    });
+    (window as unknown as { __releaseStop5948: () => void }).__releaseStop5948 =
+      () => releaseStop();
+    window.fetch = async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/v1/assistant/thread/stop") && method === "POST") {
+        await holdStop;
+        return new Response(null, { status: 503 });
+      }
+      return orig(input, init);
+    };
+  });
+
+  const panel = dialog(page);
+  const create = panel.getByRole("button", { name: "Create Doc" });
+  const discard = panel.getByRole("button", { name: "Discard" });
+  const stopBtn = panel.getByRole("button", { name: "Stop" });
+
+  await expect(stopBtn).toBeVisible();
+  await expect(create).toBeDisabled();
+  await expect(discard).toBeDisabled();
+
+  await stopBtn.click();
+  // While Stop is in flight, Create and Discard stay disabled.
+  await expect(create).toBeDisabled();
+  await expect(discard).toBeDisabled();
+
+  // When Stop fails, server is still working so Create and Discard remain disabled.
+  await page.evaluate(() => {
+    (
+      window as unknown as { __releaseStop5948: () => void }
+    ).__releaseStop5948();
+  });
+  await expect(panel.getByRole("alert")).toContainText("Couldn’t stop");
+  await expect(create).toBeDisabled();
+  await expect(discard).toBeDisabled();
+});
+
 test.describe("mobile 390px touch targets", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 

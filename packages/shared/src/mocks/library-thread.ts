@@ -219,6 +219,26 @@ export function libraryThreadMock(
       });
       status = "failed";
     },
+    delayed50: () => {
+      hasEarlier = true;
+      seq = 50;
+      ask("Recent unrelated question");
+      add({
+        role: "agent",
+        agent: "Legal",
+        replyTo: 1,
+        body: "Legal signed off.",
+        saveable: true,
+        saveTitle: "Confidential Q1 merger brief",
+      });
+      status = "idle";
+    },
+    draftworking: () => {
+      seed.draft();
+      ask("Revise paragraph two", { status: "working" });
+      status = "working";
+      steps = ["Revising draft"];
+    },
   };
   seed.closed = () => {
     seed.resumed();
@@ -226,6 +246,21 @@ export function libraryThreadMock(
   };
   seed.closedbusy = () => seed.delivered();
   seed[opts.state ?? ""]?.();
+
+  const saveTitleOf = (prompt: string | null | undefined) => {
+    const line =
+      (prompt ?? "Saved answer").split(/\r?\n/, 1)[0].trim() || "Saved answer";
+    return line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`;
+  };
+  const withSaveTitles = (list: readonly LibraryThreadEntry[]) =>
+    list.map((e) => {
+      if (!e.saveable || e.saveTitle) return e;
+      const asked =
+        typeof e.replyTo === "number"
+          ? entries.find((a) => a.role === "user" && a.seq === e.replyTo)
+          : undefined;
+      return { ...e, saveTitle: saveTitleOf(asked?.body) };
+    });
 
   const finish = () => {
     if (!running) return;
@@ -299,7 +334,7 @@ export function libraryThreadMock(
       }
       return HttpResponse.json({
         status,
-        entries,
+        entries: withSaveTitles(entries),
         hasEarlier,
         summarized,
         draft,
@@ -340,9 +375,17 @@ export function libraryThreadMock(
     }),
     http.post(`*${R.assistantThreadPromote}`, async ({ request }) => {
       if (opts.fail === "promote") return refuse(503, "ai_unavailable");
-      const { draftId, draftRevision, audience } = (await request.json()) as {
+      const {
+        draftId,
+        draftRevision,
+        entryId,
+        title: reviewedTitle,
+        audience,
+      } = (await request.json()) as {
         draftId?: string;
         draftRevision?: number;
+        entryId?: string;
+        title?: string;
         audience: "private";
       };
       if (
@@ -362,8 +405,25 @@ export function libraryThreadMock(
           { status: 409 },
         );
       }
+      let title = (draftId && draft?.title) || "Saved answer";
+      if (entryId) {
+        const target = withSaveTitles(entries).find((e) => e.id === entryId);
+        const canonical = target?.saveTitle ?? "Saved answer";
+        if (reviewedTitle !== undefined && reviewedTitle !== canonical) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "conflict",
+                message: "The page title changed. Review it before creating.",
+                details: { reason: "title_changed", title: canonical },
+              },
+            },
+            { status: 409 },
+          );
+        }
+        title = canonical;
+      }
       const id = pages()[0]?.id ?? "mockSource111111";
-      const title = (draftId && draft?.title) || "Saved answer";
       say(`Created “${title}”.`, {
         made: { id, title, audience, place: "Library" },
       });

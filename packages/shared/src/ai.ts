@@ -252,6 +252,8 @@ export const LibraryThreadEntrySchema = z.object({
   steps: z.array(z.string()).optional(),
   /** An answer that can be saved as a page with `promote`. */
   saveable: z.boolean().optional(),
+  /** Canonical server-resolved page title for a `saveable` answer (even if its prompt is outside the loaded window). */
+  saveTitle: z.string().optional(),
   /** On a reply: the `seq` of the message it answers. */
   replyTo: z.number().int().optional(),
   /** On a reply that made or revised the living draft. */
@@ -304,6 +306,8 @@ export const LibraryThreadPromoteSchema = z
   .strictObject({
     /** The answer to save. Leave out to save the living draft. */
     entryId: IdSchema.optional(),
+    /** Reviewed title for `entryId`; if the server's canonical title differs, refuses the create (409). */
+    title: z.string().min(1).max(120).optional(),
     draftId: IdSchema.optional(),
     /** The exact draft revision reviewed by the user; a newer revision refuses the create (409). */
     draftRevision: z.number().int().min(1).optional(),
@@ -316,6 +320,10 @@ export const LibraryThreadPromoteSchema = z
   .refine(
     (v) => v.draftRevision === undefined || v.draftId !== undefined,
     "draftRevision requires draftId.",
+  )
+  .refine(
+    (v) => v.title === undefined || v.entryId !== undefined,
+    "title requires entryId.",
   );
 export type LibraryThreadPromote = z.infer<typeof LibraryThreadPromoteSchema>;
 

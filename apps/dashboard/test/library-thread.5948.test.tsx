@@ -731,6 +731,151 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
     expect(panel.queryByText("Row 51")).toBeNull();
     expect(panel.queryByRole("button", { name: "Create Doc" })).toBeNull();
   });
+
+  it("uses server-resolved saveTitle when replyTo prompt is outside the 50-row window and sends it on promote", async () => {
+    const promoted: Array<Record<string, unknown>> = [];
+    const windowWithoutRow1: LibraryThread = {
+      status: "idle",
+      entries: [
+        {
+          id: "entryFiller51000",
+          seq: 51,
+          role: "user",
+          body: "Unrelated recent message",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryDelayed5200",
+          seq: 52,
+          role: "agent",
+          agent: "Legal",
+          replyTo: 1,
+          body: "Legal signed off.",
+          saveable: true,
+          saveTitle: "Confidential Q1 merger brief",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: true,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(windowWithoutRow1),
+      ),
+      http.get("*/api/v1/ai/library/audience", () =>
+        HttpResponse.json({ audience: "folder" satisfies LibraryAudience }),
+      ),
+      http.post("*/api/v1/assistant/thread/promote", async ({ request }) => {
+        promoted.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ id: "mockMadeOutWin11" }, { status: 201 });
+      }),
+    );
+
+    renderPanel({ threadFlag: true, destination: folderDest });
+    const panel = within(screen.getByRole("dialog"));
+    fireEvent.click(await panel.findByRole("button", { name: "Save as page" }));
+
+    // Preview shows exact server-resolved title before shared-folder confirmation.
+    const preview = within(
+      document.querySelector(".oa-lib-preview") as HTMLElement,
+    );
+    expect(preview.getAllByText("Confidential Q1 merger brief").length).toBe(2);
+    expect(preview.queryByText("Saved answer")).toBeNull();
+
+    fireEvent.click(await panel.findByRole("checkbox"));
+    fireEvent.click(panel.getByRole("button", { name: "Create Doc" }));
+    await waitFor(() => expect(promoted).toHaveLength(1));
+    expect(promoted[0]).toMatchObject({
+      entryId: "entryDelayed5200",
+      title: "Confidential Q1 merger brief",
+      audience: "folder",
+    });
+  });
+
+  it("keeps Create, Discard, and Format disabled while Stop is in flight and if Stop fails", async () => {
+    const firstStop = deferred();
+    let stopAttempts = 0;
+    let current: LibraryThread = {
+      ...draftThread(),
+      status: "working",
+      steps: ["Revising draft"],
+      entries: [
+        ...draftThread().entries,
+        {
+          id: "entryRevise33333",
+          seq: 3,
+          role: "user",
+          body: "Rewrite paragraph two",
+          status: "working",
+          createdAt: nowIso(),
+        },
+      ],
+    };
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => HttpResponse.json(current)),
+      http.get("*/api/v1/ai/library/audience", () =>
+        HttpResponse.json({ audience: "private" satisfies LibraryAudience }),
+      ),
+      http.post("*/api/v1/assistant/thread/stop", async () => {
+        stopAttempts += 1;
+        if (stopAttempts === 1) {
+          await firstStop.promise;
+          return new HttpResponse(null, { status: 503 });
+        }
+        current = {
+          ...current,
+          status: "stopped",
+          steps: [],
+          entries: current.entries.map((e) =>
+            e.status === "working" ? { ...e, status: "stopped" } : e,
+          ),
+        };
+        return HttpResponse.json({ stopped: true });
+      }),
+    );
+
+    renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    await panel.findByText("Library · Only me");
+    const createBtn = panel.getByRole("button", {
+      name: "Create Doc",
+    }) as HTMLButtonElement;
+    const discardBtn = panel.getByRole("button", {
+      name: "Discard",
+    }) as HTMLButtonElement;
+    const formatSel = panel.getByLabelText("Format") as HTMLSelectElement;
+
+    // Locked while turn is working.
+    expect(createBtn.disabled).toBe(true);
+    expect(discardBtn.disabled).toBe(true);
+    expect(formatSel.disabled).toBe(true);
+
+    // Click Stop while POST /stop is held -> controls MUST stay disabled!
+    fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+    expect(createBtn.disabled).toBe(true);
+    expect(discardBtn.disabled).toBe(true);
+    expect(formatSel.disabled).toBe(true);
+
+    // POST /stop fails -> server still working -> controls MUST remain disabled!
+    firstStop.resolve();
+    await panel.findByRole("alert");
+    expect(createBtn.disabled).toBe(true);
+    expect(discardBtn.disabled).toBe(true);
+    expect(formatSel.disabled).toBe(true);
+
+    // Second Stop succeeds and thread refreshes to stopped -> controls unlock.
+    fireEvent.click(await panel.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(createBtn.disabled).toBe(false));
+    expect(discardBtn.disabled).toBe(false);
+    expect(formatSel.disabled).toBe(false);
+  });
 });
 
 describe("Settings Erase row (#5948)", () => {

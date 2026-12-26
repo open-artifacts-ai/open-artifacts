@@ -419,6 +419,77 @@ describe.each([
     expect(sharedPage.content ?? "").not.toContain(secretPage);
   });
 
+  it("returns canonical saveTitle even when replyTo is outside the latest 50 rows and rejects mismatched promote title", async () => {
+    const who = await person();
+    const e = quiet();
+    const now = Date.now();
+    await env.DB.prepare(
+      "insert into assistant_threads (user_id, updated_at) values (?, ?)",
+    )
+      .bind(who.userId, now)
+      .run();
+    // Row 1: correlated prompt pushed outside the 50-row window by 50 subsequent rows.
+    const hiddenPrompt = "Confidential Q1 merger brief";
+    await env.DB.prepare(
+      "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, 1, ?, 'user', ?, 'sent', '{}', ?)",
+    )
+      .bind(who.userId, newId(), hiddenPrompt, now)
+      .run();
+    for (let seq = 2; seq <= 51; seq++) {
+      await env.DB.prepare(
+        "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, ?, ?, 'user', ?, 'answered', '{}', ?)",
+      )
+        .bind(who.userId, seq, newId(), `Filler message ${seq}`, now + seq)
+        .run();
+    }
+    const replyId = newId();
+    await env.DB.prepare(
+      "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, 52, ?, 'agent', 'Legal signed off.', null, ?, ?)",
+    )
+      .bind(
+        who.userId,
+        replyId,
+        JSON.stringify({ agent: "Legal", pageId: newId(), replyTo: 1 }),
+        now + 52,
+      )
+      .run();
+
+    const t = await thread(e, who);
+    expect(t.hasEarlier).toBe(true);
+    expect(t.entries.some((x) => x.seq === 1)).toBe(false);
+    const reply = t.entries.find((x) => x.id === replyId);
+    expect(reply).toMatchObject({
+      saveable: true,
+      replyTo: 1,
+      saveTitle: hiddenPrompt,
+    });
+
+    // Promoting with a mismatched fallback title is refused (409 title_changed).
+    const mismatch = await call(e, who, R.assistantThreadPromote, "POST", {
+      entryId: replyId,
+      title: "Saved answer",
+      audience: "private",
+    });
+    expect(mismatch.status).toBe(409);
+    expect(await mismatch.json()).toMatchObject({
+      error: { details: { reason: "title_changed", title: hiddenPrompt } },
+    });
+
+    // Promoting with the reviewed canonical title succeeds.
+    const ok = await json<{ id: string }>(
+      await call(e, who, R.assistantThreadPromote, "POST", {
+        entryId: replyId,
+        title: hiddenPrompt,
+        audience: "private",
+      }),
+      201,
+    );
+    expect(ok.id).toBeTruthy();
+    expect((await thread(e, who)).entries.at(-1)?.made?.title).toBe(
+      hiddenPrompt,
+    );
+  });
+
   it("saves an answer as a page, and refuses a changed audience", async () => {
     const who = await person();
     const { e } = await say(who, "What is new?", "Nothing much.");

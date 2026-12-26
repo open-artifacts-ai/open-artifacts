@@ -414,7 +414,7 @@ export function LibraryThreadAssistant({
   );
   const agreeKey =
     cardId && who.audience
-      ? `${cardId}:${cardRev}:${destination.spaceId ?? ""}:${destination.folderId ?? ""}:${who.audience}`
+      ? `${cardId}:${cardRev}:${answer ? answer.title : ""}:${destination.spaceId ?? ""}:${destination.folderId ?? ""}:${who.audience}`
       : null;
   const needsAgreement = !!who.audience && who.audience !== "private";
   const checked = agreeKey !== null && agreed === agreeKey;
@@ -430,7 +430,7 @@ export function LibraryThreadAssistant({
     try {
       await promoteThread({
         ...(answer
-          ? { entryId: cardId }
+          ? { entryId: cardId, title: answer.title }
           : { draftId: cardId, draftRevision: rev }),
         ...dest,
         audience,
@@ -440,10 +440,11 @@ export function LibraryThreadAssistant({
       await refresh();
       setAnswer(null);
     } catch (err) {
-      const reason =
+      const details =
         err instanceof ApiClientError
-          ? (err.details as { reason?: unknown } | undefined)?.reason
+          ? (err.details as { reason?: unknown; title?: unknown } | undefined)
           : undefined;
+      const reason = details?.reason;
       if (reason === "audience_changed") {
         setAgreed(null);
         who.retry();
@@ -452,6 +453,17 @@ export function LibraryThreadAssistant({
         await refresh();
         setFailure(
           errorCopy(err, "A newer draft arrived. Review it before creating."),
+        );
+      } else if (reason === "title_changed") {
+        setAgreed(null);
+        if (typeof details?.title === "string") {
+          setAnswer((prev) =>
+            prev ? { ...prev, title: details.title as string } : prev,
+          );
+        }
+        await refresh();
+        setFailure(
+          errorCopy(err, "The page title changed. Review it before creating."),
         );
       } else if (err instanceof ApiClientError && err.status === 401) {
         refusedHere(err);
@@ -473,6 +485,9 @@ export function LibraryThreadAssistant({
   const all = inOrder(merged.entries);
   const busy =
     outgoing.some((m) => !m.failed) || (threadBusy(thread) && !stopping);
+  // Keep Create, Discard, and Format locked through Stop + refresh, and if Stop fails.
+  const turnActive =
+    outgoing.some((m) => !m.failed) || threadBusy(thread) || stopping;
   const empty = !!thread?.empty && all.length === 0 && outgoing.length === 0;
   const hasEarlier = (!noEarlier || merged.reset) && !!thread?.hasEarlier;
   const loadFailed = query.isError && !thread;
@@ -612,7 +627,7 @@ export function LibraryThreadAssistant({
             className="oa-lib-btn oa-lib-push"
             aria-label="Format"
             value={redraftTo ?? format}
-            disabled={destination.readOnly || !!answer || busy}
+            disabled={destination.readOnly || !!answer || turnActive}
             onChange={(e) => {
               setAgreed(null);
               setPicked(e.target.value as LibraryDraftFormat);
@@ -707,7 +722,7 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
-              disabled={busy || discarding || !!creating}
+              disabled={turnActive || discarding || !!creating}
               onClick={() => void discard()}
             >
               Discard
@@ -717,7 +732,7 @@ export function LibraryThreadAssistant({
               className="oa-lib-btn oa-lib-solid"
               disabled={
                 destination.readOnly ||
-                busy ||
+                turnActive ||
                 discarding ||
                 !!creating ||
                 !who.audience ||
@@ -738,7 +753,11 @@ export function LibraryThreadAssistant({
       typeof e.replyTo === "number"
         ? all.find((a) => a.role === "user" && a.seq === e.replyTo)
         : undefined;
-    const line = (asked?.body ?? "Saved answer").split(/\r?\n/, 1)[0].trim();
+    const line =
+      (asked?.body ?? "Saved answer").split(/\r?\n/, 1)[0].trim() ||
+      "Saved answer";
+    const fallbackTitle =
+      line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`;
     const sources = (e.sources ?? []).filter(
       (s): s is LibrarySource => "id" in s,
     );
@@ -746,7 +765,7 @@ export function LibraryThreadAssistant({
     setAnswer({
       kind: "answer",
       entryId: e.id,
-      title: line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`,
+      title: e.saveTitle ?? fallbackTitle,
       content: e.body,
       sources,
     });

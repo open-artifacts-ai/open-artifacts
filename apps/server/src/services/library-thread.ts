@@ -304,6 +304,23 @@ export async function entryBySeq(env: Env, userId: string, seq: number) {
     .first<EntryRow>();
 }
 
+export async function entriesBySeqs(
+  env: Env,
+  userId: string,
+  seqs: readonly number[],
+) {
+  const unique = [...new Set(seqs)].filter((n) => Number.isSafeInteger(n));
+  if (unique.length === 0) return [] as EntryRow[];
+  const placeholders = unique.map(() => "?").join(", ");
+  const { results } = await env.DB.prepare(
+    `select id, seq, author, body, status, meta_json, created_at
+       from assistant_thread_messages where user_id = ? and seq in (${placeholders})`,
+  )
+    .bind(userId, ...unique)
+    .all<EntryRow>();
+  return results;
+}
+
 export async function clearDraft(
   env: Env,
   userId: string,

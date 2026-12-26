@@ -106,6 +106,13 @@ async function stepLines(who: Who, steps: readonly db.ThreadStep[]) {
   return out;
 }
 
+/** Canonical page title for a saved answer (matches `answerPage`). */
+function saveTitleOf(prompt: string | null | undefined): string {
+  const line =
+    (prompt ?? "Saved answer").split(/\r?\n/, 1)[0].trim() || "Saved answer";
+  return line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`;
+}
+
 export async function readLibraryThread(
   who: Who & { before?: number },
 ): Promise<LibraryThread> {
@@ -120,12 +127,34 @@ export async function readLibraryThread(
   ]);
   const hasEarlier = found.length > PAGE_SIZE;
   const rows = hasEarlier ? found.slice(1) : found;
+  const parsed = rows.map((r) => ({ row: r, meta: db.metaOf(r) }));
+  const bySeq = new Map(rows.map((r) => [r.seq, r]));
+  // Fetch correlated prompts outside the loaded window so saveTitle always matches promote.
+  if (docs) {
+    const missingSeqs = parsed
+      .filter(
+        ({ meta }) =>
+          meta.pageId &&
+          typeof meta.replyTo === "number" &&
+          !bySeq.has(meta.replyTo),
+      )
+      .map(({ meta }) => meta.replyTo as number);
+    if (missingSeqs.length > 0) {
+      for (const p of await db.entriesBySeqs(env, user.id, missingSeqs)) {
+        bySeq.set(p.seq, p);
+      }
+    }
+  }
   const out: LibraryThreadEntry[] = [];
-  for (const r of rows) {
-    const meta = db.metaOf(r);
+  for (const { row: r, meta } of parsed) {
     const to = sent
       .filter((s) => s.message_seq === r.seq)
       .map((s) => ({ name: s.agent, state: s.state }));
+    const saveable = Boolean(meta.pageId && docs);
+    const asked =
+      saveable && typeof meta.replyTo === "number"
+        ? bySeq.get(meta.replyTo)
+        : undefined;
     out.push({
       id: r.id,
       seq: r.seq,
@@ -140,7 +169,14 @@ export async function readLibraryThread(
       ...(meta.steps?.length
         ? { steps: await stepLines(who, meta.steps) }
         : {}),
-      ...(meta.pageId && docs ? { saveable: true } : {}),
+      ...(saveable
+        ? {
+            saveable: true,
+            saveTitle: saveTitleOf(
+              asked?.author === "user" ? asked.body : null,
+            ),
+          }
+        : {}),
       ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
       ...(meta.drafted ? { drafted: true } : {}),
       ...(meta.agent ? { agent: meta.agent } : {}),
@@ -611,7 +647,16 @@ export async function promoteLibraryThread(
       typeof meta.replyTo === "number"
         ? await db.entryBySeq(env, user.id, meta.replyTo)
         : null;
-    const promptTitle = asked?.author === "user" ? asked.body : "Saved answer";
+    const canonicalTitle = saveTitleOf(
+      asked?.author === "user" ? asked.body : null,
+    );
+    if (input.title !== undefined && input.title !== canonicalTitle) {
+      throw new ApiError(
+        "conflict",
+        "The page title changed. Review it before creating.",
+        { reason: "title_changed", title: canonicalTitle },
+      );
+    }
     // Only append source links for private destinations so shared pages never leak private titles/URLs.
     const sources =
       input.audience === "private"
@@ -620,7 +665,7 @@ export async function promoteLibraryThread(
           )
         : [];
     body = answerPage(
-      { env, input: { prompt: promptTitle } },
+      { env, input: { prompt: canonicalTitle } },
       { reply: entry.body },
       sources,
     );
