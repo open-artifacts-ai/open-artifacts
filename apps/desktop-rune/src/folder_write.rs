@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::folder_sync::{ScanLimits, classify_path, hex, read_bounded};
+use crate::folder_sync::{FileKind, ScanLimits, classify_path, hex, read_bounded};
 
 /// Scans, watches and uploads all ignore names with this prefix.
 pub const TEMP_PREFIX: &str = ".oa-tmp-";
@@ -64,7 +64,8 @@ fn temp_file(dir: &Path, bytes: &[u8], keep_mode_of: Option<&Path>) -> Option<Pa
         .open(&tmp)
         .ok()?;
     let mut written = file.write_all(bytes);
-    if let Some(meta) = keep_mode_of.and_then(|p| fs::symlink_metadata(p).ok()) {
+    let kept = keep_mode_of.and_then(|p| fs::symlink_metadata(p).ok());
+    if let Some(meta) = kept.filter(fs::Metadata::is_file) {
         written = written.and_then(|()| file.set_permissions(meta.permissions()));
     }
     let written = written.and_then(|()| file.sync_all());
@@ -82,7 +83,9 @@ fn publish_new(tmp: &Path, target: &Path) -> std::io::Result<()> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(e),
         // Filesystems without hard links (exFAT, some network shares).
-        Err(_) if fs::symlink_metadata(target).is_err() => return fs::rename(tmp, target),
+        Err(_) if fs::symlink_metadata(target).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
+            return fs::rename(tmp, target);
+        }
         Err(e) => Err(e),
     };
     let _ = fs::remove_file(tmp);
@@ -92,6 +95,15 @@ fn publish_new(tmp: &Path, target: &Path) -> std::io::Result<()> {
 /// Atomically writes `rel`. `expected` is the hash the file must still have, or `None` if it
 /// must not exist. Returns false, changing nothing, when that no longer holds.
 pub fn write_file(root: &Path, rel: &str, bytes: &[u8], expected: Option<&str>) -> bool {
+    let limits = ScanLimits::default();
+    let limit = match classify_path(rel) {
+        Ok(FileKind::Doc) => limits.max_doc_bytes,
+        Ok(_) => limits.max_file_bytes,
+        Err(_) => return false,
+    };
+    if bytes.len() as u64 > limit {
+        return false;
+    }
     let Some(target) = contained(root, rel, true) else {
         return false;
     };
@@ -161,7 +173,7 @@ pub fn conflict_copy_name(rel: &str, stamp: &str, attempt: u32) -> String {
         tail.push_str(&format!(" ({attempt})"));
     }
     tail.push_str(truncated(ext, 64));
-    let stem = truncated(stem, MAX_NAME_BYTES - tail.len());
+    let stem = truncated(stem, MAX_NAME_BYTES.saturating_sub(tail.len()));
     format!("{dir}{stem}{tail}")
 }
 

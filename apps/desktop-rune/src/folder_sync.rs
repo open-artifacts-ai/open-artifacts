@@ -28,6 +28,10 @@ pub const FOLDER_UNAVAILABLE: &str = "Folder unavailable on this computer";
 const SCAN_INCOMPLETE: &str = "Folder is too large or partly unreadable";
 const MAX_REGISTRY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_FOLDERS: usize = 64;
+/// The scanner's depth (`max_depth` directories and file), and the usual filesystem name cap.
+const MAX_SEGMENTS: usize = 16;
+const MAX_SEGMENT_BYTES: usize = 255;
+const MAX_PATH_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanLimits {
@@ -121,10 +125,14 @@ pub fn classify_path(rel_path: &str) -> Result<FileKind, SkipReason> {
         || rel_path.bytes().any(|b| b <= 0x1f || b == 0x7f)
         || rel_path.starts_with('/')
         || rel_path.contains('\\')
+        || rel_path.len() > MAX_PATH_BYTES
     {
         return Err(SkipReason::PathTraversal);
     }
     let segments: Vec<&str> = rel_path.split('/').collect();
+    if segments.len() > MAX_SEGMENTS || segments.iter().any(|s| s.len() > MAX_SEGMENT_BYTES) {
+        return Err(SkipReason::PathTraversal);
+    }
     if segments.iter().any(|s| {
         s.is_empty()
             || *s == "."
@@ -208,7 +216,8 @@ pub fn conflict_original(rel_path: &str) -> Option<String> {
     if !is_conflict_copy(rel_path) {
         return None;
     }
-    let at = rel_path.rfind(" (conflict ")?;
+    // ASCII lowercasing keeps byte offsets; `is_conflict_copy` accepts any case.
+    let at = rel_path.to_ascii_lowercase().rfind(" (conflict ")?;
     let tail = &rel_path[at..];
     let ext = tail
         .rfind('.')
@@ -740,6 +749,8 @@ struct Folder {
     pending: usize,
     error: Option<String>,
     offline: bool,
+    /// The error is about the web, not a pending edit: a clean scan does not clear it.
+    error_stays: bool,
     /// Set while a sync job is out; setting the flag stops it before its next request.
     syncing: Option<Arc<AtomicBool>>,
     scanned: bool,
@@ -755,6 +766,7 @@ impl Folder {
             pending: 0,
             error: None,
             offline: false,
+            error_stays: false,
             syncing: None,
             scanned: false,
             scan_outstanding: false,
@@ -804,7 +816,7 @@ impl Folder {
                 } else if matches!(
                     self.error.as_deref(),
                     Some(SCAN_INCOMPLETE | FOLDER_UNAVAILABLE)
-                ) || changes.is_empty()
+                ) || (changes.is_empty() && !self.error_stays)
                 {
                     // An upload failure stays visible until its edits are gone.
                     self.error = None;
@@ -1058,6 +1070,7 @@ impl FolderSyncEngine {
         folder.syncing = Some(Arc::clone(&cancel));
         folder.offline = false;
         folder.error = None;
+        folder.error_stays = false;
         Ok(SyncJob {
             batch: UploadBatch {
                 token,
@@ -1117,7 +1130,10 @@ impl FolderSyncEngine {
                     UploadError::Offline | UploadError::AuthRequired => folder.offline = true,
                     // A build with no uploader is not a broken folder: it stays pending.
                     UploadError::Unavailable => {}
-                    UploadError::Failed(message) => folder.error = Some(message.clone()),
+                    UploadError::Failed(message) => {
+                        folder.error_stays = folder.pending == 0;
+                        folder.error = Some(message.clone());
+                    }
                 }
                 Err(error.message().to_owned())
             }

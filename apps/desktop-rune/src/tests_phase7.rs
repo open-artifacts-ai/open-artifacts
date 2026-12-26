@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::credentials::SessionSecret;
-use crate::folder_sync::{FolderSyncEngine, SyncState, conflict_original, is_conflict_copy};
+use crate::folder_sync::{
+    FolderSyncEngine, SyncState, classify_path, conflict_original, is_conflict_copy,
+};
 use crate::folder_watcher::{Debouncer, FolderWatcher, is_relevant};
 use crate::folder_write::{conflict_copy_name, conflict_stamp, remove_unchanged, write_file};
 use crate::state::AppState;
@@ -489,9 +491,68 @@ fn dot_dependency_and_temp_paths_are_ignored() {
     ] {
         assert!(!is_relevant(root, Path::new(ignored)), "{ignored}");
     }
-    for seen in ["/r", "/r/a.md", "/r/sub", "/r/a (conflict s).md"] {
+    for seen in ["/r/a.md", "/r/sub", "/r/a (conflict s).md"] {
         assert!(is_relevant(root, Path::new(seen)), "{seen}");
     }
+}
+
+#[test]
+fn the_root_itself_only_matters_once_it_is_gone() {
+    let tmp = TempDir::new();
+    let root = tmp.sub("a");
+    assert!(!is_relevant(&root, &root));
+    fs::remove_dir(&root).unwrap();
+    assert!(is_relevant(&root, &root));
+}
+
+#[test]
+fn limits_apply_to_paths_and_written_bytes() {
+    let tmp = TempDir::new();
+    let deep = format!("{}a.md", "d/".repeat(16));
+    let long = format!("{}.md", "n".repeat(253));
+    for rel in [deep.as_str(), long.as_str(), &"abc/".repeat(300)] {
+        assert!(classify_path(rel).is_err(), "{rel}");
+        assert!(!write_file(&tmp.0, rel, b"x", None));
+    }
+    assert!(!write_file(
+        &tmp.0,
+        "big.md",
+        &vec![b'x'; 2 * 1024 * 1024 + 1],
+        None
+    ));
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
+    assert_eq!(
+        conflict_original("A (Conflict s).md").as_deref(),
+        Some("A.md")
+    );
+}
+
+#[test]
+fn one_oversized_page_does_not_stop_the_others() {
+    let mut s = Synced::new();
+    s.add_web("w1", page("big", &"x".repeat(2 * 1024 * 1024 + 1)));
+    s.add_web("w2", page("small", "ok"));
+    assert!(s.sync().unwrap_err().contains("too large"));
+    assert_eq!(s.read("small.md").as_deref(), Some("ok"));
+    assert_eq!(s.read("big.md"), None);
+    assert!(matches!(s.status().state, SyncState::Error(_)));
+    // A later clean scan does not hide a problem that is only on the web.
+    s.engine.rescan(&s.id);
+    assert!(matches!(s.status().state, SyncState::Error(_)));
+}
+
+#[test]
+fn a_percent_sign_in_a_file_name_is_downloaded_encoded() {
+    let mut s = Synced::new();
+    let named = Page {
+        entry: "50%.md".into(),
+        ..page("50%.md", "half")
+    };
+    s.add_web("w1", named);
+    s.sync().unwrap();
+    assert_eq!(s.read("50%.md").as_deref(), Some("half"));
+    let seen = s.server.seen.lock().unwrap();
+    assert!(seen.iter().any(|r| r.path.ends_with("/files/50%25.md")));
 }
 
 fn watcher() -> (FolderWatcher, mpsc::Receiver<String>) {

@@ -121,7 +121,13 @@ impl Session<'_> {
         }
         let bytes = response
             .read_to_end_limited(limit)
-            .map_err(|_| UploadError::Offline)?;
+            // Too large or malformed is this request's problem, not the connection's.
+            .map_err(|e| match e {
+                rune_http::Error::InvalidResponse(_) => {
+                    failed("The instance sent a reply that is too large or invalid")
+                }
+                _ => UploadError::Offline,
+            })?;
         Ok((status, bytes))
     }
 
@@ -667,7 +673,9 @@ impl Pull<'_> {
         }
         let entry = version["entry"].as_str().ok_or_else(bad)?;
         let segments: Vec<&str> = entry.split('/').collect();
-        if segments.iter().any(|s| matches!(*s, "" | "." | "..")) {
+        if segments.iter().any(|s| matches!(*s, "" | "." | ".."))
+            || entry.chars().any(|c| c == '\\' || c.is_control())
+        {
             return Err(bad());
         }
         let mut url = Url::parse(&format!("{base}/{}/files", page.version)).map_err(|_| bad())?;
