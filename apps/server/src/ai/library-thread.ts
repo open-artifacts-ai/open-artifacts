@@ -32,7 +32,12 @@ import { busOn, within } from "../services/bus.js";
 import { docsCreationEnabled } from "../services/docs-available.js";
 import * as db from "../services/library-thread.js";
 import { search } from "../services/search.js";
-import { abortErrorOf, TurnCancelledError, TurnTimeoutError } from "./abort.js";
+import {
+  abortErrorOf,
+  raceWithSignal,
+  TurnCancelledError,
+  TurnTimeoutError,
+} from "./abort.js";
 import { assistant } from "./assistant-stub.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
@@ -66,6 +71,8 @@ const SOURCES_MAX = 5;
 export const LIBRARY_TURN_TIMEOUT_MS = SYNC_HTTP_WALL_CLOCK_BUDGET_MS;
 /** Per-call (model step / tool) timeout for Library turns (1 minute, #6029). */
 export const LIBRARY_CALL_TIMEOUT_MS = 60_000;
+/** Overall deadline for post-turn history compaction (1 minute, #6029). */
+export const LIBRARY_COMPACT_TIMEOUT_MS = 60_000;
 /** Extra buffer before DO watchdog alarm settles an unresponsive turn (#6029). */
 export const LIBRARY_WATCHDOG_GRACE_MS = 30_000;
 const DO_RPC_TIMEOUT_MS = 2_000;
@@ -73,6 +80,7 @@ const DO_RPC_TIMEOUT_MS = 2_000;
 type LibraryTurnTimeouts = {
   turnTimeoutMs: number;
   callTimeoutMs: number;
+  compactTimeoutMs: number;
   runStaleMs: number;
   deliveredStaleMs: number;
   watchdogGraceMs: number;
@@ -82,6 +90,7 @@ type LibraryTurnTimeouts = {
 const DEFAULT_TIMEOUTS: LibraryTurnTimeouts = {
   turnTimeoutMs: LIBRARY_TURN_TIMEOUT_MS,
   callTimeoutMs: LIBRARY_CALL_TIMEOUT_MS,
+  compactTimeoutMs: LIBRARY_COMPACT_TIMEOUT_MS,
   runStaleMs: db.RUN_STALE_MS,
   deliveredStaleMs: db.RUN_DELIVERED_STALE_MS,
   watchdogGraceMs: LIBRARY_WATCHDOG_GRACE_MS,
@@ -100,15 +109,22 @@ export function libraryTurnWatchdogDelayMs(): number {
   return timeouts.turnTimeoutMs + timeouts.watchdogGraceMs;
 }
 
-/** In-isolate active AbortControllers keyed by `${userId}:${runId}` (#6029). */
+/** In-isolate active AbortControllers scoped by tenant + userId + exact runId (#6029). */
 const activeTurns = new Map<string, AbortController>();
 
-function abortLocalTurns(userId: string, reason: Error): void {
-  const prefix = `${userId}:`;
-  for (const [key, ctrl] of activeTurns) {
-    if (key.startsWith(prefix) && !ctrl.signal.aborted) {
-      ctrl.abort(reason);
-    }
+function activeTurnKey(env: Env, userId: string, runId: string): string {
+  return `${env.APP_HOST ?? ""}\0${userId}\0${runId}`;
+}
+
+function abortLocalTurn(
+  env: Env,
+  userId: string,
+  runId: string,
+  reason: Error,
+): void {
+  const ctrl = activeTurns.get(activeTurnKey(env, userId, runId));
+  if (ctrl && !ctrl.signal.aborted) {
+    ctrl.abort(reason);
   }
 }
 
@@ -303,7 +319,8 @@ function saveTitleOf(prompt: string | null | undefined): string {
 
 /**
  * Recovers any crashed DO turn or deadline-expired run, then advances the next
- * queued message if one is waiting (#6029). Safe to call on reads and writes.
+ * queued message if the thread is idle with queued work waiting (#6029).
+ * Safe to call on reads and writes.
  */
 export async function recoverStaleLibraryRun(
   env: Env,
@@ -314,15 +331,23 @@ export async function recoverStaleLibraryRun(
   let recovered = false;
   const row = await db.threadRow(env, userId);
   if (row?.run_id && env.ASSISTANT_AGENT) {
+    const crashedRunId = row.run_id;
     const state = await within(
-      assistant(env, userId).checkLibraryTurn(userId, row.run_id),
+      assistant(env, userId).checkLibraryTurn(userId, crashedRunId),
       DO_RPC_TIMEOUT_MS,
     ).catch(() => null);
     if (state === "crashed") {
-      recovered = await db.finishRun(env, userId, row.run_id, {
+      recovered = await db.finishRun(env, userId, crashedRunId, {
         status: "failed",
         error: db.TURN_INTERRUPTED_ERROR,
       });
+      if (recovered) {
+        // Clear DO recovery marker & watchdog ONLY after D1 terminal settlement committed.
+        await within(
+          assistant(env, userId).clearLibraryTurnMarker(userId, crashedRunId),
+          DO_RPC_TIMEOUT_MS,
+        ).catch(() => {});
+      }
     }
   }
   const expired = await db.expireStaleRun(env, userId, {
@@ -331,13 +356,20 @@ export async function recoverStaleLibraryRun(
     deliveredStaleMs: timeouts.deliveredStaleMs,
   });
   if (expired) recovered = true;
-  if (recovered && opts?.advance !== false) {
-    await runNext(env, userId, exec).catch((err) =>
-      logWarn(
-        "library_thread_advance_after_recovery_failed",
-        err instanceof Error ? err.name : "unknown",
-      ),
-    );
+  if (opts?.advance !== false) {
+    const shouldAdvance =
+      recovered ||
+      (row !== null &&
+        row.run_id === null &&
+        (await db.hasQueuedEntry(env, userId)));
+    if (shouldAdvance) {
+      await runNext(env, userId, exec).catch((err) =>
+        logWarn(
+          "library_thread_advance_after_recovery_failed",
+          err instanceof Error ? err.name : "unknown",
+        ),
+      );
+    }
   }
   return recovered;
 }
@@ -508,6 +540,7 @@ export async function runNext(
   env: Env,
   userId: string,
   exec?: Pick<ExecutionContext, "waitUntil">,
+  opts?: { allowContinueOnFailure?: boolean },
 ): Promise<number | null> {
   await db.expireStaleRun(env, userId, {
     now: timeouts.now(),
@@ -535,6 +568,13 @@ export async function runNext(
         status: "failed",
         error: db.TURN_FAILED_ERROR,
       });
+      // Bounded single continuation attempt so a transient failure on message #1
+      // never strands an already-queued message #2 (without looping infinitely).
+      if (opts?.allowContinueOnFailure !== false) {
+        await runNext(env, userId, exec, {
+          allowContinueOnFailure: false,
+        }).catch(() => {});
+      }
       return null;
     }
     return claimed;
@@ -611,32 +651,34 @@ async function sendToAgent(
 
 export async function stopLibraryTurn({ env, user }: Who) {
   requireEligible(env, user);
-  const activeRunId = (await db.threadRow(env, user.id))?.run_id ?? undefined;
-  const stopped = await db.stopRun(env, user.id);
-  abortLocalTurns(user.id, new TurnCancelledError());
-  if (env.ASSISTANT_AGENT) {
-    await within(
-      assistant(env, user.id).stopLibraryTurn(user.id, activeRunId),
-      DO_RPC_TIMEOUT_MS,
-    ).catch((err) =>
-      logWarn(
-        "library_thread_stop_signal_failed",
-        err instanceof Error ? err.name : "unknown",
-      ),
-    );
+  const { stopped, runId } = await db.stopRun(env, user.id);
+  if (runId) {
+    abortLocalTurn(env, user.id, runId, new TurnCancelledError());
+    if (env.ASSISTANT_AGENT) {
+      await within(
+        assistant(env, user.id).stopLibraryTurn(user.id, runId),
+        DO_RPC_TIMEOUT_MS,
+      ).catch((err) =>
+        logWarn(
+          "library_thread_stop_signal_failed",
+          err instanceof Error ? err.name : "unknown",
+        ),
+      );
+    }
   }
   return { stopped };
 }
 
 export async function eraseLibraryThread({ env, user }: Who) {
-  const activeRunId = (await db.threadRow(env, user.id))?.run_id ?? undefined;
-  await db.eraseThread(env, user.id);
-  abortLocalTurns(user.id, new TurnCancelledError());
-  if (env.ASSISTANT_AGENT) {
-    await within(
-      assistant(env, user.id).stopLibraryTurn(user.id, activeRunId),
-      DO_RPC_TIMEOUT_MS,
-    ).catch(() => {});
+  const { runId } = await db.eraseThread(env, user.id);
+  if (runId) {
+    abortLocalTurn(env, user.id, runId, new TurnCancelledError());
+    if (env.ASSISTANT_AGENT) {
+      await within(
+        assistant(env, user.id).stopLibraryTurn(user.id, runId),
+        DO_RPC_TIMEOUT_MS,
+      ).catch(() => {});
+    }
   }
   return { ok: true as const };
 }
@@ -737,15 +779,20 @@ async function lookingAt(
   return lines;
 }
 
+export type LibraryTurnOutcome =
+  | "settled"
+  | "redelivered_active"
+  | "not_current";
+
 /** One turn. Every failure lands in the conversation; nothing is thrown. */
 export async function runLibraryTurn(
   env: Env,
   userId: string,
   runId: string,
   opts?: { signal?: AbortSignal },
-): Promise<void> {
+): Promise<LibraryTurnOutcome> {
   const controller = new AbortController();
-  const activeKey = `${userId}:${runId}`;
+  const activeKey = activeTurnKey(env, userId, runId);
   activeTurns.set(activeKey, controller);
 
   const onParentAbort = () => {
@@ -770,38 +817,66 @@ export async function runLibraryTurn(
   let finished = false;
   let canAdvance = false;
   let activeUser: Member | null = null;
+  let outcome: LibraryTurnOutcome = "not_current";
   try {
-    const auth = await mintHostedAiJobCaller(env, userId);
+    const auth = await raceWithSignal(
+      mintHostedAiJobCaller(env, userId),
+      controller.signal,
+    );
     if (!auth || !isEligibleForHostedAi(env, auth.user)) {
       await db.finishRun(env, userId, runId, {
         status: "failed",
         error: db.TURN_FAILED_ERROR,
       });
-      return;
+      outcome = "settled";
+      return outcome;
     }
     const { user, caller } = auth;
     activeUser = user;
-    if (!(await libraryThreadOn(env, user))) {
+    if (
+      !(await raceWithSignal(libraryThreadOn(env, user), controller.signal))
+    ) {
       await db.finishRun(env, userId, runId, {
         status: "failed",
         error: db.TURN_FAILED_ERROR,
       });
-      return;
+      outcome = "settled";
+      return outcome;
     }
-    const message = await db.startRun(env, userId, runId);
-    if (!message) return;
+    const message = await raceWithSignal(
+      db.startRun(env, userId, runId, timeouts.now()),
+      controller.signal,
+    );
+    if (!message) {
+      // Distinguish a redelivered alarm for an already-working run from a run
+      // that was already stopped/finished so the DO keeps recovery markers alive.
+      outcome = (await db.runIsCurrent(env, userId, runId))
+        ? "redelivered_active"
+        : "not_current";
+      return outcome;
+    }
     canAdvance = true;
     const who = { env, user, caller };
     const meta = db.metaOf(message);
     if (controller.signal.aborted) throw abortErrorOf(controller.signal);
 
-    const { docs } = await libraryAvailability(who);
+    const { docs } = await raceWithSignal(
+      libraryAvailability(who),
+      controller.signal,
+    );
     const formats: LibraryDraftFormat[] = [
       ...(docs ? (["doc"] as const) : []),
       "html",
       "slides",
     ];
     const format = meta.format as LibraryDraftFormat | undefined;
+    const [looking, historyLines] = await raceWithSignal(
+      Promise.all([
+        lookingAt(who, meta.context),
+        threadData(env, userId, message.seq),
+      ]),
+      controller.signal,
+    );
     const turn = await runHostedAiTurn({
       env,
       user,
@@ -850,8 +925,8 @@ export async function runLibraryTurn(
         format
           ? `- Use the ${format} format.`
           : `- Pick the format from the request. Available: ${formats.join(", ")}.`,
-        ...(await lookingAt(who, meta.context)),
-        ...(await threadData(env, userId, message.seq)),
+        ...looking,
+        ...historyLines,
       ],
     });
     if (controller.signal.aborted) throw abortErrorOf(controller.signal);
@@ -861,17 +936,24 @@ export async function runLibraryTurn(
     }
     if (!preview && turn.stoppedReason === "unavailable")
       throw new ApiError("ai_unavailable", "Assistant couldn’t finish.");
-    const steps = (await db.threadRow(env, userId))?.steps_json;
-    const previous = (await db.threadRow(env, userId))?.draft_json;
+    const currentRow = await raceWithSignal(
+      db.threadRow(env, userId),
+      controller.signal,
+    );
+    const steps = currentRow?.steps_json;
+    const previous = currentRow?.draft_json;
     const hints =
       !preview &&
       !turn.effects.read?.length &&
       turn.effects.searchQueries?.length
-        ? await noMatchHints(
-            who,
-            message.body,
-            turn.effects.searched,
-            turn.effects.searchQueries,
+        ? await raceWithSignal(
+            noMatchHints(
+              who,
+              message.body,
+              turn.effects.searched,
+              turn.effects.searchQueries,
+            ),
+            controller.signal,
           )
         : {};
     if (controller.signal.aborted) throw abortErrorOf(controller.signal);
@@ -901,14 +983,19 @@ export async function runLibraryTurn(
         },
       },
     });
+    outcome = finished ? "settled" : "not_current";
   } catch (err) {
     if (
       err instanceof TurnCancelledError ||
       controller.signal.reason instanceof TurnCancelledError
     ) {
-      return;
+      outcome = "not_current";
+      return outcome;
     }
-    if (!(await db.runIsCurrent(env, userId, runId))) return;
+    if (!(await db.runIsCurrent(env, userId, runId))) {
+      outcome = "not_current";
+      return outcome;
+    }
     const timedOut =
       err instanceof TurnTimeoutError ||
       controller.signal.reason instanceof TurnTimeoutError ||
@@ -929,20 +1016,29 @@ export async function runLibraryTurn(
           ? err.message
           : db.TURN_FAILED_ERROR,
     });
+    outcome = finished ? "settled" : "not_current";
   } finally {
     clearTimeout(deadlineTimer);
     opts?.signal?.removeEventListener("abort", onParentAbort);
     activeTurns.delete(activeKey);
   }
-  if (!finished || !canAdvance || !activeUser) return;
-  if (!(await libraryThreadOn(env, activeUser))) return;
+  if (!finished || !canAdvance || !activeUser) return outcome;
+  if (!(await libraryThreadOn(env, activeUser))) return outcome;
+  // Advance the next queued message BEFORE compaction so a compaction error or
+  // timeout can never strand queued follow-up messages (#6029).
+  await runNext(env, userId).catch((err) =>
+    logWarn(
+      "library_thread_advance_failed",
+      err instanceof Error ? err.name : "unknown",
+    ),
+  );
   await compactLibraryThread(env, userId).catch((err) =>
     logWarn(
       "library_thread_compact_failed",
       err instanceof Error ? err.name : "unknown",
     ),
   );
-  await runNext(env, userId);
+  return outcome;
 }
 
 /** The living draft keeps its page id across revisions, so Create is one page. */
@@ -959,60 +1055,98 @@ function draftRow(
 
 /**
  * Summarizes older turns for the model once they pass the budget. The entries
- * stay: the member can still read them.
+ * stay: the member can still read them. Bounded end-to-end by compactTimeoutMs.
  */
 export async function compactLibraryThread(env: Env, userId: string) {
-  const auth = await mintHostedAiJobCaller(env, userId);
-  if (!auth || !isEligibleForHostedAi(env, auth.user)) return;
-  if (!(await libraryThreadOn(env, auth.user))) return;
-  const row = await db.threadRow(env, userId);
-  if (!row) return;
-  const rows = (
-    await db.entries(env, userId, 500, undefined, row.summary_through)
-  ).filter((r) => r.status !== "queued" && r.status !== "delivered");
-  if (
-    rows.length <= budget.keep ||
-    estimateTokens(transcript(rows)) <= budget.tokens
-  )
-    return;
-  const old = rows.slice(0, -budget.keep);
-  // One pass summarizes what fits; the rest waits for the next turn.
-  while (old.length > 1 && estimateTokens(transcript(old)) > budget.tokens * 3)
-    old.pop();
-  const turn = await runHostedAiTurn({
-    env,
-    user: auth.user,
-    caller: auth.caller,
-    entryPoint: "library",
-    toolless: true,
-    skipRateLimit: true,
-    untrustedContext: true,
-    reasoningEffort: "low",
-    maxSteps: 1,
-    tokenBudget: 32_000,
-    wallClockBudgetMs: 60_000,
-    stepTimeoutMs: 60_000,
-    now: timeouts.now,
-    prompt:
-      "Write a concise summary (under 300 words) of this conversation for your own later use. Keep decisions, names, page titles, open questions and the user's preferences. Reply with the summary only.",
-    contextLines: [
-      ...(row.summary
-        ? [wrapUntrustedContent("library_summary", row.summary)]
-        : []),
-      wrapUntrustedContent(
-        "library_conversation",
-        JSON.stringify(transcript(old)),
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    if (!controller.signal.aborted) {
+      controller.abort(new TurnTimeoutError("Compaction timed out."));
+    }
+  }, timeouts.compactTimeoutMs);
+  try {
+    const auth = await raceWithSignal(
+      mintHostedAiJobCaller(env, userId),
+      controller.signal,
+    );
+    if (!auth || !isEligibleForHostedAi(env, auth.user)) return;
+    if (
+      !(await raceWithSignal(
+        libraryThreadOn(env, auth.user),
+        controller.signal,
+      ))
+    )
+      return;
+    const row = await raceWithSignal(
+      db.threadRow(env, userId),
+      controller.signal,
+    );
+    if (!row) return;
+    const rows = (
+      await raceWithSignal(
+        db.entries(env, userId, 500, undefined, row.summary_through),
+        controller.signal,
+      )
+    ).filter(
+      (r) =>
+        r.status !== "queued" &&
+        r.status !== "delivered" &&
+        r.status !== "working",
+    );
+    if (
+      rows.length <= budget.keep ||
+      estimateTokens(transcript(rows)) <= budget.tokens
+    )
+      return;
+    const old = rows.slice(0, -budget.keep);
+    // One pass summarizes what fits; the rest waits for the next turn.
+    while (
+      old.length > 1 &&
+      estimateTokens(transcript(old)) > budget.tokens * 3
+    )
+      old.pop();
+    const turn = await runHostedAiTurn({
+      env,
+      user: auth.user,
+      caller: auth.caller,
+      entryPoint: "library",
+      toolless: true,
+      skipRateLimit: true,
+      untrustedContext: true,
+      reasoningEffort: "low",
+      maxSteps: 1,
+      tokenBudget: 32_000,
+      wallClockBudgetMs: timeouts.compactTimeoutMs,
+      stepTimeoutMs: timeouts.compactTimeoutMs,
+      signal: controller.signal,
+      now: timeouts.now,
+      prompt:
+        "Write a concise summary (under 300 words) of this conversation for your own later use. Keep decisions, names, page titles, open questions and the user's preferences. Reply with the summary only.",
+      contextLines: [
+        ...(row.summary
+          ? [wrapUntrustedContent("library_summary", row.summary)]
+          : []),
+        wrapUntrustedContent(
+          "library_conversation",
+          JSON.stringify(transcript(old)),
+        ),
+      ],
+    });
+    if (controller.signal.aborted) return;
+    if (turn.stoppedReason !== "completed" || !turn.reply.trim()) return;
+    await raceWithSignal(
+      db.setSummary(
+        env,
+        userId,
+        turn.reply.slice(0, 6_000),
+        row.summary_through,
+        old[old.length - 1],
       ),
-    ],
-  });
-  if (turn.stoppedReason !== "completed" || !turn.reply.trim()) return;
-  await db.setSummary(
-    env,
-    userId,
-    turn.reply.slice(0, 6_000),
-    row.summary_through,
-    old[old.length - 1],
-  );
+      controller.signal,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Saves an answer or the living draft as a private page, once. */

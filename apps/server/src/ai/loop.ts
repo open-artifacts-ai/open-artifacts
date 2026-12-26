@@ -35,6 +35,7 @@ import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import {
   abortErrorOf,
   createStepSignal,
+  isTurnAbortError,
   raceWithSignal,
   TurnCancelledError,
   TurnTimeoutError,
@@ -704,7 +705,19 @@ export async function runHostedAiTurn(
         model,
         active,
       };
-      await Promise.all([onStatus?.(update), agent?.report(update)]);
+      const work = Promise.all([
+        onStatus?.(update),
+        agent?.report(update),
+      ]).catch(() => {});
+      if (opts.signal) {
+        if (phase === "error" || phase === "done" || opts.signal.aborted) {
+          await within(work, 1_000);
+        } else {
+          await raceWithSignal(work, opts.signal);
+        }
+      } else {
+        await work;
+      }
     } catch {
       // Status indicator is best-effort.
     }
@@ -1061,8 +1074,18 @@ export async function runHostedAiTurn(
   };
 
   startedAt = now();
+  let busRef: { attempts: number; sent: number; replace?: boolean } | undefined;
+  const hasCommittedMutation = () =>
+    !!busRef?.sent ||
+    trace.some((entry) => entry.action === "write") ||
+    effects.postedComments.length > 0 ||
+    effects.published.length > 0 ||
+    effects.editedDocs.length > 0 ||
+    (effects.workspaceWrites ?? 0) > 0 ||
+    effects.savedMemories > 0;
 
   try {
+    throwIfAborted();
     await emitStatus("thinking", "Thinking...", true);
 
     // Load invoking user's L0 always-on private memory rules by default (auto_private_memory).
@@ -1070,12 +1093,16 @@ export async function runHostedAiTurn(
     let alwaysOnRules: Array<{ title: string; body: string }> = [];
     if (!peer && canConnect(user)) {
       try {
-        const loaded = await loadAlwaysOnForInstructions(env, user.id, exec);
+        const loaded = await raceWithSignal(
+          loadAlwaysOnForInstructions(env, user.id, exec),
+          opts.signal,
+        );
         alwaysOnRules = loaded.map((item) => ({
           title: item.title,
           body: item.body,
         }));
       } catch (e) {
+        if (isTurnAbortError(e)) throw e;
         logWarn("hosted_ai_always_on_load_failed", e);
       }
     }
@@ -1083,7 +1110,9 @@ export async function runHostedAiTurn(
     // Draft creation cannot use a remote result for a write in this turn.
     const draft = entryPoint === "draft" ? opts.draftTarget : undefined;
     const servers =
-      agent && entryPoint !== "draft" ? await agent.servers() : [];
+      agent && entryPoint !== "draft"
+        ? await runBounded(() => agent.servers())
+        : [];
     // Persistent Library turns can receive replies. Neither Library mode
     // mutates pages or uses replace_key.
     const library = entryPoint === "library";
@@ -1111,6 +1140,7 @@ export async function runHostedAiTurn(
             ),
           }
         : undefined;
+    busRef = bus;
     const images = new TurnImages(
       model,
       activeByok ? byokModelLimits(activeByok).vision : undefined,
@@ -1126,7 +1156,12 @@ export async function runHostedAiTurn(
       effects,
       images,
       bus,
-      libraryThread: opts.libraryThread,
+      libraryThread: opts.libraryThread
+        ? {
+            ...opts.libraryThread,
+            ...(opts.runId ? { runId: opts.runId } : {}),
+          }
+        : undefined,
     };
     toolCtx = ctx;
     if (
@@ -1134,10 +1169,13 @@ export async function runHostedAiTurn(
       !opts.privateThread &&
       (entryPoint === "doc_ask" || entryPoint === "comment_mention")
     ) {
-      ctx.mention = await resolveRequestedMention(ctx, {
-        triggerId: opts.triggerId,
-        prompt,
-      }).catch(() => undefined);
+      ctx.mention = await raceWithSignal(
+        resolveRequestedMention(ctx, {
+          triggerId: opts.triggerId,
+          prompt,
+        }).catch(() => undefined),
+        opts.signal,
+      );
     }
     if (ctx.mention) ctx.bus = undefined;
     if (
@@ -1148,8 +1186,10 @@ export async function runHostedAiTurn(
       searchEnabled(flags)
     ) {
       ctx.githubGrant =
-        (await assistantGithubRevision(env, user, flags).catch(() => null)) ??
-        undefined;
+        (await raceWithSignal(
+          assistantGithubRevision(env, user, flags).catch(() => null),
+          opts.signal,
+        )) ?? undefined;
     }
     const catalog =
       entryPoint !== "draft" &&
@@ -1165,11 +1205,14 @@ export async function runHostedAiTurn(
     );
     const notes = peer
       ? []
-      : await collectTurnImages(
-          ctx,
-          opts.imagePage === true,
-          prompt,
-          opts.triggerId,
+      : await raceWithSignal(
+          collectTurnImages(
+            ctx,
+            opts.imagePage === true,
+            prompt,
+            opts.triggerId,
+          ),
+          opts.signal,
         );
     const messages: AiMessage[] = [
       {
@@ -1713,6 +1756,7 @@ export async function runHostedAiTurn(
                   invokeArgs(true),
                   scratch?.lend(),
                 );
+                if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                 if (result.brokerRefresh) {
                   const { connectorId, presetId } = result.brokerRefresh;
                   if (
@@ -1721,20 +1765,24 @@ export async function runHostedAiTurn(
                       user.id,
                       connectorId,
                       presetId,
+                      toolSignal,
                     )
                   ) {
+                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                     result = await agent.invoke(
                       connector,
                       invokeArgs(false),
                       scratch?.lend(),
                     );
                   } else {
+                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                     await agent.manage({
                       op: "mark_needs_reconnect",
                       id: connectorId,
                     });
                   }
                 }
+                if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                 if (result.approval) {
                   await postConnectorApproval(ctx, result.approval);
                   finalReply = "Waiting for your decision.";
@@ -2029,18 +2077,10 @@ export async function runHostedAiTurn(
     }
 
     if (meter && reservationId) {
-      const hasCommittedMutation =
-        !!bus?.sent ||
-        trace.some((entry) => entry.action === "write") ||
-        effects.postedComments.length > 0 ||
-        effects.published.length > 0 ||
-        effects.editedDocs.length > 0 ||
-        (effects.workspaceWrites ?? 0) > 0 ||
-        effects.savedMemories > 0;
       if (
         stoppedReason === "timeout" &&
         !hasSubstantiveReply &&
-        !hasCommittedMutation
+        !hasCommittedMutation()
       ) {
         await meter.releaseTurn({
           reservationId,
@@ -2142,11 +2182,28 @@ export async function runHostedAiTurn(
     };
   } catch (err) {
     await emitStatus("error", "Stopped", false);
-    logByokUsage("unavailable");
+    const abortReason =
+      err instanceof TurnTimeoutError ? "timeout" : "unavailable";
+    logByokUsage(abortReason);
     if (meter && reservationId && !settled) {
       try {
-        if (oaModelInvoked) {
-          await settle("unavailable");
+        if (
+          isTurnAbortError(err) &&
+          !hasSubstantiveReply &&
+          !hasCommittedMutation()
+        ) {
+          await meter.releaseTurn({
+            reservationId,
+            userId: user.id,
+            turnId,
+            reason:
+              err instanceof TurnTimeoutError
+                ? "timeout_empty_reply"
+                : "cancelled_empty_reply",
+          });
+          settled = true;
+        } else if (oaModelInvoked) {
+          await settle(abortReason);
         } else {
           await meter.releaseTurn({
             reservationId,
@@ -2154,6 +2211,7 @@ export async function runHostedAiTurn(
             turnId,
             reason: err instanceof Error ? err.message : "error",
           });
+          settled = true;
         }
       } catch (meterErr) {
         logWarn("hosted_ai_meter_cleanup_failed", meterErr);
@@ -2162,6 +2220,15 @@ export async function runHostedAiTurn(
     throw err;
   } finally {
     await endByokAdmission();
-    await scratch?.end();
+    if (scratch) {
+      if (opts.signal?.aborted) {
+        await within(
+          scratch.end().catch(() => {}),
+          1_000,
+        );
+      } else {
+        await scratch.end();
+      }
+    }
   }
 }

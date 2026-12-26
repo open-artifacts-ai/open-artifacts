@@ -34,6 +34,7 @@ const METHODS = [
   "watchdogLibraryTurn",
   "stopLibraryTurn",
   "checkLibraryTurn",
+  "clearLibraryTurnMarker",
   "receiveBusMessage",
   "searchCatalog",
   "resolveConnector",

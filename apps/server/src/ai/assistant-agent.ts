@@ -26,6 +26,7 @@ import { busOn } from "../services/bus.js";
 import {
   dropSend,
   recordSend,
+  runIsCurrent,
   settleSend,
   takeReply,
 } from "../services/library-thread.js";
@@ -599,15 +600,26 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     );
   }
 
+  async #isLibraryRunStopped(
+    userId: string,
+    runId: string | undefined,
+  ): Promise<boolean> {
+    if (!runId) return false;
+    const ctrl = this.#libraryRuns.get(runId);
+    if (ctrl?.signal.aborted) return true;
+    return !(await runIsCurrent(this.env, userId, runId));
+  }
+
   async sendBusMessage(
     userId: string,
     input: BusSend,
     thread?: Thread,
-    /** #5948: the Library message this send belongs to. */
-    library?: { messageSeq: number },
+    /** #5948, #6029: the Library message (and optional active runId) this send belongs to. */
+    library?: { messageSeq: number; runId?: string },
   ): Promise<BusReceipt | null> {
     const hub = this.#memberBus(userId);
     if (!hub || !BusSend.safeParse(input).success) return null;
+    if (await this.#isLibraryRunStopped(userId, library?.runId)) return null;
     // Install correlation before delivery. A fast peer can answer before
     // this RPC returns. Only the hub can supply the matching receipt ID.
     const chainId = newId();
@@ -619,14 +631,6 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         { ...origin, chainId, peer: input.to, at },
       ]);
     }
-    // The row a reply is filed under exists before the agent can answer.
-    if (library)
-      await recordSend(this.env, userId, {
-        chainId,
-        messageSeq: library.messageSeq,
-        agent: input.to,
-        state: "queued",
-      });
     const clearOrigin = async () => {
       if (library) await dropSend(this.env, userId, chainId);
       if (origin)
@@ -635,6 +639,19 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
         );
     };
+    // The row a reply is filed under exists before the agent can answer.
+    if (library)
+      await recordSend(this.env, userId, {
+        chainId,
+        messageSeq: library.messageSeq,
+        agent: input.to,
+        state: "queued",
+      });
+    // Recheck after recordSend so a Stop/timeout arriving during D1 write never dispatches to the hub.
+    if (await this.#isLibraryRunStopped(userId, library?.runId)) {
+      await clearOrigin();
+      return null;
+    }
     try {
       const result = await hub.assistantSendMessage(
         userId,
@@ -718,17 +735,28 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       return;
     }
     if (this.#libraryRuns.has(runId)) return;
+    const markerKey = `${LIBRARY_RUN_PREFIX}${runId}`;
+    const hadMarker = this.#kv.get(markerKey) !== undefined;
     const controller = new AbortController();
     this.#libraryRuns.set(runId, controller);
-    this.#kv.put(`${LIBRARY_RUN_PREFIX}${runId}`, { startedAt: Date.now() });
+    if (!hadMarker) {
+      this.#kv.put(markerKey, { startedAt: Date.now() });
+    }
+    let clearMarker = false;
     try {
-      await runLibraryTurn(this.env, userId, runId, {
+      const outcome = await runLibraryTurn(this.env, userId, runId, {
         signal: controller.signal,
       });
+      // Only delete the KV marker & watchdog when the run actually settled or
+      // is no longer current in D1. On alarm redelivery while D1 is still
+      // `working`, keep both intact so recovery stays alive (#6029).
+      clearMarker = outcome !== "redelivered_active";
     } finally {
       this.#libraryRuns.delete(runId);
-      this.#kv.delete(`${LIBRARY_RUN_PREFIX}${runId}`);
-      await this.#cancelLibraryWatchdog(runId);
+      if (clearMarker) {
+        this.#kv.delete(markerKey);
+        await this.#cancelLibraryWatchdog(runId);
+      }
     }
   }
 
@@ -751,44 +779,39 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     await settleTimedOutLibraryTurn(this.env, userId, runId);
   }
 
-  /** #6029: actively aborts in-flight Library turns and step RPCs on Stop/Erase. */
+  /** #6029: actively aborts ONLY the exact targeted Library runId on Stop/Erase. */
   async stopLibraryTurn(userId: string, runId?: string): Promise<boolean> {
-    if (!this.#isMember(userId)) return false;
+    if (!this.#isMember(userId) || !runId) return false;
     const reason = new TurnCancelledError();
     let aborted = false;
-    const runIds = new Set<string>(this.#libraryRuns.keys());
-    for (const id of this.#stepControllers.keys()) runIds.add(id);
-    if (runId) runIds.add(runId);
-    for (const id of runIds) {
-      const ctrl = this.#libraryRuns.get(id);
-      if (ctrl && !ctrl.signal.aborted) {
-        ctrl.abort(reason);
-        aborted = true;
-      }
-      if (this.#abortStepControllers(id, reason)) aborted = true;
-      this.#kv.delete(`${LIBRARY_RUN_PREFIX}${id}`);
-      await this.#cancelLibraryWatchdog(id);
+    const ctrl = this.#libraryRuns.get(runId);
+    if (ctrl && !ctrl.signal.aborted) {
+      ctrl.abort(reason);
+      aborted = true;
     }
-    for (const [k] of this.#kv.list({ prefix: LIBRARY_RUN_PREFIX })) {
-      this.#kv.delete(k);
-    }
+    if (this.#abortStepControllers(runId, reason)) aborted = true;
+    this.#kv.delete(`${LIBRARY_RUN_PREFIX}${runId}`);
+    await this.#cancelLibraryWatchdog(runId);
     return aborted;
   }
 
-  /** #6029: reports whether a run is live in this isolate or was evicted mid-turn. */
+  /** #6029: read-only check whether a run is live in this isolate or was evicted mid-turn. */
   async checkLibraryTurn(
     userId: string,
     runId: string,
   ): Promise<"running" | "crashed" | "not_started"> {
     if (!this.#isMember(userId)) return "crashed";
     if (this.#libraryRuns.has(runId)) return "running";
-    const key = `${LIBRARY_RUN_PREFIX}${runId}`;
-    if (this.#kv.get(key)) {
-      this.#kv.delete(key);
-      await this.#cancelLibraryWatchdog(runId);
-      return "crashed";
-    }
-    return "not_started";
+    return this.#kv.get(`${LIBRARY_RUN_PREFIX}${runId}`)
+      ? "crashed"
+      : "not_started";
+  }
+
+  /** #6029: removes recovery marker & watchdog ONLY after D1 terminal settlement succeeds. */
+  async clearLibraryTurnMarker(userId: string, runId: string): Promise<void> {
+    if (!this.#isMember(userId) || this.#libraryRuns.has(runId)) return;
+    this.#kv.delete(`${LIBRARY_RUN_PREFIX}${runId}`);
+    await this.#cancelLibraryWatchdog(runId);
   }
 
   async receiveBusMessage(

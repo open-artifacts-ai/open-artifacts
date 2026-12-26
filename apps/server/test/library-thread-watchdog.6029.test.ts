@@ -1,9 +1,14 @@
 // #6029: server-side turn timeout, DO watchdog alarm, crash/eviction recovery,
 // idempotent settlement against late replies, and active Stop cancellation for
 // ai.library_thread turns (both self-hosted and HOSTED=1, zero sleeps).
-import { createExecutionContext, runInDurableObject } from "cloudflare:test";
+import {
+  createExecutionContext,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
+  AI_CONNECTORS_FLAG,
   HOSTED_AI_FLAG,
   LIBRARY_THREAD_FLAG,
   type LibraryThread,
@@ -12,11 +17,16 @@ import {
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../src/ai/assistant-stub.js";
+import * as connectorBroker from "../src/ai/connector-broker.js";
+import { CALL } from "../src/ai/connector-tools.js";
 import { setHostedAiTaskObserver } from "../src/ai/dispatch.js";
 import {
+  compactLibraryThread,
   runLibraryTurn,
+  setLibraryThreadBudget,
   setLibraryThreadTimeouts,
 } from "../src/ai/library-thread.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import {
   type HostedAiMeter,
   registerHostedAiMeter,
@@ -72,6 +82,7 @@ afterEach(async () => {
   setHostedAiTaskObserver(null);
   registerHostedAiMeter(null);
   setLibraryThreadTimeouts();
+  setLibraryThreadBudget();
 });
 
 function scriptedModel(
@@ -305,6 +316,12 @@ describe.each([
       });
       expect(m.inputs).toHaveLength(1);
       expect((await db.threadRow(e, who.userId))?.run_id).toBeNull();
+      // P1 #3: mid-turn empty tool timeout (0 final text, 0 committed mutations)
+      // must RELEASE the hosted credit reservation, never settle it!
+      if (HOSTED === "1") {
+        expect(releasedTurns).toHaveLength(1);
+        expect(settledTurns).toHaveLength(0);
+      }
 
       // Late tool resolution leaves the settled failed state untouched.
       hungRead.resolve(null);
@@ -378,7 +395,9 @@ describe.each([
       });
       const crashedRunId = newId();
       expect(await db.claimRun(e, who.userId, crashedRunId, clock)).toBe(true);
-      expect(await db.startRun(e, who.userId, crashedRunId)).not.toBeNull();
+      expect(
+        await db.startRun(e, who.userId, crashedRunId, clock),
+      ).not.toBeNull();
 
       // Still live before runStaleMs.
       clock += 60_000;
@@ -553,6 +572,8 @@ describe.each([
           return {
             checkLibraryTurn: (u: string, r: string) =>
               real.checkLibraryTurn(u, r),
+            clearLibraryTurnMarker: (u: string, r: string) =>
+              real.clearLibraryTurnMarker(u, r),
             stopLibraryTurn: (u: string, r?: string) =>
               real.stopLibraryTurn(u, r),
             startLibraryTurn: async (u: string, r: string) => {
@@ -703,6 +724,632 @@ describe.each([
       stopGate.resolve();
       await Promise.resolve();
       expect((await thread(eWithDo, who)).entries).toHaveLength(1);
+    });
+
+    it("does not strand a queued second message when the first startLibraryTurn rejects or when an idle thread has queued work", async () => {
+      const who = await person();
+      let rejectFirst!: (err: Error) => void;
+      const firstHold = new Promise<boolean>((_resolve, reject) => {
+        rejectFirst = reject;
+      });
+      const firstReached = deferred<void>();
+      const scheduledRuns: Array<{ userId: string; runId: string }> = [];
+      let callCount = 0;
+      const flakyAgent = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          startLibraryTurn: async (userId: string, runId: string) => {
+            callCount += 1;
+            if (callCount === 1) {
+              firstReached.resolve();
+              return firstHold;
+            }
+            scheduledRuns.push({ userId, runId });
+            return true;
+          },
+          checkLibraryTurn: async () => "not_started" as const,
+          clearLibraryTurnMarker: async () => {},
+          stopLibraryTurn: async () => false,
+        }),
+      } as unknown as Env["ASSISTANT_AGENT"];
+      const e = envWith(scriptedModel(["ok"]).AI, {
+        ASSISTANT_AGENT: flakyAgent,
+      });
+
+      // Hold first schedule, enqueue second message while first is still pending.
+      const firstSend = start(e, who, "First message");
+      await firstReached.promise;
+
+      const secondRes = await start(e, who, "Second queued message");
+      expect(secondRes.status).toBe("queued");
+
+      // Now reject first schedule: #1 must settle failed AND #2 must be claimed & scheduled!
+      rejectFirst(new Error("transient schedule failure"));
+      await firstSend;
+
+      expect(scheduledRuns).toHaveLength(1);
+      const t = await thread(e, who);
+      expect(t.entries.map((x) => [x.body, x.status])).toEqual([
+        ["First message", "failed"],
+        ["Second queued message", "delivered"],
+      ]);
+
+      // Also verify GET /thread advances an idle thread with a stranded queued entry.
+      await db.finishRun(e, who.userId, scheduledRuns[0].runId, {
+        status: "failed",
+        error: db.TURN_FAILED_ERROR,
+      });
+      await db.appendEntry(e, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Stranded queued third",
+        status: "queued",
+      });
+      const recovered = await thread(e, who);
+      expect(scheduledRuns).toHaveLength(2);
+      expect(recovered.entries.at(-1)).toMatchObject({
+        body: "Stranded queued third",
+        status: "delivered",
+      });
+    });
+
+    it("does not abort a newer active DO run when Stop targets an older runId", async () => {
+      const who = await person();
+      const stub = assistant(env as Env, who.userId);
+      const liveStarted = deferred<void>();
+      const liveGate = deferred<void>();
+      await runInDurableObject(stub, (instance, state) => {
+        configureDo(instance, {
+          FLAG_OVERRIDES: ON,
+          PLAN: "paid",
+          FEATURES: "spaces",
+          HOSTED,
+          TIER: "team",
+          AI: scriptedModel(["Newer run completed cleanly."], async () => {
+            liveStarted.resolve();
+            await liveGate.promise;
+          }).AI,
+        });
+        state.storage.kv.put("assistant:name", `assistant:${who.userId}`);
+      });
+
+      await db.ensureThread(env as Env, who.userId);
+      await db.appendEntry(env as Env, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Newer live prompt",
+        status: "queued",
+      });
+      const newerRunId = newId();
+      const olderRunId = newId();
+      expect(await db.claimRun(env as Env, who.userId, newerRunId)).toBe(true);
+
+      const livePromise = stub.runLibraryTurn({
+        userId: who.userId,
+        runId: newerRunId,
+      });
+      await liveStarted.promise;
+
+      const eRead = envWith(scriptedModel(["ok"]).AI, {
+        ASSISTANT_AGENT: env.ASSISTANT_AGENT,
+      });
+      expect((await thread(eRead, who)).status).toBe("working");
+
+      // Delayed Stop referencing an older runId must NOT abort newerRunId or clear its marker!
+      const freshStub = assistant(env as Env, who.userId);
+      expect(await freshStub.stopLibraryTurn(who.userId, olderRunId)).toBe(
+        false,
+      );
+      expect(await freshStub.checkLibraryTurn(who.userId, newerRunId)).toBe(
+        "running",
+      );
+      const markerStillPresent = await runInDurableObject(
+        freshStub,
+        (_instance, state) =>
+          state.storage.kv.get(`library:run:${newerRunId}`) !== undefined,
+      );
+      expect(markerStillPresent).toBe(true);
+
+      // Letting newerRunId finish completes normally as `answered`.
+      liveGate.resolve();
+      await livePromise;
+      const after = await thread(eRead, who);
+      expect(after.status).toBe("answered");
+      expect(after.entries.at(-1)?.body).toBe("Newer run completed cleanly.");
+    });
+
+    it("settles hosted credit once when a committed mutation occurred before mid-turn tool timeout", async () => {
+      if (HOSTED !== "1") return;
+      vi.useFakeTimers();
+      const who = await person();
+      const baseEnv = envWith(scriptedModel(["ok"]).AI);
+      const page = await json<{ id: string }>(
+        await call(baseEnv, who, R.artifacts, "POST", {
+          title: "Second Tool Target",
+          format: "markdown",
+          content: "# Content",
+          visibility: "private",
+        }),
+        201,
+      );
+
+      const tool2Started = deferred<void>();
+      const hungRead = deferred<R2ObjectBody | null>();
+      const stallingFiles = new Proxy(env.FILES, {
+        get(target, prop, receiver) {
+          if (prop === "get") {
+            return (key: string, ...rest: unknown[]) => {
+              if (key.includes(page.id)) {
+                tool2Started.resolve();
+                return hungRead.promise;
+              }
+              return (target.get as (...a: unknown[]) => unknown)(key, ...rest);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }) as R2Bucket;
+
+      // Stub a bus send succeeding (committed mutation) before the second tool stalls.
+      const busAgent = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          sendBusMessage: async () => ({
+            ok: true as const,
+            to: "Design",
+            state: "delivered" as const,
+            chainId: newId(),
+          }),
+          startLibraryTurn: async () => true,
+          checkLibraryTurn: async () => "not_started" as const,
+          clearLibraryTurnMarker: async () => {},
+          stopLibraryTurn: async () => false,
+        }),
+      } as unknown as Env["ASSISTANT_AGENT"];
+
+      setLibraryThreadTimeouts({
+        turnTimeoutMs: 5_000,
+        callTimeoutMs: 2_000,
+      });
+      const m = scriptedModel([
+        [
+          {
+            name: "send_message",
+            args: { to: "Design", text: "Heads up on Q4" },
+          },
+          { name: "get_artifact", args: { id: page.id } },
+        ],
+        "Never reached",
+      ]);
+      const e = envWith(m.AI, {
+        FEATURES: "spaces,bus",
+        BUS_HUB: env.BUS_HUB,
+        ASSISTANT_AGENT: busAgent,
+        FILES: stallingFiles,
+      });
+
+      await db.ensureThread(e, who.userId);
+      await db.appendEntry(e, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Message Design and read page",
+        status: "queued",
+      });
+      const runId = newId();
+      expect(await db.claimRun(e, who.userId, runId)).toBe(true);
+
+      const turnPromise = runLibraryTurn(e, who.userId, runId);
+      await tool2Started.promise;
+      await vi.advanceTimersByTimeAsync(2_100);
+      await turnPromise;
+
+      // Because send_message committed before get_artifact timed out, meter must settle once (0 releases).
+      expect(settledTurns).toHaveLength(1);
+      expect(settledTurns[0].stoppedReason).toBe("timeout");
+      expect(releasedTurns).toHaveLength(0);
+      hungRead.resolve(null);
+    });
+
+    it("preserves KV recovery marker and watchdog on alarm redelivery and on read-only checkLibraryTurn until D1 commits", async () => {
+      const who = await person();
+      const stub = assistant(env as Env, who.userId);
+      await db.ensureThread(env as Env, who.userId);
+      await db.appendEntry(env as Env, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Working when redelivered",
+        status: "queued",
+      });
+      const runId = newId();
+      expect(await db.claimRun(env as Env, who.userId, runId)).toBe(true);
+      expect(await db.startRun(env as Env, who.userId, runId)).not.toBeNull();
+
+      // Seed DO with persisted crash marker + watchdog schedule id (post-eviction state).
+      await runInDurableObject(stub, (instance, state) => {
+        configureDo(instance, {
+          FLAG_OVERRIDES: ON,
+          PLAN: "paid",
+          FEATURES: "spaces",
+          HOSTED,
+          TIER: "team",
+          AI: scriptedModel(["unused"]).AI,
+        });
+        state.storage.kv.put("assistant:name", `assistant:${who.userId}`);
+        state.storage.kv.put(`library:run:${runId}`, {
+          startedAt: Date.now(),
+        });
+        state.storage.kv.put(`library:watchdog:${runId}`, "watchdog-sched-1");
+      });
+
+      // (a) Redelivering runLibraryTurn while D1 row is still `working` MUST keep marker + watchdog alive!
+      await stub.runLibraryTurn({ userId: who.userId, runId });
+      expect(await stub.checkLibraryTurn(who.userId, runId)).toBe("crashed");
+      const afterReplay = await runInDurableObject(
+        stub,
+        (_instance, state) => ({
+          marker: state.storage.kv.get(`library:run:${runId}`),
+          watchdog: state.storage.kv.get(`library:watchdog:${runId}`),
+        }),
+      );
+      expect(afterReplay.marker).toBeTruthy();
+      expect(afterReplay.watchdog).toBe("watchdog-sched-1");
+
+      // (b) checkLibraryTurn is strictly read-only: calling it repeatedly (simulating a
+      //     lost/failed D1 recovery write) leaves marker + watchdog intact until D1 commits!
+      expect(await stub.checkLibraryTurn(who.userId, runId)).toBe("crashed");
+      expect(await stub.checkLibraryTurn(who.userId, runId)).toBe("crashed");
+
+      // Now next GET /thread commits D1 settlement AND clears the DO marker cleanly.
+      const eWithDo = envWith(scriptedModel(["ok"]).AI, {
+        ASSISTANT_AGENT: env.ASSISTANT_AGENT,
+      });
+      const settled = await thread(eWithDo, who);
+      expect(settled.status).toBe("failed");
+      expect(settled.entries[0].error).toBe(db.TURN_INTERRUPTED_ERROR);
+      expect(await stub.checkLibraryTurn(who.userId, runId)).toBe(
+        "not_started",
+      );
+    });
+
+    it("aborts a stalled agent.servers() setup call under real scheduled DO alarm delivery and bounds compaction", async () => {
+      vi.useFakeTimers();
+      const who = await person();
+      const stub = assistant(env as Env, who.userId);
+      const serversCalled = deferred<void>();
+      const hungServers =
+        deferred<
+          Array<{
+            slug: string;
+            name: string;
+            presetId: string | null;
+            writePolicy: "read_only" | "confirm_writes";
+          }>
+        >();
+
+      const stalledServersNs = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          servers: () => {
+            serversCalled.resolve();
+            return hungServers.promise;
+          },
+          report: async () => {},
+          scratchClear: async () => {},
+        }),
+      } as unknown as Env["ASSISTANT_AGENT"];
+
+      setLibraryThreadTimeouts({
+        turnTimeoutMs: 2_000,
+        callTimeoutMs: 1_500,
+        watchdogGraceMs: 5_000,
+      });
+
+      await runInDurableObject(stub, (instance, state) => {
+        configureDo(instance, {
+          FLAG_OVERRIDES: `${ON},${AI_CONNECTORS_FLAG}=true`,
+          PLAN: "paid",
+          FEATURES: "spaces",
+          HOSTED,
+          TIER: "team",
+          ASSISTANT_AGENT: stalledServersNs,
+          AI: scriptedModel(["Never reached"]).AI,
+        });
+        state.storage.kv.put("assistant:name", `assistant:${who.userId}`);
+      });
+
+      await db.ensureThread(env as Env, who.userId);
+      await db.appendEntry(env as Env, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Prompt stalled in agent.servers()",
+        status: "queued",
+      });
+      const runId = newId();
+      expect(await db.claimRun(env as Env, who.userId, runId)).toBe(true);
+
+      // Schedule via real startLibraryTurn -> execute via real DO alarm!
+      expect(await stub.startLibraryTurn(who.userId, runId)).toBe(true);
+      const alarmPromise = runDurableObjectAlarm(stub);
+      await serversCalled.promise;
+
+      // Advance fake timers past per-call / turn timeout while agent.servers() stays hung.
+      await vi.advanceTimersByTimeAsync(2_100);
+      await alarmPromise;
+
+      const eRead = envWith(scriptedModel(["ok"]).AI, {
+        ASSISTANT_AGENT: env.ASSISTANT_AGENT,
+      });
+      const after = await thread(eRead, who);
+      expect(after.status).toBe("failed");
+      expect(after.entries[0]).toMatchObject({
+        body: "Prompt stalled in agent.servers()",
+        status: "failed",
+        error: db.TURN_TIMEOUT_ERROR,
+      });
+      hungServers.resolve([]);
+
+      // Also verify compactLibraryThread enforces its own overall deadline and never hangs.
+      const compactAsked = deferred<void>();
+      const hungCompact = deferred<void>();
+      setLibraryThreadBudget({ tokens: 5, keep: 1 });
+      setLibraryThreadTimeouts({ compactTimeoutMs: 1_000 });
+      await db.appendEntry(env as Env, who.userId, {
+        id: newId(),
+        author: "user",
+        body: `Long history ${"word ".repeat(40)}`,
+        status: "answered",
+      });
+      await db.appendEntry(env as Env, who.userId, {
+        id: newId(),
+        author: "assistant",
+        body: "Long reply",
+      });
+      const compactEnv = envWith(
+        scriptedModel(["Never summarizes"], async () => {
+          compactAsked.resolve();
+          await hungCompact.promise;
+        }).AI,
+      );
+      const compactPromise = compactLibraryThread(compactEnv, who.userId).catch(
+        (e) => e,
+      );
+      await compactAsked.promise;
+      await vi.advanceTimersByTimeAsync(1_100);
+      await compactPromise;
+      hungCompact.resolve();
+    });
+
+    it("stops connector retry after aborted brokerRefresh and blocks bus hub send after Stop/timeout during recordSend", async () => {
+      // (a) Abort during deferred brokerRefresh must NOT invoke retry agent.invoke()!
+      const who = await person();
+      const refreshStarted = deferred<void>();
+      const refreshGate = deferred<boolean>();
+      let invokeCalls = 0;
+      const connectorAgent = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          servers: async () => [
+            {
+              slug: "demo",
+              name: "Demo",
+              presetId: "google" as const,
+              writePolicy: "read_only" as const,
+            },
+          ],
+          invoke: async () => {
+            invokeCalls += 1;
+            return {
+              brokerRefresh: {
+                connectorId: "conn_1",
+                presetId: "google" as const,
+              },
+            };
+          },
+          manage: async () => ({ data: {} }),
+          report: async () => {},
+          scratchClear: async () => {},
+          step: async () => ({
+            content: "",
+            finishReason: "tool_calls",
+            usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 10 },
+            toolCalls: [
+              {
+                id: "tc_1",
+                name: CALL,
+                arguments: { connector: "demo", tool: "ping", args: {} },
+              },
+            ],
+          }),
+        }),
+      } as unknown as Env["ASSISTANT_AGENT"];
+
+      vi.spyOn(
+        connectorBroker,
+        "refreshBrokerConnectorTokens",
+      ).mockImplementation(async () => {
+        refreshStarted.resolve();
+        return refreshGate.promise;
+      });
+
+      const controller = new AbortController();
+      const e = envWith(scriptedModel(["unused"]).AI, {
+        FLAG_OVERRIDES: `${ON},${AI_CONNECTORS_FLAG}=true`,
+        ASSISTANT_AGENT: connectorAgent,
+      });
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+      const turnPromise = runHostedAiTurn({
+        env: e,
+        user: auth.user,
+        caller: auth.caller,
+        prompt: "Ping demo connector",
+        entryPoint: "library",
+        signal: controller.signal,
+        stepTimeoutMs: 60_000,
+      }).catch((err) => err);
+
+      await refreshStarted.promise;
+      controller.abort(new Error("stopped"));
+      await turnPromise;
+      // Resolve the deferred brokerRefresh AFTER abort: retry invoke must NOT run!
+      refreshGate.resolve(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(invokeCalls).toBe(1);
+
+      // (b) Stop arriving DURING deferred recordSend must NOT dispatch to hub.assistantSendMessage!
+      const stub = assistant(env as Env, who.userId);
+      let hubSendCalls = 0;
+      const fakeHubNs = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          assistantSendMessage: async () => {
+            hubSendCalls += 1;
+            return {
+              ok: true as const,
+              to: "Design",
+              state: "delivered" as const,
+            };
+          },
+        }),
+      } as unknown as Env["BUS_HUB"];
+
+      await db.ensureThread(env as Env, who.userId);
+      const seq = await db.appendEntry(env as Env, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Ask Design",
+        status: "queued",
+      });
+      const runId = newId();
+      expect(await db.claimRun(env as Env, who.userId, runId)).toBe(true);
+
+      const recordStarted = deferred<void>();
+      const recordGate = deferred<void>();
+      await runInDurableObject(stub, (instance, state) => {
+        const realDb = (instance as unknown as { env: Env }).env.DB;
+        const gatingDb = new Proxy(realDb, {
+          get(target, prop, receiver) {
+            if (prop === "prepare") {
+              return (query: string) => {
+                const stmt = target.prepare(query);
+                if (query.includes("into assistant_thread_sends")) {
+                  const origBind = stmt.bind.bind(stmt);
+                  return {
+                    ...stmt,
+                    bind: (...args: unknown[]) => {
+                      const bound = origBind(...args);
+                      const origRun = bound.run.bind(bound);
+                      return {
+                        ...bound,
+                        run: async () => {
+                          recordStarted.resolve();
+                          await recordGate.promise;
+                          return origRun();
+                        },
+                      };
+                    },
+                  };
+                }
+                return stmt;
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }) as D1Database;
+        configureDo(instance, {
+          FLAG_OVERRIDES: ON,
+          FEATURES: "spaces,bus",
+          HOSTED,
+          BUS_HUB: fakeHubNs,
+          DB: gatingDb,
+        });
+        state.storage.kv.put("assistant:name", `assistant:${who.userId}`);
+      });
+
+      const sendPromise = stub.sendBusMessage(
+        who.userId,
+        { to: "Design", text: "Should never send" },
+        undefined,
+        { messageSeq: seq, runId },
+      );
+      await recordStarted.promise;
+      // Switch cleanly to test-runner context via app.fetch before D1 stopRun.
+      const eRead = envWith(scriptedModel(["ok"]).AI, {
+        ASSISTANT_AGENT: env.ASSISTANT_AGENT,
+      });
+      await thread(eRead, who);
+      // Stop arrives while recordSend is in flight!
+      await db.stopRun(env as Env, who.userId);
+      recordGate.resolve();
+
+      const receipt = await sendPromise;
+      expect(receipt).toBeNull();
+      expect(hubSendCalls).toBe(0);
+      expect(await db.sends(env as Env, who.userId)).toHaveLength(0);
+    });
+
+    it("guards stale expiry across delivered->working transition and refuses draft writes on terminal rows", async () => {
+      const who = await person();
+      let clock = 2_000_000;
+      const e = envWith(scriptedModel(["ok"]).AI);
+      await db.ensureThread(e, who.userId);
+      await db.appendEntry(e, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Transitioning run",
+        status: "queued",
+      });
+      const runId = newId();
+      expect(await db.claimRun(e, who.userId, runId, clock)).toBe(true);
+
+      // Transition delivered -> working at t = +25s; working gets its full 150s allowance!
+      clock += 25_000;
+      expect(await db.startRun(e, who.userId, runId, clock)).not.toBeNull();
+
+      // At t = +40s (past 30s deliveredStaleMs from claim, but only 15s into working),
+      // expireStaleRun MUST NOT prematurely fail the working run!
+      clock += 15_000;
+      expect(
+        await db.expireStaleRun(e, who.userId, {
+          now: clock,
+          deliveredStaleMs: 30_000,
+          runStaleMs: 150_000,
+        }),
+      ).toBe(false);
+      expect((await db.entryBySeq(e, who.userId, 1))?.status).toBe("working");
+
+      // Terminal draft guard: if a message is already terminal (`stopped`) while
+      // `assistant_threads.run_id` still references it, finishRun with draftJson
+      // must NOT overwrite draft_json or append a reply!
+      await e.DB.prepare(
+        "update assistant_thread_messages set status = 'stopped' where user_id = ? and seq = 1",
+      )
+        .bind(who.userId)
+        .run();
+      const wrote = await db.finishRun(e, who.userId, runId, {
+        status: "answered",
+        draftJson: JSON.stringify({
+          id: newId(),
+          revision: 1,
+          format: "html",
+          title: "Zombie draft",
+          content: "<p>zombie</p>",
+        }),
+        reply: {
+          id: newId(),
+          body: "Zombie answer",
+          meta: { replyTo: 1, drafted: true },
+        },
+      });
+      expect(wrote).toBe(false);
+      expect((await db.threadRow(e, who.userId))?.draft_json).toBeNull();
+      expect(await db.entries(e, who.userId, 10)).toHaveLength(1);
     });
   },
 );
