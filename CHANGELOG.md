@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.672.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.671.0...v0.672.0) (2026-12-26)
+
+
+### Features
+
+* **auth:** restyle SignIn, CodeSignIn, and auth routes to v10 Landing refresh ([#5959](https://github.com/open-artifacts-ai/open-artifacts/issues/5959)) ([#5962](https://github.com/open-artifacts-ai/open-artifacts/issues/5962)) ([9de84dc](https://github.com/open-artifacts-ai/open-artifacts/commit/9de84dc9c3d91a2524819f83afa86c775332fa7c))
+
 ## [0.671.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.670.0...v0.671.0) (2026-12-26)
 
 
