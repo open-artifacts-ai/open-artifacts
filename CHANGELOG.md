@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.682.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.681.0...v0.682.0) (2026-12-26)
+
+
+### Features
+
+* **extension:** restyle Options and Publish a folder pages to Studio design ([#6012](https://github.com/open-artifacts-ai/open-artifacts/issues/6012)) ([c903757](https://github.com/open-artifacts-ai/open-artifacts/commit/c903757e3e0482148cddbb95146a882146b24562))
+
+
+### Bug Fixes
+
+* **ios:** align share sheet, Inbox, voice comment, and Settings with designs ([#5985](https://github.com/open-artifacts-ai/open-artifacts/issues/5985)) ([#5990](https://github.com/open-artifacts-ai/open-artifacts/issues/5990)) ([63e6f57](https://github.com/open-artifacts-ai/open-artifacts/commit/63e6f574acb825d54708f1a52b7dd453e9d3ad52))
+
 ## [0.681.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.680.0...v0.681.0) (2026-12-26)
 
 
