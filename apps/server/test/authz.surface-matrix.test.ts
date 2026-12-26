@@ -1730,11 +1730,11 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
                   req,
                   CAPTURE_CHROME_EXTENSION_ON,
                 )
-            : LIBRARY_THREAD_OFF_ROUTES.has(route)
-              ? await fetchAndWait(worker as never, req, LIBRARY_THREAD_ON)
-              : SUPPORT_ACCESS_OFF_ROUTES.has(route)
-                ? await fetchAndWait(worker as never, req, SUPPORT_ACCESS_ON)
-                : await io.fetch?.(req);
+              : LIBRARY_THREAD_OFF_ROUTES.has(route)
+                ? await fetchAndWait(worker as never, req, LIBRARY_THREAD_ON)
+                : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                  ? await fetchAndWait(worker as never, req, SUPPORT_ACCESS_ON)
+                  : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

@@ -163,7 +163,10 @@ export const clientNameOf = (name: string | undefined, fallback: string) =>
     .slice(0, MAX_CLIENT_NAME);
 
 /** What the grant's KV metadata holds (identity fields absent on grants from before them). */
-type GrantMetadata = { clientName?: string } & Partial<GrantIdentity>;
+type GrantMetadata = {
+  clientName?: string;
+  redirectPath?: string;
+} & Partial<GrantIdentity>;
 
 /** The grant id of a provider access token (`{userId}:{grantId}:{secret}`). */
 const grantIdOf = (token: string | undefined): string | null => {
@@ -927,9 +930,13 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
     // Only the redirect_uri of this request (validated against the client's
     // registered URIs), never client metadata such as client_uri; and only
     // coarse browser and OS families, no raw User-Agent or IP.
+    const extRedirect = validateExtensionRedirectUri(
+      approved.request.redirectUri,
+    );
     const metadata: GrantMetadata = {
       clientName: props.clientName,
       ...redirectInfo(approved.request.redirectUri),
+      ...(extRedirect.ok ? { redirectPath: extRedirect.url.pathname } : {}),
       approvedFrom: uaFamily(c.req.header("user-agent")),
     };
     const { redirectTo } = await oauth.completeAuthorization({

@@ -1,4 +1,4 @@
-import type { GrantSummary } from "@cloudflare/workers-oauth-provider";
+import type { Grant, GrantSummary } from "@cloudflare/workers-oauth-provider";
 import {
   CHROME_EXTENSION_OAUTH_CLIENT_NAME,
   type ChromeExtensionStatus,
@@ -7,7 +7,7 @@ import {
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { listAllUserGrants } from "../mcp/oauth-api.js";
-import { OAuthStoreConfigError } from "../mcp/oauth-store.js";
+import { OAuthStoreConfigError, oauthEnv } from "../mcp/oauth-store.js";
 
 // #6011: Chrome extension account status (connected via OAuth + account-level
 // Save-from-URL offer dismissal), behind Quonfig flag `capture.chrome_extension`.
@@ -18,45 +18,113 @@ type PrefsRow = {
 
 type GrantMetadataLike = {
   clientName?: unknown;
+  redirectKind?: unknown;
   redirectHost?: unknown;
+  redirectPath?: unknown;
 };
 
-const CHROME_EXT_HOST_RE =
-  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.chromiumapp\.org$/;
+/** Exact Chrome extension OAuth redirect host: 32 lowercase [a-p] extension ID + `.chromiumapp.org`. */
+const CHROME_EXT_HOST_RE = /^[a-p]{32}\.chromiumapp\.org$/;
+
+/** Exact OAuth callback path registered by `@oa/chrome-extension` (`identity.getRedirectURL("oauth-callback")`). */
+export const CHROME_EXTENSION_OAUTH_CALLBACK_PATH = "/oauth-callback" as const;
 
 /**
- * True when an OAuth grant belongs to the Open Artifacts Chrome extension:
- * either its validated redirect host is a Chrome extension OAuth domain
- * (`<id>.chromiumapp.org`), or its client name matches the extension's
- * registered `OAUTH_CLIENT_NAME`.
+ * True only when an OAuth grant's server-recorded metadata matches the Open
+ * Artifacts Chrome extension across all three fields:
+ * 1. Validated hosted redirect host matching `^[a-p]{32}\.chromiumapp\.org$`
+ *    (matching `CHROME_EXTENSION_ORIGIN`),
+ * 2. Exact callback path `/oauth-callback`, and
+ * 3. Exact `clientName === "Open Artifacts Chrome Extension"`.
+ *
+ * Never matches on `clientName` alone or arbitrary `*.chromiumapp.org` clients.
  */
 export function isChromeExtensionGrant(
   grant: Pick<GrantSummary, "metadata">,
 ): boolean {
   const m = (grant.metadata ?? {}) as GrantMetadataLike;
-  if (
-    typeof m.redirectHost === "string" &&
-    CHROME_EXT_HOST_RE.test(m.redirectHost.trim().toLowerCase())
-  ) {
-    return true;
+  if (m.redirectKind !== undefined && m.redirectKind !== "hosted") {
+    return false;
   }
   if (
-    typeof m.clientName === "string" &&
-    m.clientName.trim() === CHROME_EXTENSION_OAUTH_CLIENT_NAME
+    typeof m.redirectHost !== "string" ||
+    !CHROME_EXT_HOST_RE.test(m.redirectHost.trim().toLowerCase())
   ) {
-    return true;
+    return false;
   }
-  return false;
+  if (
+    typeof m.redirectPath !== "string" ||
+    m.redirectPath !== CHROME_EXTENSION_OAUTH_CALLBACK_PATH
+  ) {
+    return false;
+  }
+  if (
+    typeof m.clientName !== "string" ||
+    m.clientName.trim() !== CHROME_EXTENSION_OAUTH_CLIENT_NAME
+  ) {
+    return false;
+  }
+  return true;
 }
 
-/** True while `userId` holds at least one live Chrome extension OAuth grant. */
+/**
+ * True only for a live, post-exchange OAuth grant belonging to
+ * `(expectedUserId, expectedGrantId)`:
+ * - Rejects pending authorization grants whose `authCodeWrappedKey` has not
+ *   yet been cleared by `/oauth/token` exchange.
+ * - Requires a live `refreshTokenId` issued by token exchange.
+ * - Rejects grants whose `expiresAt` (Unix seconds) is at or before `nowMs`.
+ */
+export function isLiveExchangedGrant(
+  grant: Pick<
+    Grant,
+    "id" | "userId" | "authCodeWrappedKey" | "refreshTokenId" | "expiresAt"
+  >,
+  expectedUserId: string,
+  expectedGrantId: string,
+  nowMs = Date.now(),
+): boolean {
+  if (grant.id !== expectedGrantId || grant.userId !== expectedUserId) {
+    return false;
+  }
+  if (grant.authCodeWrappedKey != null) return false;
+  if (
+    typeof grant.refreshTokenId !== "string" ||
+    grant.refreshTokenId.length === 0
+  ) {
+    return false;
+  }
+  if (typeof grant.expiresAt === "number" && grant.expiresAt * 1000 <= nowMs) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * True while `userId` holds at least one live, exchanged Chrome extension
+ * OAuth grant. Pending consent approvals (before `/oauth/token`), expired
+ * grants, and revoked grants all return `false`.
+ */
 export async function hasChromeExtensionGrant(
   env: Env,
   userId: string,
+  nowMs = Date.now(),
 ): Promise<boolean> {
   try {
-    const { items } = await listAllUserGrants(env, userId);
-    return items.some((g) => isChromeExtensionGrant(g));
+    const storeEnv = oauthEnv(env);
+    const { items } = await listAllUserGrants(storeEnv, userId);
+    const candidates = items.filter((g) => isChromeExtensionGrant(g));
+    if (candidates.length === 0) return false;
+    for (const candidate of candidates) {
+      const full = await storeEnv.OAUTH_KV.get<Grant>(
+        `grant:${userId}:${candidate.id}`,
+        "json",
+      );
+      if (full && isLiveExchangedGrant(full, userId, candidate.id, nowMs)) {
+        return true;
+      }
+    }
+    return false;
   } catch (err) {
     if (err instanceof OAuthStoreConfigError) return false;
     throw err;
@@ -77,9 +145,10 @@ async function readOfferDismissed(env: Env, userId: string): Promise<boolean> {
 export async function getChromeExtensionStatus(
   env: Env,
   userId: string,
+  nowMs = Date.now(),
 ): Promise<ChromeExtensionStatus> {
   const [connected, offerDismissed] = await Promise.all([
-    hasChromeExtensionGrant(env, userId),
+    hasChromeExtensionGrant(env, userId, nowMs),
     readOfferDismissed(env, userId),
   ]);
   return { connected, offerDismissed };
@@ -106,5 +175,5 @@ export async function updateChromeExtensionStatus(
   )
     .bind(userId, dismissedAt, now)
     .run();
-  return getChromeExtensionStatus(env, userId);
+  return getChromeExtensionStatus(env, userId, now);
 }
