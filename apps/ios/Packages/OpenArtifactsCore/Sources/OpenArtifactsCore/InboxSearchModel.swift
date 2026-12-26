@@ -121,8 +121,9 @@ public final class InboxSearchModel {
   public private(set) var inlineAsks: [String: InboxModel.AskRef] = [:]
   /// Active 5-second grace / in-flight / uncertain inline choice state per inbox item id.
   public private(set) var inlinePhases: [String: InlineAskPhase] = [:]
-  /// Increments on every load so views can re-hydrate inline ask metadata after pull-to-refresh.
-  public private(set) var revision = 0
+  /// Increments after each successful server load so views can re-hydrate inline ask
+  /// metadata after pull-to-refresh without refetching on every debounced keystroke.
+  public private(set) var loadedRevision = 0
   public var error: String?
   public var saveError: String?
   public var notice: String?
@@ -136,6 +137,7 @@ public final class InboxSearchModel {
   private var result: InboxFilters?
   private var rows = [InboxItem]()
   private var total: Int
+  private var revision = 0
   private var refreshing = false
   private var loadingPage = false
   private var pending = [String: Int]()
@@ -238,6 +240,7 @@ public final class InboxSearchModel {
       let liveIds = Set(rows.map(\.id))
       inlineAsks = inlineAsks.filter { liveIds.contains($0.key) || inlinePhases[$0.key] != nil }
       result = selection
+      loadedRevision += 1
       state = .loaded
     } catch {
       guard token == revision, filters == selection, !Task.isCancelled else { return }
@@ -353,8 +356,8 @@ public final class InboxSearchModel {
           let link = item.commentLink,
           let threadId = link.threadId,
           let commentId = link.commentId else { return }
-    if inlineAsks[item.id] != nil && hydratedCommentsRevision == revision { return }
-    let current = revision
+    if inlineAsks[item.id] != nil && hydratedCommentsRevision == loadedRevision { return }
+    let current = loadedRevision
     if hydratedCommentsRevision != current {
       hydratedCommentsRevision = current
       hydratedComments.removeAll()
@@ -364,7 +367,7 @@ public final class InboxSearchModel {
       list = cached
     } else {
       guard let fetched = try? await client.comments(artifactId: artifactId),
-            !Task.isCancelled, revision == current else { return }
+            !Task.isCancelled, loadedRevision == current else { return }
       hydratedComments[artifactId] = fetched
       list = fetched
     }

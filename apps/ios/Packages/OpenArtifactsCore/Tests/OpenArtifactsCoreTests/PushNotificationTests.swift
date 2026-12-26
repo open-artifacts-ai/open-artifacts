@@ -114,4 +114,22 @@ struct PushNotificationTests {
     #expect(link.commentId == nil)
     #expect(link.thread(in: [t1, t2])?.id == "t-42")
   }
+
+  @Test func openPushCarriesValidatedCommentIdWhenThreadPresent() throws {
+    let open = try #require(PushNotification(userInfo: info, approve: false))
+    #expect(open.threadId == "t1")
+    #expect(open.commentId == "c1")
+
+    var malformed = info
+    malformed["approval"] = ["commentId": "../bad", "optionId": "ship", "question": question]
+    let openMalformed = try #require(PushNotification(userInfo: malformed, approve: false))
+    #expect(openMalformed.threadId == "t1")
+    #expect(openMalformed.commentId == nil)
+
+    var pageOnly = info
+    pageOnly["url"] = "/a/art-1"
+    let openPageOnly = try #require(PushNotification(userInfo: pageOnly, approve: false))
+    #expect(openPageOnly.threadId == nil)
+    #expect(openPageOnly.commentId == nil)
+  }
 }

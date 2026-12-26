@@ -325,13 +325,13 @@ struct AskOptionRow: View {
       .foregroundStyle(picked ? OA.accentFg : OA.text)
       .padding(.vertical, 11)
       .padding(.horizontal, 12)
-      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .frame(maxWidth: .infinity, alignment: .leading)
       .background(picked ? OA.accentSoft : OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
       .overlay(
         RoundedRectangle(cornerRadius: 10, style: .continuous)
           .strokeBorder(picked ? OA.accent : OA.sep, lineWidth: 1)
       )
-      .contentShape(Rectangle())
+      .contentShape(OAHitArea())
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(picked ? .isSelected : [])

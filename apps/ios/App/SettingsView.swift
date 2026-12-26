@@ -214,15 +214,10 @@ struct SettingsView: View {
         }
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
       } else if let error = model.prefsError {
-        VStack(alignment: .leading, spacing: 8) {
-          Text(error)
-            .font(.footnote)
-            .foregroundStyle(OA.danger)
-            .fixedSize(horizontal: false, vertical: true)
-          Button("Try again") { Task { await refresh() } }
-            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
-        }
-        .padding(.vertical, 4)
+        Text(error)
+          .font(.footnote)
+          .foregroundStyle(OA.danger)
+          .fixedSize(horizontal: false, vertical: true)
       } else {
         HStack {
           Spacer()

@@ -644,11 +644,17 @@ struct Slice2ParityTests {
     #expect(transport.requests.filter { $0.method == "POST" }.isEmpty)
   }
 
-  @Test func refreshIncrementsRevisionPrunesStaleInlineAsksAndRehydrates() async throws {
-    let model = InboxSearchModel(client: try await StudioAPITests().client(transport), account: "me", badge: 2)
+  @Test func refreshIncrementsLoadedRevisionOnlyAfterSuccessAndRehydrates() async throws {
+    let gate = TickGate()
+    let model = InboxSearchModel(
+      client: try await StudioAPITests().client(transport),
+      account: "me",
+      badge: 2,
+      sleepTick: { try await gate.wait($0) }
+    )
     transport.enqueue(.init(json: F.page([F.item("q"), F.item("old")], total: 2)))
     await model.load()
-    #expect(model.revision == 1)
+    #expect(model.loadedRevision == 1)
 
     let openCommentsQ: F.Object = [
       "open": 1, "truncated": false,
@@ -680,6 +686,26 @@ struct Slice2ParityTests {
     }
     #expect(model.inlineAsks["ask:q"] != nil)
     #expect(model.inlineAsks["ask:old"] != nil)
+    let commentCallsAfterInitialHydration = transport.requests.filter { $0.url.path.hasSuffix("/comments") }.count
+
+    // Typing a debounced search query that cancels before firing must NOT bump loadedRevision
+    // or trigger comment refetches for currently visible rows.
+    model.filters.search("ship")
+    let debounced = Task { await model.load(debounce: true) }
+    await gate.waitUntilWaiting()
+    #expect(model.loadedRevision == 1)
+    debounced.cancel()
+    await debounced.value
+    #expect(model.loadedRevision == 1)
+    model.filters.search("")
+
+    // A failed refresh must NOT bump loadedRevision either.
+    transport.enqueue(.init(json: [:], statusCode: 503))
+    await model.load()
+    #expect(model.loadedRevision == 1)
+    let cachedQ = try #require(model.sections.flatMap(\.items).first { $0.id == "ask:q" })
+    await model.loadInlineAsk(for: cachedQ)
+    #expect(transport.requests.filter { $0.url.path.hasSuffix("/comments") }.count == commentCallsAfterInitialHydration)
 
     // Pull-to-refresh removes ask:old and updates ask:q to answered on the server.
     let answeredCommentsQ: F.Object = [
@@ -700,10 +726,10 @@ struct Slice2ParityTests {
     transport.enqueue(.init(json: F.page([F.item("q")], total: 1)))
     await model.load()
 
-    #expect(model.revision == 2)
+    #expect(model.loadedRevision == 2)
     #expect(model.inlineAsks["ask:old"] == nil)
 
-    // Re-hydrating after revision bump fetches fresh state and clears the answered ask.
+    // Re-hydrating after loadedRevision bump fetches fresh state and clears the answered ask.
     let refreshedQ = try #require(model.sections.flatMap(\.items).first)
     await model.loadInlineAsk(for: refreshedQ)
     #expect(model.inlineAsks["ask:q"] == nil)

@@ -858,12 +858,15 @@ struct ShareSheetView: View {
                 .foregroundStyle(OA.muted)
               Spacer()
               if !model.choices.isDefaultFolderSelected, let def = model.choices.defaultFolder {
-                Button("Reset to \(def.name)") {
+                Button {
                   model.choices.select(folder: def, revision: revision)
+                } label: {
+                  Text("Reset to \(def.name)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(OA.accentFg)
+                    .contentShape(OAHitArea())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(OA.accentFg)
-                .contentShape(OAHitArea())
+                .buttonStyle(.plain)
               }
             }
             .padding(.top, 2)
@@ -1073,20 +1076,24 @@ struct ShareSheetView: View {
         Button {
           Task { await model.retryQueued() }
         } label: {
-          if model.retryingQueue {
-            ProgressView()
-              .tint(OA.appleFg)
-              .padding(.horizontal, 20)
-              .frame(minHeight: 44)
-          } else {
-            Text("Retry upload")
-              .font(.oa(14, .semibold))
-              .foregroundStyle(OA.appleFg)
-              .padding(.horizontal, 18)
-              .frame(minHeight: 44)
+          Group {
+            if model.retryingQueue {
+              ProgressView()
+                .tint(OA.appleFg)
+                .padding(.horizontal, 20)
+                .frame(minHeight: 40)
+            } else {
+              Text("Retry upload")
+                .font(.oa(14, .semibold))
+                .foregroundStyle(OA.appleFg)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 40)
+            }
           }
+          .background(OA.appleBg, in: Capsule())
+          .contentShape(OAHitArea())
         }
-        .background(OA.appleBg, in: Capsule())
+        .buttonStyle(.plain)
         .disabled(model.retryingQueue)
         .accessibilityIdentifier("share-retry-queued")
       }
@@ -1132,9 +1139,11 @@ struct ShareSheetView: View {
               .font(.oa(14, .semibold))
               .foregroundStyle(OA.appleFg)
               .padding(.horizontal, 18)
-              .frame(minHeight: 44)
+              .frame(minHeight: 40)
               .background(OA.appleBg, in: Capsule())
+              .contentShape(OAHitArea())
           }
+          .buttonStyle(.plain)
           .accessibilityIdentifier("share-open-page")
         }
         .padding(.top, 2)
@@ -1162,9 +1171,11 @@ struct ShareSheetView: View {
               .font(.oa(14, .semibold))
               .foregroundStyle(OA.appleFg)
               .padding(.horizontal, 18)
-              .frame(minHeight: 44)
+              .frame(minHeight: 40)
               .background(OA.appleBg, in: Capsule())
+              .contentShape(OAHitArea())
           }
+          .buttonStyle(.plain)
           .accessibilityIdentifier("share-open-app")
         }
         .padding(.top, 4)
