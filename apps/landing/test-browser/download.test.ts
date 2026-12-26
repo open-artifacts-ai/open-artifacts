@@ -449,42 +449,247 @@ for (const width of [1280, 390])
     });
 
 describe("homepage entry", () => {
-  it("sends unsigned previews to /download/ first and labels them in the chooser", async () => {
-    const page = await open("unsigned", "mac-arm64");
-    await page.goto(`${sites.unsigned.base}/`);
-    const links = page.locator("[data-download]");
-    expect(
-      await links.evaluateAll((els) => els.map((e) => e.getAttribute("href"))),
-    ).toEqual(Array(2).fill("/download/?installer=mac-arm64"));
-    await page.close();
+  it.each([
+    [
+      "mac-arm64",
+      "Download for Mac",
+      "Apple silicon",
+      "mac-arm64.dmg",
+      "Unsigned preview. If your Mac blocks it, open System Settings → Privacy & Security → Open Anyway.",
+      "Unsigned preview · Apple silicon · Other computers",
+    ],
+    [
+      "mac-x64",
+      "Download for Mac",
+      "Intel",
+      "mac-x64.dmg",
+      "Unsigned preview. If your Mac blocks it, open System Settings → Privacy & Security → Open Anyway.",
+      "Unsigned preview · Intel · Other computers",
+    ],
+    [
+      "win-x64",
+      "Download for Windows",
+      "x64",
+      "win-x64-setup.exe",
+      "Unsigned preview. If Windows blocks it, choose More info → Run anyway.",
+      "Unsigned preview · Windows x64 · Other computers",
+    ],
+  ] as const)(
+    "downloads %s directly in one click with inline chip dropdown and honest unsigned note",
+    async (computer, button, chip, suffix, heroNote, closerNote) => {
+      const page = await open("unsigned", computer);
+      await page.goto(`${sites.unsigned.base}/`);
+      const main = page.locator(".hero [data-main]");
+      const pick = page.locator(".hero [data-pick]");
+      const close = page.locator("#get [data-close]");
 
-    const unknown = await open("unsigned", "mac-unknown");
-    await unknown.goto(`${sites.unsigned.base}/`);
-    await unknown.locator("[data-download]").first().click();
-    const dialog = unknown.locator("#dl-dialog");
-    expect(
-      await dialog
-        .locator("a")
-        .evaluateAll((els) =>
-          els.map((e) => [e.getAttribute("href"), e.textContent]),
-        ),
-    ).toEqual([
-      [
-        "/download/?installer=mac-arm64",
-        "Mac with Apple siliconUnsigned preview",
-      ],
-      ["/download/?installer=mac-x64", "Mac with IntelUnsigned preview"],
-      ["/download/?installer=win-x64", "WindowsUnsigned preview"],
-    ]);
-    await unknown.close();
+      expect(await main.isVisible()).toBe(true);
+      expect((await main.innerText()).trim()).toBe(button);
+      expect(await main.getAttribute("href")).toBe(file(suffix));
+      expect((await pick.innerText()).trim()).toBe(chip);
+      expect(await pick.getAttribute("aria-expanded")).toBe("false");
+      expect(await close.getAttribute("href")).toBe(file(suffix));
+      expect((await close.innerText()).trim()).toBe(button);
+      expect(await text(page, ".hero [data-note]")).toBe(heroNote);
+      expect(
+        await page
+          .locator(".hero [data-note] [data-help]")
+          .getAttribute("href"),
+      ).toBe(`/download/?installer=${computer}#info`);
+      expect(await text(page, "#get [data-note]")).toBe(closerNote);
+      expect(
+        await page.locator("#get [data-note] [data-all]").getAttribute("href"),
+      ).toBe("/download/");
+      expect(await page.locator(".hero [data-browser]").isHidden()).toBe(true);
+      expect(await page.locator(".hero [data-phone]").isHidden()).toBe(true);
+      await page.close();
+    },
+  );
+
+  it("defaults hidden-chip Macs to Apple silicon with an Intel switcher and no dialog", async () => {
+    const page = await open("unsigned", "mac-unknown");
+    await page.goto(`${sites.unsigned.base}/`);
+    expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
+      file("mac-arm64.dmg"),
+    );
+    expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
+      "Apple silicon",
+    );
+    const intelBtn = page.locator(".hero [data-note] [data-intel]");
+    expect(await intelBtn.isVisible()).toBe(true);
+    expect((await intelBtn.innerText()).trim()).toBe(
+      "Intel Mac? Get that version",
+    );
+    expect(await page.locator("#dl-dialog[open]").count()).toBe(0);
+
+    // Switching to Intel updates both hero and closer without starting a download.
+    const requests: string[] = [];
+    page.on("request", (req) => requests.push(req.url()));
+    await intelBtn.click();
+    expect(requests.filter((u) => u.includes("/releases/download/"))).toEqual(
+      [],
+    );
+    expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
+      file("mac-x64.dmg"),
+    );
+    expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
+      "Intel",
+    );
+    expect(await page.locator("#get [data-close]").getAttribute("href")).toBe(
+      file("mac-x64.dmg"),
+    );
+    expect(await text(page, "#get [data-note]")).toBe(
+      "Unsigned preview · Intel · Other computers",
+    );
+    expect(await intelBtn.count()).toBe(0);
+    await page.close();
   });
 
-  it("keeps the direct download for signed installers", async () => {
+  it("switches installers via dropdown and keyboard without starting a download, and tracks per-installer signing", async () => {
+    const page = await open("mixed", "mac-arm64");
+    await page.goto(`${sites.mixed.base}/`);
+    const requests: string[] = [];
+    page.on("request", (req) => requests.push(req.url()));
+
+    // Mixed release: Mac is unsigned, Windows is signed.
+    expect(await text(page, ".hero [data-note]")).toContain("Unsigned preview");
+    expect(await text(page, "#get [data-note]")).toBe(
+      "Unsigned preview · Apple silicon · Other computers",
+    );
+
+    const pick = page.locator(".hero [data-pick]");
+    const menu = page.locator(".hero .dl-menu");
+    await pick.focus();
+    await page.keyboard.press("ArrowDown");
+    expect(await menu.isVisible()).toBe(true);
+    expect(await pick.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      await menu
+        .locator('[aria-checked="true"]')
+        .evaluate((e) => e === document.activeElement),
+    ).toBe(true);
+
+    // Arrow navigation walks menuitemradio options and the /download/ link.
+    await page.keyboard.press("ArrowDown");
+    expect(
+      await page.evaluate(
+        () => (document.activeElement as HTMLElement).dataset.k,
+      ),
+    ).toBe("mac-x64");
+    await page.keyboard.press("End");
+    expect(
+      await page.evaluate(() =>
+        (document.activeElement as HTMLElement).getAttribute("href"),
+      ),
+    ).toBe("/download/");
+    await page.keyboard.press("Escape");
+    expect(await menu.isHidden()).toBe(true);
+    expect(await pick.getAttribute("aria-expanded")).toBe("false");
+    expect(await pick.evaluate((e) => e === document.activeElement)).toBe(true);
+
+    // Selecting Windows (signed) removes the unsigned preview note automatically.
+    await pick.click();
+    await menu.getByRole("menuitemradio", { name: "Windows · x64" }).click();
+    expect(requests.filter((u) => u.includes("/releases/download/"))).toEqual(
+      [],
+    );
+    expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
+      file("win-x64-setup.exe"),
+    );
+    expect((await page.locator(".hero [data-main]").innerText()).trim()).toBe(
+      "Download for Windows",
+    );
+    expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
+      "x64",
+    );
+    expect(await text(page, ".hero [data-note]")).toBe(
+      "Open source. Works with any agent.",
+    );
+    expect(await text(page, "#get [data-note]")).toBe(
+      "Windows x64 · Other computers",
+    );
+    expect(await page.locator("#get [data-close]").getAttribute("href")).toBe(
+      file("win-x64-setup.exe"),
+    );
+    await page.close();
+  });
+
+  it("closes the open dropdown menu when clicking the Download half of the split button", async () => {
+    const page = await open("unsigned", "mac-arm64");
+    await page.goto(`${sites.unsigned.base}/`);
+    const downloaded: string[] = [];
+    await page.route("**/releases/download/**", async (route) => {
+      downloaded.push(route.request().url());
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition":
+            'attachment; filename="Open-Artifacts-1.2.3-mac-arm64.dmg"',
+        },
+        body: "dmg",
+      });
+    });
+
+    const pick = page.locator(".hero [data-pick]");
+    const menu = page.locator(".hero .dl-menu");
+    const main = page.locator(".hero [data-main]");
+
+    await pick.click();
+    expect(await menu.isVisible()).toBe(true);
+    expect(await pick.getAttribute("aria-expanded")).toBe("true");
+
+    const downloadPromise = page.waitForEvent("download");
+    await main.click();
+    const dl = await downloadPromise;
+    expect(dl.suggestedFilename()).toBe("Open-Artifacts-1.2.3-mac-arm64.dmg");
+    expect(downloaded).toEqual([file("mac-arm64.dmg")]);
+    expect(await menu.isHidden()).toBe(true);
+    expect(await pick.getAttribute("aria-expanded")).toBe("false");
+    await page.close();
+  });
+
+  it("hides unsigned warning automatically when all installers are signed", async () => {
     const page = await open("signed", "mac-arm64");
     await page.goto(`${sites.signed.base}/`);
-    expect(
-      await page.locator("[data-download]").first().getAttribute("href"),
-    ).toBe(file("mac-arm64.dmg"));
+    expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
+      file("mac-arm64.dmg"),
+    );
+    expect(await text(page, ".hero [data-note]")).toBe(
+      "Open source. Works with any agent.",
+    );
+    expect(await text(page, "#get [data-note]")).toBe(
+      "Apple silicon · Other computers",
+    );
+    await page.close();
+
+    // Signed + Mac chip hidden shows only the Intel switcher link under the button.
+    const safari = await open("signed", "mac-unknown");
+    await safari.goto(`${sites.signed.base}/`);
+    expect(await text(safari, ".hero [data-note]")).toBe(
+      "Intel Mac? Get that version",
+    );
+    await safari.locator(".hero [data-intel]").click();
+    expect(await text(safari, ".hero [data-note]")).toBe(
+      "Open source. Works with any agent.",
+    );
+    await safari.close();
+  });
+
+  it("keeps Download Desktop pointing to /download/ when JavaScript is disabled", async () => {
+    const page = await open("unsigned", "mac-arm64", {
+      javaScriptEnabled: false,
+    });
+    await page.goto(`${sites.unsigned.base}/`);
+    expect(await page.locator(".hero [data-split]").isHidden()).toBe(true);
+    expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
+      "Try the demo",
+      "Open in your browser",
+      "Download Desktop",
+    ]);
+    expect(await page.locator(".hero [data-phone]").getAttribute("href")).toBe(
+      "/download/",
+    );
     await page.close();
   });
 
@@ -496,18 +701,50 @@ describe("homepage entry", () => {
         .getAttribute("aria-current"),
     ).toBe("page");
     await page.goto(`${sites.unsigned.base}/`);
+    expect(await page.locator(".hero [data-split]").isHidden()).toBe(true);
     expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
       "Try the demo",
       "Open in your browser",
       "Download Desktop",
     ]);
-    expect(
-      await page.locator(".hero [data-download]").getAttribute("href"),
-    ).toBe("/download/");
+    expect(await page.locator(".hero [data-phone]").getAttribute("href")).toBe(
+      "/download/",
+    );
     expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual([
       "Open in your browser",
       "Download Desktop",
     ]);
+    expect(await page.locator("#get [data-note]").isHidden()).toBe(true);
     await page.close();
   });
+
+  for (const width of [1280, 390, 320])
+    for (const scheme of ["light", "dark"] as const)
+      it(`fits the homepage split button and open menu at ${width}px in ${scheme} with zero overflow`, async () => {
+        const page = await open("unsigned", "mac-arm64", { width, scheme });
+        await page.goto(`${sites.unsigned.base}/`);
+        await page.evaluate(() => document.fonts.ready);
+        const overflow = await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+        );
+        expect(overflow).toBe(0);
+        const pick = page.locator(".hero [data-pick]");
+        expect(
+          await pick.evaluate((el) => getComputedStyle(el).fontWeight),
+        ).toBe("400");
+        await pick.click();
+        const menu = page.locator(".hero .dl-menu");
+        const box = await menu.boundingBox();
+        expect(box?.x).toBeGreaterThanOrEqual(0);
+        expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
+        expect(box?.y).toBeGreaterThanOrEqual(0);
+        expect(
+          await menu
+            .locator("a[data-all]")
+            .evaluate((el) => getComputedStyle(el).justifyContent),
+        ).toBe("flex-start");
+        await page.close();
+      });
 });

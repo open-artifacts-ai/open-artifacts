@@ -462,7 +462,7 @@ it("reveals keyboard skip links on Home and Pricing", async () => {
   await page.close();
 });
 
-it("offers eligible installers in place when a Mac withholds its chip", async () => {
+it("defaults hidden-chip Macs to Apple silicon on Home and keeps the chooser dialog on Pricing", async () => {
   const page = await browser.newPage({
     reducedMotion: "reduce",
     userAgent: "Macintosh; Intel Mac OS X 10_15_7",
@@ -476,34 +476,44 @@ it("offers eligible installers in place when a Mac withholds its chip", async ()
     "mac-arm64": "/apple.dmg",
     "mac-x64": "/intel.dmg",
   });
-  for (const path of ["/", "/pricing/"]) {
-    await page.goto(new URL(path, base).href);
-    const triggers = page.locator('[data-download][aria-haspopup="dialog"]');
-    expect(await triggers.count()).toBe(path === "/" ? 2 : 1);
-    const dialog = page.getByRole("dialog", { name: "Choose your computer" });
-    for (const trigger of await triggers.all()) {
-      for (const action of ["Close", "Escape"]) {
-        await trigger.click();
-        await dialog.waitFor();
-        expect(await dialog.innerText()).toContain(
-          "On a Mac, check About This Mac for your chip or processor.",
-        );
-        expect(
-          await dialog
-            .locator("a")
-            .evaluateAll((links) =>
-              links.map((link) => link.getAttribute("href")),
-            ),
-        ).toEqual(["/apple.dmg", "/intel.dmg"]);
-        if (action === "Escape") await page.keyboard.press("Escape");
-        else await dialog.getByRole("button", { name: "Close" }).click();
-        await dialog.waitFor({ state: "hidden" });
-        expect(
-          await trigger.evaluate((el) => el === document.activeElement),
-        ).toBe(true);
-        expect(new URL(page.url()).pathname).toBe(path);
-      }
-    }
+  await page.goto(base.href);
+  expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
+    "/apple.dmg",
+  );
+  expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
+    "Apple silicon",
+  );
+  await page.locator(".hero [data-intel]").click();
+  expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
+    "/intel.dmg",
+  );
+  expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
+    "Intel",
+  );
+
+  // Pricing bottom section is unchanged (still uses the chooser dialog).
+  await page.goto(new URL("/pricing/", base).href);
+  const trigger = page.locator('[data-download][aria-haspopup="dialog"]');
+  expect(await trigger.count()).toBe(1);
+  const dialog = page.getByRole("dialog", { name: "Choose your computer" });
+  for (const action of ["Close", "Escape"]) {
+    await trigger.click();
+    await dialog.waitFor();
+    expect(await dialog.innerText()).toContain(
+      "On a Mac, check About This Mac for your chip or processor.",
+    );
+    expect(
+      await dialog
+        .locator("a")
+        .evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
+    ).toEqual(["/apple.dmg", "/intel.dmg"]);
+    if (action === "Escape") await page.keyboard.press("Escape");
+    else await dialog.getByRole("button", { name: "Close" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    expect(await trigger.evaluate((el) => el === document.activeElement)).toBe(
+      true,
+    );
+    expect(new URL(page.url()).pathname).toBe("/pricing/");
   }
   await page.close();
 });
@@ -609,12 +619,12 @@ it("shows quiet Download Desktop after demo and browser buttons on phones and un
   }
 });
 
-it("offers matching installers and a chooser for Macs with no chip hint", async () => {
-  for (const [platform, architecture, file] of [
-    ["macOS", "arm", "apple.dmg"],
-    ["macOS", "x86", "intel.dmg"],
-    ["Windows", "x86", "setup.exe"],
-    ["macOS", "", ""],
+it("offers matching split installers on Home and preserves Pricing closer", async () => {
+  for (const [platform, architecture, homeFile, pricingFile, chip] of [
+    ["macOS", "arm", "apple.dmg", "apple.dmg", "Apple silicon"],
+    ["macOS", "x86", "intel.dmg", "intel.dmg", "Intel"],
+    ["Windows", "x86", "setup.exe", "setup.exe", "x64"],
+    ["macOS", "", "apple.dmg", "", "Apple silicon"],
   ]) {
     const page = await browser.newPage({
       userAgent:
@@ -637,26 +647,24 @@ it("offers matching installers and a chooser for Macs with no chip hint", async 
       "win-x64": "/setup.exe",
     });
     await page.goto(base.href);
-    const expectedLabel = !architecture
-      ? "Download Desktop"
-      : platform === "Windows"
-        ? "Download for Windows"
-        : "Download for Mac";
-    const links = page.locator("[data-download]");
+    const homeLabel =
+      platform === "Windows" ? "Download for Windows" : "Download for Mac";
+    const pricingLabel = !architecture ? "Download Desktop" : homeLabel;
+    const homeLinks = page.locator("[data-main]");
     expect(
-      await links.evaluateAll((els) => els.map((e) => e.getAttribute("href"))),
-    ).toEqual(Array(2).fill(file ? `/${file}` : "/download/"));
+      await homeLinks.evaluateAll((els) =>
+        els.map((e) => e.getAttribute("href")),
+      ),
+    ).toEqual(Array(2).fill(`/${homeFile}`));
     expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
-      expectedLabel,
+      homeLabel,
       "Try the demo",
     ]);
-    expect(
-      await page
-        .locator(".hero .cta a:visible")
-        .evaluateAll((els) => els.map((e) => e.className)),
-    ).toEqual(["btn btn-white", "btn btn-glass"]);
+    expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
+      chip,
+    );
     expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual([
-      expectedLabel,
+      homeLabel,
       "Open in your browser",
     ]);
     expect(
@@ -666,7 +674,7 @@ it("offers matching installers and a chooser for Macs with no chip hint", async 
     ).toEqual(["btn btn-white", "btn btn-glass"]);
     expect(await page.locator("[data-demo]").isVisible()).toBe(true);
     expect(await page.locator("[data-browser]").isHidden()).toBe(true);
-    expect(await links.first().isVisible()).toBe(true);
+    expect(await homeLinks.first().isVisible()).toBe(true);
     if (platform === "Windows") {
       await page.evaluate(() => document.fonts.ready);
       for (const [width, font, padding] of [
@@ -674,28 +682,32 @@ it("offers matching installers and a chooser for Macs with no chip hint", async 
         [390, 12, 10],
       ]) {
         await page.setViewportSize({ width, height: 900 });
-        const styles = await links.first().evaluate((el) => ({
-          font: getComputedStyle(el).fontSize,
-          padding: getComputedStyle(el).paddingInline,
-          gap: getComputedStyle(el.parentElement!).gap,
-          nav: getComputedStyle(document.querySelector(".hero-top .nav a")!)
-            .fontWeight,
-        }));
+        const styles = await homeLinks.first().evaluate((el) => {
+          const cta = document.querySelector(".hero .cta");
+          const navLink = document.querySelector(".hero-top .nav a");
+          return {
+            font: getComputedStyle(el).fontSize,
+            padding: getComputedStyle(el).paddingInline,
+            gap: cta ? getComputedStyle(cta).gap : "",
+            nav: navLink ? getComputedStyle(navLink).fontWeight : "",
+          };
+        });
         expect(styles).toEqual({
-          font: font + "px",
-          padding: padding + "px",
+          font: `${font}px`,
+          padding: `${padding}px`,
           gap: "6px",
           nav: "500",
         });
       }
     }
     await page.goto(new URL("/pricing/", base).href);
-    expect(await links.getAttribute("href")).toBe(
-      file ? `/${file}` : "/download/",
+    const pricingLinks = page.locator("[data-download]");
+    expect(await pricingLinks.getAttribute("href")).toBe(
+      pricingFile ? `/${pricingFile}` : "/download/",
     );
-    expect(await links.isVisible()).toBe(true);
+    expect(await pricingLinks.isVisible()).toBe(true);
     expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual([
-      expectedLabel,
+      pricingLabel,
       "Open in your browser",
     ]);
     expect(
@@ -849,7 +861,7 @@ it("shows Download for Mac/Windows + Get started in browser + unsigned preview c
     });
     await page.goto(base.href);
 
-    const download = page.locator(".hero [data-download]");
+    const download = page.locator(".hero [data-download][data-phone]");
     expect(await download.isVisible()).toBe(true);
     expect((await download.innerText()).trim()).toBe(button);
     expect(await download.getAttribute("href")).toBe(href);
@@ -883,7 +895,9 @@ it("shows Download for Mac/Windows + Get started in browser + unsigned preview c
   });
   await safariPage.goto(base.href);
   expect(
-    (await safariPage.locator(".hero [data-download]").innerText()).trim(),
+    (
+      await safariPage.locator(".hero [data-download][data-phone]").innerText()
+    ).trim(),
   ).toBe("Download for Mac");
   await safariPage.close();
 });
@@ -913,7 +927,7 @@ it("keeps Linux and iPhone browser-first even when desktop-first is enabled (#58
       preview: ["mac-arm64", "win-x64"],
     });
     await page.goto(base.href);
-    const dl = page.locator(".hero [data-download]");
+    const dl = page.locator(".hero [data-download][data-phone]");
     expect(await dl.getAttribute("href")).toBe("/download/");
     expect((await dl.innerText()).trim()).toBe("Download Desktop");
     expect(await dl.getAttribute("class")).toContain("btn-glass");

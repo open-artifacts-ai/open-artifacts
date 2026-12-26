@@ -18,11 +18,21 @@ const { signup, hasDownloads = true } = Astro.props;
       <h1>Where humans and agents get their best work done.</h1>
 <p class="lead">Review the work, make a call and watch your agents pick it up from there. All on the same page.</p>
       <div class="cta">
+        <div class="dl-split hero-dl" data-split hidden>
+          <a class="btn dl-main" data-main data-download href="/download/">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg><span data-label></span>
+          </a>
+          <button type="button" class="btn dl-pick" data-pick aria-haspopup="menu" aria-expanded="false" aria-controls="hero-dl-menu">
+            <span data-chip></span>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="dl-menu" id="hero-dl-menu" role="menu" aria-label="Choose your computer" hidden></div>
+        </div>
         <a class="btn btn-white" data-demo href="#asks"><svg class="i" viewBox="0 0 24 24" fill="currentColor"><path d="M6 3.8v16.4L20 12z"/></svg>Try the demo</a>
         <a class="btn btn-glass" data-browser href={signup} target="_blank" rel="noopener">Open in your browser</a>
         <Download hidden={!hasDownloads} />
       </div>
-<p class="plat">Open source. Works with any agent.</p>
+<p class="plat" data-note>Open source. Works with any agent.</p>
     </div>
 
     <HeroStage><slot /></HeroStage>

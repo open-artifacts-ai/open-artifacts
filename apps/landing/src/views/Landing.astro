@@ -16,6 +16,7 @@ import Wordmark from "../components/landing/Wordmark.astro";
 import PageHead from "../components/PageHead.astro";
 import { HOME_DESCRIPTION, HOME_TITLE, OG_ALT } from "../lib/copy";
 import {
+  landingDirectDownloads,
   landingDownloads,
   landingPreviewInstallers,
   signup,
@@ -25,11 +26,13 @@ import { videos } from "../lib/videos";
 import "@oa/ui/fonts.css";
 import "../styles/landing.css";
 
-const downloads = await landingDownloads();
+const desktopFirst = import.meta.env.ONBOARDING_DESKTOP_FIRST === "1";
+const downloads = desktopFirst
+  ? await landingDownloads()
+  : await landingDirectDownloads();
 const hasDownloads = Object.keys(downloads).length > 0;
 const preview = await landingPreviewInstallers();
 const overview = videos.get("/");
-const desktopFirst = import.meta.env.ONBOARDING_DESKTOP_FIRST === "1";
 ---
 
 <!doctype html>

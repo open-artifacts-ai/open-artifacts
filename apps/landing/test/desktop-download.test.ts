@@ -8,6 +8,7 @@ import {
 } from "../src/lib/desktop-release";
 import { buildDesktopUpdateFeeds } from "../src/lib/desktop-update-feed.mjs";
 import {
+  directDownloadLinks,
   downloadLinks,
   landingDesktopRelease,
   landingRelease,
@@ -357,8 +358,14 @@ describe("Landing release selection", () => {
       "mac-x64": "/download/?installer=mac-x64",
       "win-x64": windows.browser_download_url,
     });
+    expect(directDownloadLinks(mixed)).toEqual({
+      "mac-arm64": arm.browser_download_url,
+      "mac-x64": intel.browser_download_url,
+      "win-x64": windows.browser_download_url,
+    });
     expect(previewInstallers(mixed)).toEqual(["mac-arm64", "mac-x64"]);
     expect(downloadLinks(null)).toEqual({});
+    expect(directDownloadLinks(null)).toEqual({});
   });
 
   it("does not advertise a release with a malformed signing declaration", () => {
