@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.678.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.677.2...v0.678.0) (2026-12-26)
+
+
+### Features
+
+* **auth:** add v10 named invite and full no-access screens behind auth.v10_screens ([#5958](https://github.com/open-artifacts-ai/open-artifacts/issues/5958)) ([#5992](https://github.com/open-artifacts-ai/open-artifacts/issues/5992)) ([b912868](https://github.com/open-artifacts-ai/open-artifacts/commit/b9128683070f196de62f5251fe0f3db228beab95))
+
 ## [0.677.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.677.1...v0.677.2) (2026-12-26)
 
 
