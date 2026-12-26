@@ -29,3 +29,17 @@ export const PICTURE_WORDS = {
   previous: "Previous picture",
   next: "Next picture",
 } as const;
+
+/** #6022: Library @Assistant composer picture words (DoR chc6YYXmLRdwxfjy). */
+export const LIBRARY_PICTURE_WORDS = {
+  ...PICTURE_WORDS,
+  notPicture:
+    "Only pictures can go in a message: PNG, JPEG, GIF, WebP or HEIC.",
+  tooMany: "4 pictures is the most one message holds. The fifth wasn't added.",
+  atMax: "4 pictures is the most one message holds. Remove one to add another.",
+  atMaxTitle: "4 of 4 pictures attached",
+  dropSub: "PNG, JPEG, WebP, or GIF. Up to 4 pictures, 10 MB each.",
+  agentBlocked:
+    "Pictures can only be sent to @Assistant. Remove the agent chip or the pictures to send.",
+  agentBlockedTitle: "Pictures can only be sent to @Assistant",
+} as const;

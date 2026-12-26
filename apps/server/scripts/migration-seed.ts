@@ -53,6 +53,7 @@ export const SHAPE = {
   assistant_threads: 500,
   assistant_thread_messages: 50_000,
   assistant_thread_sends: 5_000,
+  assistant_thread_pictures: 5_000,
   connector_handoffs: 500,
   ask_follows: 10_000,
   share_notice_agents: 5_000,
@@ -2375,6 +2376,30 @@ export const RULES: Record<string, Rule> = {
             created_at: c.time(),
           }
         : null;
+    },
+  },
+  assistant_thread_pictures: {
+    rows: (c) => c.count("assistant_thread_pictures"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      const id = c.id("lp");
+      const attached = c.rand() < 0.95;
+      return {
+        id,
+        user_id: u.id,
+        type: c.pick(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+        r2_key: `assistant-thread/${u.id}/${id}`,
+        bytes: 10_000 + c.int(2_000_000),
+        w: 100 + c.int(1_568),
+        h: 100 + c.int(1_568),
+        expected_sha256: null,
+        alt: null,
+        message_id: attached ? `m${i}` : null,
+        position: i % 4,
+        created_at: c.time(),
+        received_at: c.time(),
+      };
     },
   },
   memory_distill_receipts: {

@@ -62,26 +62,26 @@ function Thumb({
   );
 }
 
-/** Under a posted comment's text: its pictures, and an agent's description. */
-export function CommentPictures({
-  artifactId,
-  c,
+/** Reusable 56px thumbnail row + Lightbox for sent messages (#2508, #6022). */
+export function PictureThumbs({
+  pics,
   who,
+  testAttr = "data-library-pictures",
 }: {
-  artifactId: string;
-  c: object;
+  pics: { id: string; src: string; alt?: string }[];
   who: Who;
+  testAttr?: "data-comment-pictures" | "data-library-pictures";
 }) {
-  const pics = picturesOf(c).map((p) => ({
-    ...p,
-    src: PICTURE_ROUTES.view(artifactId, p.id),
-  }));
   const [open, setOpen] = useState<number | null>(null);
   const [gone, setGone] = useState(false);
   if (pics.length === 0) return null;
   const alts = pics.flatMap((p) => (p.alt ? [p.alt] : []));
+  const marker =
+    testAttr === "data-comment-pictures"
+      ? { "data-comment-pictures": "" }
+      : { "data-library-pictures": "" };
   return (
-    <div className="flex flex-col gap-1" data-comment-pictures="">
+    <div className="flex flex-col gap-1" {...marker}>
       <div className="flex flex-wrap gap-1.5">
         {pics.map((p, i) => (
           <Thumb
@@ -111,6 +111,25 @@ export function CommentPictures({
         />
       )}
     </div>
+  );
+}
+
+/** Under a posted comment's text: its pictures, and an agent's description. */
+export function CommentPictures({
+  artifactId,
+  c,
+  who,
+}: {
+  artifactId: string;
+  c: object;
+  who: Who;
+}) {
+  const pics = picturesOf(c).map((p) => ({
+    ...p,
+    src: PICTURE_ROUTES.view(artifactId, p.id),
+  }));
+  return (
+    <PictureThumbs pics={pics} who={who} testAttr="data-comment-pictures" />
   );
 }
 

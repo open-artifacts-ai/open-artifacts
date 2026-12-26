@@ -906,6 +906,10 @@ export const R = {
   /** #5948: the lasting Library conversation (404 while `ai.library_thread` is off). */
   assistantThread: "/api/v1/assistant/thread",
   assistantThreadMessages: "/api/v1/assistant/thread/messages",
+  /** #6022: private pictures attached to Library @Assistant thread messages. */
+  assistantThreadPictures: "/api/v1/assistant/thread/pictures",
+  assistantThreadPicture: (pictureId: string) =>
+    `/api/v1/assistant/thread/pictures/${seg(pictureId)}`,
   assistantThreadStop: "/api/v1/assistant/thread/stop",
   assistantThreadPromote: "/api/v1/assistant/thread/promote",
   assistantThreadDraft: "/api/v1/assistant/thread/draft",

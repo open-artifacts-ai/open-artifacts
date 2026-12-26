@@ -564,3 +564,17 @@ export {
   type ResolvedMeetingFolder,
   resolveMeetingFolder,
 } from "./meeting-capture.js";
+export {
+  bindLibraryPictures,
+  claimLibraryPictures,
+  deleteLibraryThreadPictures,
+  getLibraryPicture,
+  type LibraryPictureHit,
+  libraryPicturesOf,
+  libraryPictureStillOwned,
+  putLibraryPicture,
+  releaseLibraryPictures,
+  reserveLibraryPicture,
+  signLibraryPicture,
+  sweepLibraryPictures,
+} from "./library-thread-pictures.js";

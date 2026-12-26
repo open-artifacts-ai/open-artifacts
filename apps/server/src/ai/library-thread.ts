@@ -20,12 +20,17 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
   authorizePage,
+  bindLibraryPictures,
+  claimLibraryPictures,
+  deleteLibraryThreadPictures,
   folderTarget,
   libraryFolderName,
   libraryPageMade,
+  libraryPicturesOf,
   mintHostedAiJobCaller,
   pageIsMineAlone,
   type RequestCaller,
+  releaseLibraryPictures,
 } from "../page-reads/index.js";
 import { getSummary } from "../services/artifacts.js";
 import { assistantSendStates, busOn } from "../services/bus.js";
@@ -339,6 +344,11 @@ export async function readLibraryThread(
       bySeq.set(p.seq, p);
     }
   }
+  const userEntryIds = rows.filter((r) => r.author === "user").map((r) => r.id);
+  const picturesByMessage =
+    userEntryIds.length > 0
+      ? await libraryPicturesOf(env, user.id, userEntryIds)
+      : new Map();
   const out: LibraryThreadEntry[] = [];
   for (const { row: r, meta } of parsed) {
     const to = sent
@@ -357,6 +367,7 @@ export async function readLibraryThread(
     const safeSearchTerm = meta.searchTerm
       ? (verbatimPromptSlice(meta.searchTerm, prompt, 40) ?? undefined)
       : undefined;
+    const pics = r.author === "user" ? picturesByMessage.get(r.id) : undefined;
     out.push({
       id: r.id,
       seq: r.seq,
@@ -371,6 +382,7 @@ export async function readLibraryThread(
       ...(meta.steps?.length
         ? { steps: await stepLines(who, meta.steps, prompt) }
         : {}),
+      ...(pics?.length ? { pictures: pics } : {}),
       ...(saveable
         ? {
             saveable: true,
@@ -472,17 +484,30 @@ export async function sendLibraryMessage(
       path: "format",
     });
   await db.ensureThread(env, user.id);
-  const seq = await db.appendEntry(env, user.id, {
-    id,
-    author: "user",
-    body: input.prompt,
-    status: "queued",
-    meta: {
-      ...(input.model ? { model: input.model } : {}),
-      ...(input.format ? { format: input.format } : {}),
-      ...(input.context ? { context: input.context } : {}),
-    },
-  });
+  const pictureRefs = input.pictures ?? [];
+  const claimedPics =
+    pictureRefs.length > 0
+      ? await claimLibraryPictures(env, user.id, pictureRefs)
+      : null;
+  let seq: number;
+  try {
+    seq = await db.appendEntry(env, user.id, {
+      id,
+      author: "user",
+      body: input.prompt,
+      status: "queued",
+      meta: {
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.format ? { format: input.format } : {}),
+        ...(input.context ? { context: input.context } : {}),
+        ...(pictureRefs.length > 0 ? { pictureCount: pictureRefs.length } : {}),
+      },
+    });
+    if (claimedPics) await bindLibraryPictures(env, claimedPics.holder, id);
+  } catch (err) {
+    if (claimedPics) await releaseLibraryPictures(env, claimedPics.holder);
+    throw err;
+  }
   const claimed = await runNext(env, user.id, exec);
   return { id, status: claimed === seq ? "delivered" : "queued" };
 }
@@ -526,16 +551,21 @@ export async function stopLibraryTurn({ env, user }: Who) {
 }
 
 export async function eraseLibraryThread({ env, user }: Who) {
+  await deleteLibraryThreadPictures(env, user.id);
   await db.eraseThread(env, user.id);
   return { ok: true as const };
 }
 
 const transcript = (rows: readonly db.EntryRow[]) =>
-  rows.map((r) => ({
-    role: r.author,
-    ...(r.author === "agent" ? { agent: db.metaOf(r).agent } : {}),
-    text: r.body,
-  }));
+  rows.map((r) => {
+    const meta = db.metaOf(r);
+    return {
+      role: r.author,
+      ...(r.author === "agent" ? { agent: meta.agent } : {}),
+      ...(meta.pictureCount ? { pictures: meta.pictureCount } : {}),
+      text: r.body,
+    };
+  });
 
 /**
  * The conversation as untrusted data for a prompt: the summary, the newest
@@ -650,16 +680,22 @@ export async function runLibraryTurn(
       "slides",
     ];
     const format = meta.format as LibraryDraftFormat | undefined;
+    const pictureCount = meta.pictureCount ?? 0;
+    const modelPrompt =
+      message.body.trim() ||
+      (pictureCount === 1
+        ? "The user attached 1 picture with no text. Examine the attached picture, briefly describe what is relevant, and offer how you can help."
+        : "The user attached pictures with no text. Examine the attached pictures, briefly describe what is relevant, and offer how you can help.");
     const turn = await runHostedAiTurn({
       env,
       user,
       caller,
-      prompt: message.body,
+      prompt: modelPrompt,
       model: meta.model as never,
       entryPoint: "library",
       previewFormats: formats,
       untrustedContext: true,
-      libraryThread: { messageSeq: message.seq },
+      libraryThread: { messageSeq: message.seq, messageId: message.id },
       cancelled: async () => !(await db.runIsCurrent(env, userId, runId)),
       onToolStep: async (name, args) => {
         const safeQuery =

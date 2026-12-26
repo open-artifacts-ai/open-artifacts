@@ -1,4 +1,5 @@
 import {
+  CommentPictureReserveSchema,
   HostedAiAskInputSchema,
   HostedAiDraftInputSchema,
   IdSchema,
@@ -14,6 +15,7 @@ import { runHostedAiAsk, runHostedAiDraft } from "../ai/dispatch.js";
 import {
   createLibraryPage,
   libraryAvailability,
+  requireEligible,
   runLibraryAsk,
 } from "../ai/library.js";
 import {
@@ -26,11 +28,18 @@ import {
   stopLibraryTurn,
 } from "../ai/library-thread.js";
 import { interactiveSession } from "../auth/authz.js";
-import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
+import { isGuestRole } from "../auth/policy.js";
+import { cappedJson, JSON_BODY_MAX, jsonBody } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
-import { authorizePage, libraryDestination } from "../page-reads/index.js";
+import {
+  authorizePage,
+  getLibraryPicture,
+  libraryDestination,
+  putLibraryPicture,
+  reserveLibraryPicture,
+} from "../page-reads/index.js";
 import { mountAiByok } from "./ai-byok.js";
 import { mountAssistantGithub } from "./ai-github.js";
 import type { AppType } from "./index.js";
@@ -149,6 +158,46 @@ function mountLibraryThread(app: AppType): void {
     const who = owner(c);
     const { seq } = await cappedJson(c, LibraryThreadReadSchema, JSON_BODY_MAX);
     return c.json(await markLibraryRead(who, seq));
+  });
+  // #6022: private pictures attached to Library @Assistant thread messages.
+  const libraryPictureHeaders = {
+    "x-content-type-options": "nosniff",
+    "content-disposition": "inline",
+    "cache-control": "private, no-store",
+    "content-security-policy": "default-src 'none'",
+  } as const;
+  app.post(R.assistantThreadPictures, async (c) => {
+    const who = owner(c);
+    requireEligible(who.env, who.user);
+    const input = await jsonBody(c, CommentPictureReserveSchema);
+    if (isGuestRole(who.user.role))
+      throw new ApiError("forbidden", "Log in as a member to add pictures");
+    return c.json(await reserveLibraryPicture(who.env, who.user, input), 201);
+  });
+  // Authorized by its reservation signature alone (app.ts exempts session & CSRF).
+  app.put(`${R.assistantThreadPictures}/:pictureId`, async (c) => {
+    const pic = await putLibraryPicture(
+      c.env,
+      c.req.param("pictureId") ?? "",
+      c.req.query("exp") ?? "",
+      c.req.query("sig") ?? "",
+      c.req.raw,
+    );
+    return c.json(pic, 200);
+  });
+  app.get(`${R.assistantThreadPictures}/:pictureId`, async (c) => {
+    const who = owner(c);
+    requireEligible(who.env, who.user);
+    const pictureId = c.req.param("pictureId") ?? "";
+    const hit = await getLibraryPicture(who.env, who.user.id, pictureId);
+    return new Response(hit.body, {
+      status: 200,
+      headers: {
+        ...libraryPictureHeaders,
+        "content-type": hit.type,
+        "content-length": String(hit.bytes),
+      },
+    });
   });
 }
 

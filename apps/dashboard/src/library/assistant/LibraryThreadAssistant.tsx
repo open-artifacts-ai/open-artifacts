@@ -42,6 +42,7 @@ import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import { aiQk } from "../../api/ai";
 import { byokComposerCueText } from "../../api/byok";
 import { ApiClientError } from "../../api/client";
+import { PICTURES_MAX } from "../../api/commentPictures";
 import { errorCopy } from "../../api/errorCopy";
 import {
   useForgetLibraryAvailability,
@@ -51,9 +52,11 @@ import {
 import {
   discardThreadDraft,
   earlierThread,
+  libraryPictureUrl,
   libraryThreadQk,
   promoteThread,
   readThreadUpTo,
+  requestLibraryPictureUpload,
   sendThreadMessage,
   stopThread,
   THREAD_SEND_TIMEOUT_MS,
@@ -65,6 +68,18 @@ import { useTurnCredits } from "../../api/personalCredits";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { Markdown } from "../../viewer/comments/Markdown";
+import {
+  AttachButton,
+  type Attached,
+  AttachedThumbs,
+  filesOf,
+  hasFiles,
+  PictureNotes,
+  UploadStatus,
+  usePictureAttachments,
+} from "../../viewer/comments/pictures/drawer";
+import { PictureThumbs } from "../../viewer/comments/pictures/view";
+import { LIBRARY_PICTURE_WORDS } from "../../viewer/comments/pictures/words";
 import { syncViewportVar } from "../../viewer/comments/viewport";
 import { AppLink } from "../AppLink";
 import {
@@ -84,6 +99,8 @@ type Outgoing = {
   text: string;
   to?: string;
   extra?: Partial<LibraryThreadSend>;
+  /** Optimistic local preview thumbnails while the send is in flight or failed locally. */
+  pictures?: { id: string; src: string; alt?: string }[];
   /** Highest server seq known when this send started (for matching GET-before-202 & abort reconciliation). */
   baseMaxSeq: number;
   /** Server entry id once POST /messages returned 202 (held until reflected in thread.entries). */
@@ -97,10 +114,18 @@ type Outgoing = {
 
 /** Match an outgoing item against a newly arrived server user entry (seq > baseMaxSeq). */
 function matchesServerEntry(
-  m: Pick<Outgoing, "text" | "to" | "baseMaxSeq">,
+  m: Pick<Outgoing, "text" | "to" | "baseMaxSeq" | "extra">,
   e: LibraryThreadEntry,
 ): boolean {
   if (e.role !== "user" || e.seq <= m.baseMaxSeq || e.body !== m.text) {
+    return false;
+  }
+  const expectedPicIds = m.extra?.pictures?.map((p) => p.pictureId) ?? [];
+  const actualPicIds = e.pictures?.map((p) => p.id) ?? [];
+  if (
+    expectedPicIds.length !== actualPicIds.length ||
+    expectedPicIds.some((id, i) => id !== actualPicIds[i])
+  ) {
     return false;
   }
   if (m.to) {
@@ -277,6 +302,12 @@ export function LibraryThreadAssistant({
   const blocked = !byok && credits.blocked;
 
   const [q, setQ] = useState("");
+  const pics = usePictureAttachments(
+    requestLibraryPictureUpload,
+    LIBRARY_PICTURE_WORDS,
+  );
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
   const [stopping, setStopping] = useState(false);
   const [retryInFlight, setRetryInFlight] = useState(false);
@@ -345,8 +376,12 @@ export function LibraryThreadAssistant({
   const allEntriesRef = useRef<LibraryThreadEntry[]>([]);
   const hadRetainedRef = useRef(false);
   const stalledRowRef = useRef<HTMLDivElement | null>(null);
-  const composerRef = useRef({ q: "", agentTo: null as string | null });
-  composerRef.current = { q, agentTo };
+  const composerRef = useRef({
+    q: "",
+    agentTo: null as string | null,
+    picCount: 0,
+  });
+  composerRef.current = { q, agentTo, picCount: pics.items.length };
 
   const clearSendTracking = useCallback((key: number) => {
     const timer = sendTimers.current.get(key);
@@ -457,10 +492,28 @@ export function LibraryThreadAssistant({
   const send = async (
     text: string,
     extra?: Partial<LibraryThreadSend>,
-    opts: { fromComposer?: boolean; retryKey?: number; isRetry?: boolean } = {},
+    opts: {
+      fromComposer?: boolean;
+      retryKey?: number;
+      isRetry?: boolean;
+      optimisticPictures?: { id: string; src: string; alt?: string }[];
+    } = {},
   ): Promise<void> => {
     const prompt = text.trim();
-    if (!prompt || blocked) return;
+    const fromComposer = opts.fromComposer ?? false;
+    const to =
+      extra?.to?.name ?? (fromComposer ? (agentTo ?? undefined) : undefined);
+    let attachedItems: Attached[] = [];
+    let pictureRefs = extra?.pictures;
+    let optimisticPictures = opts.optimisticPictures;
+    if (fromComposer) {
+      if (!pics.ready) return;
+      if (to && pics.items.length > 0) return;
+      if (!prompt && pics.refs.length === 0) return;
+    } else if (!prompt && !(pictureRefs && pictureRefs.length > 0)) {
+      return;
+    }
+    if (blocked) return;
     if (opts.isRetry) {
       if (retryInFlightRef.current || stopping || stopPromiseRef.current) {
         return;
@@ -468,10 +521,18 @@ export function LibraryThreadAssistant({
       retryInFlightRef.current = true;
       setRetryInFlight(true);
     }
-    const fromComposer = opts.fromComposer ?? false;
+    if (fromComposer && pics.items.length > 0) {
+      attachedItems = pics.take();
+      pictureRefs = attachedItems.flatMap((x) =>
+        x.status === "done" && x.pictureId ? [{ pictureId: x.pictureId }] : [],
+      );
+      optimisticPictures = attachedItems.flatMap((x) =>
+        x.status === "done" && x.pictureId
+          ? [{ id: x.pictureId, src: x.preview, alt: x.name }]
+          : [],
+      );
+    }
     const key = nextKey.current++;
-    const to =
-      extra?.to?.name ?? (fromComposer ? (agentTo ?? undefined) : undefined);
     const hasExplicitContext = extra !== undefined && "context" in extra;
     const ctxFolder = hasExplicitContext
       ? extra.context?.folderId
@@ -493,6 +554,7 @@ export function LibraryThreadAssistant({
     const storedExtra: Partial<LibraryThreadSend> = {
       ...extra,
       context,
+      ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
     };
     const baseMaxSeq = allEntriesRef.current.reduce(
       (max, e) => Math.max(max, e.seq),
@@ -505,12 +567,19 @@ export function LibraryThreadAssistant({
       ...(opts.retryKey !== undefined
         ? o.filter((m) => m.key !== opts.retryKey)
         : o),
-      { key, text: prompt, to, extra: storedExtra, baseMaxSeq },
+      {
+        key,
+        text: prompt,
+        to,
+        extra: storedExtra,
+        ...(optimisticPictures?.length ? { pictures: optimisticPictures } : {}),
+        baseMaxSeq,
+      },
     ]);
     if (fromComposer) {
       setQ("");
       setAgentTo(null);
-      composerRef.current = { q: "", agentTo: null };
+      composerRef.current = { q: "", agentTo: null, picCount: 0 };
     }
     setAnswer(null);
     setPicked(null);
@@ -535,6 +604,7 @@ export function LibraryThreadAssistant({
         {
           ...extra,
           prompt,
+          ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
           ...(context ? { context } : { context: undefined }),
           ...(to ? { to: { name: to } } : {}),
         },
@@ -594,7 +664,10 @@ export function LibraryThreadAssistant({
         // Best-effort stop & refresh in case the server actually accepted the timed-out POST.
         void runTrackedAutoStop((freshEntries) => {
           const matched = freshEntries.find((e) =>
-            matchesServerEntry({ text: prompt, to, baseMaxSeq }, e),
+            matchesServerEntry(
+              { text: prompt, to, baseMaxSeq, extra: storedExtra },
+              e,
+            ),
           );
           if (matched) {
             setOutgoing((o) => o.filter((m) => m.key !== key));
@@ -627,11 +700,19 @@ export function LibraryThreadAssistant({
           ? fallback
           : errorCopy(err, fallback);
       const untouched =
-        fromComposer && !composerRef.current.q && !composerRef.current.agentTo;
+        fromComposer &&
+        !composerRef.current.q &&
+        !composerRef.current.agentTo &&
+        composerRef.current.picCount === 0;
       if (untouched) {
         setQ(prompt);
         setAgentTo(to ?? null);
-        composerRef.current = { q: prompt, agentTo: to ?? null };
+        if (attachedItems.length > 0) pics.restore(attachedItems);
+        composerRef.current = {
+          q: prompt,
+          agentTo: to ?? null,
+          picCount: attachedItems.length,
+        };
         setOutgoing((o) => o.filter((m) => m.key !== key));
         setFailure(message);
       } else {
@@ -1605,9 +1686,38 @@ export function LibraryThreadAssistant({
     const sentShownOnReply =
       !!e.sentTo?.length &&
       all.some((r) => r.role === "assistant" && r.replyTo === e.seq);
+    const entryPics = (e.pictures ?? []).map((p) => ({
+      id: p.id,
+      src: libraryPictureUrl(p.id),
+      alt: p.alt,
+    }));
+    const imageOnly = entryPics.length > 0 && !e.body.trim();
+    const canRetryServerEntry = e.body.trim().length > 0;
     return (
       <>
-        <div className="oa-lib-bubble">{e.body}</div>
+        <div
+          className={`oa-lib-bubble${
+            imageOnly
+              ? " oa-lib-bubble-image-only"
+              : entryPics.length > 0
+                ? " oa-lib-bubble-with-pics"
+                : ""
+          }`}
+        >
+          {entryPics.length > 0 && (
+            <PictureThumbs
+              pics={entryPics}
+              who={{ name: "You", when: dayLabel(e.createdAt) }}
+            />
+          )}
+          {e.body.trim() ? (
+            entryPics.length > 0 ? (
+              <span className="oa-lib-bubble-text">{e.body}</span>
+            ) : (
+              e.body
+            )
+          ) : null}
+        </div>
         {!isStalled && !stopping && e.status === "delivered" && (
           <>
             <div className="oa-lib-receipt">
@@ -1660,23 +1770,25 @@ export function LibraryThreadAssistant({
             <span>
               This is taking longer than expected. Your message is kept.
             </span>
-            <button
-              type="button"
-              className="oa-lib-btn oa-lib-push"
-              disabled={busy || retryInFlight || stopping || isAutoStopping}
-              onClick={() => {
-                setStalledEntryId(null);
-                void send(
-                  e.body,
-                  sentContext.current.has(e.id)
-                    ? { context: sentContext.current.get(e.id) }
-                    : undefined,
-                  { isRetry: true },
-                );
-              }}
-            >
-              Retry
-            </button>
+            {canRetryServerEntry && (
+              <button
+                type="button"
+                className="oa-lib-btn oa-lib-push"
+                disabled={busy || retryInFlight || stopping || isAutoStopping}
+                onClick={() => {
+                  setStalledEntryId(null);
+                  void send(
+                    e.body,
+                    sentContext.current.has(e.id)
+                      ? { context: sentContext.current.get(e.id) }
+                      : undefined,
+                    { isRetry: true },
+                  );
+                }}
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
         {!sentShownOnReply &&
@@ -1697,22 +1809,24 @@ export function LibraryThreadAssistant({
           <div className="oa-lib-stopped">
             <Square aria-hidden="true" />
             <span>Stopped. Nothing was saved.</span>
-            <button
-              type="button"
-              className="oa-lib-btn oa-lib-push"
-              disabled={busy || retryInFlight || stopping || isAutoStopping}
-              onClick={() =>
-                void send(
-                  e.body,
-                  sentContext.current.has(e.id)
-                    ? { context: sentContext.current.get(e.id) }
-                    : undefined,
-                  { isRetry: true },
-                )
-              }
-            >
-              Try again
-            </button>
+            {canRetryServerEntry && (
+              <button
+                type="button"
+                className="oa-lib-btn oa-lib-push"
+                disabled={busy || retryInFlight || stopping || isAutoStopping}
+                onClick={() =>
+                  void send(
+                    e.body,
+                    sentContext.current.has(e.id)
+                      ? { context: sentContext.current.get(e.id) }
+                      : undefined,
+                    { isRetry: true },
+                  )
+                }
+              >
+                Try again
+              </button>
+            )}
           </div>
         )}
         {e.status === "failed" && (
@@ -1721,7 +1835,7 @@ export function LibraryThreadAssistant({
             <span>
               {e.error ?? "Assistant couldn’t finish. Your message is kept."}
             </span>
-            {isLast && (
+            {isLast && canRetryServerEntry && (
               <button
                 type="button"
                 className="oa-lib-btn oa-lib-push"
@@ -1806,10 +1920,35 @@ export function LibraryThreadAssistant({
       <Dialog.Portal>
         <Dialog.Overlay className="oa-lib-veil" />
         <Dialog.Content
-          className="oa-lib-panel oa-lib-thread"
+          className={`oa-lib-panel oa-lib-thread${dragging ? " is-drag" : ""}`}
           style={column}
           data-keyboard={keyboard || undefined}
           aria-describedby={undefined}
+          onDragEnter={(e) => {
+            if (!hasFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            dragDepth.current += 1;
+            setDragging(true);
+          }}
+          onDragOver={(e) => {
+            if (!hasFiles(e.dataTransfer)) return;
+            e.preventDefault();
+          }}
+          onDragLeave={() => {
+            if (dragDepth.current > 0) {
+              dragDepth.current -= 1;
+              if (dragDepth.current === 0) setDragging(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            dragDepth.current = 0;
+            setDragging(false);
+            const files = filesOf(e.dataTransfer);
+            if (files.length && !agentTo && !loadFailed) {
+              void pics.add(files);
+            }
+          }}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             (prompt.current ?? close.current)?.focus({ preventScroll: true });
@@ -1819,8 +1958,11 @@ export function LibraryThreadAssistant({
             pill.current?.focus({ preventScroll: true });
           }}
           onEscapeKeyDown={(e) => {
-            // Escape closes the model menu first.
-            if (document.querySelector(".oa-lib-panel .oa-ai-mp-menu"))
+            // Escape closes the model menu or picture lightbox first.
+            if (
+              document.querySelector(".oa-lib-panel .oa-ai-mp-menu") ||
+              document.querySelector("[data-lightbox]")
+            )
               e.preventDefault();
           }}
         >
@@ -1900,7 +2042,29 @@ export function LibraryThreadAssistant({
                   m.key === firstActiveOutgoingKey;
                 return (
                   <Fragment key={m.key}>
-                    <div className="oa-lib-bubble">{m.text}</div>
+                    <div
+                      className={`oa-lib-bubble${
+                        m.pictures?.length && !m.text
+                          ? " oa-lib-bubble-image-only"
+                          : m.pictures?.length
+                            ? " oa-lib-bubble-with-pics"
+                            : ""
+                      }`}
+                    >
+                      {m.pictures?.length ? (
+                        <PictureThumbs
+                          pics={m.pictures}
+                          who={{ name: "You", when: "Just now" }}
+                        />
+                      ) : null}
+                      {m.text ? (
+                        m.pictures?.length ? (
+                          <span className="oa-lib-bubble-text">{m.text}</span>
+                        ) : (
+                          m.text
+                        )
+                      ) : null}
+                    </div>
                     {m.to && (
                       <div className="oa-lib-receipt">
                         <Bot aria-hidden="true" />
@@ -1967,7 +2131,11 @@ export function LibraryThreadAssistant({
                                 ...m.extra,
                                 ...(m.to ? { to: { name: m.to } } : {}),
                               },
-                              { retryKey: m.key, isRetry: true },
+                              {
+                                retryKey: m.key,
+                                isRetry: true,
+                                optimisticPictures: m.pictures,
+                              },
                             )
                           }
                         >
@@ -2002,7 +2170,11 @@ export function LibraryThreadAssistant({
                                 ...m.extra,
                                 ...(m.to ? { to: { name: m.to } } : {}),
                               },
-                              { retryKey: m.key, isRetry: true },
+                              {
+                                retryKey: m.key,
+                                isRetry: true,
+                                optimisticPictures: m.pictures,
+                              },
                             )
                           }
                         >
@@ -2070,7 +2242,7 @@ export function LibraryThreadAssistant({
                   </button>
                 </div>
               )}
-              {empty && !q && !failure && (
+              {empty && !q && pics.items.length === 0 && !failure && (
                 <>
                   <button
                     type="button"
@@ -2128,7 +2300,7 @@ export function LibraryThreadAssistant({
               </div>
             )}
             <form
-              className="oa-lib-compose"
+              className={`oa-lib-compose${dragging ? " is-drag-active" : ""}`}
               onSubmit={(e) => {
                 e.preventDefault();
                 void send(q, undefined, { fromComposer: true });
@@ -2151,6 +2323,35 @@ export function LibraryThreadAssistant({
                   ))}
                 </div>
               )}
+              {pics.items.length > 0 && (
+                <div className="oa-lib-pic-strip">
+                  <AttachedThumbs d={pics} disabled={loadFailed} />
+                  <UploadStatus d={pics} />
+                </div>
+              )}
+              {(pics.notes.length > 0 ||
+                pics.failed > 0 ||
+                pics.items.length >= PICTURES_MAX ||
+                (!!agentTo && pics.items.length > 0)) && (
+                <div className="oa-lib-pic-notes">
+                  <PictureNotes
+                    d={pics}
+                    needWords={false}
+                    tooManyWord={LIBRARY_PICTURE_WORDS.tooMany}
+                    maxNote={
+                      pics.items.length >= PICTURES_MAX &&
+                      !pics.notes.includes(LIBRARY_PICTURE_WORDS.tooMany)
+                        ? LIBRARY_PICTURE_WORDS.atMax
+                        : undefined
+                    }
+                    extraMutedNote={
+                      agentTo && pics.items.length > 0
+                        ? LIBRARY_PICTURE_WORDS.agentBlocked
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
               <textarea
                 ref={prompt}
                 aria-label="Message @Assistant"
@@ -2169,6 +2370,13 @@ export function LibraryThreadAssistant({
                   setQ(e.target.value);
                   syncViewportVar();
                 }}
+                onPaste={(e) => {
+                  const files = filesOf(e.clipboardData);
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    if (!agentTo && !loadFailed) void pics.add(files);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
@@ -2177,6 +2385,27 @@ export function LibraryThreadAssistant({
                 }}
               />
               <footer>
+                <AttachButton
+                  d={pics}
+                  disabled={
+                    loadFailed || pics.items.length >= PICTURES_MAX || !!agentTo
+                  }
+                  title={
+                    agentTo
+                      ? LIBRARY_PICTURE_WORDS.agentBlockedTitle
+                      : pics.items.length >= PICTURES_MAX
+                        ? LIBRARY_PICTURE_WORDS.atMaxTitle
+                        : LIBRARY_PICTURE_WORDS.add
+                  }
+                />
+                {pics.items.length > 0 && (
+                  <span
+                    className={`oa-lib-pic-count${pics.items.length >= PICTURES_MAX ? " is-max" : ""}`}
+                    data-library-pic-count=""
+                  >
+                    {pics.items.length}/{PICTURES_MAX}
+                  </span>
+                )}
                 {byok ? (
                   <span
                     className="oa-byok-composer-cue"
@@ -2211,7 +2440,13 @@ export function LibraryThreadAssistant({
                 <button
                   type="submit"
                   className={`oa-lib-btn oa-lib-solid${canStop ? "" : " oa-lib-push"}`}
-                  disabled={!q.trim() || blocked || loadFailed}
+                  disabled={
+                    (!q.trim() && (pics.refs.length === 0 || !!agentTo)) ||
+                    !pics.ready ||
+                    (!!agentTo && pics.items.length > 0) ||
+                    blocked ||
+                    loadFailed
+                  }
                 >
                   Send
                   <ArrowUp aria-hidden="true" />
@@ -2219,6 +2454,37 @@ export function LibraryThreadAssistant({
               </footer>
             </form>
           </div>
+          {dragging && (
+            <div
+              className="oa-lib-drop-overlay"
+              data-drop-target=""
+              aria-hidden="true"
+            >
+              <div className="oa-lib-drop-icon">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="22"
+                  height="22"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="5" width="18" height="14" rx="2" />
+                  <circle cx="9" cy="10" r="1.6" />
+                  <path d="M4 18l5-5 4 4 3-3 4 4" />
+                </svg>
+              </div>
+              <div className="oa-lib-drop-title">
+                {LIBRARY_PICTURE_WORDS.drop}
+              </div>
+              <div className="oa-lib-drop-sub">
+                {LIBRARY_PICTURE_WORDS.dropSub}
+              </div>
+            </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

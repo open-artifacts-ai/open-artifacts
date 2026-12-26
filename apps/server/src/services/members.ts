@@ -61,6 +61,7 @@ import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
+  deleteLibraryThreadPictures,
   drainRecallDeletes,
   ERASE_ASK_FOLLOWS_SQL,
   ERASE_USER_WORDS_SQL,
@@ -1335,8 +1336,9 @@ const ERASE_WIPES = [
   `delete from connector_handoffs where user_id = ?1`,
   `delete from ai_turn_admissions where user_id = ?1`,
   `delete from assistant_prefs where user_id = ?1`,
-  // #5948: their Library conversation, summary, drafts and reply addresses
+  // #5948/#6022: their Library conversation, pictures, summary, drafts and reply addresses
   // (whatever the flag says now).
+  `delete from assistant_thread_pictures where user_id = ?1`,
   `delete from assistant_thread_sends where user_id = ?1`,
   `delete from assistant_thread_messages where user_id = ?1`,
   `delete from assistant_threads where user_id = ?1`,
@@ -1482,6 +1484,7 @@ export async function eraseMember(
       "Erasing this account isn't finished. Erase again to continue.",
     );
   await checkNothingLeft(env, id);
+  await deleteLibraryThreadPictures(env, id);
   await eraseConnectors();
   const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
   const out = await env.DB.batch([

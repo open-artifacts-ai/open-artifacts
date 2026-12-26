@@ -23,6 +23,7 @@ import {
   embedUserWords,
   indexLibrary,
   reconcileUserWords,
+  sweepLibraryPictures,
   sweepSupersededInlineEditKeys,
 } from "./page-reads/index.js";
 import { socketIndexStub } from "./runtime/presence.js";
@@ -440,6 +441,7 @@ function daily(
       sweepUploads(env, now),
       sweepSupersededInlineEditKeys(env, now),
       sweepPictures(env, now),
+      sweepLibraryPictures(env, now),
       sweepSystemAsks(env, now),
       sweepInboxLater(env, now),
       sweepEmailEvents(env, now),

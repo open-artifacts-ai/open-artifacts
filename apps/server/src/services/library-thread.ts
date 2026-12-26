@@ -45,6 +45,7 @@ export type EntryMeta = {
   drafted?: boolean;
   closestPageId?: string;
   searchTerm?: string;
+  pictureCount?: number;
 };
 
 export type EntryRow = {
@@ -271,6 +272,7 @@ export async function expireStaleRun(env: Env, userId: string) {
 export async function eraseThread(env: Env, userId: string) {
   await env.DB.batch(
     [
+      "delete from assistant_thread_pictures where user_id = ?",
       "delete from assistant_thread_sends where user_id = ?",
       "delete from assistant_thread_messages where user_id = ?",
       "delete from assistant_threads where user_id = ?",

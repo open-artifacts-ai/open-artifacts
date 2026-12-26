@@ -3,6 +3,7 @@
 // OA Product's and OA Design's (screens v7, tab 1 and "Attaching"), word for
 // word. #3007: a picked picture is downscaled in the browser only when it is
 // past the limits (see shrink.ts); metadata is the server's job either way.
+import type { CommentPictureReserve, CommentPictureReserved } from "@oa/shared";
 import { TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -33,8 +34,20 @@ export type Attached = {
 let seq = 0;
 const megabytes = (b: number) => Math.round(b / (1024 * 1024));
 
-/** The comment box's pictures: what is attached, and the notes to show. */
-export function usePictureDrawer(artifactId: string) {
+type AttachmentWords = {
+  notPicture: string;
+  tooMany: string;
+  heic: string;
+  tooBig: (name: string, mb: number) => string;
+};
+
+/** Shared picture attachment drawer state for comment and Library composers. */
+export function usePictureAttachments(
+  uploadRequest: (
+    meta: CommentPictureReserve,
+  ) => Promise<CommentPictureReserved>,
+  words: AttachmentWords = PICTURE_WORDS,
+) {
   const [items, setItems] = useState<Attached[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const live = useRef(new Map<string, AbortController>());
@@ -74,7 +87,7 @@ export function usePictureDrawer(artifactId: string) {
           bytes: blob.size,
           sha256: await sha256(blob),
         };
-        const up = await requestUpload(artifactId, meta);
+        const up = await uploadRequest(meta);
         await putBytes(
           up.url,
           blob,
@@ -91,13 +104,13 @@ export function usePictureDrawer(artifactId: string) {
           reason?: string;
         };
         if (err.code === "too_large") {
-          refuse(key, PICTURE_WORDS.tooBig(name, megabytes(blob.size)));
+          refuse(key, words.tooBig(name, megabytes(blob.size)));
           return;
         }
         // The server's own refusal of a kind (HEIC, or not a picture).
         if (err.code === "unsupported_format") {
           const heic = (err.reason ?? err.details?.reason) === "heic";
-          refuse(key, heic ? PICTURE_WORDS.heic : PICTURE_WORDS.notPicture);
+          refuse(key, heic ? words.heic : words.notPicture);
           return;
         }
         patch(key, { status: "failed" });
@@ -105,14 +118,14 @@ export function usePictureDrawer(artifactId: string) {
         live.current.delete(key);
       }
     },
-    [artifactId, patch, refuse],
+    [uploadRequest, patch, refuse, words],
   );
 
   const add = useCallback(
     async (files: Iterable<File>) => {
       const next: string[] = [];
-      const unsupported = PICTURE_WORDS.notPicture;
-      const tooMany = PICTURE_WORDS.tooMany;
+      const unsupported = words.notPicture;
+      const tooMany = words.tooMany;
       let room = PICTURES_MAX - count.current;
       for (const f of files) {
         // OA Product: never ignored silently.
@@ -141,7 +154,7 @@ export function usePictureDrawer(artifactId: string) {
             if (isHeic(f)) {
               const jpeg = await decodePictureHeic(f);
               if (!jpeg) {
-                refuse(key, PICTURE_WORDS.heic);
+                refuse(key, words.heic);
                 return;
               }
               file = jpeg;
@@ -156,7 +169,7 @@ export function usePictureDrawer(artifactId: string) {
           if (s.blob.size > PICTURE_BYTES_MAX) {
             refuse(
               key,
-              PICTURE_WORDS.tooBig(f.name || "Picture", megabytes(s.blob.size)),
+              words.tooBig(f.name || "Picture", megabytes(s.blob.size)),
             );
             return;
           }
@@ -166,7 +179,7 @@ export function usePictureDrawer(artifactId: string) {
       }
       setNotes(next);
     },
-    [upload, patch, refuse],
+    [upload, patch, refuse, words],
   );
 
   const remove = (key: string) => {
@@ -180,7 +193,7 @@ export function usePictureDrawer(artifactId: string) {
   };
   const retry = () => {
     for (const x of items)
-      if (x.status === "failed" && x.blob) void upload(x.key, x.blob);
+      if (x.status === "failed" && x.blob) void upload(x.key, x.blob, x.name);
   };
   /** After a post: the box starts empty. Returns what was attached, to restore on failure. */
   const take = () => {
@@ -210,7 +223,16 @@ export function usePictureDrawer(artifactId: string) {
     ready: uploading === 0 && failed === 0,
   };
 }
-export type PictureDrawer = ReturnType<typeof usePictureDrawer>;
+
+/** The comment box's pictures: what is attached, and the notes to show. */
+export function usePictureDrawer(artifactId: string) {
+  const uploadReq = useCallback(
+    (meta: CommentPictureReserve) => requestUpload(artifactId, meta),
+    [artifactId],
+  );
+  return usePictureAttachments(uploadReq, PICTURE_WORDS);
+}
+export type PictureDrawer = ReturnType<typeof usePictureAttachments>;
 
 /** The files in a paste or a drop (the drawer refuses what isn't a picture). */
 export const filesOf = (dt: DataTransfer | null): File[] =>
@@ -298,17 +320,30 @@ export function AttachedThumbs({ d, disabled }: DrawerProps) {
 export function PictureNotes({
   d,
   needWords,
+  tooManyWord = PICTURE_WORDS.tooMany,
+  maxNote,
+  extraMutedNote,
 }: DrawerProps & {
   needWords: boolean;
+  tooManyWord?: string;
+  maxNote?: string;
+  extraMutedNote?: string;
 }) {
-  if (d.notes.length === 0 && d.failed === 0 && !needWords) return null;
+  if (
+    d.notes.length === 0 &&
+    d.failed === 0 &&
+    !needWords &&
+    !maxNote &&
+    !extraMutedNote
+  )
+    return null;
   return (
     <div className="flex flex-col gap-1.5" aria-live="polite">
       {d.notes.map((n) => (
         <p
           key={n}
           className={`m-0 rounded-md px-2.5 py-1.5 ${TXT} ${
-            n === PICTURE_WORDS.tooMany
+            n === tooManyWord
               ? "bg-muted text-foreground"
               : "bg-[var(--oa-danger-soft)] text-destructive"
           }`}
@@ -317,6 +352,22 @@ export function PictureNotes({
           {n}
         </p>
       ))}
+      {maxNote && (
+        <p
+          className={`m-0 rounded-md bg-muted px-2.5 py-1.5 text-foreground ${TXT}`}
+          data-picture-note=""
+        >
+          {maxNote}
+        </p>
+      )}
+      {extraMutedNote && (
+        <p
+          className={`m-0 rounded-md bg-muted px-2.5 py-1.5 text-foreground ${TXT}`}
+          data-picture-note=""
+        >
+          {extraMutedNote}
+        </p>
+      )}
       {d.failed > 0 && (
         <p
           className={`m-0 rounded-md bg-[var(--oa-danger-soft)] px-2.5 py-1.5 text-destructive ${TXT}`}
@@ -346,18 +397,22 @@ export function PictureNotes({
 }
 
 /** The picture button: opens the system chooser (photo library, camera or files on a phone). */
-export function AttachButton({ d, disabled }: DrawerProps) {
+export function AttachButton({
+  d,
+  disabled,
+  title = PICTURE_WORDS.add,
+}: DrawerProps & { title?: string }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
       <button
         type="button"
         aria-label={PICTURE_WORDS.add}
-        title={PICTURE_WORDS.add}
+        title={title}
         data-attach-picture=""
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[601px]:before:absolute max-[601px]:before:-inset-[7px] max-[601px]:relative"
+        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:border-[var(--oa-border-strong)] hover:bg-[var(--oa-surface-2)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 max-[601px]:before:absolute max-[601px]:before:-inset-[7px] max-[601px]:relative"
       >
         <svg
           viewBox="0 0 24 24"

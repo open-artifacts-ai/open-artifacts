@@ -1,0 +1,10 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (library-thread-pictures.6022.test.ts, migration-0148.test.ts, authz.surface-matrix.test.ts) cover flag-off 404, self-hosted and HOSTED=1 upload/attach 1-4 pictures, MIME/magic-byte/size/cross-user rejections, image-only sends, multimodal TurnImages model delivery, reload persistence, and Erase history DB + R2 cleanup.",
+  "changes": [
+    "add migrations 0148_assistant_thread_pictures.sql",
+    "add routes GET /api/v1/assistant/thread/pictures/:pictureId",
+    "add routes POST /api/v1/assistant/thread/pictures",
+    "add routes PUT /api/v1/assistant/thread/pictures/:pictureId"
+  ]
+}

@@ -149,9 +149,14 @@ const SESSION_PATHS = [
 const SIGNED_UPLOAD = /^\/api\/v1\/uploads\/[^/]+$/;
 // PUT R.commentPicture(id, pictureId) likewise (#2508): the reservation's signature.
 const SIGNED_PICTURE = /^\/api\/v1\/artifacts\/[^/]+\/pictures\/[^/]+$/;
+// PUT R.assistantThreadPicture(pictureId) likewise (#6022): the reservation's signature.
+const SIGNED_LIBRARY_PICTURE =
+  /^\/api\/v1\/assistant\/thread\/pictures\/[^/]+$/;
 const isSignedUpload = (c: Context<AppEnv>) =>
   c.req.method === "PUT" &&
-  (SIGNED_UPLOAD.test(c.req.path) || SIGNED_PICTURE.test(c.req.path));
+  (SIGNED_UPLOAD.test(c.req.path) ||
+    SIGNED_PICTURE.test(c.req.path) ||
+    SIGNED_LIBRARY_PICTURE.test(c.req.path));
 const unlessSigned =
   (mw: MiddlewareHandler<AppEnv>): MiddlewareHandler<AppEnv> =>
   (c, next) =>

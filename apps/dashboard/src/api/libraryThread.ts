@@ -1,4 +1,6 @@
 import {
+  type CommentPictureReserve,
+  CommentPictureReservedSchema,
   type LibraryThread,
   type LibraryThreadPromote,
   LibraryThreadSchema,
@@ -88,3 +90,11 @@ export const eraseThread = () =>
   api.send("DELETE", R.assistantThread, undefined, Ok);
 export const readThreadUpTo = (seq: number) =>
   api.send("POST", R.assistantThreadRead, { seq }, Ok);
+export const requestLibraryPictureUpload = (meta: CommentPictureReserve) =>
+  api.send(
+    "POST",
+    R.assistantThreadPictures,
+    meta,
+    CommentPictureReservedSchema,
+  );
+export const libraryPictureUrl = R.assistantThreadPicture;
