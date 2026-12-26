@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.665.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.665.1...v0.665.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bus:** record per-call Codex link verdicts across metadata and no-daemon paths ([#3325](https://github.com/open-artifacts-ai/open-artifacts/issues/3325)) ([#5945](https://github.com/open-artifacts-ai/open-artifacts/issues/5945)) ([446a89a](https://github.com/open-artifacts-ai/open-artifacts/commit/446a89ad931407c769113db328b571bce8e7ffd9))
+* **mcp:** preserve negotiated 2025-03-26 protocol fallback without version header ([#3521](https://github.com/open-artifacts-ai/open-artifacts/issues/3521)) ([#5941](https://github.com/open-artifacts-ai/open-artifacts/issues/5941)) ([c22b669](https://github.com/open-artifacts-ai/open-artifacts/commit/c22b669d0e44092573cffbe55c087237a9bca15c))
+
 ## [0.665.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.665.0...v0.665.1) (2026-12-25)
 
 
