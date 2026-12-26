@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.679.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.3...v0.679.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* **e2e:** handle onboarding.desktop_first in staging joins spec ([#6007](https://github.com/open-artifacts-ai/open-artifacts/issues/6007)) ([d32b007](https://github.com/open-artifacts-ai/open-artifacts/commit/d32b007d0b020866a51da36f9d8ea1b033bc8a97))
+
 ## [0.679.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.2...v0.679.3) (2026-12-26)
 
 
