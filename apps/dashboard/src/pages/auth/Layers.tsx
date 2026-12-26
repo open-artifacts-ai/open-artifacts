@@ -213,7 +213,11 @@ function Agent({
 
 function Picture() {
   return (
-    <svg viewBox="0 0 752 640" aria-hidden="true">
+    <svg
+      viewBox="0 0 752 640"
+      preserveAspectRatio="xMidYMin meet"
+      aria-hidden="true"
+    >
       <g className="pf">
         {[-236, 236].map((d) => (
           <path

@@ -1,5 +1,5 @@
 /* The sign-in screens, v10 look (#5959). Ported from the design of record
-   (dq3Yp4PywsnN2wrB v5); everything is scoped to .oa-auth. */
+   (dq3Yp4PywsnN2wrB v7); everything is scoped to .oa-auth. */
 .oa-auth {
   --page: #fff;
   --matte: #eef0f3;
@@ -378,7 +378,8 @@
 .oa-auth .nt.warn svg {
   color: var(--warn);
 }
-.oa-auth .nt + .stack {
+.oa-auth .nt + .stack,
+.oa-auth .nt + form > .stack:first-child {
   margin-top: 16px;
 }
 .oa-auth .slot:not(:empty) {
@@ -856,7 +857,7 @@
   stroke-width: 2;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   .oa-auth {
     --r: 18px;
   }
@@ -949,7 +950,8 @@
   .oa-auth .entry .body,
   .oa-auth .entry.tall .body {
     padding-top: 32px;
-    max-width: none;
+    max-width: 480px;
+    margin: 0 auto;
   }
   .oa-auth h1 {
     font-size: 33px;
@@ -968,6 +970,23 @@
   }
   .oa-auth .foot .host {
     padding: 6px 0;
+  }
+}
+@media (max-width: 389px) {
+  .oa-auth .tag {
+    font-size: 15px;
+    max-width: 176px;
+  }
+}
+@media (max-width: 359px) {
+  .oa-auth .scene,
+  .oa-auth .hold0,
+  .oa-auth .hold0.txt {
+    display: none;
+  }
+  .oa-auth .tag {
+    font-size: 18px;
+    max-width: 15em;
   }
 }
 @media (prefers-reduced-motion: reduce) {

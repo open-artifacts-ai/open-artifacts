@@ -15,18 +15,20 @@ export function NoAccess() {
   const navigate = useNavigate();
   const providers = useAuthProviders();
   // Hosted direct mode never lands here: every refusal is /sign-in?error=.
-  const hosted = providers.data?.mode === "direct";
+  const direct = providers.data?.mode === "direct";
+  // For the footer: unknown until the server says.
+  const hosted = providers.data ? (providers.data.hosted ?? false) : null;
   useEffect(() => {
-    if (!hosted) return;
+    if (!direct) return;
     void navigate({
       to: SIGN_IN_PAGE as string,
       search: { error: "no_access" },
       replace: true,
     });
-  }, [hosted, navigate]);
-  if (hosted) return null;
+  }, [direct, navigate]);
+  if (direct) return null;
   return (
-    <QuietShell hosted={null}>
+    <QuietShell hosted={hosted}>
       <h1>You're logged in, but there's nothing here for you yet</h1>
       <p className="lead">
         This account isn't a member of this workspace, and no artifacts have

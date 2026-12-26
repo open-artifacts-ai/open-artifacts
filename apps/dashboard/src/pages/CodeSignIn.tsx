@@ -187,6 +187,8 @@ export function CodeSignIn({
 
   useEffect(() => {
     onStep?.(pending ? "code" : "email");
+    // Gone with the step still "code" would leave the page's heading hidden.
+    return () => onStep?.("email");
   }, [pending, onStep]);
 
   // The resend countdown the server set on the last request.
@@ -374,7 +376,8 @@ export function CodeSignIn({
   };
 
   // One slot per request step (the widget remounts with each step, a fresh token each time).
-  const slot = (
+  // Absent when empty, so a note above keeps its 16px to the button (.nt + .stack).
+  const slot = (turnstileSiteKey || slotError) && (
     <div className="slot">
       {turnstileSiteKey && (
         <Turnstile ref={widget} siteKey={turnstileSiteKey} onToken={setToken} />

@@ -10,7 +10,7 @@ import "./auth.css";
  */
 function Footer({ hosted }: { hosted: boolean | null }) {
   const link = (href: string, label: string) => (
-    <a href={href} target="_blank" rel="noopener">
+    <a href={href} target="_blank" rel="noopener noreferrer">
       {label}
     </a>
   );
