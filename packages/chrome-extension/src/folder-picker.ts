@@ -1,4 +1,8 @@
-import { formatUserError, sanitizeCommitMessage } from "./lib/api-client.ts";
+import {
+  formatUserError,
+  OaApiError,
+  sanitizeCommitMessage,
+} from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
 import { STORAGE_KEYS } from "./lib/constants.ts";
 import {
@@ -39,7 +43,27 @@ let cachedHostPermission = false;
 let pendingPermissionPromise: Promise<boolean> | null = null;
 let pendingPickWorkspace: { id: string; url: string } | null = null;
 let lastPublishedUrl: string | null = null;
+let rejectedAuthKey: string | null = null;
 let isBusy = false;
+
+function isUnauthorizedError(err: unknown): boolean {
+  return (
+    err instanceof OaApiError &&
+    (err.kind === "unauthorized" || err.status === 401)
+  );
+}
+
+function workspaceAuthKey(instance: InstanceConfig): string {
+  const auth = instance.auth;
+  return [
+    instance.id,
+    instance.url,
+    auth?.kind ?? "",
+    auth?.accessToken ?? "",
+    auth?.refreshToken ?? "",
+    auth?.expiresAt ?? "",
+  ].join("::");
+}
 
 function isExpiredOAuth(instance: InstanceConfig): boolean {
   return (
@@ -100,6 +124,7 @@ async function init(): Promise<void> {
   const instance = await getActiveInstance();
   cachedInstance = instance;
   if (!instance) {
+    rejectedAuthKey = null;
     hasSignedInInstance = false;
     instanceEl.textContent =
       "Turn a folder of web files into one private page.";
@@ -112,6 +137,7 @@ async function init(): Promise<void> {
   }
   instanceEl.textContent = `Turn a folder of web files into one private page in ${instance.label}.`;
   if (!instance.auth?.accessToken || isExpiredOAuth(instance)) {
+    rejectedAuthKey = null;
     hasSignedInInstance = false;
     setStatus(
       `Sign in to ${instance.label} in Extension settings before you publish.`,
@@ -120,6 +146,16 @@ async function init(): Promise<void> {
     setActionMode("blocked");
     return;
   }
+  if (
+    rejectedAuthKey !== null &&
+    workspaceAuthKey(instance) === rejectedAuthKey
+  ) {
+    hasSignedInInstance = false;
+    setStatus("Your session expired. Sign in again to keep saving.", "error");
+    setActionMode("blocked");
+    return;
+  }
+  rejectedAuthKey = null;
   hasSignedInInstance = true;
   cachedHostPermission = await hasInstanceOriginPermission(instance.url);
   if (!lastPublishedUrl) {
@@ -128,12 +164,52 @@ async function init(): Promise<void> {
   }
 }
 
+interface FailedUploadContext {
+  id: string;
+  url: string;
+  usedAuthKey: string;
+}
+
+async function handleUnauthorizedError(
+  err: unknown,
+  failed: FailedUploadContext | null,
+): Promise<void> {
+  const latest = await getActiveInstance();
+  if (
+    !failed ||
+    !latest ||
+    latest.id !== failed.id ||
+    latest.url !== failed.url ||
+    !latest.auth?.accessToken ||
+    isExpiredOAuth(latest) ||
+    workspaceAuthKey(latest) !== failed.usedAuthKey
+  ) {
+    rejectedAuthKey = null;
+    setBusy(false);
+    lastPublishedUrl = null;
+    await init();
+    return;
+  }
+  cachedInstance = latest;
+  hasSignedInInstance = false;
+  rejectedAuthKey = failed.usedAuthKey;
+  setBusy(false);
+  setStatus(
+    formatUserError(err, {
+      workspaceUrl: latest.url,
+    }),
+    "error",
+  );
+  setActionMode("blocked");
+}
+
 async function uploadFolderBundle(params: {
   instance: InstanceConfig;
   folderName: string;
   bundle: ValidatedFolderBundle;
+  onAuthKey?: (authKey: string) => void;
 }): Promise<void> {
-  const { instance, folderName, bundle } = params;
+  const { instance, folderName, bundle, onAuthKey } = params;
   const title =
     titleInput.value.trim() || folderName || "Local Folder Artifact";
   const folderId = resolveDefaultCaptureFolderId(
@@ -154,7 +230,11 @@ async function uploadFolderBundle(params: {
     "info",
   );
 
-  const client = await getValidAuthClient(instance);
+  const client = await getValidAuthClient(instance, {
+    onAuthResolved: (resolvedAuth) => {
+      onAuthKey?.(workspaceAuthKey({ ...instance, auth: resolvedAuth }));
+    },
+  });
   const result = await client.saveCapture({
     title,
     format: bundle.format,
@@ -292,6 +372,7 @@ pickBtn.addEventListener("click", () => {
   }
 
   void (async () => {
+    let uploadContext: FailedUploadContext | null = null;
     try {
       const granted = await permissionPromise;
       if (!granted) {
@@ -334,12 +415,26 @@ pickBtn.addEventListener("click", () => {
       if (!verifiedInstance) {
         return;
       }
+      uploadContext = {
+        id: verifiedInstance.id,
+        url: verifiedInstance.url,
+        usedAuthKey: workspaceAuthKey(verifiedInstance),
+      };
       await uploadFolderBundle({
         instance: verifiedInstance,
         folderName: dirHandle.name,
         bundle,
+        onAuthKey: (authKey) => {
+          if (uploadContext) {
+            uploadContext.usedAuthKey = authKey;
+          }
+        },
       });
     } catch (err) {
+      if (isUnauthorizedError(err)) {
+        await handleUnauthorizedError(err, uploadContext);
+        return;
+      }
       setBusy(false);
       if (err instanceof DOMException && err.name === "AbortError") {
         setStatus("Folder selection cancelled.", "info");
@@ -377,6 +472,7 @@ folderInput.addEventListener("change", () => {
         : null);
     pendingPermissionPromise = null;
     pendingPickWorkspace = null;
+    let uploadContext: FailedUploadContext | null = null;
     try {
       const files = folderInput.files;
       if (!files || files.length === 0) {
@@ -417,12 +513,26 @@ folderInput.addEventListener("change", () => {
       if (!verifiedInstance) {
         return;
       }
+      uploadContext = {
+        id: verifiedInstance.id,
+        url: verifiedInstance.url,
+        usedAuthKey: workspaceAuthKey(verifiedInstance),
+      };
       await uploadFolderBundle({
         instance: verifiedInstance,
         folderName,
         bundle,
+        onAuthKey: (authKey) => {
+          if (uploadContext) {
+            uploadContext.usedAuthKey = authKey;
+          }
+        },
       });
     } catch (err) {
+      if (isUnauthorizedError(err)) {
+        await handleUnauthorizedError(err, uploadContext);
+        return;
+      }
       setBusy(false);
       setStatus(
         formatUserError(err, { workspaceUrl: expectedWorkspace?.url }),

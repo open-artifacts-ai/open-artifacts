@@ -66,6 +66,13 @@
   font-size: 11px;
   color: var(--oa-text-muted);
 }
+.oa-lib-receipt .oa-lib-spin {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-color: var(--oa-border-strong);
+  border-top-color: var(--oa-accent-fg);
+}
 .oa-lib-thread
   .oa-lib-trail
   :is(.oa-lib-gone, .oa-lib-away, .oa-lib-did, .oa-lib-receipt)

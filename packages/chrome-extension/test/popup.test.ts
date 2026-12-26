@@ -580,7 +580,7 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     expect(document.getElementById("view-form")?.hidden).toBe(false);
     expect(document.getElementById("error-banner")?.hidden).toBe(false);
     expect(document.getElementById("error-banner")?.textContent).toMatch(
-      /Allow site access when prompted or in Extension Options/i,
+      /Allow site access when prompted or in Extension settings/i,
     );
   });
 
@@ -644,5 +644,38 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
       STORAGE_KEYS.lastCaptureError,
     );
     expect(remaining[STORAGE_KEYS.lastCaptureError]).toBeUndefined();
+  });
+
+  it("uses Extension settings and workspace copy when no workspace is configured", async () => {
+    setupChromeMock({ instances: [], activeInstanceId: "" });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    expect(document.getElementById("view-signed-out")?.hidden).toBe(false);
+    const copy = document.getElementById("signed-out-copy")?.textContent ?? "";
+    expect(copy).toBe(
+      "Connect an Open Artifacts workspace in Extension settings to start saving captures.",
+    );
+    expect(copy).not.toMatch(/Extension Options|\binstance\b|—/i);
+  });
+
+  it("uses Extension settings copy when folder loading hits missing host permission", async () => {
+    setupChromeMock({});
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    vi.spyOn(chrome.permissions, "contains").mockResolvedValue(false);
+
+    await import("../src/popup.ts");
+    await flushUi();
+
+    const banner = document.getElementById("error-banner");
+    expect(banner?.hidden).toBe(false);
+    expect(banner?.textContent).toBe(
+      "Site access for oa.example.com is not granted yet. Click Save to grant access, or allow it in Extension settings.",
+    );
+    expect(banner?.textContent).not.toMatch(
+      /Extension Options|\binstance\b|—/i,
+    );
   });
 });

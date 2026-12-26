@@ -4,15 +4,15 @@ import UniformTypeIdentifiers
 import OpenArtifactsCore
 
 /// The Share Extension's entry point: reads the shared item, applies the shared
-/// per-device appearance preference (#4657 / #5493), and hosts the SwiftUI sheet.
+/// per-device appearance preference (#4657 / #5493), and hosts the SwiftUI sheet
+/// inside the system-sized share sheet container with content pinned at the top
+/// (#6010, Design tall-sheet fallback in #5990#issuecomment-8095242873).
 final class ShareViewController: UIViewController {
-  private static let fitDetentIdentifier = UISheetPresentationController.Detent.Identifier("oa.share.fit")
-
   private let appearance = AppearanceStore()
   private weak var hostingController: UIViewController?
   private var shareModel: ShareModel?
   private var loadTask: Task<Void, Never>?
-  private var fittedHeight: CGFloat = 0
+  private var isClosing = false
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -20,18 +20,12 @@ final class ShareViewController: UIViewController {
     syncAppearance()
 
     let model = ShareModel(close: { [weak self] in
-      self?.loadTask?.cancel()
-      self?.loadTask = nil
-      self?.shareModel?.cancelPendingWork()
-      self?.extensionContext?.completeRequest(returningItems: nil)
+      self?.closeExtension()
     })
     shareModel = model
     let host = UIHostingController(rootView: ShareExtensionRoot(
       model: model,
-      appearance: appearance,
-      onContentHeightChange: { [weak self] height in
-        self?.updateSheetHeight(height)
-      }
+      appearance: appearance
     ))
     host.view.backgroundColor = .clear
     host.overrideUserInterfaceStyle = appearance.selection.userInterfaceStyle
@@ -63,44 +57,12 @@ final class ShareViewController: UIViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     syncAppearance()
-    applySheetDetents(animated: false)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     if isBeingDismissed || isMovingFromParent {
-      loadTask?.cancel()
-      loadTask = nil
-      shareModel?.cancelPendingWork()
-    }
-  }
-
-  private func updateSheetHeight(_ height: CGFloat) {
-    let clamped = ceil(max(180, height))
-    guard abs(clamped - fittedHeight) > 1 else { return }
-    fittedHeight = clamped
-    let width = view.bounds.width > 0 ? view.bounds.width : 390
-    preferredContentSize = CGSize(width: width, height: clamped)
-    applySheetDetents(animated: view.window != nil)
-  }
-
-  private func applySheetDetents(animated: Bool) {
-    guard let sheet = sheetPresentationController ?? navigationController?.sheetPresentationController else { return }
-    let fitDetent = UISheetPresentationController.Detent.custom(identifier: Self.fitDetentIdentifier) { [weak self] context in
-      let target = self?.fittedHeight ?? 0
-      guard target > 0 else { return min(context.maximumDetentValue, 420) }
-      return min(context.maximumDetentValue, max(180, target))
-    }
-    let update = {
-      sheet.detents = [fitDetent, .large()]
-      sheet.selectedDetentIdentifier = Self.fitDetentIdentifier
-      sheet.prefersGrabberVisible = false
-      sheet.prefersScrollingExpandsWhenScrolledToEdge = true
-    }
-    if animated {
-      sheet.animateChanges(update)
-    } else {
-      update()
+      cancelPendingWork()
     }
   }
 
@@ -110,15 +72,27 @@ final class ShareViewController: UIViewController {
     overrideUserInterfaceStyle = style
     hostingController?.overrideUserInterfaceStyle = style
   }
+
+  private func cancelPendingWork() {
+    loadTask?.cancel()
+    loadTask = nil
+    shareModel?.cancelPendingWork()
+  }
+
+  private func closeExtension() {
+    guard !isClosing else { return }
+    isClosing = true
+    cancelPendingWork()
+    extensionContext?.completeRequest(returningItems: nil)
+  }
 }
 
 private struct ShareExtensionRoot: View {
   let model: ShareModel
   @State var appearance: AppearanceStore
-  let onContentHeightChange: @MainActor (CGFloat) -> Void
 
   var body: some View {
-    ShareSheetView(model: model, onContentHeightChange: onContentHeightChange)
+    ShareSheetView(model: model)
       .environment(appearance)
       .oaAppearance(appearance.selection)
       .tint(OA.accent)

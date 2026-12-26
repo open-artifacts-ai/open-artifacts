@@ -150,13 +150,18 @@ type Session = Pick<
   | "startedAt"
 >;
 
-/** The hub's agents by address; an open session wins over an away one of the same address. */
+/** The hub's agents by address; a live session wins over a non-live/away one of the same address. */
 function sessionsOf(agents: readonly BusAgent[]): Map<string, BusAgent> {
   const m = new Map<string, BusAgent>();
   for (const a of agents) {
     const k = addrKey(a);
     const have = m.get(k);
-    if (!have || (!have.running && a.running)) m.set(k, a);
+    if (
+      !have ||
+      (have.state !== "live" && a.state === "live") ||
+      (have.state !== "live" && !have.running && a.running)
+    )
+      m.set(k, a);
   }
   return m;
 }

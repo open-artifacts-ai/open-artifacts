@@ -174,6 +174,13 @@ export type AgentPresence =
   | { state: "live" }
   | { state: "away"; awaySince: number };
 
+export type AssistantSendState =
+  | "delivered"
+  | "pending"
+  | "queued"
+  | "refused"
+  | "expired";
+
 /** #4138: a connected session can be idle. Only fresh work carries a time range. */
 export type DeliveryPresence = {
   offline?: true;
@@ -247,6 +254,11 @@ export type BusHubRpc = {
   ping(): Promise<true>;
   /** #1317: one server notice for one address, sent as the reserved sender; see services/bus-delivery.ts. */
   deliverNotice(notice: BusNotice): Promise<DeliveryOutcome>;
+  /** #6024: live receipt/presence state for unresolved Library @Assistant bus sends. */
+  assistantSendStates(
+    userId: string,
+    sends: readonly { chainId: string; agent: string }[],
+  ): Promise<Record<string, AssistantSendState>>;
   /** #2175: drop the notices still held for an agent removed from thread `threadId` (its thread_reply and asker rows, and `commentIds`' targets); returns the withdrawn targets (not settled). */
   withdrawHeld(
     args:
@@ -657,6 +669,53 @@ async function hubSnapshot(
     logError("bus_snapshot_failed", e);
     return null;
   }
+}
+
+const ASSISTANT_SEND_STATES_BATCH = 50;
+
+export type AssistantSendStatesResult =
+  | { kind: "ok"; states: Record<string, AssistantSendState> }
+  | { kind: "offline" }
+  | { kind: "unavailable"; states: Record<string, AssistantSendState> };
+
+/**
+ * #6024: reconciles unresolved Library @Assistant bus sends against the
+ * member's BusHub (receipt ack state + live agent/role presence) in bounded
+ * batches of 50. Never creates a DO when the member has no active non-revoked
+ * connected machine, and never throws on hub error.
+ */
+export async function assistantSendStates(
+  env: Env,
+  userId: string,
+  sends: readonly { chainId: string; agent: string }[],
+): Promise<AssistantSendStatesResult | null> {
+  if (!busOn(env) || sends.length === 0) return null;
+  const active = await stmt(
+    env.DB,
+    "select 1 as ok from bus_machines where user_id = ? and last_used_at is not null and revoked_at is null limit 1",
+  )
+    .bind(userId)
+    .first<{ ok: number }>();
+  if (!active) return { kind: "offline" };
+  const hub = busHub(env, userId);
+  if (!hub) return { kind: "unavailable", states: {} };
+  const states: Record<string, AssistantSendState> = {};
+  let failed = false;
+  for (let i = 0; i < sends.length; i += ASSISTANT_SEND_STATES_BATCH) {
+    const chunk = sends.slice(i, i + ASSISTANT_SEND_STATES_BATCH);
+    try {
+      const part = await within(
+        hub.assistantSendStates(userId, chunk),
+        BUS_HUB_TIMEOUT_MS,
+      );
+      if (part) Object.assign(states, part);
+      else failed = true;
+    } catch (e) {
+      logError("bus_assistant_send_states_failed", e);
+      failed = true;
+    }
+  }
+  return failed ? { kind: "unavailable", states } : { kind: "ok", states };
 }
 
 export type BusView = {
