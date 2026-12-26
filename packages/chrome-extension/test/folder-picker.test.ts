@@ -75,6 +75,10 @@ function setupFolderPickerMocks(opts: {
     tabs: {
       create: vi.fn(async () => ({})),
     },
+    runtime: {
+      openOptionsPage: vi.fn(async () => {}),
+      getURL: vi.fn((p: string) => `chrome-extension://test/${p}`),
+    },
   });
 
   if (opts.showDirectoryPicker) {
@@ -86,9 +90,14 @@ function setupFolderPickerMocks(opts: {
   }
 }
 
-function setupFolderPickerEnv() {
+function setupFolderPickerEnv(opts?: {
+  instances?: unknown[];
+  activeInstanceId?: string;
+  uploadsStatus?: number;
+  uploadsBody?: unknown;
+}) {
   const store: Record<string, unknown> = {
-    [STORAGE_KEYS.instances]: [
+    [STORAGE_KEYS.instances]: opts?.instances ?? [
       {
         id: "inst_1",
         label: "HQ",
@@ -96,10 +105,13 @@ function setupFolderPickerEnv() {
         auth: { kind: "pat", accessToken: "oa_pat_test" },
       },
     ],
-    [STORAGE_KEYS.activeInstanceId]: "inst_1",
+    [STORAGE_KEYS.activeInstanceId]: opts?.activeInstanceId ?? "inst_1",
   };
 
   const uploadedPayloads: Array<{ url: string; body: string | null }> = [];
+  const storageListeners: Array<
+    (changes: Record<string, unknown>, areaName: string) => void
+  > = [];
   let resolveTabCreated: (() => void) | undefined;
   const tabCreated = new Promise<void>((res) => {
     resolveTabCreated = res;
@@ -123,6 +135,17 @@ function setupFolderPickerEnv() {
         );
       }
       if (url.endsWith("/api/v1/uploads")) {
+        if (opts?.uploadsStatus && opts.uploadsStatus >= 400) {
+          return new Response(
+            JSON.stringify(
+              opts.uploadsBody ?? { error: "Upload server error" },
+            ),
+            {
+              status: opts.uploadsStatus,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
         uploadCounter += 1;
         return new Response(
           JSON.stringify({
@@ -175,6 +198,13 @@ function setupFolderPickerEnv() {
           for (const k of list) delete store[k];
         },
       },
+      onChanged: {
+        addListener(
+          cb: (changes: Record<string, unknown>, areaName: string) => void,
+        ) {
+          storageListeners.push(cb);
+        },
+      },
     },
     permissions: {
       contains: permissionsContains,
@@ -186,11 +216,15 @@ function setupFolderPickerEnv() {
   });
 
   return {
+    store,
     uploadedPayloads,
     tabsCreate,
     tabCreated,
     permissionsRequest,
     permissionsContains,
+    emitStorageChange(changes: Record<string, unknown>, areaName = "local") {
+      for (const cb of storageListeners) cb(changes, areaName);
+    },
   };
 }
 
@@ -226,7 +260,9 @@ describe("folder-picker SecurityError scoping & signed-out state", () => {
     const status = document.getElementById("status");
     expect(status?.hidden).toBe(false);
     expect(status?.dataset.kind).toBe("info");
-    expect(status?.textContent).toMatch(/Site access was granted/i);
+    expect(status?.textContent).toBe(
+      "Access allowed. Choose the folder again to continue.",
+    );
   });
 
   it("surfaces SecurityError thrown during directory reading as an error instead of click-again guidance", async () => {
@@ -262,10 +298,10 @@ describe("folder-picker SecurityError scoping & signed-out state", () => {
     expect(status?.dataset.kind).toBe("error");
     expect(status?.getAttribute("role")).toBe("alert");
     expect(status?.textContent).toContain("Read permission denied by OS");
-    expect(status?.textContent).not.toMatch(/Site access was granted/i);
+    expect(status?.textContent).not.toMatch(/Access allowed/i);
   });
 
-  it("keeps pick button disabled when no signed-in instance is configured", async () => {
+  it("shows Open settings and disables title when no signed-in workspace is configured", async () => {
     setupFolderPickerMocks({ signedIn: false });
     await import("../src/folder-picker.ts");
     await flushUi();
@@ -273,7 +309,22 @@ describe("folder-picker SecurityError scoping & signed-out state", () => {
     const pickBtn = document.getElementById(
       "pick-folder-btn",
     ) as HTMLButtonElement;
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const titleInput = document.getElementById(
+      "artifact-title",
+    ) as HTMLInputElement;
+    const status = document.getElementById("status") as HTMLDivElement;
+
     expect(pickBtn.disabled).toBe(true);
+    expect(pickBtn.hidden).toBe(true);
+    expect(openSettingsBtn.hidden).toBe(false);
+    expect(titleInput.disabled).toBe(true);
+    expect(status.getAttribute("role")).toBe("alert");
+    expect(status.textContent).toBe(
+      "Add a workspace in Extension settings before you publish.",
+    );
   });
 });
 
@@ -389,8 +440,15 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
       active: true,
     });
     const status = document.getElementById("status") as HTMLDivElement;
+    const openPageBtn = document.getElementById(
+      "open-page-btn",
+    ) as HTMLButtonElement;
     expect(status.dataset.kind).toBe("success");
-    expect(status.textContent).toContain("skipped 1 empty file");
+    expect(status.classList.contains("ok")).toBe(true);
+    expect(status.textContent).toContain("Skipped 1 empty file.");
+    expect(status.textContent).toContain("Published privately.");
+    expect(openPageBtn.hidden).toBe(false);
+    expect(pickBtn.textContent).toBe("Choose another folder...");
   });
 
   it("handles cancel and path traversal errors cleanly in webkitdirectory fallback mode", async () => {
@@ -419,5 +477,238 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
     expect(uploadedPayloads).toHaveLength(0);
     expect(status.dataset.kind).toBe("error");
     expect(status.textContent).toMatch(/traversal/i);
+  });
+
+  it("refuses cross-workspace upload if active workspace switches while the folder picker is open", async () => {
+    const { store, uploadedPayloads, permissionsRequest } =
+      setupFolderPickerEnv({
+        instances: [
+          {
+            id: "inst_a",
+            label: "Workspace A",
+            url: "https://a.open-artifacts.app",
+            auth: { kind: "pat", accessToken: "oa_pat_a" },
+          },
+          {
+            id: "inst_b",
+            label: "Workspace B",
+            url: "https://b.open-artifacts.app",
+            auth: { kind: "pat", accessToken: "oa_pat_b" },
+          },
+        ],
+        activeInstanceId: "inst_a",
+      });
+
+    const makeHandle = (name: string, content: string): FileHandleLike => ({
+      kind: "file",
+      name,
+      async getFile() {
+        return new File([content], name);
+      },
+    });
+    const dirHandle: DirectoryHandleLike = {
+      kind: "directory",
+      name: "demo-site",
+      async *entries() {
+        yield ["index.html", makeHandle("index.html", "<h1>Hi</h1>")];
+      },
+    };
+
+    // Simulate switching active workspace to B while showDirectoryPicker is open
+    window.showDirectoryPicker = vi.fn(async () => {
+      store[STORAGE_KEYS.activeInstanceId] = "inst_b";
+      return dirHandle;
+    }) as unknown as Window["showDirectoryPicker"];
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    document.getElementById("pick-folder-btn")?.click();
+    await flushUi();
+
+    expect(uploadedPayloads).toHaveLength(0);
+    // Only the initial synchronous click-time permission request for A ran; never post-await for B
+    expect(permissionsRequest).toHaveBeenCalledTimes(1);
+    const status = document.getElementById("status") as HTMLDivElement;
+    expect(status.hidden).toBe(false);
+    expect(status.dataset.kind).toBe("error");
+    expect(status.textContent).toMatch(/Active workspace changed/i);
+    expect(document.getElementById("instance-info")?.textContent).toContain(
+      "Workspace B",
+    );
+  });
+
+  it("aborts upload with zero POSTs if the workspace is removed during async file reading", async () => {
+    const { store, uploadedPayloads } = setupFolderPickerEnv({
+      instances: [
+        {
+          id: "inst_a",
+          label: "Workspace A",
+          url: "https://a.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_a" },
+        },
+      ],
+      activeInstanceId: "inst_a",
+    });
+
+    const uploadPostSpy = vi.fn();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (
+          url.endsWith("/api/v1/uploads") ||
+          url.endsWith("/api/v1/artifacts")
+        ) {
+          uploadPostSpy(url);
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    // Simulate removing the workspace mid-read while handle.getFile() is resolving
+    const dirHandle: DirectoryHandleLike = {
+      kind: "directory",
+      name: "demo-site",
+      async *entries() {
+        yield [
+          "index.html",
+          {
+            kind: "file",
+            name: "index.html",
+            async getFile() {
+              store[STORAGE_KEYS.instances] = [];
+              delete store[STORAGE_KEYS.activeInstanceId];
+              return new File(["<h1>Hi</h1>"], "index.html");
+            },
+          },
+        ];
+      },
+    };
+    window.showDirectoryPicker = vi.fn(
+      async () => dirHandle,
+    ) as unknown as Window["showDirectoryPicker"];
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    document.getElementById("pick-folder-btn")?.click();
+
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const progressBar = document.getElementById(
+      "progress-bar",
+    ) as HTMLProgressElement;
+    await vi.waitFor(() => {
+      expect(openSettingsBtn.hidden).toBe(false);
+    });
+
+    expect(uploadPostSpy).not.toHaveBeenCalled();
+    expect(uploadedPayloads).toHaveLength(0);
+    expect(progressBar.hidden).toBe(true);
+    expect(document.getElementById("status")?.textContent).toBe(
+      "Add a workspace in Extension settings before you publish.",
+    );
+  });
+
+  it("does not reflect echoed bearer tokens from HTTP 500 error bodies into the UI", async () => {
+    setupFolderPickerEnv({
+      uploadsStatus: 500,
+      uploadsBody: {
+        error: "Server failure echoing Bearer oa_pat_super_secret_42",
+      },
+    });
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    const folderInput = document.getElementById(
+      "folder-input",
+    ) as HTMLInputElement;
+    document.getElementById("pick-folder-btn")?.click();
+    Object.defineProperty(folderInput, "files", {
+      value: [makeWebkitFile("site/index.html", "<h1>Hi</h1>")],
+      configurable: true,
+    });
+    folderInput.dispatchEvent(new Event("change"));
+
+    const status = document.getElementById("status") as HTMLDivElement;
+    await vi.waitFor(() => {
+      expect(status.hidden).toBe(false);
+      expect(status.dataset.kind).toBe("error");
+    });
+    expect(status.getAttribute("role")).toBe("alert");
+    expect(document.body.textContent).not.toContain("oa_pat_super_secret_42");
+    expect(document.body.textContent).not.toContain("Bearer");
+  });
+
+  it("ignores unrelated chrome.storage.onChanged keys so published state and feedback stay intact", async () => {
+    const { tabCreated, emitStorageChange, store } = setupFolderPickerEnv({
+      instances: [
+        {
+          id: "inst_1",
+          label: "HQ",
+          url: "https://hq.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_test" },
+        },
+        {
+          id: "inst_2",
+          label: "Personal",
+          url: "https://personal.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_2" },
+        },
+      ],
+      activeInstanceId: "inst_1",
+    });
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    const folderInput = document.getElementById(
+      "folder-input",
+    ) as HTMLInputElement;
+    document.getElementById("pick-folder-btn")?.click();
+    Object.defineProperty(folderInput, "files", {
+      value: [makeWebkitFile("site/index.html", "<h1>Published</h1>")],
+      configurable: true,
+    });
+    folderInput.dispatchEvent(new Event("change"));
+    await tabCreated;
+
+    const openPageBtn = document.getElementById(
+      "open-page-btn",
+    ) as HTMLButtonElement;
+    const status = document.getElementById("status") as HTMLDivElement;
+    expect(openPageBtn.hidden).toBe(false);
+    expect(status.dataset.kind).toBe("success");
+
+    // Unrelated urlArtifacts history write must NOT clear feedback or hide Open page
+    emitStorageChange(
+      { [STORAGE_KEYS.urlArtifacts]: { newValue: {} } },
+      "local",
+    );
+    await flushUi();
+    expect(openPageBtn.hidden).toBe(false);
+    expect(status.hidden).toBe(false);
+    expect(status.dataset.kind).toBe("success");
+
+    // Active workspace change DOES refresh the page state
+    store[STORAGE_KEYS.activeInstanceId] = "inst_2";
+    emitStorageChange(
+      {
+        [STORAGE_KEYS.activeInstanceId]: {
+          oldValue: "inst_1",
+          newValue: "inst_2",
+        },
+      },
+      "local",
+    );
+    await flushUi();
+    expect(openPageBtn.hidden).toBe(true);
+    expect(document.getElementById("instance-info")?.textContent).toContain(
+      "Personal",
+    );
   });
 });

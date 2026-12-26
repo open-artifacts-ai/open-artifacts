@@ -3,68 +3,89 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Open Artifacts - Extension Options</title>
+  <title>Open Artifacts · Extension settings</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <main class="container">
-    <header>
-      <h1>Open Artifacts Extension Options</h1>
-      <p class="muted">
-        Configure one or more Open Artifacts instances (hosted or self-hosted).
-        Sign in with OAuth 2.1 + PKCE (scoped <code>publish</code> token) or an optional Personal Access Token.
-      </p>
-    </header>
+  <main class="x">
+    <div class="xh">
+      <i class="seal" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/>
+          <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
+          <path d="M2 12h20"/>
+        </svg>
+      </i>
+      <h1>Extension settings</h1>
+    </div>
+    <p>Choose where the extension saves your pages.</p>
 
-    <div id="feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+    <section class="sec" id="workspaces-section">
+      <div class="hd">
+        <h2 id="workspaces-heading">Add your workspace</h2>
+        <button id="show-add-btn" type="button" hidden>Add workspace</button>
+      </div>
+      <p id="workspaces-empty-hint">Enter its address, then sign in.</p>
 
-    <section class="card">
-      <h2>Add Instance</h2>
-      <form id="add-instance-form" class="form">
-        <div class="field">
-          <label for="instance-label">Label</label>
-          <input id="instance-label" type="text" placeholder="e.g. Work, Personal, Local Dev">
+      <form id="add-instance-form">
+        <div class="f">
+          <label for="instance-url">Workspace address</label>
+          <input id="instance-url" type="url" required placeholder="https://your-team.open-artifacts.app">
         </div>
-        <div class="field">
-          <label for="instance-url">Instance URL</label>
-          <input id="instance-url" type="url" required placeholder="https://artifacts.example.com">
-          <small class="muted">Must use <code>https://</code> (or <code>http://localhost</code> / <code>http://127.0.0.1</code> for local dev).</small>
+        <div class="f">
+          <label for="instance-label">Name (optional)</label>
+          <input id="instance-label" type="text" placeholder="Work">
         </div>
-        <div class="field">
-          <label for="instance-pat">Personal Access Token (optional fallback)</label>
-          <input id="instance-pat" type="password" autocomplete="off" placeholder="Leave blank to sign in with OAuth 2.1">
+        <details id="pat-details">
+          <summary>Use an access token instead</summary>
+          <div class="f">
+            <label for="instance-pat">Personal access token</label>
+            <input id="instance-pat" type="password" autocomplete="off">
+          </div>
+        </details>
+        <div class="act">
+          <button type="submit" class="go">Add workspace</button>
+          <button id="cancel-add-btn" type="button" class="ghost" hidden>Cancel</button>
         </div>
-        <button type="submit" class="primary">Save Instance</button>
       </form>
+
+      <div id="add-feedback" class="msg" role="status" aria-live="polite" hidden></div>
+      <div id="instances-list" hidden></div>
     </section>
 
-    <section class="card">
-      <h2>Saved Instances</h2>
-      <div id="instances-list" class="instances-list"></div>
-    </section>
-
-    <section class="card" id="capture-defaults">
-      <h2>Capture destinations</h2>
-      <p class="muted">
-        Choose the default folder for new captures on the active workspace.
-        Picking a folder in the popup changes just that one capture.
-      </p>
-      <div class="field">
-        <label for="default-folder-select">Default folder</label>
-        <select id="default-folder-select"></select>
+    <section class="sec" id="capture-defaults">
+      <div class="hd">
+        <h2>Default folder</h2>
+        <span class="lock">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="11" x="3" y="11" rx="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          Only me
+        </span>
       </div>
-      <div class="instance-actions">
-        <button id="save-defaults-btn" type="button" class="primary">Save changes</button>
-        <button id="reset-defaults-btn" type="button">Reset</button>
+      <p id="defaults-description">Sign in to choose a default folder.</p>
+      <div class="f">
+        <label for="default-folder-select">Folder</label>
+        <select id="default-folder-select" disabled></select>
       </div>
+      <div class="act">
+        <button id="save-defaults-btn" type="button" class="go" disabled>Save changes</button>
+        <button id="reset-defaults-btn" type="button" class="ghost" disabled>Reset</button>
+      </div>
+      <div id="defaults-feedback" class="msg" role="status" aria-live="polite" hidden></div>
     </section>
 
-    <section class="card">
-      <h2>Capture History</h2>
-      <p class="muted">
-        Re-capturing a previously published URL updates it as the next version (v2+) by default.
+    <section class="sec" id="saved-history">
+      <h2>Saved page history</h2>
+      <p>
+        When you save a page again, the extension adds a new version to the first copy.
+        Clear the history to start fresh. Your saved pages stay in the workspace.
       </p>
-      <button id="clear-history-btn" type="button">Clear URL-to-Artifact History</button>
+      <div class="act">
+        <button id="clear-history-btn" type="button">Clear history</button>
+      </div>
+      <div id="history-feedback" class="msg" role="status" aria-live="polite" hidden></div>
     </section>
   </main>
   <script type="module" src="options.js"></script>
