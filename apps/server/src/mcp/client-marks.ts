@@ -20,6 +20,7 @@ const MARKS = {
     '<svg data-client-mark="freehand" viewBox="0 0 24 24"><path d="M3.5 17.5c2.5-6.2 5.2-10.5 7.4-10.5 1.8 0 1.4 5.2 3.2 5.2 1.7 0 4.1-3.8 6.4-7.7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="19.5" cy="18" r="2.2"/></svg>',
   "t3-code":
     '<svg data-client-mark="t3-code" viewBox="0 0 24 24"><path d="M2 5h10v2.6H8.3V19H5.7V7.6H2zM13.5 5h5.8c1.6 0 2.7 1.1 2.7 2.6v1.8c0 1.1-.6 2-1.6 2.5 1.1.5 1.8 1.5 1.8 2.7v1.8c0 1.6-1.2 2.6-2.9 2.6h-5.8v-2.5h5.4c.5 0 .8-.3.8-.8v-1.2c0-.6-.4-1-1.1-1h-4v-2.4h3.9c.6 0 1-.4 1-.9V8.3c0-.5-.3-.8-.8-.8h-5.2z"/></svg>',
+  orca: '<svg data-client-mark="orca" viewBox="0 0 320 320"><g transform="translate(-6 -12)"><path d="m177.813 248.333c23.823-41.298 40.54-66.846 49.512-75.667 6.817-6.702 10.074-8.737 20.073-12.545 34.578-13.167 61.047-26.787 72.372-37.243 9.629-8.89 9.343-9.011-23.437-9.964-35.718-1.038-43.73.421-62.175 11.323-16.721 9.883-34.201 30.112-42.747 49.472-2.574 5.83-14.813 44.306-27.964 87.907-2.86 9.483-3.025 11.716-.862 11.716.444 0 7.297-11.25 15.228-25zm-65.146-8.323c7.333-.678 17.833-2.501 23.333-4.051s12.25-3.138 15-3.529 5-.955 5-1.253c0-.298 2.151-7.585 4.781-16.193 8.492-27.802 12.213-40.416 21.137-71.652 4.819-16.867 11.235-39.185 14.258-49.596 5.128-17.661 5.748-23.07 2.643-23.07-1.849 0-4.07 6.908-16.722 52-21.79 77.659-20.808 74.744-26.848 79.723-7.593 6.258-25.039 14.825-36.109 17.73-17.095 4.487-33.411 3.867-53.117-2.016-18.569-5.544-23.143-5.803-33.64-1.904-5.875 2.182-9.864 5.044-16.717 11.991-4.95 5.019-9 10.029-9 11.134 0 1.752 5.928 2.003 46.333 1.964 25.483-.025 52.333-.6 59.667-1.278zm140.028-135.373c12.183-3.487 15.773-7.896 9.638-11.836-10.193-6.547-36.198-1.773-41.194 7.562-1.256 2.346-.987 3.204 1.684 5.375 2.695 2.191 4.6 2.477 12.539 1.882 5.149-.386 12.949-1.728 17.333-2.983z"/></g></svg>',
   "oh-my-pi":
     '<svg data-client-mark="oh-my-pi" viewBox="0 0 24 24"><mask id="omp"><rect width="24" height="24" fill="#fff"/><circle cx="12" cy="12" r="6.5" fill="#000"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></mask><rect x="1" y="1" width="22" height="22" rx="5" mask="url(#omp)"/></svg>',
   pi: '<svg data-client-mark="pi" viewBox="0 0 4 4" shape-rendering="crispEdges"><rect x="0" y="0" width="3" height="1" fill="#F09082"/><rect x="2" y="1" width="1" height="1" fill="#F09082"/><rect x="0" y="1" width="1" height="3" fill="#4D9ABF"/><rect x="1" y="2" width="1" height="1" fill="#4D9ABF"/><rect x="3" y="2" width="1" height="2" fill="#F1BE58"/></svg>',
@@ -42,6 +43,7 @@ export function consentClientMarkId(clientName: string): ConsentClientMarkId {
   if (/gemini/.test(n)) return "gemini";
   if (/freehand/.test(n)) return "freehand";
   if (/t3\s*code|\bt3code\b/.test(n)) return "t3-code";
+  if (/^orca(?:$|[\s_-])|\borca[-_]?ide\b/.test(n)) return "orca";
   if (/oh-my-pi|\bomp\b/.test(n)) return "oh-my-pi";
   if (/^pi(\b|[-_])|\bpi-code\b/.test(n)) return "pi";
   if (/openclaw/.test(n)) return "openclaw";

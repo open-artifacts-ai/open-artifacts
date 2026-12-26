@@ -130,5 +130,11 @@ export const GUIDED_APPS = [
     receivesComments: true,
     supportsOneClick: false,
   },
+  {
+    id: "orca",
+    displayName: "Orca",
+    receivesComments: false,
+    supportsOneClick: false,
+  },
 ] as const;
 export type GuidedId = (typeof GUIDED_APPS)[number]["id"];

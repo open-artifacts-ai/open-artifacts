@@ -26,6 +26,7 @@ import {
   winProcessArgs,
 } from "@oa/bus-ipc";
 import { BUS_CMD } from "@oa/bus-protocol";
+import { ORCA_LINUX_PACKAGE_EXE } from "@oa/shared/connector-detection";
 import { type Copy, copy } from "./copy.ts";
 import { type Deps, EXEC_TIMEOUT_MS, makeExec, realDeps } from "./deps.ts";
 import type { TabLaunchSpec, TerminalTarget } from "./launcher.ts";
@@ -136,6 +137,8 @@ export type Ctx = Deps & {
   nodeVersion: string;
   /** The Codex desktop app's bundle (macOS); undefined: none to look for. */
   codexApp?: string;
+  /** The Orca desktop app bundle (macOS) or system package binary (Linux); undefined: skip host system path. */
+  orcaApp?: string;
   /** Whether stdin is a terminal a person can answer at (#1525). */
   stdinIsTTY?: boolean;
   /** Prints `question` and reads one line from stdin. */
@@ -268,7 +271,11 @@ export function realCtx(noColor: boolean): Ctx {
     busCmd: BUS_CMD,
     platform: `${process.platform} ${process.arch}`,
     nodeVersion: process.version,
-    ...(process.platform === "darwin" ? { codexApp: CODEX_APP } : {}),
+    ...(process.platform === "darwin"
+      ? { codexApp: CODEX_APP, orcaApp: "/Applications/Orca.app" }
+      : process.platform === "linux"
+        ? { orcaApp: ORCA_LINUX_PACKAGE_EXE }
+        : {}),
     stdinIsTTY: Boolean(process.stdin.isTTY),
     readLine: (() => {
       // On non-TTY piped stdin, read all lines once so consecutive prompts

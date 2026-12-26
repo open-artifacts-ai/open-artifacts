@@ -52,6 +52,7 @@ export const CONNECTOR_SLUGS = [
   "kimi-code",
   "kimi-work",
   "opencode",
+  "orca",
   "vscode",
   "windsurf",
 ] as const;

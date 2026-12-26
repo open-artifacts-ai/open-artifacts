@@ -23,6 +23,7 @@ const MARK_BY_CONNECTOR: Readonly<
   opencode: AGENT_MARKS.OpenCode,
   antigravity: AGENT_MARKS.Antigravity,
   gemini: AGENT_MARKS.Gemini,
+  orca: AGENT_MARKS.Orca,
 };
 
 /**

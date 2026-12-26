@@ -51,6 +51,7 @@ export function grantProduct(clientName: string): string | undefined {
   if (/antigravity|\bagy\b/.test(n)) return "Antigravity";
   if (/freehand/.test(n)) return "FreeHand";
   if (/t3\s*code|\bt3code\b/.test(n)) return "T3 Code";
+  if (/^orca(?:$|[\s_-])|\borca[-_]?ide\b/.test(n)) return "Orca";
   return undefined;
 }
 

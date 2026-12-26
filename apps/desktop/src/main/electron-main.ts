@@ -2554,7 +2554,17 @@ export async function bootElectronDesktop(
     onClearSessionCookies: async (origin) => {
       await clearSessionCookiesForOrigin(origin);
     },
-    guidedApps: () => guidedApps(homeDir, process.env, platform),
+    guidedApps: () =>
+      guidedApps(homeDir, process.env, platform, {
+        applicationsDir: isPackaged
+          ? undefined
+          : process.env.OA_DESKTOP_APPLICATIONS_DIR,
+        ...(platform === "linux" &&
+        !isPackaged &&
+        process.env.OA_DESKTOP_APPLICATIONS_DIR
+          ? { linuxPackageExe: null }
+          : {}),
+      }),
     detectConnectorsFn: async (refresh) =>
       connectors.list(refresh).map(forChrome),
     copyConnectorFn: (origin, id) => {

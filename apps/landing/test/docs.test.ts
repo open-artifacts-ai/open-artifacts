@@ -90,6 +90,13 @@ describe("Mintlify docs consolidation (#5747)", () => {
       );
     }
 
+    // Connectors without a dedicated anchor on the Mintlify page redirect cleanly without a broken hash.
+    for (const id of ["claude-code", "codex", "cursor", "opencode", "orca"]) {
+      expect(byFrom.get(`/docs/connectors/${id}`)?.to, id).toBe(
+        `${DOCS_SITE}/getting-started/connect-your-agents`,
+      );
+    }
+
     // Catch-all must stay last so explicit redirects always match first.
     expect(redirects.at(-1)?.from).toBe("/docs/*");
   });
@@ -165,6 +172,7 @@ describe("Mintlify docs consolidation (#5747)", () => {
       expect(pos, h).toBeGreaterThan(prev);
       prev = pos;
     }
+    expect(full).toContain("# Orca");
     expect(full).not.toMatch(/invite-only|waitlist|private beta/i);
   });
 });
