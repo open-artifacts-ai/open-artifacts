@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.674.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.673.1...v0.674.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 11 cross-platform release packaging, update feeds & publish workflow ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5973](https://github.com/open-artifacts-ai/open-artifacts/issues/5973)) ([ab6cac2](https://github.com/open-artifacts-ai/open-artifacts/commit/ab6cac242b27d6ff681c19d2d0c2df3f8ab32567))
+* **extension:** add Firefox MV3 support, OAuth redirect & AMO packaging ([#5976](https://github.com/open-artifacts-ai/open-artifacts/issues/5976)) ([#5979](https://github.com/open-artifacts-ai/open-artifacts/issues/5979)) ([503e360](https://github.com/open-artifacts-ai/open-artifacts/commit/503e3609a362de0597a377743142bb827a737e0f))
+
+
+### Bug Fixes
+
+* **search:** resolve end-to-end semantic Library search gaps ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5980](https://github.com/open-artifacts-ai/open-artifacts/issues/5980)) ([20a3c59](https://github.com/open-artifacts-ai/open-artifacts/commit/20a3c59dac1d9d93f967ac9264b86e8f7ac9656a))
+
 ## [0.673.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.673.0...v0.673.1) (2026-12-26)
 
 
