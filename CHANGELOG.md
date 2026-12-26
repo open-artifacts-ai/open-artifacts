@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.667.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.666.0...v0.667.0) (2026-12-26)
+
+
+### Features
+
+* **bus:** harness-driven automatic working/idle turn hooks and staleness TTL ([#4179](https://github.com/open-artifacts-ai/open-artifacts/issues/4179) Slice 1) ([#5946](https://github.com/open-artifacts-ai/open-artifacts/issues/5946)) ([5fe1746](https://github.com/open-artifacts-ai/open-artifacts/commit/5fe1746b1a1c50919832f474907ee7bbbf1045a6))
+* **search:** rank Library vectors in the workspace database ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5935](https://github.com/open-artifacts-ai/open-artifacts/issues/5935)) ([5d17be1](https://github.com/open-artifacts-ai/open-artifacts/commit/5d17be1ce5ccb0dcb685f287e9d0136522754ced))
+
 ## [0.666.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.665.2...v0.666.0) (2026-12-26)
 
 
