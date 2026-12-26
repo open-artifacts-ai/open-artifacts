@@ -224,15 +224,7 @@ function revealFailedRow(el: HTMLDivElement | null, row: HTMLDivElement) {
   }
 }
 
-export function LibraryThreadAssistant({
-  destination,
-  docs,
-  slides,
-  open,
-  onOpenChange,
-  hidden,
-  selectedPages,
-}: {
+type LibraryThreadAssistantProps = {
   destination: LibraryDestination;
   docs: boolean;
   slides: boolean;
@@ -240,7 +232,24 @@ export function LibraryThreadAssistant({
   onOpenChange: (open: boolean) => void;
   hidden: boolean;
   selectedPages?: { id: string; title: string }[];
-}) {
+};
+
+export function LibraryThreadAssistant(props: LibraryThreadAssistantProps) {
+  const meState = useMe();
+  const me = meState.status === "authed" ? meState.me : null;
+  const scopeKey = libraryThreadCacheScope(me)?.key ?? "none";
+  return <LibraryThreadAssistantInner key={scopeKey} {...props} />;
+}
+
+function LibraryThreadAssistantInner({
+  destination,
+  docs,
+  slides,
+  open,
+  onOpenChange,
+  hidden,
+  selectedPages,
+}: LibraryThreadAssistantProps) {
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
@@ -304,6 +313,13 @@ export function LibraryThreadAssistant({
   const composerRef = useRef({ q: "", agentTo: null as string | null });
   composerRef.current = { q, agentTo };
 
+  const mountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
   const prevScopeKey = useRef(scopeKey);
   const scopeSwitched = prevScopeKey.current !== scopeKey;
   const currentScopeRef = useRef(scopeKey);
@@ -313,6 +329,11 @@ export function LibraryThreadAssistant({
     prevScopeKey.current = scopeKey;
     pendingPrepend.current = null;
     failedRows.current.clear();
+    setQ("");
+    setAgentTo(null);
+    composerRef.current = { q: "", agentTo: null };
+    setDismissedFolder(null);
+    setDismissedPageIds([]);
     setRetained([]);
     setNoEarlier(false);
     setAnswer(null);
@@ -329,6 +350,11 @@ export function LibraryThreadAssistant({
     if (!denied) return;
     pendingPrepend.current = null;
     failedRows.current.clear();
+    setQ("");
+    setAgentTo(null);
+    composerRef.current = { q: "", agentTo: null };
+    setDismissedFolder(null);
+    setDismissedPageIds([]);
     setRetained([]);
     setNoEarlier(false);
     setAnswer(null);
@@ -374,6 +400,9 @@ export function LibraryThreadAssistant({
       clearAllLibraryThreadCaches();
       void qc.cancelQueries({ queryKey: libraryThreadQk });
       qc.removeQueries({ queryKey: libraryThreadQk });
+      setQ("");
+      setAgentTo(null);
+      composerRef.current = { q: "", agentTo: null };
       setRetained([]);
       setNoEarlier(false);
       setAnswer(null);
@@ -655,6 +684,7 @@ export function LibraryThreadAssistant({
     try {
       const page = await earlierThread(before);
       if (
+        !mountedRef.current ||
         reqScope !== currentScopeRef.current ||
         reqGen !== currentLibraryThreadCacheGeneration()
       ) {
@@ -676,6 +706,7 @@ export function LibraryThreadAssistant({
       if (!page.hasEarlier) setNoEarlier(true);
     } catch (err) {
       if (
+        !mountedRef.current ||
         reqScope !== currentScopeRef.current ||
         reqGen !== currentLibraryThreadCacheGeneration()
       ) {

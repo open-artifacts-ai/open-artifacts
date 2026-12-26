@@ -2028,7 +2028,13 @@ describe("LibraryThreadAssistant loading state, cache hydration, and background 
     await panel.findByText("Draft a launch note");
     expect(readLibraryThreadCache(scopeA)?.entries.length).toBe(2);
 
-    // Start Show earlier messages in Space A (held in flight), then switch personalSpaceId -> Space B.
+    // Populate an unsent composer draft in Space A and start Show earlier messages (held in flight),
+    // then switch personalSpaceId -> Space B for the same userId.
+    const inputA = panel.getByLabelText(
+      "Message @Assistant",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(inputA, { target: { value: "Private A draft" } });
+    expect(inputA.value).toBe("Private A draft");
     fireEvent.click(
       panel.getByRole("button", { name: "Show earlier messages" }),
     );
@@ -2046,17 +2052,27 @@ describe("LibraryThreadAssistant loading state, cache hydration, and background 
       />,
     );
 
-    // Space A messages must vanish immediately; Space B shows loading state and Space A cache is purged.
-    expect(panel.queryByText("Draft a launch note")).toBeNull();
-    expect(panel.getByText("Loading conversation…")).toBeTruthy();
+    // Space A messages & composer draft must vanish immediately; Space B shows loading state and Space A cache is purged.
+    const panelB = within(screen.getByRole("dialog"));
+    expect(panelB.queryByText("Draft a launch note")).toBeNull();
+    expect(panelB.getByText("Loading conversation…")).toBeTruthy();
+    expect(
+      (panelB.getByLabelText("Message @Assistant") as HTMLTextAreaElement)
+        .value,
+    ).toBe("");
     expect(readLibraryThreadCache(scopeA)).toBeUndefined();
 
-    // Release Space A's late earlierThread response and Space B's empty thread -> Space A data must NEVER appear in Space B!
+    // Release Space A's late earlierThread response and Space B's empty thread -> Space A data & draft must NEVER leak into Space B!
     earlierGate.resolve();
     spaceBGate.resolve();
-    await panel.findByText("What changed recently?");
-    expect(panel.queryByText("Late Space A earlier message")).toBeNull();
-    expect(panel.queryByText("Draft a launch note")).toBeNull();
+    await panelB.findByText("What changed recently?");
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(
+      (panelB.getByLabelText("Message @Assistant") as HTMLTextAreaElement)
+        .value,
+    ).toBe("");
+    expect(panelB.queryByText("Late Space A earlier message")).toBeNull();
+    expect(panelB.queryByText("Draft a launch note")).toBeNull();
   });
 
   it.each([403, 404] as const)(

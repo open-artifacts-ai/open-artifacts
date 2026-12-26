@@ -75,7 +75,7 @@ export async function libraryThreadOn(env: Env, user: Member) {
 
 type ResolvedPage =
   | { kind: "ok"; id: string; title: string }
-  | { kind: "sealed" }
+  | { kind: "omitted" }
   | { kind: "gone" };
 
 type PageResolver = (id: string) => Promise<ResolvedPage>;
@@ -117,7 +117,7 @@ function createPageResolver(who: Who): PageResolver {
       pending = runLimited(async (): Promise<ResolvedPage> => {
         try {
           const proof = await authorizePage(who.env, who.caller, id, "view");
-          if (proof.sealed) return { kind: "sealed" };
+          if (proof.sealed) return { kind: "omitted" };
           return {
             kind: "ok",
             id,
@@ -148,7 +148,7 @@ async function sourcesFor(
   for (const id of unique) {
     if (out.length === SOURCES_MAX) break;
     const resolved = await resolvePage(id);
-    if (resolved.kind === "sealed") continue;
+    if (resolved.kind === "omitted") continue;
     out.push(
       resolved.kind === "ok"
         ? { id: resolved.id, title: resolved.title }
