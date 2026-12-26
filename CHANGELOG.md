@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.679.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.678.0...v0.679.0) (2026-12-26)
+
+
+### Features
+
+* **ai,library:** persistent single-thread Library @Assistant UI & Settings erase ([#5948](https://github.com/open-artifacts-ai/open-artifacts/issues/5948) Slice 2) ([#5994](https://github.com/open-artifacts-ai/open-artifacts/issues/5994)) ([97bc2a2](https://github.com/open-artifacts-ai/open-artifacts/commit/97bc2a257c61cd4e0995edc1b6be04799caf467c))
+
 ## [0.678.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.677.2...v0.678.0) (2026-12-26)
 
 
