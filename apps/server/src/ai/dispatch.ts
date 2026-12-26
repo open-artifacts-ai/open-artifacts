@@ -186,7 +186,7 @@ async function threadContext(args: {
     anchor.kind === "pin" ||
     (anchor.kind === "drawing" && anchor.quote === undefined);
   const lines = [
-    "Your final text posts once in this thread. Use add_comment only for an Ask, an authorized mention or a separate requested thread. Use list_comments with this thread ID if more context is needed.",
+    "Your final text posts once in this thread. Use list_comments with this thread ID if more context is needed.",
     "Invoking user: " +
       wrapUntrustedContent("user_name", user.name || user.handle || "Member"),
     "Thread anchor: " +
