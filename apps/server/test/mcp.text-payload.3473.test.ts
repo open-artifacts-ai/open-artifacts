@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import type { Client } from "@modelcontextprotocol/client";
+import { BUS_CAPS, type ClientFrame } from "@oa/bus-protocol";
 import { newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -7,6 +8,16 @@ import { createPat } from "../src/auth/pat.js";
 import { MCP_OFFLOAD_CLIFF_BYTES, utf8Bytes } from "../src/mcp/size-budget.js";
 import { DIFF_MAX_BYTES } from "../src/services/page-text.js";
 import { FIND_PAGE_CHARS } from "../src/services/text-window.js";
+import { sha256Hex } from "../src/util/crypto.js";
+import {
+  daemon,
+  hello,
+  machine,
+  member,
+  ns,
+  up,
+  waitFor,
+} from "./bus/helpers.js";
 import { api, login, runIndex } from "./helpers.js";
 import {
   APP,
@@ -443,12 +454,175 @@ describe.each(installs)(
   },
 );
 
-it("returns records when the March SDK omits the version header (#3521)", async () => {
-  const r = await rawToolCall(patToken, "list_versions", { id: pageId });
-  expect(parseContentPayload(r).payload).toMatchObject({
-    items: [{ version: 2 }, { version: 1 }],
-  });
-});
+const UNLINKED_NOTE_RE = /isn't linked to its bus session/;
+let busSeq = 0;
+
+/** A member with a connected bus machine and one bound session (#3290). */
+async function memberWithMachine() {
+  const m = await member();
+  const mach = await machine("Laptop", m.userId);
+  const d = await daemon(mach.token);
+  const proof = `${"p".repeat(11)}${uuid().replaceAll("-", "")}`;
+  d.send({
+    ...hello(`h${++busSeq}`),
+    caps: [BUS_CAPS.link],
+  } as ClientFrame);
+  await waitFor(d, "hello_ok");
+  const ref = `ref${++busSeq}`;
+  d.send(up(`u${++busSeq}`, ref, `Lead${busSeq}`, ns("p1")));
+  await waitFor(d, "agent_ok");
+  d.send({
+    v: 1,
+    id: `b${++busSeq}`,
+    type: "link_bind",
+    agent_ref: ref,
+    hash: await sha256Hex(proof),
+  } as never);
+  await waitFor(d, "link_bound");
+  return { userId: m.userId, d };
+}
+
+/**
+ * `initialize` on one request, as SDK 1.12.1 does, returning the headers its
+ * default transport sends afterwards: the session id if one was issued, and
+ * never MCP-Protocol-Version.
+ */
+async function negotiate(
+  protocolVersion: string,
+  e: unknown,
+  token = patToken,
+) {
+  const res = await callWorker(
+    new Request(MCP_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {
+          protocolVersion,
+          capabilities: {},
+          clientInfo: { name: "march-client", version: "1.0.0" },
+        },
+      }),
+    }),
+    e,
+  );
+  expect(res.status).toBe(200);
+  expect(await res.text()).toContain(`"protocolVersion":"${protocolVersion}"`);
+  const session = res.headers.get("mcp-session-id");
+  const headers: Record<string, string> = session
+    ? { "mcp-session-id": session }
+    : {};
+  return headers;
+}
+
+describe.each(installs)(
+  "negotiated protocol on $mode (#3521)",
+  ({ bindings }) => {
+    // Presence on makes the server issue the session id a client echoes back.
+    const e = () =>
+      E({ ...bindings, FLAG_OVERRIDES: "artifacts.viewer_presence=1" });
+
+    it("returns records to a March client that omits the version header", async () => {
+      const headers = await negotiate("2025-03-26", e());
+      expect(headers["mcp-session-id"]).toBeDefined();
+      const opts = { env: e(), headers };
+
+      const listed = await rawToolCall(
+        patToken,
+        "list_versions",
+        { id: pageId },
+        opts,
+      );
+      expect(parseContentPayload(listed).payload).toMatchObject({
+        items: [{ version: 2 }, { version: 1 }],
+      });
+    });
+
+    it("carries the unlinked notice as a block and inside the JSON for that client", async () => {
+      // A connected bus machine and a token that sends no link proof.
+      const { userId, d } = await memberWithMachine();
+      // Hosted installs attach the note only with the bus feature on.
+      const busEnv = () => ({ ...(e() as object), FEATURES: "bus" });
+      try {
+        const token = (await createPat(env, userId, "march-unlinked")).token;
+        const headers = await negotiate("2025-03-26", busEnv(), token);
+        const opts = { env: busEnv(), headers };
+        const published = await rawToolCall(
+          token,
+          "publish_artifact",
+          { title: "March", format: "markdown", content: "hello" },
+          opts,
+        );
+        expect(published.isError, textOf(published)).toBeFalsy();
+        const { id } = published.structuredContent as { id: string };
+
+        const added = await rawToolCall(
+          token,
+          "add_comment",
+          { id, body: "march" },
+          opts,
+        );
+        const { payload } = parseContentPayload<{
+          threadId: string;
+          commentId: string;
+          notLinked: string;
+          notices: string[];
+        }>(added);
+        expect(payload.threadId).toBe(added.structuredContent?.threadId);
+        expect(payload.commentId).toBe(added.structuredContent?.commentId);
+        expect(payload.threadId).toEqual(expect.any(String));
+        expect(payload.commentId).toEqual(expect.any(String));
+        expect(payload.notLinked).toEqual(expect.any(String));
+        expect(payload.notices).toHaveLength(1);
+        expect(payload.notices[0]).toMatch(UNLINKED_NOTE_RE);
+        expect(added.content).toHaveLength(2);
+        expect(added.content[1]?.text).toBe(payload.notices[0]);
+      } finally {
+        d.ws.close();
+      }
+    });
+
+    it("returns records when the March client sends the version header", async () => {
+      const headers = await negotiate("2025-03-26", e());
+      const r = await rawToolCall(
+        patToken,
+        "list_versions",
+        { id: pageId },
+        {
+          env: e(),
+          headers: { ...headers, "mcp-protocol-version": "2025-03-26" },
+        },
+      );
+      expect(parseContentPayload(r).payload).toMatchObject({
+        items: [{ version: 2 }, { version: 1 }],
+      });
+    });
+
+    it("keeps a 2025-06-18 client on summary plus structuredContent", async () => {
+      const headers = await negotiate("2025-06-18", e());
+      const r = await rawToolCall(
+        patToken,
+        "list_versions",
+        { id: pageId },
+        {
+          env: e(),
+          headers: { ...headers, "mcp-protocol-version": "2025-06-18" },
+        },
+      );
+      expect(expectLeanText(r)).not.toContain('"items"');
+      expect(r.structuredContent).toMatchObject({
+        items: [{ version: 2 }, { version: 1 }],
+      });
+    });
+  },
+);
 
 it.each(["cursor", "opencode"])("keeps modern %s reads lean", async (name) => {
   const c = await connect(patToken, {
