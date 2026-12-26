@@ -17,7 +17,16 @@ import {
   trashFolder,
 } from "../src/services/folders.js";
 import { LIBRARY_DEADLINE_MS } from "../src/services/library-search.js";
-import { libraryRanking } from "../src/services/library-vectors.js";
+import {
+  clearLocalVectorCacheForTests,
+  decodeHexVector,
+  encodeVector,
+  getCachedLocalVector,
+  LOCAL_VECTOR_CACHE_MAX,
+  libraryRanking,
+  localVectorCacheSize,
+  setCachedLocalVector,
+} from "../src/services/library-vectors.js";
 import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { search } from "../src/services/search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
@@ -247,7 +256,7 @@ describe("local vectors", () => {
     expect(await stored(recipe)).toMatchObject({ vector: null });
   });
 
-  it("reads nothing but the vector columns to rank", async () => {
+  it("reads only candidate IDs in the ACL query and skips hex(ls.vector) on warm searches", async () => {
     const { e, recipe } = await indexed();
     const seen: string[] = [];
     const DB = new Proxy(e.DB, {
@@ -261,13 +270,28 @@ describe("local vectors", () => {
         return typeof v === "function" ? v.bind(db) : v;
       },
     });
+    // Cold search: 1 lightweight ACL ID query (no hex(ls.vector)) + 1 targeted hex(ls.vector) fetch.
     expect(ids(await searchPage({ ...e, DB }, owner, QUERY))).toEqual([recipe]);
-    const candidates = seen.filter((q) => q.includes("ls.vector"));
-    expect(candidates).toHaveLength(1);
-    expect(candidates[0]).toContain("hex(ls.vector)");
-    expect(candidates[0]).not.toContain("in (select ls.artifact_id");
-    expect(candidates[0]).not.toContain("artifact_search");
-    expect(candidates[0]).not.toContain('"updated_at" desc');
+    const aclQueries = seen.filter(
+      (q) => q.includes("ls.vector") && !q.includes("hex(ls.vector)"),
+    );
+    const hexQueries = seen.filter((q) => q.includes("hex(ls.vector)"));
+    expect(aclQueries).toHaveLength(1);
+    expect(aclQueries[0]).not.toContain("in (select ls.artifact_id");
+    expect(aclQueries[0]).not.toContain("artifact_search");
+    expect(aclQueries[0]).not.toContain('"updated_at" desc');
+    expect(hexQueries).toHaveLength(1);
+    expect(hexQueries[0]).not.toContain("artifact_search");
+
+    // Warm search: ACL ID query still runs live, ZERO hex(ls.vector) reads.
+    seen.length = 0;
+    expect(ids(await searchPage({ ...e, DB }, owner, QUERY))).toEqual([recipe]);
+    expect(
+      seen.filter(
+        (q) => q.includes("ls.vector") && !q.includes("hex(ls.vector)"),
+      ),
+    ).toHaveLength(1);
+    expect(seen.filter((q) => q.includes("hex(ls.vector)"))).toHaveLength(0);
   });
 
   it("drops an erased member's copies at once, with the flag off", async () => {
@@ -521,7 +545,7 @@ describe("parallel D1 prefetch and per-stage timing telemetry (#5706)", () => {
       .filter((l) => l.includes("library_search_timing"))
       .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-  it("prefetches D1 candidates after reserve and concurrently with embed before embed resolves", async () => {
+  it("overlaps lightweight ACL IDs with reserve and fetches missing vectors concurrently with embed after reserve", async () => {
     const { e, ai, recipe } = await indexed();
     const events: string[] = [];
     const embedEntered = deferred<void>();
@@ -563,6 +587,12 @@ describe("parallel D1 prefetch and per-stage timing telemetry (#5706)", () => {
               });
             return wrap(stmt);
           }
+          if (
+            query.includes("ls.vector is not null") &&
+            !query.includes("hex(ls.vector)")
+          ) {
+            events.push("aclIds:prepare");
+          }
           if (query.includes("hex(ls.vector)")) {
             events.push("candidates:prepare");
             candidatesSeen.resolve();
@@ -574,14 +604,18 @@ describe("parallel D1 prefetch and per-stage timing telemetry (#5706)", () => {
 
     const running = searchPage({ ...e, DB }, owner, QUERY);
     await Promise.all([embedEntered.promise, candidatesSeen.promise]);
-    // Quota reservation completes first; then candidate prefetch starts
-    // concurrently with embedWithAdapter (before embed finishes).
+    // Lightweight ACL IDs overlap with quota reservation; missing vector BLOB
+    // hydration and Workers AI embed both wait until quota reservation succeeds
+    // and run concurrently before embed finishes.
+    const aclPrepareIdx = events.indexOf("aclIds:prepare");
     const reserveDoneIdx = events.indexOf("reserve:done");
     const candidatesIdx = events.indexOf("candidates:prepare");
     const embedStartIdx = events.indexOf("embed:start");
+    expect(aclPrepareIdx).toBeGreaterThanOrEqual(0);
+    expect(aclPrepareIdx).toBeLessThan(reserveDoneIdx);
     expect(reserveDoneIdx).toBeGreaterThan(events.indexOf("reserve:prepare"));
     expect(candidatesIdx).toBeGreaterThan(reserveDoneIdx);
-    expect(embedStartIdx).toBeGreaterThan(candidatesIdx);
+    expect(embedStartIdx).toBeGreaterThan(reserveDoneIdx);
     expect(events).not.toContain("embed:end");
 
     embedRelease.resolve();
@@ -808,24 +842,35 @@ describe("parallel D1 prefetch and per-stage timing telemetry (#5706)", () => {
   it("reuses prefetched page 1 once and keyset-pages batch 2+ when candidates exceed 2,000", async () => {
     const { e, recipe } = await indexed();
     await clone(recipe, 2050);
-    const candidateSqls: string[] = [];
+    const aclSqls: string[] = [];
+    const hexSqls: string[] = [];
     const DB = new Proxy(e.DB, {
       get(db, key) {
         const v = Reflect.get(db, key);
         if (key !== "prepare") return typeof v === "function" ? v.bind(db) : v;
         return (query: string) => {
-          if (query.includes("hex(ls.vector)")) candidateSqls.push(query);
+          if (query.includes("hex(ls.vector)")) hexSqls.push(query);
+          else if (query.includes("ls.vector is not null")) aclSqls.push(query);
           return db.prepare(query);
         };
       },
     });
-    const found = await searchPage({ ...e, DB }, owner, QUERY, "&limit=100");
-    expect(found.items).toHaveLength(100);
-    // Exactly 2 D1 candidate queries: page 1 (prefetched, no keyset predicate)
-    // and page 2 (keyset continuation `ls.artifact_id > ?`).
-    expect(candidateSqls).toHaveLength(2);
-    expect(candidateSqls[0]).not.toContain("ls.artifact_id >");
-    expect(candidateSqls[1]).toContain("ls.artifact_id >");
+    const cold = await searchPage({ ...e, DB }, owner, QUERY, "&limit=100");
+    expect(cold.items).toHaveLength(100);
+    // Exactly 2 keyset-paged ACL ID queries: page 1 (prefetched, no keyset predicate)
+    // and page 2 (keyset continuation `ls.artifact_id > ?`), plus 2 cold hex fetches.
+    expect(aclSqls).toHaveLength(2);
+    expect(aclSqls[0]).not.toContain("ls.artifact_id >");
+    expect(aclSqls[1]).toContain("ls.artifact_id >");
+    expect(hexSqls).toHaveLength(2);
+
+    // Warm 2nd search still keyset-pages live ACL IDs, but makes ZERO hex(ls.vector) reads.
+    aclSqls.length = 0;
+    hexSqls.length = 0;
+    const warm = await searchPage({ ...e, DB }, owner, QUERY, "&limit=100");
+    expect(ids(warm)).toEqual(ids(cold));
+    expect(aclSqls).toHaveLength(2);
+    expect(hexSqls).toHaveLength(0);
   });
 
   it("drops pages edited, sealed, or unshared while embed is in flight after prefetch", async () => {
@@ -890,5 +935,411 @@ describe("parallel D1 prefetch and per-stage timing telemetry (#5706)", () => {
       release.resolve();
       expect(ids(await running)).toEqual([]);
     }
+  });
+});
+
+describe("self-hosted D1 isolate vector cache (#5706)", () => {
+  const spyVectorFetches = (base: D1Database) => {
+    const hexBatches: string[][] = [];
+    const DB = new Proxy(base, {
+      get(db, key) {
+        const v = Reflect.get(db, key);
+        if (key !== "prepare") return typeof v === "function" ? v.bind(db) : v;
+        return (query: string) => {
+          const stmt = db.prepare(query);
+          if (!query.includes("hex(ls.vector)")) return stmt;
+          const wrap = (
+            s: D1PreparedStatement,
+            bound?: unknown[],
+          ): D1PreparedStatement =>
+            new Proxy(s, {
+              get(t, k) {
+                if (k === "bind")
+                  return (...a: unknown[]) => wrap(t.bind(...a), a);
+                if (k === "all" || k === "raw")
+                  return (...a: unknown[]) => {
+                    const first = bound?.[0];
+                    if (typeof first === "string" && first.startsWith("[")) {
+                      hexBatches.push(JSON.parse(first) as string[]);
+                    } else {
+                      hexBatches.push([]);
+                    }
+                    return (
+                      t[k as "all" | "raw"] as (...args: unknown[]) => unknown
+                    )(...a);
+                  };
+                const val = Reflect.get(t, k);
+                return typeof val === "function" ? val.bind(t) : val;
+              },
+            });
+          return wrap(stmt);
+        };
+      },
+    });
+    return { DB, hexBatches };
+  };
+
+  it("warm-isolate hit makes zero hex(ls.vector) reads and preserves exact top-K ranking", async () => {
+    const lib = library();
+    const high = await page(owner, {
+      title: "High match",
+      content: "saffron saffron saffron",
+    });
+    const mid = await page(owner, {
+      title: "Mid match",
+      content: "saffron boats",
+    });
+    const low = await page(owner, {
+      title: "Low match",
+      content: "harbours tides sails",
+    });
+    await indexLibrary(lib.e);
+
+    // Assign deterministic unit vectors with distinct cosines against query [1, 0, ...].
+    const unit = (x: number) => {
+      const v = new Float32Array(384);
+      v[0] = x;
+      v[1] = Math.sqrt(1 - x * x);
+      return v;
+    };
+    await E.DB.batch([
+      E.DB.prepare(
+        "update library_search_state set vector=?1 where artifact_id=?2",
+      ).bind(unit(0.95).buffer, high),
+      E.DB.prepare(
+        "update library_search_state set vector=?1 where artifact_id=?2",
+      ).bind(unit(0.75).buffer, mid),
+      E.DB.prepare(
+        "update library_search_state set vector=?1 where artifact_id=?2",
+      ).bind(unit(0.2).buffer, low),
+    ]);
+    const ai = lib.e.AI as unknown as { run(): Promise<unknown> };
+    vi.spyOn(ai, "run").mockResolvedValue({ data: [Array.from(unit(1))] });
+
+    const spy = spyVectorFetches(lib.e.DB);
+    const cold = await searchPage({ ...lib.e, DB: spy.DB }, owner, QUERY);
+    expect(ids(cold)).toEqual([high, mid]);
+    expect(spy.hexBatches).toHaveLength(1);
+    expect(spy.hexBatches[0]).toHaveLength(3);
+    expect(localVectorCacheSize()).toBe(3);
+
+    // Second search hits the warm isolate cache: 0 hex(ls.vector) reads, identical order.
+    spy.hexBatches.length = 0;
+    const warm = await searchPage({ ...lib.e, DB: spy.DB }, owner, QUERY);
+    expect(ids(warm)).toEqual([high, mid]);
+    expect(warm.items.map((i) => i.matchKind)).toEqual([
+      "semantic",
+      "semantic",
+    ]);
+    expect(spy.hexBatches).toHaveLength(0);
+  });
+
+  it("partial-miss fetches ONLY missing active_ids for newly added and re-embedded pages", async () => {
+    const lib = library();
+    const cached = await page(owner, {
+      title: "Cached Paella",
+      content: "saffron saffron saffron",
+    });
+    const editable = await page(owner, {
+      title: "Editable Dish",
+      content: "harbours tides sails",
+    });
+    await indexLibrary(lib.e);
+
+    const cachedVecId = (await stored(cached))?.active as string;
+    const oldEditableVecId = (await stored(editable))?.active as string;
+    const spy = spyVectorFetches(lib.e.DB);
+
+    // 1st search warms both existing pages.
+    expect(
+      ids(await searchPage({ ...lib.e, DB: spy.DB }, owner, QUERY)),
+    ).toEqual([cached]);
+    expect(spy.hexBatches).toHaveLength(1);
+    expect(spy.hexBatches[0]?.sort()).toEqual(
+      [cachedVecId, oldEditableVecId].sort(),
+    );
+
+    // Add one new page AND edit `editable` so it gets a fresh active_id.
+    const added = await page(owner, {
+      title: "New Paella",
+      content: "saffron saffron saffron",
+    });
+    await E.DB.prepare("update artifacts set title='Updated Paella' where id=?")
+      .bind(editable)
+      .run();
+    await E.DB.prepare(
+      "update artifact_search set title='Updated Paella', body='saffron saffron saffron' where artifact_id=?",
+    )
+      .bind(editable)
+      .run();
+    await indexLibrary(lib.e);
+
+    const addedVecId = (await stored(added))?.active as string;
+    const newEditableVecId = (await stored(editable))?.active as string;
+    expect(newEditableVecId).not.toBe(oldEditableVecId);
+
+    // 2nd search must fetch ONLY [addedVecId, newEditableVecId], NOT cachedVecId!
+    spy.hexBatches.length = 0;
+    const found = await searchPage({ ...lib.e, DB: spy.DB }, owner, QUERY);
+    expect(ids(found).sort()).toEqual([added, cached, editable].sort());
+    expect(spy.hexBatches).toHaveLength(1);
+    expect(spy.hexBatches[0]?.sort()).toEqual(
+      [addedVecId, newEditableVecId].sort(),
+    );
+    expect(spy.hexBatches[0]).not.toContain(cachedVecId);
+
+    // 3rd search is 100% warm: 0 hex(ls.vector) reads.
+    spy.hexBatches.length = 0;
+    expect(
+      ids(await searchPage({ ...lib.e, DB: spy.DB }, owner, QUERY)).sort(),
+    ).toEqual([added, cached, editable].sort());
+    expect(spy.hexBatches).toHaveLength(0);
+  });
+
+  it("warms cold isolate cache via ctx.waitUntil even when the first search times out at 350ms", async () => {
+    const { e, ai, recipe } = await indexed();
+    const spy = spyVectorFetches(e.DB);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+
+    const ctx = createExecutionContext();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const running = search(
+      { ...e, DB: spy.DB },
+      callerOf(owner.member),
+      "saffron paella",
+      undefined,
+      25,
+      undefined,
+      undefined,
+      { ctx },
+    );
+    await entered.promise;
+    vi.advanceTimersByTime(LIBRARY_DEADLINE_MS);
+    const timedOut = await running;
+    expect(ids(timedOut)).toEqual([recipe]);
+    expect(timedOut.items[0]).not.toHaveProperty("matchKind");
+
+    // Background waitUntil finishes populating the isolate cache.
+    await waitOnExecutionContext(ctx);
+    release.resolve();
+    vi.useRealTimers();
+    expect(spy.hexBatches).toHaveLength(1);
+    expect(localVectorCacheSize()).toBe(1);
+
+    // Next search is warm: 0 hex(ls.vector) fetches and returns semantic hit.
+    spy.hexBatches.length = 0;
+    const warm = await searchPage({ ...e, DB: spy.DB }, owner, QUERY);
+    expect(ids(warm)).toEqual([recipe]);
+    expect(warm.items[0]).toMatchObject({ matchKind: "semantic" });
+    expect(spy.hexBatches).toHaveLength(0);
+  });
+
+  it("never returns revoked, deleted, sealed, or re-embedded pages even when their old active_id is cached", async () => {
+    const lib = library();
+    const sharedPage = await page(owner, {
+      title: "Shared Paella",
+      content: "saffron saffron saffron",
+    });
+    const deletedPage = await page(owner, {
+      title: "Deleted Paella",
+      content: "saffron saffron saffron",
+    });
+    const editedPage = await page(owner, {
+      title: "Edited Paella",
+      content: "saffron saffron saffron",
+    });
+    await indexLibrary(lib.e);
+    const { email } = reader.member;
+    await putShare(E, owner.member, sharedPage, { email, role: "viewer" });
+
+    // Warm the isolate cache for all three active_ids.
+    expect(ids(await searchPage(lib.e, owner, QUERY)).sort()).toEqual(
+      [deletedPage, editedPage, sharedPage].sort(),
+    );
+    expect(ids(await searchPage(lib.e, reader, QUERY))).toEqual([sharedPage]);
+    expect(localVectorCacheSize()).toBe(3);
+
+    // 1. Revoke reader share: reader gets [] while sharedPage remains cached for owner.
+    await deleteShare(E, owner.member, sharedPage, email);
+    expect(ids(await searchPage(lib.e, reader, QUERY))).toEqual([]);
+    expect(localVectorCacheSize()).toBe(3);
+
+    // 2. Soft-delete deletedPage: excluded even while its old active_id is still in cache.
+    await softDelete(E, owner.member, deletedPage);
+    expect(ids(await searchPage(lib.e, owner, QUERY)).sort()).toEqual(
+      [editedPage, sharedPage].sort(),
+    );
+
+    // 3. Move sharedPage into a sealed folder: excluded even while its active_id is still in cache.
+    const vault = await makeFolder(E, owner.member, { name: "Vault" });
+    await E.DB.prepare("update folders set kind='sealed' where id=?")
+      .bind(vault.id)
+      .run();
+    await E.DB.prepare("update artifacts set folder_id=?1 where id=?2")
+      .bind(vault.id, sharedPage)
+      .run();
+    expect(ids(await searchPage(lib.e, owner, QUERY))).toEqual([editedPage]);
+
+    // 4. Edit & re-embed editedPage to unrelated text: old active_id stays in cache, NEVER returned.
+    await E.DB.prepare("update artifacts set title='Boats' where id=?")
+      .bind(editedPage)
+      .run();
+    await E.DB.prepare(
+      "update artifact_search set title='Boats', body='harbours tides sails' where artifact_id=?",
+    )
+      .bind(editedPage)
+      .run();
+    await indexLibrary(lib.e);
+    expect(ids(await searchPage(lib.e, owner, QUERY))).toEqual([]);
+  });
+
+  it("fails closed on quota/purge without calling AI, fetching vectors, or populating cache", async () => {
+    const { e, ai, recipe } = await indexed();
+    const spy = spyVectorFetches(e.DB);
+    await E.DB.prepare(
+      "insert into settings(key,value) values('recall:purge','1') on conflict(key) do update set value=excluded.value",
+    ).run();
+
+    const callsBefore = ai.calls.length;
+    const found = await searchPage(
+      { ...e, DB: spy.DB },
+      owner,
+      "saffron paella",
+    );
+    expect(ids(found)).toEqual([recipe]);
+    expect(found.items[0]).not.toHaveProperty("matchKind");
+    expect(ai.calls).toHaveLength(callsBefore);
+    expect(spy.hexBatches).toHaveLength(0);
+    expect(localVectorCacheSize()).toBe(0);
+  });
+
+  it("never reads or writes the isolate cache when HOSTED=1 or rankedRead is present", async () => {
+    const { e, recipe } = await indexed();
+    const vecId = (await stored(recipe))?.active as string;
+    const hostedEnv = { ...e, HOSTED: "1" } as Env;
+
+    // 1. HOSTED=1 writes nothing to the isolate cache.
+    const spy1 = spyVectorFetches(hostedEnv.DB);
+    expect(
+      ids(await searchPage({ ...hostedEnv, DB: spy1.DB }, owner, QUERY)),
+    ).toEqual([recipe]);
+    expect(localVectorCacheSize()).toBe(0);
+    expect(spy1.hexBatches).toHaveLength(1);
+
+    // 2. Even if an entry exists in the isolate cache, HOSTED=1 never reads it
+    // (still runs the direct hex(ls.vector) query and leaves cache untouched).
+    const bogus = new Float32Array(384);
+    bogus[383] = 1;
+    setCachedLocalVector(MODEL, vecId, bogus);
+    expect(localVectorCacheSize()).toBe(1);
+    const spy2 = spyVectorFetches(hostedEnv.DB);
+    expect(
+      ids(await searchPage({ ...hostedEnv, DB: spy2.DB }, owner, QUERY)),
+    ).toEqual([recipe]);
+    expect(spy2.hexBatches).toHaveLength(1);
+
+    // 3. Hosted WorkspaceDbDO (rankedRead) never reads or writes the isolate cache.
+    clearLocalVectorCacheForTests();
+    const rankedRead: NonNullable<RankingDatabase["rankedRead"]> = async (
+      candidates,
+      then,
+      slot,
+      spec,
+    ) => {
+      const rawCandidates = (await e.DB.prepare(candidates.sql)
+        .bind(...candidates.params)
+        .raw()) as unknown[][];
+      const ranking = libraryRanking(spec);
+      for (const [id, vec, model, dims] of rawCandidates) {
+        ranking.add(
+          id as string,
+          vec as number[] | ArrayBuffer | null,
+          model as string | null,
+          dims as number | null,
+        );
+      }
+      const matchedIds = ranking.result();
+      if (!matchedIds.length) return { ids: [], rows: [] };
+      const params = [...then.params];
+      params[slot] = JSON.stringify(matchedIds);
+      const rows = (await e.DB.prepare(then.sql)
+        .bind(...params)
+        .raw()) as unknown[][];
+      return { ids: matchedIds, rows };
+    };
+    const rankedDb = new Proxy(e.DB, {
+      get(db, key) {
+        if (key === "rankedRead") return rankedRead;
+        const v = Reflect.get(db, key);
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    }) as RankingDatabase;
+    expect(ids(await searchPage({ ...e, DB: rankedDb }, owner, QUERY))).toEqual(
+      [recipe],
+    );
+    expect(localVectorCacheSize()).toBe(0);
+  });
+
+  it("bounds the isolate vector cache by LRU cap and validates hex vector decoding", () => {
+    clearLocalVectorCacheForTests();
+    expect(LOCAL_VECTOR_CACHE_MAX).toBe(4096);
+
+    const v = (x: number) => new Float32Array([x, Math.sqrt(1 - x * x)]);
+    setCachedLocalVector("gen-a", "b:1", v(1), 3);
+    setCachedLocalVector("gen-a", "b:2", v(0.8), 3);
+    setCachedLocalVector("gen-a", "b:3", v(0.6), 3);
+    expect(localVectorCacheSize()).toBe(3);
+
+    // Touch b:1 so b:2 becomes least-recently-used.
+    expect(getCachedLocalVector("gen-a", "b:1", 2)?.[0]).toBeCloseTo(1, 5);
+    // Different generation never collides.
+    expect(getCachedLocalVector("gen-b", "b:1", 2)).toBeUndefined();
+
+    // Inserting b:4 evicts b:2 and keeps size capped at 3.
+    setCachedLocalVector("gen-a", "b:4", v(0.5), 3);
+    expect(localVectorCacheSize()).toBe(3);
+    expect(getCachedLocalVector("gen-a", "b:2", 2)).toBeUndefined();
+    expect(getCachedLocalVector("gen-a", "b:1", 2)).toBeDefined();
+    expect(getCachedLocalVector("gen-a", "b:3", 2)).toBeDefined();
+    expect(getCachedLocalVector("gen-a", "b:4", 2)).toBeDefined();
+
+    // Default maxEntries cap is enforced.
+    clearLocalVectorCacheForTests();
+    const unit = new Float32Array(2);
+    unit[0] = 1;
+    for (let i = 0; i < LOCAL_VECTOR_CACHE_MAX + 25; i++) {
+      setCachedLocalVector("gen-cap", `b:${i}`, unit);
+    }
+    expect(localVectorCacheSize()).toBe(LOCAL_VECTOR_CACHE_MAX);
+    expect(getCachedLocalVector("gen-cap", "b:0", 2)).toBeUndefined();
+    expect(
+      getCachedLocalVector("gen-cap", `b:${LOCAL_VECTOR_CACHE_MAX + 24}`, 2),
+    ).toBeDefined();
+
+    // decodeHexVector validates hex, length, finiteness, zero-norm, and normalizes unnormalized inputs.
+    const toHex = (buf: ArrayBuffer) =>
+      Array.from(new Uint8Array(buf), (b) =>
+        b.toString(16).padStart(2, "0"),
+      ).join("");
+    const encoded = encodeVector([3, 4], 2) as ArrayBuffer;
+    const decoded = decodeHexVector(toHex(encoded), 2);
+    expect(decoded?.[0]).toBeCloseTo(0.6, 5);
+    expect(decoded?.[1]).toBeCloseTo(0.8, 5);
+    const unnorm = decodeHexVector(toHex(new Float32Array([3, 4]).buffer), 2);
+    expect(unnorm?.[0]).toBeCloseTo(0.6, 5);
+    expect(unnorm?.[1]).toBeCloseTo(0.8, 5);
+    expect(
+      decodeHexVector(toHex(new Float32Array([0, 0]).buffer), 2),
+    ).toBeNull();
+    expect(
+      decodeHexVector(toHex(new Float32Array([Number.NaN, 1]).buffer), 2),
+    ).toBeNull();
+    expect(decodeHexVector("zzzzzzzzzzzzzzzz", 2)).toBeNull();
+    expect(decodeHexVector("0011", 2)).toBeNull();
   });
 });

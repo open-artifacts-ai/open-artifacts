@@ -390,6 +390,7 @@ export function mountArtifacts(app: AppType): void {
                 includeAttachments: q.data.includeAttachments,
                 excludeMemory,
                 credential: restSearchCredential(c),
+                ctx: execCtx(c),
               },
             ),
           ),

@@ -12,7 +12,10 @@ import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { indexLibrary } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
-import { encodeVector } from "../src/services/library-vectors.js";
+import {
+  clearLocalVectorCacheForTests,
+  encodeVector,
+} from "../src/services/library-vectors.js";
 import { getUser } from "../src/services/users.js";
 import { api, login, runIndex } from "./helpers.js";
 import {
@@ -158,6 +161,7 @@ export const counter = async (key: string) =>
 
 /** Library state is per install, and the tests of one file share the install. */
 export async function resetLibrary() {
+  clearLocalVectorCacheForTests();
   await env.DB.batch(
     [
       "update artifacts set deleted_at=1 where deleted_at is null",

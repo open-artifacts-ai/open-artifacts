@@ -71,6 +71,8 @@ type SearchRequest<T> = {
   mayTrim: boolean;
   /** False: a filter or sort that keeps keyword order. */
   fusable: boolean;
+  /** Optional Worker execution context to keep cold-isolate vector warm-up alive past the 350ms deadline. */
+  ctx?: Pick<ExecutionContext, "waitUntil">;
   rows: (
     m: string | null,
     offset: number,
@@ -208,8 +210,8 @@ async function librarySlice<T extends Row>(
 
   // Meaning first in line: its quota statement is one row, and the keyword
   // scan would hold it up on a database that runs one statement at a time.
-  // On D1, once quota reservation succeeds, semanticPages prefetches the
-  // read-only candidate vectors concurrently with query embedding.
+  // On self-hosted D1, semanticPages overlaps lightweight ACL IDs with quota
+  // reservation and hydrates only cache-missing vectors concurrently with embed.
   const [meaning, keyword] = await Promise.all([
     semanticPages(
       env,
@@ -217,7 +219,8 @@ async function librarySlice<T extends Row>(
       text,
       (ids) => rows(null, 0, ids.length, matchedPagesSql(ids)),
       {
-        prefetchLocal: (adapter) => prefetchLocalCandidates(env, rows, adapter),
+        prefetchLocal: (adapter) =>
+          prefetchLocalCandidates(env, rows, adapter, o.ctx),
         localMatches: (vector, adapter, shouldAbort, prefetch, onResolve) =>
           localMatches(env, rows, vector, adapter, shouldAbort, {
             prefetch,

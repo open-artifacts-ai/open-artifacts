@@ -18,6 +18,13 @@ export type LibraryRankSpec = {
 /** Pages with a vector, per install. */
 export const LIBRARY_MAX_PAGES = 10_000;
 
+/**
+ * Max cached vectors per self-hosted Worker isolate (~6 MB for 384-d float32).
+ * Entries hold ONLY immutable `(generation, vectorId) -> Float32Array` values:
+ * never page IDs, titles, text, user IDs, or ACLs (#5706).
+ */
+export const LOCAL_VECTOR_CACHE_MAX = 4096;
+
 /** What stands for the ranked IDs in the statement that reads their pages. */
 export const RANKED_SLOT = "oa:ranked";
 
@@ -61,6 +68,92 @@ function decodeHexInto(hex: string, out: Uint8Array): boolean {
   return true;
 }
 
+/**
+ * Decode a hex-encoded float32 vector from D1 into a unit-length Float32Array.
+ * Returns null for wrong length, invalid hex, non-finite values, or zero norm.
+ */
+export function decodeHexVector(
+  hex: string,
+  dims: number,
+): Float32Array | null {
+  if (!Number.isInteger(dims) || dims <= 0) return null;
+  const bytes = new Uint8Array(dims * 4);
+  if (!decodeHexInto(hex, bytes)) return null;
+  const floats = new Float32Array(bytes.buffer);
+  let sumSq = 0;
+  for (let i = 0; i < dims; i++) {
+    const v = floats[i] as number;
+    if (!Number.isFinite(v)) return null;
+    sumSq += v * v;
+  }
+  const norm = Math.sqrt(sumSq);
+  if (!Number.isFinite(norm) || norm === 0) return null;
+  if (Math.abs(norm - 1) > 1e-6) {
+    const inv = 1 / norm;
+    for (let i = 0; i < dims; i++) floats[i] = (floats[i] as number) * inv;
+  }
+  return floats;
+}
+
+// ------------------------------------------------ self-hosted isolate cache
+
+const localVectorCache = new Map<string, Float32Array>();
+
+const localVectorCacheKey = (generation: string, vectorId: string) =>
+  `${generation}\0${vectorId}`;
+
+/**
+ * Read an immutable cached vector for `(generation, vectorId)` and refresh its
+ * LRU recency. Self-hosted D1 single-tenant path only (never used when
+ * `HOSTED === "1"` or `rankedRead` is present).
+ */
+export function getCachedLocalVector(
+  generation: string,
+  vectorId: string,
+  dims: number,
+): Float32Array | undefined {
+  const key = localVectorCacheKey(generation, vectorId);
+  const hit = localVectorCache.get(key);
+  if (!hit) return undefined;
+  if (hit.length !== dims) {
+    localVectorCache.delete(key);
+    return undefined;
+  }
+  localVectorCache.delete(key);
+  localVectorCache.set(key, hit);
+  return hit;
+}
+
+/** Insert or refresh a decoded vector in the bounded isolate LRU cache. */
+export function setCachedLocalVector(
+  generation: string,
+  vectorId: string,
+  vector: Float32Array,
+  maxEntries = LOCAL_VECTOR_CACHE_MAX,
+): void {
+  if (maxEntries <= 0) return;
+  const key = localVectorCacheKey(generation, vectorId);
+  if (localVectorCache.has(key)) {
+    localVectorCache.delete(key);
+  }
+  while (localVectorCache.size >= maxEntries) {
+    const oldest = localVectorCache.keys().next().value;
+    if (oldest === undefined) break;
+    localVectorCache.delete(oldest);
+  }
+  localVectorCache.set(key, vector);
+}
+
+/** Current entry count of the isolate vector cache (diagnostics & tests). */
+export function localVectorCacheSize(): number {
+  return localVectorCache.size;
+}
+
+/** Clear the isolate vector cache between tests. */
+export function clearLocalVectorCacheForTests(): void {
+  localVectorCache.clear();
+}
+
 /** The bytes of a non-hex BLOB at offset 0, or null for any other value. */
 function bytesOf(blob: Exclude<Blob, string>): ArrayBuffer | null {
   if (blob instanceof ArrayBuffer) return blob;
@@ -101,7 +194,10 @@ export function libraryRanking(spec: LibraryRankSpec) {
       )
         return;
       let row: Float32Array;
-      if (typeof blob === "string") {
+      if (blob instanceof Float32Array) {
+        if (blob.length !== dims) return;
+        row = blob;
+      } else if (typeof blob === "string") {
         if (!decodeHexInto(blob, scratchBytes)) return;
         row = scratchFloats;
       } else {
