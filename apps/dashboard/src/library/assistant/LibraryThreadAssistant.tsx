@@ -4,6 +4,7 @@ import {
   HOSTED_AI_ASK_PROMPT_MAX,
   type LibraryAudience,
   type LibraryDraftFormat,
+  type LibrarySource,
   type LibraryThread,
   type LibraryThreadEntry,
   type LibraryThreadSend,
@@ -74,11 +75,70 @@ import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
 import "./libraryAssistant.css";
 import "./libraryThread.css";
 
-/** A message on its way: shown at once, with no receipt until the server has it. */
-type Outgoing = { key: number; text: string };
+/** A message on its way, or one that failed after the user moved on to type another. */
+type Outgoing = {
+  key: number;
+  text: string;
+  to?: string;
+  extra?: Partial<LibraryThreadSend>;
+  failed?: string;
+};
 type Card =
   | { kind: "draft" }
-  | { kind: "answer"; entryId: string; title: string; content: string };
+  | {
+      kind: "answer";
+      entryId: string;
+      title: string;
+      content: string;
+      sources: LibrarySource[];
+    };
+
+/** Mirrors the server's `answerPage`: sources are appended only for private destinations. */
+const answerPreviewContent = (
+  body: string,
+  sources: readonly LibrarySource[],
+  audience: LibraryAudience | null | undefined,
+) => {
+  if (audience !== "private" || sources.length === 0) return body;
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const links = sources.map(
+    (s) => `- [${s.title.replace(/[[\]]/g, "")}](${origin}${viewerPath(s.id)})`,
+  );
+  return `${body}\n\n## Sources\n\n${links.join("\n")}`;
+};
+
+/** Merge previously seen rows with the latest window, keeping rows contiguous without drops. */
+function mergeHistory(
+  prev: readonly LibraryThreadEntry[],
+  fresh: readonly LibraryThreadEntry[],
+): { entries: LibraryThreadEntry[]; reset: boolean } {
+  if (fresh.length === 0) return { entries: [], reset: true };
+  if (prev.length === 0) return { entries: [...fresh], reset: false };
+  const freshBySeq = new Map(fresh.map((e) => [e.seq, e]));
+  const maxFresh = Math.max(...fresh.map((e) => e.seq));
+  const minFresh = Math.min(...fresh.map((e) => e.seq));
+  const maxPrev = Math.max(...prev.map((e) => e.seq));
+  // Different id at the same seq, or seq shrank -> conversation was erased & restarted.
+  if (
+    maxFresh < maxPrev ||
+    prev.some((e) => {
+      const n = freshBySeq.get(e.seq);
+      return n !== undefined && n.id !== e.id;
+    })
+  ) {
+    return { entries: [...fresh], reset: true };
+  }
+  const older = prev.filter((e) => e.seq < minFresh);
+  // New window jumped completely past everything we saw -> re-anchor so Show earlier reaches skipped rows.
+  if (older.length > 0 && minFresh > maxPrev) {
+    return { entries: [...fresh], reset: true };
+  }
+  const freshIds = new Set(fresh.map((e) => e.id));
+  return {
+    entries: [...older.filter((e) => !freshIds.has(e.id)), ...fresh],
+    reset: false,
+  };
+}
 
 const FOLLOW_UP = "Make it shorter";
 
@@ -168,7 +228,7 @@ export function LibraryThreadAssistant({
   const [discarding, setDiscarding] = useState(false);
   const [creating, setCreating] = useState<LibraryDraftFormat | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [earlier, setEarlier] = useState<LibraryThreadEntry[]>([]);
+  const [retained, setRetained] = useState<LibraryThreadEntry[]>([]);
   const [noEarlier, setNoEarlier] = useState(false);
   const [answer, setAnswer] = useState<Extract<
     Card,
@@ -181,6 +241,31 @@ export function LibraryThreadAssistant({
   const [agreed, setAgreed] = useState<string | null>(null);
   const [picked, setPicked] = useState<LibraryDraftFormat | null>(null);
   const nextKey = useRef(0);
+  const composerRef = useRef({ q: "", agentTo: null as string | null });
+  composerRef.current = { q, agentTo };
+
+  // Keep seen rows across 50-row window shifts, and reset cleanly on erase or gap.
+  useEffect(() => {
+    if (!thread) return;
+    if (thread.empty) {
+      setRetained([]);
+      setNoEarlier(false);
+      setAnswer(null);
+      setAgreed(null);
+      setPicked(null);
+      return;
+    }
+    setRetained((prev) => {
+      const merged = mergeHistory(prev, thread.entries);
+      if (merged.reset) {
+        setNoEarlier(false);
+        setAnswer(null);
+        setAgreed(null);
+        setPicked(null);
+      }
+      return merged.entries;
+    });
+  }, [thread]);
 
   const refresh = () => qc.invalidateQueries({ queryKey: libraryThreadQk });
   const spent = () => {
@@ -208,15 +293,26 @@ export function LibraryThreadAssistant({
   const send = async (
     text: string,
     extra?: Partial<LibraryThreadSend>,
+    opts: { fromComposer?: boolean; retryKey?: number } = {},
   ): Promise<void> => {
     const prompt = text.trim();
     if (!prompt || blocked) return;
+    const fromComposer = opts.fromComposer ?? false;
     const key = nextKey.current++;
-    const to = agentTo;
+    const to =
+      extra?.to?.name ?? (fromComposer ? (agentTo ?? undefined) : undefined);
     setFailure(null);
-    setOutgoing((o) => [...o, { key, text: prompt }]);
-    setQ("");
-    setAgentTo(null);
+    setOutgoing((o) => [
+      ...(opts.retryKey !== undefined
+        ? o.filter((m) => m.key !== opts.retryKey)
+        : o),
+      { key, text: prompt, to, extra },
+    ]);
+    if (fromComposer) {
+      setQ("");
+      setAgentTo(null);
+      composerRef.current = { q: "", agentTo: null };
+    }
     setAnswer(null);
     setPicked(null);
     try {
@@ -229,12 +325,32 @@ export function LibraryThreadAssistant({
         ...extra,
       });
       await refresh();
-    } catch (err) {
-      setQ((now) => now || prompt);
-      setAgentTo(to);
-      fail(err, "Couldn’t send. Your message is still here.");
-    } finally {
       setOutgoing((o) => o.filter((m) => m.key !== key));
+    } catch (err) {
+      if (refusedHere(err)) {
+        setOutgoing((o) => o.filter((m) => m.key !== key));
+        return;
+      }
+      const fallback = "Couldn’t send. Your message is still here.";
+      const message =
+        err instanceof ApiClientError && err.status >= 500
+          ? fallback
+          : errorCopy(err, fallback);
+      const untouched =
+        fromComposer && !composerRef.current.q && !composerRef.current.agentTo;
+      if (untouched) {
+        setQ(prompt);
+        setAgentTo(to ?? null);
+        composerRef.current = { q: prompt, agentTo: to ?? null };
+        setOutgoing((o) => o.filter((m) => m.key !== key));
+        setFailure(message);
+      } else {
+        // Keep the failed message and its original recipient isolated from newer composer text.
+        setOutgoing((o) =>
+          o.map((m) => (m.key === key ? { ...m, failed: message } : m)),
+        );
+      }
+    } finally {
       spent();
     }
   };
@@ -256,12 +372,29 @@ export function LibraryThreadAssistant({
   const discard = async () => {
     setFailure(null);
     if (answer) return setAnswer(null);
+    const current = thread?.draft;
+    if (!current) return;
     setDiscarding(true);
     try {
-      await discardThreadDraft();
+      await discardThreadDraft({
+        draftId: current.id,
+        draftRevision: current.revision,
+      });
       await refresh();
     } catch (err) {
-      fail(err, "Couldn’t discard the draft. It is still here.");
+      if (
+        err instanceof ApiClientError &&
+        (err.details as { reason?: unknown } | undefined)?.reason ===
+          "draft_changed"
+      ) {
+        setAgreed(null);
+        await refresh();
+        setFailure(
+          errorCopy(err, "A newer draft arrived. Review it before discarding."),
+        );
+      } else {
+        fail(err, "Couldn’t discard the draft. It is still here.");
+      }
     } finally {
       setDiscarding(false);
     }
@@ -274,11 +407,15 @@ export function LibraryThreadAssistant({
   const draft = discarding ? null : (thread?.draft ?? null);
   const card: Card | null = answer ?? (draft ? { kind: "draft" } : null);
   const cardId = answer ? answer.entryId : draft?.id;
+  const cardRev = answer ? 0 : (draft?.revision ?? 0);
   const who = useLibraryAudience(
     dest,
     open && cardId && !destination.readOnly ? cardId : undefined,
   );
-  const agreeKey = cardId && who.audience ? `${cardId}:${who.audience}` : null;
+  const agreeKey =
+    cardId && who.audience
+      ? `${cardId}:${cardRev}:${destination.spaceId ?? ""}:${destination.folderId ?? ""}:${who.audience}`
+      : null;
   const needsAgreement = !!who.audience && who.audience !== "private";
   const checked = agreeKey !== null && agreed === agreeKey;
 
@@ -287,11 +424,14 @@ export function LibraryThreadAssistant({
     audience: LibraryAudience,
   ) => {
     if (!cardId) return;
+    const rev = answer ? undefined : draft?.revision;
     setFailure(null);
     setCreating(format);
     try {
       await promoteThread({
-        ...(answer ? { entryId: cardId } : { draftId: cardId }),
+        ...(answer
+          ? { entryId: cardId }
+          : { draftId: cardId, draftRevision: rev }),
         ...dest,
         audience,
       });
@@ -300,13 +440,19 @@ export function LibraryThreadAssistant({
       await refresh();
       setAnswer(null);
     } catch (err) {
-      if (
-        err instanceof ApiClientError &&
-        (err.details as { reason?: unknown } | undefined)?.reason ===
-          "audience_changed"
-      ) {
+      const reason =
+        err instanceof ApiClientError
+          ? (err.details as { reason?: unknown } | undefined)?.reason
+          : undefined;
+      if (reason === "audience_changed") {
         setAgreed(null);
         who.retry();
+      } else if (reason === "draft_changed") {
+        setAgreed(null);
+        await refresh();
+        setFailure(
+          errorCopy(err, "A newer draft arrived. Review it before creating."),
+        );
       } else if (err instanceof ApiClientError && err.status === 401) {
         refusedHere(err);
       } else if (err instanceof ApiClientError && err.status >= 500) {
@@ -319,22 +465,33 @@ export function LibraryThreadAssistant({
     }
   };
 
-  const all = inOrder([
-    ...earlier.filter((e) => !thread?.entries.some((n) => n.id === e.id)),
-    ...(thread?.entries ?? []),
-  ]);
-  const busy = outgoing.length > 0 || (threadBusy(thread) && !stopping);
+  const merged = thread
+    ? thread.empty
+      ? { entries: [] as LibraryThreadEntry[], reset: true }
+      : mergeHistory(retained, thread.entries)
+    : { entries: retained, reset: false };
+  const all = inOrder(merged.entries);
+  const busy =
+    outgoing.some((m) => !m.failed) || (threadBusy(thread) && !stopping);
   const empty = !!thread?.empty && all.length === 0 && outgoing.length === 0;
-  const hasEarlier = !noEarlier && !!thread?.hasEarlier;
+  const hasEarlier = (!noEarlier || merged.reset) && !!thread?.hasEarlier;
   const loadFailed = query.isError && !thread;
 
   const showEarlier = async () => {
+    if (all.length === 0) return;
     const before = Math.min(...all.map((e) => e.seq));
     const el = trail.current;
     const fromEnd = el ? el.scrollHeight - el.scrollTop : 0;
     try {
       const page = await earlierThread(before);
-      setEarlier((now) => [...page.entries, ...now]);
+      setRetained((now) => {
+        const base =
+          thread && !thread.empty
+            ? mergeHistory(now, thread.entries).entries
+            : now;
+        const knownIds = new Set(base.map((e) => e.id));
+        return [...page.entries.filter((e) => !knownIds.has(e.id)), ...base];
+      });
       if (!page.hasEarlier) setNoEarlier(true);
       requestAnimationFrame(() => {
         if (el) el.scrollTop = el.scrollHeight - fromEnd;
@@ -473,10 +630,18 @@ export function LibraryThreadAssistant({
           </select>
         </div>
         <DraftBody
-          key={`${cardId}:${draft?.revision}`}
+          key={`${cardId}:${draft?.revision ?? 0}:${who.audience ?? ""}`}
           draft={
             answer
-              ? { format: "doc", title, content: answer.content }
+              ? {
+                  format: "doc",
+                  title,
+                  content: answerPreviewContent(
+                    answer.content,
+                    answer.sources,
+                    who.audience,
+                  ),
+                }
               : (draft as NonNullable<typeof draft>)
           }
         />
@@ -542,6 +707,7 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
+              disabled={busy || discarding || !!creating}
               onClick={() => void discard()}
             >
               Discard
@@ -551,6 +717,9 @@ export function LibraryThreadAssistant({
               className="oa-lib-btn oa-lib-solid"
               disabled={
                 destination.readOnly ||
+                busy ||
+                discarding ||
+                !!creating ||
                 !who.audience ||
                 (needsAgreement && !checked)
               }
@@ -565,16 +734,21 @@ export function LibraryThreadAssistant({
   };
 
   const saveAsPage = (e: LibraryThreadEntry) => {
-    const asked = [...all]
-      .reverse()
-      .find((a) => a.role === "user" && a.seq < e.seq);
-    const line = (asked?.body ?? "Answer").split(/\r?\n/, 1)[0].trim();
+    const asked =
+      typeof e.replyTo === "number"
+        ? all.find((a) => a.role === "user" && a.seq === e.replyTo)
+        : undefined;
+    const line = (asked?.body ?? "Saved answer").split(/\r?\n/, 1)[0].trim();
+    const sources = (e.sources ?? []).filter(
+      (s): s is LibrarySource => "id" in s,
+    );
     setFailure(null);
     setAnswer({
       kind: "answer",
       entryId: e.id,
       title: line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`,
       content: e.body,
+      sources,
     });
   };
 
@@ -938,9 +1112,46 @@ export function LibraryThreadAssistant({
             })}
             {!cardAfter && !creating && draftCard()}
             {outgoing.map((m) => (
-              <div className="oa-lib-bubble" key={m.key}>
-                {m.text}
-              </div>
+              <Fragment key={m.key}>
+                <div className="oa-lib-bubble">{m.text}</div>
+                {m.to && (
+                  <div className="oa-lib-receipt">
+                    <Bot aria-hidden="true" />
+                    <span>To {m.to}</span>
+                  </div>
+                )}
+                {m.failed && (
+                  <div className="oa-lib-result" role="alert">
+                    <CircleAlert aria-hidden="true" />
+                    <span>{m.failed}</span>
+                    <button
+                      type="button"
+                      className="oa-lib-btn oa-lib-push"
+                      onClick={() =>
+                        void send(
+                          m.text,
+                          {
+                            ...m.extra,
+                            ...(m.to ? { to: { name: m.to } } : {}),
+                          },
+                          { retryKey: m.key },
+                        )
+                      }
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      className="oa-lib-btn"
+                      onClick={() =>
+                        setOutgoing((o) => o.filter((x) => x.key !== m.key))
+                      }
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+              </Fragment>
             ))}
             {empty && !q && !failure && (
               <>
@@ -1003,7 +1214,7 @@ export function LibraryThreadAssistant({
             className="oa-lib-compose"
             onSubmit={(e) => {
               e.preventDefault();
-              void send(q);
+              void send(q, undefined, { fromComposer: true });
             }}
           >
             {chips.length > 0 && (

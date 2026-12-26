@@ -130,9 +130,21 @@ function mountLibraryThread(app: AppType): void {
     );
     return c.json(await promoteLibraryThread({ ...who, input }), 201);
   });
-  app.delete(R.assistantThreadDraft, async (c) =>
-    c.json(await discardLibraryDraft(owner(c))),
-  );
+  app.delete(R.assistantThreadDraft, async (c) => {
+    const draftId = c.req.query("draftId") || undefined;
+    const revRaw = c.req.query("revision");
+    const draftRevision =
+      revRaw !== undefined && revRaw !== "" ? Number(revRaw) : undefined;
+    if (
+      draftRevision !== undefined &&
+      (!Number.isSafeInteger(draftRevision) || draftRevision < 1)
+    ) {
+      throw new ApiError("bad_request", "Invalid draft revision.");
+    }
+    return c.json(
+      await discardLibraryDraft({ ...owner(c), draftId, draftRevision }),
+    );
+  });
   app.post(R.assistantThreadRead, async (c) => {
     const who = owner(c);
     const { seq } = await cappedJson(c, LibraryThreadReadSchema, JSON_BODY_MAX);

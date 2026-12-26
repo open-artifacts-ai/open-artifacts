@@ -67,8 +67,15 @@ export const promoteThread = (input: LibraryThreadPromote) =>
     input,
     z.object({ id: z.string() }),
   );
-export const discardThreadDraft = () =>
-  api.send("DELETE", R.assistantThreadDraft, undefined, Ok);
+export const discardThreadDraft = (target?: {
+  draftId: string;
+  draftRevision: number;
+}) => {
+  const qs = target
+    ? `?draftId=${encodeURIComponent(target.draftId)}&revision=${target.draftRevision}`
+    : "";
+  return api.send("DELETE", `${R.assistantThreadDraft}${qs}`, undefined, Ok);
+};
 export const eraseThread = () =>
   api.send("DELETE", R.assistantThread, undefined, Ok);
 export const readThreadUpTo = (seq: number) =>

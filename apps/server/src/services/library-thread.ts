@@ -295,13 +295,31 @@ export async function setSummary(
     .run();
 }
 
-export async function clearDraft(env: Env, userId: string, draftId?: string) {
-  await env.DB.prepare(
-    `update assistant_threads set draft_json = null
-      where user_id = ?1 and (?2 is null or json_extract(draft_json, '$.id') = ?2)`,
+export async function entryBySeq(env: Env, userId: string, seq: number) {
+  return env.DB.prepare(
+    `select id, seq, author, body, status, meta_json, created_at
+       from assistant_thread_messages where user_id = ? and seq = ?`,
   )
-    .bind(userId, draftId ?? null)
+    .bind(userId, seq)
+    .first<EntryRow>();
+}
+
+export async function clearDraft(
+  env: Env,
+  userId: string,
+  draftId?: string,
+  draftRevision?: number,
+) {
+  const res = await env.DB.prepare(
+    `update assistant_threads set draft_json = null
+      where user_id = ?1
+        and draft_json is not null
+        and (?2 is null or json_extract(draft_json, '$.id') = ?2)
+        and (?3 is null or json_extract(draft_json, '$.revision') = ?3)`,
+  )
+    .bind(userId, draftId ?? null, draftRevision ?? null)
     .run();
+  return res.meta.changes > 0;
 }
 
 export async function markRead(env: Env, userId: string, seq: number) {
@@ -411,7 +429,17 @@ export async function takeReply(
   const [added] = await env.DB.batch([
     env.DB.prepare(
       `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
-       select ?1, coalesce(max(seq), 0) + 1, ?4, 'agent', ?5, null, json_object('agent', ?3, 'pageId', ?7), ?6
+       select ?1, coalesce(max(seq), 0) + 1, ?4, 'agent', ?5, null,
+              json_object(
+                'agent', ?3,
+                'pageId', ?7,
+                'replyTo', (
+                  select s.message_seq from assistant_thread_sends s
+                   where s.user_id = ?1 and s.chain_id = ?2 and lower(s.agent) = lower(?3) and s.answered_at is null
+                   limit 1
+                )
+              ),
+              ?6
          from assistant_thread_messages where user_id = ?1 having ${open}`,
     ).bind(
       userId,

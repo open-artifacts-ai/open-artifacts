@@ -382,6 +382,355 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
     );
     expect(panel.getByText("Design folder")).toBeTruthy();
   });
+
+  it("keeps a failed agent reply isolated from newly typed text so the next send never targets the wrong agent", async () => {
+    const sentPayloads: Array<{ prompt: string; to?: { name: string } }> = [];
+    const firstGate = deferred();
+    const agentThread: LibraryThread = {
+      status: "idle",
+      entries: [
+        {
+          id: "entryAskAgent1",
+          seq: 1,
+          role: "user",
+          body: "Are signup screens final?",
+          status: "sent",
+          sentTo: [{ name: "Design", state: "delivered" }],
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryAgentRep1",
+          seq: 2,
+          role: "agent",
+          agent: "Design",
+          replyTo: 1,
+          body: "Almost done.",
+          saveable: true,
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(agentThread),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+        const body = (await request.json()) as {
+          prompt: string;
+          to?: { name: string };
+        };
+        sentPayloads.push(body);
+        if (sentPayloads.length === 1) {
+          await firstGate.promise;
+          return new HttpResponse(null, { status: 503 });
+        }
+        return HttpResponse.json(
+          { id: "mockMsgOk1111111", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    const input = (await panel.findByLabelText(
+      "Message @Assistant",
+    )) as HTMLTextAreaElement;
+
+    // 1. Click Reply to Design -> targets Design.
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Reply to Design" }),
+    );
+    expect(panel.getByText("To Design")).toBeTruthy();
+
+    // 2. Send A to Design (held in flight).
+    fireEvent.change(input, { target: { value: "Message A for Design" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    expect(input.value).toBe("");
+
+    // 3. While A is in flight, type unrelated message B in composer.
+    fireEvent.change(input, { target: { value: "Message B for Assistant" } });
+
+    // 4. First send A fails -> composer keeps B with NO Design chip; A stays visible with Retry.
+    firstGate.resolve();
+    const alert = await panel.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn’t send");
+    expect(input.value).toBe("Message B for Assistant");
+    expect(
+      panel.queryByRole("button", { name: "Remove To Design" }),
+    ).toBeNull();
+    expect(panel.getByText("Message A for Design")).toBeTruthy();
+
+    // 5. Send B -> must NOT carry `to: { name: "Design" }`!
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(sentPayloads).toHaveLength(2));
+    expect(sentPayloads[0]).toMatchObject({
+      prompt: "Message A for Design",
+      to: { name: "Design" },
+    });
+    expect(sentPayloads[1]).toMatchObject({
+      prompt: "Message B for Assistant",
+    });
+    expect(sentPayloads[1].to).toBeUndefined();
+
+    // 6. Retrying A explicitly still targets Design.
+    fireEvent.click(panel.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(sentPayloads).toHaveLength(3));
+    expect(sentPayloads[2]).toMatchObject({
+      prompt: "Message A for Design",
+      to: { name: "Design" },
+    });
+  });
+
+  it("pins Create and Discard to draft revision, disables them while busy, and resets consent on revision change", async () => {
+    let current = draftThread();
+    const promoteBodies: Array<Record<string, unknown>> = [];
+    const discardUrls: string[] = [];
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => HttpResponse.json(current)),
+      http.get("*/api/v1/ai/library/audience", () =>
+        HttpResponse.json({ audience: "folder" satisfies LibraryAudience }),
+      ),
+      http.post("*/api/v1/assistant/thread/promote", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        promoteBodies.push(body);
+        if (body.draftRevision === 1) {
+          current = {
+            ...current,
+            draft: { ...current.draft!, revision: 2, content: "Updated v2." },
+          };
+          return HttpResponse.json(
+            {
+              error: {
+                code: "conflict",
+                message: "A newer draft arrived. Review it before creating.",
+                details: { reason: "draft_changed", revision: 2 },
+              },
+            },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json({ id: "mockMadePage1111" }, { status: 201 });
+      }),
+      http.delete("*/api/v1/assistant/thread/draft", ({ request }) => {
+        discardUrls.push(request.url);
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+
+    renderPanel({ threadFlag: true, destination: folderDest });
+    const panel = within(screen.getByRole("dialog"));
+    const createBtn = (await panel.findByRole("button", {
+      name: "Create Doc",
+    })) as HTMLButtonElement;
+    const box = (await panel.findByRole("checkbox")) as HTMLInputElement;
+    fireEvent.click(box);
+    expect(createBtn.disabled).toBe(false);
+
+    // Promote sends draftRevision=1 -> server returns 409 draft_changed & refreshes to rev 2.
+    fireEvent.click(createBtn);
+    await panel.findByText("Updated v2.");
+    expect(promoteBodies[0]).toMatchObject({
+      draftId: "mockDraft1111111",
+      draftRevision: 1,
+    });
+    // Consent checkbox must have reset for revision 2.
+    expect((panel.getByRole("checkbox") as HTMLInputElement).checked).toBe(
+      false,
+    );
+    expect(
+      (panel.getByRole("button", { name: "Create Doc" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Discard pins draftId and revision=2 on the DELETE request.
+    fireEvent.click(panel.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(discardUrls).toHaveLength(1));
+    expect(discardUrls[0]).toContain("draftId=mockDraft1111111");
+    expect(discardUrls[0]).toContain("revision=2");
+  });
+
+  it("correlates Save as page title by replyTo and only previews sources for private destinations", async () => {
+    const queuedThread: LibraryThread = {
+      status: "answered",
+      entries: [
+        {
+          id: "entryPromptA1111",
+          seq: 1,
+          role: "user",
+          body: "Summarize Q4 plan",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryPromptB2222",
+          seq: 2,
+          role: "user",
+          body: "Unrelated private salary note",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryAnswerA3333",
+          seq: 3,
+          role: "assistant",
+          replyTo: 1,
+          body: "Ship on Friday.",
+          saveable: true,
+          sources: [{ id: "mockSecretPage11", title: "Private Compensation" }],
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    let currentAudience: LibraryAudience = "private";
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(queuedThread),
+      ),
+      http.get("*/api/v1/ai/library/audience", () =>
+        HttpResponse.json({ audience: currentAudience }),
+      ),
+    );
+
+    const { rerender } = renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    fireEvent.click(await panel.findByRole("button", { name: "Save as page" }));
+
+    // Title comes from replyTo=1 ("Summarize Q4 plan"), never from later seq 2.
+    expect(
+      panel.getAllByText("Summarize Q4 plan").length,
+    ).toBeGreaterThanOrEqual(2);
+    // Private destination preview shows the exact appended Sources section.
+    await panel.findByText("Library · Only me");
+    const previewCard = () =>
+      within(document.querySelector(".oa-lib-preview") as HTMLElement);
+    expect(previewCard().getByText("Sources")).toBeTruthy();
+    expect(previewCard().getByText("Private Compensation")).toBeTruthy();
+
+    // Switching to a shared folder omits sources from the preview before confirmation.
+    currentAudience = "folder";
+    rerender(
+      <LibraryAssistant
+        destination={folderDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+    );
+    await panel.findByText("Q4 Launch · Shared folder");
+    expect(previewCard().queryByText("Sources")).toBeNull();
+    expect(previewCard().queryByText("Private Compensation")).toBeNull();
+  });
+
+  it("preserves intervening rows across sliding-window shifts and clears local history and preview on erase", async () => {
+    const makeEntry = (seq: number, body: string) => ({
+      id: `entrySeq${String(seq).padStart(8, "0")}`,
+      seq,
+      role: "user" as const,
+      body,
+      status: "answered" as const,
+      createdAt: nowIso(),
+    });
+    let current: LibraryThread = {
+      status: "answered",
+      entries: [
+        makeEntry(51, "Row 51"),
+        makeEntry(52, "Row 52"),
+        {
+          id: "entryAns53000000",
+          seq: 53,
+          role: "assistant",
+          replyTo: 52,
+          body: "Answer 53",
+          saveable: true,
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: true,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    server.use(
+      http.get("*/api/v1/assistant/thread", ({ request }) => {
+        if (new URL(request.url).searchParams.has("before")) {
+          return HttpResponse.json({
+            ...emptyThread(),
+            empty: false,
+            hasEarlier: false,
+            entries: [makeEntry(49, "Row 49"), makeEntry(50, "Row 50")],
+          });
+        }
+        return HttpResponse.json(current);
+      }),
+    );
+
+    renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    await panel.findByText("Row 51");
+
+    // Load earlier rows 49-50 (exhausts earlier pages).
+    fireEvent.click(
+      panel.getByRole("button", { name: "Show earlier messages" }),
+    );
+    await panel.findByText("Row 49");
+    expect(panel.getByText("Row 50")).toBeTruthy();
+
+    // Sliding window shifts forward so 51 drops out of the latest server page (now 52-54).
+    current = {
+      ...current,
+      entries: [
+        makeEntry(52, "Row 52"),
+        {
+          id: "entryAns53000000",
+          seq: 53,
+          role: "assistant",
+          replyTo: 52,
+          body: "Answer 53",
+          saveable: true,
+          createdAt: nowIso(),
+        },
+        makeEntry(54, "Row 54"),
+      ],
+    };
+    await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+    await panel.findByText("Row 54");
+    // Row 51 must STILL be present (zero dropped intervening rows).
+    expect(panel.getByText("Row 51")).toBeTruthy();
+    expect(panel.getByText("Row 49")).toBeTruthy();
+
+    // Open Save as page preview, then erase the thread -> both local history and preview clear!
+    fireEvent.click(panel.getByRole("button", { name: "Save as page" }));
+    expect(
+      await panel.findByRole("button", { name: "Create Doc" }),
+    ).toBeTruthy();
+
+    current = emptyThread();
+    lastClient.setQueryData<LibraryThread>(libraryThreadQk, emptyThread());
+    await waitFor(() => expect(panel.queryByText("Row 49")).toBeNull());
+    expect(panel.queryByText("Row 51")).toBeNull();
+    expect(panel.queryByRole("button", { name: "Create Doc" })).toBeNull();
+  });
 });
 
 describe("Settings Erase row (#5948)", () => {

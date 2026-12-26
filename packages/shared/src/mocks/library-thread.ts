@@ -197,6 +197,7 @@ export function libraryThreadMock(
       add({
         role: "agent",
         agent: "Design",
+        replyTo: q.seq,
         body: "All but the invite screen. It is due today.",
         saveable: true,
       });
@@ -339,10 +340,28 @@ export function libraryThreadMock(
     }),
     http.post(`*${R.assistantThreadPromote}`, async ({ request }) => {
       if (opts.fail === "promote") return refuse(503, "ai_unavailable");
-      const { draftId, audience } = (await request.json()) as {
+      const { draftId, draftRevision, audience } = (await request.json()) as {
         draftId?: string;
+        draftRevision?: number;
         audience: "private";
       };
+      if (
+        draftId &&
+        draft &&
+        draftRevision !== undefined &&
+        (draft.id !== draftId || draft.revision !== draftRevision)
+      ) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: "conflict",
+              message: "A newer draft arrived. Review it before creating.",
+              details: { reason: "draft_changed", revision: draft.revision },
+            },
+          },
+          { status: 409 },
+        );
+      }
       const id = pages()[0]?.id ?? "mockSource111111";
       const title = (draftId && draft?.title) || "Saved answer";
       say(`Created “${title}”.`, {
@@ -351,7 +370,27 @@ export function libraryThreadMock(
       if (draftId) draft = null;
       return HttpResponse.json({ id }, { status: 201 });
     }),
-    http.delete(`*${R.assistantThreadDraft}`, () => {
+    http.delete(`*${R.assistantThreadDraft}`, ({ request }) => {
+      const url = new URL(request.url);
+      const draftId = url.searchParams.get("draftId");
+      const revRaw = url.searchParams.get("revision");
+      const rev = revRaw ? Number(revRaw) : undefined;
+      if (
+        draft &&
+        ((draftId && draft.id !== draftId) ||
+          (rev !== undefined && draft.revision !== rev))
+      ) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: "conflict",
+              message: "A newer draft arrived. Review it before discarding.",
+              details: { reason: "draft_changed", revision: draft.revision },
+            },
+          },
+          { status: 409 },
+        );
+      }
       draft = null;
       return HttpResponse.json({ ok: true });
     }),

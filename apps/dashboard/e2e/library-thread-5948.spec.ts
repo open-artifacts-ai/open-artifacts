@@ -289,3 +289,231 @@ for (const [label, viewport] of [
     });
   }
 }
+
+test("failed agent reply never redirects newly typed message to that agent", async ({
+  page,
+}) => {
+  await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=agent`);
+  await page.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    const sent: Array<{ prompt: string; to?: { name: string } }> = [];
+    let releaseFirst!: () => void;
+    const holdFirst = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const w = window as unknown as {
+      __sent5948: typeof sent;
+      __releaseFirst5948: () => void;
+    };
+    w.__sent5948 = sent;
+    w.__releaseFirst5948 = () => releaseFirst();
+    window.fetch = async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (
+        url.includes("/api/v1/assistant/thread/messages") &&
+        (init?.method ?? "GET").toUpperCase() === "POST"
+      ) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          prompt: string;
+          to?: { name: string };
+        };
+        sent.push(body);
+        if (sent.length === 1) {
+          await holdFirst;
+          return new Response(null, { status: 503 });
+        }
+      }
+      return orig(input, init);
+    };
+  });
+
+  const panel = dialog(page);
+  await panel.getByRole("button", { name: "Reply to Design" }).click();
+  const input = panel.getByLabel("Message @Assistant");
+  await input.fill("Check signup spacing");
+  await panel.getByRole("button", { name: /^Send/ }).click();
+
+  // Type newer general message while the first reply is still in flight.
+  await input.fill("Summarize launch notes");
+  await page.evaluate(() => {
+    (
+      window as unknown as { __releaseFirst5948: () => void }
+    ).__releaseFirst5948();
+  });
+
+  await expect(panel.getByRole("alert")).toContainText("Couldn’t send");
+  await expect(input).toHaveValue("Summarize launch notes");
+  await expect(
+    panel.getByRole("button", { name: "Remove To Design" }),
+  ).toHaveCount(0);
+
+  await panel.getByRole("button", { name: /^Send/ }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __sent5948: unknown[] }).__sent5948.length,
+      ),
+    )
+    .toBe(2);
+  const sent = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __sent5948: Array<{ prompt: string; to?: { name: string } }>;
+        }
+      ).__sent5948,
+  );
+  expect(sent[0]).toMatchObject({
+    prompt: "Check signup spacing",
+    to: { name: "Design" },
+  });
+  expect(sent[1]).toMatchObject({ prompt: "Summarize launch notes" });
+  expect(sent[1].to).toBeUndefined();
+});
+
+test("shared Create refuses stale draft revision with 409 and resets consent for the new revision", async ({
+  page,
+}) => {
+  await openPanel(
+    page,
+    `/f/FldQ4Launch00001?folders=1&${FLAG_ON},folders.enabled&hosted=solo&thread=draft`,
+  );
+  await page.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    let bumped = false;
+    window.fetch = async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (
+        url.includes("/api/v1/assistant/thread/promote") &&
+        method === "POST"
+      ) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          draftRevision?: number;
+        };
+        if (body.draftRevision === 1) {
+          bumped = true;
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "conflict",
+                message: "A newer draft arrived. Review it before creating.",
+                details: { reason: "draft_changed", revision: 2 },
+              },
+            }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      const res = await orig(input, init);
+      if (
+        bumped &&
+        url.includes("/api/v1/assistant/thread") &&
+        !url.includes("/thread/") &&
+        method === "GET"
+      ) {
+        const json = await res.json();
+        if (json.draft) {
+          json.draft = {
+            ...json.draft,
+            revision: 2,
+            title: "Revised v2 launch note",
+            content: "Revised content that must be reviewed first.",
+          };
+        }
+        return new Response(JSON.stringify(json), {
+          status: res.status,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return res;
+    };
+  });
+
+  const panel = dialog(page);
+  const create = panel.getByRole("button", { name: "Create Doc" });
+  const box = panel.getByRole("checkbox", {
+    name: "I understand all folder members can access this page.",
+  });
+  await box.check();
+  await expect(create).toBeEnabled();
+  await create.click();
+
+  await expect(panel.getByRole("alert")).toContainText("newer draft");
+  await expect(
+    panel.getByText("Revised content that must be reviewed first."),
+  ).toBeVisible();
+  await expect(box).not.toBeChecked();
+  await expect(create).toBeDisabled();
+});
+
+test.describe("mobile 390px touch targets", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("Show earlier messages, chip remove, and Settings Erase keep >=44px touch targets", async ({
+    page,
+  }) => {
+    await openPanel(
+      page,
+      `/f/FldQ4Launch00001?folders=1&${FLAG_ON},folders.enabled&hosted=solo&thread=resumed`,
+    );
+    const panel = dialog(page);
+
+    const measureTouchTarget = async (locator: ReturnType<Page["locator"]>) =>
+      locator.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const after = getComputedStyle(el, "::after");
+        const afterH = Number.parseFloat(after.height) || rect.height;
+        const afterW = Number.parseFloat(after.width) || rect.width;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const topHit = document.elementFromPoint(cx, cy - 20);
+        const botHit = document.elementFromPoint(cx, cy + 20);
+        return {
+          afterH,
+          afterW,
+          topHitsSelf: topHit === el || el.contains(topHit),
+          botHitsSelf: botHit === el || el.contains(botHit),
+        };
+      });
+
+    // Scroll trail to top so Show earlier messages is visible and tappable.
+    await panel.locator(".oa-lib-trail").evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    const older = await measureTouchTarget(
+      panel.getByRole("button", { name: "Show earlier messages" }),
+    );
+    expect(older.afterH).toBeGreaterThanOrEqual(44);
+    expect(older.topHitsSelf).toBe(true);
+    expect(older.botHitsSelf).toBe(true);
+
+    const chipRemove = await measureTouchTarget(
+      panel.getByRole("button", { name: "Remove Q4 Launch folder" }),
+    );
+    expect(chipRemove.afterH).toBeGreaterThanOrEqual(44);
+    expect(chipRemove.afterW).toBeGreaterThanOrEqual(44);
+    expect(chipRemove.topHitsSelf).toBe(true);
+    expect(chipRemove.botHitsSelf).toBe(true);
+
+    // Settings Erase button also keeps >=44px touch height on 390px touch.
+    await page.goto(`/settings/agents?${FLAG_ON}&hosted=solo&thread=resumed`);
+    const eraseBtn = page.getByRole("button", { name: "Erase history…" });
+    await eraseBtn.scrollIntoViewIfNeeded();
+    const erase = await measureTouchTarget(eraseBtn);
+    expect(erase.afterH).toBeGreaterThanOrEqual(44);
+    expect(erase.topHitsSelf).toBe(true);
+    expect(erase.botHitsSelf).toBe(true);
+  });
+});

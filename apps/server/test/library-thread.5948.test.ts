@@ -292,6 +292,133 @@ describe.each([
     expect(await pageIsMineAlone(env as Env, who.userId, made.id)).toBe(true);
   });
 
+  it("refuses stale draft Create and Discard with 409 when a newer revision exists", async () => {
+    const who = await person();
+    const preview = (content: string): Step => [
+      {
+        name: "preview_page",
+        args: { format: "html", title: "Launch note", content },
+      },
+    ];
+    const first = await say(who, "Draft v1", preview("<p>v1</p>"));
+    const one = (await thread(first.e, who)).draft;
+    expect(one?.revision).toBe(1);
+    const second = await say(who, "Draft v2", preview("<p>v2</p>"));
+    const two = (await thread(second.e, who)).draft;
+    expect(two).toMatchObject({ id: one?.id, revision: 2 });
+
+    // Stale promote with rev 1 is rejected with 409 draft_changed.
+    const staleCreate = await call(
+      second.e,
+      who,
+      R.assistantThreadPromote,
+      "POST",
+      {
+        draftId: one?.id,
+        draftRevision: 1,
+        audience: "private",
+      },
+    );
+    expect(staleCreate.status).toBe(409);
+    expect(await staleCreate.json()).toMatchObject({
+      error: { details: { reason: "draft_changed", revision: 2 } },
+    });
+
+    // Stale discard with rev 1 is rejected with 409 draft_changed and keeps v2 intact.
+    const staleDiscard = await call(
+      second.e,
+      who,
+      `${R.assistantThreadDraft}?draftId=${one?.id}&revision=1`,
+      "DELETE",
+    );
+    expect(staleDiscard.status).toBe(409);
+    expect((await thread(second.e, who)).draft?.revision).toBe(2);
+
+    // Matching revision 2 succeeds.
+    const okDiscard = await call(
+      second.e,
+      who,
+      `${R.assistantThreadDraft}?draftId=${two?.id}&revision=2`,
+      "DELETE",
+    );
+    expect(okDiscard.status).toBe(200);
+    expect((await thread(second.e, who)).draft).toBeNull();
+  });
+
+  it("correlates promoted answer title via replyTo and omits private sources on shared destinations", async () => {
+    const who = await person();
+    const secretTitle = "Top-Secret-Salary-Plan";
+    const secretPage = await publish(who, {
+      title: secretTitle,
+      content: "# Secret salary numbers",
+    });
+    const gate = deferred<void>();
+    const asked = deferred<void>();
+    let calls = 0;
+    const m = model(
+      [
+        [{ name: "get_artifact", args: { id: secretPage } }],
+        "Public summary of headcount.",
+        "Second reply.",
+      ],
+      async () => {
+        calls += 1;
+        if (calls === 2) {
+          asked.resolve();
+          await gate.promise;
+        }
+      },
+    );
+    const e = envWith(m.AI);
+    // Ask A, then queue unrelated private prompt B while A is still running.
+    await start(e, who, "Summarize headcount");
+    await asked.promise;
+    await send(e, who, "Private salary note for CEO");
+    gate.resolve();
+    await settle();
+
+    const t = await thread(e, who);
+    const firstAnswer = t.entries.find(
+      (x) =>
+        x.role === "assistant" && x.body === "Public summary of headcount.",
+    );
+    expect(firstAnswer?.replyTo).toBe(1);
+    expect(firstAnswer?.saveable).toBe(true);
+
+    // Create a shared folder and promote A into it.
+    const folder = await json<{ id: string }>(
+      await call(e, who, R.folders, "POST", {
+        name: `Shared ${newId().slice(0, 6)}`,
+      }),
+      201,
+    );
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', 'teammate@x.com', 'viewer', ?, ?)",
+    )
+      .bind(newId(), folder.id, who.userId, Date.now())
+      .run();
+
+    const sharedMade = await json<{ id: string }>(
+      await call(e, who, R.assistantThreadPromote, "POST", {
+        entryId: firstAnswer?.id,
+        folderId: folder.id,
+        audience: "folder",
+      }),
+      201,
+    );
+    const sharedMeta = (await thread(e, who)).entries.at(-1)?.made;
+    // Title must come from prompt A (replyTo=1), never from queued prompt B.
+    expect(sharedMeta?.title).toBe("Summarize headcount");
+    expect(sharedMeta?.title).not.toContain("Private salary");
+
+    // Published shared page must NOT leak the private source title or ID.
+    const sharedPage = await json<{ content?: string }>(
+      await call(e, who, `/api/v1/artifacts/${sharedMade.id}`),
+    );
+    expect(sharedPage.content ?? "").not.toContain(secretTitle);
+    expect(sharedPage.content ?? "").not.toContain(secretPage);
+  });
+
   it("saves an answer as a page, and refuses a changed audience", async () => {
     const who = await person();
     const { e } = await say(who, "What is new?", "Nothing much.");

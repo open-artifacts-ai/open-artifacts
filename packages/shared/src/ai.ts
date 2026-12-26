@@ -305,12 +305,18 @@ export const LibraryThreadPromoteSchema = z
     /** The answer to save. Leave out to save the living draft. */
     entryId: IdSchema.optional(),
     draftId: IdSchema.optional(),
+    /** The exact draft revision reviewed by the user; a newer revision refuses the create (409). */
+    draftRevision: z.number().int().min(1).optional(),
     spaceId: IdSchema.optional(),
     folderId: IdSchema.optional(),
     /** The audience the member saw; a change refuses the create. */
     audience: z.lazy(() => LibraryAudienceSchema),
   })
-  .refine((v) => !v.entryId !== !v.draftId, "Name an entry or a draft.");
+  .refine((v) => !v.entryId !== !v.draftId, "Name an entry or a draft.")
+  .refine(
+    (v) => v.draftRevision === undefined || v.draftId !== undefined,
+    "draftRevision requires draftId.",
+  );
 export type LibraryThreadPromote = z.infer<typeof LibraryThreadPromoteSchema>;
 
 export const LibraryThreadReadSchema = z.strictObject({

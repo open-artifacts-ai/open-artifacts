@@ -22,7 +22,15 @@
   color: var(--oa-text-muted);
 }
 .oa-erase-btn {
+  position: relative;
   cursor: pointer;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .oa-erase-btn::after {
+    content: "";
+    position: absolute;
+    inset: -7px 0;
+  }
 }
 .oa-erase-btn:disabled {
   opacity: 0.5;

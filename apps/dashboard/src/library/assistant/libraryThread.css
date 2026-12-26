@@ -14,6 +14,7 @@
   border-top: 1px solid var(--oa-divider);
 }
 .oa-lib-older {
+  position: relative;
   display: block;
   margin: 0 auto 4px;
   padding: 4px 8px;
@@ -226,6 +227,7 @@
   height: 12px;
 }
 .oa-lib-chip button {
+  position: relative;
   display: inline-grid;
   place-items: center;
   width: 18px;
@@ -235,6 +237,22 @@
   background: none;
   color: var(--oa-text-muted);
   cursor: pointer;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .oa-lib-older {
+    margin: 7px auto 8px;
+    padding: 7px 8px;
+  }
+  .oa-lib-older::after {
+    content: "";
+    position: absolute;
+    inset: -7px -8px;
+  }
+  .oa-lib-chip button::after {
+    content: "";
+    position: absolute;
+    inset: -13px;
+  }
 }
 .oa-lib-thread .oa-lib-compose textarea {
   height: 44px;

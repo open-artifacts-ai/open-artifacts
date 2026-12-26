@@ -576,6 +576,7 @@ export async function promoteLibraryThread(
   const row = await db.threadRow(env, user.id);
   let body: LibraryDraftBody;
   let pageId: string;
+  let draftRevision: number | undefined;
   if (input.draftId) {
     const draft = row?.draft_json ? JSON.parse(row.draft_json) : null;
     if (draft?.id !== input.draftId) {
@@ -584,8 +585,19 @@ export async function promoteLibraryThread(
         return { id: input.draftId };
       throw new ApiError("not_found", "That draft is gone.");
     }
-    const { id, revision: _, ...rest } = draft;
+    if (
+      input.draftRevision !== undefined &&
+      draft.revision !== input.draftRevision
+    ) {
+      throw new ApiError(
+        "conflict",
+        "A newer draft arrived. Review it before creating.",
+        { reason: "draft_changed", revision: draft.revision },
+      );
+    }
+    const { id, revision, ...rest } = draft;
     pageId = id;
+    draftRevision = revision;
     body = rest;
   } else {
     const entry = await db.entryById(env, user.id, input.entryId ?? "");
@@ -594,14 +606,21 @@ export async function promoteLibraryThread(
       throw new ApiError("not_found", "That answer can’t be saved.");
     pageId = meta.pageId;
     if (await libraryPageMade(env, user.id, pageId)) return { id: pageId };
-    const [asked] = (await db.entries(env, user.id, 20, entry.seq))
-      .filter((r) => r.author === "user")
-      .slice(-1);
-    const sources = (await sourcesFor(who, meta.sources ?? [])).flatMap((s) =>
-      "id" in s ? [s] : [],
-    );
+    // Correlate strictly via replyTo so a later queued prompt never becomes the title.
+    const asked =
+      typeof meta.replyTo === "number"
+        ? await db.entryBySeq(env, user.id, meta.replyTo)
+        : null;
+    const promptTitle = asked?.author === "user" ? asked.body : "Saved answer";
+    // Only append source links for private destinations so shared pages never leak private titles/URLs.
+    const sources =
+      input.audience === "private"
+        ? (await sourcesFor(who, meta.sources ?? [])).flatMap((s) =>
+            "id" in s ? [s] : [],
+          )
+        : [];
     body = answerPage(
-      { env, input: { prompt: asked?.body ?? "Answer" } },
+      { env, input: { prompt: promptTitle } },
       { reply: entry.body },
       sources,
     );
@@ -616,7 +635,8 @@ export async function promoteLibraryThread(
       ...(input.folderId ? { folderId: input.folderId } : {}),
     },
   });
-  if (input.draftId) await db.clearDraft(env, user.id, input.draftId);
+  if (input.draftId)
+    await db.clearDraft(env, user.id, input.draftId, draftRevision);
   // The destination was just authorized, so its name is the member's to see.
   const place = input.folderId
     ? await libraryFolderName(env, input.folderId)
@@ -639,8 +659,41 @@ export async function promoteLibraryThread(
   return made;
 }
 
-export async function discardLibraryDraft({ env, user }: Who) {
+export async function discardLibraryDraft({
+  env,
+  user,
+  draftId,
+  draftRevision,
+}: Who & { draftId?: string; draftRevision?: number }) {
   requireEligible(env, user);
+  if (draftId !== undefined || draftRevision !== undefined) {
+    const row = await db.threadRow(env, user.id);
+    const draft = row?.draft_json ? JSON.parse(row.draft_json) : null;
+    if (!draft) return { ok: true as const };
+    if (
+      (draftId !== undefined && draft.id !== draftId) ||
+      (draftRevision !== undefined && draft.revision !== draftRevision)
+    ) {
+      throw new ApiError(
+        "conflict",
+        "A newer draft arrived. Review it before discarding.",
+        { reason: "draft_changed", revision: draft.revision },
+      );
+    }
+    const cleared = await db.clearDraft(env, user.id, draft.id, draft.revision);
+    if (!cleared) {
+      const latest = await db.threadRow(env, user.id);
+      const current = latest?.draft_json ? JSON.parse(latest.draft_json) : null;
+      if (current) {
+        throw new ApiError(
+          "conflict",
+          "A newer draft arrived. Review it before discarding.",
+          { reason: "draft_changed", revision: current.revision },
+        );
+      }
+    }
+    return { ok: true as const };
+  }
   await db.clearDraft(env, user.id);
   return { ok: true as const };
 }
