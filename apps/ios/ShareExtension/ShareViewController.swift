@@ -33,7 +33,6 @@ final class ShareViewController: UIViewController {
         self?.updateSheetHeight(height)
       }
     ))
-    host.sizingOptions = .preferredContentSize
     host.view.backgroundColor = .clear
     host.overrideUserInterfaceStyle = appearance.selection.userInterfaceStyle
     hostingController = host
@@ -65,14 +64,6 @@ final class ShareViewController: UIViewController {
     super.viewWillAppear(animated)
     syncAppearance()
     applySheetDetents(animated: false)
-  }
-
-  override func preferredContentSizeDidChange(forChildContentContainer container: any UIContentContainer) {
-    super.preferredContentSizeDidChange(forChildContentContainer: container)
-    let childHeight = container.preferredContentSize.height
-    if childHeight > 0 {
-      updateSheetHeight(childHeight)
-    }
   }
 
   override func viewDidDisappear(_ animated: Bool) {

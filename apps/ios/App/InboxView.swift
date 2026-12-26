@@ -30,30 +30,7 @@ struct InboxView: View {
   }
 
   private var filteredItems: [InboxItem] {
-    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    return model.visibleItems.filter { item in
-      let matchesChip: Bool = switch selectedChip {
-      case .all: true
-      case .live: item.actor?.kind == .agent
-      case .blocking: ["ask", "request", "role"].contains(item.kind)
-      case .approvals: item.kind == "ask"
-      case .snoozed: item.snoozed == true
-      case .unread: item.readAt == nil
-      case .mentions: item.kind == "mention"
-      case .replies: item.kind == "reply"
-      }
-      guard matchesChip else { return false }
-      guard !query.isEmpty else { return true }
-      let fields: [String] = [
-        item.artifact?.title,
-        item.text,
-        item.excerpt,
-        item.actor?.name,
-        item.kind,
-        model.asks[item.id]?.ask.question,
-      ].compactMap { $0 }
-      return fields.contains { $0.lowercased().contains(query) }
-    }
+    model.filteredItems(chip: selectedChip, searchText: searchText)
   }
 
   var body: some View {

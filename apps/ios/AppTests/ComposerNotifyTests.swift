@@ -574,11 +574,63 @@ final class ComposerNotifyTests: XCTestCase {
     XCTAssertFalse(unresolvedController.blocksSend)
     XCTAssertEqual(unresolvedController.state.primaryToggle?.displayHandle, "@Assistant")
   }
+
+  func testLegacyNotifyControllerSendDraftPreservesSelectedDuplicateNameIdentity() async throws {
+    let stub = StubNotifyDataSource()
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: stub)
+    await model.load()
+
+    let alexOne = try decodeTarget("""
+      {"id":"u-alex-1","name":"Alex"}
+      """)
+    let alexTwo = try decodeTarget("""
+      {"id":"u-alex-2","name":"Alex"}
+      """)
+    let design = try decodeTarget("""
+      {"key":"role:design","name":"Design"}
+      """)
+
+    // Same display name "Alex": picking alexTwo must preserve u-alex-2, not alexOne, through text edits.
+    var draft = CommentDraft()
+    draft.insert(alexTwo)
+    draft.insert(design)
+    draft.update(draft.text + "review Q4 retention")
+    XCTAssertEqual(draft.recipients.map(\.id), ["person:u-alex-2", "role:design"])
+    XCTAssertNotEqual(alexOne.id, alexTwo.id)
+
+    let commentController = LegacyNotifyController(model: model, replyThreadID: nil)
+    commentController.draft = draft
+    XCTAssertTrue(commentController.state.recipients.contains(where: { $0.id == "person:u-alex-2" }))
+    XCTAssertTrue(commentController.state.recipients.contains(where: { $0.id == "role:design" }))
+    let sentComment = await commentController.send(draft: draft)
+    XCTAssertTrue(sentComment)
+
+    let replyController = LegacyNotifyController(model: model, replyThreadID: "renewal")
+    replyController.draft = draft
+    let sentReply = await replyController.send(draft: draft)
+    XCTAssertTrue(sentReply)
+
+    let submissions = await stub.submittedEntries
+    XCTAssertEqual(submissions.count, 2)
+    XCTAssertNil(submissions[0].thread)
+    XCTAssertEqual(submissions[1].thread, "renewal")
+    for submission in submissions {
+      let people = submission.draft.recipients.filter { $0.key == nil }.compactMap(\.userID)
+      let agents = submission.draft.recipients.compactMap(\.key)
+      XCTAssertEqual(people, ["u-alex-2"])
+      XCTAssertEqual(agents, ["role:design"])
+    }
+  }
 }
 
 private struct RecordedReply: Equatable, Sendable {
   let threadId: String
   let body: String
+}
+
+private struct RecordedSubmission: Equatable, Sendable {
+  let thread: String?
+  let draft: CommentDraft
 }
 
 private actor StubNotifyDataSource: StudioDataSource, ReaderCommentSource {
@@ -592,6 +644,7 @@ private actor StubNotifyDataSource: StudioDataSource, ReaderCommentSource {
   private var agentUpdateGate: CheckedContinuation<Void, Never>?
   private var agentUpdateReleased = false
   private(set) var submittedDrafts: [CommentDraft] = []
+  private(set) var submittedEntries: [RecordedSubmission] = []
   private(set) var legacyReplies: [RecordedReply] = []
 
   init(
@@ -659,6 +712,7 @@ private actor StubNotifyDataSource: StudioDataSource, ReaderCommentSource {
       throw APIError.networkError("Offline")
     }
     submittedDrafts.append(draft)
+    submittedEntries.append(RecordedSubmission(thread: thread, draft: draft))
     return try await demo.submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread)
   }
   func changeStatus(artifactId: String, thread: String, resolved: Bool) async throws -> CommentThread {

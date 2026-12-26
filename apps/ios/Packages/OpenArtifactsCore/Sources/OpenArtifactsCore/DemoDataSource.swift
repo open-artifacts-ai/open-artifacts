@@ -85,7 +85,30 @@ public actor DemoDataSource: StudioDataSource {
 
   public func inbox() async throws -> InboxResponse { inboxState }
 
-  public func snoozeInboxItem(id: String) async throws { dropInboxItem(id) }
+  public func snoozeInboxItem(id: String) async throws {
+    let target = inboxState.needsYou.first { $0.id == id } ?? inboxState.updates.first { $0.id == id }
+    dropInboxItem(id)
+    if let target {
+      let snoozed = InboxItem(
+        id: target.id, level: target.level, kind: target.kind, artifact: target.artifact,
+        actor: target.actor, text: target.text, excerpt: target.excerpt, href: target.href,
+        createdAt: target.createdAt, readAt: target.readAt, doneAt: target.doneAt,
+        urgency: target.urgency, agentState: target.agentState, snoozed: true,
+        snoozedUntil: Self.isoHourLater(from: now)
+      )
+      inboxState = InboxResponse(
+        needsYou: inboxState.needsYou,
+        later: inboxState.later.filter { $0.id != id } + [snoozed],
+        updates: inboxState.updates,
+        cursor: inboxState.cursor,
+        counts: inboxState.counts
+      )
+    }
+  }
+
+  private static func isoHourLater(from date: Date) -> String {
+    DemoFixtures.iso(date.addingTimeInterval(3600))
+  }
 
   public func markInboxDone(ids: [String]) async throws { ids.forEach(dropInboxItem) }
 
@@ -237,14 +260,16 @@ struct DemoFixtures {
     let ask = InboxItem(
       id: "ask:c-dor-ask", level: .needsYou, kind: "ask",
       artifact: ArtifactRef(id: "a-ios-dor", title: "#4453 Open Artifacts iOS DoR"), actor: Self.design,
-      text: "Design asked you a question", href: "/a/a-ios-dor?thread=t-dor", createdAt: ago(2)
+      text: "Design asked you a question", href: "/a/a-ios-dor?thread=t-dor", createdAt: ago(2),
+      urgency: "approval", agentState: "live"
     )
     let mention = InboxItem(
       id: "i-memo-mention", level: .needsYou, kind: "mention",
       artifact: ArtifactRef(id: "a-q4-memo", title: "Q4 Board Memo"), actor: Self.product,
       text: "Product mentioned you",
       excerpt: "@leo updated the cohort table in Slide 4, ready for a quick skim.",
-      href: "/a/a-q4-memo?thread=t-memo-2", createdAt: ago(12)
+      href: "/a/a-q4-memo?thread=t-memo-2", createdAt: ago(12),
+      agentState: "live"
     )
     // The swipe state's row: "Mention", no actor, the text unquoted.
     let swipeRow = InboxItem(

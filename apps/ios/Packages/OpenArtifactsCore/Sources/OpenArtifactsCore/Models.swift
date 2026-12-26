@@ -153,7 +153,9 @@ public struct InboxItem: Sendable, Codable, Equatable, Identifiable {
 
   public init(
     id: String, level: Level, kind: String, artifact: ArtifactRef?, actor: Author?,
-    text: String, excerpt: String? = nil, href: String, createdAt: String, readAt: String? = nil
+    text: String, excerpt: String? = nil, href: String, createdAt: String, readAt: String? = nil,
+    doneAt: String? = nil, urgency: String? = nil, agentState: String? = nil,
+    snoozed: Bool? = nil, snoozedUntil: String? = nil
   ) {
     self.id = id
     self.level = level
@@ -165,6 +167,11 @@ public struct InboxItem: Sendable, Codable, Equatable, Identifiable {
     self.href = href
     self.createdAt = createdAt
     self.readAt = readAt
+    self.doneAt = doneAt
+    self.urgency = urgency
+    self.agentState = agentState
+    self.snoozed = snoozed
+    self.snoozedUntil = snoozedUntil
   }
 }
 

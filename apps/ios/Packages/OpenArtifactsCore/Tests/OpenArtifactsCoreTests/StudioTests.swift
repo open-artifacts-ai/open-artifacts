@@ -377,6 +377,181 @@ extension StudioAPITests {
                                       "/api/v1/artifacts/a/comments/topic/replies", "/api/v1/artifacts/a/comments"])
     #expect(body(posts[1])["body"] as? String == "Try again")
   }
+
+  @MainActor
+  @Test("Legacy voice draft preserves selected mention IDs across edits for both comments and replies")
+  func sendDraftPreservesDuplicateNameMentionIdentitiesForCommentsAndReplies() async throws {
+    let transport = MockHTTPTransport()
+    let api = try await client(transport)
+    let alexOne = Author(kind: .user, id: "u-alex-1", name: "Alex")
+    let alexTwo = Author(kind: .user, id: "u-alex-2", name: "Alex")
+    let design = Author(kind: .agent, name: "Design", product: "Codex")
+    let commentList = CommentList(threads: [
+      CommentThread(
+        id: "topic",
+        createdAt: "2026-12-26T00:00:00Z",
+        comments: [
+          Comment(id: "c1", body: "First", author: alexOne, createdAt: "2026-12-26T00:00:00Z"),
+          Comment(id: "c2", body: "Second", author: alexTwo, createdAt: "2026-12-26T00:01:00Z"),
+          Comment(id: "c3", body: "Agent", author: design, createdAt: "2026-12-26T00:02:00Z"),
+        ],
+        agents: [
+          ThreadAgent(key: "role:design", name: "Design", product: "Codex", canRemove: true),
+        ]
+      )
+    ], open: 1)
+    transport.enqueue(.init(data: try JSONEncoder().encode(commentList)))
+
+    let reader = ReaderModel(artifactId: "a", title: "Test", version: 1, source: api)
+    await reader.loadComments()
+
+    // Fallback mention targets deduplicate by userID / key, keeping both "Alex" members and using role:design.
+    let targets = reader.mentionableTargets
+    let alexTargets = targets.filter { $0.name == "Alex" }
+    #expect(alexTargets.map(\.userID) == ["u-alex-1", "u-alex-2"])
+    let selectedAlex = try #require(alexTargets.first { $0.userID == "u-alex-2" })
+    let designTarget = try #require(targets.first { $0.key == "role:design" })
+
+    // Dictate, tap the second "Alex" and Design, then edit text around the committed mentions.
+    var dictation = DictationState()
+    dictation.begin(base: "")
+    dictation.permission(granted: true)
+    dictation.partial("check slide 4")
+    var draft = CommentDraft()
+    draft.update(dictation.text)
+    dictation.mention(selectedAlex, in: &draft)
+    dictation.mention(designTarget, in: &draft)
+    dictation.stop()
+    draft.update(draft.text + " before noon")
+    #expect(draft.recipients.map(\.id) == ["role:design", "person:u-alex-2"])
+
+    for _ in 0..<2 {
+      transport.enqueue(.init(json: ["ok": true]))
+      transport.enqueue(.init(data: try JSONEncoder().encode(commentList)))
+    }
+
+    // New comment payload must include exact selected people ID and agent key.
+    #expect(await reader.sendDraft(draft, replyTo: nil))
+    // Reply payload must also include exact selected people ID and agent key.
+    #expect(await reader.sendDraft(draft, replyTo: "topic"))
+
+    let posts = transport.requests.filter { $0.method == "POST" }
+    #expect(posts.map(\.url.path) == [
+      "/api/v1/artifacts/a/comments",
+      "/api/v1/artifacts/a/comments/topic/replies",
+    ])
+    for post in posts {
+      let payload = body(post)
+      #expect(payload["people"] as? [String] == ["u-alex-2"])
+      let mentions = payload["mentions"] as? [[String: String]]
+      #expect(mentions == [["key": "role:design"]])
+      #expect((payload["body"] as? String)?.contains("before noon") == true)
+    }
+  }
+
+  @MainActor
+  @Test("InboxModel local filters match InboxQuery presets across mixed fixtures and inbox.later")
+  func legacyInboxFiltersMatchInboxQueryPresets() async throws {
+    let liveAgent = Author(kind: .agent, name: "Design")
+    let awayAgent = Author(kind: .agent, name: "Product")
+    let human = Author(kind: .user, id: "u-maya", name: "Maya")
+    let page = ArtifactRef(id: "a-1", title: "Q4 Memo")
+
+    let liveApprovalAsk = InboxItem(
+      id: "ask:live-approval", level: .needsYou, kind: "ask", artifact: page, actor: liveAgent,
+      text: "Approve headline ARR", href: "/a/a-1?thread=t1", createdAt: "2026-12-26T00:00:00Z",
+      readAt: nil, urgency: "approval", agentState: "live"
+    )
+    let liveWaitingAsk = InboxItem(
+      id: "ask:live-waiting", level: .needsYou, kind: "ask", artifact: page, actor: liveAgent,
+      text: "Clarify scope", href: "/a/a-1?thread=t2", createdAt: "2026-12-26T00:01:00Z",
+      readAt: nil, urgency: "waiting", agentState: "live"
+    )
+    let readApprovalAsk = InboxItem(
+      id: "ask:read-approval", level: .needsYou, kind: "ask", artifact: page, actor: liveAgent,
+      text: "Already seen approval", href: "/a/a-1?thread=t3", createdAt: "2026-12-26T00:02:00Z",
+      readAt: "2026-12-26T00:03:00Z", urgency: "approval", agentState: "live"
+    )
+    let awayApprovalAsk = InboxItem(
+      id: "ask:away-approval", level: .needsYou, kind: "ask", artifact: page, actor: awayAgent,
+      text: "Away approval ask", href: "/a/a-1?thread=t4", createdAt: "2026-12-26T00:04:00Z",
+      readAt: nil, urgency: "approval", agentState: "away"
+    )
+    let liveRequest = InboxItem(
+      id: "req:live", level: .needsYou, kind: "request", artifact: page, actor: liveAgent,
+      text: "Access request", href: "/a/a-1?thread=t5", createdAt: "2026-12-26T00:05:00Z",
+      readAt: nil, urgency: "waiting", agentState: "live"
+    )
+    let awayRole = InboxItem(
+      id: "role:away", level: .needsYou, kind: "role", artifact: page, actor: awayAgent,
+      text: "Role assignment", href: "/a/a-1?thread=t6", createdAt: "2026-12-26T00:06:00Z",
+      readAt: nil, urgency: "waiting", agentState: "away"
+    )
+    let liveMention = InboxItem(
+      id: "m:live", level: .needsYou, kind: "mention", artifact: page, actor: liveAgent,
+      text: "Live mention", href: "/a/a-1?thread=t7", createdAt: "2026-12-26T00:07:00Z",
+      readAt: nil, agentState: "live"
+    )
+    // Items in inbox.later are snoozed even when the wire omits `snoozed: true`.
+    let laterAsk = InboxItem(
+      id: "ask:later", level: .needsYou, kind: "ask", artifact: page, actor: liveAgent,
+      text: "Snoozed ask in later", href: "/a/a-1?thread=t8", createdAt: "2026-12-26T00:08:00Z",
+      readAt: nil, urgency: "approval", agentState: "live"
+    )
+    let updateMention = InboxItem(
+      id: "u:mention", level: .update, kind: "mention", artifact: page, actor: human,
+      text: "Maya mentioned you", href: "/a/a-1?thread=t9", createdAt: "2026-12-26T00:09:00Z",
+      readAt: nil
+    )
+    let updateReply = InboxItem(
+      id: "u:reply", level: .update, kind: "reply", artifact: page, actor: liveAgent,
+      text: "Design replied", href: "/a/a-1?thread=t10", createdAt: "2026-12-26T00:10:00Z",
+      readAt: nil
+    )
+
+    let inbox = InboxResponse(
+      needsYou: [liveApprovalAsk, liveWaitingAsk, readApprovalAsk, awayApprovalAsk, liveRequest, awayRole, liveMention],
+      later: [laterAsk],
+      updates: [updateMention, updateReply],
+      cursor: nil,
+      counts: InboxCounts(needsYou: 7, unreadUpdates: 2)
+    )
+    let source = DemoDataSource(now: Date(), scenario: .standard, inbox: inbox)
+    let model = InboxModel(source: source)
+    await model.load()
+
+    // All active Needs you excludes inbox.later.
+    #expect(model.filteredItems(chip: .all).map(\.id) == [
+      "ask:live-approval", "ask:live-waiting", "ask:read-approval",
+      "ask:away-approval", "req:live", "role:away", "m:live",
+    ])
+    // agent:live -> only items with agentState == "live" (excludes away agents).
+    #expect(model.filteredItems(chip: .live).map(\.id) == [
+      "ask:live-approval", "ask:live-waiting", "ask:read-approval", "req:live", "m:live",
+    ])
+    // type:ask agent:live -> only live asks (excludes away asks, requests, roles, mentions).
+    #expect(model.filteredItems(chip: .blocking).map(\.id) == [
+      "ask:live-approval", "ask:live-waiting", "ask:read-approval",
+    ])
+    // is:approval is:unread -> only unread items with urgency == "approval".
+    #expect(model.filteredItems(chip: .approvals).map(\.id) == [
+      "ask:live-approval", "ask:away-approval",
+    ])
+    // is:snoozed -> surfaces inbox.later items.
+    #expect(model.filteredItems(chip: .snoozed).map(\.id) == ["ask:later"])
+
+    // Snoozing a mention moves it out of active Needs you and into Snoozed.
+    await model.snooze(liveMention)
+    #expect(!model.filteredItems(chip: .all).contains(where: { $0.id == "m:live" }))
+    #expect(model.filteredItems(chip: .snoozed).map(\.id) == ["m:live", "ask:later"])
+
+    // Updates segment supports Unread, Mentions, Replies, and search text.
+    model.segment = .updates
+    #expect(model.filteredItems(chip: .unread).map(\.id) == ["u:mention", "u:reply"])
+    #expect(model.filteredItems(chip: .mentions).map(\.id) == ["u:mention"])
+    #expect(model.filteredItems(chip: .replies).map(\.id) == ["u:reply"])
+    #expect(model.filteredItems(chip: .all, searchText: "maya").map(\.id) == ["u:mention"])
+  }
 }
 
 @MainActor
