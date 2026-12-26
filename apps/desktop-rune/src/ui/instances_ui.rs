@@ -214,9 +214,97 @@ pub fn instance_switcher_popover(s: &AppState, t: &StudioTheme) -> El {
     body
 }
 
-/// Full Settings view with `Instances`, `AI apps`, `Synced folders`, and `General` sections.
+/// One underlined tab of the shipped Settings bars (`settings.css`, `connector-setup.css`).
+fn settings_tab(
+    key: &'static str,
+    label: &'static str,
+    active: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    col()
+        .key(key)
+        .role("button")
+        .label(label)
+        .checked(active)
+        .focusable(true)
+        .child(
+            row().h(32.0).items_center().child(
+                text(label)
+                    .font(fonts::SM_MEDIUM)
+                    .color(if active { t.text } else { t.text_muted })
+                    .a11y_hidden(),
+            ),
+        )
+        .child(
+            el().w_full()
+                .h(2.0)
+                .fill(if active { t.text } else { Color::TRANSPARENT })
+                .a11y_hidden(),
+        )
+        .on_press(on_press)
+}
+
+/// A row of tabs over a hairline; it scrolls sideways when it does not fit.
+fn settings_tab_bar(key: &'static str, tabs: Vec<El>, t: &StudioTheme) -> El {
+    let mut bar = row().key(key).w_full().gap(18.0).scroll_x();
+    for tab in tabs {
+        bar = bar.child(tab);
+    }
+    col()
+        .w_full()
+        .child(bar)
+        .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
+}
+
+/// Opens a web settings page of the active instance in the workspace.
+fn open_web_settings(s: &mut AppState, path: &str) {
+    if let Some(inst) = s.active_instance().cloned()
+        && let Some(tm) = s.tab_managers.get_mut(&inst.instance_id)
+    {
+        let _ = tm.open_tab(&format!("{}{path}", inst.origin), Some("Settings"));
+    }
+    s.screen = DesktopScreen::Workspace;
+    s.sync_active_webview(None);
+}
+
+/// Settings in the shipped `SettingsView.tsx` frame: heading, the Account / Workspace /
+/// Desktop groups, then the Desktop sections as a top tab bar.
 pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
-    let nav_items = [
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            text("Settings")
+                .font(fonts::XL_SEMI)
+                .color(t.text)
+                .grow(1.0),
+        )
+        .child(studio_button(
+            "settings-back-workspace",
+            "← Workspace",
+            ButtonVariant::Default,
+            false,
+            t,
+            |s, _| s.screen = DesktopScreen::Workspace,
+        ));
+
+    let groups = settings_tab_bar(
+        "settings-groups",
+        vec![
+            settings_tab("nav-group-account", "Account", false, t, |s| {
+                open_web_settings(s, "/settings/profile");
+            }),
+            settings_tab("nav-group-workspace", "Workspace", false, t, |s| {
+                open_web_settings(s, "/settings/members");
+            }),
+            settings_tab("nav-group-desktop", "Desktop", true, t, |_| {}),
+        ],
+        t,
+    );
+
+    let sections = [
         (
             SettingsSection::Instances,
             "Instances",
@@ -234,103 +322,50 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             "nav-settings-startup",
         ),
     ];
-
-    let mut nav = if narrow {
-        row().w_full().padding(8.0).scroll_x()
-    } else {
-        col().w(196.0).h_full().padding(14.0)
-    }
-    .key("settings-nav")
-    .gap(4.0)
-    .fill(t.chrome);
-    if !narrow {
-        nav = nav.child(
-            text("DESKTOP SETTINGS")
-                .font(fonts::MONO_XS)
-                .color(t.text_muted)
-                .px(8.0)
-                .py(6.0),
-        );
-    }
-
-    for (section, label, key) in nav_items {
-        let active = s.settings_section == section;
-        let mut item = row();
-        if !narrow {
-            item = item.w_full();
-        }
-        nav = nav.child(
-            item.key(key)
-                .role("button")
-                .label(label)
-                .focusable(true)
-                .h(30.0)
-                .px(10.0)
-                .items_center()
-                .radius(RADIUS_MD)
-                .fill(if active {
-                    t.accent_soft
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if active { t.accent_soft } else { t.sunken })
-                .on_press(move |s: &mut AppState| {
-                    s.settings_section = section;
-                    if section == SettingsSection::SyncedFolders {
-                        s.rescan_folders();
-                    }
-                })
-                .child(
-                    text(label)
-                        .font(if active { fonts::SM_SEMI } else { fonts::SM })
-                        .color(if active { t.accent_fg } else { t.text_2 }),
-                ),
-        );
-    }
-
-    if !narrow {
-        nav = nav.child(spacer()).child(studio_button(
-            "settings-back-workspace",
-            "← Back to Workspace",
-            ButtonVariant::Default,
-            false,
-            t,
-            |s, _| {
-                s.screen = DesktopScreen::Workspace;
-            },
-        ));
-    }
+    let tabs = sections
+        .into_iter()
+        .map(|(section, label, key)| {
+            settings_tab(key, label, s.settings_section == section, t, move |s| {
+                s.settings_section = section;
+                if section == SettingsSection::SyncedFolders {
+                    s.rescan_folders();
+                }
+            })
+        })
+        .collect();
 
     let content = match s.settings_section {
         SettingsSection::Instances => settings_instances_section(s, t),
         SettingsSection::AiApps => settings_ai_apps_section(s, t),
         SettingsSection::SyncedFolders => folders_section(s, narrow, t),
-        SettingsSection::StartupAndTray => settings_startup_section(s, t),
+        SettingsSection::StartupAndTray => settings_startup_section(s, narrow, t),
     };
 
-    let root = if narrow { col() } else { row() };
-    let divider = if narrow {
-        el().w_full().h(1.0)
-    } else {
-        el().w(1.0).h_full()
-    };
-    let mut content_pane = col().grow(1.0).min_w(0.0).min_h(0.0);
-    if !narrow {
-        content_pane = content_pane.h_full();
-    }
-    root.key("settings-root")
+    let measure = col()
+        .w_full()
+        .max_w(880.0)
+        .gap(12.0)
+        .child(head)
+        .child(groups)
+        .child(
+            col()
+                .w_full()
+                .max_w(680.0)
+                .gap(20.0)
+                .child(settings_tab_bar("settings-nav", tabs, t))
+                .child(content),
+        );
+
+    col()
+        .key("settings-root")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .items_center()
         .fill(t.bg)
-        .child(nav)
-        .child(divider.fill(t.divider).a11y_hidden())
-        .child(
-            content_pane
-                .scroll(ScrollSpec::default())
-                .padding(if narrow { 14.0 } else { 24.0 })
-                .child(col().w_full().max_w(680.0).gap(14.0).child(content)),
-        )
+        .scroll(ScrollSpec::default())
+        .padding(if narrow { 16.0 } else { 24.0 })
+        .child(measure)
 }
 
 fn settings_instances_section(s: &AppState, t: &StudioTheme) -> El {
@@ -339,11 +374,12 @@ fn settings_instances_section(s: &AppState, t: &StudioTheme) -> El {
         .key("settings-instances-section")
         .w_full()
         .gap(12.0)
-        .child(text("Instances").font(fonts::XL_SEMI).color(t.text))
+        .child(text("Instances").font(fonts::LG_SEMI).color(t.text))
         .child(
             text("Switch here or use the title bar. Other instances stay connected.")
                 .font(fonts::SM)
-                .color(t.text_muted),
+                .color(t.text_muted)
+                .wrap(),
         );
 
     if let Some(notice) = &s.settings_notice {
@@ -472,7 +508,7 @@ fn settings_ai_apps_section(s: &AppState, t: &StudioTheme) -> El {
         .key("settings-ai-apps-section")
         .w_full()
         .gap(12.0)
-        .child(text("AI apps").font(fonts::XL_SEMI).color(t.text))
+        .child(text("AI apps").font(fonts::LG_SEMI).color(t.text))
         .child(
             text("Choose which connected instances each AI app can access. Newly added instances start unchecked.")
                 .font(fonts::SM)
@@ -607,7 +643,7 @@ fn studio_switch(
 
 /// `Startup & tray` section ported 1:1 from shipped Electron `SettingsView.tsx:631-725`
 /// and `settings.css:267-324` (`#4657` / `#5888`, DoR `ptkRGfquFipTixGP`).
-fn settings_startup_section(s: &AppState, t: &StudioTheme) -> El {
+fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     let active_pref = s.theme_preference();
     let appearance_sub = if active_pref == ThemePreference::System {
         "Follows your system. Only on this computer."
@@ -660,27 +696,37 @@ fn settings_startup_section(s: &AppState, t: &StudioTheme) -> El {
                     .color(fg)
                     .a11y_hidden(),
             );
+        if narrow {
+            option = option.grow(1.0).h(36.0).px(4.0);
+        }
         if selected {
             option = option.shadow(1.0, 3.0, Color::BLACK.alpha(0.14));
         }
         appearance_picker = appearance_picker.child(option);
     }
 
-    let mut appearance_chunk = col().w_full().px(15.0).py(13.0).gap(10.0).child(
-        row()
-            .w_full()
-            .items_center()
-            .gap(12.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(text("Appearance").font(fonts::SM_SEMI).color(t.text))
-                    .child(text(appearance_sub).font(fonts::XS).color(t.text_2).wrap()),
-            )
-            .child(appearance_picker),
-    );
+    let copy = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text("Appearance").font(fonts::SM_SEMI).color(t.text))
+        .child(text(appearance_sub).font(fonts::XS).color(t.text_2).wrap());
+    // At narrow widths the picker takes its own full row (`.nativePick`, settings.css).
+    let mut appearance_chunk = col().w_full().px(15.0).py(13.0).gap(10.0);
+    appearance_chunk = if narrow {
+        appearance_chunk
+            .child(copy)
+            .child(appearance_picker.w_full())
+    } else {
+        appearance_chunk.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(copy)
+                .child(appearance_picker),
+        )
+    };
 
     if let Some(err) = s.theme_sync.save_error() {
         let retry_pref = s

@@ -277,6 +277,45 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebVi
          }});\
 \
          var ready=function(){{post({{action:'workspace-ready'}});}};\
+         var commands=[],sidebarListeners=[],presenterWaits=[];\
+         var sidebar={{folders:[],liveAgentCount:0,connectedAppCount:0}};\
+         var send=function(payload){{post(payload);return Promise.resolve();}};\
+         var listen=function(list,cb){{\
+           if(typeof cb!=='function')return function(){{}};\
+           list.push(cb);\
+           return function(){{var i=list.indexOf(cb);if(i>=0)list.splice(i,1);}};\
+         }};\
+         var emit=function(list,value){{list.slice().forEach(function(cb){{try{{cb(value);}}catch(e){{}}}});}};\
+         var desktop=Object.create(null);\
+         Object.defineProperties(desktop,{{\
+           isDesktop:{{value:true,enumerable:true}},\
+           themePreference:{{get:function(){{return currentTheme;}},enumerable:true}},\
+           reportThemePreference:{{value:function(pref){{if(validTheme(pref)){{currentTheme=pref;post({{action:'theme',preference:pref}});}}return Promise.resolve();}},enumerable:true}},\
+           openPresenter:{{value:function(url){{return new Promise(function(resolve,reject){{presenterWaits.push([resolve,reject]);post({{action:'open-presenter',url:String(url)}});}});}},enumerable:true}},\
+           openExternal:{{value:function(url){{return send({{action:'open-external',url:String(url)}});}},enumerable:true}},\
+           copyLink:{{value:function(url){{return send({{action:'copy-link',url:String(url)}});}},enumerable:true}},\
+           onCommand:{{value:function(cb){{return listen(commands,cb);}},enumerable:true}},\
+           openDesktopSettings:{{value:function(){{return send({{action:'settings'}});}},enumerable:true}},\
+           openAgentsPanel:{{value:function(){{return send({{action:'agents'}});}},enumerable:true}},\
+           openSyncedFolders:{{value:function(id){{return send(id===undefined?{{action:'folders'}}:{{action:'folders',folderId:String(id)}});}},enumerable:true}},\
+           pickAndAddFolder:{{value:function(){{return send({{action:'pick'}});}},enumerable:true}},\
+           openTab:{{value:function(url,title){{return send(title===undefined?{{action:'tab',url:String(url)}}:{{action:'tab',url:String(url),title:String(title)}});}},enumerable:true}},\
+           getDesktopSidebarState:{{value:function(){{return Promise.resolve(sidebar);}},enumerable:true}},\
+           subscribeDesktopSidebarState:{{value:function(cb){{return listen(sidebarListeners,cb);}},enumerable:true}}\
+         }});\
+         Object.defineProperty(window,'oaDesktop',{{\
+           value:Object.freeze(desktop),\
+           writable:false,configurable:false,enumerable:true\
+         }});\
+         Object.defineProperty(window,'__oaDesktopHost',{{\
+           value:Object.freeze({{\
+             command:function(name){{emit(commands,String(name));}},\
+             presenter:function(ok){{var wait=presenterWaits.shift();if(!wait)return;if(ok)wait[0]();else wait[1](new Error('Presenter refused'));}},\
+             sidebar:function(state){{sidebar=Object.freeze(state);emit(sidebarListeners,sidebar);}}\
+           }}),\
+           writable:false,configurable:false,enumerable:false\
+         }});\
+\
          if(document.readyState==='complete')ready();\
          else window.addEventListener('load',ready,{{once:true}});\
          }})();"

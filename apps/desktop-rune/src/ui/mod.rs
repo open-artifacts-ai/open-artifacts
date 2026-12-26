@@ -11,12 +11,22 @@ use rune::{Cx, El, col};
 
 use crate::state::{AppState, DesktopScreen};
 use crate::theme::StudioTheme;
+use crate::webview::PresenterWindowSpec;
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = s.is_dark(cx.system_dark());
     let t = StudioTheme::resolve(dark);
     let wk = cx.window_key();
     let is_secondary = AppState::is_secondary_window(wk);
+
+    // The presenter window is the document and nothing else.
+    if wk == Some(PresenterWindowSpec::KEY) {
+        let mut root = col().key("oa-presenter").w_full().h_full().fill(t.bg);
+        if s.webview_visible_for_window(wk) {
+            root = root.native_view(&s.presenter_webview.native_view);
+        }
+        return root;
+    }
 
     if !is_secondary {
         match s.screen {

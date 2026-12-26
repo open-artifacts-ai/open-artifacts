@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::folder_sync::{FolderSyncEngine, FolderUploader, UnavailableUploader};
+use crate::sync_transport::FolderWorker;
 use crate::webview::PresenterWindowSpec;
 
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, WindowHandle};
@@ -118,6 +119,17 @@ pub struct SyncedFolderInfo {
     pub error: Option<String>,
     pub conflict_count: usize,
     pub last_synced_at: Option<u64>,
+    pub syncing: bool,
+    /// The last upload could not reach the instance or needs a sign-in.
+    pub offline: bool,
+}
+
+/// What to do once the folder scans a guard asked for have landed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeferredAction {
+    Quit,
+    SignOut(String),
+    Remove(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +205,11 @@ pub struct AppState {
     pub folder_sync: FolderSyncEngine,
     pub folder_uploader: Arc<dyn FolderUploader>,
     pub folder_error: Option<String>,
+    /// Scans and uploads run here; `None` (tests, headless) runs them inline.
+    pub folder_worker: Option<FolderWorker>,
+    pub after_scan: Option<DeferredAction>,
+    /// The deferred quit passed its checks: the next quit request goes through.
+    pub quit_cleared: bool,
     /// Folder whose Details panel is open.
     pub folder_details: Option<String>,
     /// Folder named by the open "Stop syncing" dialog.
@@ -202,6 +219,10 @@ pub struct AppState {
     pub workspace_ready: bool,
     pub presenter_queued: bool,
     pub presenter: Option<PresenterWindowSpec>,
+    /// The presenter window's own webview, pinned to `presenter`'s URL.
+    pub presenter_webview: EmbeddedWebViewSlot,
+    pub presenter_webview_host: WebViewHostCoordinator,
+    pub presenter_window: Option<WindowHandle>,
     /// Links the page asked to open, with the rate limit of `tabs.rs`.
     pub bridge_external_opens: Vec<(u64, String)>,
 
@@ -352,6 +373,7 @@ impl AppState {
             false,
         );
         let secondary_webview = EmbeddedWebViewSlot::new(&personal.origin, false);
+        let presenter_webview = EmbeddedWebViewSlot::new(&personal.origin, false);
 
         let bus_home = default_bus_home();
         let socket_path = bus_home
@@ -407,6 +429,8 @@ impl AppState {
                 error: None,
                 conflict_count: 0,
                 last_synced_at: None,
+                syncing: false,
+                offline: false,
             },
             SyncedFolderInfo {
                 folder_id: "fld_notes".into(),
@@ -420,6 +444,8 @@ impl AppState {
                 error: None,
                 conflict_count: 0,
                 last_synced_at: None,
+                syncing: false,
+                offline: false,
             },
         ];
 
@@ -494,11 +520,17 @@ impl AppState {
             folder_sync: FolderSyncEngine::in_memory(),
             folder_uploader: Arc::new(UnavailableUploader),
             folder_error: None,
+            folder_worker: None,
+            after_scan: None,
+            quit_cleared: false,
             folder_details: None,
             folder_stop_confirm: None,
             workspace_ready: false,
             presenter_queued: false,
             presenter: None,
+            presenter_webview,
+            presenter_webview_host: WebViewHostCoordinator::new(create_default_backend()),
+            presenter_window: None,
             bridge_external_opens: Vec::new(),
             connectors,
             pending_decisions: 2,
@@ -663,7 +695,9 @@ impl AppState {
             }
             WorkspaceBridgeRequest::Presenter { url }
             | WorkspaceBridgeRequest::OpenPresenter { url } => {
-                self.open_presenter(&url)?;
+                let opened = self.open_presenter(&url);
+                self.answer_presenter(opened.is_ok());
+                opened?;
                 Ok(None)
             }
             WorkspaceBridgeRequest::OpenExternal { url } => {
@@ -731,7 +765,9 @@ impl AppState {
     }
 
     pub fn webview_for_window(&self, window_key: Option<&str>) -> &EmbeddedWebViewSlot {
-        if Self::is_secondary_window(window_key) {
+        if window_key == Some(PresenterWindowSpec::KEY) {
+            &self.presenter_webview
+        } else if Self::is_secondary_window(window_key) {
             &self.secondary_webview
         } else {
             &self.webview
@@ -740,6 +776,9 @@ impl AppState {
 
     /// True whenever the hosted OS webview may safely be mounted without covering overlays/modals.
     pub fn webview_visible_for_window(&self, window_key: Option<&str>) -> bool {
+        if window_key == Some(PresenterWindowSpec::KEY) {
+            return self.presenter.is_some();
+        }
         if Self::is_secondary_window(window_key) {
             return self.quit_prompt.is_none();
         }
@@ -835,7 +874,7 @@ impl AppState {
         );
     }
 
-    fn webview_storage_root(&self) -> PathBuf {
+    pub(crate) fn webview_storage_root(&self) -> PathBuf {
         if let Some(store) = &self.registry_store
             && let Some(parent) = store.registry_path.parent()
         {
@@ -874,7 +913,7 @@ impl AppState {
         if document_changed && !Self::is_secondary_window(window_key) {
             self.workspace_ready = false;
             self.presenter_queued = false;
-            self.presenter = None;
+            self.close_presenter();
         }
         let (slot, host) = if Self::is_secondary_window(window_key) {
             (
@@ -955,7 +994,15 @@ impl AppState {
     }
 
     pub fn confirm_sign_out_instance(&mut self, instance_id: &str) -> bool {
-        self.rescan_folders();
+        if self.folder_count_for_instance(instance_id) > 0
+            && self.defer_until_scanned(DeferredAction::SignOut(instance_id.to_owned()))
+        {
+            return false;
+        }
+        self.sign_out_scanned(instance_id)
+    }
+
+    pub(crate) fn sign_out_scanned(&mut self, instance_id: &str) -> bool {
         let pending = self.pending_changes_for_instance(instance_id);
         let target_partition = self
             .registry
@@ -967,6 +1014,13 @@ impl AppState {
         {
             Ok(()) => {
                 let _ = self.credentials.delete_session_token(instance_id);
+                if self.presenter.as_ref().is_some_and(|p| {
+                    self.registry
+                        .get_by_id(instance_id)
+                        .is_some_and(|i| i.origin == p.instance_origin())
+                }) {
+                    self.close_presenter();
+                }
                 if self.registry.active_instance_id.as_deref() == Some(instance_id) {
                     self.reset_workspace_local_state();
                 }
@@ -996,7 +1050,15 @@ impl AppState {
     }
 
     pub fn confirm_remove_instance(&mut self, instance_id: &str) -> bool {
-        self.rescan_folders();
+        if self.folder_count_for_instance(instance_id) > 0
+            && self.defer_until_scanned(DeferredAction::Remove(instance_id.to_owned()))
+        {
+            return false;
+        }
+        self.remove_scanned(instance_id)
+    }
+
+    pub(crate) fn remove_scanned(&mut self, instance_id: &str) -> bool {
         let pending = self.pending_changes_for_instance(instance_id);
         let was_primary_active = self.registry.active_instance_id.as_deref() == Some(instance_id);
         let was_secondary_active = self.secondary_instance_id.as_deref() == Some(instance_id);
@@ -1755,7 +1817,7 @@ impl AppState {
         self.local_stdio = LocalStdioRelayStatus::None;
         self.workspace_ready = false;
         self.presenter_queued = false;
-        self.presenter = None;
+        self.close_presenter();
         self.folder_details = None;
         self.folder_stop_confirm = None;
         if self.screen == DesktopScreen::MemoryImport {
@@ -1917,6 +1979,21 @@ impl AppState {
                 self.overflow_open = true;
             }
             _ if scene.starts_with("synced-folders") => self.apply_folder_scene(scene),
+            // `tabs-<section>-<light|dark>`: each Settings section in the tab frame.
+            _ if scene.starts_with("tabs-") => {
+                let dark = scene.ends_with("-dark");
+                self.apply_folder_scene(if dark {
+                    "synced-folders-dark"
+                } else {
+                    "synced-folders-light"
+                });
+                self.settings_section = match scene {
+                    s if s.starts_with("tabs-instances") => SettingsSection::Instances,
+                    s if s.starts_with("tabs-ai-apps") => SettingsSection::AiApps,
+                    s if s.starts_with("tabs-synced-folders") => SettingsSection::SyncedFolders,
+                    _ => SettingsSection::StartupAndTray,
+                };
+            }
             "quit-guard" => {
                 self.theme_override = Some(false);
                 self.screen = DesktopScreen::Workspace;

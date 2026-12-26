@@ -9,6 +9,7 @@
 //! - Contained `oa-bus` & local-sync sidecar supervisor + Unix/Windows IPC probe (`bus_bridge`)
 //! - Single-instance lock & authenticated deep-link IPC forwarding (`single_instance`)
 //! - Day-One Context Bootstrap import (`memory_bootstrap`)
+//! - Local folder sync and its background HTTPS uploader (`folder_sync`, `sync_transport`)
 //! - `rune-update` (`ElectronYamlFeed`) verified auto-updater controller (`updater`)
 //! - Native Studio chrome, multi-instance UI, overlays, and desktop hooks (`theme`, `state`, `desktop`, `ui`)
 
@@ -24,6 +25,7 @@ pub mod memory_bootstrap;
 pub mod origins;
 pub mod single_instance;
 pub mod state;
+pub mod sync_transport;
 pub mod tabs;
 pub mod theme;
 pub mod tls;
@@ -41,3 +43,6 @@ mod tests_phase4;
 
 #[cfg(test)]
 mod tests_phase5;
+
+#[cfg(test)]
+mod tests_phase6;

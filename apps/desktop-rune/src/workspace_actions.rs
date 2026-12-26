@@ -6,27 +6,131 @@ use rune::{FileDialogOptions, FileDialogResult, Tx};
 
 use crate::folder_sync::{FOLDER_UNAVAILABLE, FolderSyncEngine, SyncState, UPLOAD_UNAVAILABLE};
 use crate::instances::{InstanceConnectionStatus, now_millis};
-use crate::state::{AppState, DesktopScreen, QuitPromptKind, SettingsSection, SyncedFolderInfo};
-use crate::webview::{PresenterWindowSpec, https_url};
+use crate::state::{
+    AppState, DeferredAction, DesktopScreen, QuitPromptKind, SettingsSection, SyncedFolderInfo,
+};
+use crate::sync_transport::{FolderDone, FolderJob};
+use crate::webview::{PartitionStorageSpec, PresenterWindowSpec, https_url};
+use crate::webview_platform::WebViewAttachConfig;
 
 /// What the workspace page listens for to start presenting (`page-commands.ts`).
-pub const OPEN_PRESENTER_JS: &str =
-    "window.dispatchEvent(new Event(\"oa-open-presenter\",{cancelable:true}));";
+pub const OPEN_PRESENTER_JS: &str = "window.__oaDesktopHost&&window.__oaDesktopHost.command('presenter');\
+    window.dispatchEvent(new Event(\"oa-open-presenter\",{cancelable:true}));";
 const MAX_EXTERNAL_OPENS: usize = 5;
 const EXTERNAL_OPEN_WINDOW_MS: u64 = 10_000;
 
 impl AppState {
     /// Makes `engine` the source of truth for the folder list and scans it.
-    pub fn load_synced_folders(&mut self, engine: FolderSyncEngine) {
+    pub fn load_synced_folders(&mut self, mut engine: FolderSyncEngine) {
+        engine.defer_scans = self.folder_worker.is_some();
         self.folder_error = engine.load_error().map(str::to_owned);
         self.folder_sync = engine;
         self.folders.clear();
         self.rescan_folders();
     }
 
+    /// Hands every scan to the worker, or runs them here when there is none.
     pub fn rescan_folders(&mut self) {
-        self.folder_sync.rescan_all();
+        if self.folder_worker.is_some() {
+            let ids: Vec<String> = self
+                .folder_sync
+                .records()
+                .map(|r| r.folder_id.clone())
+                .collect();
+            for id in ids {
+                self.queue_scan(&id);
+            }
+        } else {
+            self.folder_sync.rescan_all();
+        }
         self.refresh_folder_views();
+    }
+
+    fn rescan_folder(&mut self, folder_id: &str) {
+        if self.folder_worker.is_some() {
+            self.queue_scan(folder_id);
+        } else {
+            self.folder_sync.rescan(folder_id);
+        }
+        self.refresh_folder_views();
+    }
+
+    fn queue_scan(&mut self, folder_id: &str) {
+        if let Some(job) = self.folder_sync.begin_scan(folder_id) {
+            self.run_folder_job(FolderJob::Scan(job), None);
+        }
+    }
+
+    fn run_folder_job(&mut self, job: FolderJob, tx: Option<&mut Tx>) {
+        let job = match &self.folder_worker {
+            Some(worker) => match worker.submit(job) {
+                Ok(()) => return,
+                Err(job) => job,
+            },
+            None => job,
+        };
+        let done = match job {
+            FolderJob::Scan(job) => FolderDone::Scan(job.run()),
+            FolderJob::Sync(job) => {
+                FolderDone::Sync(Box::new(job.run(self.folder_uploader.as_ref())))
+            }
+        };
+        self.apply_folder_done(done, tx);
+    }
+
+    /// Applies a finished job, then runs the guard that was waiting on the scans.
+    pub fn apply_folder_done(&mut self, done: FolderDone, tx: Option<&mut Tx>) {
+        match done {
+            FolderDone::Scan(done) => {
+                let id = done.folder_id.clone();
+                if self.folder_sync.apply_scan(done) {
+                    self.queue_scan(&id);
+                }
+            }
+            FolderDone::Sync(done) => {
+                if let Err(error) = self.folder_sync.finish_sync(*done, now_millis()) {
+                    self.folder_error = Some(error);
+                }
+            }
+        }
+        self.refresh_folder_views();
+        if self.folder_sync.scans_outstanding() {
+            return;
+        }
+        match self.after_scan.take() {
+            Some(DeferredAction::Quit) => {
+                if let Some(tx) = tx {
+                    crate::desktop::finish_quit(self, tx);
+                }
+            }
+            Some(DeferredAction::SignOut(id)) => {
+                self.sign_out_scanned(&id);
+            }
+            Some(DeferredAction::Remove(id)) => {
+                self.remove_scanned(&id);
+            }
+            None => {}
+        }
+    }
+
+    /// Scans before a guard that counts pending edits. True means `action` now waits for the
+    /// worker. Asking for the same thing again stops waiting and uses the last known counts.
+    pub fn defer_until_scanned(&mut self, action: DeferredAction) -> bool {
+        if self.folder_worker.is_none() {
+            self.rescan_folders();
+            return false;
+        }
+        if self.after_scan.as_ref() == Some(&action) {
+            self.after_scan = None;
+            return false;
+        }
+        self.after_scan = None;
+        self.rescan_folders();
+        if !self.folder_sync.scans_outstanding() {
+            return false;
+        }
+        self.after_scan = Some(action);
+        true
     }
 
     /// Mirrors engine records into the view list. Folders of unknown instances stay on disk
@@ -52,11 +156,13 @@ impl AppState {
                     pending_changes: status.pending_changes,
                     paused: status.state == SyncState::Paused,
                     error: match status.state {
-                        SyncState::Error(error) => Some(error),
+                        SyncState::Error(ref error) => Some(error.clone()),
                         _ => None,
                     },
                     conflict_count: status.conflict_count,
                     last_synced_at: status.last_synced_at,
+                    syncing: status.state == SyncState::Syncing,
+                    offline: status.state == SyncState::Offline,
                 })
             })
             .collect();
@@ -70,6 +176,7 @@ impl AppState {
                 None => self.folders.push(view),
             }
         }
+        self.push_sidebar_state();
     }
 
     pub fn pending_folder_changes(&self) -> usize {
@@ -87,8 +194,7 @@ impl AppState {
         if let Some(folder) = self.folders.iter_mut().find(|f| f.folder_id == folder_id) {
             folder.paused = paused;
         }
-        self.folder_sync.rescan(folder_id);
-        self.refresh_folder_views();
+        self.rescan_folder(folder_id);
     }
 
     pub(crate) fn set_instance_folders_paused(&mut self, instance_id: &str, paused: bool) {
@@ -116,14 +222,23 @@ impl AppState {
             self.folder_error = Some("Sign in to this instance to upload edits".into());
             return;
         }
-        let uploader = self.folder_uploader.clone();
-        if let Err(error) = self
-            .folder_sync
-            .sync_now(folder_id, uploader.as_ref(), now_millis())
-        {
-            self.folder_error = Some(error);
+        let token = self
+            .folders
+            .iter()
+            .find(|f| f.folder_id == folder_id)
+            .and_then(|f| {
+                self.credentials
+                    .read_session_token(&f.instance_id)
+                    .ok()
+                    .flatten()
+            });
+        match self.folder_sync.begin_sync(folder_id, token) {
+            Ok(job) => {
+                self.refresh_folder_views();
+                self.run_folder_job(FolderJob::Sync(Box::new(job)), None);
+            }
+            Err(error) => self.folder_error = Some(error),
         }
-        self.refresh_folder_views();
     }
 
     /// Tries every folder with pending edits; if any remain, shows where they are.
@@ -164,7 +279,7 @@ impl AppState {
             move |s: &mut AppState, picked: FileDialogResult, _| {
                 if let Ok(Some(path)) = picked {
                     s.folder_error = s.folder_sync.relocate(&id, &path).err();
-                    s.refresh_folder_views();
+                    s.rescan_folder(&id);
                 }
             },
         );
@@ -235,7 +350,12 @@ impl AppState {
             .and_then(|n| n.to_str())
             .unwrap_or("Folder")
             .to_owned();
+        self.folder_sync.defer_scans = self.folder_worker.is_some();
         match self.folder_sync.add_folder(root, &origin, &name) {
+            Ok(id) if self.folder_sync.defer_scans => {
+                self.queue_scan(&id);
+                self.refresh_folder_views();
+            }
             Ok(_) => self.refresh_folder_views(),
             Err(error) => self.folder_error = Some(error),
         }
@@ -267,6 +387,7 @@ impl AppState {
 
     pub fn mark_workspace_ready(&mut self) {
         self.workspace_ready = true;
+        self.push_sidebar_state();
         self.flush_presenter_command();
     }
 
@@ -286,9 +407,62 @@ impl AppState {
         }
     }
 
+    /// Tells the workspace page about the synced folders of its instance.
+    pub(crate) fn push_sidebar_state(&mut self) {
+        if !self.workspace_ready {
+            return;
+        }
+        let Some(instance_id) = self.registry.active_instance_id.clone() else {
+            return;
+        };
+        let folders: Vec<serde_json::Value> = self
+            .folders
+            .iter()
+            .filter(|f| f.instance_id == instance_id)
+            .map(|f| {
+                let status = if f.paused {
+                    "paused"
+                } else if f.syncing {
+                    "syncing"
+                } else if f.offline {
+                    "offline"
+                } else if f.error.is_some() {
+                    "error"
+                } else if f.pending_changes > 0 {
+                    "syncing"
+                } else {
+                    "synced"
+                };
+                let ids: Vec<&str> = self
+                    .folder_sync
+                    .records()
+                    .filter(|r| r.folder_id == f.folder_id)
+                    .flat_map(|r| r.remote_files.values().map(|p| p.artifact_id.as_str()))
+                    .collect();
+                serde_json::json!({
+                    "id": f.folder_id, "name": f.display_name, "status": status,
+                    "syncedCount": ids.len(), "syncedArtifactIds": ids,
+                })
+            })
+            .collect();
+        let state = serde_json::json!({
+            "folders": folders, "liveAgentCount": 0, "connectedAppCount": 0,
+        });
+        let _ = self.webview_host.backend_mut().evaluate_script(&format!(
+            "window.__oaDesktopHost&&window.__oaDesktopHost.sidebar({state});"
+        ));
+    }
+
+    /// Answers the page's `openPresenter` promise.
+    pub(crate) fn answer_presenter(&mut self, ok: bool) {
+        let _ = self.webview_host.backend_mut().evaluate_script(&format!(
+            "window.__oaDesktopHost&&window.__oaDesktopHost.presenter({ok});"
+        ));
+    }
+
     /// Validates the page's presenter URL against the active document and records the window.
     pub fn open_presenter(&mut self, url: &str) -> Result<(), String> {
-        let inst = self.active_instance().ok_or("No active instance")?;
+        let inst = self.active_instance().ok_or("No active instance")?.clone();
         let source = self
             .tab_managers
             .get(&inst.instance_id)
@@ -300,7 +474,60 @@ impl AppState {
             &inst.origin,
             self.allow_dev_http,
         )?);
+        self.show_presenter(&inst.origin);
         Ok(())
+    }
+
+    /// Loads the recorded presenter URL in its own window, on the instance's partition.
+    fn show_presenter(&mut self, origin: &str) {
+        let Some(url) = self.presenter.as_ref().map(|p| p.url().to_owned()) else {
+            return;
+        };
+        self.presenter_webview
+            .bind_tab(origin, &url, self.allow_dev_http);
+        let config = PartitionStorageSpec::for_instance(
+            &self.webview_storage_root(),
+            origin,
+            self.allow_dev_http,
+        )
+        .ok()
+        .and_then(|storage| {
+            WebViewAttachConfig::validated(storage, &url, self.allow_dev_http).ok()
+        });
+        if let Some(config) = config {
+            // Always a fresh attach: a new session token must be a new document.
+            self.presenter_webview_host
+                .detach(&mut self.presenter_webview);
+            if self
+                .presenter_webview_host
+                .attach(&mut self.presenter_webview, &config)
+                .is_ok()
+            {
+                let _ = self
+                    .presenter_webview_host
+                    .sync_theme_preference(self.theme_sync.preference());
+            }
+        }
+        if let Some(window) = &self.presenter_window {
+            window.open();
+        }
+    }
+
+    /// Unloads the presenter and hides its window.
+    pub(crate) fn close_presenter(&mut self) {
+        if self.presenter.is_some()
+            && let Some(window) = &self.presenter_window
+        {
+            window.close();
+        }
+        self.presenter_closed_by_user();
+    }
+
+    /// The window is already closing: only forget the document.
+    pub fn presenter_closed_by_user(&mut self) {
+        self.presenter = None;
+        self.presenter_webview_host
+            .detach(&mut self.presenter_webview);
     }
 
     pub fn open_external_from_bridge(

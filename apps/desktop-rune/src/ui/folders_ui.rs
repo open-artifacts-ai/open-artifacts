@@ -23,7 +23,7 @@ pub fn folders_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             .grow(1.0)
             .min_w(0.0)
             .gap(3.0)
-            .child(text("Synced folders").font(fonts::XL_SEMI).color(t.text))
+            .child(text("Synced folders").font(fonts::LG_SEMI).color(t.text))
             .child(
                 text(format!("Files on this computer that you keep in {host}."))
                     .font(fonts::SM)
@@ -119,6 +119,7 @@ fn moved(folder: &SyncedFolderInfo) -> bool {
 
 fn offline(s: &AppState, folder: &SyncedFolderInfo) -> bool {
     s.offline
+        || folder.offline
         || s.registry
             .get_by_id(&folder.instance_id)
             .is_none_or(|i| i.status != InstanceConnectionStatus::Connected)
@@ -129,6 +130,8 @@ fn status_label(s: &AppState, folder: &SyncedFolderInfo) -> &'static str {
         "Folder moved"
     } else if folder.paused {
         "Paused"
+    } else if folder.syncing {
+        "Syncing"
     } else if offline(s, folder) {
         "Offline"
     } else if folder.error.is_some() {
@@ -146,7 +149,7 @@ fn panel_sentence(s: &AppState, folder: &SyncedFolderInfo) -> String {
     match status_label(s, folder) {
         "Synced" => parts.push("All changes saved.".to_owned()),
         "Offline" => parts.push("Sync resumes when you reconnect.".to_owned()),
-        "Pending" => {}
+        "Pending" | "Syncing" => {}
         _ => parts.push("You can still read saved copies.".to_owned()),
     }
     if folder.pending_changes > 0 {
