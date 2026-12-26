@@ -487,7 +487,7 @@ struct DemoFixtures {
     if voiceBackdrop {
       return style + """
       <h2 class="plain">\(safeTitle)</h2>
-      <p class="plain">Teams adopting <span class="hl">real-time Docs and collaborative commenting</span> convert at 2.8x the baseline rate.</p>
+      <p class="plain"><span class="hl">Net retention reached 124%.</span> Teams that added a second workspace were twice as likely to renew.</p>
       </main></body></html>
       """
     }

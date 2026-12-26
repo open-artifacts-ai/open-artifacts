@@ -25,6 +25,10 @@ final class VoiceComposerTests: XCTestCase {
     let send = app.buttons["Send now"]
     XCTAssertTrue(stop.waitForExistence(timeout: 10))
     XCTAssertTrue(send.exists)
+    XCTAssertTrue(app.staticTexts["Voice comment"].exists)
+    XCTAssertFalse(app.staticTexts["Voice Comment"].exists)
+    XCTAssertTrue(app.staticTexts["Q4 Board Memo \u{00B7} v4"].exists)
+    XCTAssertTrue(app.buttons["mention-role:design"].waitForExistence(timeout: 5))
     capture(app, "voice-listening")
     XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
     XCTAssertGreaterThanOrEqual(send.frame.height, 44)

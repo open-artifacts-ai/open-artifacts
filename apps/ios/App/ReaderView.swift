@@ -137,8 +137,8 @@ enum ReaderThreadFilter: String, CaseIterable, Hashable, Sendable, Identifiable 
 
 /// High-contrast gold surface & dark ink (`#281C04` on `#EAB308`, >8:1 contrast)
 /// for unanswered Asks waiting on this viewer per DoR `t1ia9hczm6Ud8YjC`.
-let readerGoldBackground = Color(UIColor(hex: 0xEAB308))
-let readerGoldInk = Color(UIColor(hex: 0x281C04))
+let readerGoldBackground = OA.gold
+let readerGoldInk = OA.goldInk
 
 extension ReaderModel {
   /// True when the viewer is online and permitted to post comments/replies or change thread status.

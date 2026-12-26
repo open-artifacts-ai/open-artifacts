@@ -924,6 +924,28 @@ public final class ReaderModel {
     return Array(seen.prefix(4))
   }
 
+  /// Authors on this page's threads as mention targets, used as a fallback
+  /// when the workspace mention directory is unavailable.
+  public var mentionableTargets: [MentionTarget] {
+    var seen = Set<String>()
+    var targets: [MentionTarget] = []
+    for t in threads {
+      for c in t.comments where seen.insert(c.author.name).inserted {
+        if c.author.kind == .agent {
+          targets.append(MentionTarget(
+            name: c.author.name,
+            key: "agent:\(c.author.name.lowercased())",
+            product: c.author.product,
+            animal: c.author.animal
+          ))
+        } else if c.author.me != true, let id = c.author.id {
+          targets.append(MentionTarget(name: c.author.name, userID: id))
+        }
+      }
+    }
+    return Array(targets.prefix(4))
+  }
+
   /// The count on "Comments (N)": open threads on the page.
   public var commentCount: Int { threads.filter { $0.status == "open" }.count }
 

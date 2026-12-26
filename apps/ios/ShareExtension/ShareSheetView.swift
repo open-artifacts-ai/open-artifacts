@@ -513,12 +513,26 @@ final class ShareModel {
   #endif
 }
 
-/// Share Extension sheet matching the approved Capture DoR (W8eHSutmuhEdyLae#ios):
+private struct ShareSheetContentHeightKey: PreferenceKey {
+  static let defaultValue: CGFloat = 0
+
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    value = max(value, nextValue())
+  }
+}
+
+/// Share Extension sheet matching the approved Capture DoR (W8eHSutmuhEdyLae v7#ios):
 /// native grabber, Cancel / Open Artifacts / Save header, shared item preview card,
 /// Workspace + Folder destination card defaulting to `Captures` with `Only me` private
-/// badge, offline queue state, auth-missing recovery, and shared App Group appearance parity.
+/// badge and inline `Edit defaults`, offline queue state, auth-missing recovery,
+/// content-fitted height, and shared App Group appearance parity.
 struct ShareSheetView: View {
+  private static let grabberHeight: CGFloat = 17
+
   @Bindable var model: ShareModel
+  var maxHeight: CGFloat? = nil
+  var onContentHeightChange: (@MainActor (CGFloat) -> Void)? = nil
+  @State private var contentHeight: CGFloat = 0
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -526,6 +540,11 @@ struct ShareSheetView: View {
   private var borderWidth: CGFloat { OA.dividerWidth(for: contrast) }
   private var sheetBackground: Color { reduceTransparency ? OA.surface : OA.bg }
   private var cardBackground: Color { OA.surface }
+
+  private var fittedScrollHeight: CGFloat? {
+    guard contentHeight > 0, let maxHeight else { return nil }
+    return min(contentHeight, max(120, maxHeight - Self.grabberHeight))
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -538,8 +557,19 @@ struct ShareSheetView: View {
         .padding(.top, 4)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+          GeometryReader { proxy in
+            Color.clear.preference(key: ShareSheetContentHeightKey.self, value: proxy.size.height)
+          }
+        }
       }
       .scrollBounceBehavior(.basedOnSize)
+      .frame(height: fittedScrollHeight)
+    }
+    .onPreferenceChange(ShareSheetContentHeightKey.self) { height in
+      guard height > 0, abs(height - contentHeight) > 0.5 else { return }
+      contentHeight = height
+      onContentHeightChange?(height + Self.grabberHeight)
     }
     .background(sheetBackground.ignoresSafeArea())
     .oaAnimation(.snappy(duration: 0.2), value: model.phase)
@@ -776,6 +806,7 @@ struct ShareSheetView: View {
             }
             .accessibilityIdentifier("share-target-page")
           }
+          destinationFooterRow
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -851,29 +882,16 @@ struct ShareSheetView: View {
             }
           }
 
-          if !model.choices.foldersFailed {
-            HStack {
-              Text(model.choices.isDefaultFolderSelected ? "Default folder" : "This capture only")
-                .font(.caption)
-                .foregroundStyle(OA.muted)
-              Spacer()
-              if !model.choices.isDefaultFolderSelected, let def = model.choices.defaultFolder {
-                Button {
-                  model.choices.select(folder: def, revision: revision)
-                } label: {
-                  Text("Reset to \(def.name)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(OA.accentFg)
-                    .contentShape(OAHitArea())
-                }
-                .buttonStyle(.plain)
-              }
-            }
-            .padding(.top, 2)
-          }
+          destinationFooterRow
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+      }
+
+      if model.moreOptionsExpanded {
+        expandedDefaultsSection(revision: revision)
+          .padding(.horizontal, 14)
+          .padding(.bottom, 12)
       }
     }
     .background(cardBackground, in: RoundedRectangle(cornerRadius: 15, style: .circular))
@@ -930,41 +948,73 @@ struct ShareSheetView: View {
       .accessibilityIdentifier("share-error-banner")
     }
 
-    DisclosureGroup(isExpanded: $model.moreOptionsExpanded) {
-      VStack(alignment: .leading, spacing: 10) {
-        Picker("Destination mode", selection: $model.mode) {
-          Text("New artifact").tag(ShareModel.Mode.newArtifact)
-          Text("Attach to page").tag(ShareModel.Mode.attach)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-
-        let prompt = "Optional note (e.g. @Product summarize terms)"
-        TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
-          .lineLimit(1...4)
-          .font(.subheadline)
-          .foregroundStyle(OA.text)
-          .tint(OA.accent)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 10)
-          .frame(minHeight: 44)
-          .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .circular))
-          .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .circular)
-              .strokeBorder(borderColor, lineWidth: borderWidth)
-          )
-      }
-      .padding(.top, 8)
-    } label: {
-      Text("More options")
-        .font(.footnote.weight(.medium))
-        .foregroundStyle(OA.muted)
-    }
-    .tint(OA.muted)
-    .padding(.horizontal, 4)
-    .accessibilityIdentifier("share-more-options")
-
     privacyFooter
+  }
+
+  private var destinationFooterLabel: String {
+    if model.mode == .attach { return "Attach to page" }
+    if model.choices.foldersFailed { return ShareDestinations.unfiledLabel }
+    return model.choices.isDefaultFolderSelected ? "Default folder" : "This capture only"
+  }
+
+  private var destinationFooterRow: some View {
+    HStack(spacing: 8) {
+      Text(destinationFooterLabel)
+        .font(.caption)
+        .foregroundStyle(OA.muted)
+      Spacer(minLength: 8)
+      Button {
+        model.moreOptionsExpanded.toggle()
+      } label: {
+        Text(model.moreOptionsExpanded ? "Hide defaults" : "Edit defaults")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(OA.accentFg)
+          .contentShape(OAHitArea())
+      }
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("share-edit-defaults")
+    }
+    .padding(.top, 6)
+  }
+
+  private func expandedDefaultsSection(revision: UUID) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      OAHairline()
+      if model.mode == .newArtifact, !model.choices.foldersFailed,
+         !model.choices.isDefaultFolderSelected, let def = model.choices.defaultFolder {
+        Button {
+          model.choices.select(folder: def, revision: revision)
+        } label: {
+          Text("Reset to \(def.name)")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(OA.accentFg)
+            .contentShape(OAHitArea())
+        }
+        .buttonStyle(.plain)
+      }
+
+      Picker("Destination mode", selection: $model.mode) {
+        Text("New artifact").tag(ShareModel.Mode.newArtifact)
+        Text("Attach to page").tag(ShareModel.Mode.attach)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+
+      let prompt = "Optional note (e.g. @Product summarize terms)"
+      TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
+        .lineLimit(1...4)
+        .font(.subheadline)
+        .foregroundStyle(OA.text)
+        .tint(OA.accent)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
+        .background(OA.surface2, in: RoundedRectangle(cornerRadius: 12, style: .circular))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .circular)
+            .strokeBorder(borderColor, lineWidth: borderWidth)
+        )
+    }
   }
 
   private var privacyFooter: some View {
@@ -984,7 +1034,7 @@ struct ShareSheetView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
       } else {
-        Text("Private in \(model.workspaceDisplayName). No AI credits used.")
+        Text("Private to you. No AI credits used.")
           .font(.caption)
           .fixedSize(horizontal: false, vertical: true)
       }
