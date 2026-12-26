@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.675.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.674.0...v0.675.0) (2026-12-26)
+
+
+### Features
+
+* **connectors,bus:** add first-class support for Orca.dev ([#5970](https://github.com/open-artifacts-ai/open-artifacts/issues/5970)) ([#5978](https://github.com/open-artifacts-ai/open-artifacts/issues/5978)) ([63c0a00](https://github.com/open-artifacts-ai/open-artifacts/commit/63c0a001cb5680b17560ca9383229deae711f9ff))
+
 ## [0.674.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.673.1...v0.674.0) (2026-12-26)
 
 
