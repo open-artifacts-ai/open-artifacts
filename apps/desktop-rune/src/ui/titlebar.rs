@@ -83,10 +83,14 @@ pub fn titlebar_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El {
     let can_back = active_tab.is_some_and(|tab| tab.can_go_back());
     let can_fwd = active_tab.is_some_and(|tab| tab.can_go_forward());
 
-    // At narrow widths Settings has no history to walk, and the buttons would push the
-    // tab overflow trigger under the status pill.
+    // At narrow widths the history buttons would push the tab overflow trigger under the
+    // status pill on Settings (which has no history to walk) and beside the wider update pill.
     let narrow_settings = compact_width && s.screen == DesktopScreen::Settings && !is_secondary;
-    if !narrow_settings {
+    let update_pill_shown = matches!(
+        s.update_state,
+        UpdateBannerState::Ready { .. } | UpdateBannerState::Downloading { .. }
+    );
+    if !narrow_settings && !(compact_width && update_pill_shown) {
         // Back / Forward history controls
         left = left.child(
             row()
@@ -446,45 +450,64 @@ fn history_btn(
     b
 }
 
+/// `.oa-upd-pill`: opens the update card. `full` is the accessible name at every width.
+fn update_pill(
+    s: &AppState,
+    key: &'static str,
+    full: &str,
+    shown: &str,
+    dot: bool,
+    t: &StudioTheme,
+) -> El {
+    let mut pill = row()
+        .key(key)
+        .role("button")
+        .label(full.to_owned())
+        .expanded(s.update_open)
+        .focusable(true)
+        .on_press(|s: &mut AppState| {
+            let next = !s.update_open;
+            s.dismiss_popovers();
+            s.update_open = next;
+        })
+        .h(24.0)
+        .px(9.0)
+        .gap(6.0)
+        .items_center()
+        .radius(RADIUS_SM)
+        .fill(t.accent_soft)
+        .border(1.0, t.accent);
+    if dot {
+        pill = pill.child(
+            el().size(7.0, 7.0)
+                .radius(3.5)
+                .fill(t.accent_fg)
+                .a11y_hidden(),
+        );
+    }
+    pill.child(
+        text(shown.to_owned())
+            .font(fonts::XS_MEDIUM)
+            .color(t.accent_fg)
+            .a11y_hidden(),
+    )
+}
+
 fn status_pill(s: &AppState, compact: bool, t: &StudioTheme) -> El {
     match &s.update_state {
         UpdateBannerState::Ready { version } => {
-            return row()
-                .key("update-ready-pill")
-                .role("button")
-                .label(format!("Update ready v{version}"))
-                .focusable(true)
-                .h(22.0)
-                .px(8.0)
-                .gap(5.0)
-                .items_center()
-                .radius(RADIUS_SM)
-                .fill(t.accent_soft)
-                .border(1.0, t.accent)
-                .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent).a11y_hidden())
-                .child(
-                    text(format!("Update ready · v{version}"))
-                        .font(fonts::XS_MEDIUM)
-                        .color(t.accent_fg),
-                );
+            let full = format!("Update ready · v{version}");
+            let short = if compact { "Update ready" } else { &full };
+            return update_pill(s, "update-ready-pill", &full, short, true, t);
         }
         UpdateBannerState::Downloading { version, percent } => {
-            return row()
-                .key("update-downloading-pill")
-                .role("status")
-                .label(format!("Downloading update v{version}"))
-                .h(22.0)
-                .px(8.0)
-                .gap(5.0)
-                .items_center()
-                .radius(RADIUS_SM)
-                .fill(t.accent_soft)
-                .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent).a11y_hidden())
-                .child(
-                    text(format!("Downloading v{version} · {percent}%"))
-                        .font(fonts::XS_MEDIUM)
-                        .color(t.accent_fg),
-                );
+            let full = format!("Downloading {version} · {percent}%");
+            let short = if compact {
+                format!("Updating {percent}%")
+            } else {
+                full.clone()
+            };
+            return update_pill(s, "update-downloading-pill", &full, &short, false, t);
         }
         UpdateBannerState::Checking | UpdateBannerState::Idle | UpdateBannerState::Error { .. } => {
         }

@@ -50,6 +50,15 @@ pub struct StagedUpdate {
     pub bytes: Arc<Vec<u8>>,
 }
 
+/// A newer release that passed the version, host and size rules.
+#[derive(Clone, Debug)]
+pub struct UpdateOffer {
+    pub version: String,
+    pub url: String,
+    pub size: u64,
+    pub checksum: Checksum,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateCheckOutcome {
     UpToDate,
@@ -69,6 +78,7 @@ pub enum UpdaterError {
     Verification(String),
     Transport(String),
     InvalidState(String),
+    Cancelled,
 }
 
 impl UpdaterError {
@@ -83,6 +93,7 @@ impl UpdaterError {
             | Self::Verification(_) => "An update could not be verified and was skipped.",
             Self::Transport(_) => "Could not check for updates right now. Try again later.",
             Self::InvalidState(_) => "Update is not ready yet.",
+            Self::Cancelled => "Update download cancelled.",
         }
     }
 }
@@ -96,6 +107,7 @@ impl fmt::Display for UpdaterError {
             | Self::Verification(m)
             | Self::Transport(m)
             | Self::InvalidState(m) => f.write_str(m),
+            Self::Cancelled => f.write_str("Update download cancelled"),
             Self::PayloadTooLarge { size, max } => {
                 write!(
                     f,
@@ -381,6 +393,11 @@ impl DesktopUpdateController {
 
     /// Reads the feed manifest and returns a newer stable version. Downloads no payload.
     pub fn check_only(&self, transport: &dyn Transport) -> Result<Option<String>, UpdaterError> {
+        Ok(self.offer(transport)?.map(|offer| offer.version))
+    }
+
+    /// Like [`Self::check_only`], with what a download needs.
+    pub fn offer(&self, transport: &dyn Transport) -> Result<Option<UpdateOffer>, UpdaterError> {
         let ctx = CheckCtx {
             transport,
             platform: self.platform,
@@ -401,15 +418,14 @@ impl DesktopUpdateController {
             )),
             FeedOutcome::Available(candidate) => {
                 let version = candidate.offer.version.clone();
-                self.validate_offer(
-                    &version,
-                    candidate
-                        .offer
-                        .payload
-                        .as_ref()
-                        .map(|p| (p.url.as_str(), p.size)),
-                )?;
-                Ok(Some(version))
+                let payload = candidate.offer.payload.as_ref();
+                self.validate_offer(&version, payload.map(|p| (p.url.as_str(), p.size)))?;
+                Ok(payload.map(|p| UpdateOffer {
+                    version,
+                    url: p.url.clone(),
+                    size: p.size,
+                    checksum: p.checksum,
+                }))
             }
         }
     }

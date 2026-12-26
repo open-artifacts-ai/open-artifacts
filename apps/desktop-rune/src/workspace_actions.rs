@@ -125,6 +125,11 @@ impl AppState {
             Some(DeferredAction::Remove(id)) => {
                 self.remove_scanned(&id);
             }
+            Some(DeferredAction::InstallUpdate) => {
+                if let Some(tx) = tx {
+                    self.finish_install(tx);
+                }
+            }
             None => {}
         }
     }

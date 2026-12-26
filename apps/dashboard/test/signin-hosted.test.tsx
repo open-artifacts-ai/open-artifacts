@@ -39,9 +39,9 @@ beforeEach(() => {
   });
 });
 
-/** The email step's field and button: the trial's ("Work email", "Email me a code") or the guest page's ("Email", "Send code"). */
-const EMAIL_FIELD = /^(Work email|Email)$/;
-const SEND = /^(Email me a code|Send code)$/;
+/** The email step's field and button. */
+const EMAIL_FIELD = "Email";
+const SEND = "Email me a code";
 
 /** Types the email, clicks send, waits for "Code". */
 const requestThroughUi = async (email: string) => {
@@ -52,12 +52,12 @@ const requestThroughUi = async (email: string) => {
   await screen.findByRole("textbox", { name: "Code" });
 };
 
-/** Fills "Code", clicks "Verify" and waits for the verify to settle. */
+/** Fills "Code", clicks "Log in" and waits for the verify to settle. */
 const typeCode = async (code: string) => {
   fireEvent.change(screen.getByRole("textbox", { name: "Code" }), {
     target: { value: code },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
   await waitFor(() =>
     expect(document.querySelector('form[aria-busy="true"]')).toBeNull(),
   );
@@ -74,7 +74,7 @@ it("providers 404 renders today's page", async () => {
   mount("/sign-in");
   expect(
     await screen.findByRole("link", {
-      name: "Continue with Cloudflare Access",
+      name: "Continue with single sign-on",
     }),
   ).toHaveAttribute("href", "/auth/login");
 });
@@ -83,7 +83,7 @@ it("access mode renders today's page", async () => {
   mountHosted("/sign-in", { mode: "access" });
   expect(
     await screen.findByRole("link", {
-      name: "Continue with Cloudflare Access",
+      name: "Continue with single sign-on",
     }),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Email me a code" })).toBeNull();
@@ -147,28 +147,42 @@ it.each([
     "identity_conflict",
     "This email is linked to a different Google account. Ask your admin to reset the link.",
   ],
-  [
-    "removed",
-    "Your access to Acme Artifacts was removed. Ask your admin if this is a mistake.",
-  ],
   // An older server sends no via: the line that's true either way.
   [
     "no_access",
     "You don't have access here yet. Ask an admin to invite you, then try again.",
   ],
   ["expired", "Login took too long. Try again."],
-  [
-    "invite_expired",
-    "This invite has expired. Ask whoever invited you to send a new one.",
-  ],
-  [
-    "seat_limit",
-    "Acme Artifacts isn't taking new members by itself right now. Ask an owner or admin for an invite.",
-  ],
   ["failed", "Login didn't work. Try again."],
 ])("error=%s", async (error, copy) => {
   mountHosted(`/sign-in?error=${error}`);
   expect(await screen.findByRole("alert")).toHaveTextContent(copy); // Design D8, 2026-10-21
+});
+
+it.each([
+  [
+    "removed",
+    "Your access to Acme Artifacts was removed",
+    "Ask your admin if this is a mistake.",
+  ],
+  [
+    "invite_expired",
+    "This invite has expired",
+    "Ask whoever invited you to Acme Artifacts to send a new one.",
+  ],
+  [
+    "seat_limit",
+    "Acme Artifacts isn't taking new members right now",
+    "Ask an owner or admin for an invite.",
+  ],
+])("error=%s is a stop page with one way on", async (error, title, lead) => {
+  mountHosted(`/sign-in?error=${error}&next=%2Fmine`);
+  expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+  expect(screen.getByText(lead)).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "Log in with another account" }),
+  ).toHaveAttribute("href", "/sign-in?next=%2Fmine");
+  expect(screen.queryByRole("link", { name: /^Continue with/ })).toBeNull();
 });
 
 const providersWith = (providers: unknown[]) =>
@@ -186,7 +200,7 @@ it("direct with Access and Google: an Access button keeps via and adds next", as
   ]);
   expect(
     await screen.findByRole("link", {
-      name: "Continue with Cloudflare Access",
+      name: "Continue with single sign-on",
     }),
   ).toHaveAttribute("href", "/auth/login?via=access&next=%2Fmine");
   expect(
@@ -203,7 +217,7 @@ it("direct with Access and an unusable Google: Access, not 'isn't set up'", asyn
   ]);
   expect(
     await screen.findByRole("link", {
-      name: "Continue with Cloudflare Access",
+      name: "Continue with single sign-on",
     }),
   ).toHaveAttribute("href", "/auth/login?via=access&next=%2Fmine");
   expect(screen.queryByText(/isn't set up yet/)).toBeNull();
@@ -237,12 +251,13 @@ it("request shows the masked address, resend timer and expiry", async () => {
   mountHosted("/sign-in?method=code");
   await requestThroughUi("bob@example.com");
   expect(
-    screen.getByText("If b***@example.com can log in here, we sent it a code."),
+    screen.getByText(
+      "If b***@example.com can log in here, we sent it an 8-digit code. It works for 10 minutes.",
+    ),
   ).toBeVisible();
   // Muted text while the timer runs: nothing to click.
   expect(screen.getByText("Resend in 60s").tagName).toBe("SPAN");
   expect(screen.queryByRole("button", { name: /Resend/ })).toBeNull();
-  expect(screen.getByText("The code works for 10 minutes.")).toBeVisible();
   await act(() => vi.advanceTimersByTimeAsync(60_000));
   expect(screen.getByRole("button", { name: "Resend code" })).toBeEnabled();
   vi.useRealTimers();
@@ -294,7 +309,7 @@ it("a hostile codeLength from the server falls back to 8 digits", async () => {
   await requestThroughUi("bob@example.com");
   expect(screen.getByRole("textbox", { name: "Code" })).toHaveAttribute(
     "placeholder",
-    "1234 5678",
+    "0000 0000",
   );
   await typeCode("246813");
   expect(await screen.findByText("Enter all 8 digits.")).toBeVisible();
@@ -630,22 +645,18 @@ it("an unknown address gets the same 202 and the normal code step", async () => 
     screen.getByRole("heading", { name: "Check your email" }),
   ).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(
-    screen.getByText("No email? Check spam, or ask the person who shared it."),
-  ).toBeVisible();
+  expect(screen.getByText(/No email\? Check spam\./)).toBeVisible();
 });
 
-it("the code step: Code, Verify and the spam hint", async () => {
+it("the code step: Code, Log in and the spam hint", async () => {
   mountHosted("/sign-in?method=code");
   await requestThroughUi("bob@example.com");
   const code = screen.getByRole("textbox", { name: "Code" });
   expect(code).toHaveAttribute("inputmode", "numeric");
   expect(code).toHaveAttribute("autocomplete", "one-time-code");
-  expect(code).toHaveAttribute("placeholder", "1234 5678");
-  expect(screen.getByRole("button", { name: "Verify" })).toBeVisible();
-  expect(
-    screen.getByText("No email? Check spam, or ask the person who shared it."),
-  ).toBeVisible();
+  expect(code).toHaveAttribute("placeholder", "0000 0000");
+  expect(screen.getByRole("button", { name: "Log in" })).toBeVisible();
+  expect(screen.getByText(/No email\? Check spam\./)).toBeVisible();
 });
 
 it("the Turnstile widget renders with action code_request", async () => {
@@ -762,14 +773,14 @@ it("a 429 verify (scope ip) says to wait and holds Verify for Retry-After", asyn
   expect(await screen.findByRole("status")).toHaveTextContent(
     "Too many tries. Wait a bit, then request a new code.",
   ); // Design D8: generic copy, no lock state
-  expect(screen.getByRole("button", { name: "Verify" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Log in" })).toBeDisabled();
   await act(() => vi.advanceTimersByTimeAsync(800_000));
-  expect(screen.getByRole("button", { name: "Verify" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Log in" })).toBeDisabled();
   expect(screen.getByRole("status")).toHaveTextContent(
     "Too many tries. Wait a bit, then request a new code.",
   );
   await act(() => vi.advanceTimersByTimeAsync(100_000));
-  expect(screen.getByRole("button", { name: "Verify" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Log in" })).toBeEnabled();
   vi.useRealTimers();
 });
 
@@ -843,7 +854,7 @@ it("self-hosted: ?error= shows today's banner and never echoes the value", async
   mount("/sign-in?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
   expect(
     await screen.findByRole("link", {
-      name: "Continue with Cloudflare Access",
+      name: "Continue with single sign-on",
     }),
   ).toHaveAttribute("href", "/auth/login");
   expect(screen.getByText("Login didn't finish.")).toBeVisible();
@@ -857,9 +868,9 @@ it("self-hosted: ?error= shows today's banner and never echoes the value", async
 
 it("self-hosted: no ?error= shows no banner", async () => {
   mount("/sign-in");
-  await screen.findByRole("link", { name: "Continue with Cloudflare Access" });
+  await screen.findByRole("link", { name: "Continue with single sign-on" });
   expect(screen.queryByText("Login didn't finish.")).toBeNull();
-  expect(screen.getByRole("heading", { name: "Log in" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: /^Log in to / })).toBeVisible();
 });
 
 it("a numeric ?error= in Access mode still shows today's banner", async () => {
@@ -867,25 +878,14 @@ it("a numeric ?error= in Access mode still shows today's banner", async () => {
   expect(await screen.findByText("Login didn't finish.")).toBeVisible();
 });
 
-it("Google and codes: one Google button, a login code link carrying next, no code form", async () => {
+it("Google and codes: one Google button, a code button carrying next, no code form", async () => {
   mountHosted("/sign-in?next=%2Fmine");
   expect(
     await screen.findByRole("link", { name: "Continue with Google" }),
   ).toHaveAttribute("href", "/auth/login/google?next=%2Fmine");
-  expect(
-    screen.getByText(
-      (_, el) =>
-        el?.tagName === "P" &&
-        el.textContent === "No Google account? We'll email you a login code.",
-    ),
-  ).toBeVisible();
-  // A full-width outlined secondary button, not an inline link.
-  expect(screen.getByRole("link", { name: "Get a login code" })).toHaveClass(
-    "oa-split-btn",
-  );
-  expect(
-    screen.getByRole("link", { name: "Get a login code" }),
-  ).toHaveAttribute("href", "/sign-in?method=code&next=%2Fmine");
+  const code = screen.getByRole("link", { name: "Email me a code" });
+  expect(code).toHaveClass("b", "sec");
+  expect(code).toHaveAttribute("href", "/sign-in?method=code&next=%2Fmine");
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByRole("button", { name: SEND })).toBeNull();
   expect(screen.queryByTestId("turnstile")).toBeNull();
@@ -894,7 +894,7 @@ it("Google and codes: one Google button, a login code link carrying next, no cod
 it("Google only: a hostile next is dropped from the guest link", async () => {
   mountHosted("/sign-in?next=%2F%2Fevil.example");
   expect(
-    await screen.findByRole("link", { name: "Get a login code" }),
+    await screen.findByRole("link", { name: "Email me a code" }),
   ).toHaveAttribute("href", "/sign-in?method=code&next=%2F");
 });
 
@@ -919,20 +919,16 @@ it("Google on, guests off: no guest link, and ?method=code stays Google only", a
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 
-it("?method=code: the guest email step, Back keeps next, Google stays a way in", async () => {
+it("?method=code: the guest email step, Google stays a way in", async () => {
   mountHosted("/sign-in?method=code&next=%2Fmine");
   expect(
     await screen.findByRole("heading", { name: "Get a login code" }),
   ).toBeVisible();
   expect(
-    screen.getByText("Use the email address the link was shared with."),
+    screen.getByText("Use the address your invite or link was sent to."),
   ).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Email" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "Send code" })).toBeVisible();
-  expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute(
-    "href",
-    "/sign-in?next=%2Fmine",
-  );
+  expect(screen.getByRole("button", { name: SEND })).toBeVisible();
   expect(
     screen.getByRole("link", { name: "Continue with Google" }),
   ).toHaveAttribute("href", "/auth/login/google?next=%2Fmine");
@@ -945,7 +941,7 @@ it("guest page footer names the Google domain", async () => {
   const footer = screen.getByRole("link", { name: "Continue with Google" })
     .parentElement!;
   expect(footer.textContent).toBe(
-    "Have an example.com account? Continue with Google. Codes don't go to example.com addresses.",
+    "Have a Google account at example.com? Continue with Google.",
   );
   expect(document.body.textContent).not.toContain("Work at");
 });
@@ -970,7 +966,7 @@ it("guest page footer without a Google domain", async () => {
   );
 });
 
-it('guest page footer: "a" before a consonant domain', async () => {
+it("guest page footer names another domain", async () => {
   mountHosted("/sign-in?method=code", true, undefined, [
     http.get("*/auth/providers", () =>
       HttpResponse.json({
@@ -990,9 +986,7 @@ it('guest page footer: "a" before a consonant domain', async () => {
   expect(
     screen.getByRole("link", { name: "Continue with Google" }).parentElement!
       .textContent,
-  ).toBe(
-    "Have a finqore.com account? Continue with Google. Codes don't go to finqore.com addresses.",
-  );
+  ).toBe("Have a Google account at finqore.com? Continue with Google.");
 });
 
 it("guest flow: the link, the email step, the code, then the server's next", async () => {
@@ -1000,9 +994,7 @@ it("guest flow: the link, the email step, the code, then the server's next", asy
   vi.stubGlobal("location", { ...location, assign });
   const seen = calls("POST");
   mountHosted("/sign-in?next=%2Fa%2FDe6gHjKmNp7qRsTu");
-  fireEvent.click(
-    await screen.findByRole("link", { name: "Get a login code" }),
-  );
+  fireEvent.click(await screen.findByRole("link", { name: "Email me a code" }));
   await screen.findByRole("heading", { name: "Get a login code" });
   await requestThroughUi("sam@northwind.example");
   expect(seen.find((c) => c.path === "/auth/code/request")!.body).toEqual({
@@ -1018,8 +1010,9 @@ it("guest flow: the link, the email step, the code, then the server's next", asy
 
 it("trial: codes are the main path, no guest link", async () => {
   mountHosted("/sign-in", { providers: ["email"] });
+  expect(await screen.findByRole("textbox", { name: "Email" })).toBeVisible();
   expect(
-    await screen.findByRole("textbox", { name: "Work email" }),
+    screen.getByText(/Codes go to work addresses and invited guests\./),
   ).toBeVisible();
   expect(screen.getByRole("button", { name: "Email me a code" })).toBeVisible();
   expect(screen.queryByText(/Invited as a guest\?/)).toBeNull();
@@ -1051,7 +1044,7 @@ it("no copy contains an em dash", async () => {
 // #3029: the plain Google page tells an invited member which account to use.
 // #3179: with codes on it names both ways in, and never says "guest".
 const INVITED_HELP =
-  "Invited? Use the Google account or email address your invite went to. Can't get in? Ask whoever invited you.";
+  "Invited? Use the address your invite went to. Can't get in? Ask whoever invited you.";
 const INVITED_HELP_GOOGLE_ONLY =
   "Invited? Use the Google account your invite went to. Can't get in? Ask the person who invited you.";
 
@@ -1086,7 +1079,7 @@ it("codes off: the Google-only copy is unchanged (#3179)", async () => {
   await screen.findByRole("link", { name: "Continue with Google" });
   expect(screen.getByText("Use your Google account.")).toBeVisible();
   expect(screen.getByText(INVITED_HELP_GOOGLE_ONLY)).toBeVisible();
-  expect(screen.queryByRole("link", { name: "Get a login code" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Email me a code" })).toBeNull();
 });
 
 it("the invited help line is hidden on a share link and on an error", async () => {
@@ -1148,13 +1141,13 @@ it("marks code aria-invalid/aria-describedby on invalid code and restores email 
   await requestThroughUi("bob@example.com");
   const code = await screen.findByRole("textbox", { name: "Code" });
   fireEvent.change(code, { target: { value: "123" } });
-  fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
   await screen.findByRole("alert");
   expect(code).toHaveAttribute("aria-invalid", "true");
   expect(code).toHaveAttribute("aria-describedby", "signin-code-error");
 
   fireEvent.change(code, { target: { value: "24681357" } });
-  fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
   const email = await screen.findByRole("textbox", { name: EMAIL_FIELD });
   expect(email).toHaveFocus();
   expect(email).not.toHaveAttribute("aria-invalid");

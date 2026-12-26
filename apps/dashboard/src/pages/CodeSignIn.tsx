@@ -1,4 +1,3 @@
-import { Button, Input, Label } from "@oa/ui/shadcn";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { requestCode, verifyCode } from "../api/auth";
 import { ApiClientError } from "../api/client";
@@ -11,6 +10,7 @@ import {
 import { errorCopy } from "../api/errorCopy";
 import { safeNext } from "../auth/safeNext";
 import { useInstanceName } from "../layout/useDocumentTitle";
+import { InfoIcon } from "./auth/AuthShell";
 import { requestLinkedCode } from "./codeLink";
 import { Turnstile, type TurnstileHandle } from "./Turnstile";
 
@@ -51,24 +51,20 @@ const emailProblem = (raw: string): string | null =>
     ? "Enter a valid email address."
     : null;
 
-/** "1234 5678": the field's own hint, in the two groups the code is drawn in. */
+/** "0000 0000": the field's own hint, in the two groups the code is drawn in. */
 const picture = (length: number) => {
   const half = Math.ceil(length / 2);
-  return `${"1234".repeat(2).slice(0, half)} ${"5678".repeat(2).slice(0, length - half)}`;
+  return `${"0".repeat(half)} ${"0".repeat(length - half)}`;
 };
 
-/** A button that reads as a link inside a sentence. */
-const LINK = {
-  background: "none",
-  border: 0,
-  padding: 0,
-  font: "inherit",
-  color: "var(--oa-accent-fg)",
-  textDecoration: "underline",
-  cursor: "pointer",
-} as const;
-const LINK_FOCUS =
-  "rounded-[var(--oa-radius-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]";
+/** What was typed or pasted, as digits in two groups. */
+const grouped = (raw: string, length: number) => {
+  const digits = normalizeCode(raw).replace(/\D/g, "").slice(0, length);
+  const half = Math.ceil(length / 2);
+  return digits.length > half
+    ? `${digits.slice(0, half)} ${digits.slice(half)}`
+    : digits;
+};
 
 const PENDING_FALLBACK = "Couldn't send the code. Try again.";
 const CODE_FALLBACK = "That code didn't work. Check it and try again.";
@@ -137,7 +133,6 @@ export function CodeSignIn({
   turnstileSiteKey,
   googleHref,
   onStep,
-  variant = "trial",
   link,
   onStartOver,
   submitLabel,
@@ -150,8 +145,6 @@ export function CodeSignIn({
   googleHref?: string;
   /** "code" once a code is pending: the page swaps its heading and hides Back and the footnote. */
   onStep?: (step: "email" | "code") => void;
-  /** "trial": codes are the main way in. "guest": the `?method=code` page next to Google. */
-  variant?: "trial" | "guest";
   /**
    * #2590 G2: a guest Google (or Microsoft/GitHub/Apple, #3087) turned away.
    * The address is the server's (the oa_glink cookie); the page shows it masked
@@ -194,6 +187,8 @@ export function CodeSignIn({
 
   useEffect(() => {
     onStep?.(pending ? "code" : "email");
+    // Gone with the step still "code" would leave the page's heading hidden.
+    return () => onStep?.("email");
   }, [pending, onStep]);
 
   // The resend countdown the server set on the last request.
@@ -381,124 +376,114 @@ export function CodeSignIn({
   };
 
   // One slot per request step (the widget remounts with each step, a fresh token each time).
-  const slot = (
-    <div style={{ marginTop: 12 }}>
+  // Absent when empty, so a note above keeps its 16px to the button (.nt + .stack).
+  const slot = (turnstileSiteKey || slotError) && (
+    <div className="slot">
       {turnstileSiteKey && (
         <Turnstile ref={widget} siteKey={turnstileSiteKey} onToken={setToken} />
       )}
-      {slotError && (
-        <p
-          role="alert"
-          style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
-        >
-          {slotError}
-        </p>
-      )}
+      {slotError && <p role="alert">{slotError}</p>}
     </div>
   );
 
   if (pending) {
     const minutes = Math.round(pending.expiresIn / 60);
+    const article = [8, 11].includes(pending.codeLength) ? "an" : "a";
+    const different = (label: string) => (
+      <button type="button" className="lk" onClick={startOver}>
+        {label}
+      </button>
+    );
     return (
       <>
-        <h2
-          style={{
-            margin: "24px 0 8px",
-            fontSize: "var(--oa-text-xl)",
-            fontWeight: 600,
-            letterSpacing: "-0.01em",
-          }}
-        >
-          Check your email
-        </h2>
-        <p style={{ margin: "0 0 4px", color: "var(--oa-text-2)" }}>
-          If {pending.maskedEmail} can log in here, we sent it a code.
-        </p>
-        <p
-          style={{
-            margin: "0 0 20px",
-            fontSize: "var(--oa-text-sm)",
-            color: "var(--oa-text-muted)",
-          }}
-        >
-          The code works for {minutes} minutes.
+        <h1>Check your email</h1>
+        <p className="lead">
+          If {pending.maskedEmail} can log in here, we sent it {article}{" "}
+          {pending.codeLength}-digit code. It works for {minutes} minutes.
         </p>
         <form onSubmit={onSubmitCode} noValidate aria-busy={busy || undefined}>
-          <Label htmlFor="signin-code">Code</Label>
-          <Input
-            id="signin-code"
-            name="code"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            placeholder={picture(pending.codeLength)}
-            autoFocus
-            spellCheck={false}
-            aria-invalid={errorField === "code" ? true : undefined}
-            aria-describedby={
-              errorField === "code" ? "signin-code-error" : undefined
-            }
-            style={{
-              marginTop: 6,
-              textAlign: "center",
-              fontVariantNumeric: "tabular-nums",
-              letterSpacing: "0.35em",
-              fontSize: 18,
-            }}
-          />
+          <div className="f">
+            <label htmlFor="signin-code">Code</label>
+            <div className={`in code${errorField === "code" ? " err" : ""}`}>
+              <input
+                id="signin-code"
+                name="code"
+                value={code}
+                onChange={(e) =>
+                  setCode(grouped(e.target.value, pending.codeLength))
+                }
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder={picture(pending.codeLength)}
+                // biome-ignore lint/a11y/noAutofocus: the step's only field
+                autoFocus
+                spellCheck={false}
+                disabled={held}
+                aria-invalid={errorField === "code" ? true : undefined}
+                aria-describedby={
+                  errorField === "code" ? "signin-code-error" : undefined
+                }
+              />
+            </div>
+          </div>
           {error && (
-            <p
-              id="signin-code-error"
-              role="alert"
-              style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
-            >
+            <p id="signin-code-error" className="hp bad" role="alert">
+              <InfoIcon />
               {error}
             </p>
           )}
           {notice && <HeldNotice>{notice}</HeldNotice>}
           {slot}
-          <Button
-            type="submit"
-            className="oa-split-btn"
-            style={{ marginTop: 16 }}
-            disabled={busy || held}
-            aria-describedby={notice ? HELD_ID : undefined}
-          >
-            Verify
-          </Button>
-        </form>
-        <p className="oa-note">
-          No email? Check spam, or ask the person who shared it.{" "}
-          {resendIn > 0 ? (
-            // Muted text while the timer runs: nothing to click yet.
-            <span style={{ color: "var(--oa-text-muted)" }}>
-              Resend in {resendIn}s
-            </span>
-          ) : (
+          <div className="stack">
             <button
-              type="button"
-              style={LINK}
-              className={LINK_FOCUS}
-              onClick={resend}
+              type="submit"
+              className={busy ? "b pri busy" : "b pri"}
               disabled={busy || held}
+              aria-describedby={notice ? HELD_ID : undefined}
             >
-              Resend code
+              {busy && <span className="spin" aria-hidden="true" />}
+              <span>{busy ? "Logging in" : "Log in"}</span>
             </button>
-          )}
-          <span aria-hidden="true"> · </span>
-          <button
-            type="button"
-            style={LINK}
-            className={LINK_FOCUS}
-            onClick={startOver}
-          >
-            Use a different email
-          </button>
-        </p>
+          </div>
+        </form>
+        {held ? (
+          <p className="fine">{different("Use a different email")}</p>
+        ) : (
+          <p className="fine">
+            No email? Check spam.{" "}
+            {resendIn > 0 ? (
+              // Plain text while the timer runs: nothing to click yet.
+              <span>Resend in {resendIn}s</span>
+            ) : (
+              <button
+                type="button"
+                className="lk"
+                onClick={resend}
+                disabled={busy}
+              >
+                Resend code
+              </button>
+            )}{" "}
+            or {different("use a different email")}.
+          </p>
+        )}
       </>
     );
   }
+
+  const sendButton = (label: string) => (
+    <div className="stack">
+      <button
+        type="submit"
+        className={busy ? "b pri busy" : "b pri"}
+        disabled={busy || held}
+        aria-describedby={notice ? HELD_ID : undefined}
+      >
+        {busy && <span className="spin" aria-hidden="true" />}
+        <span>{label}</span>
+      </button>
+    </div>
+  );
 
   // #2590 G2: the address is the server's; show it, send for it.
   // Apple "Hide my email" (`link.relay`) falls through to the email input form
@@ -514,81 +499,48 @@ export function CodeSignIn({
         aria-busy={busy || undefined}
       >
         {error && (
-          <p
-            role="alert"
-            style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
-          >
+          <p className="hp bad" role="alert">
+            <InfoIcon />
             {error}
           </p>
         )}
         {notice && <HeldNotice>{notice}</HeldNotice>}
         {slot}
-        <Button
-          type="submit"
-          className="oa-split-btn"
-          style={{ marginTop: 16 }}
-          disabled={busy || held}
-          aria-describedby={notice ? HELD_ID : undefined}
-        >
-          {submitLabel ?? "Email me a code"}
-        </Button>
+        {sendButton(submitLabel ?? "Email me a code")}
       </form>
     );
 
   return (
     <form onSubmit={onSubmitEmail} noValidate aria-busy={busy || undefined}>
-      <Label htmlFor="signin-email">
-        {variant === "guest" ? "Email" : "Work email"}
-      </Label>
-      {variant === "trial" && (
-        <p
-          id="signin-email-hint"
-          style={{ margin: "4px 0 8px", fontSize: "var(--oa-text-sm)" }}
-        >
-          Or the email you were invited with.
-        </p>
-      )}
-      <Input
-        id="signin-email"
-        name="email"
-        type="email"
-        ref={emailField}
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        autoComplete="email"
-        placeholder="you@company.com"
-        aria-invalid={errorField === "email" ? true : undefined}
-        aria-describedby={
-          [
-            variant === "trial" ? "signin-email-hint" : null,
-            errorField === "email" ? "signin-email-error" : null,
-          ]
-            .filter(Boolean)
-            .join(" ") || undefined
-        }
-        style={variant === "guest" ? { marginTop: 6 } : undefined}
-        spellCheck={false}
-      />
+      <div className="f">
+        <label htmlFor="signin-email">Email</label>
+        <div className={`in${errorField === "email" ? " err" : ""}`}>
+          <input
+            id="signin-email"
+            name="email"
+            type="email"
+            ref={emailField}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="email"
+            placeholder="you@company.com"
+            aria-invalid={errorField === "email" ? true : undefined}
+            aria-describedby={
+              errorField === "email" ? "signin-email-error" : undefined
+            }
+            spellCheck={false}
+          />
+        </div>
+      </div>
       {error && (
-        <p
-          id="signin-email-error"
-          role="alert"
-          style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
-        >
+        <p id="signin-email-error" className="hp bad" role="alert">
+          <InfoIcon />
           {error}
         </p>
       )}
       {notice && <HeldNotice>{notice}</HeldNotice>}
       {slot}
-      <Button
-        type="submit"
-        className="oa-split-btn"
-        style={{ marginTop: 16 }}
-        disabled={busy || held}
-        aria-describedby={notice ? HELD_ID : undefined}
-      >
-        {submitLabel ?? (variant === "guest" ? "Send code" : "Email me a code")}
-      </Button>
+      {sendButton(submitLabel ?? "Email me a code")}
     </form>
   );
 }
@@ -613,31 +565,12 @@ function HeldNotice({ children }: { children: string }) {
   return (
     <p
       id={HELD_ID}
+      className="nt warn"
       role="status"
       aria-live="polite"
       data-tone="warning"
-      style={{
-        display: "flex",
-        gap: 8,
-        alignItems: "flex-start",
-        margin: "8px 0 0",
-        padding: "8px 10px",
-        borderRadius: "var(--oa-radius-md)",
-        fontSize: "var(--oa-text-sm)",
-        color: "var(--oa-warning)",
-        background: "var(--oa-warning-soft)",
-      }}
     >
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 16 16"
-        width="16"
-        height="16"
-        fill="currentColor"
-        style={{ flex: "none", marginTop: 1 }}
-      >
-        <path d="M8 1.5a1 1 0 0 1 .87.5l6.5 11.25A1 1 0 0 1 14.5 14.75h-13a1 1 0 0 1-.87-1.5L7.13 2A1 1 0 0 1 8 1.5Zm0 4a.75.75 0 0 0-.75.75v3.5a.75.75 0 0 0 1.5 0v-3.5A.75.75 0 0 0 8 5.5Zm0 6.25a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8Z" />
-      </svg>
+      <InfoIcon />
       <span>{children}</span>
     </p>
   );

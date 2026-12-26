@@ -1,8 +1,6 @@
 import { AUTH } from "@oa/shared";
-import { brand } from "@oa/ui/brand";
-import { Button } from "@oa/ui/shadcn";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useAuthProviders } from "../api/auth";
 import {
   type AuthProviders,
@@ -14,106 +12,17 @@ import {
 } from "../api/contract";
 import { PROVIDER_LABEL, ProviderGlyph } from "../auth/ProviderIcon";
 import { safeNext } from "../auth/safeNext";
-import { Notice } from "../layout/Notice";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
-import { CodeSignIn, SEAT_LIMIT } from "./CodeSignIn";
+import {
+  KeyIcon,
+  Loading,
+  MailIcon,
+  Note,
+  QuietShell,
+  SplitShell,
+} from "./auth/AuthShell";
+import { CodeSignIn } from "./CodeSignIn";
 import { useCodeLink } from "./codeLink";
-import { MarkFormation } from "./MarkFormation";
-
-/** Light and dark variants of one brand image; CSS shows the matching one. */
-function Themed({
-  light,
-  dark,
-  className,
-}: {
-  light: string;
-  dark: string;
-  className?: string;
-}) {
-  return (
-    <>
-      <img
-        className={`oa-lt ${className ?? ""}`}
-        src={light}
-        alt=""
-        aria-hidden="true"
-      />
-      <img
-        className={`oa-dk ${className ?? ""}`}
-        src={dark}
-        alt=""
-        aria-hidden="true"
-      />
-    </>
-  );
-}
-
-/** The bare mark (paths from the brand logo): frame in text ink, accent in the brand accent. */
-function Mark({ className }: { className: string }) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 32 32"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path
-        fill="var(--oa-text)"
-        d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"
-      />
-      <path
-        fill="var(--oa-accent)"
-        d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
-      />
-    </svg>
-  );
-}
-
-/**
- * Split brand panel: pitch on the left, sign-in form on the right. `hosted` is
- * null until GET AUTH.providers answers, so an unknown instance never claims
- * to be self-hosted.
- */
-function Shell({
-  hosted,
-  children,
-}: {
-  hosted: boolean | null;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="oa-split">
-      <section className="oa-split-brand">
-        <div className="oa-split-logo">
-          <Themed light={brand.logo} dark={brand.logoDark} />
-        </div>
-        <div className="oa-split-identity">
-          <MarkFormation />
-          <div className="oa-split-pitch">
-            <h2>Where any AI agent publishes for your team.</h2>
-            <p>
-              Pages, docs, code and PDFs, private by default and shared when you
-              choose.
-            </p>
-          </div>
-        </div>
-        <small className="oa-split-foot" aria-hidden={hosted === null}>
-          {hosted === null
-            ? "\u00a0"
-            : hosted
-              ? "Hosted by Open Artifacts"
-              : "Self-hosted workspace"}
-        </small>
-      </section>
-      <section className="oa-split-form">
-        <div className="oa-split-formbox">
-          <Mark className="oa-split-formmark" />
-          {children}
-        </div>
-      </section>
-    </div>
-  );
-}
 
 /**
  * OA Product (#2590 G2), word for word. (a) needs_code: Google couldn't
@@ -151,9 +60,9 @@ export const WRONG_ACCOUNT_NO_CODES =
 /** #3029: under the Google button on the plain sign-in page. */
 export const INVITED_HELP =
   "Invited? Use the Google account your invite went to. Can't get in? Ask the person who invited you.";
-/** #3179 (OA Product): the same hint when login codes are on too. */
+/** #3179, #5959: the same hint when login codes are on too. */
 export const INVITED_HELP_CODES =
-  "Invited? Use the Google account or email address your invite went to. Can't get in? Ask whoever invited you.";
+  "Invited? Use the address your invite went to. Can't get in? Ask whoever invited you.";
 
 /**
  * #2590 G2 (b) is for share recipients: the server can't tell them apart,
@@ -166,10 +75,6 @@ const isPageLink = (next: string) => /^\/a\/[^/?#]+/.test(next);
  * (404): the usual sign-in, with this line above it.
  */
 export const NEEDS_CODE = "That took too long. Start again.";
-/** The invite's time ran out: the server redirects with error=invite_expired. */
-export const INVITE_EXPIRED =
-  "This invite has expired. Ask whoever invited you to send a new one.";
-
 /**
  * #3029 item 2: the dashboard had no route for the address asked (a
  * mistyped /invite/x, /connect, /docs). Copy checked by OA Product.
@@ -193,8 +98,6 @@ const errorCopy = (
       return via && via !== "google" && via !== "access"
         ? `This email is linked to a different ${PROVIDER_LABEL[via]} account. Ask your admin to reset the link.`
         : "This email is linked to a different Google account. Ask your admin to reset the link.";
-    case "removed":
-      return `Your access to ${name} was removed. Ask your admin if this is a mistake.`;
     // `via` says which sign-in refused (#799, #3087); an older server sends neither.
     case "no_access":
       if (via === "access")
@@ -208,32 +111,10 @@ const errorCopy = (
       return "Login took too long. Try again.";
     case "needs_code":
       return NEEDS_CODE;
-    case "invite_expired":
-      return INVITE_EXPIRED;
-    case "seat_limit":
-      return SEAT_LIMIT(name);
     default:
       return "Login didn't work. Try again.";
   }
 };
-
-/** The key glyph on the Cloudflare Access button. */
-function KeyIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <circle cx="7.5" cy="15.5" r="4.5" />
-      <path d="m10.7 12.3 9.3-9.3M16 7l3 3M14 9l2 2" />
-    </svg>
-  );
-}
 
 /**
  * A provider's start with `next` added to whatever query it already has
@@ -250,36 +131,43 @@ const startHref = (start: string, next: string) => {
  * older server (or one that cannot answer) lands here too.
  */
 function AccessSignIn({
-  failed,
+  error,
+  next,
   deadLink,
 }: {
-  failed: boolean;
+  /** The raw ?error=; only "expired" has its own words here. */
+  error?: string;
+  next: string;
   /** #3029: the dashboard had no route for the address asked. */
   deadLink?: boolean;
 }) {
   const name = useInstanceName();
+  const failed = error !== undefined;
   return (
     <>
-      <h1>Log in</h1>
-      <p className="oa-split-sub">Use your work email to open {name}.</p>
-      {/* Same 12px as the direct-mode banner, and the same below it before the button. */}
-      {deadLink && !failed && (
-        <div className="my-3">
-          <Notice tone="info">{DEAD_LINK}</Notice>
-        </div>
+      <h1>Log in to {name}</h1>
+      <p className="lead">Use your work email to open {name}.</p>
+      {deadLink && !failed && <Note>{DEAD_LINK}</Note>}
+      {error === "expired" ? (
+        <Note tone="bad">Login took too long. Try again.</Note>
+      ) : (
+        failed && (
+          <Note tone="bad">
+            <b>Login didn't finish.</b>
+            The login link expired or was cancelled. Try again.
+          </Note>
+        )
       )}
-      {failed && (
-        <Notice tone="danger" title="Login didn't finish.">
-          The login link expired or was cancelled. Try again.
-        </Notice>
-      )}
-      <Button asChild className="oa-split-btn">
-        <a href={AUTH.login}>
+      <div className="stack">
+        <a
+          className="b pri"
+          href={next === "/" ? AUTH.login : startHref(AUTH.login, next)}
+        >
           <KeyIcon />
-          Continue with Cloudflare Access
+          Continue with single sign-on
         </a>
-      </Button>
-      <p className="oa-note">
+      </div>
+      <p className="fine">
         You'll confirm your email with a one-time PIN or your organization's
         login.
       </p>
@@ -287,13 +175,28 @@ function AccessSignIn({
   );
 }
 
-/** A button that reads as a link inside a sentence. */
-const INLINE_LINK = {
-  color: "var(--oa-accent-fg)",
-  textDecoration: "underline",
-} as const;
-const LINK_FOCUS =
-  "rounded-[var(--oa-radius-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]";
+/** A dead end the server refused with: removed, or no open seats. */
+function Stopped({
+  title,
+  lead,
+  next,
+}: {
+  title: string;
+  lead: string;
+  next: string;
+}) {
+  return (
+    <>
+      <h1>{title}</h1>
+      <p className="lead">{lead}</p>
+      <div className="stack">
+        <Link to={SIGN_IN_PAGE as string} search={{ next }} className="b sec">
+          Log in with another account
+        </Link>
+      </div>
+    </>
+  );
+}
 
 /**
  * Google signs the company in; emailed codes cover the trial and invited
@@ -388,49 +291,58 @@ function HostedSignIn({
   }, [linkGone, navigate, next, error]);
   const domain = google?.domains[0];
   const googleHref = google ? startHref(google.start, next) : undefined;
-  // Design (#2590): 12px between the heading and a notice under it.
   const banner = error ? (
-    <div className="mt-3">
-      <Notice tone="danger">{errorCopy(error, name, domain, via)}</Notice>
-    </div>
+    <Note tone="bad">{errorCopy(error, name, domain, via)}</Note>
   ) : (
-    deadLink && (
-      <div className="mt-3">
-        <Notice tone="info">{DEAD_LINK}</Notice>
-      </div>
-    )
+    deadLink && <Note>{DEAD_LINK}</Note>
   );
-  const secondary = Boolean(oauthProviders.length > 0 || email);
-  const accessButton = access && (
-    <Button
-      asChild
-      variant={secondary ? "outline" : "default"}
-      className="oa-split-btn"
-      style={secondary ? { marginTop: 12 } : undefined}
-    >
-      <a href={startHref(access.start, next)}>
+  const heading = <h1>Log in to {name}</h1>;
+  const buttonCount = oauthProviders.length + (access ? 1 : 0);
+  const accessButton = (primary: boolean) =>
+    access && (
+      <a
+        className={primary ? "b pri" : "b sec"}
+        href={startHref(access.start, next)}
+      >
         <KeyIcon />
-        Continue with Cloudflare Access
+        Continue with single sign-on
       </a>
-    </Button>
+    );
+  const providerButton = (
+    p: (typeof oauthProviders)[number],
+    primary: boolean,
+    label = `Continue with ${PROVIDER_LABEL[p.id]}`,
+  ) => (
+    <a
+      key={p.id}
+      className={primary ? "b pri" : "b sec"}
+      href={startHref(p.start, next)}
+    >
+      <ProviderGlyph provider={p.id} />
+      <span>{label}</span>
+    </a>
   );
 
   // Access only: one button.
-  if (oauthProviders.length === 0 && !email && accessButton)
+  if (oauthProviders.length === 0 && !email && access)
     return (
       <>
-        <h1>Log in to {name}</h1>
+        {heading}
+        <p className="lead">Use your work email to open {name}.</p>
         {banner}
-        <p className="oa-split-sub">Use your work email to open {name}.</p>
-        {accessButton}
+        <div className="stack">{accessButton(true)}</div>
+        <p className="fine">
+          You'll confirm your email with a one-time PIN or your organization's
+          login.
+        </p>
       </>
     );
 
   if (oauthProviders.length === 0 && !email)
     return (
       <>
-        <h1>Log in to {name}</h1>
-        <p className="oa-split-sub">Login isn't set up yet. Ask your admin.</p>
+        {heading}
+        <p className="lead">Login isn't set up yet. Ask your admin.</p>
       </>
     );
 
@@ -438,22 +350,29 @@ function HostedSignIn({
   if (oauthProviders.length === 0 && email)
     return (
       <>
-        <h1>Log in to {name}</h1>
-        {banner}
         {step === "email" && (
-          <p className="oa-split-sub">We'll email you an 8-digit login code.</p>
+          <>
+            {heading}
+            <p className="lead">
+              Use the address your invite or link was sent to.
+            </p>
+            {banner}
+          </>
         )}
         <CodeSignIn
           next={next}
           turnstileSiteKey={email.turnstileSiteKey}
           onStep={onStep}
         />
-        {step === "email" && accessButton}
+        {step === "email" && access && (
+          <div className="stack" style={{ marginTop: 8 }}>
+            {accessButton(false)}
+          </div>
+        )}
         {step === "email" && (
-          <p className="oa-note">
-            {name} is trying Open Artifacts. Codes go to work addresses and
-            invited guests. Once your admin connects Google, you'll log in with
-            Google instead.
+          <p className="fine">
+            Codes go to work addresses and invited guests. Once your admin
+            connects Google, you'll log in with Google.
           </p>
         )}
       </>
@@ -469,55 +388,32 @@ function HostedSignIn({
     const googleOnly = Boolean(googleHref) && extraOAuth.length === 0;
     return (
       <>
-        <h1>Log in to {name}</h1>
-        <div className="mt-3">
-          <Notice tone="info">
-            {relay
-              ? APPLE_RELAY_NO_CODES
-              : googleOnly
-                ? NEEDS_CODE_NO_CODES
-                : NEEDS_CODE_NO_CODES_NEUTRAL}
-          </Notice>
-        </div>
+        {heading}
+        <Note>
+          {relay
+            ? APPLE_RELAY_NO_CODES
+            : googleOnly
+              ? NEEDS_CODE_NO_CODES
+              : NEEDS_CODE_NO_CODES_NEUTRAL}
+        </Note>
         {/* Design: a quiet way to try again with Google when Google-only; otherwise all enabled providers + back link so never a dead end. */}
         {googleOnly && googleHref ? (
-          <Button
-            asChild
-            variant="outline"
-            className="oa-split-btn"
-            style={{ marginTop: 16 }}
-          >
-            <a href={googleHref}>Try another account</a>
-          </Button>
+          <div className="stack">
+            <a className="b sec" href={googleHref}>
+              Try another account
+            </a>
+          </div>
         ) : (
           <>
-            {oauthProviders.length > 0 && (
-              <div className="mt-4 grid gap-3">
-                {oauthProviders.map((p) => (
-                  <Button
-                    key={p.id}
-                    asChild
-                    variant="outline"
-                    className="oa-split-btn"
-                  >
-                    <a href={startHref(p.start, next)}>
-                      <ProviderGlyph
-                        provider={p.id}
-                        className="size-[18px] shrink-0"
-                      />
-                      <span>Continue with {PROVIDER_LABEL[p.id]}</span>
-                    </a>
-                  </Button>
-                ))}
-              </div>
-            )}
-            {accessButton}
-            <p style={{ margin: "16px 0 0", fontSize: "var(--oa-text-sm)" }}>
+            <div className="stack">
+              {oauthProviders.map((p) => providerButton(p, false))}
+              {accessButton(false)}
+            </div>
+            <p className="fine">
               <Link
                 to={SIGN_IN_PAGE as string}
                 search={{ next }}
-                style={INLINE_LINK}
-                className={LINK_FOCUS}
+                className="lk"
               >
                 <span aria-hidden="true">‹ </span>Back to sign in
               </Link>
@@ -543,22 +439,15 @@ function HostedSignIn({
       : null;
     return (
       <>
-        <h1>Log in to {name}</h1>
-        {linked.isPending ? (
-          <p aria-busy="true" className="oa-split-sub" />
-        ) : linked.data && email ? (
+        {step === "email" && heading}
+        {linked.data && email ? (
           <>
-            {step === "email" && linkNotice && (
-              <div className="mt-3 mb-4">
-                <Notice tone="info">{linkNotice}</Notice>
-              </div>
-            )}
+            {step === "email" && linkNotice && <Note>{linkNotice}</Note>}
             <CodeSignIn
               next={next}
               turnstileSiteKey={email.turnstileSiteKey}
               googleHref={googleHref}
               onStep={onStep}
-              variant="guest"
               link={{
                 maskedEmail: linked.data.maskedEmail,
                 ...(isRelay ? { relay: true } : {}),
@@ -566,10 +455,21 @@ function HostedSignIn({
               onStartOver={startOver}
               submitLabel="Email me a code"
             />
+            {step === "email" && (
+              <p className="fine">
+                <Link
+                  to={SIGN_IN_PAGE as string}
+                  search={{ next }}
+                  className="lk"
+                >
+                  Try another account
+                </Link>
+              </p>
+            )}
           </>
         ) : (
-          // Gone or unreadable: on its way to the usual page (above).
-          <p aria-busy="true" className="oa-split-sub" />
+          // Pending, or gone/unreadable and on its way to the usual page.
+          <p aria-busy="true" />
         )}
       </>
     );
@@ -580,13 +480,11 @@ function HostedSignIn({
   if (error === "no_access" && via === "google" && google && isPageLink(next))
     return (
       <>
-        <h1>Log in to {name}</h1>
         {step === "email" && (
-          <div className="mt-3 mb-4">
-            <Notice tone="info">
-              {email ? WRONG_ACCOUNT : WRONG_ACCOUNT_NO_CODES}
-            </Notice>
-          </div>
+          <>
+            {heading}
+            <Note>{email ? WRONG_ACCOUNT : WRONG_ACCOUNT_NO_CODES}</Note>
+          </>
         )}
         {codeForm && email ? (
           <CodeSignIn
@@ -594,25 +492,24 @@ function HostedSignIn({
             turnstileSiteKey={email.turnstileSiteKey}
             googleHref={googleHref}
             onStep={onStep}
-            variant="guest"
             submitLabel="Email me a code"
           />
         ) : (
-          <>
-            <Button asChild className="oa-split-btn">
-              <a href={googleHref}>Try another account</a>
-            </Button>
+          <div className="stack">
+            <a className="b pri" href={googleHref}>
+              Try another account
+            </a>
             {email && (
-              <Button
-                variant="outline"
-                className="oa-split-btn"
-                style={{ marginTop: 12 }}
+              <button
+                type="button"
+                className="b sec"
                 onClick={() => setCodeForm(true)}
               >
+                <MailIcon />
                 Email me a code
-              </Button>
+              </button>
             )}
-          </>
+          </div>
         )}
       </>
     );
@@ -622,42 +519,42 @@ function HostedSignIn({
     return (
       <>
         {step === "email" && (
-          <p style={{ margin: "0 0 12px", fontSize: "var(--oa-text-sm)" }}>
-            <Link
-              to={SIGN_IN_PAGE as string}
-              search={{ next }}
-              style={INLINE_LINK}
-              className={LINK_FOCUS}
-            >
-              <span aria-hidden="true">‹ </span>Back
-            </Link>
-          </p>
-        )}
-        <h1>{step === "email" ? "Get a login code" : `Log in to ${name}`}</h1>
-        {banner}
-        {step === "email" && (
-          <p className="oa-split-sub">
-            Use the email address the link was shared with.
-          </p>
+          <>
+            <h1>Get a login code</h1>
+            <p className="lead">
+              Use the address your invite or link was sent to.
+            </p>
+            {banner}
+          </>
         )}
         <CodeSignIn
           next={next}
           turnstileSiteKey={guests.turnstileSiteKey}
           googleHref={googleHref}
           onStep={onStep}
-          variant="guest"
         />
-        {step === "email" && googleHref && (
-          <p className="oa-note">
-            {domain
-              ? `Have ${/^[aeiou]/i.test(domain) ? "an" : "a"} ${domain} account?`
-              : "Have a work Google account?"}{" "}
-            <a href={googleHref} style={INLINE_LINK} className={LINK_FOCUS}>
-              Continue with Google
-            </a>
-            .{domain ? ` Codes don't go to ${domain} addresses.` : ""}
-          </p>
-        )}
+        {step === "email" &&
+          (googleHref ? (
+            <p className="fine">
+              {domain
+                ? `Have a Google account at ${domain}?`
+                : "Have a work Google account?"}{" "}
+              <a href={googleHref} className="lk">
+                Continue with Google
+              </a>
+              .
+            </p>
+          ) : (
+            <p className="fine">
+              <Link
+                to={SIGN_IN_PAGE as string}
+                search={{ next }}
+                className="lk"
+              >
+                Choose another way to log in
+              </Link>
+            </p>
+          ))}
       </>
     );
 
@@ -671,76 +568,52 @@ function HostedSignIn({
   const googleAccount = domain
     ? `your ${domain} Google account`
     : "your Google account";
-  const subtitle = google
-    ? guests
-      ? `Use ${googleAccount} or a login code.`
-      : `Use ${googleAccount}.`
-    : guests
-      ? "Choose a sign-in method or get a login code."
-      : "Choose a sign-in method.";
+  const codeLink = (
+    <Link
+      to={SIGN_IN_PAGE as string}
+      search={{ method: "code", next }}
+      className="b sec"
+    >
+      <MailIcon />
+      Email me a code
+    </Link>
+  );
+  const subtitle =
+    google && buttonCount === 1
+      ? guests
+        ? `Use ${googleAccount} or a login code.`
+        : `Use ${googleAccount}.`
+      : "Choose how to log in.";
   return (
     <>
-      <h1>Log in to {name}</h1>
+      {heading}
+      <p className="lead">{subtitle}</p>
       {banner}
-      <p className="oa-split-sub">{subtitle}</p>
-      <div className="grid gap-3">
-        {oauthProviders.map((p, index) => {
-          const isGoogle = p.id === "google";
-          const label =
-            isGoogle && wrongGoogle
+      <div className="stack">
+        {oauthProviders.map((p, index) =>
+          providerButton(
+            p,
+            index === 0,
+            p.id === "google" && wrongGoogle
               ? "Try another account"
-              : `Continue with ${PROVIDER_LABEL[p.id]}`;
-          return (
-            <Button
-              key={p.id}
-              asChild
-              variant={index === 0 ? "default" : "outline"}
-              className="oa-split-btn"
-            >
-              <a href={startHref(p.start, next)}>
-                <ProviderGlyph
-                  provider={p.id}
-                  className="size-[18px] shrink-0"
-                />
-                <span>{label}</span>
-              </a>
-            </Button>
-          );
-        })}
+              : undefined,
+          ),
+        )}
+        {accessButton(oauthProviders.length === 0)}
+        {guests && buttonCount === 1 && codeLink}
       </div>
-      {/* #3029: only the plain page, not a share link or a refusal. */}
-      {google && !error && !isPageLink(next) && (
-        <p
-          data-invited-help=""
-          style={{
-            margin: "12px 0 0",
-            fontSize: "var(--oa-text-sm)",
-            color: "var(--oa-text-muted)",
-          }}
-        >
+      {guests && buttonCount > 1 && (
+        <>
+          <div className="or">or</div>
+          <div className="stack">{codeLink}</div>
+        </>
+      )}
+      {/* #3029: only the plain page, not a share link or a refusal; the long
+          list of providers has no room for it (#5959 design). */}
+      {google && buttonCount === 1 && !error && !isPageLink(next) && (
+        <p data-invited-help="" className="fine">
           {guests ? INVITED_HELP_CODES : INVITED_HELP}
         </p>
-      )}
-      {accessButton}
-      {guests && (
-        <div
-          style={{
-            marginTop: 24,
-            paddingTop: 16,
-            borderTop: "1px solid var(--oa-divider)",
-          }}
-        >
-          <p style={{ margin: "0 0 12px", fontSize: "var(--oa-text-sm)" }}>
-            {google && extraOAuth.length === 0
-              ? "No Google account? We'll email you a login code."
-              : "Prefer an email code? We'll email you a login code."}
-          </p>
-          <Button asChild variant="outline" className="oa-split-btn">
-            <Link to={SIGN_IN_PAGE as string} search={{ method: "code", next }}>
-              Get a login code
-            </Link>
-          </Button>
-        </div>
       )}
     </>
   );
@@ -782,39 +655,71 @@ export function SignIn({
   // has no route for (?dead=1); server redirects never carry the flag. A
   // `next` wins: dead=1 beside one is not ours, so it is ignored.
   const deadLink = dead === true && !next;
+  const name = useInstanceName();
+  const to = safeNext(next);
+  const access = (hosted: boolean) => (
+    <SplitShell hosted={hosted}>
+      <AccessSignIn error={error} next={to} deadLink={deadLink} />
+    </SplitShell>
+  );
   if (!providers.data)
-    // An older server or a network failure: today's page. Still asking: an
-    // empty panel, never a claim about the mode that may change in a moment.
+    // An older server or a network failure: today's page. Still asking: a
+    // skeleton, never a claim about the mode that may change in a moment.
     return providers.isError ? (
-      <Shell hosted={false}>
-        <AccessSignIn failed={error !== undefined} deadLink={deadLink} />
-      </Shell>
+      access(false)
     ) : (
-      <Shell hosted={null} />
+      <SplitShell hosted={null}>
+        <Loading />
+      </SplitShell>
     );
   const data = providers.data;
   // AuthProviders.hosted says which; an older server's Access mode is
   // self-hosted, as before.
-  if (data.mode === "access")
-    return (
-      <Shell hosted={data.hosted ?? false}>
-        <AccessSignIn failed={error !== undefined} deadLink={deadLink} />
-      </Shell>
-    );
+  if (data.mode === "access") return access(data.hosted ?? false);
   // Direct mode covers hosted and self-hosted installs alike; an older server
   // doesn't say which, so claim neither.
+  const hosted = data.hosted ?? null;
+  if (shownError === "removed" || shownError === "seat_limit")
+    return (
+      <QuietShell hosted={hosted}>
+        {shownError === "removed" ? (
+          <Stopped
+            title={`Your access to ${name} was removed`}
+            lead="Ask your admin if this is a mistake."
+            next={to}
+          />
+        ) : (
+          <Stopped
+            title={`${name} isn't taking new members right now`}
+            lead="Ask an owner or admin for an invite."
+            next={to}
+          />
+        )}
+      </QuietShell>
+    );
+  if (shownError === "invite_expired")
+    return (
+      <SplitShell hosted={hosted}>
+        <Stopped
+          title="This invite has expired"
+          lead={`Ask whoever invited you to ${name} to send a new one.`}
+          next={to}
+        />
+      </SplitShell>
+    );
+  const buttons = data.providers.filter((p) => p.id !== "email").length;
   return (
-    <Shell hosted={data.hosted ?? null}>
+    <SplitShell hosted={hosted} tall={buttons > 2}>
       <HostedSignIn
         providers={data}
         error={shownError}
-        next={safeNext(next)}
+        next={to}
         deadLink={deadLink}
         method={method === "code" ? "code" : undefined}
         via={safeVia}
         link={link}
         relay={relay}
       />
-    </Shell>
+    </SplitShell>
   );
 }
