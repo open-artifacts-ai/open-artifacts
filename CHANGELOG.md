@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.679.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.2...v0.679.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **library:** keep @Assistant header and message box in view in short windows ([#6003](https://github.com/open-artifacts-ai/open-artifacts/issues/6003)) ([#6005](https://github.com/open-artifacts-ai/open-artifacts/issues/6005)) ([d33a421](https://github.com/open-artifacts-ai/open-artifacts/commit/d33a421c82c2fb768693ec5ab0084320265f20b5))
+
 ## [0.679.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.1...v0.679.2) (2026-12-26)
 
 
