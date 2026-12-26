@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.676.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.675.0...v0.676.0) (2026-12-26)
+
+
+### Features
+
+* **dashboard:** sticky morphing top bar for Library & Folders behind dashboard.sticky_top_bar ([#4812](https://github.com/open-artifacts-ai/open-artifacts/issues/4812) Slice 1) ([#5982](https://github.com/open-artifacts-ai/open-artifacts/issues/5982)) ([118d27d](https://github.com/open-artifacts-ai/open-artifacts/commit/118d27dee4408fa4aa8850fb64618483affcae63))
+
 ## [0.675.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.674.0...v0.675.0) (2026-12-26)
 
 
