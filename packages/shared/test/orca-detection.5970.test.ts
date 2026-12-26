@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   detectOrcaEnv,
+  isOrcaCliPath,
   isOrcaInstalled,
   ORCA_LINUX_PACKAGE_EXE,
   resolveOrcaUserDataDir,
@@ -242,7 +243,7 @@ describe("Orca (orca.dev) detection (#5970)", () => {
       }),
     ).toBe(false);
 
-    // Unrelated `orca` on PATH (e.g. Plotly conda/npm binary) must NOT match.
+    // Unrelated `orca` on PATH (e.g. Plotly conda/npm or standalone Programs\orca\orca.exe) must NOT match.
     expect(
       isOrcaInstalled({
         ...base,
@@ -250,6 +251,16 @@ describe("Orca (orca.dev) detection (#5970)", () => {
         findCommand: (cmd) =>
           cmd === "orca" ? "C:\\conda\\Scripts\\orca.exe" : undefined,
         hasCommand: (cmd) => cmd === "orca",
+      }),
+    ).toBe(false);
+    expect(
+      isOrcaInstalled({
+        ...base,
+        exists: () => false,
+        findCommand: (cmd) =>
+          cmd === "orca"
+            ? "C:\\Users\\ada\\AppData\\Local\\Programs\\orca\\orca.exe"
+            : undefined,
       }),
     ).toBe(false);
 
@@ -263,6 +274,22 @@ describe("Orca (orca.dev) detection (#5970)", () => {
             : undefined,
       }),
     ).toBe(true);
+
+    // isOrcaCliPath accepts both POSIX and Windows path separators for darwin and win32.
+    expect(
+      isOrcaCliPath(
+        "C:\\Temp\\Apps\\Orca.app\\Contents\\Resources\\bin\\orca",
+        "darwin",
+      ),
+    ).toBe(true);
+    expect(isOrcaCliPath("/Users/ada/.orca/bin/orca", "darwin")).toBe(true);
+    expect(isOrcaCliPath("/opt/homebrew/bin/orca", "darwin")).toBe(false);
+    expect(isOrcaCliPath("C:\\Users\\ada\\.orca\\bin\\orca.cmd", "win32")).toBe(
+      true,
+    );
+    expect(
+      isOrcaCliPath("C:\\Users\\ada\\Programs\\orca\\orca.exe", "win32"),
+    ).toBe(false);
 
     expect(
       isOrcaInstalled({

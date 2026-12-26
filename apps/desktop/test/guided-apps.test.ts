@@ -44,16 +44,24 @@ it("ignores both T3 Code evidence sources on win32 and discovers Pi and verified
     { id: "pi", detected: true },
     { id: "orca", detected: false },
   ]);
-  // Bare orca.exe outside an Orca folder (e.g. Plotly) must NOT match.
+  // Bare orca.exe or standalone Programs\orca\orca.exe (e.g. Plotly) must NOT match.
   writeFileSync(join(home, "orca.exe"), "", { mode: 0o755 });
+  const plotlyDir = join(home, "orca");
+  mkdirSync(plotlyDir, { recursive: true });
+  writeFileSync(join(plotlyDir, "orca.exe"), "", { mode: 0o755 });
   expect(
-    guidedApps(home, { Path: `missing;"${home}"` }, "win32", isolated),
+    guidedApps(
+      home,
+      { Path: `missing;"${plotlyDir}";"${home}"` },
+      "win32",
+      isolated,
+    ),
   ).toEqual([
     { id: "t3code", detected: false },
     { id: "pi", detected: true },
     { id: "orca", detected: false },
   ]);
-  const orcaBin = join(home, "Orca");
+  const orcaBin = join(home, "Orca", "resources", "bin");
   mkdirSync(orcaBin, { recursive: true });
   writeFileSync(join(orcaBin, "orca.exe"), "", { mode: 0o755 });
   expect(
@@ -75,12 +83,15 @@ it("detects Orca on macOS via Orca.app or cask symlink and on Linux via orca-ide
   const apps = join(home, "Apps");
   mkdirSync(join(apps, "Orca.app"), { recursive: true });
   expect(
-    guidedApps(home, { PATH: home }, "darwin", { applicationsDir: apps }),
+    guidedApps(home, { PATH: "" }, "darwin", { applicationsDir: apps }),
   ).toEqual([
     { id: "t3code", detected: false },
     { id: "pi", detected: false },
     { id: "orca", detected: true },
   ]);
+
+  // POSIX PATH splitting uses ":" which cannot carry Windows "C:\\..." tmpdir paths.
+  if (process.platform === "win32") return;
 
   // macOS: bare `orca` binary (e.g. Plotly) must NOT detect Orca IDE,
   // while a symlink resolving into Orca.app DOES detect it.

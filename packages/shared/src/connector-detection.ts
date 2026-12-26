@@ -146,10 +146,12 @@ export function isOrcaCliPath(
 ): boolean {
   if (!resolvedPath) return false;
   if (platform === "darwin") {
-    return /(?:^|\/)(?:Orca\.app|\.orca)\//.test(resolvedPath);
+    return /(?:^|[\\/])(?:Orca\.app|\.orca)[\\/]/.test(resolvedPath);
   }
   if (platform === "win32") {
-    return /(?:^|[\\/])(?:\.orca|orca)[\\/]/i.test(resolvedPath);
+    return /(?:^|[\\/])(?:\.orca[\\/]|orca[\\/]resources[\\/]bin[\\/])/i.test(
+      resolvedPath,
+    );
   }
   return false;
 }
