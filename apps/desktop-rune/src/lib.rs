@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod advanced_actions;
+pub mod app_menu;
 pub mod auth;
 pub mod bus_bridge;
 pub mod credentials;
@@ -27,7 +28,9 @@ pub mod folder_watcher;
 pub mod folder_write;
 pub mod instances;
 pub mod memory_bootstrap;
+pub mod notifications;
 pub mod origins;
+pub mod shell_actions;
 pub mod single_instance;
 pub mod state;
 pub mod sync_transport;
@@ -35,6 +38,7 @@ pub mod tabs;
 pub mod theme;
 pub mod tls;
 pub mod ui;
+pub mod update_install;
 pub mod updater;
 pub mod webview;
 pub mod webview_platform;
@@ -60,3 +64,6 @@ mod tests_phase8;
 
 #[cfg(test)]
 mod tests_phase9;
+
+#[cfg(test)]
+mod tests_phase10;

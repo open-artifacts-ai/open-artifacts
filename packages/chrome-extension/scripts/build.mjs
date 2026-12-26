@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   mkdirSync,
@@ -7,16 +8,29 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
+import { parseArgs } from "node:util";
 import { deflateRawSync } from "node:zlib";
 import { build } from "esbuild";
 import { crc32, createBrandIconPng } from "./brand-icon.mjs";
+import { parseExtensionVersion } from "./version.mjs";
 
 const root = join(import.meta.dirname, "..");
 const at = (...parts) => join(root, ...parts);
 const distDir = at("dist");
 const extDir = join(distDir, "extension");
 const zipPath = join(distDir, "open-artifacts-chrome-extension.zip");
+
+// --zip also writes the archive's .sha256; --version (or OA_EXTENSION_VERSION)
+// stamps the built manifest only, never public/manifest.json.
+const { values: args } = parseArgs({
+  options: { zip: { type: "boolean" }, version: { type: "string" } },
+});
+const requested =
+  args.version ?? (process.env.OA_EXTENSION_VERSION || undefined);
+// Parsed before dist/ is touched, so a bad version changes nothing.
+const version =
+  requested === undefined ? undefined : parseExtensionVersion(requested);
 
 // --- Pure-Node ZIP archive builder (no external zip binary required) ---
 function collectFiles(dir, baseDir = dir) {
@@ -150,7 +164,22 @@ for (const size of [16, 32, 48, 128]) {
   );
 }
 
+if (version !== undefined) {
+  const manifestOut = join(extDir, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestOut, "utf8"));
+  writeFileSync(
+    manifestOut,
+    `${JSON.stringify({ ...manifest, version }, null, 2)}\n`,
+  );
+}
+
 buildZip(extDir, zipPath);
+if (args.zip) {
+  const digest = createHash("sha256")
+    .update(readFileSync(zipPath))
+    .digest("hex");
+  writeFileSync(`${zipPath}.sha256`, `${digest}  ${basename(zipPath)}\n`);
+}
 console.log(
   `Built Open Artifacts Chrome Extension:\n  Unpacked: ${extDir}\n  Archive:  ${zipPath}`,
 );

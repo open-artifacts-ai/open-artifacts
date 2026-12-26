@@ -106,6 +106,33 @@ Limits:
 - The six Settings tabs share one scrolling row; spacing follows `settings.css` and
   `instances.css` (Design check on PR #5950).
 
+## Phase 10: update install, notifications, tray, menu and Find
+
+- **Updates** (`src/update_install.rs`): `Download update` streams into a `0o600` file in
+  `<data dir>/updates`, follows redirects only to the release hosts, checks the manifest's SHA-512
+  as the bytes arrive, re-reads the file (SHA-256) before renaming it and again before `Restart to
+  install`. The handoff runs no shell: `open` on macOS, the setup program on Windows, an AppImage
+  swap with rollback on Linux. It waits behind the unsaved-changes guard.
+- **Notifications** (`src/notifications.rs`): each signed-in workspace's desktop feed is read every
+  30 s, as in the Electron app (`oa-bus` carries no interrupts). The first read is silent, the
+  workspace preference is honored, bursts collapse to one, and a click opens that artifact.
+- **Tray and menu** (`src/app_menu.rs`): the tray follows the current workspaces and counts; the
+  menu has New Tab, Reload, Find and the other actions this shell supports.
+- **Find** asks the webview (`window.find` in the native adapters).
+
+Limits:
+
+- No code signature is checked. The Electron app refuses to update unsigned; so must this one
+  before it ships beyond dogfood.
+- The release feed publishes the Electron app's files, and none for Linux. Installing one replaces
+  nothing until this shell is what the feed ships; on macOS the archive is only opened.
+- The update card under the titlebar pill shows no release notes, and does not promise restored
+  tabs, which this shell does not have yet.
+- There is no quick capture window. The `open:quick_capture` tray action opens Quick Open.
+- Native webviews report no match counts, and `window.find` does not search sandboxed artifact
+  frames.
+- Notification actions (`Open tab`, `Snooze 1h`) are not offered.
+
 ## Phase 11: Release packaging & update feeds
 
 - **Cross-platform packagers (`apps/desktop-rune/scripts/`):**
