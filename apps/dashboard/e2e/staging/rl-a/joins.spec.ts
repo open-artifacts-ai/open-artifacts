@@ -203,13 +203,32 @@ test("an invited member outside the domain signs in by code and lands on Library
   }
   if (me.flags[ONBOARDING_INSPIRATION_FLAG]) {
     // #5055 skips Welcome. Shared pages or folders can hide Quick start,
-    // but the new member's Get started checklist still appears on Library.
+    // but the new member's onboarding still appears on Library. When
+    // onboarding.desktop_first (#5851) is on and a supported desktop OS is
+    // detected, Get started sits inside the "Staying in the browser?" details
+    // disclosure underneath the "Get Open Artifacts Desktop" hero card.
     await expect(
       page.getByRole("heading", { level: 1, name: "Library" }),
     ).toBeVisible();
+    const desktopFirst = Boolean(me.flags["onboarding.desktop_first"]);
     await expect(
-      page.getByRole("region", { name: "Get started" }),
+      page.getByRole("region", {
+        name: desktopFirst
+          ? /^(Get started|Get Open Artifacts Desktop)$/
+          : "Get started",
+      }),
     ).toBeVisible();
+    if (
+      desktopFirst &&
+      (await page
+        .getByRole("region", { name: "Get Open Artifacts Desktop" })
+        .isVisible())
+    ) {
+      await page.getByText("Staying in the browser?").click();
+      await expect(
+        page.getByRole("region", { name: "Get started" }),
+      ).toBeVisible();
+    }
     const onboarding = await page.request.get(`${A.app}${R.onboarding}`, {
       headers: { "x-oa-request": "1" },
     });
