@@ -182,7 +182,7 @@ Set-ItemProperty -Path `$RegBase -Name "URL Protocol" -Value ""
 New-Item -Path `$CmdKey -Force | Out-Null
 Set-ItemProperty -Path `$CmdKey -Name "(Default)" -Value ('"' + (Join-Path `$InstallDir "$ExeName") + '" "%1"')
 
-Write-Output "Installed $AppName $Version to `$InstallDir and registered $UrlScheme://"
+Write-Output "Installed $AppName $Version to `$InstallDir and registered ${UrlScheme}://"
 "@
 Set-Content -LiteralPath (Join-Path $StageDir "install-per-user.ps1") -Value $InstallScript -Encoding UTF8
 

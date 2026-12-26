@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -24,9 +25,15 @@ import {
   renderElectronYaml,
   validateBaseUrl,
 } from "../apps/desktop-rune/scripts/generate-update-feed.mjs";
+import {
+  stampCargoLockText,
+  stampCargoTomlText,
+  stampCrateVersion,
+} from "../apps/desktop-rune/scripts/stamp-version.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const runeScriptsDir = join(root, "apps/desktop-rune/scripts");
+const runeCrateDir = join(root, "apps/desktop-rune");
+const runeScriptsDir = join(runeCrateDir, "scripts");
 
 const makeTmp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 
@@ -108,11 +115,14 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
     ).toThrow();
   });
 
-  it("emits exact block-style latest-mac.yml, latest.yml, latest-linux.yml and SHA256SUMS.txt", () => {
+  it("emits exact block-style feeds with full HTTPS base URLs and SHA256SUMS.txt for Phase 11 artifacts", () => {
     const dir = makeTmp("oa-rune-feed-");
     const version = "0.672.0";
+    const tag = `v${version}-rune`;
     const releaseDate = "2026-12-26T06:00:00.000Z";
+    const baseUrl = `https://github.com/open-artifacts-ai/open-artifacts/releases/download/${tag}`;
 
+    // Exact set of artifacts produced by Phase 11 packagers on CI runners.
     const fixtures: Record<string, Buffer> = {
       [`Open-Artifacts-${version}-mac-arm64.zip`]: Buffer.from(
         "mac-arm64-zip-payload-v0.672.0",
@@ -123,14 +133,11 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
       [`Open-Artifacts-${version}-mac-arm64.dmg`]: Buffer.from(
         "mac-arm64-dmg-payload-v0.672.0",
       ),
-      [`Open-Artifacts-${version}-win-x64-setup.exe`]: Buffer.from(
-        "win-x64-setup-payload-v0.672.0",
-      ),
       [`Open-Artifacts-${version}-win-x64.zip`]: Buffer.from(
         "win-x64-zip-payload-v0.672.0",
       ),
-      [`Open-Artifacts-${version}-linux-x86_64.AppImage`]: Buffer.from(
-        "linux-x86_64-appimage-payload-v0.672.0",
+      [`Open-Artifacts-${version}-linux-x86_64.tar.zst`]: Buffer.from(
+        "linux-x86_64-tarzst-payload-v0.672.0",
       ),
       [`Open-Artifacts-${version}-linux-x86_64.tar.gz`]: Buffer.from(
         "linux-x86_64-targz-payload-v0.672.0",
@@ -146,10 +153,11 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
     }
 
     const result = generateUpdateFeeds({
-      tag: `v${version}-rune`,
+      tag,
       artifactsDir: dir,
       outDir: dir,
       releaseDate,
+      baseUrl,
       requirePlatforms: ["mac", "win", "linux"],
     });
 
@@ -168,7 +176,7 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
       throw new Error("Missing mac test fixtures");
     }
 
-    // Verify latest-mac.yml: includes .zip update archives (not .dmg), exact base64 SHA-512 & byte size.
+    // Verify latest-mac.yml: includes .zip update archives (not .dmg), full HTTPS URLs, exact base64 SHA-512 & byte size.
     const macRaw = readFileSync(join(dir, "latest-mac.yml"), "utf8");
     expect(macRaw.startsWith("version: 0.672.0\n")).toBe(true);
     expect(macRaw).not.toContain("{");
@@ -178,43 +186,44 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
     expect(macParsed.releaseDate).toBe(releaseDate);
     expect(macParsed.files).toEqual([
       {
-        url: macArm64Key,
+        url: `${baseUrl}/${macArm64Key}`,
         sha512: sha512Base64(macArm64Bytes),
         size: macArm64Bytes.length,
       },
       {
-        url: macX64Key,
+        url: `${baseUrl}/${macX64Key}`,
         sha512: sha512Base64(macX64Bytes),
         size: macX64Bytes.length,
       },
     ]);
-    expect(macParsed.path).toBe(macArm64Key);
+    expect(macParsed.path).toBe(`${baseUrl}/${macArm64Key}`);
     expect(macParsed.sha512).toBe(sha512Base64(macArm64Bytes));
 
-    // Verify latest.yml prefers setup.exe first, then portable zip.
+    // Verify latest.yml records the packaged portable zip with full HTTPS URL.
     const winRaw = readFileSync(join(dir, "latest.yml"), "utf8");
     const winParsed = parseElectronYaml(winRaw);
-    expect(winParsed.path).toBe(`Open-Artifacts-${version}-win-x64-setup.exe`);
+    expect(winParsed.path).toBe(
+      `${baseUrl}/Open-Artifacts-${version}-win-x64.zip`,
+    );
     expect(winParsed.files.map((f) => f.url)).toEqual([
-      `Open-Artifacts-${version}-win-x64-setup.exe`,
-      `Open-Artifacts-${version}-win-x64.zip`,
+      `${baseUrl}/Open-Artifacts-${version}-win-x64.zip`,
     ]);
 
-    // Verify latest-linux.yml prefers AppImage first, then tar.gz fallback.
+    // Verify latest-linux.yml prefers .tar.zst over .tar.gz fallback.
     const linuxRaw = readFileSync(join(dir, "latest-linux.yml"), "utf8");
     const linuxParsed = parseElectronYaml(linuxRaw);
     expect(linuxParsed.path).toBe(
-      `Open-Artifacts-${version}-linux-x86_64.AppImage`,
+      `${baseUrl}/Open-Artifacts-${version}-linux-x86_64.tar.zst`,
     );
     expect(linuxParsed.files.map((f) => f.url)).toEqual([
-      `Open-Artifacts-${version}-linux-x86_64.AppImage`,
-      `Open-Artifacts-${version}-linux-x86_64.tar.gz`,
+      `${baseUrl}/Open-Artifacts-${version}-linux-x86_64.tar.zst`,
+      `${baseUrl}/Open-Artifacts-${version}-linux-x86_64.tar.gz`,
     ]);
 
-    // Verify SHA256SUMS.txt includes all 7 release artifacts (including .dmg) + all 3 feeds = 10 entries.
+    // Verify SHA256SUMS.txt includes all 6 release artifacts (including .dmg) + all 3 feeds = 9 entries.
     const sumsRaw = readFileSync(join(dir, "SHA256SUMS.txt"), "utf8");
     const lines = sumsRaw.trim().split("\n");
-    expect(lines).toHaveLength(10);
+    expect(lines).toHaveLength(9);
     for (const line of lines) {
       const [digest, filename] = line.split("  ");
       expect(digest).toMatch(/^[0-9a-f]{64}$/);
@@ -225,10 +234,11 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
     // Reproducibility: running a second time into a clean output dir produces byte-identical outputs.
     const out2 = makeTmp("oa-rune-feed-repro-");
     generateUpdateFeeds({
-      tag: `v${version}-rune`,
+      tag,
       artifactsDir: dir,
       outDir: out2,
       releaseDate,
+      baseUrl,
       requirePlatforms: ["mac", "win", "linux"],
     });
     for (const name of [
@@ -241,6 +251,48 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
         readFileSync(join(dir, name), "utf8"),
       );
     }
+  });
+
+  it("prioritizes setup.exe and AppImage ahead of zip/tarballs when present", () => {
+    const dir = makeTmp("oa-rune-feed-prio-");
+    const version = "0.672.0";
+    writeFileSync(
+      join(dir, `Open-Artifacts-${version}-win-x64-setup.exe`),
+      "setup-exe",
+    );
+    writeFileSync(join(dir, `Open-Artifacts-${version}-win-x64.zip`), "zip");
+    writeFileSync(
+      join(dir, `Open-Artifacts-${version}-linux-x86_64.AppImage`),
+      "appimage",
+    );
+    writeFileSync(
+      join(dir, `Open-Artifacts-${version}-linux-x86_64.tar.gz`),
+      "targz",
+    );
+
+    generateUpdateFeeds({
+      version,
+      artifactsDir: dir,
+      outDir: dir,
+      releaseDate: "2026-12-26T06:00:00.000Z",
+      requirePlatforms: ["win", "linux"],
+    });
+
+    const winParsed = parseElectronYaml(
+      readFileSync(join(dir, "latest.yml"), "utf8"),
+    );
+    expect(winParsed.files.map((f) => f.url)).toEqual([
+      `Open-Artifacts-${version}-win-x64-setup.exe`,
+      `Open-Artifacts-${version}-win-x64.zip`,
+    ]);
+
+    const linuxParsed = parseElectronYaml(
+      readFileSync(join(dir, "latest-linux.yml"), "utf8"),
+    );
+    expect(linuxParsed.files.map((f) => f.url)).toEqual([
+      `Open-Artifacts-${version}-linux-x86_64.AppImage`,
+      `Open-Artifacts-${version}-linux-x86_64.tar.gz`,
+    ]);
   });
 
   it("rejects empty artifacts, corrupted sha256 sidecars, escaping symlinks, and missing required platforms", () => {
@@ -345,9 +397,48 @@ describe("apps/desktop-rune/scripts/generate-update-feed.mjs", () => {
   });
 });
 
+describe("apps/desktop-rune/scripts/stamp-version.mjs", () => {
+  it("stamps Cargo.toml and Cargo.lock consistently on a copy of the crate", () => {
+    const tmp = makeTmp("oa-rune-stamp-");
+    copyFileSync(join(runeCrateDir, "Cargo.toml"), join(tmp, "Cargo.toml"));
+    copyFileSync(join(runeCrateDir, "Cargo.lock"), join(tmp, "Cargo.lock"));
+
+    const res = stampCrateVersion({ tag: "v0.672.0-rune", crateDir: tmp });
+    expect(res.version).toBe("0.672.0");
+
+    const toml = readFileSync(join(tmp, "Cargo.toml"), "utf8");
+    const lock = readFileSync(join(tmp, "Cargo.lock"), "utf8");
+    expect(toml).toContain('version = "0.672.0"');
+    expect(lock).toContain(
+      '[[package]]\nname = "open-artifacts-desktop-rune"\nversion = "0.672.0"',
+    );
+  });
+
+  it("rejects non-stable versions and malformed manifests", () => {
+    expect(() =>
+      stampCargoTomlText(
+        '[package]\nname = "open-artifacts-desktop-rune"\nversion = "0.1.0"\n',
+        "0.672.0-rc.1",
+      ),
+    ).toThrow(/Invalid stable semver/);
+    expect(() =>
+      stampCargoTomlText(
+        '[package]\nname = "other"\nversion = "0.1.0"\n',
+        "0.672.0",
+      ),
+    ).toThrow(/missing/);
+    expect(() =>
+      stampCargoLockText(
+        '[[package]]\nname = "other"\nversion = "0.1.0"\n',
+        "0.672.0",
+      ),
+    ).toThrow(/Expected exactly 1/);
+  });
+});
+
 describe("apps/desktop-rune/scripts cross-platform packagers", () => {
-  it("package-macos.sh dry-run generates valid Info.plist, executable, manifest, and reproducible hashes", () => {
-    const out1 = makeTmp("oa-rune-mac-1-");
+  it("package-macos.sh dry-run works with relative --out-dir, generates valid Info.plist, executable, manifest, and reproducible hashes", () => {
+    const work = makeTmp("oa-rune-mac-rel-");
     const out2 = makeTmp("oa-rune-mac-2-");
     const r1 = spawnSync(
       "bash",
@@ -358,13 +449,14 @@ describe("apps/desktop-rune/scripts cross-platform packagers", () => {
         "--tag",
         "v0.672.0-rune",
         "--out-dir",
-        out1,
+        "dist/rel",
         "--dry-run",
       ],
-      { encoding: "utf8" },
+      { cwd: work, encoding: "utf8" },
     );
     expect(r1.status, r1.stderr).toBe(0);
 
+    const out1 = join(work, "dist/rel");
     const r2 = spawnSync(
       "bash",
       [
@@ -403,6 +495,9 @@ describe("apps/desktop-rune/scripts cross-platform packagers", () => {
         join(out1, "Open Artifacts.app/Contents/MacOS/open-artifacts-desktop"),
       ),
     ).toBe(true);
+    expect(existsSync(join(out1, "Open-Artifacts-0.672.0-mac-arm64.zip"))).toBe(
+      true,
+    );
 
     // Dry-run receipts must match identically across runs.
     expect(
@@ -433,10 +528,10 @@ describe("apps/desktop-rune/scripts cross-platform packagers", () => {
     expect(bad.status).not.toBe(0);
   });
 
-  it("package-linux.sh dry-run generates AppDir, x-scheme-handler .desktop entry, and reproducible .tar.gz", () => {
-    const out1 = makeTmp("oa-rune-linux-1-");
-    const out2 = makeTmp("oa-rune-linux-2-");
-    for (const out of [out1, out2]) {
+  it("package-linux.sh dry-run works with relative --out-dir, generates AppDir, x-scheme-handler .desktop entry, and reproducible .tar.gz", () => {
+    const work1 = makeTmp("oa-rune-linux-1-");
+    const work2 = makeTmp("oa-rune-linux-2-");
+    for (const work of [work1, work2]) {
       const r = spawnSync(
         "bash",
         [
@@ -446,14 +541,16 @@ describe("apps/desktop-rune/scripts cross-platform packagers", () => {
           "--tag",
           "v0.672.0-rune",
           "--out-dir",
-          out,
+          "dist/rel",
           "--dry-run",
         ],
-        { encoding: "utf8" },
+        { cwd: work, encoding: "utf8" },
       );
       expect(r.status, r.stderr).toBe(0);
     }
 
+    const out1 = join(work1, "dist/rel");
+    const out2 = join(work2, "dist/rel");
     const appDir = join(out1, "Open-Artifacts-0.672.0-linux-x86_64.AppDir");
     const desktop = readFileSync(
       join(appDir, "open-artifacts.desktop"),
@@ -478,6 +575,22 @@ describe("apps/desktop-rune/scripts cross-platform packagers", () => {
     expect(sha1).toBe(sha2);
   });
 
+  it("PowerShell packagers avoid drive-qualified variable syntax pitfalls like $Var://", () => {
+    for (const name of ["package-windows.ps1", "package-win.ps1"]) {
+      const content = readFileSync(join(runeScriptsDir, name), "utf8");
+      // Reject unbraced `$Var:` except valid PowerShell scopes ($env:, $script:, $global:, $local:, $private:, $using:).
+      const matches = [...content.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*):/g)]
+        .map((m) => m[1] ?? "")
+        .filter(
+          (scope) =>
+            !["env", "script", "global", "local", "private", "using"].includes(
+              scope.toLowerCase(),
+            ),
+        );
+      expect(matches, `${name} contains unbraced $Var:`).toEqual([]);
+    }
+  });
+
   it("verify-packaging.sh passes end-to-end", () => {
     const r = spawnSync("bash", [join(runeScriptsDir, "verify-packaging.sh")], {
       encoding: "utf8",
@@ -500,14 +613,44 @@ describe(".github/workflows/desktop-rune-release.yml", () => {
     expect(wf.on.workflow_dispatch.inputs.dry_run.default).toBe(false);
   });
 
-  it("uses least-privilege permissions (contents: read top-level, contents: write only on publish)", () => {
+  it("restricts workflow_dispatch to main, pins source_sha across jobs, and verifies main ancestry", () => {
+    expect(wf.jobs.prepare.if).toBe(
+      "github.event_name == 'push' || github.ref == 'refs/heads/main'",
+    );
+    expect(wf.jobs.prepare.steps[0].with["fetch-depth"]).toBe(0);
+    const metaStep = wf.jobs.prepare.steps[1];
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash variable
+    expect(metaStep.run).toContain("refs/tags/${release_tag}^{commit}");
+    expect(metaStep.run).toContain(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal bash variable
+      'git merge-base --is-ancestor "${source_sha}" refs/remotes/origin/main',
+    );
+    expect(wf.jobs.build.steps[0].with.ref).toBe(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "${{ needs.prepare.outputs.source_sha }}",
+    );
+    expect(wf.jobs.feeds.steps[0].with.ref).toBe(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "${{ needs.prepare.outputs.source_sha }}",
+    );
+  });
+
+  it("uses least-privilege permissions and keeps repo execution out of the contents: write publish job", () => {
     expect(wf.permissions).toEqual({ contents: "read" });
     expect(wf.jobs.prepare.permissions).toBeUndefined();
     expect(wf.jobs.build.permissions).toBeUndefined();
+    expect(wf.jobs.feeds.permissions).toBeUndefined();
     expect(wf.jobs.publish.permissions).toEqual({ contents: "write" });
+    // Publish job must not check out or run repo scripts.
+    expect(
+      // biome-ignore lint/suspicious/noExplicitAny: workflow step is untyped
+      wf.jobs.publish.steps.some((s: any) =>
+        String(s.uses ?? "").startsWith("actions/checkout@"),
+      ),
+    ).toBe(false);
   });
 
-  it("builds release native-webview binaries across macOS arm64/x64, Windows x64, and Linux x64", () => {
+  it("stamps version, builds --locked --release --features native-webview without target/ cache across all 4 targets", () => {
     const matrix: Array<{ platform: string; arch: string; runner: string }> =
       wf.jobs.build.strategy.matrix.include;
     expect(
@@ -520,9 +663,23 @@ describe(".github/workflows/desktop-rune-release.yml", () => {
     ]);
 
     // biome-ignore lint/suspicious/noExplicitAny: workflow step is untyped
+    const cacheStep = wf.jobs.build.steps.find((s: any) =>
+      String(s.uses ?? "").startsWith("actions/cache@"),
+    );
+    expect(cacheStep.with.path).not.toContain("target/");
+    expect(cacheStep.with["restore-keys"]).toBeUndefined();
+
+    // biome-ignore lint/suspicious/noExplicitAny: workflow step is untyped
+    const stampStep = wf.jobs.build.steps.find((s: any) =>
+      String(s.run ?? "").includes("stamp-version.mjs"),
+    );
+    expect(stampStep).toBeDefined();
+
+    // biome-ignore lint/suspicious/noExplicitAny: workflow step is untyped
     const buildStep = wf.jobs.build.steps.find((s: any) =>
       String(s.run ?? "").includes("cargo build"),
     );
+    expect(buildStep.run).toContain("--locked");
     expect(buildStep.run).toContain("--release");
     expect(buildStep.run).toContain("--features native-webview");
   });
@@ -538,22 +695,26 @@ describe(".github/workflows/desktop-rune-release.yml", () => {
     }
   });
 
-  it("generates latest*.yml + SHA256SUMS.txt and publishes with --prerelease and --clobber", () => {
+  it("generates feeds with --base-url in read-only job and publishes with --latest=false, --prerelease, and --clobber", () => {
     // biome-ignore lint/suspicious/noExplicitAny: workflow step is untyped
-    const steps: any[] = wf.jobs.publish.steps;
-    const feedStep = steps.find((s) =>
+    const feedStep = wf.jobs.feeds.steps.find((s: any) =>
       String(s.run ?? "").includes("generate-update-feed.mjs"),
     );
     expect(feedStep).toBeDefined();
+    expect(feedStep.run).toContain("--base-url");
     expect(feedStep.run).toContain("sha256sum -c SHA256SUMS.txt");
 
-    const pubStep = steps.find((s) =>
+    expect(wf.jobs.publish.if).toBe("needs.prepare.outputs.dry_run != 'true'");
+    // biome-ignore lint/suspicious/noExplicitAny: workflow step is untyped
+    const pubStep = wf.jobs.publish.steps.find((s: any) =>
       String(s.run ?? "").includes("gh release"),
     );
     expect(pubStep).toBeDefined();
-    expect(pubStep.if).toBe("needs.prepare.outputs.dry_run != 'true'");
+    expect(pubStep.run).toContain("sha256sum -c SHA256SUMS.txt");
     expect(pubStep.run).toContain("--clobber");
     expect(pubStep.run).toContain("--prerelease");
+    // Both gh release edit and gh release create must keep --latest=false.
+    expect(pubStep.run.match(/--latest=false/g)?.length).toBe(2);
   });
 
   it("passes shellcheck on every bash run step when shellcheck is available", () => {

@@ -144,6 +144,8 @@ fi
 if [[ -z "${OUT_DIR}" ]]; then
   OUT_DIR="${CRATE_DIR}/target/dist/linux-${ARCH}"
 fi
+mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
 sha256_file() {
   local file="$1"

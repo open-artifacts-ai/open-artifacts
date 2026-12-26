@@ -156,6 +156,17 @@ if command -v node >/dev/null 2>&1; then
   elif command -v shasum >/dev/null 2>&1; then
     (cd "${feed_stage}" && shasum -a 256 -c SHA256SUMS.txt >/dev/null)
   fi
+
+  # 5. Verify version stamping keeps Cargo.toml & Cargo.lock compatible with cargo --locked.
+  stamp_dir="${TMP_DIR}/stamp-crate"
+  mkdir -p "${stamp_dir}"
+  cp "${SCRIPT_DIR}/../Cargo.toml" "${SCRIPT_DIR}/../Cargo.lock" "${stamp_dir}/"
+  cp -R "${SCRIPT_DIR}/../src" "${stamp_dir}/src"
+  node "${SCRIPT_DIR}/stamp-version.mjs" --tag "${TAG}" --crate-dir "${stamp_dir}"
+  grep -q "^version = \"${VERSION}\"$" "${stamp_dir}/Cargo.toml"
+  if command -v cargo >/dev/null 2>&1; then
+    cargo metadata --manifest-path "${stamp_dir}/Cargo.toml" --locked --no-deps --format-version 1 >/dev/null
+  fi
 fi
 
 echo "desktop-rune packaging verification passed"

@@ -28,24 +28,28 @@ concurrency:
 
 jobs:
   prepare:
-    name: Validate tag & release metadata
+    name: Validate tag & pin source commit
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      source_sha: ${{ steps.meta.outputs.source_sha }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
     steps:
-      - name: Checkout
+      - name: Checkout full history to verify tag and main ancestry
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve and validate release tag
+      - name: Resolve and validate release tag and source commit
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
@@ -53,10 +57,18 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ "${REF_FULL}" != "refs/heads/main" ]]; then
+              echo "::error::workflow_dispatch must be run from refs/heads/main"
+              exit 1
+            fi
             release_tag="${INPUT_TAG}"
             prerelease="${INPUT_PRERELEASE:-true}"
             dry_run="${INPUT_DRY_RUN:-false}"
           else
+            if [[ "${REF_FULL}" != "refs/tags/"* ]]; then
+              echo "::error::push trigger requires a tag ref"
+              exit 1
+            fi
             release_tag="${REF_NAME}"
             prerelease="true"
             dry_run="false"
@@ -77,9 +89,21 @@ jobs:
             exit 1
           fi
 
+          if git rev-parse -q --verify "refs/tags/${release_tag}^{commit}" >/dev/null 2>&1; then
+            source_sha="$(git rev-parse "refs/tags/${release_tag}^{commit}")"
+          else
+            source_sha="$(git rev-parse HEAD)"
+          fi
+
+          if ! git merge-base --is-ancestor "${source_sha}" refs/remotes/origin/main; then
+            echo "::error::Resolved source commit ${source_sha} for ${release_tag} is not an ancestor of origin/main"
+            exit 1
+          fi
+
           {
             echo "tag=${release_tag}"
             echo "version=${release_version}"
+            echo "source_sha=${source_sha}"
             echo "prerelease=${prerelease}"
             echo "dry_run=${dry_run}"
           } >> "${GITHUB_OUTPUT}"
@@ -114,10 +138,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - name: Checkout
+      - name: Checkout pinned source commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
           persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
 
       - name: Setup Rust stable toolchain
         shell: bash
@@ -131,20 +161,24 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Cache Cargo registry and build target
+      - name: Cache Cargo registry sources (clean target dir for release builds)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            apps/desktop-rune/target/
-          key: ${{ runner.os }}-${{ matrix.arch }}-desktop-rune-release-${{ hashFiles('apps/desktop-rune/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-desktop-rune-release-
-            ${{ runner.os }}-desktop-rune-
+          key: ${{ runner.os }}-${{ matrix.arch }}-desktop-rune-release-deps-${{ hashFiles('apps/desktop-rune/Cargo.lock') }}
 
-      - name: Build release binary
+      - name: Stamp release version into Cargo.toml and Cargo.lock
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node apps/desktop-rune/scripts/stamp-version.mjs --tag "${RELEASE_TAG}"
+
+      - name: Build locked release binary
         shell: bash
         env:
           RUST_TARGET: ${{ matrix.rust_target }}
@@ -152,6 +186,7 @@ jobs:
           set -euo pipefail
           cargo build \
             --manifest-path apps/desktop-rune/Cargo.toml \
+            --locked \
             --release \
             --features native-webview \
             --target "${RUST_TARGET}" \
@@ -215,17 +250,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish:
-    name: Generate update feeds & publish GitHub Release
+  feeds:
+    name: Generate & verify update feeds (read-only)
     needs: [prepare, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
+    timeout-minutes: 15
     steps:
-      - name: Checkout
+      - name: Checkout pinned source commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -242,6 +276,7 @@ jobs:
 
       - name: Generate latest*.yml update feeds and SHA256SUMS.txt
         env:
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
@@ -249,17 +284,24 @@ jobs:
             --tag "${RELEASE_TAG}" \
             --artifacts-dir "dist/release" \
             --out-dir "dist/release" \
+            --base-url "https://github.com/${GH_REPO}/releases/download/${RELEASE_TAG}" \
             --require-platforms mac,win,linux
           (
             cd dist/release
             sha256sum -c SHA256SUMS.txt
           )
 
-      - name: Upload update feeds & checksums artifact
+      - name: Upload verified release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: rune-release-feeds
+          name: rune-release-bundle
           path: |
+            dist/release/Open-Artifacts-*.zip
+            dist/release/Open-Artifacts-*.dmg
+            dist/release/Open-Artifacts-*.tar.gz
+            dist/release/Open-Artifacts-*.tar.zst
+            dist/release/Open-Artifacts-*.AppImage
+            dist/release/Open-Artifacts-*.sha256
             dist/release/latest-mac.yml
             dist/release/latest.yml
             dist/release/latest-linux.yml
@@ -267,17 +309,36 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish GitHub Release
-        if: needs.prepare.outputs.dry_run != 'true'
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, feeds]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rune-release-bundle
+          path: dist/release
+
+      - name: Re-verify SHA256SUMS.txt and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          TARGET_SHA: ${{ github.sha }}
+          TARGET_SHA: ${{ needs.prepare.outputs.source_sha }}
         run: |
           set -euo pipefail
+          (
+            cd dist/release
+            sha256sum -c SHA256SUMS.txt
+          )
+
           shopt -s nullglob
           assets=(
             dist/release/Open-Artifacts-*.zip
@@ -297,11 +358,19 @@ jobs:
           fi
 
           title="Open Artifacts Desktop (Rune) ${RELEASE_VERSION}"
-          notes="Open Artifacts Desktop (Rune) release ${RELEASE_TAG} built from commit ${TARGET_SHA}."
+          notes="$(printf '%s\n\n%s\n%s' \
+            "Open Artifacts Desktop (Rune) unsigned preview release ${RELEASE_TAG} built from commit ${TARGET_SHA}." \
+            "Signing: unsigned preview builds — verify SHA256SUMS.txt before installing (on macOS, clear quarantine with: xattr -dr com.apple.quarantine \"Open Artifacts.app\")." \
+            "Note: Rune pre-releases are separate from Electron v*-desktop releases; live in-app auto-update is not yet wired to v*-rune releases.")"
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" --clobber "${assets[@]}"
-            edit_args=(release edit "${RELEASE_TAG}" --title "${title}" --notes "${notes}")
+            edit_args=(
+              release edit "${RELEASE_TAG}"
+              --title "${title}"
+              --notes "${notes}"
+              --latest=false
+            )
             if [[ "${IS_PRERELEASE}" == "true" ]]; then
               edit_args+=(--prerelease)
             else
@@ -314,6 +383,7 @@ jobs:
               --target "${TARGET_SHA}"
               --title "${title}"
               --notes "${notes}"
+              --latest=false
             )
             if [[ "${IS_PRERELEASE}" == "true" ]]; then
               create_args+=(--prerelease)
