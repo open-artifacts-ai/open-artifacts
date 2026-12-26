@@ -57,4 +57,13 @@ describe("options.css Studio tokens and responsive touch targets", () => {
       /:where\(button:not\(\.go\):not\(\.ghost\)\):hover:not\(:disabled\)/,
     );
   });
+
+  it("wraps long spaceless workspace names in page subtitles and section descriptions", () => {
+    expect(OPTIONS_CSS).toMatch(
+      /\.xh\s*\+\s*p\s*\{[^}]*overflow-wrap:\s*anywhere;/,
+    );
+    expect(OPTIONS_CSS).toMatch(
+      /\.sec\s*>\s*p,\s*\.hint\s*\{[^}]*overflow-wrap:\s*anywhere;/,
+    );
+  });
 });

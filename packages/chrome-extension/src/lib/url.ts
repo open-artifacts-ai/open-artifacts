@@ -149,7 +149,7 @@ export function assertInstanceTargetUrl(
 
   if (parsed.origin !== safeOrigin) {
     throw new Error(
-      `Refusing ${label} outside configured instance origin (${safeOrigin}).`,
+      `Refusing ${label} outside configured workspace origin (${safeOrigin}).`,
     );
   }
 

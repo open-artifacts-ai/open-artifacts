@@ -290,18 +290,56 @@ describe("chrome-extension options UI (Studio design)", () => {
     expect(select.disabled).toBe(true);
   });
 
-  it("surfaces Check connection error in the clicked workspace section with role=alert", async () => {
+  it("shows server-rejected expired session only once in the workspace row with no duplicate red box", async () => {
+    setupOptionsMocks({
+      instances: [
+        {
+          id: "inst_revoked",
+          label: "Acme",
+          url: "https://acme.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_revoked" },
+        },
+      ],
+      activeInstanceId: "inst_revoked",
+      foldersStatus: 401,
+    });
+
+    await import("../src/options.ts");
+    await flushUi();
+
+    const statusText = document.querySelector(".st.bad")?.textContent ?? "";
+    expect(statusText).toBe(
+      "Your session expired. Sign in again to keep saving.",
+    );
+    const primaryBtn =
+      document.querySelector<HTMLButtonElement>(".ws button.go");
+    expect(primaryBtn?.textContent).toBe("Sign in again");
+    const wsMsg = document.querySelector<HTMLElement>(".ws .ws-msg");
+    expect(wsMsg?.hidden).toBe(true);
+    const select = document.getElementById(
+      "default-folder-select",
+    ) as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+  });
+
+  it("surfaces Check connection error in the clicked workspace section without reflecting echoed bearer tokens", async () => {
     setupOptionsMocks({
       instances: [
         {
           id: "inst_1",
           label: "Acme",
           url: "https://acme.open-artifacts.app",
-          auth: { kind: "oauth", accessToken: "tok_ok" },
+          auth: { kind: "pat", accessToken: "oa_pat_secret_token_999" },
         },
       ],
       activeInstanceId: "inst_1",
-      meResponse: { status: 503, body: { error: "Service unavailable" } },
+      meResponse: {
+        status: 500,
+        body: {
+          error:
+            "Upstream crashed with Authorization: Bearer oa_pat_secret_token_999",
+        },
+      },
     });
 
     await import("../src/options.ts");
@@ -317,6 +355,9 @@ describe("chrome-extension options UI (Studio design)", () => {
     expect(msg?.hidden).toBe(false);
     expect(msg?.classList.contains("bad")).toBe(true);
     expect(msg?.getAttribute("role")).toBe("alert");
+    expect(msg?.textContent).toContain("acme.open-artifacts.app");
+    expect(document.body.textContent).not.toContain("oa_pat_secret_token_999");
+    expect(document.body.textContent).not.toContain("Bearer");
   });
 
   it("clears saved page history and shows confirmation inside Saved page history section", async () => {

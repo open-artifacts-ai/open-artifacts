@@ -1,5 +1,5 @@
 import type { BackgroundResponse } from "./background.ts";
-import { OaApiError } from "./lib/api-client.ts";
+import { formatUserError, OaApiError } from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
 import {
   DEFAULT_CAPTURES_FOLDER_NAME,
@@ -248,7 +248,7 @@ function renderWorkspaceRow(
       setSectionMessage(
         { scope: "ws", id: inst.id },
         "bad",
-        err instanceof Error ? err.message : String(err),
+        formatUserError(err, { workspaceUrl: inst.url }),
       );
     } finally {
       btn.disabled = false;
@@ -280,18 +280,14 @@ function renderWorkspaceRow(
         } catch (err) {
           if (err instanceof OaApiError && err.kind === "unauthorized") {
             serverExpiredIds.add(inst.id);
-            currentMessage = {
-              target: { scope: "ws", id: inst.id },
-              kind: "bad",
-              text: err.message,
-            };
+            currentMessage = null;
             await renderInstances();
             return;
           }
           setSectionMessage(
             { scope: "ws", id: inst.id },
             "bad",
-            err instanceof Error ? err.message : String(err),
+            formatUserError(err, { workspaceUrl: inst.url }),
           );
         } finally {
           checkBtn.disabled = false;
@@ -442,11 +438,6 @@ async function renderCaptureDefaults(): Promise<void> {
   } catch (err) {
     if (err instanceof OaApiError && err.kind === "unauthorized") {
       serverExpiredIds.add(active.id);
-      currentMessage = {
-        target: { scope: "ws", id: active.id },
-        kind: "bad",
-        text: `Session expired for ${active.label}. Sign in again to keep saving.`,
-      };
       setDefaultsDisabled();
       await renderInstances(true);
       return;
@@ -557,11 +548,7 @@ addForm.addEventListener("submit", (event) => {
       }
       await renderInstances();
     } catch (err) {
-      setSectionMessage(
-        { scope: "add" },
-        "bad",
-        err instanceof Error ? err.message : String(err),
-      );
+      setSectionMessage({ scope: "add" }, "bad", formatUserError(err));
     }
   })();
 });

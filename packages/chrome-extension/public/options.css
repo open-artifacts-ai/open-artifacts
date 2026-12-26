@@ -179,6 +179,7 @@ button.rm:hover:not(:disabled) {
 .xh + p {
   color: var(--soft);
   margin-top: 8px;
+  overflow-wrap: anywhere;
 }
 
 .seal {
@@ -214,6 +215,7 @@ button.rm:hover:not(:disabled) {
   font-size: 12px;
   line-height: 1.55;
   margin-top: 4px;
+  overflow-wrap: anywhere;
 }
 
 .hd {

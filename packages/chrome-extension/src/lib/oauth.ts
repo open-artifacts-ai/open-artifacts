@@ -119,7 +119,7 @@ export function validateExtensionRedirectUri(raw: string): string {
   }
   if (!matchedSuffix) {
     throw new Error(
-      "OAuth redirect URI must use a Chrome (*.chromiumapp.org) or Firefox (*.extensions.allizom.org) extension redirect domain.",
+      "OAuth redirect URI must use a supported extension redirect domain (*.chromiumapp.org or *.extensions.allizom.org).",
     );
   }
 

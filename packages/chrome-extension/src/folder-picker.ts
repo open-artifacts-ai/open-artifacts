@@ -1,5 +1,6 @@
-import { sanitizeCommitMessage } from "./lib/api-client.ts";
+import { formatUserError, sanitizeCommitMessage } from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
+import { STORAGE_KEYS } from "./lib/constants.ts";
 import {
   readDirectoryHandle,
   readWebkitDirectoryFiles,
@@ -36,6 +37,7 @@ let hasSignedInInstance = false;
 let cachedInstance: InstanceConfig | null = null;
 let cachedHostPermission = false;
 let pendingPermissionPromise: Promise<boolean> | null = null;
+let pendingPickWorkspace: { id: string; url: string } | null = null;
 let lastPublishedUrl: string | null = null;
 let isBusy = false;
 
@@ -198,6 +200,36 @@ openPageBtn.addEventListener("click", () => {
   void chrome.tabs.create({ url: lastPublishedUrl, active: true });
 });
 
+async function resolveBoundWorkspace(expected: {
+  id: string;
+  url: string;
+}): Promise<InstanceConfig | null> {
+  const active = await getActiveInstance();
+  if (!active || active.id !== expected.id || active.url !== expected.url) {
+    lastPublishedUrl = null;
+    await init();
+    if (hasSignedInInstance) {
+      setStatus(
+        "Active workspace changed while selecting a folder. Choose the folder again to publish.",
+        "error",
+      );
+      setActionMode("ready");
+    }
+    return null;
+  }
+  if (!active.auth?.accessToken || isExpiredOAuth(active)) {
+    hasSignedInInstance = false;
+    cachedInstance = active;
+    setStatus(
+      `Sign in to ${active.label} in Extension settings before you publish.`,
+      "error",
+    );
+    setActionMode("blocked");
+    return null;
+  }
+  return active;
+}
+
 pickBtn.addEventListener("click", () => {
   const targetInstance = cachedInstance;
   if (!targetInstance?.auth?.accessToken || isExpiredOAuth(targetInstance)) {
@@ -212,6 +244,11 @@ pickBtn.addEventListener("click", () => {
     return;
   }
 
+  const clickedWorkspace = {
+    id: targetInstance.id,
+    url: targetInstance.url,
+  };
+
   // Invoke permissions.request() synchronously inside the click handler with
   // zero prior `await` so Firefox preserves the user input gesture.
   const permissionPromise = requestInstanceOriginPermission(targetInstance.url);
@@ -222,6 +259,7 @@ pickBtn.addEventListener("click", () => {
   if (typeof showDirectoryPicker !== "function") {
     if (cachedHostPermission) {
       pendingPermissionPromise = permissionPromise;
+      pendingPickWorkspace = clickedWorkspace;
       folderInput.value = "";
       folderInput.click();
       return;
@@ -236,10 +274,15 @@ pickBtn.addEventListener("click", () => {
         }
         cachedHostPermission = true;
         pendingPermissionPromise = Promise.resolve(true);
+        pendingPickWorkspace = clickedWorkspace;
         folderInput.value = "";
         folderInput.click();
       } catch (err) {
-        setStatus(err instanceof Error ? err.message : String(err), "error");
+        pendingPickWorkspace = null;
+        setStatus(
+          formatUserError(err, { workspaceUrl: targetInstance.url }),
+          "error",
+        );
         setActionMode("ready");
       }
     })();
@@ -255,30 +298,6 @@ pickBtn.addEventListener("click", () => {
         );
       }
       cachedHostPermission = true;
-
-      const instance = (await getActiveInstance()) ?? targetInstance;
-      if (!instance?.auth?.accessToken || isExpiredOAuth(instance)) {
-        hasSignedInInstance = false;
-        setStatus(
-          instance
-            ? `Sign in to ${instance.label} in Extension settings before you publish.`
-            : "Add a workspace in Extension settings before you publish.",
-          "error",
-        );
-        setActionMode("blocked");
-        return;
-      }
-
-      if (instance.url !== targetInstance.url) {
-        const switchedGranted = await requestInstanceOriginPermission(
-          instance.url,
-        );
-        if (!switchedGranted) {
-          throw new Error(
-            `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension settings.`,
-          );
-        }
-      }
 
       let dirHandle: FileSystemDirectoryHandle;
       try {
@@ -297,6 +316,12 @@ pickBtn.addEventListener("click", () => {
         }
         throw pickerErr;
       }
+
+      const instance = await resolveBoundWorkspace(clickedWorkspace);
+      if (!instance) {
+        return;
+      }
+
       lastPublishedUrl = null;
       setActionMode("ready");
       setBusy(true);
@@ -313,7 +338,10 @@ pickBtn.addEventListener("click", () => {
       if (err instanceof DOMException && err.name === "AbortError") {
         setStatus("Folder selection cancelled.", "info");
       } else {
-        setStatus(err instanceof Error ? err.message : String(err), "error");
+        setStatus(
+          formatUserError(err, { workspaceUrl: targetInstance.url }),
+          "error",
+        );
       }
       setActionMode(hasSignedInInstance ? "ready" : "blocked");
     } finally {
@@ -326,6 +354,7 @@ pickBtn.addEventListener("click", () => {
 
 folderInput.addEventListener("cancel", () => {
   pendingPermissionPromise = null;
+  pendingPickWorkspace = null;
   setStatus("Folder selection cancelled.", "info");
   if (hasSignedInInstance) {
     setActionMode("ready");
@@ -335,7 +364,13 @@ folderInput.addEventListener("cancel", () => {
 folderInput.addEventListener("change", () => {
   void (async () => {
     const permissionPromise = pendingPermissionPromise;
+    const expectedWorkspace =
+      pendingPickWorkspace ??
+      (cachedInstance
+        ? { id: cachedInstance.id, url: cachedInstance.url }
+        : null);
     pendingPermissionPromise = null;
+    pendingPickWorkspace = null;
     try {
       const files = folderInput.files;
       if (!files || files.length === 0) {
@@ -346,16 +381,13 @@ folderInput.addEventListener("change", () => {
         return;
       }
 
-      const instance = (await getActiveInstance()) ?? cachedInstance;
-      if (!instance?.auth?.accessToken || isExpiredOAuth(instance)) {
-        hasSignedInInstance = false;
-        setStatus(
-          instance
-            ? `Sign in to ${instance.label} in Extension settings before you publish.`
-            : "Add a workspace in Extension settings before you publish.",
-          "error",
-        );
-        setActionMode("blocked");
+      if (!expectedWorkspace) {
+        await init();
+        return;
+      }
+
+      const instance = await resolveBoundWorkspace(expectedWorkspace);
+      if (!instance) {
         return;
       }
 
@@ -378,7 +410,10 @@ folderInput.addEventListener("change", () => {
       await uploadFolderBundle({ instance, folderName, bundle });
     } catch (err) {
       setBusy(false);
-      setStatus(err instanceof Error ? err.message : String(err), "error");
+      setStatus(
+        formatUserError(err, { workspaceUrl: expectedWorkspace?.url }),
+        "error",
+      );
       setActionMode(hasSignedInInstance ? "ready" : "blocked");
     } finally {
       folderInput.value = "";
@@ -390,7 +425,14 @@ folderInput.addEventListener("change", () => {
 });
 
 if (typeof chrome.storage?.onChanged?.addListener === "function") {
-  chrome.storage.onChanged.addListener(() => {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local") return;
+    if (
+      !(STORAGE_KEYS.instances in changes) &&
+      !(STORAGE_KEYS.activeInstanceId in changes)
+    ) {
+      return;
+    }
     if (!isBusy) {
       lastPublishedUrl = null;
       void init();
