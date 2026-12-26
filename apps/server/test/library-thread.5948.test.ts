@@ -536,6 +536,7 @@ describe.each([
       "What was our churn retention forecast?",
       [{ name: "search_artifacts", args: { q: "retention" } }],
       [{ name: "search_artifacts", args: { q: "Retention SecretMarker" } }],
+      [{ name: "search_artifacts", args: { q: "Retention 🔒" } }],
       "No page you can open covers a churn forecast.",
     );
     const beforeRevoke = (await thread(eRevoke, reader)).entries.at(-1);
@@ -547,7 +548,9 @@ describe.each([
     expect(beforeRevoke?.steps).toEqual([
       "Searched “retention”",
       "Searched library",
+      "Searched library",
     ]);
+    expect(JSON.stringify(beforeRevoke?.steps)).not.toContain("🔒");
     expect(
       (await call(eRevoke, owner, R.share(sharedPage, readerEmail), "DELETE"))
         .ok,
@@ -558,8 +561,10 @@ describe.each([
     expect(afterRevoke?.steps).toEqual([
       "Searched “retention”",
       "Searched library",
+      "Searched library",
     ]);
     expect(JSON.stringify(afterRevoke)).not.toContain("SecretMarker");
+    expect(JSON.stringify(afterRevoke)).not.toContain("🔒");
 
     // 2. Sealing a page after a two-search turn + read-time guard on any legacy stored meta.
     const who = await person();
@@ -592,7 +597,7 @@ describe.each([
     ]);
     expect(JSON.stringify(afterSeal)).not.toContain("SealedMarker");
 
-    // Read-time guard also strips any previously stored non-prompt searchTerm / Searched step.
+    // Read-time guard also strips symbol/emoji and multiline Searched steps / searchTerm.
     const row = await eSeal.DB.prepare(
       "select id, meta_json from assistant_thread_messages where user_id = ? and author = 'assistant' order by seq desc limit 1",
     )
@@ -605,16 +610,25 @@ describe.each([
       .bind(
         JSON.stringify({
           ...meta,
-          searchTerm: "Retention LegacyLeak",
-          steps: ["Searched “Retention LegacyLeak”"],
+          searchTerm: "Retention 🔒",
+          steps: [
+            "Searched “Retention 🔒”",
+            "Searched “Retention\nLegacyLeak”",
+            "Searched Retention\nLegacyLeak",
+          ],
         }),
         row?.id,
       )
       .run();
     const sanitized = (await thread(eSeal, who)).entries.at(-1);
     expect(sanitized?.searchTerm).toBeUndefined();
-    expect(sanitized?.steps).toEqual(["Searched library"]);
+    expect(sanitized?.steps).toEqual([
+      "Searched library",
+      "Searched library",
+      "Searched library",
+    ]);
     expect(JSON.stringify(sanitized)).not.toContain("LegacyLeak");
+    expect(JSON.stringify(sanitized)).not.toContain("🔒");
   });
 
   it("saves an answer as a page, and refuses a changed audience", async () => {

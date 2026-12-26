@@ -90,22 +90,27 @@ async function sourcesFor(who: Who, ids: readonly string[]) {
   return out;
 }
 
-const SEARCHED_STEP = /^Searched “(.+)”$/;
+const SEARCHED_ANY = /^Searched\b/i;
+const SEARCHED_QUOTED = /^Searched\s+[“"]([\s\S]*)[”"]$/i;
 
-function promptTokens(prompt: string): Set<string> {
-  return new Set(prompt.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
-}
-
-/** True only when every word in `text` appeared in the user's own prompt. */
-function isPromptDerived(
+/**
+ * Returns a verbatim single-line slice copied directly from the user's own prompt
+ * matching `text` case-insensitively, or `null` if `text` contains any character,
+ * symbol, emoji, or newline not present verbatim in the prompt.
+ */
+function verbatimPromptSlice(
   text: string,
   prompt: string | null | undefined,
-): boolean {
-  if (!prompt) return false;
-  const tokens = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  if (tokens.length === 0) return false;
-  const allowed = promptTokens(prompt);
-  return tokens.every((t) => allowed.has(t));
+  maxLen: number,
+): string | null {
+  if (!prompt) return null;
+  const needle = text.trim();
+  if (!needle || needle.length > maxLen || /[\r\n]/.test(needle)) return null;
+  const lowerNeedle = needle.toLowerCase();
+  const idx = prompt.toLowerCase().indexOf(lowerNeedle);
+  if (idx === -1) return null;
+  const slice = prompt.slice(idx, idx + needle.length);
+  return slice.toLowerCase() === lowerNeedle ? slice : null;
 }
 
 async function stepLines(
@@ -116,12 +121,13 @@ async function stepLines(
   const out: string[] = [];
   for (const step of steps) {
     if (typeof step === "string") {
-      const m = SEARCHED_STEP.exec(step);
-      if (m && !isPromptDerived(m[1], prompt)) {
-        out.push("Searched library");
-      } else {
-        out.push(step);
+      if (SEARCHED_ANY.test(step)) {
+        const m = SEARCHED_QUOTED.exec(step);
+        const safe = m ? verbatimPromptSlice(m[1], prompt, 60) : null;
+        out.push(safe ? `Searched “${safe}”` : "Searched library");
+        continue;
       }
+      out.push(step);
       continue;
     }
     const [page] = await sourcesFor(who, [step.read]);
@@ -293,10 +299,9 @@ export async function readLibraryThread(
     const closestResolved = meta.closestPageId
       ? (await sourcesFor(who, [meta.closestPageId]))[0]
       : undefined;
-    const safeSearchTerm =
-      meta.searchTerm && isPromptDerived(meta.searchTerm, prompt)
-        ? meta.searchTerm
-        : undefined;
+    const safeSearchTerm = meta.searchTerm
+      ? (verbatimPromptSlice(meta.searchTerm, prompt, 40) ?? undefined)
+      : undefined;
     out.push({
       id: r.id,
       seq: r.seq,
@@ -598,10 +603,14 @@ export async function runLibraryTurn(
       libraryThread: { messageSeq: message.seq },
       cancelled: async () => !(await db.runIsCurrent(env, userId, runId)),
       onToolStep: async (name, args) => {
+        const safeQuery =
+          name === "search_artifacts" && typeof args.q === "string"
+            ? verbatimPromptSlice(args.q, message.body, 60)
+            : null;
         const step =
           name === "search_artifacts" && typeof args.q === "string"
-            ? isPromptDerived(args.q, message.body)
-              ? `Searched “${args.q.trim().slice(0, 60)}”`
+            ? safeQuery
+              ? `Searched “${safeQuery}”`
               : "Searched library"
             : name === "get_artifact" && typeof args.id === "string"
               ? { read: args.id }
