@@ -184,6 +184,9 @@ export async function updateInstanceAuth(
   const updated: InstanceConfig = { ...instances[idx], auth };
   instances[idx] = updated;
   await saveInstances(instances, storage);
+  if (auth?.accessToken) {
+    await clearLastCaptureError(storage);
+  }
   return updated;
 }
 

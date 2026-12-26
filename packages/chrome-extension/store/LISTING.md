@@ -67,7 +67,7 @@ All extension JavaScript is compiled and bundled locally into the extension pack
 
 ## Privacy Practices & Data Use Disclosures
 
-- **Zero Telemetry & Zero Analytics:** The extension does not collect usage telemetry, analytics, crash reports, browsing history, or advertising identifiers.
+- **Zero Telemetry & Zero Analytics:** The extension does not collect usage telemetry, analytics, crash reports, background browsing history, or advertising identifiers.
 - **No Background Browsing Observation:** The extension never reads tabs in the background and has no always-on content scripts. It only accesses the active tab when the user clicks the extension icon, invokes the keyboard shortcut, or selects a context menu item.
 - **User-Chosen Destination Only:** Captured content (active tab URL, page title, page text/HTML, selected text, visible screenshot PNG, direct file bytes, or chosen local folder files; URL is also recorded in the artifact source attribution and commit message) is transmitted solely to the Open Artifacts workspace URL explicitly configured and authorized by the user, with `credentials: "omit"` and `redirect: "manual"` so browser cookies are never sent and tokens are never leaked across redirects.
 - **Authentication Data:** OAuth 2.1 tokens (`publish` scope) or optional Personal Access Tokens are stored locally in `chrome.storage.local` and sent only to the matching workspace origin. Users can sign out or remove a workspace at any time in Extension Options.

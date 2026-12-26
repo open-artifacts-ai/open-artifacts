@@ -213,12 +213,20 @@ function isValidChromeVersion(version) {
   return parts.some((n) => n > 0);
 }
 
-function checkCopyHygiene(label, text, errors) {
+function checkCopyHygiene(label, text, errors, options = {}) {
   if (text.includes("\u2014")) {
     errors.push(`${label} contains an em dash (U+2014).`);
   }
   if (text.includes("\u2013")) {
     errors.push(`${label} contains an en dash (U+2013).`);
+  }
+  if (options.checkJsEscapes) {
+    if (/\\u2014|\\u\{0*2014\}/i.test(text)) {
+      errors.push(`${label} contains an escaped em dash (\\u2014).`);
+    }
+    if (/\\u2013|\\u\{0*2013\}/i.test(text)) {
+      errors.push(`${label} contains an escaped en dash (\\u2013).`);
+    }
   }
   const vendorMatch = FORBIDDEN_VENDOR_RE.exec(text);
   if (vendorMatch) {
@@ -328,7 +336,7 @@ function validateHtmlFile(relPath, html, extDir, errors) {
 }
 
 function validateJsBundle(relPath, code, errors) {
-  checkCopyHygiene(relPath, code, errors);
+  checkCopyHygiene(relPath, code, errors, { checkJsEscapes: true });
 
   if (/(?<![.\w$])eval\s*\(/.test(code)) {
     errors.push(`${relPath} contains forbidden eval() call.`);

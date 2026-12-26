@@ -386,7 +386,10 @@ describe("verify-cws Chrome Web Store pre-flight validator", () => {
     );
 
     const jsPath = join(extDir, "popup.js");
-    writeFileSync(jsPath, 'const label = "Saved \u2014 synced with Pocket";\n');
+    writeFileSync(
+      jsPath,
+      'const a = "Saved \\u2014 synced \\u2013 with Pocket";\nconst b = "Braced \\u{2014}";\n',
+    );
 
     const result = verifyCwsPackage({
       extDir,
@@ -408,7 +411,14 @@ describe("verify-cws Chrome Web Store pre-flight validator", () => {
       result.errors.some((e) => e.includes('forbidden vendor name "Notion"')),
     ).toBe(true);
     expect(
-      result.errors.some((e) => e.includes("popup.js contains an em dash")),
+      result.errors.some((e) =>
+        e.includes("popup.js contains an escaped em dash"),
+      ),
+    ).toBe(true);
+    expect(
+      result.errors.some((e) =>
+        e.includes("popup.js contains an escaped en dash"),
+      ),
     ).toBe(true);
     expect(
       result.errors.some((e) => e.includes('forbidden vendor name "Pocket"')),
