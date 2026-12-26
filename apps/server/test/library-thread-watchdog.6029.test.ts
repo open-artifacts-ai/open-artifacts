@@ -16,7 +16,10 @@ import {
   R,
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TurnTimeoutError } from "../src/ai/abort.js";
+import * as admissionModule from "../src/ai/admission.js";
 import { assistant } from "../src/ai/assistant-stub.js";
+import * as byokModule from "../src/ai/byok.js";
 import * as connectorBroker from "../src/ai/connector-broker.js";
 import { CALL } from "../src/ai/connector-tools.js";
 import { setHostedAiTaskObserver } from "../src/ai/dispatch.js";
@@ -1669,6 +1672,175 @@ describe.each([
       ).toBe(true);
       expect((await db.entryBySeq(e, who.userId, 1))?.status).toBe("failed");
       expect((await db.threadRow(e, who.userId))?.run_id).toBeNull();
+    });
+
+    it("exits promptly with a single settleTurn when settleTurn stalls and signal aborts with TurnTimeoutError", async () => {
+      if (HOSTED !== "1") return;
+      const who = await person();
+      const e = envWith(scriptedModel(["Here is the completed answer."]).AI);
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+
+      const settleStarted = deferred<void>();
+      const stalledSettle = deferred<typeof NO_CHARGE>();
+      let settleCalls = 0;
+      let releaseCalls = 0;
+      const customMeter: HostedAiMeter = {
+        reserveTurn: async () => ({
+          allowed: true,
+          reservationId: newId(),
+          reservedMicroUsd: 100,
+        }),
+        settleTurn: async () => {
+          settleCalls += 1;
+          settleStarted.resolve();
+          return stalledSettle.promise;
+        },
+        releaseTurn: async () => {
+          releaseCalls += 1;
+        },
+      };
+
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const turnPromise = runHostedAiTurn({
+        env: e,
+        user: auth.user,
+        caller: auth.caller,
+        prompt: "Answer then stall settlement",
+        entryPoint: "library",
+        meter: customMeter,
+        signal: controller.signal,
+      }).catch((err) => err);
+
+      await settleStarted.promise;
+      expect(settleCalls).toBe(1);
+
+      controller.abort(new TurnTimeoutError());
+      const outcome = await turnPromise;
+
+      expect(outcome).toBeInstanceOf(TurnTimeoutError);
+      expect(settleCalls).toBe(1);
+      expect(releaseCalls).toBe(0);
+    });
+
+    it("exits promptly with a single releaseTurn when cancelled before inference and releaseTurn stalls while signal aborts", async () => {
+      if (HOSTED !== "1") return;
+      const who = await person();
+      const e = envWith(scriptedModel(["Never called"]).AI);
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+
+      const releaseStarted = deferred<void>();
+      const stalledRelease = deferred<void>();
+      let settleCalls = 0;
+      let releaseCalls = 0;
+      const customMeter: HostedAiMeter = {
+        reserveTurn: async () => ({
+          allowed: true,
+          reservationId: newId(),
+          reservedMicroUsd: 100,
+        }),
+        settleTurn: async () => {
+          settleCalls += 1;
+          return NO_CHARGE;
+        },
+        releaseTurn: async () => {
+          releaseCalls += 1;
+          releaseStarted.resolve();
+          return stalledRelease.promise;
+        },
+      };
+
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const turnPromise = runHostedAiTurn({
+        env: e,
+        user: auth.user,
+        caller: auth.caller,
+        prompt: "Cancel before inference then stall release",
+        entryPoint: "library",
+        meter: customMeter,
+        signal: controller.signal,
+        cancelled: async () => true,
+      }).catch((err) => err);
+
+      await releaseStarted.promise;
+      expect(releaseCalls).toBe(1);
+
+      controller.abort(new TurnTimeoutError());
+      const outcome = await turnPromise;
+
+      expect(outcome).toBeInstanceOf(TurnTimeoutError);
+      expect(releaseCalls).toBe(1);
+      expect(settleCalls).toBe(0);
+    });
+
+    it("releases late-resolving BYOK admission via endTurn after turn deadline abort", async () => {
+      const who = await person();
+      const e = envWith(scriptedModel(["Never reached"]).AI);
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+
+      const admitStarted = deferred<void>();
+      const lateAdmit = deferred<admissionModule.TurnAdmission>();
+      const leakedAdmissionId = newId();
+      const endedIds: string[] = [];
+
+      vi.spyOn(byokModule, "resolveByokRoute").mockResolvedValue({
+        payer: "byok",
+        provider: "openai",
+        endpoint: "https://api.openai.com/v1",
+        model: "gpt-4o-mini",
+        revision: 1,
+        fallbackToOaCredits: false,
+      });
+      vi.spyOn(byokModule, "admitByokTurn").mockImplementation(() => {
+        admitStarted.resolve();
+        return lateAdmit.promise;
+      });
+      vi.spyOn(admissionModule, "endTurn").mockImplementation(
+        async (_env, id) => {
+          endedIds.push(id);
+        },
+      );
+
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const turnPromise = runHostedAiTurn({
+        env: e,
+        user: auth.user,
+        caller: auth.caller,
+        prompt: "Hung in admitByokTurn",
+        entryPoint: "library",
+        signal: controller.signal,
+      }).catch((err) => err);
+
+      await admitStarted.promise;
+      controller.abort(new TurnTimeoutError());
+      const outcome = await turnPromise;
+
+      expect(outcome).toBeInstanceOf(TurnTimeoutError);
+      expect(endedIds).toEqual([]);
+
+      // Late resolution from admitByokTurn MUST immediately release the BYOK slot via endTurn!
+      lateAdmit.resolve({
+        id: leakedAdmissionId,
+        expiresAt: Date.now() + 60_000,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(endedIds).toEqual([leakedAdmissionId]);
     });
   },
 );

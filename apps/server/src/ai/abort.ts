@@ -86,14 +86,14 @@ export function createStepSignal(
  * rejection of the abandoned `promise` so workerd never sees an unhandled
  * rejection, and immediately rejects with `abortErrorOf(signal)`.
  */
-export async function raceWithSignal<T>(
+export function raceWithSignal<T>(
   promise: Promise<T>,
   signal: AbortSignal | undefined,
 ): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) {
     promise.catch(() => {});
-    throw abortErrorOf(signal);
+    return Promise.reject(abortErrorOf(signal));
   }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
