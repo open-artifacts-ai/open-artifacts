@@ -565,7 +565,7 @@ private struct ShareSheetContentHeightKey: PreferenceKey {
 /// badge and inline `Edit defaults`, offline queue state, auth-missing recovery,
 /// content-fitted height, and shared App Group appearance parity.
 struct ShareSheetView: View {
-  private static let grabberHeight: CGFloat = 17
+  private static let grabberHeight: CGFloat = CGFloat(ShareSheetSizing.grabberHeight)
 
   @Bindable var model: ShareModel
   var maxHeight: CGFloat? = nil
@@ -580,8 +580,11 @@ struct ShareSheetView: View {
   private var cardBackground: Color { OA.surface }
 
   private var fittedScrollHeight: CGFloat? {
-    guard contentHeight > 0, let maxHeight else { return nil }
-    return min(contentHeight, max(120, maxHeight - Self.grabberHeight))
+    ShareSheetSizing.fittedScrollHeight(
+      contentHeight: Double(contentHeight),
+      maxHeight: maxHeight.map(Double.init),
+      grabberHeight: ShareSheetSizing.grabberHeight
+    ).map(CGFloat.init)
   }
 
   var body: some View {
@@ -605,12 +608,16 @@ struct ShareSheetView: View {
       .frame(height: fittedScrollHeight)
     }
     .onPreferenceChange(ShareSheetContentHeightKey.self) { height in
-      guard height > 0, abs(height - contentHeight) > 0.5 else { return }
+      guard ShareSheetSizing.shouldUpdateHeight(current: Double(contentHeight), next: Double(height)) else {
+        return
+      }
       contentHeight = height
       onContentHeightChange?(height + Self.grabberHeight)
     }
     .background(sheetBackground.ignoresSafeArea())
     .oaAnimation(.snappy(duration: 0.2), value: model.phase)
+    .oaAnimation(.snappy(duration: 0.2), value: model.mode)
+    .oaAnimation(.snappy(duration: 0.2), value: model.editingDefaults)
   }
 
   private var grabber: some View {
