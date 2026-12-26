@@ -385,7 +385,9 @@ extension StudioAPITests {
     let api = try await client(transport)
     let alexOne = Author(kind: .user, id: "u-alex-1", name: "Alex")
     let alexTwo = Author(kind: .user, id: "u-alex-2", name: "Alex")
-    let design = Author(kind: .agent, name: "Design", product: "Codex")
+    // On agent comments, `author.id` is the human owner ID the agent acts for, never an agent key.
+    let design = Author(kind: .agent, id: "u-owner-leo", name: "Design", product: "Codex")
+    let unlistedAgent = Author(kind: .agent, id: "u-owner-leo", name: "Unlisted")
     let commentList = CommentList(threads: [
       CommentThread(
         id: "topic",
@@ -394,6 +396,7 @@ extension StudioAPITests {
           Comment(id: "c1", body: "First", author: alexOne, createdAt: "2026-12-26T00:00:00Z"),
           Comment(id: "c2", body: "Second", author: alexTwo, createdAt: "2026-12-26T00:01:00Z"),
           Comment(id: "c3", body: "Agent", author: design, createdAt: "2026-12-26T00:02:00Z"),
+          Comment(id: "c4", body: "Other", author: unlistedAgent, createdAt: "2026-12-26T00:03:00Z"),
         ],
         agents: [
           ThreadAgent(key: "role:design", name: "Design", product: "Codex", canRemove: true),
@@ -405,12 +408,17 @@ extension StudioAPITests {
     let reader = ReaderModel(artifactId: "a", title: "Test", version: 1, source: api)
     await reader.loadComments()
 
-    // Fallback mention targets deduplicate by userID / key, keeping both "Alex" members and using role:design.
+    // Fallback targets keep both "Alex" members and offer a single Design target with its verified key,
+    // never turning an agent comment's owner `author.id` into a mention key or user target.
     let targets = reader.mentionableTargets
     let alexTargets = targets.filter { $0.name == "Alex" }
     #expect(alexTargets.map(\.userID) == ["u-alex-1", "u-alex-2"])
+    let designTargets = targets.filter { $0.name == "Design" }
+    #expect(designTargets.count == 1)
+    #expect(designTargets.first?.key == "role:design")
+    #expect(!targets.contains(where: { $0.key == "u-owner-leo" || $0.userID == "u-owner-leo" || $0.name == "Unlisted" }))
     let selectedAlex = try #require(alexTargets.first { $0.userID == "u-alex-2" })
-    let designTarget = try #require(targets.first { $0.key == "role:design" })
+    let designTarget = try #require(designTargets.first)
 
     // Dictate, tap the second "Alex" and Design, then edit text around the committed mentions.
     var dictation = DictationState()
@@ -423,7 +431,7 @@ extension StudioAPITests {
     dictation.mention(designTarget, in: &draft)
     dictation.stop()
     draft.update(draft.text + " before noon")
-    #expect(draft.recipients.map(\.id) == ["role:design", "person:u-alex-2"])
+    #expect(draft.recipients.map(\.id) == ["person:u-alex-2", "role:design"])
 
     for _ in 0..<2 {
       transport.enqueue(.init(json: ["ok": true]))

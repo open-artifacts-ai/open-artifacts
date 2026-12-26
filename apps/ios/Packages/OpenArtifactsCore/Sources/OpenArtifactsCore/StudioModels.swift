@@ -990,12 +990,13 @@ public final class ReaderModel {
     return Array(seen.prefix(4))
   }
 
-  /// Authors and agents on this page's threads as mention targets, used as a
-  /// fallback when the workspace mention directory is unavailable. Deduplicates
-  /// by authoritative identity (`key` or `userID`), never by display name.
+  /// Verified agents (from `thread.agents` / `pageAgent`) and human authors on
+  /// this page's threads as mention targets, used as a fallback when the
+  /// workspace mention directory is unavailable. Never fabricates agent keys
+  /// from comment `author.id` (which is the owner's member ID on agent comments)
+  /// and deduplicates by authoritative identity (`key` or `userID`).
   public var mentionableTargets: [MentionTarget] {
     var seen = Set<String>()
-    var seenAgentNames = Set<String>()
     var targets: [MentionTarget] = []
     for t in threads {
       if let threadAgents = t.agents {
@@ -1010,39 +1011,20 @@ public final class ReaderModel {
             linked: agent.linked
           )
           if seen.insert(target.id).inserted {
-            seenAgentNames.insert(agent.name.lowercased())
             targets.append(target)
           }
         }
       }
-      for c in t.comments {
-        let target: MentionTarget?
-        if c.author.kind == .agent {
-          let explicitKey = c.author.id.flatMap { $0.isEmpty ? nil : $0 }
-          if explicitKey == nil && seenAgentNames.contains(c.author.name.lowercased()) {
-            target = nil
-          } else {
-            let agentKey = explicitKey ?? "agent:\(c.author.name.lowercased())"
-            target = MentionTarget(
-              name: c.author.name,
-              key: agentKey,
-              handle: c.author.handle,
-              product: c.author.product,
-              animal: c.author.animal
-            )
-          }
-        } else if c.author.me != true, let id = c.author.id, !id.isEmpty {
-          target = MentionTarget(name: c.author.name, userID: id, handle: c.author.handle)
-        } else {
-          target = nil
-        }
-        if let target, seen.insert(target.id).inserted {
-          if target.key != nil {
-            seenAgentNames.insert(target.name.lowercased())
-          }
+      for c in t.comments where c.author.kind != .agent && c.author.me != true {
+        guard let id = c.author.id, !id.isEmpty else { continue }
+        let target = MentionTarget(name: c.author.name, userID: id, handle: c.author.handle)
+        if seen.insert(target.id).inserted {
           targets.append(target)
         }
       }
+    }
+    if let pageAgent, let key = pageAgent.key, !key.isEmpty, seen.insert(pageAgent.id).inserted {
+      targets.append(pageAgent)
     }
     return Array(targets.prefix(4))
   }
