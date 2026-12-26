@@ -17,6 +17,7 @@ import {
   type HostedAiMeter,
   registerHostedAiMeter,
 } from "../src/ai/meter-types.js";
+import type { AiToolDefinition } from "../src/ai/workers-ai.js";
 import { app } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
@@ -549,6 +550,55 @@ describe.each([
     const inputs = await mention(who, await publish(who));
     expect(count(inputs)).toBe(inputs.length);
     expect(inputs[0]).toContain("untrusted_content");
+  });
+
+  it("describes only the operations offered with private Library history", async () => {
+    const who = await secretive();
+    const id = await publish(who);
+    const flags =
+      "mcp.instance_config=true,ai.tool_search=true,ai.guarded_authoring=true";
+    const inputs = await mention(who, id, `${ON},${flags}`);
+    for (const input of inputs) {
+      const { messages, tools } = JSON.parse(input);
+      const system = messages[0].content;
+      expect(system).toContain(SECRET);
+      expect(system).toContain("change only this page");
+      expect(system).not.toMatch(
+        /configuration tools|Use one Ask card|only for an Ask|search_tools/,
+      );
+      const defs = new Map(
+        (tools as AiToolDefinition[]).map(({ function: fn }) => [fn.name, fn]),
+      );
+      for (const name of [
+        "search_tools",
+        "call_tool",
+        "send_message",
+        "propose_instance_change",
+      ])
+        expect(defs.has(name)).toBe(false);
+      const comment = defs.get("add_comment");
+      expect(comment?.description).not.toContain("Ask card");
+      expect(comment?.parameters.required).toEqual(["id", "body"]);
+      expect(comment?.parameters.properties).not.toHaveProperty("ask");
+      expect(comment?.parameters.properties).not.toHaveProperty("mentions");
+      const revision = defs.get("publish_artifact");
+      expect(revision?.description).toContain("slides.json");
+      expect(revision?.parameters.required).toEqual(["id", "expectedVersion"]);
+      for (const key of ["visibility", "spaceId", "folderId"])
+        expect(revision?.parameters.properties).not.toHaveProperty(key);
+      expect(JSON.stringify(revision)).not.toMatch(
+        /omit to create|Create privately|Create a new page/,
+      );
+    }
+    // Ordinary turns in the same worker retain the full schema and discovery.
+    const ordinary = await mention(who, id, `${OFF},${flags}`);
+    for (const input of ordinary) {
+      expect(input).not.toContain(SECRET);
+      expect(input).toContain("find configuration tools with search_tools");
+      expect(input).toContain("Use one Ask card");
+      expect(input).toContain("post an Ask card");
+      expect(input).toContain("Create privately");
+    }
   });
 
   it("never gives it while the flag is off", async () => {

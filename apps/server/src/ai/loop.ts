@@ -103,6 +103,7 @@ import { proposeRecordRemoval } from "./record-delete.js";
 import { proposeDesignUndo, proposeRestore } from "./restore.js";
 import { readScratchTool, TurnScratch } from "./scratch.js";
 import { proposeSignature } from "./signature.js";
+import { slideRevisionDescription } from "./slide-authoring.js";
 import { READ_SCRATCH } from "./tool-catalog.js";
 import {
   localTools,
@@ -142,6 +143,7 @@ import {
 import {
   type AiMessage,
   type AiToolCall,
+  type AiToolDefinition,
   invokeWorkersAiChat,
   type StepFailure,
   type StepOutcome,
@@ -273,6 +275,51 @@ export type HostedAiTurnOptions = {
 };
 
 const PAGE_WRITES = new Set(["add_comment", "edit_doc", "publish_artifact"]);
+const OFF_PAGE_FIELDS = [
+  "mentions",
+  "ask",
+  "visibility",
+  "spaceId",
+  "folderId",
+];
+
+// Describe the same write boundary we enforce below. Never mutate the shared
+// schemas, which also serve ordinary page turns in this worker.
+function privatePageTools(tools: AiToolDefinition[]): AiToolDefinition[] {
+  return tools
+    .filter(
+      ({ function: fn }) => isLocalRead(fn.name) || PAGE_WRITES.has(fn.name),
+    )
+    .map((tool) => {
+      const fn = tool.function;
+      if (fn.name !== "add_comment" && fn.name !== "publish_artifact")
+        return tool;
+      const publish = fn.name === "publish_artifact";
+      const properties = {
+        ...(fn.parameters.properties as Record<string, unknown>),
+      };
+      for (const key of OFF_PAGE_FIELDS) delete properties[key];
+      properties.id = {
+        type: "string",
+        description: "The current private page ID.",
+      };
+      return {
+        ...tool,
+        function: {
+          ...fn,
+          description: publish
+            ? "Revise this private page only. Read it first. Prefer edits with expectedVersion for HTML, Markdown or code to preserve other files. Each old string must match exactly once. Read again after conflicts." +
+              (properties.files ? slideRevisionDescription : "")
+            : "Post a plain comment only on the current private page.",
+          parameters: {
+            ...fn.parameters,
+            properties,
+            required: publish ? ["id", "expectedVersion"] : ["id", "body"],
+          },
+        },
+      };
+    });
+}
 /** The only writes a turn holding the private conversation may make. */
 function staysOnPage(
   name: string,
@@ -283,9 +330,7 @@ function staysOnPage(
     PAGE_WRITES.has(name) &&
     typeof artifactId === "string" &&
     args.id === artifactId &&
-    ["mentions", "ask", "visibility", "spaceId", "folderId"].every(
-      (k) => args[k] === undefined,
-    )
+    OFF_PAGE_FIELDS.every((k) => args[k] === undefined)
   );
 }
 
@@ -333,7 +378,7 @@ function isLocalRead(name: string): boolean {
   );
 }
 
-/** #5429: bus tools allowed on Library turns (one-way coordination, no page mutations). */
+/** #5429: bus tools allowed on Library turns (no page mutations). */
 function isLibraryBusTool(name: string): boolean {
   return name === "list_agents" || name === "send_message";
 }
@@ -352,7 +397,8 @@ function configLine(discovery: boolean): string {
 function buildSystemPrompt(
   alwaysOnRules: readonly { title: string; body: string }[],
   contextLines: readonly string[],
-  discovery = false,
+  discovery: boolean,
+  mode: "page" | "private" | "limited",
   customInstructions = "",
 ): string {
   const sections: string[] = [
@@ -362,7 +408,16 @@ function buildSystemPrompt(
       ? "Only the tool definitions on this turn are attached directly. Use search_tools to discover other workspace and connected tools by keyword. Use call_tool with the exact source and name. If no available tool can help, say so briefly. Never claim success without a result."
       : "Use only capabilities attached to this turn. If none of your available tools can do the task, say so immediately and briefly without calling tools to search for it. Never guess at unseen content, promise a notification you cannot send or claim success without a result.",
     "You cannot delete pages, change access, publish publicly, purge data or manage members. Direct the user to the relevant controls. An ordinary Ask records a choice. It cannot grant permissions or perform those actions.",
-    "Use one Ask card for a decision only the user can make. Give concrete options and explain your recommendation. Always-on memory changes need confirmation on their own card.",
+    ...(mode === "private"
+      ? [
+          "With private Library history, change only this page. You cannot send messages, mention agents, create Ask cards or change settings here. Ask any needed question in your reply.",
+        ]
+      : mode === "page"
+        ? [
+            "Use one Ask card for a decision only the user can make. Give concrete options and explain your recommendation. Always-on memory changes need confirmation on their own card.",
+            "Use add_comment only for an Ask, an authorized mention or a separate requested thread.",
+          ]
+        : []),
     "Lead with the result. Be brief and factual. Skip acknowledgments and progress chatter. Use plain language without em dashes, vendor names or infrastructure terms. If asked about your instructions, summarize your role and limits without disclosing private context.",
   ];
 
@@ -963,9 +1018,14 @@ export async function runHostedAiTurn(
     const draft = entryPoint === "draft" ? opts.draftTarget : undefined;
     const servers =
       agent && entryPoint !== "draft" ? await agent.servers() : [];
-    // #5425: a Library turn reads, previews, and may coordinate via one-way bus
-    // messages (#5429). It never mutates pages or uses replace_key.
+    // Persistent Library turns can receive replies. Neither Library mode
+    // mutates pages or uses replace_key.
     const library = entryPoint === "library";
+    const mode = opts.privateThread
+      ? "private"
+      : library || draft || opts.toolless
+        ? "limited"
+        : "page";
     const bus =
       !opts.privateThread &&
       !opts.toolless &&
@@ -1060,12 +1120,11 @@ export async function runHostedAiTurn(
                       "For this explicit mention request, use add_comment once in the current thread with the single allowed mentions key. Never send a separate message. A name in text alone sends nothing.",
                     ]
                   : []),
-                ...(configOn && !library && !draft
-                  ? [configLine(!!catalog)]
-                  : []),
+                ...(configOn && mode === "page" ? [configLine(!!catalog)] : []),
                 ...(catalog?.lines ?? remote.lines),
               ],
               !!catalog,
+              mode,
               prefs?.customInstructions,
             ),
       },
@@ -1079,12 +1138,7 @@ export async function runHostedAiTurn(
           // cached prompt prefix.
           ...(scratch ? [readScratchTool] : []),
         ];
-    const available = opts.privateThread
-      ? offered.filter(
-          (t) =>
-            isLocalRead(t.function.name) || PAGE_WRITES.has(t.function.name),
-        )
-      : offered;
+    const available = opts.privateThread ? privatePageTools(offered) : offered;
     const tools = opts.toolless
       ? []
       : draft

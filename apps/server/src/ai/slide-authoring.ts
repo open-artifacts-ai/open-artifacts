@@ -46,10 +46,11 @@ export function slidesOn(flags: RuntimeFlags) {
 // when it needs to repair a malformed bundle. Never echo files or notes.
 export const slideBundleHint =
   'Use format slides, entry deck.html and files with up to 20 text strings. Omit content. Put HTML in files["deck.html"]. Include the entry and slides.json as a JSON string like {"schemaVersion":1,"assets":[],"slides":[{"id":"cover","title":"Intro","text":"","alt":[]}]}. Put private notes only in top-level presenterNotes keyed by slide ID.';
-export const slideDescription =
-  " " +
-  slideBundleHint +
-  " Create privately. For revisions preserve paths and slide IDs, omit title, description, visibility and unchanged notes. Clear a note with an empty string before removing its slide in a later revision.";
+const revisionHint =
+  " For revisions preserve paths and slide IDs, omit title, description, visibility and unchanged notes. Clear a note with an empty string before removing its slide in a later revision.";
+
+export const slideDescription = ` ${slideBundleHint} Create privately.${revisionHint}`;
+export const slideRevisionDescription = ` ${slideBundleHint}${revisionHint}`;
 
 // Only input validation before any write can invite a corrected submission.
 export class InvalidSlideBundle extends ApiError {
