@@ -1701,6 +1701,9 @@
     "GET /auth/dev-login": {
       "auth": "public"
     },
+    "GET /auth/invite": {
+      "auth": "public"
+    },
     "GET /auth/login": {
       "auth": "public"
     },
@@ -1717,6 +1720,9 @@
       "auth": "public"
     },
     "GET /auth/providers": {
+      "auth": "public"
+    },
+    "GET /auth/refused": {
       "auth": "public"
     },
     "GET /auth/reviewer": {
@@ -3061,6 +3067,10 @@
       "tier": "internal"
     },
     "auth.scoped_pats": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "auth.v10_screens": {
       "defaultEnabled": false,
       "tier": "internal"
     },

@@ -957,6 +957,10 @@ export const AUTH = {
    * the address comes from the browser's own cookie) and CodeVerify as usual.
    */
   codeLink: "/auth/code/link",
+  /** GET ?t= -> 200 InviteInfo for a signed invite-email token (#5958). 404 unless the token names a pending invite and `auth.v10_screens` is on. */
+  inviteInfo: "/auth/invite",
+  /** GET -> 200 RefusedAccount from this browser's own sealed cookie (#5958). 404 unless `auth.v10_screens` is on. */
+  refused: "/auth/refused",
   /** GET -> HTML sign-in form; POST -> sign-in for dedicated directory reviewer sandbox (#5661). 404 unless configured. */
   reviewerLogin: "/auth/reviewer",
   /** GET ?code=... -> 302 /: consumes a 60s single-use support impersonation handoff code and sets the read-only support session cookie (hosted only, gated on admin.support_access; cloud #1132). */

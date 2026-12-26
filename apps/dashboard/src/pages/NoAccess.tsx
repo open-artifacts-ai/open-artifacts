@@ -5,8 +5,10 @@ import { useAuthProviders } from "../api/auth";
 import { SIGN_IN_PAGE } from "../api/contract";
 import { useSignOut } from "../auth/signOut";
 import { useMe } from "../auth/useMe";
-import { useDocumentTitle } from "../layout/useDocumentTitle";
-import { QuietShell } from "./auth/AuthShell";
+import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
+import { Loading, QuietShell } from "./auth/AuthShell";
+import { NoAccessScreen } from "./auth/NoAccessScreen";
+import { useRefused } from "./auth/screens";
 
 export function NoAccess() {
   useDocumentTitle("No access");
@@ -14,6 +16,9 @@ export function NoAccess() {
   const me = useMe();
   const navigate = useNavigate();
   const providers = useAuthProviders();
+  const name = useInstanceName();
+  // #5958: null while `auth.v10_screens` is off, and the page stays as it was.
+  const refused = useRefused(true);
   // Hosted direct mode never lands here: every refusal is /sign-in?error=.
   const direct = providers.data?.mode === "direct";
   // For the footer: unknown until the server says.
@@ -27,6 +32,36 @@ export function NoAccess() {
     });
   }, [direct, navigate]);
   if (direct) return null;
+  if (refused.isLoading)
+    return (
+      <QuietShell hosted={hosted}>
+        <Loading />
+      </QuietShell>
+    );
+  if (refused.data) {
+    const email =
+      me.status === "authed" ? me.me.user.email : refused.data.email;
+    return (
+      <QuietShell hosted={hosted}>
+        <NoAccessScreen
+          name={name}
+          email={email}
+          action={
+            me.status === "authed" ? (
+              <button type="button" className="b pri" onClick={signOut}>
+                Try another account
+              </button>
+            ) : (
+              // Access keeps its own session: ask it to authenticate again.
+              <a className="b pri" href={`${AUTH.login}?reauth=1`}>
+                Try another account
+              </a>
+            )
+          }
+        />
+      </QuietShell>
+    );
+  }
   return (
     <QuietShell hosted={hosted}>
       <h1>You're logged in, but there's nothing here for you yet</h1>

@@ -50,6 +50,7 @@ import { seedWelcomeAfter } from "../http/seed-welcome.js";
 import { inviteAcceptAudit, signInAudit } from "../services/audit.js";
 import { directoryAllowsLinkedSignIn } from "../services/directory.js";
 import { codeEligibility, linkEligibility } from "../services/identity.js";
+import { pendingInvite, v10Screens } from "../services/invite-page.js";
 import { HOSTED_FIELDS, hostedFields } from "../services/members.js";
 import {
   readSeatLimit,
@@ -602,15 +603,24 @@ export function mountCodes(app: AppType): void {
     // their real invited address to confirm (#3087).
     const link =
       parsed.success && "link" in parsed.data ? await readLink(c) : null;
+    // { invite }: the address is the pending invite's, never the page's (#5958).
+    const invite =
+      parsed.success &&
+      "invite" in parsed.data &&
+      (await v10Screens(c.env, execCtx(c)))
+        ? await pendingInvite(c.env, parsed.data.invite)
+        : null;
     const email = !parsed.success
       ? null
-      : "link" in parsed.data
-        ? parsed.data.email !== undefined
-          ? link?.relay === true
-            ? normalizeEmail(parsed.data.email)
-            : null
-          : (link?.e ?? null)
-        : normalizeEmail(parsed.data.email);
+      : "invite" in parsed.data
+        ? (invite?.email ?? null)
+        : "link" in parsed.data
+          ? parsed.data.email !== undefined
+            ? link?.relay === true
+              ? normalizeEmail(parsed.data.email)
+              : null
+            : (link?.e ?? null)
+          : normalizeEmail(parsed.data.email);
     if (!parsed.success || !email)
       throw new ApiError("bad_request", "Invalid email", { field: "email" });
     const ip = clientIp(c);

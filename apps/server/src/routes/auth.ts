@@ -35,6 +35,7 @@ import { googleProvider } from "../auth/providers/google.js";
 import { microsoftProvider } from "../auth/providers/microsoft.js";
 import type { OidcProvider } from "../auth/providers/types.js";
 import { isFreshAuthTime } from "../auth/reauth.js";
+import { readRefused, refusedCookie } from "../auth/refused.js";
 import { reviewerLoginConfig } from "../auth/reviewer.js";
 import {
   clearSessionCookie,
@@ -55,6 +56,7 @@ import { seedWelcomeAfter } from "../http/seed-welcome.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { checkDirectorySignIn } from "../services/directory.js";
 import { admit } from "../services/identity.js";
+import { inviteInfo, v10Screens } from "../services/invite-page.js";
 import { endImpersonationSession } from "../services/support-access.js";
 import {
   getMismatchOwner,
@@ -99,7 +101,37 @@ const catchStage = (e: unknown) =>
     ? oidcStage(e.stage)
     : "failed";
 
+/** #5958: which account was refused, kept for the no-access page. */
+const keepRefused = async (
+  c: Context<AppEnv>,
+  email: string,
+  cookies: string[],
+): Promise<string[]> =>
+  (await v10Screens(c.env, execCtx(c)))
+    ? [...cookies, await refusedCookie(c.env, email)]
+    : cookies;
+
 export function mountAuth(app: AppType): void {
+  // #5958: the named invite page. The token is the only key; a 404 says
+  // nothing about why.
+  app.get(AUTH.inviteInfo, async (c) => {
+    const info = (await v10Screens(c.env, execCtx(c)))
+      ? await inviteInfo(c.env, c.req.query("t") ?? "")
+      : null;
+    if (!info) throw new ApiError("not_found", "Not found");
+    c.header("cache-control", "no-store");
+    return c.json(info);
+  });
+
+  // #5958: this browser's own refused account, for the no-access page.
+  app.get(AUTH.refused, async (c) => {
+    if (!(await v10Screens(c.env, execCtx(c))))
+      throw new ApiError("not_found", "Not found");
+    const email = await readRefused(c);
+    c.header("cache-control", "no-store");
+    return c.json(email ? { email } : {});
+  });
+
   app.get(AUTH.login, async (c) => {
     // Dedicated connector-directory review sandbox (#5661): direct un-parameterized
     // /auth/login (including /oauth/authorize redirects) to the reviewer form.
@@ -153,10 +185,12 @@ export function mountAuth(app: AppType): void {
     // A refused Access sign-in: in direct mode the SPA sign-in page with the
     // reason and `next` (like every other direct-mode refusal, #359; review
     // item 12); Access-only installs keep PAGES.noAccess.
-    const refuse = (next: string) =>
-      signInMode(authConfig(c.env)) === "direct"
-        ? toSignIn("no_access", next, clear, "access")
-        : redirect(PAGES.noAccess, clear);
+    const refuse = async (next: string, email: string) => {
+      const cookies = await keepRefused(c, email, clear);
+      return signInMode(authConfig(c.env)) === "direct"
+        ? toSignIn("no_access", next, cookies, "access")
+        : redirect(PAGES.noAccess, cookies);
+    };
     try {
       const { email, name, next, reauth } = await handleCallback(
         c.env,
@@ -170,7 +204,7 @@ export function mountAuth(app: AppType): void {
       if (!user) {
         logOidcFail("no_access");
         logAuth({ provider: "access", outcome: "refused", stage: "no_access" });
-        return refuse(next);
+        return refuse(next, email);
       }
       // The epoch must come from the row: a guest reactivated after #368,
       // or any user whose epoch a role change bumped, is otherwise issued a
@@ -179,7 +213,7 @@ export function mountAuth(app: AppType): void {
       if (!row || row.emailRecycled || row.user.email !== user.email) {
         logOidcFail("no_access");
         logAuth({ provider: "access", outcome: "refused", stage: "no_access" });
-        return refuse(next);
+        return refuse(next, email);
       }
       // #2632: a member's own Welcome, once (Access sign-in too); never throws.
       await seedWelcomeAfter(c, user);
@@ -302,7 +336,14 @@ export function mountAuth(app: AppType): void {
               [...clear, link],
             );
         }
-        return toSignIn(r.reason, id.next, clear, "google");
+        return toSignIn(
+          r.reason,
+          id.next,
+          r.reason === "no_access"
+            ? await keepRefused(c, id.email, clear)
+            : clear,
+          "google",
+        );
       }
       // #2287, #2632: every member's own Welcome, once; never throws.
       await seedWelcomeAfter(c, r.user);
@@ -567,7 +608,14 @@ function mountLinkOnlyProvider(
             [...clear, link ?? clearLink(c)],
           );
         }
-        return toSignIn(r.reason, verified.next, clear, id);
+        return toSignIn(
+          r.reason,
+          verified.next,
+          r.reason === "no_access"
+            ? await keepRefused(c, verified.email, clear)
+            : clear,
+          id,
+        );
       }
       // admit() has already checked the bound Workspace identity, customer_mismatch,
       // and session_epoch before touch().

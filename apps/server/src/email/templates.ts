@@ -217,7 +217,7 @@ export const setupLine = (origin: string) =>
  * guest can't publish, so theirs doesn't.
  */
 export function inviteEmail(
-  p: Common & SignIn & { guest: boolean },
+  p: Common & SignIn & { guest: boolean; inviteToken?: string },
 ): EmailContent {
   const { origin, values } = common(p);
   const member = !p.guest;
@@ -228,7 +228,12 @@ export function inviteEmail(
     "{{inviterName}} added you to {{instanceName}}",
     {
       ...values,
-      signInUrl: linkOn(origin, "/sign-in"),
+      signInUrl: linkOn(
+        origin,
+        p.inviteToken
+          ? `/sign-in?invite=${encodeURIComponent(p.inviteToken)}`
+          : "/sign-in",
+      ),
       signInLine: `There's no password to set up. ${signInSentence(p.signIn, values.recipientEmail, p)}`,
       signInPreheader: signInSentence(p.signIn, "this address", p),
       setupLine: line,

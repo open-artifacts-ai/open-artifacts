@@ -10,7 +10,7 @@ import {
 import { errorCopy } from "../api/errorCopy";
 import { safeNext } from "../auth/safeNext";
 import { useInstanceName } from "../layout/useDocumentTitle";
-import { InfoIcon } from "./auth/AuthShell";
+import { InfoIcon, MailIcon } from "./auth/AuthShell";
 import { requestLinkedCode } from "./codeLink";
 import { Turnstile, type TurnstileHandle } from "./Turnstile";
 
@@ -136,6 +136,8 @@ export function CodeSignIn({
   link,
   onStartOver,
   submitLabel,
+  invite,
+  secondary,
 }: {
   /** Already through `safeNext`. */
   next: string;
@@ -157,6 +159,10 @@ export function CodeSignIn({
   onStartOver?: () => void;
   /** The send button's words, when the page names them. */
   submitLabel?: string;
+  /** #5958: the invite link's token; the server holds the address, as for `link`. */
+  invite?: string;
+  /** The send button sits under another main action (mail icon, not dark). */
+  secondary?: boolean;
 }) {
   const instance = useInstanceName();
   const [pending, setPending] = useState<Pending | null>(null);
@@ -237,13 +243,19 @@ export function CodeSignIn({
       ...(token ? { turnstileToken: token } : {}),
     };
     try {
-      const res = link
-        ? await requestLinkedCode({
+      const res = invite
+        ? await requestCode({
+            invite,
             next: body.next ?? "/",
-            ...(link.relay ? { email: address } : {}),
             ...(token ? { turnstileToken: token } : {}),
           })
-        : await requestCode(body);
+        : link
+          ? await requestLinkedCode({
+              next: body.next ?? "/",
+              ...(link.relay ? { email: address } : {}),
+              ...(token ? { turnstileToken: token } : {}),
+            })
+          : await requestCode(body);
       spendToken();
       setPending({
         email: address,
@@ -472,14 +484,15 @@ export function CodeSignIn({
   }
 
   const sendButton = (label: string) => (
-    <div className="stack">
+    <div className={secondary ? "stack next" : "stack"}>
       <button
         type="submit"
-        className={busy ? "b pri busy" : "b pri"}
+        className={`b ${secondary ? "sec" : "pri"}${busy ? " busy" : ""}`}
         disabled={busy || held}
         aria-describedby={notice ? HELD_ID : undefined}
       >
         {busy && <span className="spin" aria-hidden="true" />}
+        {secondary && !busy && <MailIcon />}
         <span>{label}</span>
       </button>
     </div>
@@ -488,7 +501,7 @@ export function CodeSignIn({
   // #2590 G2: the address is the server's; show it, send for it.
   // Apple "Hide my email" (`link.relay`) falls through to the email input form
   // below so the user can enter their real invited email address (#3087).
-  if (link && !link.relay)
+  if (invite || (link && !link.relay))
     return (
       <form
         onSubmit={(e) => {

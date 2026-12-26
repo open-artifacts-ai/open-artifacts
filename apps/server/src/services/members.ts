@@ -31,6 +31,7 @@ import {
 import { assistant } from "../ai/assistant-stub.js";
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
+import { signInviteLink } from "../auth/invite-link.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
 import {
   billingContactId,
@@ -85,6 +86,7 @@ import {
 import { wipeUserBus } from "./bus.js";
 import { type RecycledAddress, sameGoogleHolderSql } from "./email-move.js";
 import { revokeUserGithubFollows } from "./github.js";
+import { v10Screens } from "./invite-page.js";
 import { memberIndexReady } from "./member-index.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
 import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "./outside.js";
@@ -510,12 +512,18 @@ async function invited(
   if (cooledDown && emailEnabled(env)) {
     const instance = (await getSettings(env).catch(() => DEFAULT_SETTINGS))
       .name;
+    // #5958: the link names the invite, so the page can name the inviter.
+    const inviteToken =
+      (await v10Screens(env)) && env.SESSION_SECRET
+        ? await signInviteLink(env, row.id)
+        : undefined;
     emailed = await sendEmail(
       env,
       inviter.id,
       email,
       () =>
         inviteEmail({
+          inviteToken,
           hosted: env.HOSTED === "1",
           inviter: senderName(inviter),
           instance,

@@ -1,4 +1,4 @@
-import { AUTH } from "@oa/shared";
+import { AUTH, type InviteInfo } from "@oa/shared";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { useAuthProviders } from "../api/auth";
@@ -21,6 +21,8 @@ import {
   QuietShell,
   SplitShell,
 } from "./auth/AuthShell";
+import { NoAccessScreen } from "./auth/NoAccessScreen";
+import { useInvite, useRefused } from "./auth/screens";
 import { CodeSignIn } from "./CodeSignIn";
 import { useCodeLink } from "./codeLink";
 
@@ -620,6 +622,73 @@ function HostedSignIn({
 }
 
 /**
+ * A named invite (#5958, dq3Yp4PywsnN2wrB v8): the providers that admit the
+ * invited address, out of those this instance offers. Once a code is pending
+ * the code step has the whole tile.
+ */
+function Invited({
+  invite,
+  token,
+  providers,
+  next,
+}: {
+  invite: Extract<InviteInfo, { status: "active" }>;
+  token: string;
+  providers: AuthProviders;
+  next: string;
+}) {
+  const [step, setStep] = useState<"email" | "code">("email");
+  const onStep = useCallback((s: "email" | "code") => setStep(s), []);
+  const google = providers.providers.find(
+    (p): p is Extract<typeof p, { id: "google" }> =>
+      p.id === "google" &&
+      safeNext(p.start) === p.start &&
+      invite.methods.includes("google"),
+  );
+  const email = providers.providers.find(
+    (p): p is Extract<typeof p, { id: "email" }> =>
+      p.id === "email" && invite.methods.includes("email"),
+  );
+  return (
+    <>
+      {step === "email" && (
+        <>
+          <h1>
+            {invite.inviter} invited you to {invite.workspace}
+          </h1>
+          <p className="lead">
+            Join the pages, decisions and notes {invite.workspace} shares with
+            its agents.
+          </p>
+          {google && (
+            <div className="stack">
+              <a className="b pri" href={startHref(google.start, next)}>
+                <ProviderGlyph provider="google" />
+                <span>Join with Google</span>
+              </a>
+            </div>
+          )}
+        </>
+      )}
+      {email && (
+        <CodeSignIn
+          next={next}
+          turnstileSiteKey={email.turnstileSiteKey}
+          onStep={onStep}
+          invite={token}
+          secondary={google !== undefined}
+        />
+      )}
+      {step === "email" && (
+        <p className="fine">
+          Use <b>{invite.maskedEmail}</b>, the address this invite was sent to.
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
  * `/sign-in`. `error` is a refused redirect sign-in: it is parsed against the
  * known list (an unknown value shows the "failed" copy and is never rendered).
  * `next` is where the person was going and only travels through `safeNext`.
@@ -632,7 +701,10 @@ export function SignIn({
   link,
   relay,
   dead,
+  invite,
 }: {
+  /** #5958: ?invite=, the signed token from an invite email. */
+  invite?: string;
   /** #3029: ?dead=1, the dashboard had no route for the address asked. */
   dead?: boolean;
   error?: string;
@@ -657,6 +729,10 @@ export function SignIn({
   const deadLink = dead === true && !next;
   const name = useInstanceName();
   const to = safeNext(next);
+  // #2590 G2 (b): a share link's refused Google account keeps its code option.
+  const shareRefusal = via === "google" && isPageLink(to);
+  const invited = useInvite(shownError === null ? invite : undefined);
+  const refused = useRefused(shownError === "no_access" && !shareRefusal);
   const access = (hosted: boolean) => (
     <SplitShell hosted={hosted}>
       <AccessSignIn error={error} next={to} deadLink={deadLink} />
@@ -703,6 +779,51 @@ export function SignIn({
         <Stopped
           title="This invite has expired"
           lead={`Ask whoever invited you to ${name} to send a new one.`}
+          next={to}
+        />
+      </SplitShell>
+    );
+  if (invited.isLoading || refused.isLoading)
+    return (
+      <SplitShell hosted={hosted}>
+        <Loading />
+      </SplitShell>
+    );
+  if (shownError === "no_access" && !shareRefusal && refused.data)
+    return (
+      <QuietShell hosted={hosted}>
+        <NoAccessScreen
+          name={name}
+          email={refused.data.email}
+          action={
+            <Link
+              to={SIGN_IN_PAGE as string}
+              search={{ next: to }}
+              className="b pri"
+            >
+              Try another account
+            </Link>
+          }
+        />
+      </QuietShell>
+    );
+  if (invite !== undefined && invited.data?.status === "active")
+    return (
+      <SplitShell hosted={hosted}>
+        <Invited
+          invite={invited.data}
+          token={invite}
+          providers={data}
+          next={to}
+        />
+      </SplitShell>
+    );
+  if (invite !== undefined && invited.data?.status === "expired")
+    return (
+      <SplitShell hosted={hosted}>
+        <Stopped
+          title="This invite has expired"
+          lead={`Ask whoever invited you to ${invited.data.workspace} to send a new one.`}
           next={to}
         />
       </SplitShell>
