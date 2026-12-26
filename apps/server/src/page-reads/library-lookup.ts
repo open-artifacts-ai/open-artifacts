@@ -30,9 +30,13 @@ import {
   sanitizeTimingLog,
 } from "../services/library-search-adapters.js";
 import {
+  clearLocalVectorCacheForTests,
+  decodeHexVector,
+  getCachedLocalVector,
   LIBRARY_MAX_PAGES,
   libraryRanking,
   RANKED_SLOT,
+  setCachedLocalVector,
 } from "../services/library-vectors.js";
 import type { SearchProjection } from "../services/search.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
@@ -88,8 +92,44 @@ type Candidate = {
   page: string;
 };
 
+type CandidateId = {
+  id: string;
+  page: string;
+};
+
 /** How many candidates one D1 read brings to the Worker. */
 const CANDIDATE_PAGE = 2000;
+/** Max missing vector IDs hydrated per D1 statement on a cold/partial cache miss. */
+const VECTOR_FETCH_CHUNK = 2000;
+
+/**
+ * Ranked live-ACL resolve projection for D1 (#5706): joins ALL score-qualified
+ * vector IDs in descending semantic rank order (`json_each.key`) against
+ * `library_search_state` inside the request's own live-ACL search SELECT,
+ * ordered by semantic rank and capped at `LIBRARY_WINDOW` in one D1 round-trip.
+ * Even bulk mid-embed revocations (e.g. a whole folder) never crowd out
+ * readable runner-ups, and D1 never hydrates more than `LIBRARY_WINDOW` rows.
+ */
+const rankedMatchedProjection = (vectorIds: string[]): SearchProjection => ({
+  table: sql`(select ls.artifact_id as artifact_id, cast(je.key as integer) as rank
+    from json_each(${JSON.stringify(vectorIds)}) je
+    join library_search_state ls on ls.active_id = je.value
+    where ls.indexed_seq = ls.source_seq
+      and not exists (select 1 from library_search_changes lc where lc.artifact_id = ls.artifact_id)) mr`,
+  on: sql`mr.artifact_id = ${artifacts.id}`,
+  order: sql`mr.rank`,
+});
+
+/**
+ * Self-hosted D1 single-tenant path only: hosted WorkspaceDbDO (`rankedRead`)
+ * already scores in-process at 0ms transfer, and `HOSTED === "1"` disables
+ * isolate caching completely so shared multi-tenant isolates hold zero
+ * cross-install vector state.
+ */
+const useIsolateVectorCache = (env: Env): boolean =>
+  !(env.DB as RankingDatabase).rankedRead && env.HOSTED !== "1";
+
+export { clearLocalVectorCacheForTests };
 
 /**
  * Pages with a vector of this encoder that matchedPagesSql would serve, on
@@ -123,6 +163,18 @@ const candidateProjection = (ranked: boolean): SearchProjection => ({
   order: sql`ls.artifact_id`,
 });
 
+const candidateIdProjection = (): SearchProjection => ({
+  // Lightweight ACL-filtered candidate IDs for the self-hosted D1 isolate
+  // vector cache (#5706): ~40 KB instead of ~4.1 MB of hex(ls.vector).
+  columns: {
+    id: sql`ls.active_id`.as("vector_id"),
+    page: sql`ls.artifact_id`.as("page_id"),
+  } as never,
+  table: sql`library_search_state ls`,
+  on: sql`ls.artifact_id = ${artifacts.id}`,
+  order: sql`ls.artifact_id`,
+});
+
 const candidateRows = <T>(
   rows: Rows<T>,
   adapter: LibraryEncoderAdapter,
@@ -144,87 +196,319 @@ const candidateRows = <T>(
     );
 };
 
-type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
-
-/** Handle for an in-flight read-only D1 candidate vector prefetch (#5706). */
-export type CandidatePrefetch = {
-  /** Consume the first D1 candidate batch (up to CANDIDATE_PAGE rows). */
-  consume: () => Promise<Candidate[]>;
-  /** Wall-clock ms spent fetching D1 candidates so far (including in-flight batches). */
-  elapsedMs: (now?: number) => number;
-  /** Track elapsed ms for a subsequent batch beyond CANDIDATE_PAGE (even if interrupted mid-flight). */
-  beginBatch: () => () => void;
+const candidateIdRows = <T>(rows: Rows<T>, adapter: LibraryEncoderAdapter) => {
+  const rankable = rankablePagesSql(adapter);
+  const projection = candidateIdProjection();
+  return (limit: number, after?: string) =>
+    rows(
+      null,
+      0,
+      limit - 1,
+      after === undefined
+        ? rankable
+        : and(rankable, sql`ls.artifact_id > ${after}`),
+      undefined,
+      projection,
+    );
 };
 
 /**
- * Start reading the first page of D1 candidate vectors concurrently with
- * query embedding after quota reservation succeeds (#5706). Returns null on
+ * Split candidate IDs into cache hits (pinned in a per-batch map so concurrent
+ * LRU eviction during `embed` cannot drop a match) and cache misses to fetch.
+ */
+function partitionCachedVectors(
+  ids: readonly CandidateId[],
+  adapter: LibraryEncoderAdapter,
+): { vectors: Map<string, Float32Array>; missing: string[] } {
+  const vectors = new Map<string, Float32Array>();
+  const missing: string[] = [];
+  const seenMissing = new Set<string>();
+  for (const r of ids) {
+    if (!r.id?.startsWith(adapter.vectorPrefix)) continue;
+    if (vectors.has(r.id) || seenMissing.has(r.id)) continue;
+    const hit = getCachedLocalVector(
+      adapter.generation,
+      r.id,
+      adapter.dimensions,
+    );
+    if (hit !== undefined) {
+      vectors.set(r.id, hit);
+    } else {
+      seenMissing.add(r.id);
+      missing.push(r.id);
+    }
+  }
+  return { vectors, missing };
+}
+
+/**
+ * Fetch only cache-missing immutable vectors by `active_id` (unique index
+ * lookup), decode each into a unit-length Float32Array, populate BOTH the
+ * bounded isolate LRU cache and the caller's per-batch `target` map.
+ */
+async function fetchMissingVectors(
+  env: Env,
+  adapter: LibraryEncoderAdapter,
+  missingIds: readonly string[],
+  target: Map<string, Float32Array> = new Map(),
+): Promise<Map<string, Float32Array>> {
+  if (!missingIds.length) return target;
+  for (let i = 0; i < missingIds.length; i += VECTOR_FETCH_CHUNK) {
+    const chunk = missingIds.slice(i, i + VECTOR_FETCH_CHUNK);
+    const { results } = await env.DB.prepare(
+      `select ls.active_id as id, hex(ls.vector) as vector
+         from library_search_state ls
+        where ls.active_id in (select value from json_each(?1))
+          and ls.vector_model = ?2
+          and ls.vector_dims = ?3
+          and ls.vector is not null`,
+    )
+      .bind(JSON.stringify(chunk), adapter.generation, adapter.dimensions)
+      .all<{ id: string; vector: string | null }>();
+    for (const r of results) {
+      if (typeof r.vector !== "string") continue;
+      const decoded = decodeHexVector(r.vector, adapter.dimensions);
+      if (!decoded) continue;
+      setCachedLocalVector(adapter.generation, r.id, decoded);
+      target.set(r.id, decoded);
+    }
+  }
+  return target;
+}
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+type CachedBatchResult = {
+  ids: CandidateId[];
+  /** Per-batch snapshot of both cache hits and fetched misses (immune to concurrent LRU eviction). */
+  vectors: Map<string, Float32Array>;
+};
+
+/** Handle for an in-flight read-only D1 candidate prefetch (#5706). */
+export type CandidatePrefetch =
+  | {
+      readonly mode: "cached";
+      /** Called ONLY after reserveLibraryQuery succeeds; hydrates missing vectors for batch 1. */
+      warmVectors: () => void;
+      /** Consume batch 1 (ACL-filtered IDs + any vectors fetched on cold/partial miss). */
+      consumeCached: () => Promise<CachedBatchResult>;
+      /** Wall-clock ms spent on D1 candidate I/O (ACL IDs + missing-vector fetches). */
+      elapsedMs: (now?: number) => number;
+      /** Track elapsed ms for subsequent batches beyond CANDIDATE_PAGE. */
+      beginBatch: () => () => void;
+    }
+  | {
+      readonly mode: "direct";
+      /** Called ONLY after reserveLibraryQuery succeeds; starts direct hex(ls.vector) prefetch. */
+      warmVectors: () => void;
+      /** Consume the first direct D1 candidate batch (up to CANDIDATE_PAGE rows). */
+      consumeDirect: () => Promise<Candidate[]>;
+      /** Wall-clock ms spent fetching D1 candidates so far (including in-flight batches). */
+      elapsedMs: (now?: number) => number;
+      /** Track elapsed ms for subsequent batches beyond CANDIDATE_PAGE. */
+      beginBatch: () => () => void;
+    };
+
+/**
+ * Prepare D1 candidate prefetching for local ranking (#5706). Returns null on
  * hosted WorkspaceDbDO (`rankedRead` present), which ranks and resolves in one
  * RPC.
  *
- * Read-only, uses the caller's exact search SELECT (all ACLs and filters),
- * incurs zero Workers AI cost, and settles into a non-rejecting envelope so
- * failed or timed-out searches never leak an unhandled rejection.
+ * - Self-hosted D1 (`!rankedRead && env.HOSTED !== "1"`): starts reading ONLY
+ *   lightweight ACL-filtered `(active_id, artifact_id)` rows (~40 KB, zero
+ *   vector BLOBs, zero AI spend) concurrently with `reserveLibraryQuery`. Once
+ *   quota reservation succeeds, `warmVectors()` checks the isolate's immutable
+ *   `(generation, active_id) -> Float32Array` LRU cache and fetches ONLY
+ *   missing vectors concurrently with `embedWithAdapter` (and attaches cold
+ *   warm-up to `ctx?.waitUntil` so a 1st-search timeout still warms the cache).
+ * - Hosted without `rankedRead` (`env.HOSTED === "1"`): never reads or writes
+ *   the isolate cache, and defers direct `hex(ls.vector)` prefetch until
+ *   `warmVectors()` after quota reservation succeeds.
  */
 export function prefetchLocalCandidates<T>(
   env: Env,
   rows: Rows<T>,
   adapter: LibraryEncoderAdapter,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): CandidatePrefetch | null {
   if ((env.DB as RankingDatabase).rankedRead) return null;
-  const candidates = candidateRows(rows, adapter, false);
   const batchSize = Math.min(CANDIDATE_PAGE, LIBRARY_MAX_PAGES);
-  const startedAt = Date.now();
-  let settledAt: number | null = null;
   let extraCompletedMs = 0;
   let activeBatchStartedAt: number | null = null;
-  // Always resolves to a Settled envelope so unconsumed failures never reject
-  // unhandled, while consume() rethrows the original error when awaited.
-  const settled = new Promise<Settled<Candidate[]>>((resolve) => {
-    try {
-      // Invoke .then() synchronously so Drizzle dispatches the D1 query
-      // immediately alongside embedWithAdapter rather than waiting a tick.
-      const query = candidates(batchSize) as unknown as PromiseLike<
-        Candidate[]
-      >;
-      query.then(
-        (value) => {
-          settledAt = Date.now();
-          resolve({ ok: true, value });
-        },
-        (error) => {
-          settledAt = Date.now();
+  const beginBatch = () => {
+    const batchStart = Date.now();
+    activeBatchStartedAt = batchStart;
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      extraCompletedMs += Math.max(0, Date.now() - batchStart);
+      if (activeBatchStartedAt === batchStart) activeBatchStartedAt = null;
+    };
+  };
+
+  if (useIsolateVectorCache(env)) {
+    const idCandidates = candidateIdRows(rows, adapter);
+    const aclStartedAt = Date.now();
+    let aclSettledAt: number | null = null;
+    let aclResult: Settled<CandidateId[]> | null = null;
+    let warmupStartedAt: number | null = null;
+    let warmupSettledAt: number | null = null;
+    let warmupPromise: Promise<Settled<CachedBatchResult>> | null = null;
+
+    // Always resolves to a Settled envelope so failed or timed-out searches
+    // never leak an unhandled rejection.
+    const aclSettled = new Promise<Settled<CandidateId[]>>((resolve) => {
+      try {
+        const query = idCandidates(batchSize) as unknown as PromiseLike<
+          CandidateId[]
+        >;
+        query.then(
+          (value) => {
+            aclSettledAt = Date.now();
+            aclResult = { ok: true, value };
+            resolve(aclResult);
+          },
+          (error) => {
+            aclSettledAt = Date.now();
+            aclResult = { ok: false, error };
+            resolve(aclResult);
+          },
+        );
+      } catch (error) {
+        aclSettledAt = Date.now();
+        aclResult = { ok: false, error };
+        resolve(aclResult);
+      }
+    });
+
+    const startFetchForIds = (
+      ids: CandidateId[],
+    ): { promise: Promise<Settled<CachedBatchResult>>; fetched: boolean } => {
+      const { vectors, missing } = partitionCachedVectors(ids, adapter);
+      if (!missing.length) {
+        return {
+          promise: Promise.resolve({
+            ok: true,
+            value: { ids, vectors },
+          }),
+          fetched: false,
+        };
+      }
+      warmupStartedAt = Date.now();
+      const promise = new Promise<Settled<CachedBatchResult>>((resolve) => {
+        try {
+          fetchMissingVectors(env, adapter, missing, vectors).then(
+            (populated) => {
+              warmupSettledAt = Date.now();
+              resolve({ ok: true, value: { ids, vectors: populated } });
+            },
+            (error) => {
+              warmupSettledAt = Date.now();
+              resolve({ ok: false, error });
+            },
+          );
+        } catch (error) {
+          warmupSettledAt = Date.now();
           resolve({ ok: false, error });
-        },
+        }
+      });
+      return { promise, fetched: true };
+    };
+
+    const warmVectors = () => {
+      if (warmupPromise) return;
+      if (aclResult !== null) {
+        if (!aclResult.ok) {
+          warmupPromise = Promise.resolve(aclResult);
+          return;
+        }
+        const { promise, fetched } = startFetchForIds(aclResult.value);
+        warmupPromise = promise;
+        if (fetched) ctx?.waitUntil(promise);
+        return;
+      }
+      const pending = aclSettled.then((res) =>
+        res.ok ? startFetchForIds(res.value).promise : res,
       );
-    } catch (error) {
-      settledAt = Date.now();
-      resolve({ ok: false, error });
-    }
-  });
+      warmupPromise = pending;
+      // Keeps cold-isolate vector warm-up alive past the 350ms search deadline
+      // so the next search hits a warm cache. `pending` never rejects.
+      ctx?.waitUntil(pending);
+    };
+
+    return {
+      mode: "cached",
+      warmVectors,
+      consumeCached: async () => {
+        if (!warmupPromise) warmVectors();
+        const res = await (warmupPromise as Promise<
+          Settled<CachedBatchResult>
+        >);
+        if (!res.ok) throw res.error;
+        return res.value;
+      },
+      elapsedMs: (now = Date.now()) =>
+        Math.max(0, (aclSettledAt ?? now) - aclStartedAt) +
+        (warmupStartedAt === null
+          ? 0
+          : Math.max(0, (warmupSettledAt ?? now) - warmupStartedAt)) +
+        extraCompletedMs +
+        (activeBatchStartedAt === null
+          ? 0
+          : Math.max(0, now - activeBatchStartedAt)),
+      beginBatch,
+    };
+  }
+
+  // Hosted D1 fallback (env.HOSTED === "1" without rankedRead): zero isolate
+  // cache usage, direct hex(ls.vector) prefetch started only after reserve.
+  const candidates = candidateRows(rows, adapter, false);
+  let startedAt: number | null = null;
+  let settledAt: number | null = null;
+  let settled: Promise<Settled<Candidate[]>> | null = null;
+
+  const warmVectors = () => {
+    if (settled) return;
+    startedAt = Date.now();
+    settled = new Promise<Settled<Candidate[]>>((resolve) => {
+      try {
+        const query = candidates(batchSize) as unknown as PromiseLike<
+          Candidate[]
+        >;
+        query.then(
+          (value) => {
+            settledAt = Date.now();
+            resolve({ ok: true, value });
+          },
+          (error) => {
+            settledAt = Date.now();
+            resolve({ ok: false, error });
+          },
+        );
+      } catch (error) {
+        settledAt = Date.now();
+        resolve({ ok: false, error });
+      }
+    });
+  };
+
   return {
-    consume: async () => {
-      const res = await settled;
+    mode: "direct",
+    warmVectors,
+    consumeDirect: async () => {
+      if (!settled) warmVectors();
+      const res = await (settled as Promise<Settled<Candidate[]>>);
       if (!res.ok) throw res.error;
       return res.value;
     },
     elapsedMs: (now = Date.now()) =>
-      Math.max(0, (settledAt ?? now) - startedAt) +
+      (startedAt === null ? 0 : Math.max(0, (settledAt ?? now) - startedAt)) +
       extraCompletedMs +
       (activeBatchStartedAt === null
         ? 0
         : Math.max(0, now - activeBatchStartedAt)),
-    beginBatch: () => {
-      const batchStart = Date.now();
-      activeBatchStartedAt = batchStart;
-      let finished = false;
-      return () => {
-        if (finished) return;
-        finished = true;
-        extraCompletedMs += Math.max(0, Date.now() - batchStart);
-        if (activeBatchStartedAt === batchStart) activeBatchStartedAt = null;
-      };
-    },
+    beginBatch,
   };
 }
 
@@ -296,14 +580,79 @@ export async function localMatches<T extends { vector: string | null }>(
     return ordered(found, ids);
   }
 
-  const ranking = libraryRanking(spec);
+  // Keep all score-qualified candidates on D1 so live ACL filtering in
+  // `rankedMatchedProjection` resolves the top LIBRARY_WINDOW readable hits
+  // in one D1 round-trip without mid-embed revocations crowding out runner-ups.
+  const d1Spec = { ...spec, topK: LIBRARY_MAX_PAGES };
+  const resolveRanked = async (matchedIds: string[]): Promise<T[]> => {
+    if (!matchedIds.length) return [];
+    opts?.onResolve?.();
+    const resolved = await rows(
+      null,
+      0,
+      LIBRARY_WINDOW,
+      notSealedPageSql(),
+      undefined,
+      rankedMatchedProjection(matchedIds),
+    );
+    return ordered(resolved, matchedIds).slice(0, LIBRARY_WINDOW);
+  };
+
+  if (useIsolateVectorCache(env)) {
+    const idCandidates = candidateIdRows(rows, adapter);
+    const ranking = libraryRanking(d1Spec);
+    let after: string | undefined;
+    for (let scanned = 0; scanned < LIBRARY_MAX_PAGES; ) {
+      if (shouldAbort?.()) return [];
+      const batchSize = Math.min(CANDIDATE_PAGE, LIBRARY_MAX_PAGES - scanned);
+      let ids: CandidateId[];
+      let vectors: Map<string, Float32Array>;
+      if (scanned === 0 && opts?.prefetch?.mode === "cached") {
+        const batch1 = await opts.prefetch.consumeCached();
+        ids = batch1.ids;
+        vectors = batch1.vectors;
+      } else {
+        const endBatch = opts?.prefetch?.beginBatch();
+        try {
+          ids = (await idCandidates(
+            batchSize,
+            after,
+          )) as unknown as CandidateId[];
+          if (shouldAbort?.()) return [];
+          const { vectors: batchVectors, missing } = partitionCachedVectors(
+            ids,
+            adapter,
+          );
+          vectors = missing.length
+            ? await fetchMissingVectors(env, adapter, missing, batchVectors)
+            : batchVectors;
+        } finally {
+          endBatch?.();
+        }
+      }
+      if (shouldAbort?.()) return [];
+      for (const r of ids) {
+        const vec = vectors.get(r.id);
+        if (!vec) continue;
+        ranking.add(r.id, vec, adapter.generation, adapter.dimensions);
+      }
+      scanned += ids.length;
+      if (ids.length < batchSize) break;
+      after = ids[ids.length - 1]?.page;
+      if (!after) break;
+    }
+    if (shouldAbort?.()) return [];
+    return resolveRanked(ranking.result());
+  }
+
+  const ranking = libraryRanking(d1Spec);
   let after: string | undefined;
   for (let scanned = 0; scanned < LIBRARY_MAX_PAGES; ) {
     if (shouldAbort?.()) return [];
     const batchSize = Math.min(CANDIDATE_PAGE, LIBRARY_MAX_PAGES - scanned);
     let found: Candidate[];
-    if (scanned === 0 && opts?.prefetch) {
-      found = await opts.prefetch.consume();
+    if (scanned === 0 && opts?.prefetch?.mode === "direct") {
+      found = await opts.prefetch.consumeDirect();
     } else {
       const endBatch = opts?.prefetch?.beginBatch();
       try {
@@ -319,10 +668,7 @@ export async function localMatches<T extends { vector: string | null }>(
     after = found[found.length - 1]?.page as string;
   }
   if (shouldAbort?.()) return [];
-  const ids = ranking.result();
-  if (!ids.length) return [];
-  opts?.onResolve?.();
-  return ordered(await rows(null, 0, ids.length, matchedPagesSql(ids)), ids);
+  return resolveRanked(ranking.result());
 }
 
 /** Optional overrides used solely by the staging 4-path benchmark (#5706). */
@@ -413,14 +759,18 @@ export async function semanticPages<T extends { vector: string | null }>(
   const floor = minScore === null ? Number.NEGATIVE_INFINITY : minScore;
   const prefetchRef: { current: CandidatePrefetch | null } = { current: null };
   const run = async () => {
+    // On self-hosted D1 (`mode: "cached"`), overlaps the lightweight read-only
+    // ACL ID query (~40 KB, zero vector BLOBs, zero AI spend) with quota
+    // reservation. On hosted DO (null) or `HOSTED=1` (`mode: "direct"`), does
+    // zero candidate DB work before quota reservation succeeds.
+    prefetchRef.current = opts?.prefetchLocal?.(adapter) ?? null;
     if (!opts?.skipReserve) {
       await reserveLibraryQuery(env, userId, start);
     }
     next("embed");
-    // Only prefetch D1 candidate vectors after quota reservation succeeds so
-    // paused/over-quota searches do zero vector scans and never delay keyword
-    // fallback. Runs concurrently with embedWithAdapter.
-    prefetchRef.current = opts?.prefetchLocal?.(adapter) ?? null;
+    // Only hydrate missing vectors (or start direct hex vector prefetch on
+    // HOSTED=1) after quota reservation succeeds, concurrently with embed.
+    prefetchRef.current?.warmVectors();
     const vector = hasPrecomputed
       ? Array.from(
           normalizeFloat32(

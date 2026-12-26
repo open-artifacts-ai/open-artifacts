@@ -124,6 +124,8 @@ const READS: Record<string, string> = {
     "reports (#5246): selects Hosted vs Self-hosted display label on @Assistant comment author subtitles",
   "services/comments.ts: find":
     "reports (#5246): selects Hosted vs Self-hosted display label when resolving @Assistant mentions",
+  "page-reads/library-lookup.ts: useIsolateVectorCache":
+    "fail closed (#5706): disables the self-hosted D1 in-isolate vector cache on hosted multi-tenant isolates so shared workers hold zero cross-install vector state",
   "page-reads/page-publisher.ts: hostedAiPageAgent":
     "reports (#5424): selects Hosted vs Self-hosted display label when resolving @Assistant as linked or default page agent",
   "auth/route-policy.ts: (anonymous)":

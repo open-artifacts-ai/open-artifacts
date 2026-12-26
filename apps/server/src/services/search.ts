@@ -573,8 +573,8 @@ export function pickSnippet(body: string, desc: string, title: string): string {
  * search would return: same joins, same WHERE. Only without words.
  */
 export type SearchProjection = {
-  /** Typed `never` so the SELECT keeps the hit's row type; the caller casts. */
-  columns: never;
+  /** Typed `never` so the SELECT keeps the hit's row type; the caller casts. Omit to keep normal search hit columns while using the projection's join and order. */
+  columns?: never;
   table: SQL;
   on: SQL;
   order: SQL;
@@ -723,6 +723,8 @@ export async function search(
     excludeMemory?: boolean;
     /** The connection's credential, read again before fused results go out. */
     credential?: SearchCredential;
+    /** Optional Worker execution context for cold-isolate vector cache warm-up. */
+    ctx?: Pick<ExecutionContext, "waitUntil">;
   },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
@@ -763,6 +765,7 @@ export async function search(
   const {
     maxBytes: _bytes,
     credential,
+    ctx,
     limit: _limit,
     cursor: _cursor,
     ...filters
@@ -781,6 +784,7 @@ export async function search(
       filters.agent === undefined &&
       filters.asks === undefined &&
       !sealedFolder,
+    ctx,
     rows: (m, offset, limit, only, db, project) =>
       searchQuery(
         env,

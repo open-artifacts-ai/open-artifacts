@@ -44,6 +44,7 @@ export function mountSearch(app: AppType): void {
         ...q.data,
         excludeMemory: !interactiveSession(c),
         credential: restSearchCredential(c),
+        ctx: execCtx(c),
       },
     );
     // #3929: `pinned` and `pinnedAt` on each hit while library.pins is on.
