@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.673.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.673.0...v0.673.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth:** switch reduced-motion play button to 44px circle at &lt;=1000px ([#5964](https://github.com/open-artifacts-ai/open-artifacts/issues/5964)) ([#5974](https://github.com/open-artifacts-ai/open-artifacts/issues/5974)) ([ba12d73](https://github.com/open-artifacts-ai/open-artifacts/commit/ba12d73048a358647cd3dcf25792f3674787499c))
+
 ## [0.673.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.672.0...v0.673.0) (2026-12-26)
 
 
