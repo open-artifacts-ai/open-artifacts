@@ -231,8 +231,13 @@ describe("Chrome Extension MV3 real Chromium E2E", () => {
 
     const optionsTitle = await optionsPage.title();
     expect(optionsTitle).not.toContain("\u2014");
+    const emptyBodyText =
+      (await optionsPage.locator("body").textContent()) ?? "";
+    expect(emptyBodyText).toContain("Extension settings");
+    expect(emptyBodyText).toContain("Add your workspace");
+    expect(emptyBodyText.toLowerCase()).not.toContain("instance");
 
-    // Seed configured PAT instance directly into real chrome.storage.local
+    // Seed configured PAT workspace directly into real chrome.storage.local
     // (avoids Chromium's native OS optional_host_permissions dialog in headless mode)
     await optionsPage.evaluate(async (instanceUrl: string) => {
       await chrome.storage.local.set({
@@ -249,10 +254,10 @@ describe("Chrome Extension MV3 real Chromium E2E", () => {
     }, mockServer.baseUrl);
 
     await optionsPage.reload();
-    await optionsPage.waitForSelector(".instance-card");
-    const cardText = await optionsPage.locator(".instance-card").textContent();
+    await optionsPage.waitForSelector(".ws");
+    const cardText = await optionsPage.locator(".ws").textContent();
     expect(cardText).toContain("Local OA");
-    expect(cardText).toContain("Signed in via Personal Access Token");
+    expect(cardText).toContain("Signed in with an access token");
 
     // Wait for default-folder-select to load folders from our local HTTP server
     await optionsPage.waitForFunction(
@@ -272,11 +277,32 @@ describe("Chrome Extension MV3 real Chromium E2E", () => {
     await optionsPage.selectOption("#default-folder-select", "fld_notes");
     await optionsPage.click("#save-defaults-btn");
     await optionsPage.waitForFunction(() =>
-      (document.getElementById("feedback")?.textContent ?? "").includes(
-        "Changes saved",
-      ),
+      (
+        document.getElementById("defaults-feedback")?.textContent ?? ""
+      ).includes("Saved. Applies to new captures."),
     );
     await optionsPage.close();
+
+    // 2b. Open Publish a folder page and verify Studio restyle + workspace copy
+    const folderPage = await context.newPage();
+    folderPage.on("pageerror", (err) => consoleErrors.push(err.message));
+    await folderPage.goto(
+      `chrome-extension://${extensionId}/folder-picker.html`,
+    );
+    await folderPage.waitForSelector(
+      "#pick-folder-btn:not([hidden]):not(:disabled)",
+    );
+    const folderBodyText =
+      (await folderPage.locator("body").textContent()) ?? "";
+    expect(folderBodyText).toContain("Publish a folder");
+    expect(folderBodyText).toContain(
+      "Turn a folder of web files into one private page in Local OA.",
+    );
+    expect(folderBodyText).toContain("Only me");
+    expect(folderBodyText).toContain("Choose folder...");
+    expect(folderBodyText).not.toContain("\u2014");
+    expect(folderBodyText.toLowerCase()).not.toContain("instance");
+    await folderPage.close();
 
     // 3. Open popup page and verify approved Capture v6 DoR layout + real folder picker
     const popupPage = await context.newPage();

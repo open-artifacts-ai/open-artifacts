@@ -7,22 +7,54 @@ const OPTIONS_CSS = readFileSync(
   "utf8",
 );
 
-describe("options.css #capture-defaults mobile touch targets", () => {
-  it("keeps 28px button faces and prevents ::after overlap with #default-folder-select at <= 600px", () => {
+const POPUP_CSS = readFileSync(
+  resolve(import.meta.dirname, "../public/popup.css"),
+  "utf8",
+);
+
+describe("options.css Studio tokens and responsive touch targets", () => {
+  it("matches popup.css Studio light and dark color tokens", () => {
+    for (const token of [
+      "--bg: #ffffff;",
+      "--wash: #f6f7fa;",
+      "--ink: #15181c;",
+      "--line: #bec4cd;",
+      "--rule: #e1e4eb;",
+      "--soft: #525e70;",
+      "--link: #1d45b8;",
+      "--blue: #2350d0;",
+      "--tint: #e7edfc;",
+      "--green: #107459;",
+      "--alert: #a43d22;",
+      "--bg: #1c1f23;",
+      "--wash: #24282e;",
+      "--ink: #e9ebee;",
+      "--green: #7bdfbb;",
+      "--alert: #ffb492;",
+    ]) {
+      expect(POPUP_CSS).toContain(token);
+      expect(OPTIONS_CSS).toContain(token);
+    }
+  });
+
+  it("keeps 28px buttons, 32px form controls, and 44px touch targets at <= 600px without overlap", () => {
     expect(OPTIONS_CSS).toMatch(
-      /#capture-defaults\s+button\s*\{[^}]*height:\s*28px;/,
+      /button,\s*select,\s*input\s*\{[^}]*height:\s*28px;/,
     );
     expect(OPTIONS_CSS).toMatch(
-      /@media\s*\(max-width:\s*600px\)\s*\{[\s\S]*#capture-defaults\s+\.instance-actions\s*\{[^}]*margin-top:\s*12px;[\s\S]*#capture-defaults\s+button::after\s*\{[^}]*inset:\s*-9px\s+0;/,
+      /\.f input,\s*\.f select\s*\{[^}]*height:\s*32px;/,
+    );
+    expect(OPTIONS_CSS).toMatch(
+      /@media\s*\(max-width:\s*600px\)\s*\{[\s\S]*inset:\s*-8px\s+0;[\s\S]*\.x \.act\s*\{[^}]*gap:\s*16px\s+8px;/,
     );
   });
 
-  it("does not override primary or danger button borders on hover", () => {
+  it("does not override primary (.go) or ghost button borders on hover", () => {
     expect(OPTIONS_CSS).not.toMatch(
       /(?:^|\n)button:hover:not\(:disabled\)\s*\{[^}]*border-color:/,
     );
     expect(OPTIONS_CSS).toMatch(
-      /:where\(button:not\(\.primary\):not\(\.danger\)\):hover:not\(:disabled\)/,
+      /:where\(button:not\(\.go\):not\(\.ghost\)\):hover:not\(:disabled\)/,
     );
   });
 });

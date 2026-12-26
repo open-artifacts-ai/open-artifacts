@@ -75,6 +75,10 @@ function setupFolderPickerMocks(opts: {
     tabs: {
       create: vi.fn(async () => ({})),
     },
+    runtime: {
+      openOptionsPage: vi.fn(async () => {}),
+      getURL: vi.fn((p: string) => `chrome-extension://test/${p}`),
+    },
   });
 
   if (opts.showDirectoryPicker) {
@@ -226,7 +230,9 @@ describe("folder-picker SecurityError scoping & signed-out state", () => {
     const status = document.getElementById("status");
     expect(status?.hidden).toBe(false);
     expect(status?.dataset.kind).toBe("info");
-    expect(status?.textContent).toMatch(/Site access was granted/i);
+    expect(status?.textContent).toBe(
+      "Access allowed. Choose the folder again to continue.",
+    );
   });
 
   it("surfaces SecurityError thrown during directory reading as an error instead of click-again guidance", async () => {
@@ -262,10 +268,10 @@ describe("folder-picker SecurityError scoping & signed-out state", () => {
     expect(status?.dataset.kind).toBe("error");
     expect(status?.getAttribute("role")).toBe("alert");
     expect(status?.textContent).toContain("Read permission denied by OS");
-    expect(status?.textContent).not.toMatch(/Site access was granted/i);
+    expect(status?.textContent).not.toMatch(/Access allowed/i);
   });
 
-  it("keeps pick button disabled when no signed-in instance is configured", async () => {
+  it("shows Open settings and disables title when no signed-in workspace is configured", async () => {
     setupFolderPickerMocks({ signedIn: false });
     await import("../src/folder-picker.ts");
     await flushUi();
@@ -273,7 +279,22 @@ describe("folder-picker SecurityError scoping & signed-out state", () => {
     const pickBtn = document.getElementById(
       "pick-folder-btn",
     ) as HTMLButtonElement;
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const titleInput = document.getElementById(
+      "artifact-title",
+    ) as HTMLInputElement;
+    const status = document.getElementById("status") as HTMLDivElement;
+
     expect(pickBtn.disabled).toBe(true);
+    expect(pickBtn.hidden).toBe(true);
+    expect(openSettingsBtn.hidden).toBe(false);
+    expect(titleInput.disabled).toBe(true);
+    expect(status.getAttribute("role")).toBe("alert");
+    expect(status.textContent).toBe(
+      "Add a workspace in Extension settings before you publish.",
+    );
   });
 });
 
@@ -389,8 +410,15 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
       active: true,
     });
     const status = document.getElementById("status") as HTMLDivElement;
+    const openPageBtn = document.getElementById(
+      "open-page-btn",
+    ) as HTMLButtonElement;
     expect(status.dataset.kind).toBe("success");
-    expect(status.textContent).toContain("skipped 1 empty file");
+    expect(status.classList.contains("ok")).toBe(true);
+    expect(status.textContent).toContain("Skipped 1 empty file.");
+    expect(status.textContent).toContain("Published privately.");
+    expect(openPageBtn.hidden).toBe(false);
+    expect(pickBtn.textContent).toBe("Choose another folder...");
   });
 
   it("handles cancel and path traversal errors cleanly in webkitdirectory fallback mode", async () => {

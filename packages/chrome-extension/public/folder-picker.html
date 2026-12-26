@@ -3,30 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Publish Local Folder - Open Artifacts</title>
+  <title>Open Artifacts · Publish a folder</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <main class="container">
-    <header>
-      <h1>Publish Local Folder</h1>
-      <p id="instance-info" class="muted"></p>
-    </header>
+  <main class="x">
+    <div class="xh">
+      <i class="seal" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+        </svg>
+      </i>
+      <h1>Publish a folder</h1>
+    </div>
+    <p id="instance-info">Turn a folder of web files into one private page.</p>
 
-    <section class="card">
-      <div class="form">
-        <div class="field">
-          <label for="artifact-title">Artifact Title (optional)</label>
-          <input id="artifact-title" type="text" placeholder="Defaults to selected folder name">
-        </div>
-        <p class="muted">
-          Select a local folder containing an <code>index.html</code> at its root.
-          All files will be validated and published as a private multi-file HTML artifact.
-        </p>
-        <button id="pick-folder-btn" type="button" class="primary">Choose Local Folder...</button>
-        <input id="folder-input" type="file" webkitdirectory multiple hidden>
+    <section class="sec">
+      <div class="hd">
+        <h2>Your folder</h2>
+        <span class="lock">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="11" x="3" y="11" rx="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          Only me
+        </span>
       </div>
-      <div id="status" class="feedback feedback-spaced" role="status" aria-live="polite" hidden></div>
+      <p>It needs an <code>index.html</code> at its top level.</p>
+      <div class="f">
+        <label for="artifact-title">Title (optional)</label>
+        <input id="artifact-title" type="text" placeholder="Uses the folder name">
+      </div>
+      <progress id="progress-bar" aria-label="Working" hidden></progress>
+      <div id="status" class="msg" role="status" aria-live="polite" hidden></div>
+      <div class="act">
+        <button id="open-settings-btn" type="button" class="go" hidden>Open settings</button>
+        <button id="open-page-btn" type="button" class="go" hidden>Open page</button>
+        <button id="pick-folder-btn" type="button" class="go">Choose folder...</button>
+      </div>
+      <input id="folder-input" type="file" webkitdirectory multiple hidden>
     </section>
   </main>
   <script type="module" src="folder-picker.js"></script>

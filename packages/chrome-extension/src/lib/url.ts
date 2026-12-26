@@ -18,17 +18,17 @@ const TRACKING_PARAMS = new Set([
 export function validateInstanceUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new Error("Instance URL is required.");
+    throw new Error("Workspace address is required.");
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error("Instance URL must be a valid URL.");
+    throw new Error("Workspace address must be a valid URL.");
   }
 
   if (parsed.username || parsed.password) {
-    throw new Error("Instance URL must not include credentials.");
+    throw new Error("Workspace address must not include credentials.");
   }
 
   const isHttps = parsed.protocol === "https:";
@@ -38,7 +38,7 @@ export function validateInstanceUrl(raw: string): string {
 
   if (!isHttps && !isLocalHttp) {
     throw new Error(
-      "Instance URL must use https:// (http:// is only allowed for localhost or 127.0.0.1).",
+      "Workspace address must use https:// (http:// is only allowed for localhost or 127.0.0.1).",
     );
   }
 

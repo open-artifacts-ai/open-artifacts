@@ -24,24 +24,74 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const pickBtn = el<HTMLButtonElement>("pick-folder-btn");
+const openSettingsBtn = el<HTMLButtonElement>("open-settings-btn");
+const openPageBtn = el<HTMLButtonElement>("open-page-btn");
 const folderInput = el<HTMLInputElement>("folder-input");
 const titleInput = el<HTMLInputElement>("artifact-title");
+const progressBar = el<HTMLProgressElement>("progress-bar");
 const statusEl = el<HTMLDivElement>("status");
-const instanceEl = el<HTMLDivElement>("instance-info");
+const instanceEl = el<HTMLParagraphElement>("instance-info");
 
 let hasSignedInInstance = false;
 let cachedInstance: InstanceConfig | null = null;
 let cachedHostPermission = false;
 let pendingPermissionPromise: Promise<boolean> | null = null;
+let lastPublishedUrl: string | null = null;
+let isBusy = false;
+
+function isExpiredOAuth(instance: InstanceConfig): boolean {
+  return (
+    instance.auth?.kind === "oauth" &&
+    !instance.auth.refreshToken &&
+    typeof instance.auth.expiresAt === "number" &&
+    Date.now() >= instance.auth.expiresAt
+  );
+}
 
 function setStatus(
   message: string,
   kind: "info" | "error" | "success" = "info",
 ): void {
   statusEl.textContent = message;
+  statusEl.className =
+    kind === "error" ? "msg bad" : kind === "success" ? "msg ok" : "msg";
   statusEl.dataset.kind = kind;
   statusEl.setAttribute("role", kind === "error" ? "alert" : "status");
   statusEl.hidden = !message;
+}
+
+function setBusy(busy: boolean): void {
+  isBusy = busy;
+  progressBar.hidden = !busy;
+  titleInput.disabled = busy || !hasSignedInInstance;
+  pickBtn.disabled = busy || !hasSignedInInstance;
+}
+
+function setActionMode(mode: "blocked" | "ready" | "done"): void {
+  if (mode === "blocked") {
+    openSettingsBtn.hidden = false;
+    openPageBtn.hidden = true;
+    pickBtn.hidden = true;
+    pickBtn.disabled = true;
+    titleInput.disabled = true;
+    progressBar.hidden = true;
+    return;
+  }
+
+  openSettingsBtn.hidden = true;
+  if (mode === "done") {
+    openPageBtn.hidden = false;
+    pickBtn.hidden = false;
+    pickBtn.className = "";
+    pickBtn.textContent = "Choose another folder...";
+  } else {
+    openPageBtn.hidden = true;
+    pickBtn.hidden = false;
+    pickBtn.className = "go";
+    pickBtn.textContent = "Choose folder...";
+  }
+  titleInput.disabled = isBusy || !hasSignedInInstance;
+  pickBtn.disabled = isBusy || !hasSignedInInstance;
 }
 
 async function init(): Promise<void> {
@@ -50,19 +100,30 @@ async function init(): Promise<void> {
   if (!instance) {
     hasSignedInInstance = false;
     instanceEl.textContent =
-      "No instance configured. Open Extension Options first.";
-    pickBtn.disabled = true;
+      "Turn a folder of web files into one private page.";
+    setStatus(
+      "Add a workspace in Extension settings before you publish.",
+      "error",
+    );
+    setActionMode("blocked");
     return;
   }
-  if (!instance.auth?.accessToken) {
+  instanceEl.textContent = `Turn a folder of web files into one private page in ${instance.label}.`;
+  if (!instance.auth?.accessToken || isExpiredOAuth(instance)) {
     hasSignedInInstance = false;
-    instanceEl.textContent = `Instance: ${instance.label} (${instance.url}). Not signed in.`;
-    pickBtn.disabled = true;
+    setStatus(
+      `Sign in to ${instance.label} in Extension settings before you publish.`,
+      "error",
+    );
+    setActionMode("blocked");
     return;
   }
   hasSignedInInstance = true;
   cachedHostPermission = await hasInstanceOriginPermission(instance.url);
-  instanceEl.textContent = `Publishing privately to ${instance.label} (${instance.url})`;
+  if (!lastPublishedUrl) {
+    setStatus("", "info");
+    setActionMode("ready");
+  }
 }
 
 async function uploadFolderBundle(params: {
@@ -76,13 +137,18 @@ async function uploadFolderBundle(params: {
   const folderId = resolveDefaultCaptureFolderId(
     await getLastFolderId(instance.url),
   );
-  const skippedNote =
-    bundle.skippedEmptyFiles && bundle.skippedEmptyFiles.length > 0
-      ? ` (skipped ${bundle.skippedEmptyFiles.length} empty file${bundle.skippedEmptyFiles.length === 1 ? "" : "s"})`
+  const skippedCount = bundle.skippedEmptyFiles?.length ?? 0;
+  const skippedSentence =
+    skippedCount > 0
+      ? ` Skipped ${skippedCount} empty file${skippedCount === 1 ? "" : "s"}.`
       : "";
+  const formattedKb = (bundle.totalBytes / 1024).toLocaleString("en-US", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
 
   setStatus(
-    `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)${skippedNote}...`,
+    `Uploading ${bundle.files.length} file${bundle.files.length === 1 ? "" : "s"} (${formattedKb} KB).${skippedSentence}`,
     "info",
   );
 
@@ -103,17 +169,46 @@ async function uploadFolderBundle(params: {
     result.url,
     "artifact URL",
   );
+  lastPublishedUrl = safeResultUrl;
+  setBusy(false);
   setStatus(
-    `Published privately${skippedNote}! Opening ${safeResultUrl}...`,
+    `Published privately.${skippedSentence} It opened in a new tab.`,
     "success",
   );
+  setActionMode("done");
   await chrome.tabs.create({ url: safeResultUrl, active: true });
 }
 
+openSettingsBtn.addEventListener("click", () => {
+  if (typeof chrome.runtime?.openOptionsPage === "function") {
+    void chrome.runtime.openOptionsPage();
+  } else if (
+    typeof chrome.runtime?.getURL === "function" &&
+    typeof chrome.tabs?.create === "function"
+  ) {
+    void chrome.tabs.create({
+      url: chrome.runtime.getURL("options.html"),
+      active: true,
+    });
+  }
+});
+
+openPageBtn.addEventListener("click", () => {
+  if (!lastPublishedUrl) return;
+  void chrome.tabs.create({ url: lastPublishedUrl, active: true });
+});
+
 pickBtn.addEventListener("click", () => {
   const targetInstance = cachedInstance;
-  if (!targetInstance?.auth?.accessToken) {
-    setStatus("Sign in to an Open Artifacts instance first.", "error");
+  if (!targetInstance?.auth?.accessToken || isExpiredOAuth(targetInstance)) {
+    hasSignedInInstance = false;
+    setStatus(
+      targetInstance
+        ? `Sign in to ${targetInstance.label} in Extension settings before you publish.`
+        : "Add a workspace in Extension settings before you publish.",
+      "error",
+    );
+    setActionMode("blocked");
     return;
   }
 
@@ -136,7 +231,7 @@ pickBtn.addEventListener("click", () => {
         const granted = await permissionPromise;
         if (!granted) {
           throw new Error(
-            `Access to ${targetInstance.url} was not granted. Allow site access when prompted or in Extension Options.`,
+            `Access to ${targetInstance.url} was not granted. Allow site access when prompted or in Extension settings.`,
           );
         }
         cachedHostPermission = true;
@@ -145,6 +240,7 @@ pickBtn.addEventListener("click", () => {
         folderInput.click();
       } catch (err) {
         setStatus(err instanceof Error ? err.message : String(err), "error");
+        setActionMode("ready");
       }
     })();
     return;
@@ -155,15 +251,22 @@ pickBtn.addEventListener("click", () => {
       const granted = await permissionPromise;
       if (!granted) {
         throw new Error(
-          `Access to ${targetInstance.url} was not granted. Allow site access when prompted or in Extension Options.`,
+          `Access to ${targetInstance.url} was not granted. Allow site access when prompted or in Extension settings.`,
         );
       }
       cachedHostPermission = true;
 
       const instance = (await getActiveInstance()) ?? targetInstance;
-      if (!instance?.auth?.accessToken) {
+      if (!instance?.auth?.accessToken || isExpiredOAuth(instance)) {
         hasSignedInInstance = false;
-        throw new Error("Sign in to an Open Artifacts instance first.");
+        setStatus(
+          instance
+            ? `Sign in to ${instance.label} in Extension settings before you publish.`
+            : "Add a workspace in Extension settings before you publish.",
+          "error",
+        );
+        setActionMode("blocked");
+        return;
       }
 
       if (instance.url !== targetInstance.url) {
@@ -172,7 +275,7 @@ pickBtn.addEventListener("click", () => {
         );
         if (!switchedGranted) {
           throw new Error(
-            `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension Options.`,
+            `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension settings.`,
           );
         }
       }
@@ -186,15 +289,18 @@ pickBtn.addEventListener("click", () => {
           pickerErr.name === "SecurityError"
         ) {
           setStatus(
-            "Site access was granted. Click 'Choose Local Folder...' again to select your folder.",
+            "Access allowed. Choose the folder again to continue.",
             "info",
           );
+          setActionMode("ready");
           return;
         }
         throw pickerErr;
       }
-      pickBtn.disabled = true;
-      setStatus("Validating folder contents...", "info");
+      lastPublishedUrl = null;
+      setActionMode("ready");
+      setBusy(true);
+      setStatus("Checking your files...", "info");
 
       const bundle = await readDirectoryHandle(dirHandle);
       await uploadFolderBundle({
@@ -203,13 +309,17 @@ pickBtn.addEventListener("click", () => {
         bundle,
       });
     } catch (err) {
+      setBusy(false);
       if (err instanceof DOMException && err.name === "AbortError") {
         setStatus("Folder selection cancelled.", "info");
       } else {
         setStatus(err instanceof Error ? err.message : String(err), "error");
       }
+      setActionMode(hasSignedInInstance ? "ready" : "blocked");
     } finally {
-      pickBtn.disabled = !hasSignedInInstance;
+      if (isBusy) {
+        setBusy(false);
+      }
     }
   })();
 });
@@ -217,6 +327,9 @@ pickBtn.addEventListener("click", () => {
 folderInput.addEventListener("cancel", () => {
   pendingPermissionPromise = null;
   setStatus("Folder selection cancelled.", "info");
+  if (hasSignedInInstance) {
+    setActionMode("ready");
+  }
 });
 
 folderInput.addEventListener("change", () => {
@@ -227,13 +340,23 @@ folderInput.addEventListener("change", () => {
       const files = folderInput.files;
       if (!files || files.length === 0) {
         setStatus("Folder selection cancelled.", "info");
+        if (hasSignedInInstance) {
+          setActionMode("ready");
+        }
         return;
       }
 
       const instance = (await getActiveInstance()) ?? cachedInstance;
-      if (!instance?.auth?.accessToken) {
+      if (!instance?.auth?.accessToken || isExpiredOAuth(instance)) {
         hasSignedInInstance = false;
-        throw new Error("Sign in to an Open Artifacts instance first.");
+        setStatus(
+          instance
+            ? `Sign in to ${instance.label} in Extension settings before you publish.`
+            : "Add a workspace in Extension settings before you publish.",
+          "error",
+        );
+        setActionMode("blocked");
+        return;
       }
 
       const granted = permissionPromise
@@ -241,23 +364,38 @@ folderInput.addEventListener("change", () => {
         : await hasInstanceOriginPermission(instance.url);
       if (!granted) {
         throw new Error(
-          `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension Options.`,
+          `Access to ${instance.url} was not granted. Allow site access when prompted or in Extension settings.`,
         );
       }
       cachedHostPermission = true;
 
-      pickBtn.disabled = true;
-      setStatus("Validating folder contents...", "info");
+      lastPublishedUrl = null;
+      setActionMode("ready");
+      setBusy(true);
+      setStatus("Checking your files...", "info");
 
       const { folderName, bundle } = await readWebkitDirectoryFiles(files);
       await uploadFolderBundle({ instance, folderName, bundle });
     } catch (err) {
+      setBusy(false);
       setStatus(err instanceof Error ? err.message : String(err), "error");
+      setActionMode(hasSignedInInstance ? "ready" : "blocked");
     } finally {
       folderInput.value = "";
-      pickBtn.disabled = !hasSignedInInstance;
+      if (isBusy) {
+        setBusy(false);
+      }
     }
   })();
 });
+
+if (typeof chrome.storage?.onChanged?.addListener === "function") {
+  chrome.storage.onChanged.addListener(() => {
+    if (!isBusy) {
+      lastPublishedUrl = null;
+      void init();
+    }
+  });
+}
 
 void init();

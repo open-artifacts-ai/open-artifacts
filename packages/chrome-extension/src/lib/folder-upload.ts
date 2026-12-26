@@ -139,7 +139,7 @@ export function validateFolderFiles(
   const hasIndexHtml = validated.some((f) => f.path === "index.html");
   if (!hasIndexHtml) {
     throw new Error(
-      'Local folder must contain an "index.html" at its root to publish as a multi-file HTML artifact.',
+      "This folder has no index.html at its top level. Add one, then choose the folder again.",
     );
   }
 

@@ -24,6 +24,7 @@ function setupOptionsMocks(opts: {
   foldersStatus?: number;
   folders?: Array<{ id: string; name: string; parentId: string | null }>;
   permissionGranted?: boolean;
+  meResponse?: { status?: number; body?: unknown };
 }) {
   const store: Record<string, unknown> = {
     [STORAGE_KEYS.instances]: opts.instances ?? [],
@@ -41,6 +42,16 @@ function setupOptionsMocks(opts: {
       return new Response(JSON.stringify({ items: opts.folders ?? [] }), {
         status: opts.foldersStatus ?? 200,
       });
+    }
+    if (url.includes("/api/v1/me")) {
+      return new Response(
+        JSON.stringify(
+          opts.meResponse?.body ?? {
+            user: { id: "usr_1", name: "Maya Chen", email: "maya@example.com" },
+          },
+        ),
+        { status: opts.meResponse?.status ?? 200 },
+      );
     }
     return new Response("Not Found", { status: 404 });
   });
@@ -85,14 +96,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("chrome-extension options UI", () => {
-  it("resets Capture destinations to disabled state when no instances exist or last instance is removed", async () => {
+describe("chrome-extension options UI (Studio design)", () => {
+  it("lists workspaces first, hides Add form behind button when populated, and removes immediately without confirmation", async () => {
     setupOptionsMocks({
       instances: [
         {
           id: "inst_1",
-          label: "HQ",
-          url: "https://hq.open-artifacts.app",
+          label: "Acme",
+          url: "https://acme.open-artifacts.app",
           auth: { kind: "pat", accessToken: "oa_pat_test" },
         },
       ],
@@ -103,29 +114,104 @@ describe("chrome-extension options UI", () => {
     await import("../src/options.ts");
     await flushUi();
 
+    const heading = document.getElementById("workspaces-heading");
+    const showAddBtn = document.getElementById(
+      "show-add-btn",
+    ) as HTMLButtonElement;
+    const addForm = document.getElementById(
+      "add-instance-form",
+    ) as HTMLFormElement;
     const select = document.getElementById(
       "default-folder-select",
     ) as HTMLSelectElement;
     const saveBtn = document.getElementById(
       "save-defaults-btn",
     ) as HTMLButtonElement;
+    const resetBtn = document.getElementById(
+      "reset-defaults-btn",
+    ) as HTMLButtonElement;
+
+    expect(heading?.textContent).toBe("Workspaces");
+    expect(showAddBtn.hidden).toBe(false);
+    expect(addForm.hidden).toBe(true);
     expect(select.disabled).toBe(false);
     expect(saveBtn.disabled).toBe(false);
+    expect(resetBtn.disabled).toBe(false);
+    // Single workspace does not show the "In use" tag
+    expect(document.querySelector(".tag")).toBeNull();
 
-    // Click Remove on the only instance
+    // Remove acts at once without any confirmation prompt
     const removeBtn =
-      document.querySelector<HTMLButtonElement>("button.danger");
+      document.querySelector<HTMLButtonElement>("button.ghost.rm");
+    expect(removeBtn?.textContent).toBe("Remove");
     removeBtn?.click();
     await flushUi();
 
+    expect(heading?.textContent).toBe("Add your workspace");
+    expect(showAddBtn.hidden).toBe(true);
+    expect(addForm.hidden).toBe(false);
+    expect(document.getElementById("add-feedback")?.textContent).toBe(
+      "Removed Acme.",
+    );
     expect(select.disabled).toBe(true);
     expect(saveBtn.disabled).toBe(true);
-    expect(select.options[0]?.textContent).toBe(
-      "Sign in to choose a default folder",
+    expect(resetBtn.disabled).toBe(true);
+    expect(document.getElementById("defaults-description")?.textContent).toBe(
+      "Sign in to choose a default folder.",
     );
   });
 
-  it("preserves saved Library root default when folder fetch fails offline and avoids em dashes", async () => {
+  it("shows 'In use' tag when multiple workspaces exist, switches active workspace, and shows per-section messages", async () => {
+    setupOptionsMocks({
+      instances: [
+        {
+          id: "inst_1",
+          label: "Acme",
+          url: "https://acme.open-artifacts.app",
+          auth: { kind: "oauth", accessToken: "tok_1" },
+        },
+        {
+          id: "inst_2",
+          label: "Northwind Research and Design",
+          url: "https://artifacts.northwind-research.example",
+          auth: { kind: "pat", accessToken: "oa_pat_2" },
+        },
+      ],
+      activeInstanceId: "inst_1",
+      folders: [{ id: "fld_q4", name: "Q4 Launch", parentId: null }],
+    });
+
+    await import("../src/options.ts");
+    await flushUi();
+
+    const rows = document.querySelectorAll<HTMLElement>(".ws");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.querySelector(".tag")?.textContent).toBe("In use");
+    expect(rows[1]?.querySelector(".tag")).toBeNull();
+    expect(rows[0]?.querySelector(".st.ok")?.textContent).toBe("Signed in");
+    expect(rows[1]?.querySelector(".st.ok")?.textContent).toBe(
+      "Signed in with an access token",
+    );
+
+    // Click "Use this workspace" on the second workspace
+    const useBtn = Array.from(rows[1]?.querySelectorAll("button") ?? []).find(
+      (b) => b.textContent === "Use this workspace",
+    );
+    expect(useBtn).toBeTruthy();
+    useBtn?.click();
+    await flushUi();
+
+    const updatedRows = document.querySelectorAll<HTMLElement>(".ws");
+    expect(updatedRows[1]?.querySelector(".tag")?.textContent).toBe("In use");
+    expect(updatedRows[1]?.querySelector(".ws-msg")?.textContent).toBe(
+      "New captures go to Northwind Research and Design.",
+    );
+    expect(
+      document.getElementById("defaults-description")?.textContent,
+    ).toContain("New captures in Northwind Research and Design go here.");
+  });
+
+  it("preserves saved Library root default when folder fetch fails offline and uses workspace copy with zero em dashes", async () => {
     setupOptionsMocks({
       instances: [
         {
@@ -151,7 +237,9 @@ describe("chrome-extension options UI", () => {
     ) as HTMLSelectElement;
     expect(select.value).toBe("__root__");
 
-    // Submit a new instance with ungranted host permission and check clean copy
+    // Open Add workspace form and submit a new workspace
+    document.getElementById("show-add-btn")?.click();
+    await flushUi();
     (document.getElementById("instance-label") as HTMLInputElement).value =
       "Self-Hosted";
     (document.getElementById("instance-url") as HTMLInputElement).value =
@@ -161,18 +249,21 @@ describe("chrome-extension options UI", () => {
       ?.dispatchEvent(new Event("submit", { cancelable: true }));
     await flushUi();
 
-    const feedback = document.getElementById("feedback")?.textContent ?? "";
-    expect(feedback).toContain("Saved instance");
-    expect(feedback).not.toContain("\u2014");
+    const rows = document.querySelectorAll<HTMLElement>(".ws");
+    expect(rows).toHaveLength(2);
+    const addedMsg = rows[1]?.querySelector(".ws-msg")?.textContent ?? "";
+    expect(addedMsg).toBe("Workspace added. Sign in to start saving.");
+    expect(addedMsg).not.toContain("\u2014");
+    expect(document.body.textContent?.toLowerCase()).not.toContain("instance");
   });
 
-  it("flags expired OAuth sessions clearly and sets alert role on error feedback", async () => {
+  it("flags expired OAuth sessions with a primary Sign in again button and disables Default folder", async () => {
     setupOptionsMocks({
       instances: [
         {
           id: "inst_oauth",
-          label: "HQ OAuth",
-          url: "https://hq.open-artifacts.app",
+          label: "Acme",
+          url: "https://acme.open-artifacts.app",
           auth: {
             kind: "oauth",
             accessToken: "expired_tok",
@@ -186,12 +277,59 @@ describe("chrome-extension options UI", () => {
     await import("../src/options.ts");
     await flushUi();
 
-    const authText =
-      document.querySelector(".instance-auth")?.textContent ?? "";
-    expect(authText).toMatch(/OAuth session expired/i);
-    const feedback = document.getElementById("feedback");
-    expect(feedback?.hidden).toBe(false);
-    expect(feedback?.getAttribute("role")).toBe("alert");
-    expect(feedback?.textContent).toMatch(/Session expired for HQ OAuth/i);
+    const statusText = document.querySelector(".st.bad")?.textContent ?? "";
+    expect(statusText).toBe(
+      "Your session expired. Sign in again to keep saving.",
+    );
+    const primaryBtn =
+      document.querySelector<HTMLButtonElement>(".ws button.go");
+    expect(primaryBtn?.textContent).toBe("Sign in again");
+    const select = document.getElementById(
+      "default-folder-select",
+    ) as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+  });
+
+  it("surfaces Check connection error in the clicked workspace section with role=alert", async () => {
+    setupOptionsMocks({
+      instances: [
+        {
+          id: "inst_1",
+          label: "Acme",
+          url: "https://acme.open-artifacts.app",
+          auth: { kind: "oauth", accessToken: "tok_ok" },
+        },
+      ],
+      activeInstanceId: "inst_1",
+      meResponse: { status: 503, body: { error: "Service unavailable" } },
+    });
+
+    await import("../src/options.ts");
+    await flushUi();
+
+    const checkBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".ws button"),
+    ).find((b) => b.textContent === "Check connection");
+    checkBtn?.click();
+    await flushUi();
+
+    const msg = document.querySelector<HTMLElement>(".ws .ws-msg");
+    expect(msg?.hidden).toBe(false);
+    expect(msg?.classList.contains("bad")).toBe(true);
+    expect(msg?.getAttribute("role")).toBe("alert");
+  });
+
+  it("clears saved page history and shows confirmation inside Saved page history section", async () => {
+    setupOptionsMocks({ instances: [] });
+    await import("../src/options.ts");
+    await flushUi();
+
+    document.getElementById("clear-history-btn")?.click();
+    await flushUi();
+
+    const msg = document.getElementById("history-feedback");
+    expect(msg?.hidden).toBe(false);
+    expect(msg?.classList.contains("ok")).toBe(true);
+    expect(msg?.textContent).toBe("History cleared.");
   });
 });
