@@ -219,7 +219,13 @@ export async function runLibraryAsk(
     reply: turn.reply,
     sources,
     ...(docs && turn.stoppedReason === "completed"
-      ? { saveable: await signPreview(env, user.id, answerPage(args, turn, sources)) }
+      ? {
+          saveable: await signPreview(
+            env,
+            user.id,
+            answerPage(args, turn, sources),
+          ),
+        }
       : {}),
     ...byokMeta,
   };

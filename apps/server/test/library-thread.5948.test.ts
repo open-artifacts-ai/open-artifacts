@@ -18,6 +18,7 @@ import {
   registerHostedAiMeter,
 } from "../src/ai/meter-types.js";
 import { app } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { pageIsMineAlone } from "../src/page-reads/index.js";
 import { api, deferred, login, NO_CHARGE } from "./helpers.js";
@@ -191,11 +192,33 @@ describe.each([
       [R.assistantThread, "DELETE"],
       [R.assistantThreadMessages, "POST", { prompt: "hi" }],
       [R.assistantThreadStop, "POST", {}],
-      [R.assistantThreadPromote, "POST", { draftId: newId(), audience: "private" }],
+      [
+        R.assistantThreadPromote,
+        "POST",
+        { draftId: newId(), audience: "private" },
+      ],
       [R.assistantThreadDraft, "DELETE"],
       [R.assistantThreadRead, "POST", { seq: 1 }],
     ] as const)
       expect((await call(e, who, path, method, body)).status, path).toBe(404);
+    expect(await rows(who.userId)).toBe(0);
+  });
+
+  it("is the member's own: a token is refused on every route", async () => {
+    const who = await person();
+    const e = quiet();
+    const { token } = await createPat(e, who.userId, "thread");
+    for (const [path, method, body] of [
+      [R.assistantThread, "GET"],
+      [R.assistantThread, "DELETE"],
+      [R.assistantThreadMessages, "POST", { prompt: "hi" }],
+      [R.assistantThreadStop, "POST", {}],
+      [R.assistantThreadDraft, "DELETE"],
+      [R.assistantThreadRead, "POST", { seq: 1 }],
+    ] as const) {
+      const r = await api(app as never, path, token, { method, body }, e);
+      expect(r.status, path).toBe(403);
+    }
     expect(await rows(who.userId)).toBe(0);
   });
 
@@ -264,7 +287,9 @@ describe.each([
     const who = await person();
     const { e } = await say(who, "What is new?", "Nothing much.");
     const answer = (await thread(e, who)).entries.at(-1);
-    expect(answer?.saveable).toBe(HOSTED === undefined ? answer?.saveable : true);
+    expect(answer?.saveable).toBe(
+      HOSTED === undefined ? answer?.saveable : true,
+    );
     if (!answer?.saveable) return;
     const promote = (audience: string) =>
       call(e, who, R.assistantThreadPromote, "POST", {
@@ -374,9 +399,9 @@ describe.each([
     expect(await rows(who.userId)).toBeGreaterThan(0);
     const owner = await person("owner");
     const off = envWith(model(["ok"]).AI, OFF);
-    expect(
-      (await call(off, owner, R.member(who.userId), "DELETE")).ok,
-    ).toBe(true);
+    expect((await call(off, owner, R.member(who.userId), "DELETE")).ok).toBe(
+      true,
+    );
     expect(
       (await call(off, owner, R.memberErase(who.userId), "POST", {})).ok,
     ).toBe(true);
@@ -492,7 +517,12 @@ describe.each([
         await env.DB.prepare(
           "insert into artifact_attachments (id, parent_artifact_id, attached_artifact_id, created_at) values (?, ?, ?, ?)",
         )
-          .bind(newId(), await publish(who, { visibility: "public" }), id, "now")
+          .bind(
+            newId(),
+            await publish(who, { visibility: "public" }),
+            id,
+            "now",
+          )
           .run();
         return id;
       },
@@ -539,9 +569,7 @@ describe.each([
       userId: who.userId,
       prompt: "what next?",
     });
-    const list = await (
-      await call(quiet(), who, R.comments(id))
-    ).text();
+    const list = await (await call(quiet(), who, R.comments(id))).text();
     expect(list).toContain("Ask again");
     expect(list).not.toContain(SECRET);
   });

@@ -1,13 +1,13 @@
 // #5948: an agent's reply to a message sent from the Library conversation is
 // filed back into that conversation, once, and only for its own member.
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { BUS_CAPS, type ClientFrame, newId } from "@oa/bus-protocol";
 import { type LibraryThread, R } from "@oa/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-stub.js";
 import { app } from "../../src/app.js";
 import type { Env } from "../../src/env.js";
-import { api } from "../helpers.js";
+import { api, deferred } from "../helpers.js";
 import {
   daemon,
   e,
@@ -47,8 +47,12 @@ async function scene() {
   d.send(up("up", "peer", "Design", "project"));
   await waitFor(d, "agent_ok");
   const env = { ...e, ...overrides } as Env;
-  const call = (path: string, method = "GET", body?: unknown) =>
-    api(app as never, path, m.cookie, { method, body }, env);
+  const call = (
+    path: string,
+    method = "GET",
+    body?: unknown,
+    over: Partial<Env> = {},
+  ) => api(app as never, path, m.cookie, { method, body }, { ...env, ...over });
   const thread = async () =>
     (await (await call(R.assistantThread)).json()) as LibraryThread;
   /** Sends one reply and returns how the hub settled it. */
@@ -113,12 +117,31 @@ it("sends from a turn and takes the reply into the same conversation", async () 
     },
     { response: "Sent to Design. Their reply will show here." },
   );
-  const sent = await s.call(R.assistantThreadMessages, "POST", {
-    prompt: "Ask Design if the screens are final",
-  });
+  // Hold the alarm and run the turn in the object ourselves, so the test
+  // knows exactly when it has finished.
+  const started: { userId: string; runId: string }[] = [];
+  const held = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      startLibraryTurn: async (userId: string, runId: string) => {
+        started.push({ userId, runId });
+      },
+    }),
+  } as unknown as Env["ASSISTANT_AGENT"];
+  const sent = await s.call(
+    R.assistantThreadMessages,
+    "POST",
+    { prompt: "Ask Design if the screens are final" },
+    { ASSISTANT_AGENT: held },
+  );
   expect(sent.status, await sent.clone().text()).toBe(202);
   expect((await s.thread()).status).toBe("delivered");
-  expect(await runDurableObjectAlarm(s.a)).toBe(true);
+  const [run] = started;
+  await runInDurableObject(s.a, (instance) =>
+    (
+      instance as unknown as { runLibraryTurn(r: unknown): Promise<void> }
+    ).runLibraryTurn(run),
+  );
   await waitFor(s.d, "deliver");
   const before = await s.thread();
   expect(before.status).toBe("answered");

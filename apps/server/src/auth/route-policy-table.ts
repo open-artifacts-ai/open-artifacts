@@ -17,9 +17,9 @@ import {
   type ENV_FEATURE_FLAGS,
   FOLDER_PROJECT_LINKS_FLAG,
   HOSTED_AI_FLAG,
-  LIBRARY_THREAD_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
   LIBRARY_PINS_FLAG,
+  LIBRARY_THREAD_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
@@ -1386,6 +1386,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
  * that compare the route gate's exact fields.
  */
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "GET /api/v1/assistant/thread",
+  "DELETE /api/v1/assistant/thread",
+  "POST /api/v1/assistant/thread/messages",
+  "POST /api/v1/assistant/thread/stop",
+  "POST /api/v1/assistant/thread/promote",
+  "DELETE /api/v1/assistant/thread/draft",
+  "POST /api/v1/assistant/thread/read",
   "GET /api/v1/ai/github-reads",
   "PATCH /api/v1/ai/github-reads",
   "GET /api/v1/ai/byok",

@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS assistant_thread_messages (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL,
   id TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('user','assistant','agent')),
+  author TEXT NOT NULL CHECK (author IN ('user','assistant','agent')),
   body TEXT NOT NULL,
   status TEXT CHECK (status IS NULL OR status IN ('queued','delivered','working','answered','stopped','failed','sent')),
   meta_json TEXT CHECK (meta_json IS NULL OR json_valid(meta_json)),

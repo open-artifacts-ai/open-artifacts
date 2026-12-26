@@ -255,9 +255,7 @@ export const LibraryThreadEntrySchema = z.object({
   /** The agent that wrote an `agent` entry. */
   agent: z.string().optional(),
   /** Agents this message was passed to, with the bus receipt state. */
-  sentTo: z
-    .array(z.object({ name: z.string(), state: z.string() }))
-    .optional(),
+  sentTo: z.array(z.object({ name: z.string(), state: z.string() })).optional(),
   /** The page `promote` made. */
   made: z
     .object({

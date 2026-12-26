@@ -1,4 +1,3 @@
-import { takeReply } from "../services/library-thread.js";
 import {
   isStaticOAuthConnectorPreset,
   type StaticOAuthConnectorPreset,
@@ -24,6 +23,7 @@ import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { busOn } from "../services/bus.js";
+import { takeReply } from "../services/library-thread.js";
 import type { SliceArgs } from "../services/text-window.js";
 import {
   BUS_ACK,
@@ -597,8 +597,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
 
   /** Alarm callback. */
   async runLibraryTurn({ userId, runId }: { userId: string; runId: string }) {
-    if (this.#isMember(userId))
-      await runLibraryTurn(this.env, userId, runId);
+    if (this.#isMember(userId)) await runLibraryTurn(this.env, userId, runId);
   }
 
   async receiveBusMessage(

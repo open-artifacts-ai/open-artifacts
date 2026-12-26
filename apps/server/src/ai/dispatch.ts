@@ -44,7 +44,7 @@ import { requireSpaces } from "../services/spaces.js";
 import { type BusPeerMessage, busCaller } from "./bus.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
-import { mentionThreadContext } from "./library-thread.js";
+import { privateThreadContext } from "./library-thread.js";
 import {
   type HostedAiStatusUpdate,
   runHostedAiTurn,
@@ -308,7 +308,7 @@ export async function runHostedAiAsk(args: {
   // #5948: only the member's own typed request, on a page only they read.
   const library =
     args.interactive === true
-      ? await mentionThreadContext(env, user, artifact.id)
+      ? await privateThreadContext(env, user, artifact.id)
       : null;
   const turn = await runHostedAiTurn({
     env,
@@ -562,7 +562,7 @@ export async function executeHostedAiCommentReplyJob(args: {
     });
     // #5948: only when the trigger is the member's own typed comment.
     const library = triggerId
-      ? await mentionThreadContext(env, user, artifactId)
+      ? await privateThreadContext(env, user, artifactId)
       : null;
     const turn = await runHostedAiTurn({
       env,

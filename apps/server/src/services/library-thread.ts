@@ -43,7 +43,7 @@ export type EntryMeta = {
 export type EntryRow = {
   seq: number;
   id: string;
-  role: "user" | "assistant" | "agent";
+  author: "user" | "assistant" | "agent";
   body: string;
   status: EntryStatus | null;
   meta_json: string | null;
@@ -73,14 +73,14 @@ export async function appendEntry(
   userId: string,
   entry: {
     id: string;
-    role: EntryRow["role"];
+    author: EntryRow["author"];
     body: string;
     status?: EntryStatus;
     meta?: EntryMeta;
   },
 ) {
   const row = await env.DB.prepare(
-    `insert into assistant_thread_messages (user_id, seq, id, role, body, status, meta_json, created_at)
+    `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
      select ?1, coalesce(max(seq), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7
        from assistant_thread_messages where user_id = ?1
      returning seq`,
@@ -88,7 +88,7 @@ export async function appendEntry(
     .bind(
       userId,
       entry.id,
-      entry.role,
+      entry.author,
       entry.body,
       entry.status ?? null,
       entry.meta ? JSON.stringify(entry.meta) : null,
@@ -203,7 +203,7 @@ export async function finishRun(
   if (result.reply)
     statements.push(
       env.DB.prepare(
-        `insert into assistant_thread_messages (user_id, seq, id, role, body, status, meta_json, created_at)
+        `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
          select ?1, coalesce(max(seq), 0) + 1, ?3, 'assistant', ?4, null, ?5, ?6
            from assistant_thread_messages where user_id = ?1 having ${current}`,
       ).bind(
@@ -254,10 +254,7 @@ export async function stopRun(env: Env, userId: string) {
 /** A run that outlived RUN_STALE_MS is reported as failed, not forever busy. */
 export async function expireStaleRun(env: Env, userId: string) {
   const row = await threadRow(env, userId);
-  if (
-    row?.run_id &&
-    (row.run_started_at ?? 0) < Date.now() - RUN_STALE_MS
-  )
+  if (row?.run_id && (row.run_started_at ?? 0) < Date.now() - RUN_STALE_MS)
     await finishRun(env, userId, row.run_id, {
       status: "failed",
       error: "Assistant couldn’t finish. Your message is kept.",
@@ -372,7 +369,7 @@ export async function takeReply(
      where s.user_id = ?1 and s.chain_id = ?2 and lower(s.agent) = lower(?3) and s.answered_at is null)`;
   const [added] = await env.DB.batch([
     env.DB.prepare(
-      `insert into assistant_thread_messages (user_id, seq, id, role, body, status, meta_json, created_at)
+      `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
        select ?1, coalesce(max(seq), 0) + 1, ?4, 'agent', ?5, null, json_object('agent', ?3), ?6
          from assistant_thread_messages where user_id = ?1 having ${open}`,
     ).bind(userId, chainId, agent, reply.id, reply.body, Date.now()),

@@ -1087,35 +1087,35 @@ export async function runHostedAiTurn(
     const tools = opts.toolless
       ? []
       : draft
-      ? [
-          ...available.filter((t) => isLocalRead(t.function.name)),
-          {
-            type: "function" as const,
-            function: {
-              name: "publish_artifact",
-              description:
-                "Create the requested draft once. Return only the finished page body as content.",
-              parameters: {
-                type: "object",
-                properties: { content: { type: "string", minLength: 1 } },
-                required: ["content"],
-                additionalProperties: false,
+        ? [
+            ...available.filter((t) => isLocalRead(t.function.name)),
+            {
+              type: "function" as const,
+              function: {
+                name: "publish_artifact",
+                description:
+                  "Create the requested draft once. Return only the finished page body as content.",
+                parameters: {
+                  type: "object",
+                  properties: { content: { type: "string", minLength: 1 } },
+                  required: ["content"],
+                  additionalProperties: false,
+                },
               },
             },
-          },
-        ]
-      : library
-        ? [
-            ...available.filter(
-              (t) =>
-                isLocalRead(t.function.name) ||
-                isLibraryBusTool(t.function.name) ||
-                t.function.name === LIST ||
-                t.function.name === CALL,
-            ),
-            previewTool(opts.previewFormats ?? ["doc"]),
           ]
-        : available;
+        : library
+          ? [
+              ...available.filter(
+                (t) =>
+                  isLocalRead(t.function.name) ||
+                  isLibraryBusTool(t.function.name) ||
+                  t.function.name === LIST ||
+                  t.function.name === CALL,
+              ),
+              previewTool(opts.previewFormats ?? ["doc"]),
+            ]
+          : available;
     // Size of the next request: the last prompt as the provider counted it,
     // schemas and images included, plus an estimate of what was added since.
     // History is append-only, so everything before `counted` is unchanged.

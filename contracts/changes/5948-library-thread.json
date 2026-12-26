@@ -1,0 +1,15 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (library-thread.5948.test.ts, bus/library-thread.5948.test.ts, migration-0146.test.ts) cover flag-off 404 with no writes, self-hosted and hosted conversation, draft, stop, compaction, promote, erase, agent replies and the private-page safeguard.",
+  "changes": [
+    "add migrations 0146_assistant_library_threads.sql",
+    "add routes DELETE /api/v1/assistant/thread",
+    "add routes DELETE /api/v1/assistant/thread/draft",
+    "add routes GET /api/v1/assistant/thread",
+    "add routes POST /api/v1/assistant/thread/messages",
+    "add routes POST /api/v1/assistant/thread/promote",
+    "add routes POST /api/v1/assistant/thread/read",
+    "add routes POST /api/v1/assistant/thread/stop",
+    "add runtimeFlags ai.library_thread"
+  ]
+}

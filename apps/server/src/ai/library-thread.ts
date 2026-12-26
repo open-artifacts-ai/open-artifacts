@@ -68,9 +68,7 @@ export function setLibraryThreadBudget(next?: typeof budget) {
 /** The flag, re-read with no stale copy: a turn may outlive it. */
 export async function libraryThreadOn(env: Env, user: Member) {
   const flags = await runtimeFlags(env, user, undefined, { allowStale: false });
-  return (
-    flags[HOSTED_AI_FLAG] === true && flags[LIBRARY_THREAD_FLAG] === true
-  );
+  return flags[HOSTED_AI_FLAG] === true && flags[LIBRARY_THREAD_FLAG] === true;
 }
 
 /** Titles only for pages the member can still open, never private memory. */
@@ -112,7 +110,7 @@ export async function readLibraryThread(
     out.push({
       id: r.id,
       seq: r.seq,
-      role: r.role,
+      role: r.author,
       body: r.body,
       createdAt: new Date(r.created_at).toISOString(),
       ...(r.status ? { status: r.status } : {}),
@@ -129,7 +127,7 @@ export async function readLibraryThread(
         : {}),
     });
   }
-  const last = [...rows].reverse().find((r) => r.role === "user" && r.status);
+  const last = [...rows].reverse().find((r) => r.author === "user" && r.status);
   const running = row?.run_id
     ? rows.find((r) => r.seq === row.run_seq)
     : undefined;
@@ -156,7 +154,8 @@ export async function readLibraryThread(
         agent: s.agent,
         sentAt: new Date(s.created_at).toISOString(),
       })),
-    unread: !!newest && newest.role !== "user" && newest.seq > (row?.read_seq ?? 0),
+    unread:
+      !!newest && newest.author !== "user" && newest.seq > (row?.read_seq ?? 0),
     empty: rows.length === 0 && !row?.summary && !row?.draft_json,
   };
 }
@@ -198,7 +197,7 @@ export async function sendLibraryMessage(
   await db.ensureThread(env, user.id);
   const seq = await db.appendEntry(env, user.id, {
     id,
-    role: "user",
+    author: "user",
     body: input.prompt,
     status: "queued",
     meta: {
@@ -231,7 +230,7 @@ async function sendToAgent(
   if (!result?.ok) throw unavailable;
   const seq = await db.appendEntry(env, user.id, {
     id,
-    role: "user",
+    author: "user",
     body: input.prompt,
     status: "sent",
   });
@@ -256,8 +255,8 @@ export async function eraseLibraryThread({ env, user }: Who) {
 
 const transcript = (rows: readonly db.EntryRow[]) =>
   rows.map((r) => ({
-    role: r.role,
-    ...(r.role === "agent" ? { agent: db.metaOf(r).agent } : {}),
+    role: r.author,
+    ...(r.author === "agent" ? { agent: db.metaOf(r).agent } : {}),
     text: r.body,
   }));
 
@@ -305,7 +304,7 @@ async function threadData(env: Env, userId: string, before?: number) {
  * The context an @Assistant mention on a page may carry. Empty unless the flag
  * is on and nobody but the member can read the page, checked now.
  */
-export async function mentionThreadContext(
+export async function privateThreadContext(
   env: Env,
   user: Member,
   artifactId: string,
@@ -316,7 +315,7 @@ export async function mentionThreadContext(
   if (!lines.length) return null;
   return {
     lines: [
-      "- This page is private to the user alone, so their Library conversation with you follows. Use it only if their request needs it.",
+      "- This page is private to the user alone, so here is their Library conversation with you. Use it only if their request needs it.",
       ...lines,
     ],
     /** Rechecked before every write and before the reply is posted. */
@@ -560,12 +559,12 @@ export async function promoteLibraryThread(
   } else {
     const entry = await db.entryById(env, user.id, input.entryId ?? "");
     const meta = entry ? db.metaOf(entry) : {};
-    if (!entry || entry.role !== "assistant" || !meta.pageId)
+    if (!entry || entry.author !== "assistant" || !meta.pageId)
       throw new ApiError("not_found", "That answer can’t be saved.");
     pageId = meta.pageId;
     if (await libraryPageMade(env, user.id, pageId)) return { id: pageId };
     const [asked] = (await db.entries(env, user.id, 20, entry.seq))
-      .filter((r) => r.role === "user")
+      .filter((r) => r.author === "user")
       .slice(-1);
     const sources = (await sourcesFor(who, meta.sources ?? [])).flatMap((s) =>
       "id" in s ? [s] : [],
@@ -589,7 +588,7 @@ export async function promoteLibraryThread(
   if (input.draftId) await db.clearDraft(env, user.id, input.draftId);
   await db.appendEntry(env, user.id, {
     id: newId(),
-    role: "assistant",
+    author: "assistant",
     body: `Created “${body.title}”.`,
     meta: {
       made: { id: made.id, title: body.title, audience: input.audience },

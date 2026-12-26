@@ -51,6 +51,7 @@ import {
   listThread,
 } from "../services/comments.js";
 import { editDoc } from "../services/doc-edit.js";
+import { recordSend } from "../services/library-thread.js";
 import {
   loadMemory,
   memoryRead,
@@ -68,7 +69,6 @@ import {
   type TextSlice,
   wantsSlice,
 } from "../services/text-window.js";
-import { recordSend } from "../services/library-thread.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
