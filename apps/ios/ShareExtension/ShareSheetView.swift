@@ -551,26 +551,14 @@ final class ShareModel {
   #endif
 }
 
-private struct ShareSheetContentHeightKey: PreferenceKey {
-  static let defaultValue: CGFloat = 0
-
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-    value = max(value, nextValue())
-  }
-}
-
-/// Share Extension sheet matching the approved Capture DoR (W8eHSutmuhEdyLae v7#ios):
+/// Share Extension sheet matching the approved Capture DoR (W8eHSutmuhEdyLae v7#ios)
+/// with Design's approved tall-sheet fallback (#5990#issuecomment-8095242873, #6010):
 /// native grabber, Cancel / Open Artifacts / Save header, shared item preview card,
 /// Workspace + Folder destination card defaulting to `Captures` with `Only me` private
 /// badge and inline `Edit defaults`, offline queue state, auth-missing recovery,
-/// content-fitted height, and shared App Group appearance parity.
+/// top-aligned content inside the tall system sheet, and shared App Group appearance parity.
 struct ShareSheetView: View {
-  private static let grabberHeight: CGFloat = 17
-
   @Bindable var model: ShareModel
-  var maxHeight: CGFloat? = nil
-  var onContentHeightChange: (@MainActor (CGFloat) -> Void)? = nil
-  @State private var contentHeight: CGFloat = 0
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -578,11 +566,6 @@ struct ShareSheetView: View {
   private var borderWidth: CGFloat { OA.dividerWidth(for: contrast) }
   private var sheetBackground: Color { reduceTransparency ? OA.surface : OA.bg }
   private var cardBackground: Color { OA.surface }
-
-  private var fittedScrollHeight: CGFloat? {
-    guard contentHeight > 0, let maxHeight else { return nil }
-    return min(contentHeight, max(120, maxHeight - Self.grabberHeight))
-  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -595,22 +578,14 @@ struct ShareSheetView: View {
         .padding(.top, 4)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-          GeometryReader { proxy in
-            Color.clear.preference(key: ShareSheetContentHeightKey.self, value: proxy.size.height)
-          }
-        }
       }
       .scrollBounceBehavior(.basedOnSize)
-      .frame(height: fittedScrollHeight)
     }
-    .onPreferenceChange(ShareSheetContentHeightKey.self) { height in
-      guard height > 0, abs(height - contentHeight) > 0.5 else { return }
-      contentHeight = height
-      onContentHeightChange?(height + Self.grabberHeight)
-    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .background(sheetBackground.ignoresSafeArea())
     .oaAnimation(.snappy(duration: 0.2), value: model.phase)
+    .oaAnimation(.snappy(duration: 0.2), value: model.mode)
+    .oaAnimation(.snappy(duration: 0.2), value: model.editingDefaults)
   }
 
   private var grabber: some View {
@@ -749,6 +724,7 @@ struct ShareSheetView: View {
       }
     }
     .frame(minHeight: 44)
+    .debugShareHeaderProbe()
   }
 
   // MARK: - Form (Ready / Failed)
@@ -1494,6 +1470,7 @@ struct ShareSheetView: View {
           HStack(spacing: 8) {
             Button("Retry note") { Task { await model.retryNote() } }
               .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
+              .debugShareBottomActionProbe()
             Button("Skip & Done", action: model.close)
               .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
           }
@@ -1729,5 +1706,54 @@ private struct RowValue: View {
     .foregroundStyle(accent ? OA.accentFg : OA.text)
     .frame(minHeight: 44, alignment: .trailing)
     .contentShape(Rectangle())
+  }
+}
+
+#if DEBUG
+@MainActor
+@Observable
+final class ShareSheetLayoutProbe {
+  @ObservationIgnored var headerFrame: CGRect?
+  @ObservationIgnored var bottomActionFrame: CGRect?
+}
+
+private struct ShareSheetFrameProbeModifier: ViewModifier {
+  let update: @MainActor (ShareSheetLayoutProbe, CGRect) -> Void
+  @Environment(ShareSheetLayoutProbe.self) private var probe: ShareSheetLayoutProbe?
+
+  func body(content: Content) -> some View {
+    if let probe {
+      content.background {
+        GeometryReader { geo in
+          let rect = geo.frame(in: .global)
+          Color.clear
+            .onAppear { update(probe, rect) }
+            .onChange(of: rect) { _, newRect in update(probe, newRect) }
+        }
+      }
+    } else {
+      content
+    }
+  }
+}
+#endif
+
+private extension View {
+  @ViewBuilder
+  func debugShareHeaderProbe() -> some View {
+    #if DEBUG
+    modifier(ShareSheetFrameProbeModifier { $0.headerFrame = $1 })
+    #else
+    self
+    #endif
+  }
+
+  @ViewBuilder
+  func debugShareBottomActionProbe() -> some View {
+    #if DEBUG
+    modifier(ShareSheetFrameProbeModifier { $0.bottomActionFrame = $1 })
+    #else
+    self
+    #endif
   }
 }
