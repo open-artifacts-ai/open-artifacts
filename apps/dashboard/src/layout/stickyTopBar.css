@@ -43,7 +43,7 @@
   flex: 1 1 0%;
   min-width: 0;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   overflow: hidden;
   white-space: nowrap;
   font-size: var(--oa-text-sm);
@@ -53,7 +53,12 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+}
+/* The design's crumbs have no side padding, over px-1 and .oa-dnd-crumb. */
+.oa-sticky-path .oa-dnd-crumb,
+.oa-sticky-path a {
+  padding: 2px 0;
 }
 /* Only the folder's own name gives way. */
 .oa-sticky-path > span:last-child {

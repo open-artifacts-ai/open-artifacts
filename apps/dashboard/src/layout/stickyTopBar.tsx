@@ -80,9 +80,10 @@ function ghost(el: HTMLElement | null) {
     width: `${r.width}px`,
     height: `${r.height}px`,
   });
-  document.body.appendChild(copy);
   const done = () => copy.remove();
+  // Attached only when it animates, so an unused copy is never left behind.
   return (to: Keyframe, ms: number) => {
+    document.body.appendChild(copy);
     copy
       .animate([{ opacity: 1, transform: "none", width: `${r.width}px` }, to], {
         duration: ms,

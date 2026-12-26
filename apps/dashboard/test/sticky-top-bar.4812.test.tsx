@@ -168,6 +168,39 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     expect(inBar().getByRole("button", { name: "Search" })).toHaveFocus();
   });
 
+  it("leaves no copy behind when there is no button to close onto", async () => {
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      value: () => ({ finished: Promise.resolve() }),
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 30),
+    );
+    try {
+      setup({ hosted });
+      mount("/");
+      await ready();
+      scrollTo(400);
+      await act(async () => {});
+      fireEvent.click(inBar().getByRole("button", { name: "Search" }));
+      const real = Element.prototype.querySelector;
+      vi.spyOn(header(), "querySelector").mockImplementation(function (
+        this: Element,
+        selector: string,
+      ) {
+        return selector === ".oa-sticky-search-btn"
+          ? null
+          : real.call(this, selector);
+      });
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
+      });
+      expect(document.querySelector(".oa-sticky-ghost")).toBeNull();
+    } finally {
+      delete (HTMLElement.prototype as { animate?: unknown }).animate;
+    }
+  });
+
   it("closes search when focus leaves it", async () => {
     setup({ hosted });
     mount("/");
