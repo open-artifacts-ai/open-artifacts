@@ -38,6 +38,7 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertTrue(app.buttons["share-edit-defaults"].exists)
     XCTAssertEqual(app.buttons["share-edit-defaults"].label, "Edit defaults")
     XCTAssertFalse(app.staticTexts["More options"].exists)
+    XCTAssertTrue(app.descendants(matching: .any)["share-note-field"].exists)
     XCTAssertTrue(app.staticTexts["Private to you. No AI credits used."].exists)
     capture(app, "share-url-default")
   }
@@ -70,6 +71,9 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertEqual(ready.buttons["share-save"].label, "Attach to Q4 Board Memo")
     XCTAssertTrue(ready.staticTexts["Inherits page access"].exists)
     XCTAssertFalse(ready.staticTexts["Only me"].exists)
+    XCTAssertFalse(ready.buttons["share-edit-defaults"].exists)
+    XCTAssertTrue(ready.buttons["share-mode-new"].exists)
+    XCTAssertTrue(ready.descendants(matching: .any)["share-note-field"].exists)
     capture(ready, "share-attach-ready")
     ready.terminate()
 
@@ -158,6 +162,7 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertTrue(q4Board.waitForNonExistence(timeout: 5))
     XCTAssertTrue(first.staticTexts["Unsaved changes"].exists)
     XCTAssertTrue(saveChanges.isEnabled)
+    XCTAssertLessThanOrEqual(saveChanges.frame.height, 48)
     capture(first, "share-capture-destinations")
     saveChanges.tap()
 

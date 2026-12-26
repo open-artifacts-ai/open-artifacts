@@ -45,8 +45,14 @@ struct VoiceComposerSheet: View {
     dictation.state.phase == .listening
   }
 
-  /// The sheet's scrollable content with the Notify row and primary actions
-  /// pinned in a bottom safe-area inset while listening.
+  private var isReviewFooterVisible: Bool {
+    !dictation.awaitingPermissionPrompt &&
+    !dictation.awaitingNetworkFallback &&
+    dictation.state.phase == .review
+  }
+
+  /// The sheet's scrollable content with the listening/finishing indicator,
+  /// Notify row, and primary actions pinned in a bottom safe-area inset.
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
@@ -108,13 +114,28 @@ struct VoiceComposerSheet: View {
         }
         phaseBody
       }
-      .padding(EdgeInsets(top: 16, leading: 16, bottom: isListeningFooterVisible ? 16 : 24, trailing: 16))
+      .padding(EdgeInsets(
+        top: 16,
+        leading: 16,
+        bottom: (isListeningFooterVisible || isReviewFooterVisible) ? 12 : 24,
+        trailing: 16
+      ))
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .scrollBounceBehavior(.basedOnSize)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if isListeningFooterVisible {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+          if dictation.isFinishing {
+            VoiceFinishingBanner()
+          } else {
+            VoiceWave(
+              label: "Listening \u{00B7} \(dictation.state.elapsedLabel)",
+              heights: dictation.state.barHeights,
+              hasPartialSpeech: hasPartialSpeech
+            )
+            .accessibilityIdentifier("voice-listening-indicator")
+          }
           LegacyNotifyRow(controller: notify, style: .standalone)
           if notify.failedAgentUpdate != nil, let message = model.actionError {
             legacyNotifyErrorBanner(message)
@@ -122,10 +143,17 @@ struct VoiceComposerSheet: View {
           listeningActions
         }
         .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
         .background(OA.surface)
         .overlay(alignment: .top) { OAHairline() }
+      } else if isReviewFooterVisible {
+        reviewActions
+          .padding(.horizontal, 16)
+          .padding(.top, 10)
+          .padding(.bottom, 12)
+          .background(OA.surface)
+          .overlay(alignment: .top) { OAHairline() }
       }
     }
     .task {
@@ -225,17 +253,9 @@ struct VoiceComposerSheet: View {
           text: draft.text,
           tokens: draft.tokens,
           caret: !dictation.isFinishing,
-          activeSpeech: hasPartialSpeech && !dictation.isFinishing
+          activeSpeech: hasPartialSpeech && !dictation.isFinishing,
+          minHeight: 72
         )
-        if dictation.isFinishing {
-          VoiceFinishingBanner()
-        } else {
-          VoiceWave(
-            label: "Listening\u{2026} \(dictation.state.elapsedLabel)",
-            heights: dictation.state.barHeights,
-            hasPartialSpeech: hasPartialSpeech
-          )
-        }
       case .review:
         if let notice = dictation.state.notice {
           VoiceReviewBanner(kind: dictation.noticeKind, message: notice)
@@ -253,26 +273,28 @@ struct VoiceComposerSheet: View {
         if notify.failedAgentUpdate != nil, let message = model.actionError {
           legacyNotifyErrorBanner(message)
         }
-        HStack(spacing: 8) {
-          Button {
-            Task { await dictation.start(base: draft.text) }
-          } label: {
-            HStack(spacing: 8) {
-              Image(systemName: "mic")
-                .font(.system(size: 13, weight: .semibold))
-                .accessibilityHidden(true)
-              Text("Dictate more")
-            }
-          }
-          .buttonStyle(OAButtonStyle(size: .regular, minimumHitSize: 44))
-          Spacer(minLength: 8)
-          Button(posting ? "Posting\u{2026}" : "Post comment") { Task { await post() } }
-            .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, minimumHitSize: 44))
-            .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                      posting || model.sending || notify.blocksSend)
-        }
-        .padding(.bottom, 4)
       }
+    }
+  }
+
+  private var reviewActions: some View {
+    HStack(spacing: 8) {
+      Button {
+        Task { await dictation.start(base: draft.text) }
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: "mic")
+            .font(.system(size: 13, weight: .semibold))
+            .accessibilityHidden(true)
+          Text("Dictate more")
+        }
+      }
+      .buttonStyle(OAButtonStyle(size: .regular, minimumHitSize: 44))
+      Spacer(minLength: 8)
+      Button(posting ? "Posting\u{2026}" : "Post comment") { Task { await post() } }
+        .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, minimumHitSize: 44))
+        .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                  posting || model.sending || notify.blocksSend)
     }
   }
 
@@ -582,6 +604,7 @@ private struct TranscriptCard: View {
   var tokens: [CommentDraft.Token] = []
   let caret: Bool
   var activeSpeech = false
+  var minHeight: CGFloat = 92
   @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
@@ -596,7 +619,7 @@ private struct TranscriptCard: View {
       .frame(maxWidth: .infinity, alignment: .topLeading)
       .padding(OA.cardPadding)
       .padding(OA.hairline)
-      .frame(minHeight: 92, alignment: .topLeading)
+      .frame(minHeight: minHeight, alignment: .topLeading)
       .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(borderColor, lineWidth: borderWidth))
       .accessibilityLabel(text.isEmpty ? "Listening. Start speaking." : text)

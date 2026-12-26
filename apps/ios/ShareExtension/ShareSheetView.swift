@@ -942,6 +942,8 @@ struct ShareSheetView: View {
         .strokeBorder(borderColor, lineWidth: borderWidth)
     )
 
+    optionalNoteField
+
     if model.destinationFailed, let workspace = model.workspace {
       HStack(spacing: 10) {
         let kind = model.mode == .attach ? "pages" : "folders"
@@ -999,20 +1001,30 @@ struct ShareSheetView: View {
     return model.choices.isDefaultFolderSelected ? "Default folder" : "This capture only"
   }
 
+  private var optionalNoteField: some View {
+    let prompt = "Optional note (e.g. @Product summarize terms)"
+    return TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
+      .lineLimit(1...4)
+      .font(.subheadline)
+      .foregroundStyle(OA.text)
+      .tint(OA.accent)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 10)
+      .frame(minHeight: 44)
+      .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .circular))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .circular)
+          .strokeBorder(borderColor, lineWidth: borderWidth)
+      )
+      .accessibilityIdentifier("share-note-field")
+  }
+
   private var destinationFooterRow: some View {
     HStack(spacing: 8) {
       Text(destinationFooterLabel)
         .font(.caption)
         .foregroundStyle(OA.muted)
-      if model.mode == .attach {
-        Button("New artifact") {
-          model.mode = .newArtifact
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(OA.accentFg)
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("share-mode-new")
-      } else if model.choices.foldersFailed {
+      if model.mode == .newArtifact && model.choices.foldersFailed {
         Button("Attach to page") {
           model.mode = .attach
         }
@@ -1022,16 +1034,29 @@ struct ShareSheetView: View {
         .accessibilityIdentifier("share-mode-attach")
       }
       Spacer(minLength: 8)
-      Button {
-        model.openCaptureDefaults()
-      } label: {
-        Text("Edit defaults")
-          .font(.caption.weight(.medium))
-          .foregroundStyle(OA.accentFg)
-          .contentShape(OAHitArea())
+      if model.mode == .attach {
+        Button {
+          model.mode = .newArtifact
+        } label: {
+          Text("New artifact")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(OA.accentFg)
+            .contentShape(OAHitArea())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("share-mode-new")
+      } else {
+        Button {
+          model.openCaptureDefaults()
+        } label: {
+          Text("Edit defaults")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(OA.accentFg)
+            .contentShape(OAHitArea())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("share-edit-defaults")
       }
-      .buttonStyle(.plain)
-      .accessibilityIdentifier("share-edit-defaults")
     }
     .padding(.top, 6)
   }
@@ -1154,13 +1179,39 @@ struct ShareSheetView: View {
         .strokeBorder(borderColor, lineWidth: borderWidth)
     )
 
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) {
+        captureDefaultsStatusLabel
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+        Spacer(minLength: 8)
+        captureDefaultsButtons
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        captureDefaultsStatusLabel
+        HStack(spacing: 10) {
+          Spacer(minLength: 0)
+          captureDefaultsButtons
+        }
+      }
+    }
+    .padding(.top, 2)
+  }
+
+  private var captureDefaultsStatusLabel: some View {
+    Text(model.defaultDraftDirty ? "Unsaved changes" : "Only for you")
+      .font(.caption)
+      .foregroundStyle(OA.muted)
+  }
+
+  private var captureDefaultsButtons: some View {
     HStack(spacing: 10) {
-      Text(model.defaultDraftDirty ? "Unsaved changes" : "Only for you")
-        .font(.caption)
-        .foregroundStyle(OA.muted)
-      Spacer(minLength: 8)
-      Button("Reset") {
+      Button {
         model.defaultDraftFolderId = model.choices.defaultFolder?.id
+      } label: {
+        Text("Reset")
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
       }
       .buttonStyle(OAButtonStyle(size: .regular, minimumHitSize: 44))
       .disabled(!model.defaultDraftDirty)
@@ -1170,6 +1221,8 @@ struct ShareSheetView: View {
       } label: {
         Text("Save changes")
           .font(.oa(14, .semibold))
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
           .foregroundStyle(OA.appleFg)
           .padding(.horizontal, 16)
           .frame(minHeight: 36)
@@ -1182,7 +1235,6 @@ struct ShareSheetView: View {
       .disabled(!model.defaultDraftDirty || !model.choices.loaded || model.choices.foldersFailed)
       .accessibilityIdentifier("share-defaults-save")
     }
-    .padding(.top, 2)
   }
 
   private var privacyFooter: some View {
