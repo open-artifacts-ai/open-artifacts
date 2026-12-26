@@ -136,6 +136,23 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     expect(bar()?.childElementCount).toBe(0);
   });
 
+  it("holds its state through jitter inside the 24px deadband", async () => {
+    setup({ hosted });
+    mount("/");
+    await ready();
+    const at = (y: number, mode: string) => {
+      scrollTo(y);
+      expect(header().getAttribute("data-sticky"), `at ${y}`).toBe(mode);
+    };
+    at(150, "top");
+    at(151, "bar");
+    at(149, "bar");
+    at(127, "bar");
+    at(126, "top");
+    at(149, "top");
+    at(151, "bar");
+  });
+
   it("opens search from the button and closes it on Escape", async () => {
     setup({ hosted });
     mount("/");
@@ -208,7 +225,10 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     await folderReady();
     scrollTo(400);
     const nav = inBar().getByRole("navigation", { name: "Folder path" });
-    expect(within(nav).getByText("…")).toHaveAttribute("href", "/");
+    const root = within(nav).getByRole("link", { name: "My Artifacts" });
+    expect(root).toHaveTextContent("…");
+    expect(root).toHaveAttribute("title", "My Artifacts");
+    expect(root).toHaveAttribute("href", "/");
     expect(within(nav).getByText("Q4 rollout")).toBeInTheDocument();
     expect(within(nav).getByText("Customer research")).toBeInTheDocument();
     expect(within(nav).queryByText("Launch")).toBeNull();

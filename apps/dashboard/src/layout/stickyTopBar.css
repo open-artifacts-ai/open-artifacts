@@ -107,7 +107,8 @@
 
 /* 30px faces, 44px touch targets. */
 @media (pointer: coarse), (max-width: 600px) {
-  .oa-sticky-content .libv2-btn:not(.libv2-seg-btn)::after {
+  .oa-sticky-content .libv2-btn:not(.libv2-seg-btn)::after,
+  .oa-sticky-selection .libv2-btn::after {
     content: "";
     position: absolute;
     inset: -7px -4px;
@@ -126,7 +127,11 @@
   background: transparent;
   box-shadow: none;
 }
+.oa-sticky-selection > fieldset > span {
+  white-space: nowrap;
+}
 .oa-sticky-selection .libv2-btn {
+  position: relative;
   height: 30px;
   padding: 0 10px;
 }

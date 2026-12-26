@@ -88,11 +88,14 @@ function BreadcrumbDropLink({
   label,
   dropInfo,
   className,
+  name,
 }: {
   href: string;
   label: string;
   dropInfo: DropTargetInfo;
   className: string;
+  /** The full name, when `label` is cut to "…". */
+  name?: string;
 }) {
   const dnd = useFolderDnd();
   const [dropState, setDropState] = useState<{
@@ -101,7 +104,7 @@ function BreadcrumbDropLink({
   } | null>(null);
   if (!dnd.enabled) {
     return (
-      <AppLink href={href} className={className}>
+      <AppLink href={href} className={className} aria-label={name} title={name}>
         {label}
       </AppLink>
     );
@@ -150,7 +153,13 @@ function BreadcrumbDropLink({
             : ""
       }`}
     >
-      <AppLink href={href} draggable={false} className={className}>
+      <AppLink
+        href={href}
+        draggable={false}
+        className={className}
+        aria-label={name}
+        title={name}
+      >
         {label}
       </AppLink>
     </span>
@@ -589,6 +598,7 @@ export function FolderView({ folderId }: { folderId: string }) {
               <BreadcrumbDropLink
                 href={c.href}
                 label={"label" in c ? (c.label as string) : c.name}
+                name={"label" in c ? c.name : undefined}
                 dropInfo={{
                   folderId: c.id,
                   name: c.name,

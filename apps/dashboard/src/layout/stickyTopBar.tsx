@@ -29,6 +29,8 @@ import "./stickyTopBar.css";
 
 /** Scroll distance that morphs the bar, from the design (desktop, phone). */
 const PAST = { desktop: 150, phone: 170 };
+/** How far back above that it returns, so jitter at the line cannot flap. */
+const DEADBAND = 24;
 /** Below this width the bar holds the phone set: search, Filter and New. */
 const COMPACT_MAX = 900;
 /** Below this width the selection bar is the fixed bottom bar, as today. */
@@ -73,6 +75,7 @@ function ghost(el: HTMLElement | null, to: Keyframe, ms: number) {
   Object.assign(copy.style, {
     display: "flex",
     alignItems: "center",
+    gap: "8px",
     left: `${r.left}px`,
     top: `${r.top}px`,
     width: `${r.width}px`,
@@ -226,7 +229,7 @@ export function useStickyTopBarShell(headerRef: RefObject<HTMLElement | null>) {
   return {
     context: enabled ? value : null,
     enabled,
-    mode,
+    mode: enabled ? mode : "top",
     searchProps,
     setSlot,
     setSelectionSlot,
@@ -271,6 +274,7 @@ function ScrolledBar({ ctx, title, controls }: BarProps & { ctx: Ctx }) {
   const compact = useIsPhoneViewport(COMPACT_MAX);
   const phone = useIsPhoneViewport();
   const [scrolled, setScrolled] = useState(false);
+  const wasPast = useRef(false);
   const { setPage, setScrolled: report } = ctx;
 
   useLayoutEffect(() => {
@@ -286,7 +290,9 @@ function ScrolledBar({ ctx, title, controls }: BarProps & { ctx: Ctx }) {
     const main = document.getElementById("oa-main");
     const past = phone ? PAST.phone : PAST.desktop;
     const read = () => {
-      const on = Math.max(main?.scrollTop ?? 0, window.scrollY) > past;
+      const y = Math.max(main?.scrollTop ?? 0, window.scrollY);
+      const on = y > (wasPast.current ? past - DEADBAND : past);
+      wasPast.current = on;
       setScrolled(on);
       report(on);
     };
@@ -323,7 +329,16 @@ function ScrolledBar({ ctx, title, controls }: BarProps & { ctx: Ctx }) {
  */
 export function useStickySelectionSlot(selecting: boolean): HTMLElement | null {
   const ctx = useContext(StickyContext);
-  const phone = useIsPhoneViewport(SELECT_PHONE_MAX);
+  const [phone, setPhone] = useState(false);
+  // Listens only where there is a bar to move the actions into.
+  useLayoutEffect(() => {
+    if (!ctx) return;
+    const mq = window.matchMedia(`(max-width: ${SELECT_PHONE_MAX}px)`);
+    const read = () => setPhone(mq.matches);
+    read();
+    mq.addEventListener("change", read);
+    return () => mq.removeEventListener("change", read);
+  }, [ctx]);
   const on = Boolean(ctx?.hasPage) && selecting && !phone;
   const set = ctx?.setSelecting;
   useLayoutEffect(() => {
