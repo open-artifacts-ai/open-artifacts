@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "title": "Open Artifacts Design System",
+  "sourceRepo": "open-artifacts-ai/open-artifacts",
+  "tokens": ["packages/ui/src/tokens/tokens.css"],
+  "assetAliases": {
+    "@fontsource/": "packages/ui/node_modules/@fontsource/"
+  },
+  "boardFontFallbacks": {
+    "--oa-font-sans": "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif",
+    "--oa-font-mono": "ui-monospace, 'SF Mono', Menlo, monospace"
+  },
+  "components": [
+    {
+      "id": "button",
+      "name": "Button",
+      "description": "Compact primary action from the Open Artifacts UI tokens.",
+      "html": ".design-sync/components/button.html",
+      "css": ".design-sync/components/button.css",
+      "sourcePaths": [
+        "packages/ui/src/components/Button.tsx",
+        "packages/ui/src/components/Button.module.css"
+      ],
+      "parameters": ["label", "variant", "size"]
+    },
+    {
+      "id": "artifact-card",
+      "name": "Artifact card",
+      "description": "A neutral surface for a library artifact preview.",
+      "html": ".design-sync/components/artifact-card.html",
+      "css": ".design-sync/components/artifact-card.css",
+      "sourcePaths": ["packages/ui/src/tokens/tokens.css"],
+      "parameters": ["title", "description"]
+    }
+  ]
+}
