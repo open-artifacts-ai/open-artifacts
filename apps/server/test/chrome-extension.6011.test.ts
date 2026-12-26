@@ -17,6 +17,7 @@ import {
   getChromeExtensionStatus,
   isChromeExtensionGrant,
   isLiveExchangedGrant,
+  parseTrustedChromeExtensionIds,
 } from "../src/services/chrome-extension.js";
 import { fetchAndWait, login } from "./helpers.js";
 import { APP, callWorker, nextIp, pkce } from "./mcp-helpers.js";
@@ -26,13 +27,18 @@ const FLAG_ON = "capture.chrome_extension=true";
 const EXT_ID = "abcdefghijklmnopabcdefghijklmnop";
 const EXT_HOST = `${EXT_ID}.chromiumapp.org`;
 const EXT_REDIRECT_URI = `https://${EXT_HOST}${CHROME_EXTENSION_OAUTH_CALLBACK_PATH}`;
+const OTHER_EXT_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
+const OTHER_EXT_HOST = `${OTHER_EXT_ID}.chromiumapp.org`;
+const OTHER_EXT_REDIRECT_URI = `https://${OTHER_EXT_HOST}${CHROME_EXTENSION_OAUTH_CALLBACK_PATH}`;
+const TRUSTED_EXT_IDS = new Set([EXT_ID]);
 
-function makeEnv(flagOverrides?: string): Env {
+function makeEnv(flagOverrides?: string, chromeExtensionIds?: string): Env {
   return {
     ...(env as unknown as Env),
     APP_HOST: "app.localhost",
     QUONFIG_SDK_KEY: undefined,
     FLAG_OVERRIDES: flagOverrides,
+    CHROME_EXTENSION_IDS: chromeExtensionIds,
   };
 }
 
@@ -172,93 +178,141 @@ afterEach(() => {
 });
 
 describe("isChromeExtensionGrant & isLiveExchangedGrant (#6011)", () => {
-  it("matches only exact [a-p]{32}.chromiumapp.org + /oauth-callback + Open Artifacts Chrome Extension", () => {
+  it("parses trusted Chrome extension IDs and ignores empty or malformed entries", () => {
+    expect([...parseTrustedChromeExtensionIds(undefined)]).toEqual([]);
+    expect([...parseTrustedChromeExtensionIds(" , , not-valid , ")]).toEqual(
+      [],
+    );
+    expect([
+      ...parseTrustedChromeExtensionIds(
+        ` ${EXT_ID.toUpperCase()} , invalid-123, ${"q".repeat(32)}, ${OTHER_EXT_ID} `,
+      ),
+    ]).toEqual([EXT_ID, OTHER_EXT_ID]);
+  });
+
+  it("matches only allowlisted [a-p]{32}.chromiumapp.org + /oauth-callback + Open Artifacts Chrome Extension", () => {
+    const grant = {
+      metadata: {
+        redirectKind: "hosted",
+        redirectHost: EXT_HOST,
+        redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
+        clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      },
+    };
+    expect(isChromeExtensionGrant(grant, TRUSTED_EXT_IDS)).toBe(true);
+    // Fails closed when no trusted IDs are configured.
+    expect(isChromeExtensionGrant(grant, new Set())).toBe(false);
+    // Rejects another well-formed [a-p]{32} extension ID not on the allowlist.
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "hosted",
-          redirectHost: EXT_HOST,
-          redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
-          clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "hosted",
+            redirectHost: OTHER_EXT_HOST,
+            redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
+            clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+          },
         },
-      }),
-    ).toBe(true);
+        TRUSTED_EXT_IDS,
+      ),
+    ).toBe(false);
   });
 
   it("rejects spoofed client names, non-[a-p]{32} extension hosts, wrong callback paths, and unrelated clients", () => {
     // Ordinary localhost client spoofing client_name
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "computer",
-          clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "computer",
+            clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+          },
         },
-      }),
+        TRUSTED_EXT_IDS,
+      ),
     ).toBe(false);
     // Ordinary hosted client spoofing client_name
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "hosted",
-          redirectHost: "evil.example.org",
-          redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
-          clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "hosted",
+            redirectHost: "evil.example.org",
+            redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
+            clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+          },
         },
-      }),
+        TRUSTED_EXT_IDS,
+      ),
     ).toBe(false);
     // Non-[a-p]{32} chromiumapp.org label (digits/hyphens/wrong length)
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "hosted",
-          redirectHost: "other-ext-123.chromiumapp.org",
-          redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
-          clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "hosted",
+            redirectHost: "other-ext-123.chromiumapp.org",
+            redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
+            clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+          },
         },
-      }),
+        TRUSTED_EXT_IDS,
+      ),
     ).toBe(false);
     // Valid [a-p]{32} host but wrong client_name
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "hosted",
-          redirectHost: EXT_HOST,
-          redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
-          clientName: "Unrelated Chrome Extension",
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "hosted",
+            redirectHost: EXT_HOST,
+            redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
+            clientName: "Unrelated Chrome Extension",
+          },
         },
-      }),
+        TRUSTED_EXT_IDS,
+      ),
     ).toBe(false);
     // Valid [a-p]{32} host and client_name but wrong callback path
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "hosted",
-          redirectHost: EXT_HOST,
-          redirectPath: "/other-callback",
-          clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "hosted",
+            redirectHost: EXT_HOST,
+            redirectPath: "/other-callback",
+            clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+          },
         },
-      }),
+        TRUSTED_EXT_IDS,
+      ),
     ).toBe(false);
     // Missing callback path
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "hosted",
-          redirectHost: EXT_HOST,
-          clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "hosted",
+            redirectHost: EXT_HOST,
+            clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+          },
         },
-      }),
+        TRUSTED_EXT_IDS,
+      ),
     ).toBe(false);
     // Subdomain / suffix spoofing
     expect(
-      isChromeExtensionGrant({
-        metadata: {
-          redirectKind: "hosted",
-          redirectHost: `${EXT_ID}.sub.chromiumapp.org`,
-          redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
-          clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      isChromeExtensionGrant(
+        {
+          metadata: {
+            redirectKind: "hosted",
+            redirectHost: `${EXT_ID}.sub.chromiumapp.org`,
+            redirectPath: CHROME_EXTENSION_OAUTH_CALLBACK_PATH,
+            clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+          },
         },
-      }),
+        TRUSTED_EXT_IDS,
+      ),
     ).toBe(false);
   });
 
@@ -424,14 +478,28 @@ describe("Chrome extension status & dismissal API (#6011)", () => {
       .first();
     expect(prefAfterDeniedPut).toBeNull();
 
-    // Flag off with OAuth bearer still fails closed 404.
-    const oauthFlagOff = await callWorker(
+    // Flag off with OAuth bearer still fails closed 404 on both GET and PUT.
+    const oauthFlagOffGet = await callWorker(
       makeReq("GET", R.captureChromeExtension, {
         token: exchanged.access_token,
       }),
       makeEnv(),
     );
-    expect(oauthFlagOff.status).toBe(404);
+    expect(oauthFlagOffGet.status).toBe(404);
+    const oauthFlagOffPut = await callWorker(
+      makeReq("PUT", R.captureChromeExtension, {
+        token: exchanged.access_token,
+        body: { offerDismissed: true },
+      }),
+      makeEnv(),
+    );
+    expect(oauthFlagOffPut.status).toBe(404);
+    const prefAfterFlagOffPut = await e.DB.prepare(
+      "select user_id from chrome_extension_prefs where user_id = ?1",
+    )
+      .bind(owner.userId)
+      .first();
+    expect(prefAfterFlagOffPut).toBeNull();
 
     // Guest member -> 403
     const guest = await login(`ce-guest-${newId()}@example.org`, "guest");
@@ -452,8 +520,51 @@ describe("Chrome extension status & dismissal API (#6011)", () => {
     expect(guestPut.status).toBe(403);
   });
 
-  it("persists account-level dismissal per user and tracks the full OAuth lifecycle (spoofed, pending, exchanged, expired, revoked)", async () => {
-    const e = makeEnv(FLAG_ON);
+  it("fails closed when CHROME_EXTENSION_IDS is unset or empty even after a completed extension grant", async () => {
+    const envUnset = makeEnv(FLAG_ON, undefined);
+    const envEmpty = makeEnv(FLAG_ON, " , invalid-ext-id , ");
+    const member = await login(`ce-unconfigured-${newId()}@example.org`);
+
+    const extClientId = await registerOAuthClient(envUnset, {
+      clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      redirectUri: EXT_REDIRECT_URI,
+      scope: "publish",
+    });
+    const auth = await approveOAuthConsent(envUnset, member.cookie, {
+      clientId: extClientId,
+      redirectUri: EXT_REDIRECT_URI,
+      scope: "publish",
+    });
+    await exchangeOAuthCode(envUnset, {
+      clientId: extClientId,
+      redirectUri: EXT_REDIRECT_URI,
+      code: auth.code,
+      verifier: auth.verifier,
+    });
+
+    const resUnset = await callWorker(
+      makeReq("GET", R.captureChromeExtension, { cookie: member.cookie }),
+      envUnset,
+    );
+    expect(resUnset.status).toBe(200);
+    expect(ChromeExtensionStatusSchema.parse(await resUnset.json())).toEqual({
+      connected: false,
+      offerDismissed: false,
+    });
+
+    const resEmpty = await callWorker(
+      makeReq("GET", R.captureChromeExtension, { cookie: member.cookie }),
+      envEmpty,
+    );
+    expect(resEmpty.status).toBe(200);
+    expect(ChromeExtensionStatusSchema.parse(await resEmpty.json())).toEqual({
+      connected: false,
+      offerDismissed: false,
+    });
+  });
+
+  it("persists account-level dismissal per user and tracks the full OAuth lifecycle (allowlist, spoofed, pending, exchanged, expired, revoked)", async () => {
+    const e = makeEnv(FLAG_ON, EXT_ID);
     const a = await login(`ce-a-${newId()}@example.org`);
     const b = await login(`ce-b-${newId()}@example.org`);
 
@@ -559,6 +670,30 @@ describe("Chrome extension status & dismissal API (#6011)", () => {
       redirectUri: EXT_REDIRECT_URI,
       code: wrongNameAuth.code,
       verifier: wrongNameAuth.verifier,
+    });
+    expect(await getChromeExtensionStatus(e, a.userId)).toEqual({
+      connected: false,
+      offerDismissed: true,
+    });
+
+    // Negative test 4: a SECOND well-formed [a-p]{32} Chrome extension ID with
+    // exact client_name and /oauth-callback that is NOT in CHROME_EXTENSION_IDS
+    // stays connected=false even after full PKCE token exchange.
+    const otherExtClient = await registerOAuthClient(e, {
+      clientName: CHROME_EXTENSION_OAUTH_CLIENT_NAME,
+      redirectUri: OTHER_EXT_REDIRECT_URI,
+      scope: "publish",
+    });
+    const otherExtAuth = await approveOAuthConsent(e, a.cookie, {
+      clientId: otherExtClient,
+      redirectUri: OTHER_EXT_REDIRECT_URI,
+      scope: "publish",
+    });
+    await exchangeOAuthCode(e, {
+      clientId: otherExtClient,
+      redirectUri: OTHER_EXT_REDIRECT_URI,
+      code: otherExtAuth.code,
+      verifier: otherExtAuth.verifier,
     });
     expect(await getChromeExtensionStatus(e, a.userId)).toEqual({
       connected: false,

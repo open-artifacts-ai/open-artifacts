@@ -23,33 +23,63 @@ type GrantMetadataLike = {
   redirectPath?: unknown;
 };
 
+/** Exact 32 lowercase [a-p] Chrome extension ID. */
+const CHROME_EXT_ID_RE = /^[a-p]{32}$/;
+
 /** Exact Chrome extension OAuth redirect host: 32 lowercase [a-p] extension ID + `.chromiumapp.org`. */
-const CHROME_EXT_HOST_RE = /^[a-p]{32}\.chromiumapp\.org$/;
+const CHROME_EXT_HOST_RE = /^([a-p]{32})\.chromiumapp\.org$/;
 
 /** Exact OAuth callback path registered by `@oa/chrome-extension` (`identity.getRedirectURL("oauth-callback")`). */
 export const CHROME_EXTENSION_OAUTH_CALLBACK_PATH = "/oauth-callback" as const;
 
 /**
- * True only when an OAuth grant's server-recorded metadata matches the Open
- * Artifacts Chrome extension across all three fields:
- * 1. Validated hosted redirect host matching `^[a-p]{32}\.chromiumapp\.org$`
+ * Parses `env.CHROME_EXTENSION_IDS` (comma-separated list of 32-char `[a-p]`
+ * Chrome extension IDs) into a normalized Set. Empty or invalid tokens are
+ * ignored; an unset/empty value returns an empty Set (fail closed).
+ */
+export function parseTrustedChromeExtensionIds(
+  raw: string | undefined,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!raw) return ids;
+  for (const token of raw.split(",")) {
+    const id = token.trim().toLowerCase();
+    if (CHROME_EXT_ID_RE.test(id)) {
+      ids.add(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * True only when an OAuth grant's server-recorded metadata matches a
+ * configured trusted Open Artifacts Chrome extension across all four checks:
+ * 1. `allowedIds` is non-empty and contains the redirect host's extension ID,
+ * 2. Validated hosted redirect host matching `^[a-p]{32}\.chromiumapp\.org$`
  *    (matching `CHROME_EXTENSION_ORIGIN`),
- * 2. Exact callback path `/oauth-callback`, and
- * 3. Exact `clientName === "Open Artifacts Chrome Extension"`.
+ * 3. Exact callback path `/oauth-callback`, and
+ * 4. Exact `clientName === "Open Artifacts Chrome Extension"`.
  *
- * Never matches on `clientName` alone or arbitrary `*.chromiumapp.org` clients.
+ * Fails closed whenever `allowedIds` is empty and never matches on `clientName`
+ * alone or arbitrary `*.chromiumapp.org` clients.
  */
 export function isChromeExtensionGrant(
   grant: Pick<GrantSummary, "metadata">,
+  allowedIds: ReadonlySet<string>,
 ): boolean {
+  if (allowedIds.size === 0) return false;
   const m = (grant.metadata ?? {}) as GrantMetadataLike;
   if (m.redirectKind !== undefined && m.redirectKind !== "hosted") {
     return false;
   }
-  if (
-    typeof m.redirectHost !== "string" ||
-    !CHROME_EXT_HOST_RE.test(m.redirectHost.trim().toLowerCase())
-  ) {
+  if (typeof m.redirectHost !== "string") {
+    return false;
+  }
+  const hostMatch = CHROME_EXT_HOST_RE.exec(
+    m.redirectHost.trim().toLowerCase(),
+  );
+  const extId = hostMatch?.[1];
+  if (!extId || !allowedIds.has(extId)) {
     return false;
   }
   if (
@@ -102,18 +132,24 @@ export function isLiveExchangedGrant(
 
 /**
  * True while `userId` holds at least one live, exchanged Chrome extension
- * OAuth grant. Pending consent approvals (before `/oauth/token`), expired
- * grants, and revoked grants all return `false`.
+ * OAuth grant matching `env.CHROME_EXTENSION_IDS`. Fails closed immediately
+ * (without scanning OAuth KV) when `CHROME_EXTENSION_IDS` is unset/empty.
+ * Pending consent approvals (before `/oauth/token`), expired grants, and
+ * revoked grants all return `false`.
  */
 export async function hasChromeExtensionGrant(
   env: Env,
   userId: string,
   nowMs = Date.now(),
 ): Promise<boolean> {
+  const allowedIds = parseTrustedChromeExtensionIds(env.CHROME_EXTENSION_IDS);
+  if (allowedIds.size === 0) return false;
   try {
     const storeEnv = oauthEnv(env);
     const { items } = await listAllUserGrants(storeEnv, userId);
-    const candidates = items.filter((g) => isChromeExtensionGrant(g));
+    const candidates = items.filter((g) =>
+      isChromeExtensionGrant(g, allowedIds),
+    );
     if (candidates.length === 0) return false;
     for (const candidate of candidates) {
       const full = await storeEnv.OAUTH_KV.get<Grant>(
