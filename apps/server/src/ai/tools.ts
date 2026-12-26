@@ -168,6 +168,8 @@ export type HostedAiToolContext = {
   bus?: { attempts: number; sent: number; replace?: boolean };
   /** #5948: set on a Library conversation turn: replies come back to it. */
   libraryThread?: { messageSeq: number };
+  /** #6029: abort signal for cancelling or timing out in-flight tool work. */
+  signal?: AbortSignal;
 };
 
 export type HostedAiToolOutcome = {

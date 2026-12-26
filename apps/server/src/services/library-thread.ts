@@ -3,8 +3,17 @@
 // run id, so Stop and Erase leave nothing for a late turn to write into.
 import type { Env } from "../env.js";
 
-/** A run with no result after this long is over (the object was lost). */
-export const RUN_STALE_MS = 10 * 60_000;
+/** A working run with no result after this long is settled as failed (turn budget + grace). */
+export const RUN_STALE_MS = 150_000;
+/** A delivered run that never transitioned to working after this long is settled as failed. */
+export const RUN_DELIVERED_STALE_MS = 30_000;
+
+export const TURN_FAILED_ERROR =
+  "Assistant couldn’t finish. Your message is kept.";
+export const TURN_TIMEOUT_ERROR =
+  "This took too long to finish. Your message is kept.";
+export const TURN_INTERRUPTED_ERROR =
+  "Assistant was interrupted before finishing. Your message is kept.";
 
 export type ThreadRow = {
   run_id: string | null;
@@ -131,8 +140,12 @@ export async function entries(
 }
 
 /** Takes the oldest queued message, unless a live run already holds the thread. */
-export async function claimRun(env: Env, userId: string, runId: string) {
-  const now = Date.now();
+export async function claimRun(
+  env: Env,
+  userId: string,
+  runId: string,
+  now = Date.now(),
+) {
   const next =
     "(select min(seq) from assistant_thread_messages where user_id = ?1 and status = 'queued')";
   const [claimed] = await env.DB.batch([
@@ -140,8 +153,8 @@ export async function claimRun(env: Env, userId: string, runId: string) {
       `update assistant_threads set run_id = ?2, run_seq = ${next},
          run_started_at = ?3, steps_json = null, updated_at = ?3
        where user_id = ?1 and ${next} is not null
-         and (run_id is null or run_started_at < ?4)`,
-    ).bind(userId, runId, now, now - RUN_STALE_MS),
+         and run_id is null`,
+    ).bind(userId, runId, now),
     env.DB.prepare(
       `update assistant_thread_messages set status = 'delivered'
        where user_id = ?1 and status = 'queued'
@@ -204,8 +217,11 @@ export async function finishRun(
     draftJson?: string;
   },
 ) {
-  const current =
-    "exists (select 1 from assistant_threads t where t.user_id = ?1 and t.run_id = ?2)";
+  const current = `exists (
+    select 1 from assistant_threads t
+      join assistant_thread_messages m on m.user_id = t.user_id and m.seq = t.run_seq
+     where t.user_id = ?1 and t.run_id = ?2 and m.status in ('delivered', 'working')
+  )`;
   const statements = [];
   if (result.reply)
     statements.push(
@@ -229,6 +245,7 @@ export async function finishRun(
               meta_json = case when ?4 is null then meta_json
                 else json_set(coalesce(meta_json, '{}'), '$.error', ?4) end
         where user_id = ?1
+          and status in ('delivered', 'working')
           and seq = (select run_seq from assistant_threads where user_id = ?1 and run_id = ?2)`,
     ).bind(userId, runId, result.status, result.error ?? null),
     env.DB.prepare(
@@ -258,14 +275,54 @@ export async function stopRun(env: Env, userId: string) {
   return marked.meta.changes > 0;
 }
 
-/** A run that outlived RUN_STALE_MS is reported as failed, not forever busy. */
-export async function expireStaleRun(env: Env, userId: string) {
+/**
+ * Settles any run that outlived its deadline (either stuck in `delivered` past
+ * `deliveredStaleMs` or stuck in `working` past `runStaleMs`) and any orphaned
+ * `delivered`/`working` entry whose thread no longer points to it.
+ * Returns true when at least one run or orphaned entry was settled.
+ */
+export async function expireStaleRun(
+  env: Env,
+  userId: string,
+  opts?: {
+    now?: number;
+    runStaleMs?: number;
+    deliveredStaleMs?: number;
+    error?: string;
+  },
+): Promise<boolean> {
+  const now = opts?.now ?? Date.now();
+  const runStaleMs = opts?.runStaleMs ?? RUN_STALE_MS;
+  const deliveredStaleMs = opts?.deliveredStaleMs ?? RUN_DELIVERED_STALE_MS;
+  let settled = false;
   const row = await threadRow(env, userId);
-  if (row?.run_id && (row.run_started_at ?? 0) < Date.now() - RUN_STALE_MS)
-    await finishRun(env, userId, row.run_id, {
-      status: "failed",
-      error: "Assistant couldn’t finish. Your message is kept.",
-    });
+  if (row?.run_id) {
+    const entry =
+      row.run_seq !== null ? await entryBySeq(env, userId, row.run_seq) : null;
+    const deadlineMs =
+      entry?.status === "delivered" ? deliveredStaleMs : runStaleMs;
+    if ((row.run_started_at ?? 0) <= now - deadlineMs) {
+      settled = await finishRun(env, userId, row.run_id, {
+        status: "failed",
+        error: opts?.error ?? TURN_TIMEOUT_ERROR,
+      });
+    }
+  }
+  const orphaned = await env.DB.prepare(
+    `update assistant_thread_messages
+        set status = 'failed',
+            meta_json = json_set(coalesce(meta_json, '{}'), '$.error', ?2)
+      where user_id = ?1
+        and status in ('delivered', 'working')
+        and not exists (
+          select 1 from assistant_threads t
+           where t.user_id = ?1 and t.run_id is not null and t.run_seq = assistant_thread_messages.seq
+        )`,
+  )
+    .bind(userId, opts?.error ?? TURN_INTERRUPTED_ERROR)
+    .run();
+  if (orphaned.meta.changes > 0) settled = true;
+  return settled;
 }
 
 export async function eraseThread(env: Env, userId: string) {

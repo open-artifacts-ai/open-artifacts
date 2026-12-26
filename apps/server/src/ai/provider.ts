@@ -11,6 +11,12 @@ import {
 import { createGatewayFetch, createWorkersAI } from "workers-ai-provider";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import {
+  createStepSignal,
+  raceWithSignal,
+  TurnCancelledError,
+  TurnTimeoutError,
+} from "./abort.js";
 import { byokModelLimits, loadByokCredentialForRoute } from "./byok.js";
 import {
   ByokTransportError,
@@ -162,6 +168,7 @@ function reportedCacheReads(
 export async function generateStep(
   env: Env,
   input: WorkersAiChatInput,
+  signal?: AbortSignal,
 ): Promise<WorkersAiChatResult> {
   const tools = Object.fromEntries(
     (input.tools ?? []).map(({ function: f }) => [
@@ -225,6 +232,10 @@ export async function generateStep(
     };
   }
 
+  const bounded =
+    signal || input.timeoutMs !== undefined
+      ? createStepSignal(signal, input.timeoutMs)
+      : null;
   const run = () =>
     generateText({
       model: languageModel,
@@ -232,6 +243,7 @@ export async function generateStep(
       messages: history.map(message),
       tools,
       maxRetries: 0,
+      ...(bounded ? { abortSignal: bounded.signal } : {}),
       ...(providerOptions ? { providerOptions } : {}),
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       repairToolCall: async ({ toolCall }) => {
@@ -241,8 +253,17 @@ export async function generateStep(
     });
   let result: Awaited<ReturnType<typeof run>>;
   try {
-    result = await run();
+    result = await raceWithSignal(run(), bounded?.signal);
   } catch (err) {
+    if (bounded?.signal.aborted) {
+      if (bounded.signal.reason instanceof TurnCancelledError) {
+        throw bounded.signal.reason;
+      }
+      if (bounded.signal.reason instanceof TurnTimeoutError) {
+        if (byok) throw new ByokTransportError("timeout");
+        throw bounded.signal.reason;
+      }
+    }
     if (byokTransportErr) throw byokTransportErr;
     if (!byok) throw err;
     const mapped = unwrapByokError(err);
@@ -252,6 +273,8 @@ export async function generateStep(
       errorName: err instanceof Error ? err.name : "unknown",
     });
     throw new ByokTransportError("provider_error");
+  } finally {
+    bounded?.cleanup();
   }
   if (byokTransportErr) throw byokTransportErr;
   const toolCalls = result.toolCalls.flatMap((c) =>

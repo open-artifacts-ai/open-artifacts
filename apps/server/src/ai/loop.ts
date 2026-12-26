@@ -32,6 +32,13 @@ import {
 import { busOn, within } from "../services/bus.js";
 import { getAssistantPrefs } from "../services/instance-config-apply.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
+import {
+  abortErrorOf,
+  createStepSignal,
+  raceWithSignal,
+  TurnCancelledError,
+  TurnTimeoutError,
+} from "./abort.js";
 import { proposeAccess } from "./access.js";
 import { isAccessName } from "./access-target.js";
 import { endTurn, type TurnAdmission } from "./admission.js";
@@ -272,6 +279,12 @@ export type HostedAiTurnOptions = {
   /** True once the member pressed Stop: no further step or tool runs. */
   cancelled?: () => Promise<boolean>;
   onToolStep?: (name: string, args: Record<string, unknown>) => Promise<void>;
+  /** #6029: abort signal for cancelling or timing out in-flight model/tool calls. */
+  signal?: AbortSignal;
+  /** #6029: per-call wall-clock timeout in ms for model and tool calls. */
+  stepTimeoutMs?: number;
+  /** #6029: optional library run ID for aborting in-flight DO step RPCs on Stop. */
+  runId?: string;
 };
 
 const PAGE_WRITES = new Set(["add_comment", "edit_doc", "publish_artifact"]);
@@ -843,13 +856,58 @@ export async function runHostedAiTurn(
     return true;
   };
 
+  let startedAt = now();
+  const throwIfAborted = () => {
+    if (opts.signal?.aborted) throw abortErrorOf(opts.signal);
+  };
+  const effectiveStepTimeoutMs = (): number | undefined => {
+    const remaining = Math.max(1, wallClockBudgetMs - (now() - startedAt));
+    if (opts.stepTimeoutMs !== undefined) {
+      return Math.min(opts.stepTimeoutMs, remaining);
+    }
+    if (opts.signal) return remaining;
+    return undefined;
+  };
+  const runBounded = async <T>(
+    fn: (signal: AbortSignal | undefined) => Promise<T>,
+  ): Promise<T> => {
+    throwIfAborted();
+    const timeoutMs = effectiveStepTimeoutMs();
+    if (!opts.signal && timeoutMs === undefined) return fn(undefined);
+    const { signal, cleanup } = createStepSignal(opts.signal, timeoutMs);
+    try {
+      return await raceWithSignal(fn(signal), signal);
+    } finally {
+      cleanup();
+    }
+  };
+
   const invokeOaStep = async (
     input: WorkersAiChatInput,
   ): Promise<WorkersAiChatResult> => {
-    const oaInput = { ...input, model };
-    if (!agent) return invokeWorkersAiChat(env, oaInput);
-    const result: StepOutcome | null = await agent.step(oaInput);
+    const timeoutMs = effectiveStepTimeoutMs();
+    const oaInput: WorkersAiChatInput = {
+      ...input,
+      model,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(opts.runId ? { runId: opts.runId } : {}),
+    };
+    if (!agent) {
+      return runBounded((signal) => invokeWorkersAiChat(env, oaInput, signal));
+    }
+    const result: StepOutcome | null = await runBounded(() =>
+      agent.step(oaInput),
+    );
     if (!result || ("ok" in result && result.ok === false)) {
+      throwIfAborted();
+      if (
+        result &&
+        "error" in result &&
+        result.error.kind === "timeout" &&
+        timeoutMs !== undefined
+      ) {
+        throw new TurnTimeoutError();
+      }
       throw new ApiError(
         "ai_unavailable",
         result && "error" in result
@@ -863,20 +921,27 @@ export async function runHostedAiTurn(
   const invoke = async (
     input: WorkersAiChatInput,
   ): Promise<WorkersAiChatResult> => {
+    throwIfAborted();
     if (!activeByok) return invokeOaStep(input);
+    const timeoutMs = effectiveStepTimeoutMs();
     const byokInput: WorkersAiChatInput = {
       ...input,
       model: activeByok.model,
       byok: activeByok,
       userId: user.id,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(opts.runId ? { runId: opts.runId } : {}),
     };
     let result: StepOutcome | null;
     if (agent) {
-      result = await agent.step(byokInput);
+      result = await runBounded(() => agent.step(byokInput));
     } else {
       try {
-        result = await generateStep(env, byokInput);
+        result = await runBounded((signal) =>
+          generateStep(env, byokInput, signal),
+        );
       } catch (err) {
+        if (err instanceof TurnCancelledError) throw err;
         const mapped = unwrapByokError(err);
         if (!mapped) throw err;
         result = {
@@ -891,6 +956,7 @@ export async function runHostedAiTurn(
       }
     }
     if (!result || ("ok" in result && result.ok === false)) {
+      throwIfAborted();
       const failure: StepFailure["error"] =
         result && "error" in result
           ? result.error
@@ -994,7 +1060,7 @@ export async function runHostedAiTurn(
       : serializeToolResult(outcome);
   };
 
-  const startedAt = now();
+  startedAt = now();
 
   try {
     await emitStatus("thinking", "Thinking...", true);
@@ -1265,6 +1331,7 @@ export async function runHostedAiTurn(
     };
     /** One last reply without tools, or "" when none can be had safely. */
     const finish = async (): Promise<string> => {
+      if (opts.signal?.aborted) return "";
       const msLeft = () => wallClockBudgetMs - (now() - startedAt);
       if (msLeft() < FINAL_SYNTHESIS_MIN_MS) return "";
       const lim = currentLimits();
@@ -1352,6 +1419,7 @@ export async function runHostedAiTurn(
 
     let cancelled = false;
     while (steps < maxSteps) {
+      throwIfAborted();
       if (await opts.cancelled?.()) {
         cancelled = true;
         break;
@@ -1494,10 +1562,12 @@ export async function runHostedAiTurn(
         const own = scratch && tc.name === READ_SCRATCH;
         const route =
           catalog && !own
-            ? await routeTool(ctx, catalog, agent, tc).catch(() => ({
-                kind: "reply" as const,
-                content: "Tool unavailable.",
-              }))
+            ? await runBounded(() =>
+                routeTool(ctx, catalog, agent, tc).catch(() => ({
+                  kind: "reply" as const,
+                  content: "Tool unavailable.",
+                })),
+              )
             : null;
         const action =
           route?.kind === "local"
@@ -1513,6 +1583,7 @@ export async function runHostedAiTurn(
                 }
               : tc;
         // Stop pressed while the model was thinking: run nothing more.
+        throwIfAborted();
         if (await opts.cancelled?.()) {
           cancelled = true;
           hitCap = true;
@@ -1522,323 +1593,368 @@ export async function runHostedAiTurn(
         await emitStatus(st.phase, st.label, true);
         await opts.onToolStep?.(action.name, action.arguments);
 
-        let content: string;
-        // Enforce the draft tool set even if a model invents a call. A
-        // successful create ends the turn before any further side effects.
-        if (own) {
-          content = serializeToolResult(await scratch.read(tc.arguments));
-        } else if (
-          opts.privateThread &&
-          !isLocalRead(action.name) &&
-          !(
-            staysOnPage(action.name, action.arguments, artifactId) &&
-            (await opts.privateThread.stillPrivate())
-          )
-        ) {
-          content =
-            "Unavailable here: only changes to this private page are allowed.";
-        } else if (route?.kind === "reply") {
-          content = route.content;
-        } else if (
-          library &&
-          !isLocalRead(action.name) &&
-          !isLibraryBusTool(action.name) &&
-          action.name !== LIST &&
-          action.name !== CALL
-        ) {
-          const preview =
-            action.name === PREVIEW
-              ? parsePreview(action.arguments, opts.previewFormats ?? ["doc"])
-              : null;
-          if (preview) {
-            effects.preview = preview;
-            finalReply = "Here is a preview.";
-            hasSubstantiveReply = true;
-            stoppedReason = "completed";
-            hitCap = true;
-            break;
-          }
-          content =
-            action.name === PREVIEW
-              ? previewHint
-              : "Nothing can be changed from the Library. Use preview_page to show a new page.";
-        } else if (draft && !isLocalRead(action.name)) {
-          const body = z
-            .strictObject({
-              content: z.string().refine((value) => value.trim().length > 0),
-            })
-            .safeParse(action.arguments);
-          if (action.name !== "publish_artifact" || !body.success) {
-            content =
-              "Drafts accept only publish_artifact with a nonempty content field.";
-          } else {
-            const result = await executeHostedAiTool(ctx, action.name, {
-              ...draft,
-              content: body.data.content,
-            });
-            if (result.ok) {
-              finalReply = "Created the draft.";
-              hasSubstantiveReply = true;
-              stoppedReason = "completed";
-              hitCap = true;
-              break;
-            }
-            content = await deliver(action.name, result);
-          }
-        } else if (action.name === LIST || action.name === CALL) {
-          const parsed = z
-            .object({
-              connector: z.string().min(1),
-              tool: z.string().optional(),
-              args: z.record(z.string(), z.unknown()).optional(),
-            })
-            .safeParse(action.arguments);
-          if (
-            !agent ||
-            (!remote.tools.length && route?.kind !== "external") ||
-            !(await runtimeFlags(env, user, exec, { allowStale: false }))[
-              AI_CONNECTORS_FLAG
-            ]
-          ) {
-            content = "Connectors are disabled.";
-          } else if (
-            !parsed.success ||
-            (action.name === CALL && (!parsed.data.tool || !parsed.data.args))
-          ) {
-            content = "Invalid connector arguments.";
-          } else {
-            const { connector, tool, args } = parsed.data;
-            const invokeArgs = (allowBrokerRefresh: boolean) =>
-              action.name === CALL
-                ? {
-                    tool: tool ?? "",
-                    args: args ?? {},
-                    afterRead,
-                    allowBrokerRefresh,
-                    ...(library ? { readOnly: true } : {}),
-                    ...(route?.kind === "external"
-                      ? { revision: route.revision }
-                      : {}),
-                    thread:
-                      artifactId && threadId
-                        ? { artifactId, threadId }
-                        : undefined,
-                  }
-                : undefined;
-            let result = await agent.invoke(
-              connector,
-              invokeArgs(true),
-              scratch?.lend(),
-            );
-            if (result.brokerRefresh) {
-              const { connectorId, presetId } = result.brokerRefresh;
+        const toolOutcome = await runBounded<
+          { kind: "break" } | { kind: "content"; content: string }
+        >(async (toolSignal) => {
+          const prevSignal = ctx.signal;
+          ctx.signal = toolSignal;
+          try {
+            let content: string;
+            // Enforce the draft tool set even if a model invents a call. A
+            // successful create ends the turn before any further side effects.
+            if (own) {
+              content = serializeToolResult(await scratch.read(tc.arguments));
+            } else if (
+              opts.privateThread &&
+              !isLocalRead(action.name) &&
+              !(
+                staysOnPage(action.name, action.arguments, artifactId) &&
+                (await opts.privateThread.stillPrivate())
+              )
+            ) {
+              content =
+                "Unavailable here: only changes to this private page are allowed.";
+            } else if (route?.kind === "reply") {
+              content = route.content;
+            } else if (
+              library &&
+              !isLocalRead(action.name) &&
+              !isLibraryBusTool(action.name) &&
+              action.name !== LIST &&
+              action.name !== CALL
+            ) {
+              const preview =
+                action.name === PREVIEW
+                  ? parsePreview(
+                      action.arguments,
+                      opts.previewFormats ?? ["doc"],
+                    )
+                  : null;
+              if (preview) {
+                effects.preview = preview;
+                finalReply = "Here is a preview.";
+                hasSubstantiveReply = true;
+                stoppedReason = "completed";
+                hitCap = true;
+                return { kind: "break" };
+              }
+              content =
+                action.name === PREVIEW
+                  ? previewHint
+                  : "Nothing can be changed from the Library. Use preview_page to show a new page.";
+            } else if (draft && !isLocalRead(action.name)) {
+              const body = z
+                .strictObject({
+                  content: z
+                    .string()
+                    .refine((value) => value.trim().length > 0),
+                })
+                .safeParse(action.arguments);
+              if (action.name !== "publish_artifact" || !body.success) {
+                content =
+                  "Drafts accept only publish_artifact with a nonempty content field.";
+              } else {
+                const result = await executeHostedAiTool(ctx, action.name, {
+                  ...draft,
+                  content: body.data.content,
+                });
+                if (result.ok) {
+                  finalReply = "Created the draft.";
+                  hasSubstantiveReply = true;
+                  stoppedReason = "completed";
+                  hitCap = true;
+                  return { kind: "break" };
+                }
+                content = await deliver(action.name, result);
+              }
+            } else if (action.name === LIST || action.name === CALL) {
+              const parsed = z
+                .object({
+                  connector: z.string().min(1),
+                  tool: z.string().optional(),
+                  args: z.record(z.string(), z.unknown()).optional(),
+                })
+                .safeParse(action.arguments);
               if (
-                await refreshBrokerConnectorTokens(
-                  env,
-                  user.id,
-                  connectorId,
-                  presetId,
-                )
+                !agent ||
+                (!remote.tools.length && route?.kind !== "external") ||
+                !(await runtimeFlags(env, user, exec, { allowStale: false }))[
+                  AI_CONNECTORS_FLAG
+                ]
               ) {
-                result = await agent.invoke(
+                content = "Connectors are disabled.";
+              } else if (
+                !parsed.success ||
+                (action.name === CALL &&
+                  (!parsed.data.tool || !parsed.data.args))
+              ) {
+                content = "Invalid connector arguments.";
+              } else {
+                const { connector, tool, args } = parsed.data;
+                const invokeArgs = (allowBrokerRefresh: boolean) =>
+                  action.name === CALL
+                    ? {
+                        tool: tool ?? "",
+                        args: args ?? {},
+                        afterRead,
+                        allowBrokerRefresh,
+                        ...(library ? { readOnly: true } : {}),
+                        ...(route?.kind === "external"
+                          ? { revision: route.revision }
+                          : {}),
+                        thread:
+                          artifactId && threadId
+                            ? { artifactId, threadId }
+                            : undefined,
+                      }
+                    : undefined;
+                let result = await agent.invoke(
                   connector,
-                  invokeArgs(false),
+                  invokeArgs(true),
                   scratch?.lend(),
                 );
-              } else {
-                await agent.manage({
-                  op: "mark_needs_reconnect",
-                  id: connectorId,
-                });
+                if (result.brokerRefresh) {
+                  const { connectorId, presetId } = result.brokerRefresh;
+                  if (
+                    await refreshBrokerConnectorTokens(
+                      env,
+                      user.id,
+                      connectorId,
+                      presetId,
+                    )
+                  ) {
+                    result = await agent.invoke(
+                      connector,
+                      invokeArgs(false),
+                      scratch?.lend(),
+                    );
+                  } else {
+                    await agent.manage({
+                      op: "mark_needs_reconnect",
+                      id: connectorId,
+                    });
+                  }
+                }
+                if (result.approval) {
+                  await postConnectorApproval(ctx, result.approval);
+                  finalReply = "Waiting for your decision.";
+                  hitCap = true;
+                  return { kind: "break" };
+                }
+                if (result.trace) trace.push(result.trace);
+                if (result.prompt) connectorPrompt = result.prompt;
+                content =
+                  result.content ?? result.error ?? "Connector unavailable.";
+                // Discovery returns schemas. Only a tool call returns remote data.
+                if (action.name === CALL && result.content) afterRead = true;
               }
+            } else if (isInstanceConfigTool(action.name)) {
+              content = await deliver(
+                action.name,
+                await executeInstanceConfigTool(
+                  ctx,
+                  action.name,
+                  action.arguments,
+                  {
+                    afterRead: afterRead || configTaint,
+                    search: !!catalog,
+                  },
+                ),
+              );
+              if (readsOthersConfig(action.name, action.arguments))
+                configTaint = true;
+            } else if (route?.kind === "local" && usesMcpRead(action.name)) {
+              const outcome = await executeMcpRead(
+                ctx,
+                action.name,
+                action.arguments,
+              );
+              if (outcome.ok && action.name.startsWith("github_"))
+                afterRead = true;
+              content = await deliver(action.name, outcome);
+            } else if (
+              afterRead &&
+              !isLocalRead(action.name) &&
+              !(
+                action.name === "edit_doc" &&
+                artifactId &&
+                action.arguments.id === artifactId
+              )
+            ) {
+              content = "A new user request is required before making changes.";
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "restore_version" ||
+                action.name === "design_undo")
+            ) {
+              content = await deliver(
+                action.name,
+                action.name === "restore_version"
+                  ? await proposeRestore(ctx, action.arguments)
+                  : await proposeDesignUndo(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "forget_memory"
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeForget(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === STAGE_MEMORY_PROPOSALS_TOOL
+            ) {
+              content = await deliver(
+                action.name,
+                await executeMemoryStage(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "save_memory"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeMemorySave(ctx, action.arguments),
+              );
+            } else if (action.name === "publish_artifact") {
+              const outcome =
+                route?.kind === "local"
+                  ? await executePublish(ctx, action.arguments)
+                  : await executeHostedAiTool(
+                      ctx,
+                      action.name,
+                      action.arguments,
+                    );
+              if (
+                action.arguments.format === "slides" &&
+                !outcome.ok &&
+                outcome.output.error === "bad_request"
+              )
+                rejectedDecks++;
+              content = await deliver(action.name, outcome);
+            } else if (route?.kind === "local" && isAccessName(action.name)) {
+              content = await deliver(
+                action.name,
+                await proposeAccess(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              isTrashOperation(action.name)
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeTrash(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "request_signatures" ||
+                action.name === "withdraw_signature_request")
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeSignature(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "attach_artifact" ||
+                action.name === "detach_artifact")
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeAttachment(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "withdraw_ask" ||
+                action.name === "remove_ask_slot")
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeAskChange(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "artifact_data_delete"
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeRecordRemoval(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "artifact_data_set"
+            ) {
+              content = await deliver(
+                action.name,
+                await createRecord(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "design_create"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeDesignCreate(ctx, action.arguments),
+              );
+            } else if (route?.kind === "local" && action.name === "edit_doc") {
+              content = await deliver(
+                action.name,
+                await executeDocEdit(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "add_comment"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeAddComment(ctx, action.arguments, opts.triggerId),
+              );
+            } else if (route?.kind === "local" && isCommentTool(action.name)) {
+              content = await deliver(
+                action.name,
+                await executeCommentTool(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "bus_role_propose"
+            ) {
+              content = await deliver(
+                action.name,
+                await requestBusRole(ctx, action.arguments),
+              );
+            } else if (route?.kind === "local" && isMove(action.name)) {
+              content = await deliver(
+                action.name,
+                await previewMove(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "set_status"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeBusStatus(ctx, action.arguments),
+              );
+            } else if (route?.kind === "local" && isBusRead(action.name)) {
+              content = await deliver(
+                action.name,
+                await executeBusRead(ctx, action.name, action.arguments),
+              );
+            } else {
+              content = await deliver(
+                action.name,
+                await executeHostedAiTool(ctx, action.name, action.arguments),
+              );
             }
-            if (result.approval) {
-              await postConnectorApproval(ctx, result.approval);
-              finalReply = "Waiting for your decision.";
-              hitCap = true;
-              break;
-            }
-            if (result.trace) trace.push(result.trace);
-            if (result.prompt) connectorPrompt = result.prompt;
-            content =
-              result.content ?? result.error ?? "Connector unavailable.";
-            // Discovery returns schemas. Only a tool call returns remote data.
-            if (action.name === CALL && result.content) afterRead = true;
+            return { kind: "content", content };
+          } finally {
+            ctx.signal = prevSignal;
           }
-        } else if (isInstanceConfigTool(action.name)) {
-          content = await deliver(
-            action.name,
-            await executeInstanceConfigTool(
-              ctx,
-              action.name,
-              action.arguments,
-              {
-                afterRead: afterRead || configTaint,
-                search: !!catalog,
-              },
-            ),
-          );
-          if (readsOthersConfig(action.name, action.arguments))
-            configTaint = true;
-        } else if (route?.kind === "local" && usesMcpRead(action.name)) {
-          const outcome = await executeMcpRead(
-            ctx,
-            action.name,
-            action.arguments,
-          );
-          if (outcome.ok && action.name.startsWith("github_")) afterRead = true;
-          content = await deliver(action.name, outcome);
-        } else if (
-          afterRead &&
-          !isLocalRead(action.name) &&
-          !(
-            action.name === "edit_doc" &&
-            artifactId &&
-            action.arguments.id === artifactId
-          )
-        ) {
-          content = "A new user request is required before making changes.";
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "restore_version" || action.name === "design_undo")
-        ) {
-          content = await deliver(
-            action.name,
-            action.name === "restore_version"
-              ? await proposeRestore(ctx, action.arguments)
-              : await proposeDesignUndo(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "forget_memory") {
-          content = await deliver(
-            action.name,
-            await proposeForget(ctx, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === STAGE_MEMORY_PROPOSALS_TOOL
-        ) {
-          content = await deliver(
-            action.name,
-            await executeMemoryStage(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "save_memory") {
-          content = await deliver(
-            action.name,
-            await executeMemorySave(ctx, action.arguments),
-          );
-        } else if (action.name === "publish_artifact") {
-          const outcome =
-            route?.kind === "local"
-              ? await executePublish(ctx, action.arguments)
-              : await executeHostedAiTool(ctx, action.name, action.arguments);
-          if (
-            action.arguments.format === "slides" &&
-            !outcome.ok &&
-            outcome.output.error === "bad_request"
-          )
-            rejectedDecks++;
-          content = await deliver(action.name, outcome);
-        } else if (route?.kind === "local" && isAccessName(action.name)) {
-          content = await deliver(
-            action.name,
-            await proposeAccess(ctx, action.name, action.arguments),
-          );
-        } else if (route?.kind === "local" && isTrashOperation(action.name)) {
-          content = await deliver(
-            action.name,
-            await proposeTrash(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "request_signatures" ||
-            action.name === "withdraw_signature_request")
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeSignature(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "attach_artifact" ||
-            action.name === "detach_artifact")
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeAttachment(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "withdraw_ask" || action.name === "remove_ask_slot")
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeAskChange(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === "artifact_data_delete"
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeRecordRemoval(ctx, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === "artifact_data_set"
-        ) {
-          content = await deliver(
-            action.name,
-            await createRecord(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "design_create") {
-          content = await deliver(
-            action.name,
-            await executeDesignCreate(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "edit_doc") {
-          content = await deliver(
-            action.name,
-            await executeDocEdit(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "add_comment") {
-          content = await deliver(
-            action.name,
-            await executeAddComment(ctx, action.arguments, opts.triggerId),
-          );
-        } else if (route?.kind === "local" && isCommentTool(action.name)) {
-          content = await deliver(
-            action.name,
-            await executeCommentTool(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === "bus_role_propose"
-        ) {
-          content = await deliver(
-            action.name,
-            await requestBusRole(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && isMove(action.name)) {
-          content = await deliver(
-            action.name,
-            await previewMove(ctx, action.name, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "set_status") {
-          content = await deliver(
-            action.name,
-            await executeBusStatus(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && isBusRead(action.name)) {
-          content = await deliver(
-            action.name,
-            await executeBusRead(ctx, action.name, action.arguments),
-          );
-        } else {
-          content = await deliver(
-            action.name,
-            await executeHostedAiTool(ctx, action.name, action.arguments),
-          );
-        }
+        });
+        throwIfAborted();
+        if (toolOutcome.kind === "break") break;
+        const content = toolOutcome.content;
         if (
           !isInstanceConfigTool(action.name) &&
           (isLocalRead(action.name) ||
