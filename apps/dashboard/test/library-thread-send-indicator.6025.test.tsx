@@ -1675,4 +1675,72 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
     });
     expect(stopCalls).toBe(0);
   });
+
+  it("re-enables Retry when clearAllLibraryThreadCaches() runs during an in-flight auto-stop", async () => {
+    vi.useFakeTimers();
+    const stopGate = deferred<void>();
+    let stopCalls = 0;
+
+    const workingThread: LibraryThread = {
+      status: "working",
+      entries: [
+        {
+          id: "entryAutoStopGen1",
+          seq: 1,
+          role: "user",
+          body: "Check stalled auto-stop finalizer",
+          status: "working",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(workingThread),
+      ),
+      http.post("*/api/v1/assistant/thread/stop", async () => {
+        stopCalls += 1;
+        await stopGate.promise;
+        return HttpResponse.json({ stopped: true });
+      }),
+    );
+
+    renderPanel({ threadFlag: true, stallTimeoutMs: 5_000 });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+
+    // Advance past stallTimeoutMs -> auto-stop fires and blocks on stopGate; Retry is disabled while stopping.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_200);
+    });
+    expect(stopCalls).toBe(1);
+    const retryWhileStopping = panel.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(retryWhileStopping.disabled).toBe(true);
+
+    // Bump cache generation while stopThread() is in flight (same scope & epoch), then resolve stopGate.
+    clearAllLibraryThreadCaches();
+    stopGate.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // autoStoppingCount MUST have decremented in finally() so Retry is enabled!
+    const retryAfterStop = panel.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(retryAfterStop.disabled).toBe(false);
+  });
 });

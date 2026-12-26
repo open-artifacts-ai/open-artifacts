@@ -393,14 +393,20 @@ function LibraryThreadAssistantInner({
   const currentScopeRef = useRef(scopeKey);
   currentScopeRef.current = scopeKey;
 
+  const isSameEpoch = useCallback(
+    (reqScope: string | null, reqEpoch: number) =>
+      mountedRef.current &&
+      currentScopeRef.current === reqScope &&
+      requestEpochRef.current === reqEpoch,
+    [],
+  );
+
   const isStaleRequest = useCallback(
     (reqScope: string | null, reqGen: number, reqEpoch: number) =>
-      !mountedRef.current ||
+      !isSameEpoch(reqScope, reqEpoch) ||
       deniedRef.current ||
-      reqScope !== currentScopeRef.current ||
-      reqGen !== currentLibraryThreadCacheGeneration() ||
-      reqEpoch !== requestEpochRef.current,
-    [],
+      reqGen !== currentLibraryThreadCacheGeneration(),
+    [isSameEpoch],
   );
 
   const clearSendTracking = useCallback((key: number) => {
@@ -457,6 +463,7 @@ function LibraryThreadAssistantInner({
     (
       afterRefresh?: (freshEntries: readonly LibraryThreadEntry[]) => void,
       guard?: { scope: string | null; gen: number; epoch: number },
+      onRelease?: () => void,
     ) => {
       const reqScope = guard ? guard.scope : currentScopeRef.current;
       const reqGen = guard ? guard.gen : currentLibraryThreadCacheGeneration();
@@ -476,8 +483,9 @@ function LibraryThreadAssistantInner({
             ?.entries ?? [];
         afterRefresh?.(latest);
       })().finally(() => {
-        if (!isStaleRequest(reqScope, reqGen, reqEpoch)) {
+        if (isSameEpoch(reqScope, reqEpoch)) {
           setAutoStoppingCount((c) => Math.max(0, c - 1));
+          onRelease?.();
         }
         if (stopPromiseRef.current === task) {
           stopPromiseRef.current = null;
@@ -486,7 +494,7 @@ function LibraryThreadAssistantInner({
       stopPromiseRef.current = task;
       return task;
     },
-    [qc, isStaleRequest],
+    [qc, isSameEpoch, isStaleRequest],
   );
 
   useEffect(() => {
@@ -709,26 +717,43 @@ function LibraryThreadAssistantInner({
         );
         setFailedNotice(key);
         // Best-effort stop & refresh in case the server actually accepted the timed-out POST.
-        void runTrackedAutoStop((freshEntries) => {
-          const matched = freshEntries.find((e) =>
-            matchesServerEntry({ text: prompt, to, baseMaxSeq }, e),
-          );
-          if (matched) {
-            setOutgoing((o) => o.filter((m) => m.key !== key));
-            if (matched.status !== "answered" && matched.status !== "failed") {
-              setHandledStallIds((prev) => {
-                const next = new Set(prev);
-                next.add(matched.id);
-                return next;
-              });
-              setStalledEntryId(matched.id);
-            }
-          } else {
-            setOutgoing((o) =>
-              o.map((m) => (m.key === key ? { ...m, reconciling: false } : m)),
+        void runTrackedAutoStop(
+          (freshEntries) => {
+            const matched = freshEntries.find((e) =>
+              matchesServerEntry({ text: prompt, to, baseMaxSeq }, e),
             );
-          }
-        });
+            if (matched) {
+              setOutgoing((o) => o.filter((m) => m.key !== key));
+              if (
+                matched.status !== "answered" &&
+                matched.status !== "failed"
+              ) {
+                setHandledStallIds((prev) => {
+                  const next = new Set(prev);
+                  next.add(matched.id);
+                  return next;
+                });
+                setStalledEntryId(matched.id);
+              }
+            } else {
+              setOutgoing((o) =>
+                o.map((m) =>
+                  m.key === key ? { ...m, reconciling: false } : m,
+                ),
+              );
+            }
+          },
+          undefined,
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                m.key === key && m.reconciling
+                  ? { ...m, reconciling: false }
+                  : m,
+              ),
+            );
+          },
+        );
         return;
       }
       if (err instanceof Error && err.name === "AbortError") {
@@ -759,13 +784,11 @@ function LibraryThreadAssistantInner({
         setFailedNotice(key);
       }
     } finally {
-      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) {
-        if (opts.isRetry) {
-          retryInFlightRef.current = false;
-          setRetryInFlight(false);
-        }
-        spent();
+      if (opts.isRetry && isSameEpoch(reqScope, reqEpoch)) {
+        retryInFlightRef.current = false;
+        setRetryInFlight(false);
       }
+      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) spent();
     }
   };
 
@@ -804,26 +827,38 @@ function LibraryThreadAssistantInner({
           ),
         );
         // Best-effort stop & reconcile in case the server had already accepted the aborted POST.
-        await runTrackedAutoStop((freshEntries) => {
-          const usedEntryIds = new Set<string>();
-          const matchedKeys = new Set<number>();
-          for (const item of unconfirmedAborted) {
-            const hit = freshEntries.find(
-              (e) => !usedEntryIds.has(e.id) && matchesServerEntry(item, e),
-            );
-            if (hit) {
-              usedEntryIds.add(hit.id);
-              matchedKeys.add(item.key);
+        await runTrackedAutoStop(
+          (freshEntries) => {
+            const usedEntryIds = new Set<string>();
+            const matchedKeys = new Set<number>();
+            for (const item of unconfirmedAborted) {
+              const hit = freshEntries.find(
+                (e) => !usedEntryIds.has(e.id) && matchesServerEntry(item, e),
+              );
+              if (hit) {
+                usedEntryIds.add(hit.id);
+                matchedKeys.add(item.key);
+              }
             }
-          }
-          setOutgoing((o) =>
-            o
-              .filter((m) => !matchedKeys.has(m.key))
-              .map((m) =>
-                abortedKeys.has(m.key) ? { ...m, reconciling: false } : m,
+            setOutgoing((o) =>
+              o
+                .filter((m) => !matchedKeys.has(m.key))
+                .map((m) =>
+                  abortedKeys.has(m.key) ? { ...m, reconciling: false } : m,
+                ),
+            );
+          },
+          undefined,
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                abortedKeys.has(m.key) && m.reconciling
+                  ? { ...m, reconciling: false }
+                  : m,
               ),
-          );
-        });
+            );
+          },
+        );
       }
       return;
     }
@@ -892,10 +927,8 @@ function LibraryThreadAssistantInner({
         }
         fail(err, "Couldn’t stop. It is still running.");
       } finally {
-        if (!isStaleRequest(reqScope, reqGen, reqEpoch)) {
-          setStopping(false);
-          spent();
-        }
+        if (isSameEpoch(reqScope, reqEpoch)) setStopping(false);
+        if (!isStaleRequest(reqScope, reqGen, reqEpoch)) spent();
         if (stopPromiseRef.current === manualStopTask) {
           stopPromiseRef.current = null;
         }
@@ -938,7 +971,7 @@ function LibraryThreadAssistantInner({
         fail(err, "Couldn’t discard the draft. It is still here.");
       }
     } finally {
-      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) setDiscarding(false);
+      if (isSameEpoch(reqScope, reqEpoch)) setDiscarding(false);
     }
   };
 
@@ -1024,7 +1057,7 @@ function LibraryThreadAssistantInner({
         setFailure(errorCopy(err, "Couldn’t create the page."));
       }
     } finally {
-      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) setCreating(null);
+      if (isSameEpoch(reqScope, reqEpoch)) setCreating(null);
     }
   };
 
@@ -1225,13 +1258,25 @@ function LibraryThreadAssistantInner({
           ),
         );
         setFailedNotice(stalledKeys[stalledKeys.length - 1]);
-        void runTrackedAutoStop(() => {
-          setOutgoing((o) =>
-            o.map((m) =>
-              keySet.has(m.key) ? { ...m, reconciling: false } : m,
-            ),
-          );
-        }, guard);
+        void runTrackedAutoStop(
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                keySet.has(m.key) ? { ...m, reconciling: false } : m,
+              ),
+            );
+          },
+          guard,
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                keySet.has(m.key) && m.reconciling
+                  ? { ...m, reconciling: false }
+                  : m,
+              ),
+            );
+          },
+        );
       }
     }, stallTimeoutMs);
     return () => clearTimeout(timer);
