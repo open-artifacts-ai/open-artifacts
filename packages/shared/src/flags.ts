@@ -189,6 +189,8 @@ export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 
 /** Runtime flag key for Hosted Built-in Agents via Workers AI and credit metering (#5211, #5212). */
 export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
+/** #5948: one lasting Library @Assistant conversation per member. Needs `agents.hosted_ai` too. */
+export const LIBRARY_THREAD_FLAG = "ai.library_thread" as const;
 export const AI_CONNECTORS_FLAG = "ai.connectors" as const;
 /** Runtime flag key for local stdio MCP connectors via Desktop helper relay (#5309). */
 export const AI_LOCAL_STDIO_CONNECTORS_FLAG =
@@ -270,6 +272,7 @@ export const RUNTIME_FLAGS = [
   AI_TOOL_SEARCH_FLAG,
   AI_MEMBER_CREDITS_FLAG,
   AI_BYOK_FLAG,
+  LIBRARY_THREAD_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
@@ -349,6 +352,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_TOOL_SEARCH_FLAG]: false,
   [AI_MEMBER_CREDITS_FLAG]: false,
   [AI_BYOK_FLAG]: false,
+  [LIBRARY_THREAD_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
   [ONBOARDING_DESKTOP_FIRST_FLAG]: false,
@@ -416,6 +420,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_TOOL_SEARCH_FLAG]: z.boolean().default(false),
   [AI_MEMBER_CREDITS_FLAG]: z.boolean().default(false),
   [AI_BYOK_FLAG]: z.boolean().default(false),
+  [LIBRARY_THREAD_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
   [ONBOARDING_DESKTOP_FIRST_FLAG]: z.boolean().default(false),
@@ -576,6 +581,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_TOOL_SEARCH_FLAG]: { tier: "internal" },
   [AI_MEMBER_CREDITS_FLAG]: { tier: "internal" },
   [AI_BYOK_FLAG]: { tier: "internal" },
+  [LIBRARY_THREAD_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
   [ONBOARDING_DESKTOP_FIRST_FLAG]: { tier: "internal" },

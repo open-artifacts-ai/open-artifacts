@@ -17,6 +17,7 @@ import {
   type ENV_FEATURE_FLAGS,
   FOLDER_PROJECT_LINKS_FLAG,
   HOSTED_AI_FLAG,
+  LIBRARY_THREAD_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
@@ -717,6 +718,35 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/ai/library/create": {
     org: "artifact.create",
     runtimeFlag: HOSTED_AI_FLAG,
+  },
+  // #5948: the lasting Library conversation (404 while ai.library_thread is off).
+  "GET /api/v1/assistant/thread": {
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
+  },
+  "DELETE /api/v1/assistant/thread": {
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
+  },
+  "POST /api/v1/assistant/thread/messages": {
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
+  },
+  "POST /api/v1/assistant/thread/stop": {
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
+  },
+  "POST /api/v1/assistant/thread/promote": {
+    org: "artifact.create",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
+  },
+  "DELETE /api/v1/assistant/thread/draft": {
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
+  },
+  "POST /api/v1/assistant/thread/read": {
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
   },
   "POST /api/v1/design": { org: "artifact.create" },
   [`GET ${ARTS}/design`]: art("version.file"),

@@ -29,6 +29,8 @@ const METHODS = [
   "setBusStatus",
   "listBusAgents",
   "sendBusMessage",
+  "startLibraryTurn",
+  "runLibraryTurn",
   "receiveBusMessage",
   "searchCatalog",
   "resolveConnector",

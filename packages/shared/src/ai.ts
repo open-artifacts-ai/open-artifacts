@@ -191,6 +191,128 @@ export const LibraryAvailabilitySchema = z.object({
 });
 export type LibraryAvailability = z.infer<typeof LibraryAvailabilitySchema>;
 
+// #5948: one lasting Library conversation per member, kept on the server.
+export const LibraryThreadStatusSchema = z.enum([
+  "idle",
+  "delivered",
+  "working",
+  "answered",
+  "stopped",
+  "failed",
+]);
+export type LibraryThreadStatus = z.infer<typeof LibraryThreadStatusSchema>;
+
+export const LibraryThreadSendSchema = z.strictObject({
+  prompt: z.string().trim().min(1).max(HOSTED_AI_ASK_PROMPT_MAX),
+  model: HostedAiModelSchema.optional(),
+  format: LibraryDraftFormatSchema.optional(),
+  /** What the member is looking at. Each id is re-authorized by the server. */
+  context: z
+    .strictObject({
+      folderId: IdSchema.optional(),
+      pageIds: z.array(IdSchema).max(5).optional(),
+    })
+    .optional(),
+  /** Send this straight to one of the member's agents instead of @Assistant. */
+  to: z
+    .strictObject({
+      name: z.string().trim().min(1).max(64),
+      namespace: z.string().trim().min(1).max(64).optional(),
+    })
+    .optional(),
+});
+export type LibraryThreadSend = z.infer<typeof LibraryThreadSendSchema>;
+
+export const LibraryThreadSourceSchema = z.union([
+  LibrarySourceSchema,
+  /** A page the member can no longer open. */
+  z.object({ gone: z.literal(true) }),
+]);
+
+export const LibraryThreadEntrySchema = z.object({
+  id: z.string(),
+  seq: z.number().int(),
+  role: z.enum(["user", "assistant", "agent"]),
+  body: z.string(),
+  createdAt: z.string(),
+  /** On the member's own messages. `queued` goes after the running one. */
+  status: z
+    .enum([
+      "queued",
+      "delivered",
+      "working",
+      "answered",
+      "stopped",
+      "failed",
+      "sent",
+    ])
+    .optional(),
+  error: z.string().optional(),
+  sources: z.array(LibraryThreadSourceSchema).optional(),
+  steps: z.array(z.string()).optional(),
+  /** An answer that can be saved as a page with `promote`. */
+  saveable: z.boolean().optional(),
+  /** The agent that wrote an `agent` entry. */
+  agent: z.string().optional(),
+  /** Agents this message was passed to, with the bus receipt state. */
+  sentTo: z
+    .array(z.object({ name: z.string(), state: z.string() }))
+    .optional(),
+  /** The page `promote` made. */
+  made: z
+    .object({
+      id: z.string(),
+      title: z.string(),
+      audience: z.lazy(() => LibraryAudienceSchema),
+    })
+    .optional(),
+});
+export type LibraryThreadEntry = z.infer<typeof LibraryThreadEntrySchema>;
+
+export const LibraryThreadDraftSchema = z.object({
+  id: IdSchema,
+  revision: z.number().int(),
+  format: LibraryDraftFormatSchema,
+  title: z.string(),
+  content: z.string().optional(),
+  slides: z.array(LibrarySlideSchema).optional(),
+});
+export type LibraryThreadDraft = z.infer<typeof LibraryThreadDraftSchema>;
+
+export const LibraryThreadSchema = z.object({
+  status: LibraryThreadStatusSchema,
+  /** Oldest first. The newest page unless `before` was given. */
+  entries: z.array(LibraryThreadEntrySchema),
+  hasEarlier: z.boolean(),
+  /** Older turns are summarized for @Assistant. They can still be read. */
+  summarized: z.boolean(),
+  draft: LibraryThreadDraftSchema.nullable(),
+  /** Steps of the running turn. */
+  steps: z.array(z.string()),
+  /** Agents whose reply has not arrived yet. */
+  pending: z.array(z.object({ agent: z.string(), sentAt: z.string() })),
+  unread: z.boolean(),
+  empty: z.boolean(),
+});
+export type LibraryThread = z.infer<typeof LibraryThreadSchema>;
+
+export const LibraryThreadPromoteSchema = z
+  .strictObject({
+    /** The answer to save. Leave out to save the living draft. */
+    entryId: IdSchema.optional(),
+    draftId: IdSchema.optional(),
+    spaceId: IdSchema.optional(),
+    folderId: IdSchema.optional(),
+    /** The audience the member saw; a change refuses the create. */
+    audience: z.lazy(() => LibraryAudienceSchema),
+  })
+  .refine((v) => !v.entryId !== !v.draftId, "Name an entry or a draft.");
+export type LibraryThreadPromote = z.infer<typeof LibraryThreadPromoteSchema>;
+
+export const LibraryThreadReadSchema = z.strictObject({
+  seq: z.number().int().min(0),
+});
+
 /** Who besides the author can open a page created at a destination. */
 export const LibraryAudienceSchema = z.enum([
   "private",

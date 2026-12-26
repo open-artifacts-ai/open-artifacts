@@ -257,7 +257,36 @@ export type HostedAiTurnOptions = {
   skipRateLimit?: boolean;
   /** Acknowledge admission only after the rate and credit checks. */
   onAdmitted?: () => void;
+  /** #5948: a Library conversation turn: agents' replies come back to it. */
+  libraryThread?: { messageSeq: number };
+  /**
+   * #5948: the private Library conversation is in this turn's context, on a
+   * page only the member reads. Writes stay on that page, and only while it
+   * is still theirs alone.
+   */
+  privateThread?: { stillPrivate: () => Promise<boolean> };
+  /** A model call with no tools (summaries). */
+  toolless?: boolean;
+  /** True once the member pressed Stop: no further step or tool runs. */
+  cancelled?: () => Promise<boolean>;
+  onToolStep?: (name: string, args: Record<string, unknown>) => Promise<void>;
 };
+
+const PAGE_WRITES = new Set(["add_comment", "edit_doc", "publish_artifact"]);
+/** The only writes a turn holding the private conversation may make. */
+function staysOnPage(
+  name: string,
+  args: Record<string, unknown>,
+  artifactId: string | undefined,
+) {
+  return (
+    PAGE_WRITES.has(name) &&
+    args.id === artifactId &&
+    ["mentions", "ask", "visibility", "spaceId", "folderId"].every(
+      (k) => args[k] === undefined,
+    )
+  );
+}
 
 export type HostedAiTurnResult = {
   reply: string;
@@ -472,7 +501,11 @@ export async function runHostedAiTurn(
   }
 
   const enabled = Boolean(
-    !peer && env.ASSISTANT_AGENT && flags?.[AI_CONNECTORS_FLAG],
+    !peer &&
+      !opts.privateThread &&
+      !opts.toolless &&
+      env.ASSISTANT_AGENT &&
+      flags?.[AI_CONNECTORS_FLAG],
   );
   const agent = enabled ? assistant(env, user.id) : null;
   // #5431: the member's own Assistant settings. A model chosen for this
@@ -933,7 +966,11 @@ export async function runHostedAiTurn(
     // messages (#5429). It never mutates pages or uses replace_key.
     const library = entryPoint === "library";
     const bus =
-      flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
+      !opts.privateThread &&
+      !opts.toolless &&
+      flags?.[HOSTED_AI_FLAG] &&
+      env.ASSISTANT_AGENT &&
+      busOn(env)
         ? {
             attempts: 0,
             sent: 0,
@@ -962,10 +999,12 @@ export async function runHostedAiTurn(
       effects,
       images,
       bus,
+      libraryThread: opts.libraryThread,
     };
     toolCtx = ctx;
     if (
       opts.triggerId &&
+      !opts.privateThread &&
       (entryPoint === "doc_ask" || entryPoint === "comment_mention")
     ) {
       ctx.mention = await resolveRequestedMention(ctx, {
@@ -974,16 +1013,29 @@ export async function runHostedAiTurn(
       }).catch(() => undefined);
     }
     if (ctx.mention) ctx.bus = undefined;
-    if (!peer && entryPoint !== "draft" && flags && searchEnabled(flags)) {
+    if (
+      !peer &&
+      !opts.privateThread &&
+      entryPoint !== "draft" &&
+      flags &&
+      searchEnabled(flags)
+    ) {
       ctx.githubGrant =
         (await assistantGithubRevision(env, user, flags).catch(() => null)) ??
         undefined;
     }
     const catalog =
-      entryPoint !== "draft" && !library && flags && searchEnabled(flags)
+      entryPoint !== "draft" &&
+      !library &&
+      !opts.privateThread &&
+      !opts.toolless &&
+      flags &&
+      searchEnabled(flags)
         ? turnCatalog(ctx, flags, servers)
         : null;
-    const remote = connectorTools(catalog ? [] : servers);
+    const remote = connectorTools(
+      catalog || opts.privateThread || opts.toolless ? [] : servers,
+    );
     const notes = peer
       ? []
       : await collectTurnImages(
@@ -1018,7 +1070,7 @@ export async function runHostedAiTurn(
       },
     ];
     images.flush(messages, prompt);
-    const available = peer
+    const offered = peer
       ? []
       : [
           ...(catalog?.tools ?? [...localTools(ctx, flags), ...remote.tools]),
@@ -1026,7 +1078,15 @@ export async function runHostedAiTurn(
           // cached prompt prefix.
           ...(scratch ? [readScratchTool] : []),
         ];
-    const tools = draft
+    const available = opts.privateThread
+      ? offered.filter(
+          (t) =>
+            isLocalRead(t.function.name) || PAGE_WRITES.has(t.function.name),
+        )
+      : offered;
+    const tools = opts.toolless
+      ? []
+      : draft
       ? [
           ...available.filter((t) => isLocalRead(t.function.name)),
           {
@@ -1235,7 +1295,12 @@ export async function runHostedAiTurn(
     // waits for the user's own confirmation (#5431).
     let configTaint = opts.untrustedContext === true || notes.length > 0;
 
+    let cancelled = false;
     while (steps < maxSteps) {
+      if (await opts.cancelled?.()) {
+        cancelled = true;
+        break;
+      }
       const elapsedMs = now() - startedAt;
       if (elapsedMs >= wallClockBudgetMs) {
         stoppedReason = "timeout";
@@ -1392,14 +1457,31 @@ export async function runHostedAiTurn(
                   },
                 }
               : tc;
+        // Stop pressed while the model was thinking: run nothing more.
+        if (await opts.cancelled?.()) {
+          cancelled = true;
+          hitCap = true;
+          break;
+        }
         const st = statusForTool(action.name);
         await emitStatus(st.phase, st.label, true);
+        await opts.onToolStep?.(action.name, action.arguments);
 
         let content: string;
         // Enforce the draft tool set even if a model invents a call. A
         // successful create ends the turn before any further side effects.
         if (own) {
           content = serializeToolResult(await scratch.read(tc.arguments));
+        } else if (
+          opts.privateThread &&
+          !isLocalRead(action.name) &&
+          !(
+            staysOnPage(action.name, action.arguments, artifactId) &&
+            (await opts.privateThread.stillPrivate())
+          )
+        ) {
+          content =
+            "Unavailable here: only changes to this private page are allowed.";
         } else if (route?.kind === "reply") {
           content = route.content;
         } else if (
@@ -1752,6 +1834,7 @@ export async function runHostedAiTurn(
     // was held back on one tool-less answer. Without one, the server reports
     // what it recorded.
     if (
+      !cancelled &&
       !finalReply &&
       owesReply() &&
       stoppedReason !== "completed" &&

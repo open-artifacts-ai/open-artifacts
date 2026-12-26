@@ -51,7 +51,7 @@ type Args = {
   exec?: Pick<ExecutionContext, "waitUntil">;
 };
 
-function requireEligible(env: Env, user: Member) {
+export function requireEligible(env: Env, user: Member) {
   if (!isEligibleForHostedAi(env, user))
     throw new ApiError("forbidden", "Only team members can use @Assistant.");
 }
@@ -99,8 +99,12 @@ const signed = (userId: string, id: string, d: LibraryDraftBody) =>
     d.slides?.map((s) => [s.title, s.text]) ?? null,
   ]);
 
-async function sign(env: Env, userId: string, preview: LibraryDraftBody) {
-  const id = newId();
+export async function signPreview(
+  env: Env,
+  userId: string,
+  preview: LibraryDraftBody,
+  id: string = newId(),
+) {
   return {
     ...preview,
     id,
@@ -202,7 +206,7 @@ export async function runLibraryAsk(
     return {
       reply: "",
       sources: [],
-      draft: await sign(env, user.id, preview),
+      draft: await signPreview(env, user.id, preview),
       ...byokMeta,
     };
   if (turn.stoppedReason === "unavailable")
@@ -215,15 +219,15 @@ export async function runLibraryAsk(
     reply: turn.reply,
     sources,
     ...(docs && turn.stoppedReason === "completed"
-      ? { saveable: await sign(env, user.id, answerPage(args, turn, sources)) }
+      ? { saveable: await signPreview(env, user.id, answerPage(args, turn, sources)) }
       : {}),
     ...byokMeta,
   };
 }
 
 /** The answer as a Doc, its sources linked underneath. */
-function answerPage(
-  { env, input }: { env: Env; input: LibraryAskInput },
+export function answerPage(
+  { env, input }: { env: Env; input: { prompt: string } },
   turn: { reply: string },
   sources: readonly LibrarySource[],
 ): LibraryDraftBody {

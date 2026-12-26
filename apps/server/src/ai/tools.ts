@@ -68,6 +68,7 @@ import {
   type TextSlice,
   wantsSlice,
 } from "../services/text-window.js";
+import { recordSend } from "../services/library-thread.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
@@ -163,6 +164,8 @@ export type HostedAiToolContext = {
   images: TurnImages;
   effects: HostedAiToolSideEffects;
   bus?: { attempts: number; sent: number; replace?: boolean };
+  /** #5948: set on a Library conversation turn: replies come back to it. */
+  libraryThread?: { messageSeq: number };
 };
 
 export type HostedAiToolOutcome = {
@@ -874,23 +877,34 @@ export async function executeHostedAiTool(
               },
             };
           }
+          const library = ctx.libraryThread;
           const result = await agent.sendBusMessage(
             ctx.user.id,
             input,
             artifactId && threadId ? { artifactId, threadId } : undefined,
+            !!library,
           );
           if (!result) return unavailable;
-          if (result.ok) bus.sent++;
+          if (!result.ok) return { ok: false, output: { ...result } };
+          bus.sent++;
+          const { chain_id, ...receipt } = result;
+          if (library)
+            await recordSend(ctx.env, ctx.user.id, {
+              chainId: chain_id ?? "",
+              messageSeq: library.messageSeq,
+              agent: result.to,
+              state: result.state,
+            });
           return {
-            ok: result.ok,
+            ok: true,
             output:
-              result.ok && !(artifactId && threadId)
+              !library && !(artifactId && threadId)
                 ? {
-                    ...result,
+                    ...receipt,
                     one_way: true,
                     note: "Sent one-way: replies will not post back here automatically.",
                   }
-                : { ...result },
+                : { ...receipt },
           };
         } catch {
           return unavailable;
