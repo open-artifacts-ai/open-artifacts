@@ -52,6 +52,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 || s.instance_menu_open
                 || s.overflow_open
                 || s.helper_open
+                || s.update_open
                 || s.quit_prompt.is_some()
                 || s.folder_stop_confirm.is_some()
                 || s.pending_handoff.is_some()

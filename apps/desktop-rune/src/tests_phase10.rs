@@ -579,6 +579,16 @@ fn titlebar_pill_opens_the_update_card_and_later_closes_it() {
     );
     rt.click("update-later");
     assert!(!rt.state.update_open);
+    rt.frame(3.0);
+    rt.click("update-ready-pill");
+    rt.update(|s: &mut AppState, tx: &mut Tx| {
+        let escape = rune::KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        };
+        assert!(crate::desktop::on_key(s, &escape, tx));
+    });
+    assert!(!rt.state.update_open);
 }
 
 #[test]

@@ -532,13 +532,14 @@ fn card_button(
         .px(8.0)
         .center()
         .radius(RADIUS_MD)
-        .fill(if accent { t.accent } else { Color::TRANSPARENT })
-        .hover(if accent { t.accent_fg } else { t.sunken })
+        // `.oa-btn.accent` is filled with the text color and fades on hover.
+        .fill(if accent { t.text } else { Color::TRANSPARENT })
+        .hover(if accent { t.text.alpha(0.88) } else { t.sunken })
         .on_press(on_press)
         .child(
             text(label)
                 .font(fonts::XS_MEDIUM)
-                .color(if accent { t.accent_text } else { t.text_2 })
+                .color(if accent { t.surface } else { t.text_2 })
                 .a11y_hidden(),
         )
 }
@@ -569,8 +570,9 @@ pub fn update_card(s: &AppState, window_width: f32, t: &StudioTheme) -> Option<E
             .gap(9.0)
             .radius(RADIUS_LG)
             .fill(t.surface)
-            .border(1.0, t.divider)
-            .shadow(6.0, 18.0, t.shadow_color)
+            // `--oa-shadow-2`: a 1px outline and a soft drop.
+            .border(1.0, t.border_strong)
+            .shadow(4.0, 14.0, t.shadow_color)
     };
     let header = |title: String, font, tag: El| {
         row()
