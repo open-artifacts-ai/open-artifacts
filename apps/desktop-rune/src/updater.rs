@@ -379,6 +379,37 @@ impl DesktopUpdateController {
         self.check_and_stage_with_transport(&transport, expected_sha256)
     }
 
+    /// Reads the feed manifest and returns a newer stable version. Downloads no payload.
+    pub fn check_only(&self, transport: &dyn Transport) -> Result<Option<String>, UpdaterError> {
+        let ctx = CheckCtx {
+            transport,
+            platform: self.platform,
+            current_version: &self.current_version,
+            installed_sha256: None,
+            build_channel: BuildChannel::Stable,
+            feed_channel: "stable",
+            rollout_bucket: 0,
+            preferred_targets: &[self.platform.target_key()],
+            cache: None,
+        };
+        match self.feed.check(&ctx).map_err(map_update_err)? {
+            FeedOutcome::UpToDate
+            | FeedOutcome::NotModified
+            | FeedOutcome::RolloutDeferred { .. } => Ok(None),
+            FeedOutcome::NoTarget => Err(UpdaterError::Verification(
+                "No release for this platform".into(),
+            )),
+            FeedOutcome::Available(candidate) => {
+                let version = candidate.offer.version;
+                if is_stable_semver(&version) {
+                    Ok(Some(version))
+                } else {
+                    Err(UpdaterError::InvalidVersion(version))
+                }
+            }
+        }
+    }
+
     pub fn check_and_stage_with_transport(
         &mut self,
         transport: &dyn Transport,

@@ -11,10 +11,12 @@
 //! - Day-One Context Bootstrap import (`memory_bootstrap`)
 //! - Local folder sync and its background HTTPS uploader (`folder_sync`, `sync_transport`)
 //! - `rune-update` (`ElectronYamlFeed`) verified auto-updater controller (`updater`)
-//! - Native Studio chrome, multi-instance UI, overlays, and desktop hooks (`theme`, `state`, `desktop`, `ui`)
+//! - Native Studio chrome, multi-instance UI, overlays, and desktop hooks
+//! - The `Updates` and `Advanced` Settings actions (`advanced_actions`) (`theme`, `state`, `desktop`, `ui`)
 
 #![forbid(unsafe_code)]
 
+pub mod advanced_actions;
 pub mod auth;
 pub mod bus_bridge;
 pub mod credentials;
@@ -54,3 +56,6 @@ mod tests_phase7;
 
 #[cfg(test)]
 mod tests_phase8;
+
+#[cfg(test)]
+mod tests_phase9;

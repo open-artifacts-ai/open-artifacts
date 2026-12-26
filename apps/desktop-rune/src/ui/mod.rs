@@ -4,6 +4,7 @@ pub mod folders_ui;
 pub mod instances_ui;
 pub mod memory_ui;
 pub mod overlays;
+pub mod settings_tabs;
 pub mod titlebar;
 pub mod workspace_pane;
 
