@@ -251,10 +251,16 @@ fn settings_tab_bar(key: &'static str, tabs: Vec<El>, t: &StudioTheme) -> El {
     for tab in tabs {
         bar = bar.child(tab);
     }
+    // The hairline is pinned behind the tabs, so the active underline overlaps it flush.
     col()
         .w_full()
+        .child(
+            el().h(1.0)
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .fill(t.divider)
+                .a11y_hidden(),
+        )
         .child(bar)
-        .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
 }
 
 /// Opens a web settings page of the active instance in the workspace.
@@ -335,7 +341,7 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         .collect();
 
     let content = match s.settings_section {
-        SettingsSection::Instances => settings_instances_section(s, t),
+        SettingsSection::Instances => settings_instances_section(s, narrow, t),
         SettingsSection::AiApps => settings_ai_apps_section(s, t),
         SettingsSection::SyncedFolders => folders_section(s, narrow, t),
         SettingsSection::StartupAndTray => settings_startup_section(s, narrow, t),
@@ -368,7 +374,7 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         .child(measure)
 }
 
-fn settings_instances_section(s: &AppState, t: &StudioTheme) -> El {
+fn settings_instances_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     let active_id = s.registry.active_instance_id.as_deref();
     let mut section = col()
         .key("settings-instances-section")
@@ -470,26 +476,42 @@ fn settings_instances_section(s: &AppState, t: &StudioTheme) -> El {
                 inst.label.clone()
             };
 
-            card = card.child(
-                row()
-                    .key(format!("settings-inst-row-{}", inst.instance_id))
-                    .w_full()
-                    .px(15.0)
-                    .py(13.0)
-                    .gap(12.0)
-                    .items_center()
-                    .child(instance_mark(&inst.label, idx, false))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(text(title_text).font(fonts::SM_SEMI).color(t.text))
-                            .child(text(inst.host()).font(fonts::XS).color(t.text_muted))
-                            .child(status_badge(inst.status, t)),
-                    )
-                    .child(actions),
-            );
+            let identity = row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(12.0)
+                .items_center()
+                .child(instance_mark(&inst.label, idx, false))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text(title_text).font(fonts::SM_SEMI).color(t.text).wrap())
+                        .child(text(inst.host()).font(fonts::XS).color(t.text_muted).wrap())
+                        .child(status_badge(inst.status, t)),
+                );
+            let entry = col()
+                .key(format!("settings-inst-row-{}", inst.instance_id))
+                .w_full()
+                .px(15.0)
+                .py(13.0)
+                .gap(8.0);
+            // Narrow: the buttons take a second row under the name (mark 24 + gap 12).
+            card = card.child(if narrow {
+                entry
+                    .child(identity.w_full())
+                    .child(row().child(el().w(36.0)).child(actions))
+            } else {
+                entry.child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .items_center()
+                        .child(identity)
+                        .child(actions),
+                )
+            });
         }
     }
 
@@ -1084,7 +1106,8 @@ pub fn instance_dialog_modal(s: &AppState, mode: &InstanceDialogMode, t: &Studio
             s.instance_dialog = None;
             s.dialog_error = None;
         })
-        .w(440.0)
+        .w_full()
+        .max_w(440.0)
         .padding(20.0)
         .gap(12.0)
         .radius(RADIUS_MODAL)
@@ -1136,6 +1159,7 @@ pub fn instance_dialog_modal(s: &AppState, mode: &InstanceDialogMode, t: &Studio
     el().key("oa-instance-modal-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(t.scrim)
+        .padding(16.0)
         .center()
         .child(modal)
 }

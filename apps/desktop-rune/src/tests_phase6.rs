@@ -919,3 +919,51 @@ fn removing_a_folder_tells_the_sidebar() {
         .count();
     assert_eq!(after, before + 1);
 }
+
+#[test]
+fn settings_and_instance_dialogs_never_overflow() {
+    for size in [(1280.0, 800.0), (390.0, 844.0)] {
+        for scene in [
+            "tabs-instances-light",
+            "tabs-ai-apps-light",
+            "tabs-synced-folders-light",
+            "tabs-startup-tray-light",
+            "dialog-add",
+            "manage",
+        ] {
+            let mut s = AppState::default_demo();
+            s.apply_scene(scene);
+            if scene == "manage" {
+                s.apply_scene("tabs-instances-light");
+                s.instance_dialog = Some(crate::state::InstanceDialogMode::Manage {
+                    instance_id: s.active_instance().unwrap().instance_id.clone(),
+                });
+            }
+            let mut rt = Runtime::new(s, crate::ui::view, size, Env::new(false, 2.0));
+            rt.frame(0.0);
+            let found: Vec<String> = rt
+                .overflow_warnings()
+                .into_iter()
+                .map(|w| w.message)
+                .collect();
+            assert!(found.is_empty(), "{scene} {size:?}: {found:#?}");
+            if rt.state.instance_dialog.is_some() {
+                let (x, _) = rt.find("dialog-cancel").unwrap();
+                assert!(x > 16.0 && x < size.0 - 16.0, "{scene} {size:?}: {x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_have_one_workspace_button() {
+    for size in [(1280.0, 800.0), (390.0, 844.0)] {
+        let mut s = AppState::default_demo();
+        s.apply_scene("tabs-instances-light");
+        let mut rt = Runtime::new(s, crate::ui::view, size, Env::new(false, 2.0));
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let count = format!("{tree:?}").matches("← Workspace").count();
+        assert_eq!(count, 1, "{size:?}");
+    }
+}
