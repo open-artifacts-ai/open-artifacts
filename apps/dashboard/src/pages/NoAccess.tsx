@@ -4,12 +4,14 @@ import { useEffect } from "react";
 import { useAuthProviders } from "../api/auth";
 import { SIGN_IN_PAGE } from "../api/contract";
 import { useSignOut } from "../auth/signOut";
+import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
-import { EdgePanel, SignedInAs } from "./Edge";
+import { QuietShell } from "./auth/AuthShell";
 
 export function NoAccess() {
   useDocumentTitle("No access");
   const signOut = useSignOut();
+  const me = useMe();
   const navigate = useNavigate();
   const providers = useAuthProviders();
   // Hosted direct mode never lands here: every refusal is /sign-in?error=.
@@ -24,25 +26,31 @@ export function NoAccess() {
   }, [hosted, navigate]);
   if (hosted) return null;
   return (
-    <EdgePanel>
+    <QuietShell hosted={null}>
       <h1>You're logged in, but there's nothing here for you yet</h1>
-      <p>
-        This account isn't a member of this instance, and no artifacts have been
-        shared with it.
+      <p className="lead">
+        This account isn't a member of this workspace, and no artifacts have
+        been shared with it.
       </p>
-      <p>
+      <p className="lead">
         If you expected access, ask the person who sent you the link to share it
         with this email, or ask an admin to invite you.
       </p>
-      <SignedInAs />
-      <div className="oa-actions">
-        <a className="oa-btn oa-primary" href={AUTH.login}>
+      {me.status === "authed" && (
+        <p className="who">
+          <span>
+            Logged in as <b>{me.me.user.email}</b>
+          </span>
+        </p>
+      )}
+      <div className="stack">
+        <a className="b pri" href={AUTH.login}>
           Log in as someone else
         </a>
-        <button type="button" className="oa-btn" onClick={signOut}>
+        <button type="button" className="b sec" onClick={signOut}>
           Log out
         </button>
       </div>
-    </EdgePanel>
+    </QuietShell>
   );
 }

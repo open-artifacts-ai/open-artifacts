@@ -50,7 +50,6 @@ import { clearSupportSessionCookie } from "../auth/support-impersonation.js";
 import { SignInRefused } from "../directory/signin.js";
 import { readCapped } from "../http/body.js";
 import { ApiError, toErrorResponse } from "../http/errors.js";
-import { FAVICON_TAGS } from "../http/head.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import { seedWelcomeAfter } from "../http/seed-welcome.js";
 import { revokeUserLive } from "../runtime/revoke.js";
@@ -72,38 +71,6 @@ const redirect = (location: string, cookies: string[]) => {
   for (const c of cookies) h.append("set-cookie", c);
   return new Response(null, { status: 302, headers: h });
 };
-
-const esc = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (ch) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        ch
-      ] as string,
-  );
-
-const RETRY_PAGE_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-/** Static page for a second state failure. Only user-derived content: escaped `next`. */
-function retryPage(next: string, cookies: string[]): Response {
-  const href = esc(`${AUTH.login}?next=${encodeURIComponent(next)}`);
-  const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Login interrupted</title>
-<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 16px;color:#1a1a1a;background:#fff}@media (prefers-color-scheme:dark){body{color:#eee;background:#111}a{color:#8ab4ff}}</style>
-${FAVICON_TAGS}
-</head><body><h1>Login interrupted</h1>
-<p>Login took too long or was opened in another tab. Try again.</p>
-<p><a href="${href}">Log in again</a></p></body></html>`;
-  const h = new Headers({
-    "content-type": "text/html; charset=utf-8",
-    "content-security-policy": RETRY_PAGE_CSP,
-    "cache-control": "no-store",
-  });
-  for (const c of cookies) h.append("set-cookie", c);
-  return new Response(html, { status: 400, headers: h });
-}
 
 const EmailSchema = z.string().email();
 
@@ -237,7 +204,9 @@ export function mountAuth(app: AppType): void {
         stage: catchStage(e),
       });
       if (e instanceof OidcStateError) {
-        if (e.retry) return retryPage(e.next, clear);
+        // A second state failure stops here (no redirect loop): the sign-in
+        // page says so, and only a click starts another attempt (#5959).
+        if (e.retry) return toSignIn("expired", e.next, clear, "access");
         return redirect(
           `${AUTH.login}?next=${encodeURIComponent(e.next)}&retry=1`,
           clear,
