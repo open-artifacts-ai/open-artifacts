@@ -7,6 +7,7 @@ import {
   libraryThreadQk,
   useLibraryThread,
 } from "../api/libraryThread";
+import { clearAllLibraryThreadCaches } from "../api/libraryThreadCache";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import "./assistantThreadErase.css";
 
@@ -34,6 +35,7 @@ export function AssistantThreadErase() {
     setFailed(false);
     try {
       await eraseThread();
+      clearAllLibraryThreadCaches();
       // Reconcile the cached thread immediately so navigating to Library starts empty.
       qc.setQueryData<LibraryThread>(libraryThreadQk, {
         status: "idle",
@@ -70,7 +72,7 @@ export function AssistantThreadErase() {
       <button
         type="button"
         className="oa-erase-btn inline-flex items-center justify-center h-8 px-3 rounded-md border border-input bg-background text-destructive font-medium text-[length:var(--oa-text-sm)]"
-        disabled={empty || thread.isPending}
+        disabled={empty || thread.isPending || thread.isPlaceholderData}
         onClick={() => {
           setFailed(false);
           setOpen(true);

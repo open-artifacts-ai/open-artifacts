@@ -1,6 +1,7 @@
 import { R } from "@oa/shared";
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { ApiClientError } from "./client";
+import { clearAllLibraryThreadCaches } from "./libraryThreadCache";
 import { qk } from "./queries";
 
 /** No retries for client errors (4xx) or quota exhaustion; otherwise at most 2. */
@@ -91,6 +92,7 @@ export const reportApiError = (client: QueryClient, error: unknown) => {
   // The locked-out owner gets a plain 401 from everything but /me.
   const markFailed = () => {
     if (isBreakGlass(me.state.error) && !revokedInBreakGlass(error)) return;
+    clearAllLibraryThreadCaches();
     // An in-flight /me must not land afterwards and undo this.
     void client.cancelQueries({ queryKey: qk.me, exact: true }).then(() =>
       me.setState({

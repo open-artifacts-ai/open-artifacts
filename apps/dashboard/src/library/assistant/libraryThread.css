@@ -1,4 +1,59 @@
 /* #5948, ported from the approved design (7np4xorrZUzXG41W v1). */
+.oa-lib-loading {
+  display: grid;
+  gap: 12px;
+  padding: 4px 0 8px;
+}
+.oa-lib-loading-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+.oa-lib-loading-head .oa-lib-spin {
+  flex: none;
+  border-color: var(--oa-border-strong);
+  border-top-color: var(--oa-accent-fg);
+}
+.oa-lib-skel {
+  display: grid;
+  gap: 12px;
+}
+.oa-lib-skel-bubble {
+  width: 52%;
+  height: 32px;
+  margin-left: auto;
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--oa-text) 9%, transparent);
+  animation: oa-lib-pulse 1.8s ease-in-out infinite;
+}
+.oa-lib-skel-lines {
+  display: grid;
+  gap: 8px;
+}
+.oa-lib-skel-line {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--oa-text) 7%, transparent);
+  animation: oa-lib-pulse 1.8s ease-in-out infinite;
+}
+@keyframes oa-lib-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oa-lib-skel-bubble,
+  .oa-lib-skel-line {
+    animation: none;
+  }
+}
 .oa-lib-day {
   display: flex;
   align-items: center;

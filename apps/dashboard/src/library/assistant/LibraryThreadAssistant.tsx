@@ -59,6 +59,7 @@ import {
   threadBusy,
   useLibraryThread,
 } from "../../api/libraryThread";
+import { clearAllLibraryThreadCaches } from "../../api/libraryThreadCache";
 import { useTurnCredits } from "../../api/personalCredits";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
@@ -251,6 +252,8 @@ export function LibraryThreadAssistant({
   const qc = useQueryClient();
   const query = useLibraryThread();
   const thread = query.data;
+  const isPlaceholder = query.isPlaceholderData;
+  const userId = me?.user.id ?? null;
 
   const [q, setQ] = useState("");
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
@@ -292,9 +295,24 @@ export function LibraryThreadAssistant({
   const composerRef = useRef({ q: "", agentTo: null as string | null });
   composerRef.current = { q, agentTo };
 
+  const prevUserId = useRef(userId);
+  useEffect(() => {
+    if (prevUserId.current === userId) return;
+    prevUserId.current = userId;
+    setRetained([]);
+    setNoEarlier(false);
+    setAnswer(null);
+    setAgreed(null);
+    setPicked(null);
+    setOutgoing([]);
+    setFailure(null);
+    setFailedNotice(null);
+    sentContext.current.clear();
+  }, [userId]);
+
   // Keep seen rows across 50-row window shifts, and reset cleanly on erase or gap.
   useEffect(() => {
-    if (!thread) return;
+    if (!thread || isPlaceholder) return;
     if (thread.empty) {
       setRetained([]);
       setNoEarlier(false);
@@ -314,7 +332,7 @@ export function LibraryThreadAssistant({
       }
       return merged.entries;
     });
-  }, [thread]);
+  }, [thread, isPlaceholder]);
 
   const refresh = () => qc.invalidateQueries({ queryKey: libraryThreadQk });
   const spent = () => {
@@ -323,6 +341,7 @@ export function LibraryThreadAssistant({
   };
   const refusedHere = (err: unknown) => {
     if (err instanceof ApiClientError && [401, 403, 404].includes(err.status)) {
+      clearAllLibraryThreadCaches();
       onOpenChange(false);
       void forget();
       return true;
@@ -549,19 +568,32 @@ export function LibraryThreadAssistant({
   };
 
   const merged = thread
-    ? thread.empty
-      ? { entries: [] as LibraryThreadEntry[], reset: true }
-      : mergeHistory(retained, thread.entries)
+    ? isPlaceholder
+      ? { entries: thread.entries, reset: false }
+      : thread.empty
+        ? { entries: [] as LibraryThreadEntry[], reset: true }
+        : mergeHistory(retained, thread.entries)
     : { entries: retained, reset: false };
   const all = inOrder(merged.entries);
+  const liveThread = isPlaceholder ? undefined : thread;
   const busy =
-    outgoing.some((m) => !m.failed) || (threadBusy(thread) && !stopping);
+    outgoing.some((m) => !m.failed) || (threadBusy(liveThread) && !stopping);
   // Keep Create, Discard, and Format locked through Stop + refresh, and if Stop fails.
   const turnActive =
-    outgoing.some((m) => !m.failed) || threadBusy(thread) || stopping;
-  const empty = !!thread?.empty && all.length === 0 && outgoing.length === 0;
-  const hasEarlier = (!noEarlier || merged.reset) && !!thread?.hasEarlier;
-  const loadFailed = query.isError && !thread;
+    outgoing.some((m) => !m.failed) || threadBusy(liveThread) || stopping;
+  const loadingHistory =
+    !thread &&
+    (query.isPending || query.isFetching) &&
+    all.length === 0 &&
+    outgoing.length === 0;
+  const loadFailed = query.isError && !query.isFetching && !thread;
+  const empty =
+    !isPlaceholder &&
+    !!thread?.empty &&
+    all.length === 0 &&
+    outgoing.length === 0;
+  const hasEarlier =
+    !isPlaceholder && (!noEarlier || merged.reset) && !!thread?.hasEarlier;
 
   const showEarlier = async () => {
     if (all.length === 0) return;
@@ -656,7 +688,7 @@ export function LibraryThreadAssistant({
   }, [failedNotice]);
 
   // Opening the panel reads the conversation. The dot goes at once.
-  const unread = !!thread?.unread;
+  const unread = !isPlaceholder && !!thread?.unread;
   useEffect(() => {
     if (!open || !unread || newest === undefined) return;
     qc.setQueryData<LibraryThread>(libraryThreadQk, (t) =>
@@ -749,7 +781,9 @@ export function LibraryThreadAssistant({
             className="oa-lib-btn oa-lib-push"
             aria-label="Format"
             value={redraftTo ?? format}
-            disabled={destination.readOnly || !!answer || turnActive}
+            disabled={
+              destination.readOnly || !!answer || turnActive || isPlaceholder
+            }
             onChange={(e) => {
               setAgreed(null);
               setPicked(e.target.value as LibraryDraftFormat);
@@ -844,7 +878,7 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
-              disabled={turnActive || discarding || !!creating}
+              disabled={turnActive || discarding || !!creating || isPlaceholder}
               onClick={() => void discard()}
             >
               Discard
@@ -857,6 +891,7 @@ export function LibraryThreadAssistant({
                 turnActive ||
                 discarding ||
                 !!creating ||
+                isPlaceholder ||
                 !who.audience ||
                 (needsAgreement && !checked)
               }
@@ -906,7 +941,13 @@ export function LibraryThreadAssistant({
 
   const entry = (e: LibraryThreadEntry) => {
     const saveable =
-      docs && e.saveable && e === lastAnswer && !busy && !card && !creating;
+      docs &&
+      !isPlaceholder &&
+      e.saveable &&
+      e === lastAnswer &&
+      !busy &&
+      !card &&
+      !creating;
     if (e.made)
       return (
         <AppLink className="oa-lib-made" href={viewerPath(e.made.id)}>
@@ -1184,9 +1225,9 @@ export function LibraryThreadAssistant({
       ? lastDrafted?.id
       : null;
 
-  const pillState = threadBusy(thread)
+  const pillState = threadBusy(liveThread)
     ? "working"
-    : thread?.unread
+    : liveThread?.unread
       ? "new reply"
       : null;
 
@@ -1271,6 +1312,27 @@ export function LibraryThreadAssistant({
               </Dialog.Close>
             </header>
             <div className="oa-lib-trail" ref={setTrail} aria-live="polite">
+              {loadingHistory && (
+                <div className="oa-lib-loading" role="status" aria-busy="true">
+                  <div className="oa-lib-loading-head">
+                    <i className="oa-lib-spin" aria-hidden="true" />
+                    <span>Loading conversation…</span>
+                  </div>
+                  <div className="oa-lib-skel" aria-hidden="true">
+                    <div className="oa-lib-skel-bubble" />
+                    <div className="oa-lib-skel-lines">
+                      <span
+                        className="oa-lib-skel-line"
+                        style={{ width: "86%" }}
+                      />
+                      <span
+                        className="oa-lib-skel-line"
+                        style={{ width: "68%" }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
               {loadFailed && (
                 <div className="oa-lib-result" role="alert">
                   <CircleAlert aria-hidden="true" />
@@ -1494,7 +1556,7 @@ export function LibraryThreadAssistant({
                 ) : (
                   <HostedAiModelBadge hosted={false} model="deepseek" />
                 )}
-                {busy && threadBusy(thread) && (
+                {busy && threadBusy(liveThread) && (
                   <button
                     type="button"
                     className="oa-lib-btn oa-lib-push"
@@ -1505,7 +1567,7 @@ export function LibraryThreadAssistant({
                 )}
                 <button
                   type="submit"
-                  className={`oa-lib-btn oa-lib-solid${busy && threadBusy(thread) ? "" : " oa-lib-push"}`}
+                  className={`oa-lib-btn oa-lib-solid${busy && threadBusy(liveThread) ? "" : " oa-lib-push"}`}
                   disabled={!q.trim() || blocked || loadFailed}
                 >
                   Send

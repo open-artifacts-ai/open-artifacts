@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { useTopFolders } from "../api/folders";
 import { useLibraryAvailability } from "../api/libraryAssistant";
+import { usePrefetchLibraryThread } from "../api/libraryThread";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 import {
   qk,
@@ -499,6 +500,7 @@ export function Library({ scope }: { scope: Scope }) {
     (items.length === 0 || showInspiration);
   useOnboardingEvents(emptyRoot ? "empty_library" : undefined);
   const assistant = useLibraryAvailability();
+  usePrefetchLibraryThread(!showRevoked);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
