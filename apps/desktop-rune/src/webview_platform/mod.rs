@@ -693,6 +693,15 @@ impl WebViewPolicyEngine {
     }
 }
 
+/// `window.find` for the top workspace document. The query is a JSON string literal, never code.
+pub fn find_script(query: &str, forward: bool) -> String {
+    let query = serde_json::Value::from(query);
+    format!("window.find({query},false,{},true)", !forward)
+}
+
+/// Removes the highlight `window.find` leaves.
+pub const CLEAR_FIND_SCRIPT: &str = "window.getSelection()?.removeAllRanges()";
+
 /// Platform-agnostic single-threaded UI-thread backend contract plugged into Rune's [`NativeView`].
 pub trait NativeWebViewBackend {
     fn driver(&self) -> PlatformWebViewDriver;
@@ -756,6 +765,10 @@ pub trait NativeWebViewBackend {
     /// Returns session cookies currently stored for `partition_id` (used for partition isolation verification).
     fn session_cookies(&self, partition_id: &str) -> &[DesktopWebSessionCookie];
     fn find_in_page(&mut self, query: &str, forward: bool) -> FindInPageResult;
+    /// Whether [`Self::find_in_page`] reports match counts.
+    fn counts_matches(&self) -> bool {
+        false
+    }
     fn clear_find(&mut self);
     fn apply_theme_preference(
         &mut self,

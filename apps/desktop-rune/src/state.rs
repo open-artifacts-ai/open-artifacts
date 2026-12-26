@@ -102,6 +102,23 @@ pub enum UpdateCheck {
     Available {
         version: String,
     },
+    Downloading {
+        version: String,
+        percent: u8,
+    },
+    Verifying {
+        version: String,
+    },
+    /// Downloaded and verified; waiting for a restart.
+    Ready {
+        version: String,
+    },
+    DownloadFailed {
+        version: String,
+    },
+    InstallFailed {
+        version: String,
+    },
     Failed,
 }
 
@@ -120,6 +137,8 @@ pub enum InstanceDialogMode {
 pub enum QuitPromptKind {
     CloseWindow,
     QuitApp,
+    /// `Restart to update`: quitting also opens the installer.
+    InstallUpdate,
     CloseTab,
 }
 
@@ -147,6 +166,7 @@ pub enum DeferredAction {
     Quit,
     SignOut(String),
     Remove(String),
+    InstallUpdate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,6 +273,8 @@ pub struct AppState {
     /// Interactive overlays, popovers, and modal dialogs.
     pub instance_menu_open: bool,
     pub overflow_open: bool,
+    /// The update card under the title bar pill.
+    pub update_open: bool,
     pub helper_open: bool,
     pub quick_open: bool,
     pub quick_open_query: TextEdit,
@@ -270,6 +292,15 @@ pub struct AppState {
     pub update_state: UpdateBannerState,
     pub update_check: UpdateCheck,
     pub update_checker: UpdateChecker,
+    /// Update download and install (`update_install`).
+    pub updates: crate::shell_actions::UpdateRuntime,
+    /// Workspace feeds and native notifications.
+    pub feed: crate::shell_actions::NotificationRuntime,
+    /// The window Find was opened in, and whether its webview reports match counts.
+    pub find_window: Option<String>,
+    pub find_counted: bool,
+    /// The live tray, when one could be created.
+    pub tray: Option<Arc<std::sync::Mutex<Option<rune::Tray>>>>,
     /// Status line under the Settings tab (`note` in `SettingsView.tsx`).
     pub settings_note: Option<String>,
     /// The sign-in screen was opened by `Switch workspace` and can be cancelled.
@@ -571,6 +602,7 @@ impl AppState {
             pending_decisions: 2,
             instance_menu_open: false,
             overflow_open: false,
+            update_open: false,
             helper_open: false,
             quick_open: false,
             quick_open_query: TextEdit::new(""),
@@ -579,6 +611,11 @@ impl AppState {
             find_query: TextEdit::new(""),
             find_active_match: 0,
             find_total_matches: 0,
+            find_window: None,
+            find_counted: false,
+            tray: None,
+            updates: Default::default(),
+            feed: Default::default(),
             instance_dialog: None,
             add_address_input: TextEdit::new(""),
             add_label_input: TextEdit::new(""),
@@ -830,6 +867,7 @@ impl AppState {
         self.screen == DesktopScreen::Workspace
             && !self.instance_menu_open
             && !self.overflow_open
+            && !self.update_open
             && !self.helper_open
             && !self.quick_open
             && self.instance_dialog.is_none()
@@ -843,12 +881,13 @@ impl AppState {
         self.instance_menu_open = false;
         self.overflow_open = false;
         self.helper_open = false;
+        self.update_open = false;
     }
 
     pub fn dismiss_all_overlays(&mut self) {
         self.dismiss_popovers();
         self.quick_open = false;
-        self.find_open = false;
+        self.close_find();
         self.instance_dialog = None;
         self.dialog_error = None;
         self.quit_prompt = None;
@@ -893,6 +932,7 @@ impl AppState {
                 );
             }
             self.persist_registry();
+            self.refresh_tray();
         }
     }
 
@@ -956,6 +996,10 @@ impl AppState {
         let previous_url = slot.active_url.clone();
         slot.bind_tab(&inst.origin, &active_url, allow_dev_http);
         let document_changed = slot.active_url != previous_url;
+        // Like `find-bar.ts`, a new document ends the search.
+        if document_changed {
+            self.close_find();
+        }
         if document_changed && !Self::is_secondary_window(window_key) {
             self.workspace_ready = false;
             self.presenter_queued = false;
@@ -1030,6 +1074,7 @@ impl AppState {
                 ));
                 self.sync_active_webview(None);
                 self.persist_registry();
+                self.refresh_tray();
                 true
             }
             Err(err) => {
@@ -1085,6 +1130,7 @@ impl AppState {
                         .clear_partition_for_origin(&partition);
                 }
                 self.set_instance_folders_paused(instance_id, true);
+                self.forget_feed(instance_id);
                 self.instance_dialog = None;
                 self.dialog_error = None;
                 self.settings_notice =
@@ -1134,6 +1180,7 @@ impl AppState {
                     .backend_mut()
                     .clear_partition_for_origin(&removed_partition);
                 self.tab_managers.remove(instance_id);
+                self.forget_feed(instance_id);
                 if let Err(err) = self.folder_sync.remove_for_origin(&removed.origin) {
                     self.folder_error = Some(err);
                 }
@@ -1261,7 +1308,7 @@ impl AppState {
 
     pub fn open_quick_open(&mut self) {
         self.dismiss_popovers();
-        self.find_open = false;
+        self.close_find();
         self.quick_open = !self.quick_open;
         if self.quick_open {
             self.quick_open_query.clear();
@@ -1272,33 +1319,19 @@ impl AppState {
     pub fn toggle_find_bar(&mut self) {
         self.dismiss_popovers();
         self.quick_open = false;
-        self.find_open = !self.find_open;
         if self.find_open {
+            self.close_find();
+        } else {
+            self.find_open = true;
             self.recompute_find_matches();
         }
     }
 
-    pub fn recompute_find_matches(&mut self) {
-        let q = self.find_query.text.trim();
-        if q.is_empty() {
-            self.find_active_match = 0;
-            self.find_total_matches = 0;
-        } else {
-            self.find_total_matches = 7;
-            self.find_active_match = self.find_active_match.clamp(1, self.find_total_matches);
-        }
-    }
-
     pub fn step_find_match(&mut self, forward: bool) {
-        if self.find_total_matches == 0 {
-            return;
-        }
         if forward {
-            self.find_active_match = (self.find_active_match % self.find_total_matches) + 1;
-        } else if self.find_active_match <= 1 {
-            self.find_active_match = self.find_total_matches;
+            self.find_next();
         } else {
-            self.find_active_match -= 1;
+            self.find_prev();
         }
     }
 
@@ -1467,6 +1500,9 @@ impl AppState {
                 }
                 HandoffOutcome::Rejected(_) => false,
             },
+            DeepLinkTarget::Notification { instance, url } => {
+                self.open_notification(&instance, &url)
+            }
             DeepLinkTarget::Settings => {
                 self.screen = DesktopScreen::Settings;
                 true
@@ -1848,6 +1884,7 @@ impl AppState {
         }
         self.bus_status = status;
         self.refresh_local_stdio_status();
+        self.refresh_tray();
     }
 
     /// Step 2 of onboarding; asks the workspace whether import is enabled.
@@ -2005,6 +2042,7 @@ impl AppState {
                 self.find_query.replace_text("open-artifacts.page");
                 self.find_active_match = 2;
                 self.find_total_matches = 7;
+                self.find_counted = true;
             }
             "tab-overflow" => {
                 self.theme_override = Some(false);
@@ -2176,6 +2214,41 @@ impl AppState {
                     tm.set_tab_load_failure(&active, Some("net::ERR_CONNECTION_REFUSED"));
                 }
             }
+            name if name.starts_with("updates-") || name.starts_with("update-card-") => {
+                let theme = if name.ends_with("-dark") {
+                    "dark"
+                } else {
+                    "light"
+                };
+                let card = name.starts_with("update-card-");
+                self.apply_scene(&format!("tabs-updates-{theme}"));
+                if card {
+                    self.screen = DesktopScreen::Workspace;
+                }
+                let version = "0.680.0".to_owned();
+                self.set_update_check(if name.contains("-available-") {
+                    UpdateCheck::Available { version }
+                } else if name.contains("-downloading-") {
+                    UpdateCheck::Downloading {
+                        version,
+                        percent: 40,
+                    }
+                } else if name.contains("-verifying-") {
+                    UpdateCheck::Verifying { version }
+                } else if name.contains("-ready-") {
+                    UpdateCheck::Ready { version }
+                } else if name.contains("-install-error-") {
+                    UpdateCheck::InstallFailed { version }
+                } else {
+                    UpdateCheck::DownloadFailed { version }
+                });
+                self.update_open = card;
+            }
+            name if name.starts_with("find-") && name != "find-bar" => {
+                self.apply_scene("find-bar");
+                self.theme_override = Some(name.ends_with("-dark"));
+                self.find_counted = !name.starts_with("find-nocount-");
+            }
             "update-ready" => {
                 self.theme_override = Some(false);
                 self.screen = DesktopScreen::Workspace;
@@ -2197,10 +2270,20 @@ impl AppState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLinkTarget {
-    Artifact { id: String },
-    AuthCallback { raw_url: String, state: String },
+    Artifact {
+        id: String,
+    },
+    AuthCallback {
+        raw_url: String,
+        state: String,
+    },
     Handoff(DesktopHandoffLink),
     Settings,
+    /// A Windows toast reports its click as a link.
+    Notification {
+        instance: String,
+        url: String,
+    },
 }
 
 /// Redacts all query parameter values (and strips fragments) from an `open-artifacts://` deep
@@ -2270,6 +2353,13 @@ pub fn parse_open_artifacts_deep_link_with_options(
             .ok()
             .map(DeepLinkTarget::Handoff),
         "settings" => Some(DeepLinkTarget::Settings),
+        "notification" => {
+            let click = rune_notify::click_from_url_with_scheme(trimmed, DEEP_LINK_SCHEME)?;
+            Some(DeepLinkTarget::Notification {
+                instance: click.get("instance")?.to_owned(),
+                url: click.get("url")?.to_owned(),
+            })
+        }
         _ => None,
     }
 }

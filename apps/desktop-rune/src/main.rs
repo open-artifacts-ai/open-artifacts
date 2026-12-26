@@ -21,6 +21,7 @@ use open_artifacts_desktop_rune::single_instance::{
 };
 use open_artifacts_desktop_rune::state::{APP_ID, AppState, SECONDARY_WINDOW_KEY};
 use open_artifacts_desktop_rune::theme::TITLEBAR_HEIGHT;
+use open_artifacts_desktop_rune::update_install::RELAUNCH_ENV;
 use open_artifacts_desktop_rune::webview::PresenterWindowSpec;
 use open_artifacts_desktop_rune::{desktop, ui};
 use rune::{App, AppSpec, SharedWindowSpec, Titlebar, Tray, WindowHandle};
@@ -162,6 +163,60 @@ const SCENES: &[SceneEntry] = &[
     ("tray", |s| s.apply_scene("tray")),
     ("tab-failed", |s| s.apply_scene("tab-failed")),
     ("update-ready", |s| s.apply_scene("update-ready")),
+    ("updates-available-light", |s| {
+        s.apply_scene("updates-available-light")
+    }),
+    ("updates-available-dark", |s| {
+        s.apply_scene("updates-available-dark")
+    }),
+    ("updates-verifying-light", |s| {
+        s.apply_scene("updates-verifying-light")
+    }),
+    ("updates-verifying-dark", |s| {
+        s.apply_scene("updates-verifying-dark")
+    }),
+    ("updates-install-error-light", |s| {
+        s.apply_scene("updates-install-error-light")
+    }),
+    ("updates-install-error-dark", |s| {
+        s.apply_scene("updates-install-error-dark")
+    }),
+    ("update-card-ready-light", |s| {
+        s.apply_scene("update-card-ready-light")
+    }),
+    ("update-card-ready-dark", |s| {
+        s.apply_scene("update-card-ready-dark")
+    }),
+    ("update-card-downloading-light", |s| {
+        s.apply_scene("update-card-downloading-light")
+    }),
+    ("update-card-downloading-dark", |s| {
+        s.apply_scene("update-card-downloading-dark")
+    }),
+    ("find-count-light", |s| s.apply_scene("find-count-light")),
+    ("find-count-dark", |s| s.apply_scene("find-count-dark")),
+    ("find-nocount-light", |s| {
+        s.apply_scene("find-nocount-light")
+    }),
+    ("find-nocount-dark", |s| s.apply_scene("find-nocount-dark")),
+    ("updates-downloading-light", |s| {
+        s.apply_scene("updates-downloading-light")
+    }),
+    ("updates-downloading-dark", |s| {
+        s.apply_scene("updates-downloading-dark")
+    }),
+    ("updates-ready-light", |s| {
+        s.apply_scene("updates-ready-light")
+    }),
+    ("updates-ready-dark", |s| {
+        s.apply_scene("updates-ready-dark")
+    }),
+    ("updates-error-light", |s| {
+        s.apply_scene("updates-error-light")
+    }),
+    ("updates-error-dark", |s| {
+        s.apply_scene("updates-error-dark")
+    }),
     ("workspace-debug", |s| s.apply_scene("workspace-debug")),
 ];
 
@@ -175,7 +230,18 @@ fn main() {
 
     if !headless {
         rune::prewarm_gpu();
-        if !rune::single_instance(APP_ID) {
+        let mut primary = rune::single_instance(APP_ID);
+        if std::env::var_os(RELAUNCH_ENV).is_some() {
+            // Up to 10 s for the app that started this one to exit.
+            for _ in 0..100 {
+                if primary {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                primary = rune::single_instance(APP_ID);
+            }
+        }
+        if !primary {
             if let Some(ipc_dir) = default_single_instance_dir() {
                 let message = match launch_deep_link {
                     Some(url) => SingleInstanceMessage::OpenDeepLink(url),
@@ -250,6 +316,11 @@ fn main() {
     let ready_ipc = Arc::clone(&ipc_slot);
     let ready_launch_url = Arc::new(Mutex::new(launch_deep_link));
 
+    // Before the loop starts, so a click that launched the app is not lost.
+    if !headless {
+        desktop::route_notification_clicks(app_handle.clone());
+    }
+
     app.init(move || {
         let mut s = AppState::default_demo();
         s.credentials = open_artifacts_desktop_rune::credentials::InstanceCredentialStore::system();
@@ -266,12 +337,8 @@ fn main() {
     .on_ready(move |_: &WindowHandle| {
         rune::handoff::signal_ready();
         if !headless && !ready_once.swap(true, Ordering::AcqRel) {
-            let initial_tray_model = desktop::TrayMenuModel::from_state(&AppState::default_demo());
-            desktop::install_tray(
-                ready_handle.clone(),
-                Arc::clone(&ready_tray),
-                &initial_tray_model,
-            );
+            let tray = Arc::clone(&ready_tray);
+            let tray_handle = ready_handle.clone();
             *ready_ipc.lock().unwrap_or_else(|e| e.into_inner()) =
                 desktop::start_single_instance_ipc(ready_handle.clone(), false);
             let cold_launch_url = ready_launch_url
@@ -280,8 +347,15 @@ fn main() {
                 .take();
             let worker_handle = ready_handle.clone();
             ready_handle.update(move |s: &mut AppState, _| {
+                desktop::install_tray(
+                    tray_handle,
+                    Arc::clone(&tray),
+                    &desktop::TrayMenuModel::from_state(s),
+                );
+                s.tray = Some(tray);
                 desktop::spawn_bus_probe(s);
                 desktop::start_folder_sync(s, worker_handle);
+                s.start_desktop_feed();
                 if let Some(url) = cold_launch_url {
                     let _ = s.handle_deep_link(&url);
                 }

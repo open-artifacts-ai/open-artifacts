@@ -75,7 +75,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             root = root.child(overlays::helper_popover(s, &t));
         }
         if s.find_open && s.screen == DesktopScreen::Workspace {
-            root = root.child(overlays::find_bar_overlay(s, &t));
+            root = root.child(overlays::find_bar_overlay(s, cx.window_width(), &t));
+        }
+        if s.update_open
+            && let Some(card) = overlays::update_card(s, cx.window_width(), &t)
+        {
+            root = root.child(card);
         }
         if s.quick_open {
             root = root.child(overlays::quick_open_modal(s, cx, &t));
