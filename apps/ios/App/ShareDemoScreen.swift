@@ -39,7 +39,11 @@ struct ShareDemoScreen: View {
         OA.scrim.ignoresSafeArea(edges: .bottom)
 
         let shape = UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24, style: .continuous)
-        ShareSheetView(model: model, maxHeight: geo.size.height * 0.85)
+        // Match the installed Share Extension's tall system sheet (~787pt on iPhone)
+        // with content pinned at the top (#5990#issuecomment-8095242873, #6010).
+        ShareSheetView(model: model)
+          .frame(maxWidth: .infinity)
+          .frame(height: max(360, geo.size.height - 10), alignment: .top)
           .padding(.bottom, geo.safeAreaInsets.bottom)
           .background((reduceTransparency ? OA.surface : OA.bg).ignoresSafeArea(edges: .bottom))
           .clipShape(shape)
