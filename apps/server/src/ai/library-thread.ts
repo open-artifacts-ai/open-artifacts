@@ -90,11 +90,38 @@ async function sourcesFor(who: Who, ids: readonly string[]) {
   return out;
 }
 
-async function stepLines(who: Who, steps: readonly db.ThreadStep[]) {
+const SEARCHED_STEP = /^Searched “(.+)”$/;
+
+function promptTokens(prompt: string): Set<string> {
+  return new Set(prompt.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+}
+
+/** True only when every word in `text` appeared in the user's own prompt. */
+function isPromptDerived(
+  text: string,
+  prompt: string | null | undefined,
+): boolean {
+  if (!prompt) return false;
+  const tokens = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (tokens.length === 0) return false;
+  const allowed = promptTokens(prompt);
+  return tokens.every((t) => allowed.has(t));
+}
+
+async function stepLines(
+  who: Who,
+  steps: readonly db.ThreadStep[],
+  prompt?: string | null,
+) {
   const out: string[] = [];
   for (const step of steps) {
     if (typeof step === "string") {
-      out.push(step);
+      const m = SEARCHED_STEP.exec(step);
+      if (m && !isPromptDerived(m[1], prompt)) {
+        out.push("Searched library");
+      } else {
+        out.push(step);
+      }
       continue;
     }
     const [page] = await sourcesFor(who, [step.read]);
@@ -155,7 +182,7 @@ async function noMatchHints(
   );
   const words = [
     ...new Set(
-      (prompt.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter(
+      (prompt.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter(
         (w) => !STOP_WORDS.has(w) && !tried.has(w),
       ),
     ),
@@ -201,11 +228,9 @@ async function noMatchHints(
       }
     }
   }
-  const altQuery = (searchQueries ?? [])
-    .slice(1)
-    .map((q) => q.trim())
-    .find((q) => q.length >= 2 && q.length <= 40);
-  const searchTerm = altQuery ?? words.find((w) => w.length <= 40);
+  // Derive searchTerm strictly from the user's own prompt (never from a model-generated
+  // follow-up search query, which could contain a title that is later revoked or sealed).
+  const searchTerm = words.find((w) => w.length <= 40);
   return {
     ...(closestPageId ? { closestPageId } : {}),
     ...(searchTerm ? { searchTerm } : {}),
@@ -235,20 +260,25 @@ export async function readLibraryThread(
   const rows = hasEarlier ? found.slice(1) : found;
   const parsed = rows.map((r) => ({ row: r, meta: db.metaOf(r) }));
   const bySeq = new Map(rows.map((r) => [r.seq, r]));
-  // Fetch correlated prompts outside the loaded window so saveTitle always matches promote.
-  if (docs) {
-    const missingSeqs = parsed
-      .filter(
-        ({ meta }) =>
-          meta.pageId &&
-          typeof meta.replyTo === "number" &&
-          !bySeq.has(meta.replyTo),
-      )
-      .map(({ meta }) => meta.replyTo as number);
-    if (missingSeqs.length > 0) {
-      for (const p of await db.entriesBySeqs(env, user.id, missingSeqs)) {
-        bySeq.set(p.seq, p);
-      }
+  // Fetch correlated prompts outside the loaded window so saveTitle, searchTerm, and
+  // Searched step redaction always verify against the user's exact prompt.
+  const missingSeqs = [
+    ...new Set(
+      parsed
+        .filter(
+          ({ meta }) =>
+            ((meta.pageId && docs) ||
+              Boolean(meta.searchTerm) ||
+              Boolean(meta.steps?.length)) &&
+            typeof meta.replyTo === "number" &&
+            !bySeq.has(meta.replyTo),
+        )
+        .map(({ meta }) => meta.replyTo as number),
+    ),
+  ];
+  if (missingSeqs.length > 0) {
+    for (const p of await db.entriesBySeqs(env, user.id, missingSeqs)) {
+      bySeq.set(p.seq, p);
     }
   }
   const out: LibraryThreadEntry[] = [];
@@ -258,12 +288,15 @@ export async function readLibraryThread(
       .map((s) => ({ name: s.agent, state: s.state }));
     const saveable = Boolean(meta.pageId && docs);
     const asked =
-      saveable && typeof meta.replyTo === "number"
-        ? bySeq.get(meta.replyTo)
-        : undefined;
+      typeof meta.replyTo === "number" ? bySeq.get(meta.replyTo) : undefined;
+    const prompt = asked?.author === "user" ? asked.body : null;
     const closestResolved = meta.closestPageId
       ? (await sourcesFor(who, [meta.closestPageId]))[0]
       : undefined;
+    const safeSearchTerm =
+      meta.searchTerm && isPromptDerived(meta.searchTerm, prompt)
+        ? meta.searchTerm
+        : undefined;
     out.push({
       id: r.id,
       seq: r.seq,
@@ -276,14 +309,12 @@ export async function readLibraryThread(
         ? { sources: await sourcesFor(who, meta.sources) }
         : {}),
       ...(meta.steps?.length
-        ? { steps: await stepLines(who, meta.steps) }
+        ? { steps: await stepLines(who, meta.steps, prompt) }
         : {}),
       ...(saveable
         ? {
             saveable: true,
-            saveTitle: saveTitleOf(
-              asked?.author === "user" ? asked.body : null,
-            ),
+            saveTitle: saveTitleOf(prompt),
           }
         : {}),
       ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
@@ -293,7 +324,7 @@ export async function readLibraryThread(
       ...(closestResolved && "id" in closestResolved
         ? { closestPage: closestResolved }
         : {}),
-      ...(meta.searchTerm ? { searchTerm: meta.searchTerm } : {}),
+      ...(safeSearchTerm ? { searchTerm: safeSearchTerm } : {}),
       ...(meta.made
         ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
         : {}),
@@ -324,7 +355,11 @@ export async function readLibraryThread(
     summarized: !!row?.summary,
     draft: row?.draft_json ? JSON.parse(row.draft_json) : null,
     steps: row?.steps_json
-      ? await stepLines(who, JSON.parse(row.steps_json))
+      ? await stepLines(
+          who,
+          JSON.parse(row.steps_json),
+          running?.author === "user" ? running.body : null,
+        )
       : [],
     pending: sent
       .filter((s) => !s.answered_at && Date.now() - s.created_at < 60 * 60_000)
@@ -565,7 +600,9 @@ export async function runLibraryTurn(
       onToolStep: async (name, args) => {
         const step =
           name === "search_artifacts" && typeof args.q === "string"
-            ? `Searched “${args.q.slice(0, 60)}”`
+            ? isPromptDerived(args.q, message.body)
+              ? `Searched “${args.q.trim().slice(0, 60)}”`
+              : "Searched library"
             : name === "get_artifact" && typeof args.id === "string"
               ? { read: args.id }
               : null;

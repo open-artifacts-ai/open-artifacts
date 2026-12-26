@@ -21,6 +21,7 @@ import { app } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { pageIsMineAlone } from "../src/page-reads/index.js";
+import { createSealedFolder } from "../src/services/folders.js";
 import { api, deferred, login, NO_CHARGE } from "./helpers.js";
 
 const meter: HostedAiMeter = {
@@ -513,6 +514,107 @@ describe.each([
     );
     const afterDelete = (await thread(e, who)).entries.at(-1);
     expect(afterDelete?.closestPage).toBeUndefined();
+  });
+
+  it("never leaks a revoked or sealed page title via a second model search in searchTerm or steps", async () => {
+    // 1. Share revocation after a two-search turn where search #2 echoed the hit title.
+    const owner = await person("owner");
+    const readerEmail = `reader-${newId().toLowerCase()}@x.com`;
+    const reader = await login(readerEmail, "member");
+    const sharedPage = await publish(owner, {
+      title: "Retention SecretMarker",
+      content: "Retention details for Q4.",
+    });
+    await json(
+      await call(quiet(), owner, R.shares(sharedPage), "PUT", {
+        email: readerEmail,
+        role: "viewer",
+      }),
+    );
+    const { e: eRevoke } = await say(
+      reader,
+      "What was our churn retention forecast?",
+      [{ name: "search_artifacts", args: { q: "retention" } }],
+      [{ name: "search_artifacts", args: { q: "Retention SecretMarker" } }],
+      "No page you can open covers a churn forecast.",
+    );
+    const beforeRevoke = (await thread(eRevoke, reader)).entries.at(-1);
+    expect(beforeRevoke?.closestPage).toEqual({
+      id: sharedPage,
+      title: "Retention SecretMarker",
+    });
+    expect(beforeRevoke?.searchTerm).toBe("churn");
+    expect(beforeRevoke?.steps).toEqual([
+      "Searched “retention”",
+      "Searched library",
+    ]);
+    expect(
+      (await call(eRevoke, owner, R.share(sharedPage, readerEmail), "DELETE"))
+        .ok,
+    ).toBe(true);
+    const afterRevoke = (await thread(eRevoke, reader)).entries.at(-1);
+    expect(afterRevoke?.closestPage).toBeUndefined();
+    expect(afterRevoke?.searchTerm).toBe("churn");
+    expect(afterRevoke?.steps).toEqual([
+      "Searched “retention”",
+      "Searched library",
+    ]);
+    expect(JSON.stringify(afterRevoke)).not.toContain("SecretMarker");
+
+    // 2. Sealing a page after a two-search turn + read-time guard on any legacy stored meta.
+    const who = await person();
+    const sealedPage = await publish(who, {
+      title: "Retention SealedMarker",
+      content: "Retention details for Q4.",
+    });
+    const { e: eSeal } = await say(
+      who,
+      "What was our churn retention forecast?",
+      [{ name: "search_artifacts", args: { q: "retention" } }],
+      [{ name: "search_artifacts", args: { q: "Retention SealedMarker" } }],
+      "No page you can open covers a churn forecast.",
+    );
+    const sealedFolder = await createSealedFolder(
+      eSeal,
+      who.userId,
+      null,
+      "Memory",
+    );
+    await eSeal.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(sealedFolder.id, sealedPage)
+      .run();
+    const afterSeal = (await thread(eSeal, who)).entries.at(-1);
+    expect(afterSeal?.closestPage).toBeUndefined();
+    expect(afterSeal?.searchTerm).toBe("churn");
+    expect(afterSeal?.steps).toEqual([
+      "Searched “retention”",
+      "Searched library",
+    ]);
+    expect(JSON.stringify(afterSeal)).not.toContain("SealedMarker");
+
+    // Read-time guard also strips any previously stored non-prompt searchTerm / Searched step.
+    const row = await eSeal.DB.prepare(
+      "select id, meta_json from assistant_thread_messages where user_id = ? and author = 'assistant' order by seq desc limit 1",
+    )
+      .bind(who.userId)
+      .first<{ id: string; meta_json: string | null }>();
+    const meta = row?.meta_json ? JSON.parse(row.meta_json) : {};
+    await eSeal.DB.prepare(
+      "update assistant_thread_messages set meta_json = ? where id = ?",
+    )
+      .bind(
+        JSON.stringify({
+          ...meta,
+          searchTerm: "Retention LegacyLeak",
+          steps: ["Searched “Retention LegacyLeak”"],
+        }),
+        row?.id,
+      )
+      .run();
+    const sanitized = (await thread(eSeal, who)).entries.at(-1);
+    expect(sanitized?.searchTerm).toBeUndefined();
+    expect(sanitized?.steps).toEqual(["Searched library"]);
+    expect(JSON.stringify(sanitized)).not.toContain("LegacyLeak");
   });
 
   it("saves an answer as a page, and refuses a changed audience", async () => {
