@@ -11,6 +11,7 @@ import {
 } from "../api/ai";
 import { byokProviderShortLabel, useByokSettings } from "../api/byok";
 import { useLibraryAvailabilityQuery } from "../api/libraryAssistant";
+import { libraryThreadCacheScope } from "../api/libraryThreadCache";
 import { usePersonalCredits } from "../api/personalCredits";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
@@ -394,9 +395,14 @@ export function HostedAssistantSettingsCard() {
         </div>
       </div>
 
-      {threadOn && assistantOn && me.user.role !== "guest" && (
-        <AssistantThreadErase key={me.user.id} />
-      )}
+      {threadOn &&
+        assistantOn &&
+        me.canConnect === true &&
+        me.user.role !== "guest" && (
+          <AssistantThreadErase
+            key={libraryThreadCacheScope(me)?.key ?? me.user.id}
+          />
+        )}
     </SettingsCard>
   );
 }

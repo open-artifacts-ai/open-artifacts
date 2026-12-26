@@ -14,7 +14,14 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { libraryThreadQk } from "../src/api/libraryThread";
+import {
+  libraryThreadQk,
+  libraryThreadScopeQk,
+} from "../src/api/libraryThread";
+import {
+  clearAllLibraryThreadCaches,
+  libraryThreadCacheScope,
+} from "../src/api/libraryThreadCache";
 import { qk } from "../src/api/queries";
 import type { LibraryDestination } from "../src/library/assistant/LibraryAssistant";
 import { LibraryAssistant } from "../src/library/assistant/LibraryAssistantSwitch";
@@ -1432,7 +1439,11 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
       empty: false,
     };
     await act(async () => {
-      lastClient.setQueryData(libraryThreadQk, current);
+      const me = lastClient.getQueryData<ReturnType<typeof makeMe>>(qk.me);
+      lastClient.setQueryData(
+        libraryThreadScopeQk(libraryThreadCacheScope(me)?.key ?? null),
+        current,
+      );
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(panel.getAllByText("Held POST with working row")).toHaveLength(1);
@@ -1613,5 +1624,123 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
     expect(sendCalls).toBe(1);
     expect(panel.getByText("Recovered from fallback stall.")).toBeTruthy();
     expect(panel.queryByRole("alert")).toBeNull();
+  });
+
+  it("cancels an armed stall timer when cache generation changes so no unintended Stop fires", async () => {
+    vi.useFakeTimers();
+    let stopCalls = 0;
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(emptyThread()),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", () =>
+        HttpResponse.json(
+          { id: "entryGenGuard1", status: "delivered" },
+          { status: 202 },
+        ),
+      ),
+      http.post("*/api/v1/assistant/thread/stop", () => {
+        stopCalls += 1;
+        return HttpResponse.json({ stopped: true });
+      }),
+    );
+
+    renderPanel({ threadFlag: true, stallTimeoutMs: 5_000 });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const input = panel.getByLabelText("Message @Assistant");
+    fireEvent.change(input, { target: { value: "Wait for cache bump" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+
+    // 2.2s of empty GET polls while the confirmed send is still waiting for sync.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_200);
+    });
+    expect(stopCalls).toBe(0);
+
+    // Bump cache generation (e.g., erase / sign-out / 401 cache purge) while mounted.
+    clearAllLibraryThreadCaches();
+
+    // Advance well past stallTimeoutMs -> armed stall timer MUST bail without calling /stop.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(stopCalls).toBe(0);
+  });
+
+  it("re-enables Retry when clearAllLibraryThreadCaches() runs during an in-flight auto-stop", async () => {
+    vi.useFakeTimers();
+    const stopGate = deferred<void>();
+    let stopCalls = 0;
+
+    const workingThread: LibraryThread = {
+      status: "working",
+      entries: [
+        {
+          id: "entryAutoStopGen1",
+          seq: 1,
+          role: "user",
+          body: "Check stalled auto-stop finalizer",
+          status: "working",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(workingThread),
+      ),
+      http.post("*/api/v1/assistant/thread/stop", async () => {
+        stopCalls += 1;
+        await stopGate.promise;
+        return HttpResponse.json({ stopped: true });
+      }),
+    );
+
+    renderPanel({ threadFlag: true, stallTimeoutMs: 5_000 });
+    const panel = within(screen.getByRole("dialog"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+
+    // Advance past stallTimeoutMs -> auto-stop fires and blocks on stopGate; Retry is disabled while stopping.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_200);
+    });
+    expect(stopCalls).toBe(1);
+    const retryWhileStopping = panel.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(retryWhileStopping.disabled).toBe(true);
+
+    // Bump cache generation while stopThread() is in flight (same scope & epoch), then resolve stopGate.
+    clearAllLibraryThreadCaches();
+    stopGate.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // autoStoppingCount MUST have decremented in finally() so Retry is enabled!
+    const retryAfterStop = panel.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(retryAfterStop.disabled).toBe(false);
   });
 });
