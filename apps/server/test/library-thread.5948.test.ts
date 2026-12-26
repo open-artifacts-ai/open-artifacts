@@ -22,6 +22,7 @@ import { app } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { pageIsMineAlone } from "../src/page-reads/index.js";
+import { createSealedFolder } from "../src/services/folders.js";
 import { api, deferred, login, NO_CHARGE } from "./helpers.js";
 
 const meter: HostedAiMeter = {
@@ -276,12 +277,359 @@ describe.each([
     expect(await json<{ id: string }>(await promote(), 201)).toEqual(made);
     const after = await thread(second.e, who);
     expect(after.draft).toBeNull();
+    expect(
+      after.entries
+        .filter((e) => e.drafted)
+        .map((e) => ({ drafted: e.drafted, replyTo: e.replyTo })),
+    ).toEqual([
+      { drafted: true, replyTo: 1 },
+      { drafted: true, replyTo: 3 },
+    ]);
     expect(after.entries.at(-1)?.made).toEqual({
       id: made.id,
       title: "Launch note",
       audience: "private",
+      place: "Library",
     });
     expect(await pageIsMineAlone(env as Env, who.userId, made.id)).toBe(true);
+  });
+
+  it("refuses stale draft Create and Discard with 409 when a newer revision exists", async () => {
+    const who = await person();
+    const preview = (content: string): Step => [
+      {
+        name: "preview_page",
+        args: { format: "html", title: "Launch note", content },
+      },
+    ];
+    const first = await say(who, "Draft v1", preview("<p>v1</p>"));
+    const one = (await thread(first.e, who)).draft;
+    expect(one?.revision).toBe(1);
+    const second = await say(who, "Draft v2", preview("<p>v2</p>"));
+    const two = (await thread(second.e, who)).draft;
+    expect(two).toMatchObject({ id: one?.id, revision: 2 });
+
+    // Stale promote with rev 1 is rejected with 409 draft_changed.
+    const staleCreate = await call(
+      second.e,
+      who,
+      R.assistantThreadPromote,
+      "POST",
+      {
+        draftId: one?.id,
+        draftRevision: 1,
+        audience: "private",
+      },
+    );
+    expect(staleCreate.status).toBe(409);
+    expect(await staleCreate.json()).toMatchObject({
+      error: { details: { reason: "draft_changed", revision: 2 } },
+    });
+
+    // Stale discard with rev 1 is rejected with 409 draft_changed and keeps v2 intact.
+    const staleDiscard = await call(
+      second.e,
+      who,
+      `${R.assistantThreadDraft}?draftId=${one?.id}&revision=1`,
+      "DELETE",
+    );
+    expect(staleDiscard.status).toBe(409);
+    expect((await thread(second.e, who)).draft?.revision).toBe(2);
+
+    // Matching revision 2 succeeds.
+    const okDiscard = await call(
+      second.e,
+      who,
+      `${R.assistantThreadDraft}?draftId=${two?.id}&revision=2`,
+      "DELETE",
+    );
+    expect(okDiscard.status).toBe(200);
+    expect((await thread(second.e, who)).draft).toBeNull();
+  });
+
+  it("correlates promoted answer title via replyTo and omits private sources on shared destinations", async () => {
+    const who = await person();
+    const secretTitle = "Top-Secret-Salary-Plan";
+    const secretPage = await publish(who, {
+      title: secretTitle,
+      content: "# Secret salary numbers",
+    });
+    const gate = deferred<void>();
+    const asked = deferred<void>();
+    let calls = 0;
+    const m = model(
+      [
+        [{ name: "get_artifact", args: { id: secretPage } }],
+        "Public summary of headcount.",
+        "Second reply.",
+      ],
+      async () => {
+        calls += 1;
+        if (calls === 2) {
+          asked.resolve();
+          await gate.promise;
+        }
+      },
+    );
+    const e = envWith(m.AI);
+    // Ask A, then queue unrelated private prompt B while A is still running.
+    await start(e, who, "Summarize headcount");
+    await asked.promise;
+    await send(e, who, "Private salary note for CEO");
+    gate.resolve();
+    await settle();
+
+    const t = await thread(e, who);
+    const firstAnswer = t.entries.find(
+      (x) =>
+        x.role === "assistant" && x.body === "Public summary of headcount.",
+    );
+    expect(firstAnswer?.replyTo).toBe(1);
+    expect(firstAnswer?.saveable).toBe(true);
+
+    // Create a shared folder and promote A into it.
+    const folder = await json<{ id: string }>(
+      await call(e, who, R.folders, "POST", {
+        name: `Shared ${newId().slice(0, 6)}`,
+      }),
+      201,
+    );
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', 'teammate@x.com', 'viewer', ?, ?)",
+    )
+      .bind(newId(), folder.id, who.userId, Date.now())
+      .run();
+
+    const sharedMade = await json<{ id: string }>(
+      await call(e, who, R.assistantThreadPromote, "POST", {
+        entryId: firstAnswer?.id,
+        folderId: folder.id,
+        audience: "folder",
+      }),
+      201,
+    );
+    const sharedMeta = (await thread(e, who)).entries.at(-1)?.made;
+    // Title must come from prompt A (replyTo=1), never from queued prompt B.
+    expect(sharedMeta?.title).toBe("Summarize headcount");
+    expect(sharedMeta?.title).not.toContain("Private salary");
+
+    // Published shared page must NOT leak the private source title or ID.
+    const sharedPage = await json<{ content?: string }>(
+      await call(e, who, `/api/v1/artifacts/${sharedMade.id}`),
+    );
+    expect(sharedPage.content ?? "").not.toContain(secretTitle);
+    expect(sharedPage.content ?? "").not.toContain(secretPage);
+  });
+
+  it("returns canonical saveTitle even when replyTo is outside the latest 50 rows and rejects mismatched promote title", async () => {
+    const who = await person();
+    const e = quiet();
+    const now = Date.now();
+    await env.DB.prepare(
+      "insert into assistant_threads (user_id, updated_at) values (?, ?)",
+    )
+      .bind(who.userId, now)
+      .run();
+    // Row 1: correlated prompt pushed outside the 50-row window by 50 subsequent rows.
+    const hiddenPrompt = "Confidential Q1 merger brief";
+    await env.DB.prepare(
+      "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, 1, ?, 'user', ?, 'sent', '{}', ?)",
+    )
+      .bind(who.userId, newId(), hiddenPrompt, now)
+      .run();
+    for (let seq = 2; seq <= 51; seq++) {
+      await env.DB.prepare(
+        "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, ?, ?, 'user', ?, 'answered', '{}', ?)",
+      )
+        .bind(who.userId, seq, newId(), `Filler message ${seq}`, now + seq)
+        .run();
+    }
+    const replyId = newId();
+    await env.DB.prepare(
+      "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, 52, ?, 'agent', 'Legal signed off.', null, ?, ?)",
+    )
+      .bind(
+        who.userId,
+        replyId,
+        JSON.stringify({ agent: "Legal", pageId: newId(), replyTo: 1 }),
+        now + 52,
+      )
+      .run();
+
+    const t = await thread(e, who);
+    expect(t.hasEarlier).toBe(true);
+    expect(t.entries.some((x) => x.seq === 1)).toBe(false);
+    const reply = t.entries.find((x) => x.id === replyId);
+    expect(reply).toMatchObject({
+      saveable: true,
+      replyTo: 1,
+      saveTitle: hiddenPrompt,
+    });
+
+    // Promoting with a mismatched fallback title is refused (409 title_changed).
+    const mismatch = await call(e, who, R.assistantThreadPromote, "POST", {
+      entryId: replyId,
+      title: "Saved answer",
+      audience: "private",
+    });
+    expect(mismatch.status).toBe(409);
+    expect(await mismatch.json()).toMatchObject({
+      error: { details: { reason: "title_changed", title: hiddenPrompt } },
+    });
+
+    // Promoting with the reviewed canonical title succeeds.
+    const ok = await json<{ id: string }>(
+      await call(e, who, R.assistantThreadPromote, "POST", {
+        entryId: replyId,
+        title: hiddenPrompt,
+        audience: "private",
+      }),
+      201,
+    );
+    expect(ok.id).toBeTruthy();
+    expect((await thread(e, who)).entries.at(-1)?.made?.title).toBe(
+      hiddenPrompt,
+    );
+  });
+
+  it("returns live ACL-checked closestPage and real searchTerm on no-match, and drops closestPage if deleted", async () => {
+    const who = await person();
+    const page = await publish(who, {
+      title: "Retention notes",
+      content: "Retention and cancellations notes for Q4.",
+    });
+    const { e } = await say(
+      who,
+      "What was our churn retention forecast?",
+      [{ name: "search_artifacts", args: { q: "retention" } }],
+      "No page you can open covers a churn forecast.",
+    );
+    const first = (await thread(e, who)).entries.at(-1);
+    expect(first?.closestPage).toEqual({ id: page, title: "Retention notes" });
+    expect(first?.searchTerm).toBeTruthy();
+    expect(first?.searchTerm).not.toBe("retention");
+
+    // Once deleted, live ACL check omits closestPage completely.
+    expect((await call(e, who, `/api/v1/artifacts/${page}`, "DELETE")).ok).toBe(
+      true,
+    );
+    const afterDelete = (await thread(e, who)).entries.at(-1);
+    expect(afterDelete?.closestPage).toBeUndefined();
+  });
+
+  it("never leaks a revoked or sealed page title via a second model search in searchTerm or steps", async () => {
+    // 1. Share revocation after a two-search turn where search #2 echoed the hit title.
+    const owner = await person("owner");
+    const readerEmail = `reader-${newId().toLowerCase()}@x.com`;
+    const reader = await login(readerEmail, "member");
+    const sharedPage = await publish(owner, {
+      title: "Retention SecretMarker",
+      content: "Retention details for Q4.",
+    });
+    await json(
+      await call(quiet(), owner, R.shares(sharedPage), "PUT", {
+        email: readerEmail,
+        role: "viewer",
+      }),
+    );
+    const { e: eRevoke } = await say(
+      reader,
+      "What was our churn retention forecast?",
+      [{ name: "search_artifacts", args: { q: "retention" } }],
+      [{ name: "search_artifacts", args: { q: "Retention SecretMarker" } }],
+      [{ name: "search_artifacts", args: { q: "Retention 🔒" } }],
+      "No page you can open covers a churn forecast.",
+    );
+    const beforeRevoke = (await thread(eRevoke, reader)).entries.at(-1);
+    expect(beforeRevoke?.closestPage).toEqual({
+      id: sharedPage,
+      title: "Retention SecretMarker",
+    });
+    expect(beforeRevoke?.searchTerm).toBe("churn");
+    expect(beforeRevoke?.steps).toEqual([
+      "Searched “retention”",
+      "Searched library",
+      "Searched library",
+    ]);
+    expect(JSON.stringify(beforeRevoke?.steps)).not.toContain("🔒");
+    expect(
+      (await call(eRevoke, owner, R.share(sharedPage, readerEmail), "DELETE"))
+        .ok,
+    ).toBe(true);
+    const afterRevoke = (await thread(eRevoke, reader)).entries.at(-1);
+    expect(afterRevoke?.closestPage).toBeUndefined();
+    expect(afterRevoke?.searchTerm).toBe("churn");
+    expect(afterRevoke?.steps).toEqual([
+      "Searched “retention”",
+      "Searched library",
+      "Searched library",
+    ]);
+    expect(JSON.stringify(afterRevoke)).not.toContain("SecretMarker");
+    expect(JSON.stringify(afterRevoke)).not.toContain("🔒");
+
+    // 2. Sealing a page after a two-search turn + read-time guard on any legacy stored meta.
+    const who = await person();
+    const sealedPage = await publish(who, {
+      title: "Retention SealedMarker",
+      content: "Retention details for Q4.",
+    });
+    const { e: eSeal } = await say(
+      who,
+      "What was our churn retention forecast?",
+      [{ name: "search_artifacts", args: { q: "retention" } }],
+      [{ name: "search_artifacts", args: { q: "Retention SealedMarker" } }],
+      "No page you can open covers a churn forecast.",
+    );
+    const sealedFolder = await createSealedFolder(
+      eSeal,
+      who.userId,
+      null,
+      "Memory",
+    );
+    await eSeal.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(sealedFolder.id, sealedPage)
+      .run();
+    const afterSeal = (await thread(eSeal, who)).entries.at(-1);
+    expect(afterSeal?.closestPage).toBeUndefined();
+    expect(afterSeal?.searchTerm).toBe("churn");
+    expect(afterSeal?.steps).toEqual([
+      "Searched “retention”",
+      "Searched library",
+    ]);
+    expect(JSON.stringify(afterSeal)).not.toContain("SealedMarker");
+
+    // Read-time guard also strips symbol/emoji and multiline Searched steps / searchTerm.
+    const row = await eSeal.DB.prepare(
+      "select id, meta_json from assistant_thread_messages where user_id = ? and author = 'assistant' order by seq desc limit 1",
+    )
+      .bind(who.userId)
+      .first<{ id: string; meta_json: string | null }>();
+    const meta = row?.meta_json ? JSON.parse(row.meta_json) : {};
+    await eSeal.DB.prepare(
+      "update assistant_thread_messages set meta_json = ? where id = ?",
+    )
+      .bind(
+        JSON.stringify({
+          ...meta,
+          searchTerm: "Retention 🔒",
+          steps: [
+            "Searched “Retention 🔒”",
+            "Searched “Retention\nLegacyLeak”",
+            "Searched Retention\nLegacyLeak",
+          ],
+        }),
+        row?.id,
+      )
+      .run();
+    const sanitized = (await thread(eSeal, who)).entries.at(-1);
+    expect(sanitized?.searchTerm).toBeUndefined();
+    expect(sanitized?.steps).toEqual([
+      "Searched library",
+      "Searched library",
+      "Searched library",
+    ]);
+    expect(JSON.stringify(sanitized)).not.toContain("LegacyLeak");
+    expect(JSON.stringify(sanitized)).not.toContain("🔒");
   });
 
   it("saves an answer as a page, and refuses a changed audience", async () => {

@@ -171,6 +171,10 @@ import {
   type InboxDecisionsMockMode,
 } from "./inbox-decisions.js";
 import { libraryAssistantMock } from "./library-assistant.js";
+import {
+  type LibraryThreadMockOptions,
+  libraryThreadMock,
+} from "./library-thread.js";
 import { createPasskeyMock, type PasskeyMockState } from "./passkeys.js";
 
 export type MockOptions = {
@@ -278,6 +282,8 @@ export type MockOptions = {
   flags?: Partial<RuntimeFlags> & Record<string, boolean>;
   /** #1499: seed demo folders (demo data stays opt-in so unrelated Library tests keep unfiled pages at root). */
   seedFolders?: boolean;
+  /** #5948: the Library conversation's seeded state and refused call. */
+  libraryThread?: LibraryThreadMockOptions;
   /**
    * #4372: file the first two personal pages into the demo folders (default
    * true). False keeps them at the Library root (which lists unfiled pages).
@@ -3092,6 +3098,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       });
     }),
     ...byokMock.handlers,
+    // Keep #5948 thread routes after core /me and /artifacts/* handlers so fake-clock
+    // dashboard tests (which advance 50ms per MSW handler check) stay within FIRST_LOAD_MS.
+    ...libraryThreadMock(
+      () => me.flags,
+      () => artifacts,
+      opts.libraryThread,
+    ),
     http.post("*/auth/logout", () => noContent()),
   ];
 }

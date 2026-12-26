@@ -36,7 +36,11 @@ async function scene() {
   const a = assistant(e, m.userId);
   const replies: unknown[] = [];
   const run = vi.fn(async () => replies.shift() ?? { response: "Sent." });
-  const overrides = { FLAG_OVERRIDES: flags, AI: { run } as unknown as Ai };
+  const overrides = {
+    FLAG_OVERRIDES: flags,
+    PLAN: "paid",
+    AI: { run } as unknown as Ai,
+  };
   await runInDurableObject(hub, (i) => configure(i, overrides));
   await runInDurableObject(a, (i) => configure(i, overrides));
   const d = await daemon((await machine("Laptop", m.userId)).token);
@@ -95,13 +99,24 @@ it("files an agent's reply to the member's own message, once", async () => {
     role: "agent",
     agent: "Design",
     body: "All but the invite screen.",
+    saveable: true,
+  });
+  const replyId = t.entries.at(-1)?.id;
+  const saved = await s.call(R.assistantThreadPromote, "POST", {
+    entryId: replyId,
+    audience: "private",
+  });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  expect((await s.thread()).entries.at(-1)?.made).toMatchObject({
+    audience: "private",
+    place: "Library",
   });
   expect(t.pending).toEqual([]);
   // The agent's words are shown as written: no model ran.
   expect(s.run).not.toHaveBeenCalled();
 
   expect(await s.answer("And another thing.")).toBe("refused");
-  expect((await s.thread()).entries).toHaveLength(t.entries.length);
+  expect((await s.thread()).entries).toHaveLength(t.entries.length + 1);
 });
 
 it("sends from a turn and takes the reply into the same conversation", async () => {

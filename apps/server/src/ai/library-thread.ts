@@ -29,7 +29,9 @@ import {
 } from "../page-reads/index.js";
 import { getSummary } from "../services/artifacts.js";
 import { busOn } from "../services/bus.js";
+import { docsCreationEnabled } from "../services/docs-available.js";
 import * as db from "../services/library-thread.js";
+import { search } from "../services/search.js";
 import { assistant } from "./assistant-stub.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
@@ -88,10 +90,43 @@ async function sourcesFor(who: Who, ids: readonly string[]) {
   return out;
 }
 
-async function stepLines(who: Who, steps: readonly db.ThreadStep[]) {
+const SEARCHED_ANY = /^Searched\b/i;
+const SEARCHED_QUOTED = /^Searched\s+[“"]([\s\S]*)[”"]$/i;
+
+/**
+ * Returns a verbatim single-line slice copied directly from the user's own prompt
+ * matching `text` case-insensitively, or `null` if `text` contains any character,
+ * symbol, emoji, or newline not present verbatim in the prompt.
+ */
+function verbatimPromptSlice(
+  text: string,
+  prompt: string | null | undefined,
+  maxLen: number,
+): string | null {
+  if (!prompt) return null;
+  const needle = text.trim();
+  if (!needle || needle.length > maxLen || /[\r\n]/.test(needle)) return null;
+  const lowerNeedle = needle.toLowerCase();
+  const idx = prompt.toLowerCase().indexOf(lowerNeedle);
+  if (idx === -1) return null;
+  const slice = prompt.slice(idx, idx + needle.length);
+  return slice.toLowerCase() === lowerNeedle ? slice : null;
+}
+
+async function stepLines(
+  who: Who,
+  steps: readonly db.ThreadStep[],
+  prompt?: string | null,
+) {
   const out: string[] = [];
   for (const step of steps) {
     if (typeof step === "string") {
+      if (SEARCHED_ANY.test(step)) {
+        const m = SEARCHED_QUOTED.exec(step);
+        const safe = m ? verbatimPromptSlice(m[1], prompt, 60) : null;
+        out.push(safe ? `Searched “${safe}”` : "Searched library");
+        continue;
+      }
       out.push(step);
       continue;
     }
@@ -105,25 +140,168 @@ async function stepLines(who: Who, steps: readonly db.ThreadStep[]) {
   return out;
 }
 
+const STOP_WORDS = new Set([
+  "about",
+  "after",
+  "before",
+  "could",
+  "does",
+  "from",
+  "have",
+  "into",
+  "just",
+  "more",
+  "most",
+  "open",
+  "page",
+  "pages",
+  "search",
+  "should",
+  "show",
+  "some",
+  "that",
+  "their",
+  "them",
+  "there",
+  "these",
+  "they",
+  "this",
+  "what",
+  "when",
+  "where",
+  "which",
+  "while",
+  "with",
+  "would",
+  "your",
+]);
+
+/** Real closest readable page & one real alternative search term on no-match (never invented). */
+async function noMatchHints(
+  who: Who,
+  prompt: string,
+  searched: readonly string[] | undefined,
+  searchQueries: readonly string[] | undefined,
+): Promise<{ closestPageId?: string; searchTerm?: string }> {
+  const tried = new Set(
+    (searchQueries ?? []).map((q) => q.trim().toLowerCase()).filter(Boolean),
+  );
+  const words = [
+    ...new Set(
+      (prompt.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter(
+        (w) => !STOP_WORDS.has(w) && !tried.has(w),
+      ),
+    ),
+  ];
+  let closestPageId: string | undefined;
+  for (const id of searched ?? []) {
+    const [resolved] = await sourcesFor(who, [id]);
+    if (resolved && "id" in resolved) {
+      closestPageId = resolved.id;
+      break;
+    }
+  }
+  if (!closestPageId) {
+    const probe = words[0];
+    if (probe) {
+      const fresh = await mintHostedAiJobCaller(who.env, who.user.id);
+      if (fresh) {
+        const res = await search(
+          who.env,
+          fresh.caller,
+          probe,
+          undefined,
+          3,
+          undefined,
+          undefined,
+          {
+            excludeMemory: true,
+            maxBytes: 4_000,
+            credential: {
+              kind: "assistant_read",
+              userId: fresh.user.id,
+              sessionEpoch: fresh.sessionEpoch,
+            },
+          },
+        ).catch(() => null);
+        for (const hit of res?.items ?? []) {
+          const [resolved] = await sourcesFor(who, [hit.id]);
+          if (resolved && "id" in resolved) {
+            closestPageId = resolved.id;
+            break;
+          }
+        }
+      }
+    }
+  }
+  // Derive searchTerm strictly from the user's own prompt (never from a model-generated
+  // follow-up search query, which could contain a title that is later revoked or sealed).
+  const searchTerm = words.find((w) => w.length <= 40);
+  return {
+    ...(closestPageId ? { closestPageId } : {}),
+    ...(searchTerm ? { searchTerm } : {}),
+  };
+}
+
+/** Canonical page title for a saved answer (matches `answerPage`). */
+function saveTitleOf(prompt: string | null | undefined): string {
+  const line =
+    (prompt ?? "Saved answer").split(/\r?\n/, 1)[0].trim() || "Saved answer";
+  return line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`;
+}
+
 export async function readLibraryThread(
   who: Who & { before?: number },
 ): Promise<LibraryThread> {
   const { env, user } = who;
   requireEligible(env, user);
   await db.expireStaleRun(env, user.id);
-  const [row, found, sent] = await Promise.all([
+  const [row, found, sent, docs] = await Promise.all([
     db.threadRow(env, user.id),
     db.entries(env, user.id, PAGE_SIZE + 1, who.before),
     db.sends(env, user.id),
+    docsCreationEnabled(env, user, who.exec),
   ]);
   const hasEarlier = found.length > PAGE_SIZE;
   const rows = hasEarlier ? found.slice(1) : found;
+  const parsed = rows.map((r) => ({ row: r, meta: db.metaOf(r) }));
+  const bySeq = new Map(rows.map((r) => [r.seq, r]));
+  // Fetch correlated prompts outside the loaded window so saveTitle, searchTerm, and
+  // Searched step redaction always verify against the user's exact prompt.
+  const missingSeqs = [
+    ...new Set(
+      parsed
+        .filter(
+          ({ meta }) =>
+            ((meta.pageId && docs) ||
+              Boolean(meta.searchTerm) ||
+              Boolean(meta.steps?.length)) &&
+            typeof meta.replyTo === "number" &&
+            !bySeq.has(meta.replyTo),
+        )
+        .map(({ meta }) => meta.replyTo as number),
+    ),
+  ];
+  if (missingSeqs.length > 0) {
+    for (const p of await db.entriesBySeqs(env, user.id, missingSeqs)) {
+      bySeq.set(p.seq, p);
+    }
+  }
   const out: LibraryThreadEntry[] = [];
-  for (const r of rows) {
-    const meta = db.metaOf(r);
+  for (const { row: r, meta } of parsed) {
     const to = sent
       .filter((s) => s.message_seq === r.seq)
       .map((s) => ({ name: s.agent, state: s.state }));
+    const saveable = Boolean(meta.pageId && docs);
+    const asked =
+      typeof meta.replyTo === "number" ? bySeq.get(meta.replyTo) : undefined;
+    const prompt = asked?.author === "user" ? asked.body : null;
+    const closestResolved = meta.closestPageId
+      ? (await sourcesFor(who, [meta.closestPageId]))[0]
+      : undefined;
+    const safeSearchTerm = meta.searchTerm
+      ? (verbatimPromptSlice(meta.searchTerm, prompt, 40) ?? undefined)
+      : undefined;
     out.push({
       id: r.id,
       seq: r.seq,
@@ -136,11 +314,22 @@ export async function readLibraryThread(
         ? { sources: await sourcesFor(who, meta.sources) }
         : {}),
       ...(meta.steps?.length
-        ? { steps: await stepLines(who, meta.steps) }
+        ? { steps: await stepLines(who, meta.steps, prompt) }
         : {}),
-      ...(meta.pageId ? { saveable: true } : {}),
+      ...(saveable
+        ? {
+            saveable: true,
+            saveTitle: saveTitleOf(prompt),
+          }
+        : {}),
+      ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
+      ...(meta.drafted ? { drafted: true } : {}),
       ...(meta.agent ? { agent: meta.agent } : {}),
       ...(to.length ? { sentTo: to } : {}),
+      ...(closestResolved && "id" in closestResolved
+        ? { closestPage: closestResolved }
+        : {}),
+      ...(safeSearchTerm ? { searchTerm: safeSearchTerm } : {}),
       ...(meta.made
         ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
         : {}),
@@ -171,7 +360,11 @@ export async function readLibraryThread(
     summarized: !!row?.summary,
     draft: row?.draft_json ? JSON.parse(row.draft_json) : null,
     steps: row?.steps_json
-      ? await stepLines(who, JSON.parse(row.steps_json))
+      ? await stepLines(
+          who,
+          JSON.parse(row.steps_json),
+          running?.author === "user" ? running.body : null,
+        )
       : [],
     pending: sent
       .filter((s) => !s.answered_at && Date.now() - s.created_at < 60 * 60_000)
@@ -410,9 +603,15 @@ export async function runLibraryTurn(
       libraryThread: { messageSeq: message.seq },
       cancelled: async () => !(await db.runIsCurrent(env, userId, runId)),
       onToolStep: async (name, args) => {
+        const safeQuery =
+          name === "search_artifacts" && typeof args.q === "string"
+            ? verbatimPromptSlice(args.q, message.body, 60)
+            : null;
         const step =
           name === "search_artifacts" && typeof args.q === "string"
-            ? `Searched “${args.q.slice(0, 60)}”`
+            ? safeQuery
+              ? `Searched “${safeQuery}”`
+              : "Searched library"
             : name === "get_artifact" && typeof args.id === "string"
               ? { read: args.id }
               : null;
@@ -443,6 +642,17 @@ export async function runLibraryTurn(
       throw new ApiError("ai_unavailable", "Assistant couldn’t finish.");
     const steps = (await db.threadRow(env, userId))?.steps_json;
     const previous = (await db.threadRow(env, userId))?.draft_json;
+    const hints =
+      !preview &&
+      !turn.effects.read?.length &&
+      turn.effects.searchQueries?.length
+        ? await noMatchHints(
+            who,
+            message.body,
+            turn.effects.searched,
+            turn.effects.searchQueries,
+          )
+        : {};
     finished = await db.finishRun(env, userId, runId, {
       status: "answered",
       ...(preview
@@ -456,10 +666,13 @@ export async function runLibraryTurn(
         id: newId(),
         body: turn.reply,
         meta: {
+          replyTo: message.seq,
+          ...(preview ? { drafted: true } : {}),
           ...(turn.effects.read?.length
             ? { sources: turn.effects.read.slice(0, 20) }
             : {}),
           ...(steps ? { steps: JSON.parse(steps) } : {}),
+          ...hints,
           ...(!preview && docs && turn.stoppedReason === "completed"
             ? { pageId: newId() }
             : {}),
@@ -570,6 +783,7 @@ export async function promoteLibraryThread(
   const row = await db.threadRow(env, user.id);
   let body: LibraryDraftBody;
   let pageId: string;
+  let draftRevision: number | undefined;
   if (input.draftId) {
     const draft = row?.draft_json ? JSON.parse(row.draft_json) : null;
     if (draft?.id !== input.draftId) {
@@ -578,24 +792,51 @@ export async function promoteLibraryThread(
         return { id: input.draftId };
       throw new ApiError("not_found", "That draft is gone.");
     }
-    const { id, revision: _, ...rest } = draft;
+    if (
+      input.draftRevision !== undefined &&
+      draft.revision !== input.draftRevision
+    ) {
+      throw new ApiError(
+        "conflict",
+        "A newer draft arrived. Review it before creating.",
+        { reason: "draft_changed", revision: draft.revision },
+      );
+    }
+    const { id, revision, ...rest } = draft;
     pageId = id;
+    draftRevision = revision;
     body = rest;
   } else {
     const entry = await db.entryById(env, user.id, input.entryId ?? "");
     const meta = entry ? db.metaOf(entry) : {};
-    if (!entry || entry.author !== "assistant" || !meta.pageId)
+    if (!entry || entry.author === "user" || !meta.pageId)
       throw new ApiError("not_found", "That answer can’t be saved.");
     pageId = meta.pageId;
     if (await libraryPageMade(env, user.id, pageId)) return { id: pageId };
-    const [asked] = (await db.entries(env, user.id, 20, entry.seq))
-      .filter((r) => r.author === "user")
-      .slice(-1);
-    const sources = (await sourcesFor(who, meta.sources ?? [])).flatMap((s) =>
-      "id" in s ? [s] : [],
+    // Correlate strictly via replyTo so a later queued prompt never becomes the title.
+    const asked =
+      typeof meta.replyTo === "number"
+        ? await db.entryBySeq(env, user.id, meta.replyTo)
+        : null;
+    const canonicalTitle = saveTitleOf(
+      asked?.author === "user" ? asked.body : null,
     );
+    if (input.title !== undefined && input.title !== canonicalTitle) {
+      throw new ApiError(
+        "conflict",
+        "The page title changed. Review it before creating.",
+        { reason: "title_changed", title: canonicalTitle },
+      );
+    }
+    // Only append source links for private destinations so shared pages never leak private titles/URLs.
+    const sources =
+      input.audience === "private"
+        ? (await sourcesFor(who, meta.sources ?? [])).flatMap((s) =>
+            "id" in s ? [s] : [],
+          )
+        : [];
     body = answerPage(
-      { env, input: { prompt: asked?.body ?? "Answer" } },
+      { env, input: { prompt: canonicalTitle } },
       { reply: entry.body },
       sources,
     );
@@ -610,20 +851,65 @@ export async function promoteLibraryThread(
       ...(input.folderId ? { folderId: input.folderId } : {}),
     },
   });
-  if (input.draftId) await db.clearDraft(env, user.id, input.draftId);
+  if (input.draftId)
+    await db.clearDraft(env, user.id, input.draftId, draftRevision);
+  // The destination was just authorized, so its name is the member's to see.
+  const place = input.folderId
+    ? await libraryFolderName(env, input.folderId)
+    : input.spaceId
+      ? null
+      : "Library";
   await db.appendEntry(env, user.id, {
     id: newId(),
     author: "assistant",
     body: `Created “${body.title}”.`,
     meta: {
-      made: { id: made.id, title: body.title, audience: input.audience },
+      made: {
+        id: made.id,
+        title: body.title,
+        audience: input.audience,
+        ...(place ? { place } : {}),
+      },
     },
   });
   return made;
 }
 
-export async function discardLibraryDraft({ env, user }: Who) {
+export async function discardLibraryDraft({
+  env,
+  user,
+  draftId,
+  draftRevision,
+}: Who & { draftId?: string; draftRevision?: number }) {
   requireEligible(env, user);
+  if (draftId !== undefined || draftRevision !== undefined) {
+    const row = await db.threadRow(env, user.id);
+    const draft = row?.draft_json ? JSON.parse(row.draft_json) : null;
+    if (!draft) return { ok: true as const };
+    if (
+      (draftId !== undefined && draft.id !== draftId) ||
+      (draftRevision !== undefined && draft.revision !== draftRevision)
+    ) {
+      throw new ApiError(
+        "conflict",
+        "A newer draft arrived. Review it before discarding.",
+        { reason: "draft_changed", revision: draft.revision },
+      );
+    }
+    const cleared = await db.clearDraft(env, user.id, draft.id, draft.revision);
+    if (!cleared) {
+      const latest = await db.threadRow(env, user.id);
+      const current = latest?.draft_json ? JSON.parse(latest.draft_json) : null;
+      if (current) {
+        throw new ApiError(
+          "conflict",
+          "A newer draft arrived. Review it before discarding.",
+          { reason: "draft_changed", revision: current.revision },
+        );
+      }
+    }
+    return { ok: true as const };
+  }
   await db.clearDraft(env, user.id);
   return { ok: true as const };
 }

@@ -676,7 +676,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         userId,
         origin.chainId,
         message.from,
-        { id: newId(), body: message.text },
+        { id: newId(), body: message.text, pageId: newId() },
       );
       return filed ? "accepted" : "uncorrelated";
     }

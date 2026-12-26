@@ -50,7 +50,7 @@ export type LibraryDestination = {
   readOnly: boolean;
 };
 
-const AUDIENCE_WORDS: Record<LibraryAudience, [string, string]> = {
+export const AUDIENCE_WORDS: Record<LibraryAudience, [string, string]> = {
   private: ["Only me", ""],
   space: ["Shared space", "space"],
   folder: ["Shared folder", "folder"],
@@ -93,7 +93,7 @@ export function LibraryAssistantStarter({ onOpen }: { onOpen: () => void }) {
  * The pill and panel sit over the Library column, not the window. Measure that
  * column: the sidebar beside it changes width.
  */
-function useColumn() {
+export function useColumn() {
   const [column, setColumn] = useState<{
     left: number;
     width: number;
@@ -136,7 +136,7 @@ function useColumn() {
  * open, publish the viewer's keyboard metrics and, with the keyboard up, keep
  * the newest turn and the focused prompt in the room that is left.
  */
-function useKeyboardRoom(
+export function useKeyboardRoom(
   open: boolean,
   trail: React.RefObject<HTMLDivElement | null>,
   prompt: React.RefObject<HTMLTextAreaElement | null>,

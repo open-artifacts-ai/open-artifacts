@@ -252,16 +252,28 @@ export const LibraryThreadEntrySchema = z.object({
   steps: z.array(z.string()).optional(),
   /** An answer that can be saved as a page with `promote`. */
   saveable: z.boolean().optional(),
+  /** Canonical server-resolved page title for a `saveable` answer (even if its prompt is outside the loaded window). */
+  saveTitle: z.string().optional(),
+  /** On a reply: the `seq` of the message it answers. */
+  replyTo: z.number().int().optional(),
+  /** On a reply that made or revised the living draft. */
+  drafted: z.boolean().optional(),
   /** The agent that wrote an `agent` entry. */
   agent: z.string().optional(),
   /** Agents this message was passed to, with the bus receipt state. */
   sentTo: z.array(z.object({ name: z.string(), state: z.string() })).optional(),
+  /** Live ACL-checked closest page when a search found no direct match. */
+  closestPage: z.lazy(() => LibrarySourceSchema).optional(),
+  /** One alternative search term when a search found no direct match. */
+  searchTerm: z.string().optional(),
   /** The page `promote` made. */
   made: z
     .object({
       id: z.string(),
       title: z.string(),
       audience: z.lazy(() => LibraryAudienceSchema),
+      /** The folder's name, or "Library" for the member's own root. */
+      place: z.string().optional(),
     })
     .optional(),
 });
@@ -298,13 +310,25 @@ export const LibraryThreadPromoteSchema = z
   .strictObject({
     /** The answer to save. Leave out to save the living draft. */
     entryId: IdSchema.optional(),
+    /** Reviewed title for `entryId`; if the server's canonical title differs, refuses the create (409). */
+    title: z.string().min(1).max(120).optional(),
     draftId: IdSchema.optional(),
+    /** The exact draft revision reviewed by the user; a newer revision refuses the create (409). */
+    draftRevision: z.number().int().min(1).optional(),
     spaceId: IdSchema.optional(),
     folderId: IdSchema.optional(),
     /** The audience the member saw; a change refuses the create. */
     audience: z.lazy(() => LibraryAudienceSchema),
   })
-  .refine((v) => !v.entryId !== !v.draftId, "Name an entry or a draft.");
+  .refine((v) => !v.entryId !== !v.draftId, "Name an entry or a draft.")
+  .refine(
+    (v) => v.draftRevision === undefined || v.draftId !== undefined,
+    "draftRevision requires draftId.",
+  )
+  .refine(
+    (v) => v.title === undefined || v.entryId !== undefined,
+    "title requires entryId.",
+  );
 export type LibraryThreadPromote = z.infer<typeof LibraryThreadPromoteSchema>;
 
 export const LibraryThreadReadSchema = z.strictObject({

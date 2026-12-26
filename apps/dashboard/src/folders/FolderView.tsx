@@ -47,7 +47,7 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "../library/agentCatalog";
-import { LibraryAssistant } from "../library/assistant/LibraryAssistant";
+import { LibraryAssistant } from "../library/assistant/LibraryAssistantSwitch";
 import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
 import {
@@ -257,6 +257,9 @@ export function FolderView({ folderId }: { folderId: string }) {
 
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
   const [selecting, setSelecting] = useState(false);
+  const [selectedPages, setSelectedPages] = useState<
+    { id: string; title: string }[]
+  >([]);
   const [prevFolderId, setPrevFolderId] = useState(folderId);
   if (folderId !== prevFolderId) {
     setPrevFolderId(folderId);
@@ -922,6 +925,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           folderSealed={folder.kind === "sealed"}
           selecting={effectiveSelecting}
           onSelectingChange={setSelecting}
+          onSelectedChange={setSelectedPages}
           heading={
             subfolders.length > 0 ? (
               <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
@@ -1028,6 +1032,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           open={assistantOpen}
           onOpenChange={setAssistantOpen}
           hidden={effectiveSelecting}
+          selectedPages={effectiveSelecting ? selectedPages : undefined}
           onCreated={(id) => void navigate({ to: viewerPath(id) })}
           destination={{
             label: folder.name,
