@@ -4735,6 +4735,7 @@ a.sr:focus-visible {
   gap: 4px;
   border-left: 1px solid #15181c26;
   padding: 0 11px 0 12px;
+  font-weight: 400;
 }
 .dl-split .dl-pick svg {
   opacity: 0.7;
@@ -4816,9 +4817,10 @@ a.sr:focus-visible {
   font-size: 12px;
   line-height: 1.45;
 }
-.dl-menu a {
+.dl-split .dl-menu a {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   min-height: 44px;
   padding: 0 12px;
   border-radius: 10px;

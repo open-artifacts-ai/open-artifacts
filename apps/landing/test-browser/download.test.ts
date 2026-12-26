@@ -718,7 +718,7 @@ describe("homepage entry", () => {
     await page.close();
   });
 
-  for (const width of [1280, 390])
+  for (const width of [1280, 390, 320])
     for (const scheme of ["light", "dark"] as const)
       it(`fits the homepage split button and open menu at ${width}px in ${scheme} with zero overflow`, async () => {
         const page = await open("unsigned", "mac-arm64", { width, scheme });
@@ -730,11 +730,21 @@ describe("homepage entry", () => {
             document.documentElement.clientWidth,
         );
         expect(overflow).toBe(0);
-        await page.locator(".hero [data-pick]").click();
-        const box = await page.locator(".hero .dl-menu").boundingBox();
+        const pick = page.locator(".hero [data-pick]");
+        expect(
+          await pick.evaluate((el) => getComputedStyle(el).fontWeight),
+        ).toBe("400");
+        await pick.click();
+        const menu = page.locator(".hero .dl-menu");
+        const box = await menu.boundingBox();
         expect(box?.x).toBeGreaterThanOrEqual(0);
         expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
         expect(box?.y).toBeGreaterThanOrEqual(0);
+        expect(
+          await menu
+            .locator("a[data-all]")
+            .evaluate((el) => getComputedStyle(el).justifyContent),
+        ).toBe("flex-start");
         await page.close();
       });
 });
