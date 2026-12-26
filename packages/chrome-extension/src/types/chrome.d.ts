@@ -149,6 +149,16 @@ interface FileSystemDirectoryHandle extends FileSystemHandle {
   >;
 }
 
+declare namespace browser {
+  namespace identity {
+    function getRedirectURL(path?: string): string;
+    function launchWebAuthFlow(details: {
+      url: string;
+      interactive: boolean;
+    }): Promise<string | undefined>;
+  }
+}
+
 interface Window {
   showDirectoryPicker?: (options?: {
     mode?: "read" | "readwrite";

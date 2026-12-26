@@ -5,7 +5,10 @@ import {
   discoverOAuthMetadata,
   exchangeCodeForToken,
   generateCodeVerifier,
+  signInWithOAuth,
+  validateExtensionRedirectUri,
 } from "../src/lib/oauth.ts";
+import type { StorageLike } from "../src/lib/storage.ts";
 
 describe("OAuth 2.1 + PKCE", () => {
   it("generates URL-safe PKCE code_verifier and deterministic S256 code_challenge", async () => {
@@ -122,5 +125,140 @@ describe("OAuth 2.1 + PKCE", () => {
           }),
       }),
     ).rejects.toThrow(/redirect/i);
+  });
+
+  it("validates Chrome (*.chromiumapp.org) and Firefox (*.extensions.allizom.org) redirect URIs and rejects spoofed or unsafe URIs", () => {
+    expect(
+      validateExtensionRedirectUri(
+        "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.chromiumapp.org/oauth-callback",
+      ),
+    ).toBe(
+      "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.chromiumapp.org/oauth-callback",
+    );
+    expect(
+      validateExtensionRedirectUri(
+        "https://986578f2403a4b5d6e7f8a9b0c1d2e3f4a5b6c7d.extensions.allizom.org/oauth-callback",
+      ),
+    ).toBe(
+      "https://986578f2403a4b5d6e7f8a9b0c1d2e3f4a5b6c7d.extensions.allizom.org/oauth-callback",
+    );
+
+    const invalidUris = [
+      "http://986578f2403a4b5d6e7f8a9b0c1d2e3f4a5b6c7d.extensions.allizom.org/oauth-callback",
+      "https://evil.extensions.allizom.org.attacker.com/oauth-callback",
+      "https://a.b.extensions.allizom.org/oauth-callback",
+      "https://extensions.allizom.org/oauth-callback",
+      "https://user@id.extensions.allizom.org/oauth-callback",
+      "https://user:pass@id.extensions.allizom.org/oauth-callback",
+      "https://id.extensions.allizom.org:8443/oauth-callback",
+      "https://id.extensions.allizom.org/oauth-callback#frag",
+      "https://id.extensions.allizom.org/../evil",
+      "https://id.extensions.allizom.org/%2e%2e/evil",
+      "https://id.extensions.allizom.org/a\\b",
+      "https://id.extensions.allizom.org/bad\0path",
+      "https://-invalid.extensions.allizom.org/oauth-callback",
+      "https://evil.example.com/oauth-callback",
+    ];
+    for (const uri of invalidUris) {
+      expect(
+        () => validateExtensionRedirectUri(uri),
+        `expected rejection for ${uri}`,
+      ).toThrow();
+    }
+  });
+
+  it("completes full Firefox OAuth 2.1 + PKCE sign-in via browser.identity (*.extensions.allizom.org) and rejects mismatched callback origins", async () => {
+    const store = new Map<string, unknown>();
+    const storage: StorageLike = {
+      async get(keys) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        const out: Record<string, unknown> = {};
+        for (const k of list) if (store.has(k)) out[k] = store.get(k);
+        return out;
+      },
+      async set(items) {
+        for (const [k, v] of Object.entries(items)) store.set(k, v);
+      },
+      async remove(keys) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) store.delete(k);
+      },
+    };
+
+    const firefoxRedirect =
+      "https://986578f2403a4b5d6e7f8a9b0c1d2e3f4a5b6c7d.extensions.allizom.org/oauth-callback";
+    let registeredRedirects: string[] = [];
+
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return new Response(
+          JSON.stringify({
+            authorization_endpoint: "https://oa.example.com/oauth/authorize",
+            token_endpoint: "https://oa.example.com/oauth/token",
+            registration_endpoint: "https://oa.example.com/oauth/register",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/oauth/register")) {
+        const payload = JSON.parse(String(init?.body)) as {
+          redirect_uris: string[];
+        };
+        registeredRedirects = payload.redirect_uris;
+        return new Response(JSON.stringify({ client_id: "ff_client_1" }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/oauth/token")) {
+        const body = new URLSearchParams(String(init?.body));
+        expect(body.get("redirect_uri")).toBe(firefoxRedirect);
+        expect(body.get("client_id")).toBe("ff_client_1");
+        expect(body.get("code")).toBe("ff_code_123");
+        return new Response(
+          JSON.stringify({
+            access_token: "oa_ff_access",
+            refresh_token: "oa_ff_refresh",
+            expires_in: 3600,
+            scope: "publish",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const auth = await signInWithOAuth(
+      "https://oa.example.com",
+      storage,
+      fetchFn,
+      {
+        getRedirectURL: () => firefoxRedirect,
+        launchWebAuthFlow: async ({ url }) => {
+          const authUrl = new URL(url);
+          expect(authUrl.searchParams.get("redirect_uri")).toBe(
+            firefoxRedirect,
+          );
+          const state = authUrl.searchParams.get("state") ?? "";
+          return `${firefoxRedirect}?code=ff_code_123&state=${encodeURIComponent(state)}`;
+        },
+      },
+    );
+
+    expect(registeredRedirects).toEqual([firefoxRedirect]);
+    expect(auth.accessToken).toBe("oa_ff_access");
+    expect(auth.refreshToken).toBe("oa_ff_refresh");
+
+    // Rejects callback URL on mismatched origin
+    await expect(
+      signInWithOAuth("https://oa.example.com", storage, fetchFn, {
+        getRedirectURL: () => firefoxRedirect,
+        launchWebAuthFlow: async ({ url }) => {
+          const state = new URL(url).searchParams.get("state") ?? "";
+          return `https://evil.extensions.allizom.org/oauth-callback?code=x&state=${encodeURIComponent(state)}`;
+        },
+      }),
+    ).rejects.toThrow(/did not match expected redirect URI/i);
   });
 });
