@@ -21,6 +21,7 @@ import {
   resolveNamespace,
   scanConfigFiles,
 } from "@oa/bus-daemon";
+import type { Harness } from "@oa/shared/harness-skills";
 import {
   type Ctx,
   configFileLines,
@@ -89,6 +90,7 @@ import { activeHub, memoryCoverage, memoryHarnesses } from "../steps/memory.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { detectOpenCode } from "../steps/opencode.ts";
+import { inspectOrca } from "../steps/orca.ts";
 import { claudeSettingsFile, outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
 import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
@@ -413,6 +415,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
       }
     }
   }
+  const wiredHarnesses: Harness[] = [];
   for (const h of INSTALL_ORDER) {
     if (wiring[h] === "absent") continue;
     let version: string | undefined;
@@ -476,6 +479,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         say(ctx, `${label}: Open Artifacts uses a custom connection.`);
     }
     if (h === "antigravity") {
+      if (wiring[h] === "configured") wiredHarnesses.push(h);
       const bad = agyProblem({
         home: ctx.userHome,
         busHome: ctx.home,
@@ -762,8 +766,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
       }
       continue;
     }
-    if (wired) pass(c.wired(h, version));
-    else fail(c.notWired(h));
+    if (wired) {
+      wiredHarnesses.push(h);
+      pass(c.wired(h, version));
+    } else fail(c.notWired(h));
     if (h === "claude") {
       const opts = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
       const coverage = claudeWaitingHookCoverage(opts);
@@ -871,6 +877,22 @@ export async function doctor(ctx: Ctx): Promise<number> {
       }
     }
     if (h === "openclaw") say(ctx, c.openclawDmNote());
+  }
+
+  // #5970: read-only Orca (orca.dev) environment, worktree & duplicate MCP checks.
+  const hubOrig = hub !== undefined ? hubOrigin(hub) : undefined;
+  const orcaOrigins = [
+    ...targets.map((t) => t.origin),
+    ...(hubOrig ? [hubOrig] : []),
+  ];
+  const orcaReport = inspectOrca(ctx, {
+    origins: orcaOrigins,
+    wiredHarnesses,
+  });
+  for (const chk of orcaReport.checks) {
+    if (chk.level === "pass") pass(chk.lines[0] as string);
+    else if (chk.level === "warn") warn(chk.lines);
+    else say(ctx, chk.lines);
   }
 
   // #1626: skipped when the service has no recorded argv (nothing installed to point at).

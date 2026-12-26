@@ -123,6 +123,7 @@ const order = [
   "cursor",
   "vscode",
   "windsurf",
+  "orca",
 ];
 const localApps = [
   ...CONNECTOR_REGISTRY.filter((app) => app.category !== "web-app"),
@@ -155,12 +156,13 @@ function AppIdentity({
 function GuidedRow({
   app,
   found,
+  host,
   theme,
   os,
   checkingApps,
   onRedetect,
   scanFailed,
-}: SwitchProps & { app: LocalApp; found: boolean }) {
+}: SwitchProps & { app: LocalApp; found: boolean; host: string }) {
   const { id, displayName: name } = app;
   const [step, setStep] = useState<"idle" | "guide" | "checking" | "failed">(
     "idle",
@@ -238,6 +240,13 @@ function GuidedRow({
                 Start T3 Code, then run{" "}
                 <code>oa-bus install --t3code-oauth</code> and{" "}
                 <code>oa-bus doctor</code> in a terminal.
+              </>
+            )}
+            {id === "orca" && (
+              <>
+                In Orca, open Settings → MCP servers and add{" "}
+                <code>{`https://${host}/mcp`}</code>, or turn on Claude Code,
+                Codex, or OpenCode above for live comments in Orca worktrees.
               </>
             )}
             {(id === "pi" || id === "t3code") && (
@@ -780,6 +789,7 @@ export function ConnectorSetup({
                         key={app.id}
                         app={app}
                         found
+                        host={host}
                         {...props}
                         onRedetect={recheckApps}
                       />
@@ -828,6 +838,7 @@ export function ConnectorSetup({
                     key={app.id}
                     app={app}
                     found={false}
+                    host={host}
                     {...props}
                     onRedetect={recheckApps}
                   />

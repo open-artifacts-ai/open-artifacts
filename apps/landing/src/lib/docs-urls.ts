@@ -35,6 +35,7 @@ export const DOC_ANCHORS: Readonly<Record<string, string>> = Object.freeze({
   "connectors/gemini-cli": "#gemini-cli",
   "connectors/kimi-code": "#kimi-code",
   "connectors/kimi-work": "#kimi-work",
+  "connectors/orca": "#orca",
   "connectors/vscode": "#vs-code",
   "connectors/windsurf": "#windsurf",
 });
@@ -52,6 +53,7 @@ export const CONNECTOR_SLUGS = [
   "kimi-code",
   "kimi-work",
   "opencode",
+  "orca",
   "vscode",
   "windsurf",
 ] as const;

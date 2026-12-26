@@ -59,3 +59,160 @@ export function installedConnector(
       entries(join(local, "Packages")).some((name) => /^Claude_.+/i.test(name)))
   );
 }
+
+/**
+ * Verified Orca (`https://orca.dev/`, `stablyai/orca`) runtime env vars set in
+ * spawned terminals, structured chats, and managed agent accounts.
+ */
+export const ORCA_ENV_KEYS = [
+  "ORCA_TERMINAL_HANDLE",
+  "ORCA_AGENT_PANE",
+  "ORCA_PANE_KEY",
+  "ORCA_STRUCTURED_SESSION",
+  "ORCA_USER_DATA_PATH",
+  "ORCA_CODEX_HOME",
+  "ORCA_OPENCODE_CONFIG_DIR",
+] as const;
+
+/** State files/directories created inside Orca's Electron userData folder. */
+export const ORCA_USER_DATA_MARKERS = [
+  "orca-profile-index.json",
+  "orca-data.json",
+  "profiles",
+  "mcp-servers",
+] as const;
+
+/** Verified Linux `.deb`/`.rpm` system package executable for Orca IDE. */
+export const ORCA_LINUX_PACKAGE_EXE = "/opt/Orca/orca-ide";
+
+/** Verified macOS application bundle name for Orca (`com.stablyai.orca`). */
+export const ORCA_MAC_APP_BUNDLE = "Orca.app";
+
+export interface OrcaEnvInfo {
+  readonly active: boolean;
+  readonly structuredSession: boolean;
+  readonly userDataPath?: string;
+  readonly codexHome?: string;
+  readonly opencodeConfigDir?: string;
+}
+
+const nonEmptyEnv = (
+  env: Readonly<Record<string, string | undefined>>,
+  key: string,
+): string | undefined => {
+  const value = env[key]?.trim();
+  return value ? value : undefined;
+};
+
+/** Inspects Orca (`orca.dev`) runtime environment variables without touching disk. */
+export function detectOrcaEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): OrcaEnvInfo {
+  const active = ORCA_ENV_KEYS.some(
+    (key) => nonEmptyEnv(env, key) !== undefined,
+  );
+  const userDataPath = nonEmptyEnv(env, "ORCA_USER_DATA_PATH");
+  const codexHome = nonEmptyEnv(env, "ORCA_CODEX_HOME");
+  const opencodeConfigDir = nonEmptyEnv(env, "ORCA_OPENCODE_CONFIG_DIR");
+  return {
+    active,
+    structuredSession:
+      nonEmptyEnv(env, "ORCA_STRUCTURED_SESSION") !== undefined,
+    ...(userDataPath ? { userDataPath } : {}),
+    ...(codexHome ? { codexHome } : {}),
+    ...(opencodeConfigDir ? { opencodeConfigDir } : {}),
+  };
+}
+
+/**
+ * Resolves Orca's Electron `userData` directory (`ORCA_USER_DATA_PATH` when set,
+ * else the packaged app's per-OS default matching `stablyai/orca`).
+ */
+export function resolveOrcaUserDataDir(opts: {
+  platform: string;
+  home: string;
+  env: Readonly<Record<string, string | undefined>>;
+  join: (...parts: string[]) => string;
+}): string {
+  const { platform, home, env, join } = opts;
+  const override = nonEmptyEnv(env, "ORCA_USER_DATA_PATH");
+  if (override) {
+    if (override === "~") return home;
+    if (override.startsWith("~/") || override.startsWith("~\\"))
+      return join(home, override.slice(2));
+    return override;
+  }
+  if (platform === "darwin") {
+    return join(home, "Library", "Application Support", "orca");
+  }
+  if (platform === "win32") {
+    const appData =
+      nonEmptyEnv(env, "APPDATA") ?? join(home, "AppData", "Roaming");
+    return join(appData, "orca");
+  }
+  const xdg = nonEmptyEnv(env, "XDG_CONFIG_HOME") ?? join(home, ".config");
+  return join(xdg, "orca");
+}
+
+/**
+ * Installation and runtime evidence for Orca (`https://orca.dev/`).
+ * Never executes a discovered binary. On Linux, deliberately ignores bare `orca`
+ * on PATH because `/usr/bin/orca` is the GNOME screen reader; Orca IDE ships as
+ * `orca-ide` instead.
+ */
+export function isOrcaInstalled(opts: {
+  platform: string;
+  home: string;
+  env: Readonly<Record<string, string | undefined>>;
+  join: (...parts: string[]) => string;
+  exists: (file: string) => boolean;
+  hasCommand?: (cmd: string) => boolean;
+  /** macOS Applications override (`null` skips `/Applications` in isolated tests). */
+  applicationsDir?: string | null;
+  /** Linux package path override (`null` skips `/opt/Orca/orca-ide` in isolated tests). */
+  linuxPackageExe?: string | null;
+}): boolean {
+  const { platform, home, env, join, exists, hasCommand } = opts;
+  if (detectOrcaEnv(env).active) return true;
+
+  const userData = resolveOrcaUserDataDir({ platform, home, env, join });
+  if (ORCA_USER_DATA_MARKERS.some((marker) => exists(join(userData, marker)))) {
+    return true;
+  }
+
+  if (platform === "darwin") {
+    if (hasCommand?.("orca")) return true;
+    if (typeof opts.applicationsDir === "string" && opts.applicationsDir) {
+      if (exists(join(opts.applicationsDir, ORCA_MAC_APP_BUNDLE))) return true;
+    } else {
+      if (
+        opts.applicationsDir !== null &&
+        exists(join("/Applications", ORCA_MAC_APP_BUNDLE))
+      ) {
+        return true;
+      }
+      if (exists(join(home, "Applications", ORCA_MAC_APP_BUNDLE))) return true;
+    }
+    return false;
+  }
+
+  if (platform === "win32") {
+    if (hasCommand?.("orca")) return true;
+    const local =
+      nonEmptyEnv(env, "LOCALAPPDATA") ?? join(home, "AppData", "Local");
+    if (exists(join(local, "Programs", "Orca", "Orca.exe"))) return true;
+    const programFiles = nonEmptyEnv(env, "ProgramFiles");
+    if (programFiles && exists(join(programFiles, "Orca", "Orca.exe"))) {
+      return true;
+    }
+    return false;
+  }
+
+  // Linux / other POSIX: never probe bare `orca` (GNOME screen reader).
+  if (hasCommand?.("orca-ide")) return true;
+  const pkgExe =
+    opts.linuxPackageExe === undefined
+      ? ORCA_LINUX_PACKAGE_EXE
+      : opts.linuxPackageExe;
+  return Boolean(pkgExe && exists(pkgExe));
+}

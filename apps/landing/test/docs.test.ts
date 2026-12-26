@@ -83,6 +83,7 @@ describe("Mintlify docs consolidation (#5747)", () => {
       ["claude-desktop", "#claude-desktop"],
       ["vscode", "#vs-code"],
       ["antigravity", "#antigravity"],
+      ["orca", "#orca"],
       ["windsurf", "#windsurf"],
     ] as const) {
       expect(byFrom.get(`/docs/connectors/${id}`)?.to, id).toBe(

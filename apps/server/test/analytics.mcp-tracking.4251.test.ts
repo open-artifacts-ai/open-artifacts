@@ -270,6 +270,9 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
     expect(normalizeMcpClientProduct("pi")).toBe("pi");
     expect(normalizeMcpClientProduct("pi-mcp-adapter")).toBe("pi");
     expect(normalizeMcpClientProduct("Hermes")).toBe("hermes");
+    expect(normalizeMcpClientProduct("Orca")).toBe("orca");
+    expect(normalizeMcpClientProduct("orca-ide")).toBe("orca");
+    expect(normalizeMcpClientProduct("orchestrator")).toBe("other");
     // Unrelated words containing "pi" or arbitrary PII must map to "other".
     expect(normalizeMcpClientProduct("api-client")).toBe("other");
     expect(normalizeMcpClientProduct("copilot")).toBe("other");

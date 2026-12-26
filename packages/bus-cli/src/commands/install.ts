@@ -3,6 +3,7 @@ import { dirname, join, win32 } from "node:path";
 import {
   canonicalHome,
   daemonSocketPath,
+  enrolledProxyTargets,
   isNamedPipePath,
 } from "@oa/bus-adapter-claude-code";
 import { codexBinFile } from "@oa/bus-daemon";
@@ -45,6 +46,7 @@ import {
 } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { detectOpenCode } from "../steps/opencode.ts";
+import { orcaInstallNotes } from "../steps/orca.ts";
 import { installShim } from "../steps/path-shim.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { fetchSkillText, installSkill } from "../steps/skill.ts";
@@ -236,6 +238,14 @@ async function harnessesStep(
   });
   if (out.t3codeAuthFailed) t3codeFailure.set(ctx, out.t3codeAuthFailed);
   else t3codeFailure.delete(ctx);
+  const orcaOrigins = [
+    ...(hubOrigin ? [hubOrigin] : []),
+    ...enrolledProxyTargets(ctx.home).map((t) => t.origin),
+  ];
+  const orcaHint = orcaInstallNotes(ctx, {
+    installedHarnesses: out.installed,
+    origins: orcaOrigins,
+  });
   if (out.installed.length > 0) say(ctx, c.configured(out.installed));
   else if (out.skipped.length === 0) {
     const windows = ctx.platform.startsWith("win32");
@@ -281,8 +291,10 @@ async function harnessesStep(
         ctx,
         "Open Connectors in Open Artifacts Desktop to set up Cursor or Claude Desktop.",
       );
+    else if (orcaHint.guidedFallback) say(ctx, orcaHint.guidedFallback);
     else say(ctx, c.noHarness());
   }
+  for (const note of orcaHint.notes) say(ctx, [note]);
   if (out.sharedPiFile) say(ctx, c.sharedPiFile());
   if (out.codexNoWake) say(ctx, c.codexNoWake());
   if (out.hermesRestart) say(ctx, c.hermesRestart());
