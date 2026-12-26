@@ -314,24 +314,39 @@ function LibraryThreadAssistantInner({
   composerRef.current = { q, agentTo };
 
   const mountedRef = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
+  const deniedRef = useRef(denied);
+  deniedRef.current = denied;
+  const requestEpochRef = useRef(0);
   const prevScopeKey = useRef(scopeKey);
   const scopeSwitched = prevScopeKey.current !== scopeKey;
   const currentScopeRef = useRef(scopeKey);
   currentScopeRef.current = scopeKey;
-  useEffect(() => {
-    if (prevScopeKey.current === scopeKey) return;
-    prevScopeKey.current = scopeKey;
+
+  const isStaleRequest = (
+    reqScope: string | null,
+    reqGen: number,
+    reqEpoch: number,
+  ) =>
+    !mountedRef.current ||
+    deniedRef.current ||
+    reqScope !== currentScopeRef.current ||
+    reqGen !== currentLibraryThreadCacheGeneration() ||
+    reqEpoch !== requestEpochRef.current;
+
+  const resetPanelState = useCallback(() => {
+    requestEpochRef.current += 1;
     pendingPrepend.current = null;
     failedRows.current.clear();
+    sentContext.current.clear();
+    composerRef.current = { q: "", agentTo: null };
     setQ("");
     setAgentTo(null);
-    composerRef.current = { q: "", agentTo: null };
     setDismissedFolder(null);
     setDismissedPageIds([]);
     setRetained([]);
@@ -340,31 +355,24 @@ function LibraryThreadAssistantInner({
     setAgreed(null);
     setPicked(null);
     setOutgoing([]);
+    setStopping(false);
+    setDiscarding(false);
+    setCreating(null);
     setFailure(null);
     setFailedNotice(null);
-    sentContext.current.clear();
-  }, [scopeKey]);
+  }, []);
+
+  useEffect(() => {
+    if (prevScopeKey.current === scopeKey) return;
+    prevScopeKey.current = scopeKey;
+    resetPanelState();
+  }, [scopeKey, resetPanelState]);
 
   // Immediately clear local state if a 401/403/404 denial arrives.
   useEffect(() => {
     if (!denied) return;
-    pendingPrepend.current = null;
-    failedRows.current.clear();
-    setQ("");
-    setAgentTo(null);
-    composerRef.current = { q: "", agentTo: null };
-    setDismissedFolder(null);
-    setDismissedPageIds([]);
-    setRetained([]);
-    setNoEarlier(false);
-    setAnswer(null);
-    setAgreed(null);
-    setPicked(null);
-    setOutgoing([]);
-    setFailure(null);
-    setFailedNotice(null);
-    sentContext.current.clear();
-  }, [denied]);
+    resetPanelState();
+  }, [denied, resetPanelState]);
 
   // Keep seen rows across 50-row window shifts, and reset cleanly on erase or gap.
   useEffect(() => {
@@ -400,14 +408,7 @@ function LibraryThreadAssistantInner({
       clearAllLibraryThreadCaches();
       void qc.cancelQueries({ queryKey: libraryThreadQk });
       qc.removeQueries({ queryKey: libraryThreadQk });
-      setQ("");
-      setAgentTo(null);
-      composerRef.current = { q: "", agentTo: null };
-      setRetained([]);
-      setNoEarlier(false);
-      setAnswer(null);
-      setAgreed(null);
-      setPicked(null);
+      resetPanelState();
       onOpenChange(false);
       void forget();
       return true;
@@ -431,6 +432,9 @@ function LibraryThreadAssistantInner({
   ): Promise<void> => {
     const prompt = text.trim();
     if (!prompt || blocked) return;
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     const fromComposer = opts.fromComposer ?? false;
     const key = nextKey.current++;
     const to =
@@ -478,10 +482,13 @@ function LibraryThreadAssistantInner({
         ...(context ? { context } : { context: undefined }),
         ...(to ? { to: { name: to } } : {}),
       });
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (sent?.id) sentContext.current.set(sent.id, context);
       await refresh();
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       setOutgoing((o) => o.filter((m) => m.key !== key));
     } catch (err) {
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (refusedHere(err)) {
         setOutgoing((o) => o.filter((m) => m.key !== key));
         return;
@@ -507,21 +514,28 @@ function LibraryThreadAssistantInner({
         setFailedNotice(key);
       }
     } finally {
-      spent();
+      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) spent();
     }
   };
 
   const stop = async () => {
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     setStopping(true);
     setFailure(null);
     try {
       await stopThread();
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       await refresh();
     } catch (err) {
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       fail(err, "Couldn’t stop. It is still running.");
     } finally {
-      setStopping(false);
-      spent();
+      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) {
+        setStopping(false);
+        spent();
+      }
     }
   };
 
@@ -530,14 +544,19 @@ function LibraryThreadAssistantInner({
     if (answer) return setAnswer(null);
     const current = thread?.draft;
     if (!current) return;
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     setDiscarding(true);
     try {
       await discardThreadDraft({
         draftId: current.id,
         draftRevision: current.revision,
       });
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       await refresh();
     } catch (err) {
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (
         err instanceof ApiClientError &&
         (err.details as { reason?: unknown } | undefined)?.reason ===
@@ -545,6 +564,7 @@ function LibraryThreadAssistantInner({
       ) {
         setAgreed(null);
         await refresh();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         setFailure(
           errorCopy(err, "A newer draft arrived. Review it before discarding."),
         );
@@ -552,7 +572,7 @@ function LibraryThreadAssistantInner({
         fail(err, "Couldn’t discard the draft. It is still here.");
       }
     } finally {
-      setDiscarding(false);
+      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) setDiscarding(false);
     }
   };
 
@@ -581,6 +601,9 @@ function LibraryThreadAssistantInner({
     audience: LibraryAudience,
   ) => {
     if (!cardId) return;
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     const rev = answer ? undefined : draft?.revision;
     setFailure(null);
     setCreating(format);
@@ -592,11 +615,14 @@ function LibraryThreadAssistantInner({
         ...dest,
         audience,
       });
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: ["folders"] });
       await refresh();
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       setAnswer(null);
     } catch (err) {
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       const details =
         err instanceof ApiClientError
           ? (err.details as { reason?: unknown; title?: unknown } | undefined)
@@ -608,6 +634,7 @@ function LibraryThreadAssistantInner({
       } else if (reason === "draft_changed") {
         setAgreed(null);
         await refresh();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         setFailure(
           errorCopy(err, "A newer draft arrived. Review it before creating."),
         );
@@ -619,6 +646,7 @@ function LibraryThreadAssistantInner({
           );
         }
         await refresh();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         setFailure(
           errorCopy(err, "The page title changed. Review it before creating."),
         );
@@ -630,7 +658,7 @@ function LibraryThreadAssistantInner({
         setFailure(errorCopy(err, "Couldn’t create the page."));
       }
     } finally {
-      setCreating(null);
+      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) setCreating(null);
     }
   };
 
@@ -681,15 +709,10 @@ function LibraryThreadAssistantInner({
     const before = Math.min(...all.map((e) => e.seq));
     const reqScope = scopeKey;
     const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     try {
       const page = await earlierThread(before);
-      if (
-        !mountedRef.current ||
-        reqScope !== currentScopeRef.current ||
-        reqGen !== currentLibraryThreadCacheGeneration()
-      ) {
-        return;
-      }
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       const el = trail.current;
       // Measure right before prepending so any intervening send/failure scroll is preserved.
       if (el) {
@@ -705,13 +728,7 @@ function LibraryThreadAssistantInner({
       });
       if (!page.hasEarlier) setNoEarlier(true);
     } catch (err) {
-      if (
-        !mountedRef.current ||
-        reqScope !== currentScopeRef.current ||
-        reqGen !== currentLibraryThreadCacheGeneration()
-      ) {
-        return;
-      }
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       fail(err, "Couldn’t load earlier messages.");
     }
   };

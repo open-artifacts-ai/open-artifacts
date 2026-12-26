@@ -2296,4 +2296,221 @@ describe("LibraryThreadAssistant loading state, cache hydration, and background 
     expect(await panel.findByText("What changed recently?")).toBeTruthy();
     expect(panel.queryByRole("alert")).toBeNull();
   });
+
+  it("loads earlier messages cleanly under React StrictMode", async () => {
+    server.use(
+      http.get("*/api/v1/assistant/thread", ({ request }) => {
+        if (new URL(request.url).searchParams.has("before")) {
+          return HttpResponse.json({
+            ...emptyThread(),
+            empty: false,
+            hasEarlier: false,
+            entries: [
+              {
+                id: "strictEarlier001",
+                seq: 0,
+                role: "user",
+                body: "StrictMode earlier message",
+                status: "answered",
+                createdAt: nowIso(),
+              },
+            ],
+          });
+        }
+        return HttpResponse.json({
+          ...draftThread(),
+          hasEarlier: true,
+        });
+      }),
+    );
+
+    lastClient.setQueryData(qk.me, makeMe({ hosted: false, thread: true }));
+    render(
+      <LibraryAssistant
+        destination={libraryDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+      { wrapper, reactStrictMode: true },
+    );
+    const panel = within(screen.getByRole("dialog"));
+    await panel.findByText("Draft a launch note");
+    fireEvent.click(
+      panel.getByRole("button", { name: "Show earlier messages" }),
+    );
+    expect(await panel.findByText("StrictMode earlier message")).toBeTruthy();
+  });
+
+  it("ignores a late send failure after a query denial so q and agentTo are never restored", async () => {
+    const sendGate = deferred();
+    let deny = false;
+    const agentThread: LibraryThread = {
+      status: "idle",
+      entries: [
+        {
+          id: "entryAskAgent999",
+          seq: 1,
+          role: "user",
+          body: "Check specs",
+          status: "sent",
+          sentTo: [{ name: "Design", state: "delivered" }],
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryRepAgent999",
+          seq: 2,
+          role: "agent",
+          agent: "Design",
+          replyTo: 1,
+          body: "Specs ready.",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => {
+        if (deny) {
+          return HttpResponse.json(
+            { error: { code: "forbidden", message: "Denied" } },
+            { status: 403 },
+          );
+        }
+        return HttpResponse.json(agentThread);
+      }),
+      http.post("*/api/v1/assistant/thread/messages", async () => {
+        await sendGate.promise;
+        return new HttpResponse(null, { status: 503 });
+      }),
+    );
+
+    renderPanel({ hosted: true, threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Reply to Design" }),
+    );
+    const input = panel.getByLabelText(
+      "Message @Assistant",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Private agent follow-up" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    expect(input.value).toBe("");
+
+    // Query refresh gets 403 denial while send is still in flight.
+    deny = true;
+    await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+    await panel.findByRole("alert");
+
+    // Late 503 send failure resolves -> MUST NOT restore q or agentTo!
+    sendGate.resolve();
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(input.value).toBe("");
+    expect(
+      panel.queryByRole("button", { name: "Remove To Design" }),
+    ).toBeNull();
+    expect(panel.queryByText("Private agent follow-up")).toBeNull();
+  });
+
+  it("ignores a stale Space A send denial after switching personalSpaceId to Space B", async () => {
+    const meSpaceA = {
+      ...makeMe({ hosted: true, thread: true }),
+      personalSpaceId: "SpaceSendAAAA001",
+    };
+    const meSpaceB = {
+      ...meSpaceA,
+      personalSpaceId: "SpaceSendBBBB002",
+    };
+    const scopeB = libraryThreadCacheScope(meSpaceB);
+    const spaceBThread: LibraryThread = {
+      ...emptyThread(),
+      empty: false,
+      status: "answered",
+      entries: [
+        {
+          id: "entrySpaceB00001",
+          seq: 1,
+          role: "user",
+          body: "Space B private question",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+      ],
+    };
+    const sendGate = deferred();
+    let activeSpace: "A" | "B" = "A";
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(activeSpace === "A" ? draftThread() : spaceBThread),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", async () => {
+        await sendGate.promise;
+        return HttpResponse.json(
+          { error: { code: "forbidden", message: "Space A revoked" } },
+          { status: 403 },
+        );
+      }),
+    );
+
+    const onOpenChange = vi.fn();
+    lastClient.setQueryData(qk.me, meSpaceA);
+    const { rerender } = render(
+      <LibraryAssistant
+        destination={libraryDest}
+        docs
+        slides
+        open
+        onOpenChange={onOpenChange}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+      { wrapper },
+    );
+    const panelA = within(screen.getByRole("dialog"));
+    await panelA.findByText("Draft a launch note");
+
+    // Start a send in Space A (held in flight), then switch personalSpaceId -> Space B.
+    const inputA = panelA.getByLabelText(
+      "Message @Assistant",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(inputA, { target: { value: "Space A doomed message" } });
+    fireEvent.click(panelA.getByRole("button", { name: /^Send/ }));
+
+    activeSpace = "B";
+    lastClient.setQueryData(qk.me, meSpaceB);
+    rerender(
+      <LibraryAssistant
+        destination={libraryDest}
+        docs
+        slides
+        open
+        onOpenChange={onOpenChange}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+    );
+    const panelB = within(screen.getByRole("dialog"));
+    await panelB.findByText("Space B private question");
+    expect(readLibraryThreadCache(scopeB)?.entries.length).toBe(1);
+
+    // Now Space A's stale send rejects with 403 -> MUST NOT close Space B or clear Space B's state/cache!
+    sendGate.resolve();
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(panelB.getByText("Space B private question")).toBeTruthy();
+    expect(readLibraryThreadCache(scopeB)?.entries.length).toBe(1);
+    expect(
+      (panelB.getByLabelText("Message @Assistant") as HTMLTextAreaElement)
+        .value,
+    ).toBe("");
+  });
 });
