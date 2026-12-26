@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, win32 } from "node:path";
 import { parseJsonc } from "@oa/bus-adapter-mcp-json";
 import { canonicalAddress, registeredWorktree } from "@oa/bus-daemon";
@@ -9,10 +9,11 @@ import {
   resolveOrcaUserDataDir,
 } from "@oa/shared/connector-detection";
 import type { Harness } from "@oa/shared/harness-skills";
+import { parse as parseToml } from "smol-toml";
 import { type Ctx, tilde } from "../context.ts";
 import { HARNESS_LABEL } from "../copy.ts";
 import { safeText } from "./claude-proof-check.ts";
-import { codexConfig, codexEntryOf, readToml } from "./codex.ts";
+import { codexConfig, codexEntryOf, type Doc } from "./codex.ts";
 
 const MAX_READ_BYTES = 1024 * 1024;
 
@@ -186,12 +187,17 @@ export function readProjectMcpMatches(
   origins: readonly string[],
 ): ProjectMcpMatch[] {
   if (origins.length === 0) return [];
+  const cursorDir = join(checkoutRoot, ".cursor");
   const candidates = [
     { relFile: ".mcp.json", file: join(checkoutRoot, ".mcp.json") },
-    {
-      relFile: ".cursor/mcp.json",
-      file: join(checkoutRoot, ".cursor", "mcp.json"),
-    },
+    ...(isRealDir(cursorDir)
+      ? [
+          {
+            relFile: ".cursor/mcp.json",
+            file: join(cursorDir, "mcp.json"),
+          },
+        ]
+      : []),
   ];
   const matches: ProjectMcpMatch[] = [];
   for (const { relFile, file } of candidates) {
@@ -217,16 +223,29 @@ export function readProjectMcpMatches(
 
 /** Whether Orca (`orca.dev`) is installed or active for this CLI context. */
 export function detectOrcaForCtx(
-  ctx: Pick<Ctx, "platform" | "userHome" | "env" | "which" | "orcaApp">,
+  ctx: Pick<
+    Ctx,
+    "platform" | "userHome" | "env" | "which" | "findOnPath" | "orcaApp"
+  >,
 ): boolean {
   const plat = osPlatform(ctx.platform);
   const pathJoin = plat === "win32" ? win32.join : join;
+  const findCommand = (cmd: string): string | undefined => {
+    const found = ctx.findOnPath?.(cmd);
+    if (!found) return undefined;
+    try {
+      return realpathSync(found);
+    } catch {
+      return found;
+    }
+  };
   return isOrcaInstalled({
     platform: plat,
     home: ctx.userHome,
     env: ctx.env,
     join: pathJoin,
     exists: existsSync,
+    findCommand,
     hasCommand: ctx.which,
     applicationsDir:
       plat === "darwin" ? (ctx.orcaApp ? dirname(ctx.orcaApp) : null) : null,
@@ -261,7 +280,14 @@ function orcaCliName(platform: string): string {
 export function inspectOrca(
   ctx: Pick<
     Ctx,
-    "platform" | "userHome" | "env" | "cwd" | "which" | "busCmd" | "orcaApp"
+    | "platform"
+    | "userHome"
+    | "env"
+    | "cwd"
+    | "which"
+    | "findOnPath"
+    | "busCmd"
+    | "orcaApp"
   >,
   opts: {
     origins: readonly string[];
@@ -278,6 +304,17 @@ export function inspectOrca(
     join: pathJoin,
   });
   const installed = detectOrcaForCtx(ctx);
+  if (!installed) {
+    return {
+      detected: false,
+      installed: false,
+      env,
+      userDataDir,
+      hostMcpMatches: [],
+      projectMcpMatches: [],
+      checks: [],
+    };
+  }
   const worktree = registeredWorktree(ctx.cwd);
   const checkoutRoot = worktree?.checkout ?? findCheckoutRoot(ctx.cwd);
   const yamlAtCheckout = join(checkoutRoot, "orca.yaml");
@@ -291,23 +328,8 @@ export function inspectOrca(
         ? yamlAtPrimary
         : undefined;
 
-  const detected = installed || orcaYaml !== undefined;
-  if (!detected) {
-    return {
-      detected: false,
-      installed: false,
-      env,
-      userDataDir,
-      hostMcpMatches: [],
-      projectMcpMatches: [],
-      checks: [],
-    };
-  }
-
   const uniqueOrigins = [...new Set(opts.origins)];
-  const hostMcpMatches = installed
-    ? readOrcaHostMcpMatches(userDataDir, uniqueOrigins)
-    : [];
+  const hostMcpMatches = readOrcaHostMcpMatches(userDataDir, uniqueOrigins);
   const projectMcpMatches = readProjectMcpMatches(checkoutRoot, uniqueOrigins);
   const wiredUnderlying = opts.wiredHarnesses.filter((h) =>
     UNDERLYING_ORCA_HARNESSES.includes(h),
@@ -324,35 +346,25 @@ export function inspectOrca(
       level: "pass",
       lines: [`Orca: active ${mode} detected${wtNote}.`],
     });
-  } else if (installed) {
-    if (wiredUnderlying.length > 0) {
-      const names = wiredUnderlying.map(harnessDisplay).join(", ");
-      checks.push({
-        level: "pass",
-        lines: [
-          `Orca: detected on this machine (wired underlying agents: ${names}).`,
-        ],
-      });
-    } else {
-      checks.push({
-        level: "info",
-        lines: [
-          "Orca: detected on this machine (no underlying CLI agent wired yet).",
-          `  Install Claude Code, Codex, or OpenCode and run ${ctx.busCmd} install for live comments, or add your workspace /mcp URL in Orca under Settings -> MCP servers.`,
-        ],
-      });
-    }
-  } else if (orcaYaml) {
-    const relYaml = relative(ctx.cwd, orcaYaml) || "orca.yaml";
+  } else if (wiredUnderlying.length > 0) {
+    const names = wiredUnderlying.map(harnessDisplay).join(", ");
+    checks.push({
+      level: "pass",
+      lines: [
+        `Orca: detected on this machine (wired underlying agents: ${names}).`,
+      ],
+    });
+  } else {
     checks.push({
       level: "info",
       lines: [
-        `Orca: ${safeText(relYaml, 80)} found in this repository (Orca app not detected on this host).`,
+        "Orca: detected on this machine (no underlying CLI agent wired yet).",
+        `  Install Claude Code, Codex, or OpenCode and run ${ctx.busCmd} install for live comments, or add your workspace /mcp URL in Orca under Settings -> MCP servers.`,
       ],
     });
   }
 
-  if (orcaYaml && installed) {
+  if (orcaYaml) {
     const relYaml = relative(checkoutRoot, orcaYaml) || "orca.yaml";
     checks.push({
       level: "info",
@@ -392,10 +404,19 @@ export function inspectOrca(
     const host = safeText(hostLabel(match.origin), 80);
     const serverName = safeText(match.name, 80);
     const fileLabel = safeText(match.relFile, 80);
-    const hasHostMatch = hostMcpMatches.some((h) => h.origin === match.origin);
+    // Only agents that actually read each project file can see duplicates from it:
+    // `.mcp.json` is read by Claude Code; `.cursor/mcp.json` is read by Cursor.
+    const readerAgent = match.relFile === ".mcp.json" ? "claude" : "cursor";
+    const matchingWired =
+      match.relFile === ".mcp.json"
+        ? wiredUnderlying.filter((h) => h === "claude")
+        : [];
+    const hasHostMatch = hostMcpMatches.some(
+      (h) => h.origin === match.origin && !h.agentsOff.includes(readerAgent),
+    );
     const sources: string[] = [];
-    if (wiredUnderlying.length > 0) {
-      sources.push(wiredUnderlying.map(harnessDisplay).join(", "));
+    if (matchingWired.length > 0) {
+      sources.push(matchingWired.map(harnessDisplay).join(", "));
     }
     if (hasHostMatch) sources.push("Orca Settings -> MCP servers");
     if (sources.length > 0) {
@@ -419,10 +440,13 @@ export function inspectOrca(
         CODEX_HOME: activeCodex,
       });
       let hasBus = false;
-      try {
-        hasBus = codexEntryOf(readToml(cfgPath).doc) !== undefined;
-      } catch {
-        hasBus = false;
+      const rawToml = isRealDir(activeCodex) ? readRegularText(cfgPath) : null;
+      if (rawToml !== null) {
+        try {
+          hasBus = codexEntryOf(parseToml(rawToml) as Doc) !== undefined;
+        } catch {
+          hasBus = false;
+        }
       }
       if (!hasBus) {
         checks.push({
@@ -457,7 +481,14 @@ export function inspectOrca(
 export function orcaInstallNotes(
   ctx: Pick<
     Ctx,
-    "platform" | "userHome" | "env" | "cwd" | "which" | "busCmd" | "orcaApp"
+    | "platform"
+    | "userHome"
+    | "env"
+    | "cwd"
+    | "which"
+    | "findOnPath"
+    | "busCmd"
+    | "orcaApp"
   >,
   opts: {
     installedHarnesses: readonly Harness[];

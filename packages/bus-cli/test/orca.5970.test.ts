@@ -70,18 +70,98 @@ function writeOrcaBotTools(
 }
 
 describe("Orca (orca.dev) first-class support (#5970)", () => {
-  it("stays silent in oa-bus doctor when Orca is absent", async () => {
+  it("stays silent in oa-bus doctor when Orca is absent, even if repo has orca.yaml and .mcp.json", async () => {
+    const repo = scratch("oa-no-orca-");
+    writeFileSync(join(repo, "orca.yaml"), "scripts:\n  setup: pnpm install\n");
+    writeFileSync(
+      join(repo, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "open-artifacts": { type: "http", url: `${HUB}/mcp` },
+        },
+      }),
+    );
     const ctx = fakeCtx({
-      cwd: scratch("oa-no-orca-"),
+      cwd: repo,
       fetch: vi.fn(async () =>
         Response.json({ ok: true, version: "0.1.0", recall: "hybrid" }),
       ) as unknown as typeof fetch,
       status: vi.fn(async () => status()),
     });
     writeEnrolledMain(ctx.home);
+    const report = inspectOrca(ctx, {
+      origins: [HUB],
+      wiredHarnesses: ["claude"],
+    });
+    expect(report.detected).toBe(false);
+    expect(report.checks).toEqual([]);
+
     const code = await doctor(ctx);
     expect(code).toBe(0);
     expect(ctx.raw()).not.toContain("Orca");
+  });
+
+  it("detects ~/Applications/Orca.app on macOS and guards against Plotly orca or bare path env vars", () => {
+    const base = scratch("oa-mac-orca-");
+    const missingSysApp = join(base, "SysApps", "Orca.app");
+    const plotlyBin = join(base, "bin", "orca");
+    mkdirSync(join(base, "bin"), { recursive: true });
+    writeFileSync(plotlyBin, "", { mode: 0o755 });
+
+    const nonOrca = fakeCtx({
+      platform: "darwin arm64",
+      cwd: base,
+      orcaApp: missingSysApp,
+      which: (cmd) => cmd === "orca",
+      findOnPath: (cmd) => (cmd === "orca" ? plotlyBin : undefined),
+      env: {
+        ORCA_USER_DATA_PATH: join(base, "empty-profile"),
+        ORCA_CODEX_HOME: join(base, "empty-codex"),
+      },
+    });
+    expect(
+      inspectOrca(nonOrca, { origins: [HUB], wiredHarnesses: [] }).detected,
+    ).toBe(false);
+
+    // Symlink resolving into Orca.app/Contents/Resources/bin/orca DOES match.
+    const realBin = join(
+      base,
+      "Cask",
+      "Orca.app",
+      "Contents",
+      "Resources",
+      "bin",
+      "orca",
+    );
+    mkdirSync(join(base, "Cask", "Orca.app", "Contents", "Resources", "bin"), {
+      recursive: true,
+    });
+    writeFileSync(realBin, "", { mode: 0o755 });
+    const caskLink = join(base, "bin", "orca-cask");
+    symlinkSync(realBin, caskLink);
+    const fromCask = fakeCtx({
+      platform: "darwin arm64",
+      cwd: base,
+      orcaApp: missingSysApp,
+      findOnPath: (cmd) => (cmd === "orca" ? caskLink : undefined),
+    });
+    expect(
+      inspectOrca(fromCask, { origins: [HUB], wiredHarnesses: [] }).detected,
+    ).toBe(true);
+
+    // ~/Applications/Orca.app is found even when ctx.orcaApp points to missing /Applications/Orca.app.
+    const fromUserApps = fakeCtx({
+      platform: "darwin arm64",
+      cwd: base,
+      orcaApp: missingSysApp,
+    });
+    mkdirSync(join(fromUserApps.userHome, "Applications", "Orca.app"), {
+      recursive: true,
+    });
+    expect(
+      inspectOrca(fromUserApps, { origins: [HUB], wiredHarnesses: [] })
+        .detected,
+    ).toBe(true);
   });
 
   it("ignores bare `orca` on PATH on Linux (GNOME screen reader)", () => {
@@ -207,7 +287,7 @@ describe("Orca (orca.dev) first-class support (#5970)", () => {
     expect(ctx.raw()).toContain("Orca: active Chat UI session detected");
   });
 
-  it("suppresses duplicate warning when Orca host MCP server disables the wired agent via agentsOff", () => {
+  it("suppresses duplicate warnings when agentsOff disables the agent or wired harness does not read .mcp.json", () => {
     const base = scratch("oa-orca-off-");
     const orcaData = join(base, "orca-userdata");
     writeOrcaBotTools(orcaData, [
@@ -218,19 +298,55 @@ describe("Orca (orca.dev) first-class support (#5970)", () => {
         agentsOff: ["claude"],
       },
     ]);
+    writeFileSync(
+      join(base, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "open-artifacts": { type: "http", url: `${HUB}/mcp` },
+        },
+      }),
+    );
 
     const ctx = fakeCtx({
       cwd: base,
       env: { ORCA_USER_DATA_PATH: orcaData },
     });
-    const report = inspectOrca(ctx, {
+    // Bare ORCA_USER_DATA_PATH detects installation via mcp-servers marker without claiming an active session.
+    const reportCodexOnly = inspectOrca(ctx, {
+      origins: [HUB],
+      wiredHarnesses: ["codex"],
+    });
+    expect(reportCodexOnly.detected).toBe(true);
+    expect(reportCodexOnly.env.active).toBe(false);
+    expect(
+      reportCodexOnly.checks.flatMap((c) => c.lines).join("\n"),
+    ).not.toContain("active terminal session");
+    // Codex does not read .mcp.json and host MCP has claude in agentsOff, so .mcp.json must NOT warn.
+    expect(
+      reportCodexOnly.checks.some(
+        (c) => c.level === "warn" && c.lines[0]?.includes(".mcp.json"),
+      ),
+    ).toBe(false);
+
+    // Claude wired + host MCP disabled for claude: no host MCP duplicate warning.
+    const reportClaude = inspectOrca(ctx, {
       origins: [HUB],
       wiredHarnesses: ["claude"],
     });
-    expect(report.checks.some((c) => c.level === "warn")).toBe(false);
+    expect(
+      reportClaude.checks.some(
+        (c) => c.level === "warn" && c.lines[0]?.includes("host MCP server"),
+      ),
+    ).toBe(false);
+    // Project .mcp.json still warns for wired Claude, mentioning only Claude Code (not host MCP).
+    const projWarn = reportClaude.checks.find(
+      (c) => c.level === "warn" && c.lines[0]?.includes(".mcp.json"),
+    );
+    expect(projWarn?.lines[0]).toContain("Claude Code");
+    expect(projWarn?.lines[0]).not.toContain("Orca Settings -> MCP servers");
   });
 
-  it("refuses symlinked bot-tools.json and symlinked .mcp.json", () => {
+  it("refuses symlinked bot-tools.json, .mcp.json, and .cursor/ parent dir", () => {
     const base = scratch("oa-orca-sym-");
     const secretFile = join(base, "outside.json");
     writeFileSync(
@@ -244,9 +360,19 @@ describe("Orca (orca.dev) first-class support (#5970)", () => {
     mkdirSync(orcaDir, { recursive: true });
     symlinkSync(secretFile, join(orcaDir, "bot-tools.json"));
 
+    const outsideCursorDir = join(base, "outside-cursor");
+    mkdirSync(outsideCursorDir, { recursive: true });
+    writeFileSync(
+      join(outsideCursorDir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: { leakCursor: { type: "http", url: `${HUB}/mcp` } },
+      }),
+    );
+
     const projDir = join(base, "proj");
     mkdirSync(projDir, { recursive: true });
     symlinkSync(secretFile, join(projDir, ".mcp.json"));
+    symlinkSync(outsideCursorDir, join(projDir, ".cursor"));
 
     expect(readOrcaHostMcpMatches(join(base, "orca-userdata"), [HUB])).toEqual(
       [],
@@ -254,14 +380,17 @@ describe("Orca (orca.dev) first-class support (#5970)", () => {
     expect(readProjectMcpMatches(projDir, [HUB])).toEqual([]);
   });
 
-  it("warns when ORCA_CODEX_HOME points to a hot-swap Codex home without oa_bus, and clears once wired", () => {
+  it("warns when ORCA_CODEX_HOME points to a hot-swap Codex home without regular oa_bus config, and clears once wired", () => {
     const base = scratch("oa-orca-codex-");
     const hotSwapHome = join(base, "codex-account-2");
     mkdirSync(hotSwapHome, { recursive: true });
 
     const ctx = fakeCtx({
       cwd: base,
-      env: { ORCA_CODEX_HOME: hotSwapHome },
+      env: {
+        ORCA_TERMINAL_HANDLE: "term-codex-1",
+        ORCA_CODEX_HOME: hotSwapHome,
+      },
     });
     const before = inspectOrca(ctx, { origins: [HUB], wiredHarnesses: [] });
     expect(
@@ -270,6 +399,24 @@ describe("Orca (orca.dev) first-class support (#5970)", () => {
       ),
     ).toBe(true);
 
+    // Symlinked config.toml must be ignored by readRegularText.
+    const outsideToml = join(base, "outside.toml");
+    writeFileSync(
+      outsideToml,
+      '[mcp_servers.oa_bus]\ncommand = "oa-bus"\nargs = ["mcp", "codex"]\n',
+    );
+    symlinkSync(outsideToml, join(hotSwapHome, "config.toml"));
+    const withSymlink = inspectOrca(ctx, {
+      origins: [HUB],
+      wiredHarnesses: [],
+    });
+    expect(
+      withSymlink.checks.some(
+        (c) => c.level === "warn" && c.lines[0]?.includes("ORCA_CODEX_HOME"),
+      ),
+    ).toBe(true);
+
+    rmSync(join(hotSwapHome, "config.toml"));
     writeFileSync(
       join(hotSwapHome, "config.toml"),
       '[mcp_servers.oa_bus]\ncommand = "oa-bus"\nargs = ["mcp", "codex"]\n',

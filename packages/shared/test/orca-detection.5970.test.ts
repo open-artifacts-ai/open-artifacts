@@ -13,7 +13,7 @@ const winJoin = (...parts: string[]) =>
   parts.filter(Boolean).join("\\").replace(/\\+/g, "\\");
 
 describe("Orca (orca.dev) detection (#5970)", () => {
-  it("detects active Orca runtime env vars and ignores blank values", () => {
+  it("detects active Orca session env vars and ignores blank values or bare path overrides", () => {
     expect(detectOrcaEnv({})).toEqual({
       active: false,
       structuredSession: false,
@@ -23,6 +23,20 @@ describe("Orca (orca.dev) detection (#5970)", () => {
     ).toEqual({
       active: false,
       structuredSession: false,
+    });
+    // Bare path overrides alone must NOT mark an active Orca session.
+    expect(
+      detectOrcaEnv({
+        ORCA_USER_DATA_PATH: "/tmp/orca-profile",
+        ORCA_CODEX_HOME: "/tmp/orca-codex",
+        ORCA_OPENCODE_CONFIG_DIR: "/tmp/orca-opencode",
+      }),
+    ).toEqual({
+      active: false,
+      structuredSession: false,
+      userDataPath: "/tmp/orca-profile",
+      codexHome: "/tmp/orca-codex",
+      opencodeConfigDir: "/tmp/orca-opencode",
     });
     expect(
       detectOrcaEnv({
@@ -38,7 +52,9 @@ describe("Orca (orca.dev) detection (#5970)", () => {
       codexHome: "/tmp/orca-codex",
       opencodeConfigDir: "/tmp/orca-opencode",
     });
+    expect(detectOrcaEnv({ ORCA_TERMINAL_HANDLE: "term-1" }).active).toBe(true);
     expect(detectOrcaEnv({ ORCA_AGENT_PANE: "pane-1" }).active).toBe(true);
+    expect(detectOrcaEnv({ ORCA_PANE_KEY: "key-1" }).active).toBe(true);
   });
 
   it("resolves packaged Orca userData paths per OS and honors ORCA_USER_DATA_PATH", () => {
@@ -88,7 +104,7 @@ describe("Orca (orca.dev) detection (#5970)", () => {
     ).toBe("/Users/ada/custom-orca");
   });
 
-  it("detects Orca on macOS via Orca.app, PATH orca, or userData markers", () => {
+  it("detects Orca on macOS via Orca.app, verified PATH orca, or userData markers", () => {
     const base = {
       platform: "darwin",
       home: "/Users/ada",
@@ -113,18 +129,35 @@ describe("Orca (orca.dev) detection (#5970)", () => {
       }),
     ).toBe(true);
 
+    // ~/Applications/Orca.app must still be checked even when applicationsDir is set.
     expect(
       isOrcaInstalled({
         ...base,
+        applicationsDir: "/Applications",
         exists: (p) => p === "/Users/ada/Applications/Orca.app",
       }),
     ).toBe(true);
 
+    // Unrelated `orca` on PATH (e.g. Plotly's image exporter) must NOT match.
     expect(
       isOrcaInstalled({
         ...base,
         exists: () => false,
+        findCommand: (cmd) =>
+          cmd === "orca" ? "/opt/homebrew/bin/orca" : undefined,
         hasCommand: (cmd) => cmd === "orca",
+      }),
+    ).toBe(false);
+
+    // Homebrew cask / CLI symlink resolving into Orca.app DOES match.
+    expect(
+      isOrcaInstalled({
+        ...base,
+        exists: () => false,
+        findCommand: (cmd) =>
+          cmd === "orca"
+            ? "/Applications/Orca.app/Contents/Resources/bin/orca"
+            : undefined,
       }),
     ).toBe(true);
 
@@ -151,9 +184,19 @@ describe("Orca (orca.dev) detection (#5970)", () => {
       isOrcaInstalled({
         ...base,
         exists: () => false,
+        findCommand: (cmd) => (cmd === "orca" ? "/usr/bin/orca" : undefined),
         hasCommand: (cmd) => cmd === "orca",
       }),
     ).toBe(false);
+
+    expect(
+      isOrcaInstalled({
+        ...base,
+        exists: () => false,
+        findCommand: (cmd) =>
+          cmd === "orca-ide" ? "/usr/bin/orca-ide" : undefined,
+      }),
+    ).toBe(true);
 
     expect(
       isOrcaInstalled({
@@ -179,7 +222,7 @@ describe("Orca (orca.dev) detection (#5970)", () => {
     ).toBe(true);
   });
 
-  it("detects Orca on Windows via CLI, Programs\\Orca\\Orca.exe, or userData", () => {
+  it("detects Orca on Windows via verified CLI, Programs\\Orca\\Orca.exe, or userData", () => {
     const base = {
       platform: "win32",
       home: "C:\\Users\\ada",
@@ -199,11 +242,25 @@ describe("Orca (orca.dev) detection (#5970)", () => {
       }),
     ).toBe(false);
 
+    // Unrelated `orca` on PATH (e.g. Plotly conda/npm binary) must NOT match.
     expect(
       isOrcaInstalled({
         ...base,
         exists: () => false,
+        findCommand: (cmd) =>
+          cmd === "orca" ? "C:\\conda\\Scripts\\orca.exe" : undefined,
         hasCommand: (cmd) => cmd === "orca",
+      }),
+    ).toBe(false);
+
+    expect(
+      isOrcaInstalled({
+        ...base,
+        exists: () => false,
+        findCommand: (cmd) =>
+          cmd === "orca"
+            ? "C:\\Users\\ada\\AppData\\Local\\Programs\\Orca\\resources\\bin\\orca.exe"
+            : undefined,
       }),
     ).toBe(true);
 

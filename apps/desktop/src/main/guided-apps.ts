@@ -1,4 +1,10 @@
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { resolveT3CodeHome } from "@oa/bus-adapter-claude-code";
 import { GUIDED_APPS } from "@oa/desktop-core/connector-registry";
@@ -19,20 +25,28 @@ export function guidedApps(
   opts: GuidedAppsOptions = {},
 ) {
   const windows = platform === "win32";
-  function hasCommand(name: string) {
-    return (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":").some(
-      (dir) =>
-        dir &&
-        (windows ? [".exe", ".cmd", ".bat"] : [""]).some((ext) => {
-          const file = join(dir.replace(/^"|"$/g, ""), name + ext);
+  function findCommand(name: string): string | undefined {
+    for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":")) {
+      if (!dir) continue;
+      for (const ext of windows ? [".exe", ".cmd", ".bat"] : [""]) {
+        const file = join(dir.replace(/^"|"$/g, ""), name + ext);
+        try {
+          accessSync(file, constants.X_OK);
+          if (!statSync(file).isFile()) continue;
           try {
-            accessSync(file, constants.X_OK);
-            return statSync(file).isFile();
+            return realpathSync(file);
           } catch {
-            return false;
+            return file;
           }
-        }),
-    );
+        } catch {
+          // Continue checking remaining PATH entries.
+        }
+      }
+    }
+    return undefined;
+  }
+  function hasCommand(name: string) {
+    return findCommand(name) !== undefined;
   }
   function hasT3Home() {
     try {
@@ -53,6 +67,7 @@ export function guidedApps(
               env,
               join,
               exists: existsSync,
+              findCommand,
               hasCommand,
               applicationsDir: opts.applicationsDir,
               linuxPackageExe: opts.linuxPackageExe,

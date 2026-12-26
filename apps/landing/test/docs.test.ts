@@ -83,11 +83,17 @@ describe("Mintlify docs consolidation (#5747)", () => {
       ["claude-desktop", "#claude-desktop"],
       ["vscode", "#vs-code"],
       ["antigravity", "#antigravity"],
-      ["orca", "#orca"],
       ["windsurf", "#windsurf"],
     ] as const) {
       expect(byFrom.get(`/docs/connectors/${id}`)?.to, id).toBe(
         `${DOCS_SITE}/getting-started/connect-your-agents${hash}`,
+      );
+    }
+
+    // Connectors without a dedicated anchor on the Mintlify page redirect cleanly without a broken hash.
+    for (const id of ["claude-code", "codex", "cursor", "opencode", "orca"]) {
+      expect(byFrom.get(`/docs/connectors/${id}`)?.to, id).toBe(
+        `${DOCS_SITE}/getting-started/connect-your-agents`,
       );
     }
 
@@ -166,6 +172,7 @@ describe("Mintlify docs consolidation (#5747)", () => {
       expect(pos, h).toBeGreaterThan(prev);
       prev = pos;
     }
+    expect(full).toContain("# Orca");
     expect(full).not.toMatch(/invite-only|waitlist|private beta/i);
   });
 });

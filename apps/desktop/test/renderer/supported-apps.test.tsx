@@ -178,6 +178,11 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
     fireEvent.click(button("Set up Orca"));
     expect(button("Re-check Orca")).toHaveFocus();
     expect(screen.getByText("https://hq.open-artifacts.app/mcp")).toBeVisible();
+    expect(
+      screen.getByText(
+        /For live comments in Orca worktrees, connect Claude Code, Codex, or OpenCode above instead\./,
+      ),
+    ).toBeVisible();
     rerender(view({ guided: ["orca"] }, apps));
     const group = screen.getByRole("group", { name: "Publish only" });
     expect(within(group).getByText("Orca")).toBeVisible();

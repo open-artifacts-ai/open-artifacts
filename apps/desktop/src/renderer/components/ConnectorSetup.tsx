@@ -245,8 +245,9 @@ function GuidedRow({
             {id === "orca" && (
               <>
                 In Orca, open Settings → MCP servers and add{" "}
-                <code>{`https://${host}/mcp`}</code>, or turn on Claude Code,
-                Codex, or OpenCode above for live comments in Orca worktrees.
+                <code>{`https://${host}/mcp`}</code>. For live comments in Orca
+                worktrees, connect Claude Code, Codex, or OpenCode above
+                instead.
               </>
             )}
             {(id === "pi" || id === "t3code") && (
