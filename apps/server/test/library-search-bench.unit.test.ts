@@ -202,7 +202,7 @@ describe("exact float32 matrix scan", () => {
 });
 
 describe("privacy-safe timing log sanitizer", () => {
-  it("strips raw matched IDs and candidate counts", () => {
+  it("keeps per-stage ms timings and strips raw matched IDs and candidate counts", () => {
     const log = sanitizeTimingLog({
       outcome: "timeout",
       stage: "embed",
@@ -212,6 +212,7 @@ describe("privacy-safe timing log sanitizer", () => {
       embedMs: 340,
       lookupMs: 0,
       resolveMs: 0,
+      candidatesMs: 115,
       totalMs: 350,
       rawMatchedIds: ["l:secret-id"],
       filteredOutCount: 7,
@@ -221,13 +222,51 @@ describe("privacy-safe timing log sanitizer", () => {
       stage: "embed",
       totalMs: 350,
       interrupted: true,
+      reserveMs: 10,
+      embedMs: 340,
+      queryMs: 0,
+      resolveMs: 0,
+      candidatesMs: 115,
     });
     expect(Object.keys(log).sort()).toEqual([
+      "candidatesMs",
+      "embedMs",
       "interrupted",
       "outcome",
+      "queryMs",
+      "reserveMs",
+      "resolveMs",
       "stage",
       "totalMs",
     ]);
+
+    // Clamps non-finite and negative durations safely to 0.
+    expect(
+      sanitizeTimingLog({
+        outcome: "error",
+        stage: "query",
+        interrupted: false,
+        elapsedLowerBoundMs: null,
+        reserveMs: Number.NaN,
+        embedMs: Number.POSITIVE_INFINITY,
+        lookupMs: -5,
+        resolveMs: Number.NEGATIVE_INFINITY,
+        candidatesMs: Number.NaN,
+        totalMs: Number.NaN,
+        rawMatchedIds: [],
+        filteredOutCount: 0,
+      }),
+    ).toEqual({
+      outcome: "error",
+      stage: "query",
+      totalMs: 0,
+      interrupted: false,
+      reserveMs: 0,
+      embedMs: 0,
+      queryMs: 0,
+      resolveMs: 0,
+      candidatesMs: 0,
+    });
   });
 });
 
