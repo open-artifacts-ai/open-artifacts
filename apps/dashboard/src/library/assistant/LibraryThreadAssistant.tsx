@@ -56,6 +56,8 @@ import {
   readThreadUpTo,
   sendThreadMessage,
   stopThread,
+  THREAD_SEND_TIMEOUT_MS,
+  THREAD_STALL_TIMEOUT_MS,
   threadBusy,
   useLibraryThread,
 } from "../../api/libraryThread";
@@ -76,12 +78,16 @@ import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
 import "./libraryAssistant.css";
 import "./libraryThread.css";
 
-/** A message on its way, or one that failed after the user moved on to type another. */
+/** A message on its way, stopped locally, or one that failed before the server showed it. */
 type Outgoing = {
   key: number;
   text: string;
   to?: string;
   extra?: Partial<LibraryThreadSend>;
+  /** Server entry id once POST /messages returned 202 (held until reflected in thread.entries). */
+  serverId?: string;
+  serverStatus?: string;
+  stopped?: boolean;
   failed?: string;
 };
 type Card =
@@ -225,6 +231,8 @@ export function LibraryThreadAssistant({
   onOpenChange,
   hidden,
   selectedPages,
+  sendTimeoutMs = THREAD_SEND_TIMEOUT_MS,
+  stallTimeoutMs = THREAD_STALL_TIMEOUT_MS,
 }: {
   destination: LibraryDestination;
   docs: boolean;
@@ -233,6 +241,8 @@ export function LibraryThreadAssistant({
   onOpenChange: (open: boolean) => void;
   hidden: boolean;
   selectedPages?: { id: string; title: string }[];
+  sendTimeoutMs?: number;
+  stallTimeoutMs?: number;
 }) {
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
@@ -248,10 +258,6 @@ export function LibraryThreadAssistant({
   const credits = useTurnCredits(me, canManageBilling, open && !byok);
   const blocked = !byok && credits.blocked;
 
-  const qc = useQueryClient();
-  const query = useLibraryThread();
-  const thread = query.data;
-
   const [q, setQ] = useState("");
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
   const [stopping, setStopping] = useState(false);
@@ -259,8 +265,16 @@ export function LibraryThreadAssistant({
   const [creating, setCreating] = useState<LibraryDraftFormat | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [failedNotice, setFailedNotice] = useState<number | null>(null);
+  const [stalledEntryId, setStalledEntryId] = useState<string | null>(null);
   const [retained, setRetained] = useState<LibraryThreadEntry[]>([]);
   const [noEarlier, setNoEarlier] = useState(false);
+
+  const qc = useQueryClient();
+  const waitingForServerSync = outgoing.some(
+    (m) => !!m.serverId && !m.failed && !m.stopped,
+  );
+  const query = useLibraryThread(true, waitingForServerSync);
+  const thread = query.data;
   const [answer, setAnswer] = useState<Extract<
     Card,
     { kind: "answer" }
@@ -289,14 +303,47 @@ export function LibraryThreadAssistant({
   const sentContext = useRef(
     new Map<string, LibraryThreadSend["context"] | undefined>(),
   );
+  const sendControllers = useRef(new Map<number, AbortController>());
+  const sendAbortReasons = useRef(new Map<number, "stop" | "timeout">());
+  const sendTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const stalledRowRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef({ q: "", agentTo: null as string | null });
   composerRef.current = { q, agentTo };
+
+  const clearSendTracking = useCallback((key: number) => {
+    const timer = sendTimers.current.get(key);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      sendTimers.current.delete(key);
+    }
+    sendControllers.current.delete(key);
+    sendAbortReasons.current.delete(key);
+  }, []);
+
+  useEffect(
+    () => () => {
+      for (const timer of sendTimers.current.values()) clearTimeout(timer);
+      sendTimers.current.clear();
+      for (const controller of sendControllers.current.values()) {
+        controller.abort();
+      }
+      sendControllers.current.clear();
+      sendAbortReasons.current.clear();
+    },
+    [],
+  );
 
   // Keep seen rows across 50-row window shifts, and reset cleanly on erase or gap.
   useEffect(() => {
     if (!thread) return;
     if (thread.empty) {
-      setRetained([]);
+      setRetained((prev) => {
+        if (prev.length > 0) {
+          setStalledEntryId(null);
+          setOutgoing((o) => o.filter((m) => !m.serverId && !m.stopped));
+        }
+        return [];
+      });
       setNoEarlier(false);
       setAnswer(null);
       setAgreed(null);
@@ -311,6 +358,7 @@ export function LibraryThreadAssistant({
         setAnswer(null);
         setAgreed(null);
         setPicked(null);
+        setStalledEntryId(null);
       }
       return merged.entries;
     });
@@ -373,6 +421,7 @@ export function LibraryThreadAssistant({
       context,
     };
     setFailure(null);
+    setStalledEntryId(null);
     setOutgoing((o) => [
       ...(opts.retryKey !== undefined
         ? o.filter((m) => m.key !== opts.retryKey)
@@ -386,17 +435,59 @@ export function LibraryThreadAssistant({
     }
     setAnswer(null);
     setPicked(null);
+    const controller = new AbortController();
+    sendControllers.current.set(key, controller);
+    const timer = setTimeout(() => {
+      if (!sendControllers.current.has(key)) return;
+      sendAbortReasons.current.set(key, "timeout");
+      controller.abort();
+    }, sendTimeoutMs);
+    sendTimers.current.set(key, timer);
     try {
-      const sent = await sendThreadMessage({
-        ...extra,
-        prompt,
-        ...(context ? { context } : { context: undefined }),
-        ...(to ? { to: { name: to } } : {}),
-      });
-      if (sent?.id) sentContext.current.set(sent.id, context);
+      const sent = await sendThreadMessage(
+        {
+          ...extra,
+          prompt,
+          ...(context ? { context } : { context: undefined }),
+          ...(to ? { to: { name: to } } : {}),
+        },
+        controller.signal,
+      );
+      clearSendTracking(key);
+      if (sent?.id) {
+        sentContext.current.set(sent.id, context);
+        setOutgoing((o) =>
+          o.map((m) =>
+            m.key === key
+              ? { ...m, serverId: sent.id, serverStatus: sent.status }
+              : m,
+          ),
+        );
+      }
       await refresh();
-      setOutgoing((o) => o.filter((m) => m.key !== key));
+      if (!sent?.id) {
+        setOutgoing((o) => o.filter((m) => m.key !== key));
+      }
     } catch (err) {
+      const abortReason = sendAbortReasons.current.get(key);
+      clearSendTracking(key);
+      if (abortReason === "stop") {
+        setOutgoing((o) =>
+          o.map((m) => (m.key === key ? { ...m, stopped: true } : m)),
+        );
+        return;
+      }
+      if (abortReason === "timeout") {
+        const message = "Taking too long to send. Your message is kept.";
+        setOutgoing((o) =>
+          o.map((m) => (m.key === key ? { ...m, failed: message } : m)),
+        );
+        setFailedNotice(key);
+        return;
+      }
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
       if (refusedHere(err)) {
         setOutgoing((o) => o.filter((m) => m.key !== key));
         return;
@@ -427,10 +518,49 @@ export function LibraryThreadAssistant({
   };
 
   const stop = async () => {
-    setStopping(true);
     setFailure(null);
+    const hasConfirmedOutgoing = outgoing.some(
+      (m) => !!m.serverId && !m.failed && !m.stopped,
+    );
+    const hasUnconfirmedOutgoing = outgoing.some(
+      (m) => !m.serverId && !m.failed && !m.stopped,
+    );
+    const hasServerRun = threadBusy(thread) || hasConfirmedOutgoing;
+
+    // Abort any in-flight POST /messages immediately so pending sends never wedge.
+    for (const [key, controller] of sendControllers.current) {
+      sendAbortReasons.current.set(key, "stop");
+      const t = sendTimers.current.get(key);
+      if (t !== undefined) {
+        clearTimeout(t);
+        sendTimers.current.delete(key);
+      }
+      controller.abort();
+    }
+
+    if (!hasServerRun) {
+      if (hasUnconfirmedOutgoing) {
+        setOutgoing((o) =>
+          o.map((m) =>
+            !m.serverId && !m.failed && !m.stopped
+              ? { ...m, stopped: true }
+              : m,
+          ),
+        );
+      }
+      return;
+    }
+
+    setStopping(true);
     try {
       await stopThread();
+      if (hasConfirmedOutgoing) {
+        setOutgoing((o) =>
+          o.map((m) =>
+            m.serverId && !m.failed && !m.stopped ? { ...m, stopped: true } : m,
+          ),
+        );
+      }
       await refresh();
     } catch (err) {
       fail(err, "Couldn’t stop. It is still running.");
@@ -554,14 +684,97 @@ export function LibraryThreadAssistant({
       : mergeHistory(retained, thread.entries)
     : { entries: retained, reset: false };
   const all = inOrder(merged.entries);
-  const busy =
-    outgoing.some((m) => !m.failed) || (threadBusy(thread) && !stopping);
+  const allIds = new Set(all.map((e) => e.id));
+  const visibleOutgoing = outgoing.filter(
+    (m) => !m.serverId || !allIds.has(m.serverId),
+  );
+  const activeOutgoing = visibleOutgoing.filter((m) => !m.failed && !m.stopped);
+  const running = all.find(
+    (e) => e.status === "working" || e.status === "delivered",
+  );
+  const runningStalled = !!running && stalledEntryId === running.id;
+  const serverBusy = threadBusy(thread) && !runningStalled;
+  const busy = activeOutgoing.length > 0 || (serverBusy && !stopping);
   // Keep Create, Discard, and Format locked through Stop + refresh, and if Stop fails.
-  const turnActive =
-    outgoing.some((m) => !m.failed) || threadBusy(thread) || stopping;
-  const empty = !!thread?.empty && all.length === 0 && outgoing.length === 0;
+  const turnActive = activeOutgoing.length > 0 || serverBusy || stopping;
+  const canStop = busy && !stopping;
+  const empty =
+    !!thread?.empty && all.length === 0 && visibleOutgoing.length === 0;
   const hasEarlier = (!noEarlier || merged.reset) && !!thread?.hasEarlier;
   const loadFailed = query.isError && !thread;
+
+  // Prune outgoing entries once the server thread reflects their confirmed entry id.
+  const syncedKey = all.map((e) => e.id).join("\0");
+  useEffect(() => {
+    if (!syncedKey) return;
+    const ids = new Set(syncedKey.split("\0"));
+    setOutgoing((prev) => {
+      const next = prev.filter((m) => !m.serverId || !ids.has(m.serverId));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [syncedKey]);
+
+  // Clear client stall banner if the server finishes or fails the stalled entry.
+  useEffect(() => {
+    if (!stalledEntryId) return;
+    const target = all.find((e) => e.id === stalledEntryId);
+    if (!target || target.status === "answered" || target.status === "failed") {
+      setStalledEntryId(null);
+    }
+  }, [all, stalledEntryId]);
+
+  // Stall escape hatch (#6025): if a confirmed send or running turn shows zero
+  // progress past stallTimeoutMs, surface a clear error with Retry and stop it.
+  const confirmedOutgoingSig = activeOutgoing
+    .filter((m) => !!m.serverId)
+    .map((m) => `${m.key}:${m.serverId}:${m.serverStatus ?? ""}`)
+    .join("|");
+  const activeServerTurn =
+    running && !runningStalled && !stopping ? running : null;
+  const progressSignature = activeServerTurn
+    ? `run:${activeServerTurn.id}:${activeServerTurn.status ?? ""}:${thread?.steps.join("\0") ?? ""}`
+    : confirmedOutgoingSig
+      ? `sync:${confirmedOutgoingSig}`
+      : null;
+  const activeServerTurnId = activeServerTurn?.id ?? null;
+  const confirmedOutgoingKeys = activeOutgoing
+    .filter((m) => !!m.serverId)
+    .map((m) => m.key);
+  const confirmedOutgoingKeysRef = useRef<number[]>([]);
+  confirmedOutgoingKeysRef.current = confirmedOutgoingKeys;
+
+  useEffect(() => {
+    if (!progressSignature) return;
+    const timer = setTimeout(() => {
+      if (activeServerTurnId) {
+        setStalledEntryId(activeServerTurnId);
+        void stopThread()
+          .then(() => qc.invalidateQueries({ queryKey: libraryThreadQk }))
+          .catch(() => {});
+        return;
+      }
+      const stalledKeys = confirmedOutgoingKeysRef.current;
+      if (stalledKeys.length > 0) {
+        const keySet = new Set(stalledKeys);
+        setOutgoing((o) =>
+          o.map((m) =>
+            keySet.has(m.key)
+              ? {
+                  ...m,
+                  serverId: undefined,
+                  serverStatus: undefined,
+                  failed:
+                    "This is taking longer than expected. Your message is kept.",
+                }
+              : m,
+          ),
+        );
+        setFailedNotice(stalledKeys[stalledKeys.length - 1]);
+        void stopThread().catch(() => {});
+      }
+    }, stallTimeoutMs);
+    return () => clearTimeout(timer);
+  }, [progressSignature, activeServerTurnId, stallTimeoutMs, qc]);
 
   const showEarlier = async () => {
     if (all.length === 0) return;
@@ -655,6 +868,23 @@ export function LibraryThreadAssistant({
     }
   }, [failedNotice]);
 
+  // #6025: scroll a stalled server turn's Retry row cleanly into view once.
+  useLayoutEffect(() => {
+    if (!stalledEntryId) return;
+    pendingPrepend.current = null;
+    const el = trail.current;
+    const row = stalledRowRef.current;
+    if (row) {
+      revealFailedRow(el, row);
+    } else if (el) {
+      el.scrollTop = el.scrollHeight;
+      const body = el.closest(".oa-lib-body");
+      if (body && body.scrollHeight > body.clientHeight) {
+        body.scrollTop = body.scrollHeight;
+      }
+    }
+  }, [stalledEntryId]);
+
   // Opening the panel reads the conversation. The dot goes at once.
   const unread = !!thread?.unread;
   useEffect(() => {
@@ -687,9 +917,6 @@ export function LibraryThreadAssistant({
   const lastAsked = [...all].reverse().find((e) => e.role === "user");
   const lastAnswer = [...all].reverse().find((e) => e.role !== "user");
   const lastDrafted = [...all].reverse().find((e) => e.drafted);
-  const running = all.find(
-    (e) => e.status === "working" || e.status === "delivered",
-  );
 
   const chips = [
     ...(agentTo
@@ -1072,9 +1299,11 @@ export function LibraryThreadAssistant({
     }
     // The member's own message and what became of it.
     const isLast = e === lastAsked;
+    const isStalled = stalledEntryId === e.id;
     const stopped =
-      e.status === "stopped" ||
-      (stopping && (e === running || e.status === "queued"));
+      !isStalled &&
+      (e.status === "stopped" ||
+        (stopping && (e === running || e.status === "queued")));
     const lastStopped = stopped && isLast;
     const sentShownOnReply =
       !!e.sentTo?.length &&
@@ -1082,19 +1311,27 @@ export function LibraryThreadAssistant({
     return (
       <>
         <div className="oa-lib-bubble">{e.body}</div>
-        {!stopping && e.status === "delivered" && (
-          <div className="oa-lib-receipt">
-            <Check aria-hidden="true" />
-            <span>Delivered</span>
-          </div>
+        {!isStalled && !stopping && e.status === "delivered" && (
+          <>
+            <div className="oa-lib-receipt">
+              <Check aria-hidden="true" />
+              <span>Delivered</span>
+            </div>
+            <ul className="oa-lib-steps" role="status">
+              <li className="now">
+                <i className="oa-lib-spin" />
+                <span>Working on it…</span>
+              </li>
+            </ul>
+          </>
         )}
-        {!stopping && e.status === "queued" && (
+        {!isStalled && !stopping && e.status === "queued" && (
           <div className="oa-lib-receipt">
             <Clock aria-hidden="true" />
             <span>Queued. Goes next.</span>
           </div>
         )}
-        {!stopping && e.status === "working" && (
+        {!isStalled && !stopping && e.status === "working" && (
           <ul className="oa-lib-steps" role="status">
             {(thread?.steps.length ? thread.steps : ["Working on it…"]).map(
               (s, i, list) => {
@@ -1113,6 +1350,35 @@ export function LibraryThreadAssistant({
               },
             )}
           </ul>
+        )}
+        {isStalled && (
+          <div
+            className="oa-lib-result"
+            role="alert"
+            ref={(el) => {
+              stalledRowRef.current = el;
+            }}
+          >
+            <CircleAlert aria-hidden="true" />
+            <span>
+              This is taking longer than expected. Your message is kept.
+            </span>
+            <button
+              type="button"
+              className="oa-lib-btn oa-lib-push"
+              onClick={() => {
+                setStalledEntryId(null);
+                void send(
+                  e.body,
+                  sentContext.current.has(e.id)
+                    ? { context: sentContext.current.get(e.id) }
+                    : undefined,
+                );
+              }}
+            >
+              Retry
+            </button>
+          </div>
         )}
         {!sentShownOnReply &&
           e.sentTo?.map((s) =>
@@ -1184,11 +1450,10 @@ export function LibraryThreadAssistant({
       ? lastDrafted?.id
       : null;
 
-  const pillState = threadBusy(thread)
-    ? "working"
-    : thread?.unread
-      ? "new reply"
-      : null;
+  const pillState = busy ? "working" : thread?.unread ? "new reply" : null;
+
+  const firstActiveOutgoingKey = activeOutgoing.find((m) => !m.to)?.key;
+  const hasRunningServerTurn = !!running && !runningStalled && !stopping;
 
   return (
     <Dialog.Root
@@ -1316,55 +1581,138 @@ export function LibraryThreadAssistant({
                 );
               })}
               {!cardAfter && !creating && draftCard()}
-              {outgoing.map((m) => (
-                <Fragment key={m.key}>
-                  <div className="oa-lib-bubble">{m.text}</div>
-                  {m.to && (
-                    <div className="oa-lib-receipt">
-                      <Bot aria-hidden="true" />
-                      <span>To {m.to}</span>
-                    </div>
-                  )}
-                  {m.failed && (
-                    <div
-                      className="oa-lib-result"
-                      role="alert"
-                      ref={(el) => {
-                        if (el) failedRows.current.set(m.key, el);
-                        else failedRows.current.delete(m.key);
-                      }}
-                    >
-                      <CircleAlert aria-hidden="true" />
-                      <span>{m.failed}</span>
-                      <button
-                        type="button"
-                        className="oa-lib-btn oa-lib-push"
-                        onClick={() =>
-                          void send(
-                            m.text,
-                            {
-                              ...m.extra,
-                              ...(m.to ? { to: { name: m.to } } : {}),
-                            },
-                            { retryKey: m.key },
-                          )
-                        }
+              {visibleOutgoing.map((m) => {
+                const isLocallyStopped =
+                  !!m.stopped || (stopping && !!m.serverId && !m.failed);
+                const isPending = !m.failed && !isLocallyStopped;
+                const isLeadWorking =
+                  isPending &&
+                  !m.to &&
+                  m.serverStatus !== "queued" &&
+                  !hasRunningServerTurn &&
+                  m.key === firstActiveOutgoingKey;
+                return (
+                  <Fragment key={m.key}>
+                    <div className="oa-lib-bubble">{m.text}</div>
+                    {m.to && (
+                      <div className="oa-lib-receipt">
+                        <Bot aria-hidden="true" />
+                        <span>To {m.to}</span>
+                      </div>
+                    )}
+                    {isPending && m.to && (
+                      <ul className="oa-lib-steps" role="status">
+                        <li className="now">
+                          <i className="oa-lib-spin" />
+                          <span>Sending to {m.to}…</span>
+                        </li>
+                      </ul>
+                    )}
+                    {isLeadWorking && (
+                      <>
+                        {m.serverStatus === "delivered" && (
+                          <div className="oa-lib-receipt">
+                            <Check aria-hidden="true" />
+                            <span>Delivered</span>
+                          </div>
+                        )}
+                        <ul className="oa-lib-steps" role="status">
+                          <li className="now">
+                            <i className="oa-lib-spin" />
+                            <span>Working on it…</span>
+                          </li>
+                        </ul>
+                      </>
+                    )}
+                    {isPending && !m.to && !isLeadWorking && (
+                      <div className="oa-lib-receipt" role="status">
+                        {m.serverStatus === "queued" ? (
+                          <>
+                            <Clock aria-hidden="true" />
+                            <span>Queued. Goes next.</span>
+                          </>
+                        ) : (
+                          <>
+                            <i className="oa-lib-spin" />
+                            <span>Sending…</span>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {isLocallyStopped && (
+                      <div className="oa-lib-stopped">
+                        <Square aria-hidden="true" />
+                        <span>Stopped. Nothing was saved.</span>
+                        <button
+                          type="button"
+                          className="oa-lib-btn oa-lib-push"
+                          onClick={() =>
+                            void send(
+                              m.text,
+                              {
+                                ...m.extra,
+                                ...(m.to ? { to: { name: m.to } } : {}),
+                              },
+                              { retryKey: m.key },
+                            )
+                          }
+                        >
+                          Try again
+                        </button>
+                      </div>
+                    )}
+                    {m.failed && (
+                      <div
+                        className="oa-lib-result"
+                        role="alert"
+                        ref={(el) => {
+                          if (el) failedRows.current.set(m.key, el);
+                          else failedRows.current.delete(m.key);
+                        }}
                       >
-                        Retry
-                      </button>
-                      <button
-                        type="button"
-                        className="oa-lib-btn"
-                        onClick={() =>
-                          setOutgoing((o) => o.filter((x) => x.key !== m.key))
-                        }
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  )}
-                </Fragment>
-              ))}
+                        <CircleAlert aria-hidden="true" />
+                        <span>{m.failed}</span>
+                        <button
+                          type="button"
+                          className="oa-lib-btn oa-lib-push"
+                          onClick={() =>
+                            void send(
+                              m.text,
+                              {
+                                ...m.extra,
+                                ...(m.to ? { to: { name: m.to } } : {}),
+                              },
+                              { retryKey: m.key },
+                            )
+                          }
+                        >
+                          Retry
+                        </button>
+                        <button
+                          type="button"
+                          className="oa-lib-btn"
+                          onClick={() =>
+                            setOutgoing((o) => o.filter((x) => x.key !== m.key))
+                          }
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+                  </Fragment>
+                );
+              })}
+              {serverBusy &&
+                !stopping &&
+                !running &&
+                activeOutgoing.length === 0 && (
+                  <ul className="oa-lib-steps" role="status">
+                    <li className="now">
+                      <i className="oa-lib-spin" />
+                      <span>Working on it…</span>
+                    </li>
+                  </ul>
+                )}
               {empty && !q && !failure && (
                 <>
                   <button
@@ -1494,7 +1842,7 @@ export function LibraryThreadAssistant({
                 ) : (
                   <HostedAiModelBadge hosted={false} model="deepseek" />
                 )}
-                {busy && threadBusy(thread) && (
+                {canStop && (
                   <button
                     type="button"
                     className="oa-lib-btn oa-lib-push"
@@ -1505,7 +1853,7 @@ export function LibraryThreadAssistant({
                 )}
                 <button
                   type="submit"
-                  className={`oa-lib-btn oa-lib-solid${busy && threadBusy(thread) ? "" : " oa-lib-push"}`}
+                  className={`oa-lib-btn oa-lib-solid${canStop ? "" : " oa-lib-push"}`}
                   disabled={!q.trim() || blocked || loadFailed}
                 >
                   Send
