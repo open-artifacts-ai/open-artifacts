@@ -3,6 +3,7 @@
 // UrlCaptureModalHost renders null and runs zero queries or listeners.
 import {
   CAPTURE_URL_FLAG,
+  CHROME_EXTENSION_STORE_URL,
   DEFAULT_CAPTURE_FOLDER_NAME,
   R,
   type UrlCapturePreview,
@@ -42,9 +43,18 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  useCanUseChromeExtensionStatus,
+  useChromeExtensionStatus,
+  useUpdateChromeExtensionStatus,
+} from "../api/chromeExtension";
 import { ApiClientError, api } from "../api/client";
+import { errorCopy } from "../api/errorCopy";
 import { fk, useFolderPickerOptions } from "../api/folders";
 import { useFlag } from "../api/useFlag";
+import { toast } from "../layout/toast";
+import { ExternalLinkIcon } from "./ChromeExtensionIcons";
+import { canRunChromeExtension } from "./chromeExtensionBrowser";
 import { closeUrlCapture, useUrlCaptureState } from "./store";
 import "./urlCaptureModal.css";
 
@@ -65,6 +75,26 @@ function isClientValidUrl(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+const SIGN_IN_REQUIRED_SHORT = "Sign-in required to read this page.";
+const SIGN_IN_REQUIRED_FALLBACK =
+  "Sign-in required to read this page. Try pasting the text instead.";
+
+function isSignInRequiredError(err: unknown): boolean {
+  if (!(err instanceof ApiClientError)) return false;
+  if (
+    err.details &&
+    typeof err.details === "object" &&
+    "reason" in err.details &&
+    (err.details as { reason?: unknown }).reason === "sign_in_required"
+  ) {
+    return true;
+  }
+  return (
+    err.code === "bad_request" &&
+    /^Sign-in required to read this page/i.test(err.message)
+  );
 }
 
 function friendlyErrorMessage(err: unknown): string {
@@ -136,9 +166,50 @@ function UrlCaptureDialog({
     return AUTO_CAPTURES_VALUE;
   });
   const [mode, setMode] = useState<ModalMode>("form");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    signInRequired: boolean;
+  } | null>(null);
   const [saved, setSaved] = useState<UrlCaptureResult | null>(null);
   const [preview, setPreview] = useState<UrlCapturePreview | null>(null);
+
+  const canUseExt = useCanUseChromeExtensionStatus();
+  const isChromeDesktop = useMemo(() => canRunChromeExtension(), []);
+  const extEligible = canUseExt && isChromeDesktop;
+  const extStatusQuery = useChromeExtensionStatus(extEligible);
+  const updateExtStatus = useUpdateChromeExtensionStatus();
+
+  const extensionOfferState: "none" | "offer" | "added" =
+    !error?.signInRequired || !extEligible || !extStatusQuery.data
+      ? "none"
+      : extStatusQuery.data.connected
+        ? "added"
+        : extStatusQuery.data.offerDismissed
+          ? "none"
+          : "offer";
+
+  const failureText = !error
+    ? null
+    : error.signInRequired
+      ? extensionOfferState === "none"
+        ? SIGN_IN_REQUIRED_FALLBACK
+        : SIGN_IN_REQUIRED_SHORT
+      : error.message;
+
+  const handleDismissExtensionOffer = () => {
+    if (updateExtStatus.isPending) return;
+    updateExtStatus.mutate(
+      { offerDismissed: true },
+      {
+        onError: (err) => {
+          toast({
+            title: errorCopy(err, "Couldn't save that preference. Try again."),
+            tone: "danger",
+          });
+        },
+      },
+    );
+  };
 
   useEffect(() => {
     return () => {
@@ -219,7 +290,10 @@ function UrlCaptureDialog({
     if (mode !== "form") return;
     const trimmed = url.trim();
     if (!isClientValidUrl(trimmed)) {
-      setError("Enter a complete public HTTP or HTTPS link.");
+      setError({
+        message: "Enter a complete public HTTP or HTTPS link.",
+        signInRequired: false,
+      });
       inputRef.current?.focus();
       return;
     }
@@ -254,7 +328,10 @@ function UrlCaptureDialog({
     } catch (err) {
       if (controller.signal.aborted) return;
       setMode("form");
-      setError(friendlyErrorMessage(err));
+      setError({
+        message: friendlyErrorMessage(err),
+        signInRequired: isSignInRequiredError(err),
+      });
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
     }
@@ -526,9 +603,52 @@ function UrlCaptureDialog({
               <div className="oa-uc-folder-foot">{activeFolderHint}</div>
             </section>
 
-            {error && (
-              <div className="oa-uc-failure" role="alert">
-                {error}
+            {failureText && (
+              <div>
+                <div className="oa-uc-failure" role="alert">
+                  {failureText}
+                </div>
+                {extensionOfferState === "offer" && (
+                  <div
+                    className="oa-uc-ext-offer"
+                    data-testid="url-capture-extension-offer"
+                  >
+                    <p>
+                      The Chrome extension can save it from the tab where you
+                      are signed in.
+                    </p>
+                    <div className="oa-uc-ext-offer-row">
+                      <a
+                        href={CHROME_EXTENSION_STORE_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="oa-uc-btn oa-touch-hit"
+                      >
+                        <ExternalLinkIcon size={14} />
+                        Get the extension
+                      </a>
+                      <button
+                        type="button"
+                        className="oa-uc-btn ghost oa-touch-hit"
+                        disabled={updateExtStatus.isPending}
+                        onClick={handleDismissExtensionOffer}
+                      >
+                        Don't show again
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {extensionOfferState === "added" && (
+                  <div
+                    className="oa-uc-ext-offer"
+                    data-testid="url-capture-extension-added"
+                  >
+                    <p className="oa-uc-ext-offer-note">
+                      Open the page in Chrome and use the extension to save it
+                      (Alt+Shift+O).
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 

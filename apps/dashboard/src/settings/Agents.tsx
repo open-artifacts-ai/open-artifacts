@@ -44,6 +44,7 @@ import {
   useCanSetUpAgent,
   useRevokeOnly,
 } from "./AgentSetupCard";
+import { BrowserClipCard } from "./BrowserClipCard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EmailCaptureCard } from "./EmailCaptureCard";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
@@ -777,6 +778,7 @@ export function Connections() {
       <AgentSetupCard />
       <AgentRequests />
       <EmailCaptureCard />
+      <BrowserClipCard />
       {canConnect && mcpUrl && (
         <SettingsCard id="oa-mcp-h" title="MCP server">
           <McpSetup

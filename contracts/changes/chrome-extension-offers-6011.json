@@ -1,0 +1,10 @@
+{
+  "compatibility": "additive",
+  "tests": "Migration 0147 test verifies the additive chrome_extension_prefs table. Server tests and authz matrix cover flag-off 404 denial, interactive member-only access, Chrome extension OAuth grant detection, and per-user dismissal. Dashboard tests cover flag off/on, browser checks, optimistic dismissal, Settings Browser clip, + New, and Cmd+K.",
+  "changes": [
+    "add migrations 0147_chrome_extension_prefs.sql",
+    "add routes GET /api/v1/capture/chrome-extension",
+    "add routes PUT /api/v1/capture/chrome-extension",
+    "add runtimeFlags capture.chrome_extension"
+  ]
+}

@@ -308,6 +308,27 @@
   overflow-wrap: anywhere;
 }
 
+.oa-uc-ext-offer {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--oa-text-2);
+}
+
+.oa-uc-ext-offer p {
+  margin: 0 0 10px;
+}
+
+.oa-uc-ext-offer p.oa-uc-ext-offer-note {
+  margin: 0;
+}
+
+.oa-uc-ext-offer-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .oa-uc-rule {
   border-top: 1px solid var(--oa-divider);
   padding-top: 16px;
@@ -337,6 +358,7 @@
   background: var(--oa-surface);
   color: var(--oa-text);
   font: 500 13px / 1 var(--oa-font-sans);
+  text-decoration: none;
   cursor: pointer;
 }
 

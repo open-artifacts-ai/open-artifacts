@@ -20,6 +20,7 @@ import { mountAttachments } from "./attachments.js";
 import { mountAudit } from "./audit.js";
 import { mountAuth } from "./auth.js";
 import { mountBilling } from "./billing.js";
+import { mountCaptureChromeExtension } from "./capture-chrome-extension.js";
 import { mountCaptureEmail } from "./capture-email.js";
 import { mountCaptureMeetings } from "./capture-meetings.js";
 import { mountCaptureUrl } from "./capture-url.js";
@@ -79,6 +80,7 @@ export function mountRoutes(app: AppType): void {
   mountPush(app);
   mountMembers(app);
   mountSettings(app);
+  mountCaptureChromeExtension(app);
   mountCaptureEmail(app);
   mountCaptureUrl(app);
   mountCaptureMeetings(app);

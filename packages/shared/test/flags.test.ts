@@ -77,6 +77,7 @@ describe("runtime flag registry (#3947)", () => {
       "capture.email",
       "capture.url",
       "capture.meetings",
+      "capture.chrome_extension",
       "knowledge.graph",
       "admin.support_access",
     ]);
@@ -312,6 +313,7 @@ describe("Early Access catalog (#4308)", () => {
       "search.semantic_library",
       "capture.email",
       "capture.url",
+      "capture.chrome_extension",
       "analytics.mcp_tracking",
       "design.html_artboards",
       "agents.consolidated_view",

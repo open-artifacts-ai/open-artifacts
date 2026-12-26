@@ -26,7 +26,8 @@ export type IconName =
   | "theme"
   | "tab"
   | "search"
-  | "meeting";
+  | "meeting"
+  | "browser-clip";
 
 export type PaletteItem = {
   id: string;
@@ -49,6 +50,8 @@ export type PaletteItem = {
   href?: string;
   /** Anything else; `newTab` is true for Cmd/Ctrl+Enter. */
   run?: (newTab: boolean) => void;
+  /** Only shown when the search query matches; omitted from the empty-query list (#6011). */
+  searchOnly?: boolean;
 };
 
 export type PaletteGroup = {
@@ -70,6 +73,7 @@ export type PaletteAccess = {
   foldersEnabled: boolean;
   designEnabled: boolean;
   captureUrlEnabled?: boolean;
+  chromeExtensionOfferEnabled?: boolean;
   meetingsCaptureEnabled?: boolean;
 };
 
@@ -163,6 +167,8 @@ export type QuickActionHandlers = {
   upload?: () => void;
   /** #5722: open the URL Quick Capture dialog when `capture.url` is on. */
   captureUrl?: () => void;
+  /** #6011: open the Chrome Web Store listing when `capture.chrome_extension` is on. */
+  getChromeExtension?: () => void;
   /** Present only while `capture.meetings` is on. */
   captureMeeting?: () => void;
   toggleTheme: () => void;
@@ -218,6 +224,20 @@ export function quickActionItems(
       "Save an article or PDF privately",
       h.captureUrl,
     );
+  if (
+    a.canCreateArtifacts &&
+    a.chromeExtensionOfferEnabled &&
+    h.getChromeExtension
+  )
+    out.push({
+      id: "qa-chrome-extension",
+      kind: "action",
+      icon: "browser-clip",
+      title: "Get the Chrome extension",
+      sub: "Clip pages from your browser",
+      searchOnly: true,
+      run: h.getChromeExtension,
+    });
   if (a.canCreateArtifacts && a.meetingsCaptureEnabled && h.captureMeeting)
     row(
       "qa-meeting",
@@ -348,7 +368,11 @@ export function buildGroups(i: BuildInput): PaletteGroup[] {
     for (const d of i.desktop)
       add({ id: `desktop-${d.id}`, label: d.label, items: d.items });
     if (!i.inViewer)
-      add({ id: "quick", label: "Quick actions", items: i.quick.slice(0, 4) });
+      add({
+        id: "quick",
+        label: "Quick actions",
+        items: i.quick.filter((item) => !item.searchOnly).slice(0, 4),
+      });
     add({ id: "nav", label: "Navigation", items: i.nav.slice(0, 5) });
     return groups;
   }

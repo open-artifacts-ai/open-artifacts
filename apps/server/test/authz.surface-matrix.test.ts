@@ -597,6 +597,19 @@ const CAPTURE_MEETINGS_ON = {
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},capture.meetings=true`,
 };
 /**
+ * With capture.chrome_extension off these answer 404 to everyone (#6011;
+ * chrome-extension.6011.test.ts proves member-only interactive access with it on).
+ */
+const CAPTURE_CHROME_EXTENSION_OFF = true;
+const CAPTURE_CHROME_EXTENSION_OFF_ROUTES = new Set([
+  "GET /api/v1/capture/chrome-extension",
+  "PUT /api/v1/capture/chrome-extension",
+]);
+const CAPTURE_CHROME_EXTENSION_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},capture.chrome_extension=true`,
+};
+/**
  * With admin.support_access off (or self-hosted) these answer 404 to everyone
  * (open-artifacts-cloud#1132; support-access-telemetry.1132.test.ts proves the
  * full hosted + flag-on matrix).
@@ -858,6 +871,11 @@ const switchedOff = (route: string) => {
   if (CAPTURE_EMAIL_OFF && CAPTURE_EMAIL_OFF_ROUTES.has(route)) return true;
   if (CAPTURE_URL_OFF && CAPTURE_URL_OFF_ROUTES.has(route)) return true;
   if (CAPTURE_MEETINGS_OFF && CAPTURE_MEETINGS_OFF_ROUTES.has(route))
+    return true;
+  if (
+    CAPTURE_CHROME_EXTENSION_OFF &&
+    CAPTURE_CHROME_EXTENSION_OFF_ROUTES.has(route)
+  )
     return true;
   if (SUPPORT_ACCESS_OFF && SUPPORT_ACCESS_OFF_ROUTES.has(route)) return true;
   if (LIBRARY_THREAD_OFF && LIBRARY_THREAD_OFF_ROUTES.has(route)) return true;
@@ -1706,11 +1724,17 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
           ? await fetchAndWait(worker as never, req, CAPTURE_URL_ON)
           : CAPTURE_MEETINGS_OFF_ROUTES.has(route)
             ? await fetchAndWait(worker as never, req, CAPTURE_MEETINGS_ON)
-            : LIBRARY_THREAD_OFF_ROUTES.has(route)
-              ? await fetchAndWait(worker as never, req, LIBRARY_THREAD_ON)
-              : SUPPORT_ACCESS_OFF_ROUTES.has(route)
-                ? await fetchAndWait(worker as never, req, SUPPORT_ACCESS_ON)
-                : await io.fetch?.(req);
+            : CAPTURE_CHROME_EXTENSION_OFF_ROUTES.has(route)
+              ? await fetchAndWait(
+                  worker as never,
+                  req,
+                  CAPTURE_CHROME_EXTENSION_ON,
+                )
+              : LIBRARY_THREAD_OFF_ROUTES.has(route)
+                ? await fetchAndWait(worker as never, req, LIBRARY_THREAD_ON)
+                : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                  ? await fetchAndWait(worker as never, req, SUPPORT_ACCESS_ON)
+                  : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

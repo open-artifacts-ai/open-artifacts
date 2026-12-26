@@ -263,6 +263,12 @@ export interface Env {
   /** Optional comma-separated allowlist of trusted Authentication-Results authserv-ids (#5725). Cloudflare Email Routing and capture domain are always trusted. */
   CAPTURE_EMAIL_TRUSTED_AUTHSERV?: string;
   /**
+   * Optional comma-separated allowlist of trusted 32-char `[a-p]` Chrome
+   * extension IDs recognized as the Open Artifacts Chrome extension (#6011).
+   * Unset or empty fails closed (no OAuth grant counts as connected).
+   */
+  CHROME_EXTENSION_IDS?: string;
+  /**
    * Direct sign-in (auth/config.ts). Comma list of "access", "google",
    * "microsoft", "github", "apple", "email"; unset means "access" (Cloudflare
    * Access, today's behaviour).

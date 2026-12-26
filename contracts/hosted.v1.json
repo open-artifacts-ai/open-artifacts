@@ -337,7 +337,8 @@
     "0143_backfill_legacy_ask_effects.sql": "additive-verified",
     "0144_backfill_notification_interrupt.sql": "non-additive",
     "0145_library_local_vectors.sql": "additive-reviewed",
-    "0146_assistant_library_threads.sql": "additive-reviewed"
+    "0146_assistant_library_threads.sql": "additive-reviewed",
+    "0147_chrome_extension_prefs.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -1370,6 +1371,13 @@
     "GET /api/v1/bus/roles/cleared": {
       "action": "mcp.connect",
       "auth": "org"
+    },
+    "GET /api/v1/capture/chrome-extension": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.chrome_extension"
+      ]
     },
     "GET /api/v1/capture/email": {
       "auth": "user",
@@ -2948,6 +2956,13 @@
       "auth": "org",
       "interactive": true
     },
+    "PUT /api/v1/capture/chrome-extension": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.chrome_extension"
+      ]
+    },
     "PUT /api/v1/capture/email": {
       "auth": "user",
       "interactive": true,
@@ -3147,6 +3162,10 @@
       "tier": "internal"
     },
     "billing.referral_invites": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "capture.chrome_extension": {
       "defaultEnabled": false,
       "tier": "internal"
     },

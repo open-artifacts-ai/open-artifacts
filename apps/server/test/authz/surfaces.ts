@@ -3519,6 +3519,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  // #6011: 404 to everyone here, as capture.chrome_extension is off (CAPTURE_CHROME_EXTENSION_OFF_ROUTES).
+  "PUT /api/v1/capture/chrome-extension": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { offerDismissed: true } }),
+      allow: ok(200),
+    },
+  },
   "PATCH /api/v1/ai/github-reads": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
@@ -4604,6 +4612,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/capture/url", U],
   ["POST /api/v1/capture/url/preview", U],
   ["POST /api/v1/capture/meeting", U],
+  ["GET /api/v1/capture/chrome-extension", U, [200]],
+  ["PUT /api/v1/capture/chrome-extension", U],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/byok", org("byok.remove"), [200]],

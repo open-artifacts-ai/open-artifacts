@@ -34,6 +34,10 @@ import {
   useState,
 } from "react";
 import { z } from "zod";
+import {
+  useCanUseChromeExtensionStatus,
+  useChromeExtensionStatus,
+} from "../api/chromeExtension";
 import { api } from "../api/client";
 import {
   fileCreatedArtifactInFolder,
@@ -43,6 +47,11 @@ import {
 } from "../api/folders";
 import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
+import { BrowserClipIcon } from "../capture/ChromeExtensionIcons";
+import {
+  canRunChromeExtension,
+  openChromeExtensionStore,
+} from "../capture/chromeExtensionBrowser";
 import { openMeetingCapture } from "../capture/meetingCaptureStore";
 import { openUrlCapture } from "../capture/store";
 import {
@@ -443,6 +452,7 @@ type MenuItemDef = {
     | "slides"
     | "design"
     | "capture-url"
+    | "capture-browser"
     | "meeting"
     | "upload"
     | "folder"
@@ -807,6 +817,12 @@ function useCreateArtifactItems(
   ]);
 
   const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
+  const canUseExt = useCanUseChromeExtensionStatus();
+  const isChromeDesktop = useMemo(() => canRunChromeExtension(), []);
+  const extEligible = canCreateArtifacts && canUseExt && isChromeDesktop;
+  const extStatus = useChromeExtensionStatus(extEligible);
+  const showChromeExtensionRow =
+    extEligible && extStatus.data?.connected === false;
 
   const captureItems = useMemo<MenuItemDef[]>(() => {
     if (!canCreateArtifacts) return [];
@@ -831,6 +847,20 @@ function useCreateArtifactItems(
         },
       });
     }
+    if (showChromeExtensionRow) {
+      list.push({
+        id: "capture-browser",
+        group: "capture",
+        iconClass: "doc",
+        icon: <BrowserClipIcon size={15} />,
+        name: "From your browser",
+        hint: "Get the Chrome extension",
+        onSelect: () => {
+          onSelectClose();
+          openChromeExtensionStore();
+        },
+      });
+    }
     if (meetingsCaptureEnabled) {
       list.push({
         id: "meeting",
@@ -851,6 +881,7 @@ function useCreateArtifactItems(
     captureUrlEnabled,
     meetingsCaptureEnabled,
     onSelectClose,
+    showChromeExtensionRow,
   ]);
 
   const secondaryItems = useMemo<MenuItemDef[]>(() => {

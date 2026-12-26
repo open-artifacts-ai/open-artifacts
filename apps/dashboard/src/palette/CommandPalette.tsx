@@ -21,6 +21,10 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  useCanUseChromeExtensionStatus,
+  useChromeExtensionStatus,
+} from "../api/chromeExtension";
 import { api } from "../api/client";
 import { useTopFolders } from "../api/folders";
 import { useInboxSearch } from "../api/inbox-search";
@@ -65,6 +69,10 @@ import {
 } from "./store";
 import "./commandPalette.css";
 import { canUseBus } from "../bus/access";
+import {
+  canRunChromeExtension,
+  openChromeExtensionStore,
+} from "../capture/chromeExtensionBrowser";
 import { openMeetingCapture } from "../capture/meetingCaptureStore";
 import { openUrlCapture } from "../capture/store";
 import { usePaletteEnabled } from "../layout/shortcuts";
@@ -258,6 +266,12 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const designEnabled = useOptionalFlag("design.enabled");
   const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
   const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
+  const canUseExt = useCanUseChromeExtensionStatus();
+  const isChromeDesktop = useMemo(() => canRunChromeExtension(), []);
+  const extEligible = create.canCreateArtifacts && canUseExt && isChromeDesktop;
+  const extStatus = useChromeExtensionStatus(extEligible);
+  const chromeExtensionOfferEnabled =
+    extEligible && extStatus.data?.connected === false;
   const access: PaletteAccess = {
     guest,
     canUseBus: canUseBus(me),
@@ -268,6 +282,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     foldersEnabled: !guest,
     designEnabled,
     captureUrlEnabled,
+    chromeExtensionOfferEnabled,
     meetingsCaptureEnabled,
   };
 
@@ -403,6 +418,9 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         newSlides: create.newSlides,
         newDesign: create.newDesign,
         captureUrl: captureUrlEnabled ? () => openUrlCapture() : undefined,
+        getChromeExtension: chromeExtensionOfferEnabled
+          ? () => openChromeExtensionStore()
+          : undefined,
         newFolder: create.newFolder,
         upload: create.upload,
         captureMeeting: meetingsCaptureEnabled

@@ -2324,6 +2324,20 @@ export const RULES: Record<string, Rule> = {
         : null;
     },
   },
+  chrome_extension_prefs: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const user = c.users[i];
+      const at = c.time();
+      return user
+        ? {
+            user_id: user.id,
+            offer_dismissed_at: i % 3 === 0 ? at : null,
+            updated_at: at,
+          }
+        : null;
+    },
+  },
   assistant_threads: {
     rows: (c) => Math.min(c.count("assistant_threads"), c.users.length),
     row(i, c) {

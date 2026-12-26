@@ -170,6 +170,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "capture.email": false,
       "capture.url": false,
       "capture.meetings": false,
+      "capture.chrome_extension": false,
       "knowledge.graph": false,
       "admin.support_access": false,
     });
@@ -774,6 +775,7 @@ describe("GET /api/v1/me flags payload", () => {
       "capture.email": false,
       "capture.url": false,
       "capture.meetings": false,
+      "capture.chrome_extension": false,
       "knowledge.graph": false,
       "admin.support_access": false,
     });
