@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.677.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.677.1...v0.677.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **search:** cache immutable self-hosted D1 vectors in isolate and overlap ACL IDs with reserve ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5995](https://github.com/open-artifacts-ai/open-artifacts/issues/5995)) ([2927856](https://github.com/open-artifacts-ai/open-artifacts/commit/292785636cccba974195e4dc0ab8986138e4bdad))
+
 ## [0.677.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.677.0...v0.677.1) (2026-12-26)
 
 
