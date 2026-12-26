@@ -91,6 +91,21 @@ Limits:
   written, so `.js` and `.css` are left out and reported. Files in such a directory are never
   published: local edits stay on this computer. Electron downloads only the entry file.
 
+## Phase 9: Updates and Advanced settings
+
+- **Updates** (`src/ui/settings_tabs.rs`): version and `Check for updates`, with checking, up to
+  date, available and failed states. The check reads the release feed only and downloads nothing
+  (`DesktopUpdateController::check_only`); installing an update is not wired yet.
+- **Advanced**: helper status, `Switch workspace` (cancellable), `Sign out` (behind the
+  pending-changes dialog), `Show logs` (opens `<bus home>/logs`), `Copy link` and
+  `Copy MCP config` (the workspace `/mcp` address only, never a credential), and
+  `Install CLI tools`. The last needs a release build and the Desktop helper, and never replaces
+  an existing `oa` or `oa-bus`.
+- **Switch workspace** (`src/ui/switch_ui.rs`, `src/workspace_address.rs`): the shipped card and
+  address rules. Back, Cancel, Escape and opening Settings all end the pending browser sign-in.
+- The six Settings tabs share one scrolling row; spacing follows `settings.css` and
+  `instances.css` (Design check on PR #5950).
+
 ## Commands
 
 ```bash
