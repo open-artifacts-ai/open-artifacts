@@ -31,13 +31,13 @@ public actor WorkspaceStore {
   }
 
   public var active: Workspace? {
-    guard let activeId else {
-      return workspaces.first
+    if let activeId, let match = workspaces.first(where: { $0.id == activeId }) {
+      return match
     }
-    return workspaces.first { $0.id == activeId }
+    return workspaces.first
   }
 
-  public var activeWorkspaceId: String? { activeId ?? workspaces.first?.id }
+  public var activeWorkspaceId: String? { active?.id }
 
   public var all: [Workspace] { workspaces }
 
@@ -61,7 +61,7 @@ public actor WorkspaceStore {
     if !workspaces.contains(where: { $0.address.origin == workspace.address.origin }) {
       workspaces.append(workspace)
     }
-    if activeId == nil {
+    if activeId == nil || !workspaces.contains(where: { $0.id == activeId }) {
       activeId = workspace.id
     }
     await persist()
@@ -123,7 +123,12 @@ public actor WorkspaceStore {
   public func load() async {
     if let persistence {
       workspaces = (try? await persistence.load()) ?? []
-      activeId = try? await persistence.loadActiveId()
+      let loadedActive = try? await persistence.loadActiveId()
+      if let loadedActive, workspaces.contains(where: { $0.id == loadedActive }) {
+        activeId = loadedActive
+      } else {
+        activeId = workspaces.first?.id
+      }
     }
   }
 

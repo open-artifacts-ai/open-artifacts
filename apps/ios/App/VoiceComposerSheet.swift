@@ -93,7 +93,7 @@ struct VoiceComposerSheet: View {
     .task { await dictation.prepare(base: model.draft) }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
-        Task { await dictation.recheckIfDenied(base: model.draft) }
+        Task { await dictation.recheckIfDenied(base: dictation.state.text) }
       } else if phase == .background, dictation.state.isListening {
         dictation.handleInterruption()
       }
@@ -160,7 +160,7 @@ struct VoiceComposerSheet: View {
           title: "Dictation stopped",
           message: message,
           onSettings: nil,
-          onRetry: { Task { await dictation.start(base: model.draft) } },
+          onRetry: { Task { await dictation.start(base: dictation.state.text) } },
           onType: {
             dictation.typeInstead()
             editorFocused = true
@@ -280,7 +280,7 @@ struct VoiceComposerSheet: View {
   private var legacyDeniedRetry: (@MainActor () -> Void)? {
     guard dictation.state.deniedReason != nil else { return nil }
     return {
-      _ = Task { await dictation.start(base: model.draft) }
+      _ = Task { await dictation.start(base: dictation.state.text) }
     }
   }
 
@@ -759,7 +759,7 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
                   .foregroundStyle(OA.text2)
                 Spacer(minLength: 4)
                 Button("Keep as text") {
-                  session.draft.update(session.draft.text + " ")
+                  session.draft.replace(session.draft.selection, with: " ")
                 }
                 .font(.oa(13, .semibold))
                 .foregroundStyle(OA.accentFg)

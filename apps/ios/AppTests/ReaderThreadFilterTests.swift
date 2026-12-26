@@ -290,6 +290,23 @@ final class ReaderThreadFilterTests: XCTestCase {
       """)
     XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(oneUseAction))
 
+    let connectorApproval = try makeComment("""
+      {"question":"Send email?","role":"decide","connectorApproval":{"tool":"gmail"},"options":[{"id":"a","label":"Approve"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(connectorApproval))
+
+    let memoryProposal = try makeComment("""
+      {"question":"Save memory?","role":"decide","memoryProposal":{"fact":"dark"},"options":[{"id":"a","label":"Approve"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(memoryProposal))
+
+    for reservedId in ["send_signing_invites_1", "confirm_folder_move_1", "confirm_memory_always_on_1"] {
+      let reserved = try makeComment("""
+        {"question":"Confirm?","role":"decide","options":[{"id":"\(reservedId)","label":"Confirm"}]}
+        """)
+      XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(reserved), "Expected \(reservedId) to be blocked inline")
+    }
+
     let editedCommentJSON = """
       {
         "id": "c-edited",
@@ -396,6 +413,16 @@ final class ReaderThreadFilterTests: XCTestCase {
       ReaderThreadFilter.emptyCommentPrompt(title: "Q4 Board Memo", pageNoun: "memo", canWriteComments: false),
       "No comments on this page yet."
     )
+  }
+
+  func testMidSentenceKeepAsTextClearsMentionQueryAtCaret() {
+    var draft = CommentDraft("Hello @prod world")
+    draft.selection = NSRange(location: 11, length: 0)
+    XCTAssertEqual(draft.query, "prod")
+
+    draft.replace(draft.selection, with: " ")
+    XCTAssertEqual(draft.text, "Hello @prod  world")
+    XCTAssertNil(draft.query)
   }
 }
 

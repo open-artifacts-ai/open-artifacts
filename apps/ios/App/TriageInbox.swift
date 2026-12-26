@@ -254,7 +254,7 @@ struct TriageInbox: View {
             done: { perform(.done, item) },
             withdraw: { checking = item }
           )
-          .task(id: item.id) { await model.loadInlineAsk(for: item) }
+          .task(id: "\(item.id):\(model.revision)") { await model.loadInlineAsk(for: item) }
           .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if item.canSnooze && model.inlinePhases[item.id] == nil {
               Button {

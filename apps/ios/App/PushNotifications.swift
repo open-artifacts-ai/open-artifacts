@@ -29,7 +29,8 @@ final class PushRouter {
     destination = Destination(
       workspace: ws, deviceId: push.deviceId,
       target: ReaderTarget(artifactId: page.id, title: page.title, version: page.currentVersion,
-                           backTitle: "Library", openSheet: push.threadId != nil)
+                           backTitle: "Library", openSheet: push.threadId != nil,
+                           linkedComment: push.threadId.map { CommentLink(threadId: $0) })
     )
   }
 }

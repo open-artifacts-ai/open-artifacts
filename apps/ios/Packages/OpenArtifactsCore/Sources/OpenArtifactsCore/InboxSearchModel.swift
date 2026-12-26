@@ -121,6 +121,8 @@ public final class InboxSearchModel {
   public private(set) var inlineAsks: [String: InboxModel.AskRef] = [:]
   /// Active 5-second grace / in-flight / uncertain inline choice state per inbox item id.
   public private(set) var inlinePhases: [String: InlineAskPhase] = [:]
+  /// Increments on every load so views can re-hydrate inline ask metadata after pull-to-refresh.
+  public private(set) var revision = 0
   public var error: String?
   public var saveError: String?
   public var notice: String?
@@ -134,7 +136,6 @@ public final class InboxSearchModel {
   private var result: InboxFilters?
   private var rows = [InboxItem]()
   private var total: Int
-  private var revision = 0
   private var refreshing = false
   private var loadingPage = false
   private var pending = [String: Int]()
@@ -234,6 +235,8 @@ public final class InboxSearchModel {
         let stillUnreadOnServer = Set(page.items.filter { $0.readAt == nil }.map(\.id))
         locallyReadIDs.formIntersection(stillUnreadOnServer)
       }
+      let liveIds = Set(rows.map(\.id))
+      inlineAsks = inlineAsks.filter { liveIds.contains($0.key) || inlinePhases[$0.key] != nil }
       result = selection
       state = .loaded
     } catch {
@@ -434,6 +437,16 @@ public final class InboxSearchModel {
     graceTasks[itemId]?.cancel()
     graceTasks[itemId] = nil
     inlinePhases[itemId] = nil
+  }
+
+  /// Cancel all active grace countdowns locally (e.g., on workspace switch or view teardown).
+  /// Never cancels in-flight `.sending` writes or clears `.uncertain` locks.
+  public func cancelPendingGraceChoices() {
+    for (itemId, phase) in inlinePhases where phase.isGrace {
+      graceTasks[itemId]?.cancel()
+      graceTasks[itemId] = nil
+      inlinePhases[itemId] = nil
+    }
   }
 
   /// Commit an active grace choice immediately. Guaranteed to dispatch strictly once per selection.

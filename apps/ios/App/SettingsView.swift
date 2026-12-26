@@ -97,6 +97,7 @@ struct SettingsView: View {
   @State var model: SettingsModel
   @Environment(StudioEnvironment.self) private var env
   @Environment(AppearanceStore.self) private var envAppearance: AppearanceStore?
+  @Environment(\.scenePhase) private var scenePhase
   @State private var path: [StudioRoute] = []
 
   private var appearance: AppearanceStore { envAppearance ?? .shared }
@@ -125,6 +126,11 @@ struct SettingsView: View {
       }
     }
     .task { await refresh() }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active {
+        Task { await refresh() }
+      }
+    }
   }
 
   private var appearanceSection: some View {
@@ -208,10 +214,15 @@ struct SettingsView: View {
         }
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
       } else if let error = model.prefsError {
-        Text(error)
-          .font(.footnote)
-          .foregroundStyle(OA.danger)
-          .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+          Text(error)
+            .font(.footnote)
+            .foregroundStyle(OA.danger)
+            .fixedSize(horizontal: false, vertical: true)
+          Button("Try again") { Task { await refresh() } }
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+        }
+        .padding(.vertical, 4)
       } else {
         HStack {
           Spacer()

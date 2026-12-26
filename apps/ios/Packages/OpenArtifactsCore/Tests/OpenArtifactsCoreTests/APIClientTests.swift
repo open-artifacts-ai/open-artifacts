@@ -224,6 +224,89 @@ struct APIClientTests {
     #expect(stored?.accessToken == "new-access")
   }
 
+  @Test("concurrent APNs 401s coalesce into one token refresh and preserve tokenId and webSession")
+  func concurrentTokenRefreshCoalescesAndPreservesSession() async throws {
+    final class AuthGatedTransport: HTTPTransport, @unchecked Sendable {
+      private let lock = NSLock()
+      private let unauthorizedStream = AsyncStream<Void>.makeStream()
+      private var _unauthorizedCount = 0
+      private var _authorizedCount = 0
+
+      var unauthorizedCount: Int { lock.withLock { _unauthorizedCount } }
+      var authorizedCount: Int { lock.withLock { _authorizedCount } }
+
+      func waitForUnauthorized(count: Int) async {
+        var seen = 0
+        for await _ in unauthorizedStream.stream {
+          seen += 1
+          if seen >= count { return }
+        }
+      }
+
+      func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let auth = request.value(forHTTPHeaderField: "Authorization")
+        if auth == "Bearer new-access" {
+          lock.withLock { _authorizedCount += 1 }
+          let data = try JSONSerialization.data(withJSONObject: ["items": [] as [Any]])
+          let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+          return (data, response)
+        }
+        lock.withLock { _unauthorizedCount += 1 }
+        unauthorizedStream.continuation.yield()
+        let data = try JSONSerialization.data(withJSONObject: ["error": "unauthorized"])
+        let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: nil)!
+        return (data, response)
+      }
+    }
+
+    let apiTransport = AuthGatedTransport()
+    let oauthTransport = HeldResponse { $0.url?.path == "/oauth/token" }
+    oauthTransport.base.respond(to: "/.well-known/oauth-authorization-server", with: .init(json: [
+      "issuer": "https://test.open-artifacts.app",
+      "authorization_endpoint": "https://test.open-artifacts.app/oauth/authorize",
+      "token_endpoint": "https://test.open-artifacts.app/oauth/token",
+      "registration_endpoint": "https://test.open-artifacts.app/oauth/register",
+    ]))
+    oauthTransport.base.respond(to: "/oauth/token", with: .init(json: [
+      "access_token": "new-access",
+      "token_type": "Bearer",
+      "expires_in": 86400,
+      "refresh_token": "new-refresh",
+    ]))
+
+    let workspace = try WorkspaceAddress(raw: "https://test.open-artifacts.app")
+    let originalSession = try #require(interactiveCredential(for: workspace).webSession)
+    var initial = OAuthCredential(accessToken: "expired-token", refreshToken: "refresh-token")
+    initial.tokenId = "tok-42"
+    initial.webSession = originalSession
+
+    let creds = InMemoryCredentialStore()
+    try await creds.save(initial, for: workspace.origin)
+
+    let oauthClient = OAuthClient(workspace: workspace, clientId: "cid", transport: oauthTransport)
+    let client = APIClient(workspace: workspace, credentialStore: creds, transport: apiTransport, oauthClient: oauthClient)
+
+    let first = Task { try await client.apnsDevices() }
+    let second = Task { try await client.apnsDevices() }
+
+    await apiTransport.waitForUnauthorized(count: 2)
+    await oauthTransport.waitForRequest()
+    oauthTransport.resume()
+
+    let r1 = try await first.value
+    let r2 = try await second.value
+    #expect(r1?.items.isEmpty == true)
+    #expect(r2?.items.isEmpty == true)
+    #expect(apiTransport.authorizedCount == 2)
+    #expect(oauthTransport.base.requests.filter { $0.url.path == "/oauth/token" }.count == 1)
+
+    let stored = try await creds.load(for: workspace.origin)
+    #expect(stored?.accessToken == "new-access")
+    #expect(stored?.refreshToken == "new-refresh")
+    #expect(stored?.tokenId == "tok-42")
+    #expect(stored?.webSession == originalSession)
+  }
+
   @Test("A PAT alone cannot read or write as a person, even with a refresh token")
   func rejectTokenOnly() async throws {
     let transport = MockHTTPTransport()

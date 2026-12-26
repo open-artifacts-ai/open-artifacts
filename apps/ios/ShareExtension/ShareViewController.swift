@@ -8,6 +8,8 @@ import OpenArtifactsCore
 final class ShareViewController: UIViewController {
   private let appearance = AppearanceStore()
   private weak var hostingController: UIViewController?
+  private var shareModel: ShareModel?
+  private var loadTask: Task<Void, Never>?
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -15,8 +17,12 @@ final class ShareViewController: UIViewController {
     syncAppearance()
 
     let model = ShareModel(close: { [weak self] in
+      self?.loadTask?.cancel()
+      self?.loadTask = nil
+      self?.shareModel?.cancelPendingWork()
       self?.extensionContext?.completeRequest(returningItems: nil)
     })
+    shareModel = model
     let host = UIHostingController(rootView: ShareExtensionRoot(model: model, appearance: appearance))
     host.view.backgroundColor = .clear
     host.overrideUserInterfaceStyle = appearance.selection.userInterfaceStyle
@@ -38,7 +44,7 @@ final class ShareViewController: UIViewController {
     let selectedHint = (pageTitle?.isEmpty == false && contentText?.isEmpty == false && contentText != pageTitle)
       ? contentText
       : nil
-    Task {
+    loadTask = Task {
       await model.start {
         try await SharedItemLoader.load(providers, pageTitle: resolvedTitle, selectedText: selectedHint)
       }
@@ -48,6 +54,15 @@ final class ShareViewController: UIViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     syncAppearance()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if isBeingDismissed || isMovingFromParent {
+      loadTask?.cancel()
+      loadTask = nil
+      shareModel?.cancelPendingWork()
+    }
   }
 
   private func syncAppearance() {

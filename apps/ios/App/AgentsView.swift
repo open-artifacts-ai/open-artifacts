@@ -91,7 +91,9 @@ struct AgentsView: View {
             Text(retryLabel(model)).triageText(13).multilineTextAlignment(.leading)
               .frame(maxWidth: .infinity, alignment: .leading).padding(12)
               .foregroundStyle(OA.danger).background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
-          }.buttonStyle(.plain)
+          }
+          .buttonStyle(.plain)
+          .accessibilityHint("Double tap to retry")
         }
         if !model.unavailable && model.lastSeen == nil {
           if env.workspace?.features.libraryActions == true {

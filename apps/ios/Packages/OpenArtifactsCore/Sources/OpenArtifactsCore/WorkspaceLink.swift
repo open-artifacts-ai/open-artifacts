@@ -20,6 +20,11 @@ public struct CommentLink: Sendable, Hashable {
   public let threadId: String?
   public let commentId: String?
 
+  public init(threadId: String?, commentId: String? = nil) {
+    self.threadId = threadId
+    self.commentId = commentId
+  }
+
   /// A comment-only link can find its thread. When both IDs are supplied
   /// they must refer to the same conversation on this page.
   public func thread(in threads: [CommentThread]) -> CommentThread? {

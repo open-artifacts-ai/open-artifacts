@@ -28,11 +28,11 @@ public struct PendingAction: Codable, Equatable, Sendable, Identifiable {
 }
 
 extension Comment {
-  // Action options, sign-offs and passkey approvals need their own live flow.
+  // Action options, sign-offs, passkey approvals, connector/memory proposals,
+  // and reserved immediate options need their own live flow.
   var canQueue: Bool {
-    guard let ask, ask.role == "decide", ask.isOpen, editedAt == nil, ask.irreversible != true,
-          ask.confirm == nil, ask.shape == nil, !ask.options.contains(where: { $0.action != nil }) else { return false }
-    return true
+    guard let ask, editedAt == nil else { return false }
+    return ask.isEligibleForInlineChoice
   }
 }
 

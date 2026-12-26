@@ -484,4 +484,57 @@ struct OfflineShareQueueTests {
     #expect(!ShareNetwork.isOffline(APIError.unauthorized))
     #expect(!ShareNetwork.isOffline(APIError.serverError(500)))
   }
+
+  @Test("Cancelled drain task stops cleanly without uploading remaining queued entries")
+  func cancelledDrainStopsCleanly() async throws {
+    let dir = makeTempQueueDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let creds = InMemoryCredentialStore()
+    let ws = try WorkspaceAddress(raw: "https://acme.open-artifacts.app")
+    try await creds.save(interactiveCredential(for: ws), for: ws.origin)
+
+    final class CancellingTransport: HTTPTransport, @unchecked Sendable {
+      private let lock = NSLock()
+      private var _count = 0
+      private var _onFirst: (@Sendable () -> Void)?
+      private let ready = AsyncStream<Void>.makeStream()
+      var count: Int { lock.withLock { _count } }
+
+      func arm(_ action: @escaping @Sendable () -> Void) {
+        lock.withLock { _onFirst = action }
+        ready.continuation.finish()
+      }
+
+      func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        for await _ in ready.stream { break }
+        let (idx, callback): (Int, (@Sendable () -> Void)?) = lock.withLock {
+          _count += 1
+          return (_count, _count == 1 ? _onFirst : nil)
+        }
+        let data = try JSONSerialization.data(withJSONObject: okPublishJSON("a-\(idx)"))
+        let response = HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: "HTTP/1.1", headerFields: nil)!
+        callback?()
+        return (data, response)
+      }
+    }
+
+    let transport = CancellingTransport()
+    let api = APIClient(workspace: ws, credentialStore: creds, transport: transport)
+    let queue = OfflineShareQueue(directory: dir)
+    let dest = ShareDestination(mode: .newArtifact(folderId: "f-cap"))
+
+    let first = try await queue.enqueue(.text("First item"), workspace: ws, destination: dest, folderName: "Captures", note: nil)
+    let second = try await queue.enqueue(.text("Second item"), workspace: ws, destination: dest, folderName: "Captures", note: nil)
+
+    let drainTask = Task {
+      await queue.drain(for: ws, using: api)
+    }
+    transport.arm { drainTask.cancel() }
+
+    let report = await drainTask.value
+    #expect(report.uploaded == [first.id])
+    #expect(report.remaining == 1)
+    #expect(transport.count == 1)
+    #expect(await queue.items(forOrigin: ws.origin).map(\.id) == [second.id])
+  }
 }

@@ -68,6 +68,12 @@ final class ShareModel {
     store = WorkspaceStore(credentialStore: credentials, persistence: UserDefaultsWorkspaceListPersistence())
   }
 
+  /// Cancel in-flight destination queries when the Share Extension is dismissed.
+  func cancelPendingWork() {
+    destinationTask?.cancel()
+    destinationTask = nil
+  }
+
   static func displayName(for workspace: Workspace) -> String {
     if let name = workspace.displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
       return name
@@ -857,6 +863,7 @@ struct ShareSheetView: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(OA.accentFg)
+                .contentShape(OAHitArea())
               }
             }
             .padding(.top, 2)
@@ -1070,13 +1077,13 @@ struct ShareSheetView: View {
             ProgressView()
               .tint(OA.appleFg)
               .padding(.horizontal, 20)
-              .frame(minHeight: 40)
+              .frame(minHeight: 44)
           } else {
             Text("Retry upload")
               .font(.oa(14, .semibold))
               .foregroundStyle(OA.appleFg)
               .padding(.horizontal, 18)
-              .frame(minHeight: 40)
+              .frame(minHeight: 44)
           }
         }
         .background(OA.appleBg, in: Capsule())
@@ -1125,7 +1132,7 @@ struct ShareSheetView: View {
               .font(.oa(14, .semibold))
               .foregroundStyle(OA.appleFg)
               .padding(.horizontal, 18)
-              .frame(minHeight: 40)
+              .frame(minHeight: 44)
               .background(OA.appleBg, in: Capsule())
           }
           .accessibilityIdentifier("share-open-page")
@@ -1155,7 +1162,7 @@ struct ShareSheetView: View {
               .font(.oa(14, .semibold))
               .foregroundStyle(OA.appleFg)
               .padding(.horizontal, 18)
-              .frame(minHeight: 40)
+              .frame(minHeight: 44)
               .background(OA.appleBg, in: Capsule())
           }
           .accessibilityIdentifier("share-open-app")
