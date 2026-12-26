@@ -51,29 +51,38 @@ struct VoiceComposerSheet: View {
     dictation.state.phase == .review
   }
 
-  /// The sheet's scrollable content with the listening/finishing indicator,
-  /// Notify row, and primary actions pinned in a bottom safe-area inset.
+  /// The sheet's pinned header above scrollable content, with the
+  /// listening/finishing indicator, Notify row, and primary actions pinned
+  /// in a bottom safe-area inset.
   var body: some View {
-    ScrollViewReader { scrollProxy in
-      ScrollView {
-        VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
-          HStack {
-            Text(replyThreadId == nil ? "Voice comment" : "Voice reply")
-              .font(.oa(17, .bold))
-              .foregroundStyle(OA.text)
-              .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button("Cancel") {
-              model.draft = dictation.cancel()
-              onClose()
-            }
-            .font(.oa(15, .semibold))
-            .foregroundStyle(OA.accentFg)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-          }
-          // Quoted passage matching `t1ia9hczm6Ud8YjC` v3 `.quote` and `NativeReader.quoteHeader`.
-          // The denied state draws neither this card nor the mention strip.
+    VStack(spacing: 0) {
+      HStack {
+        Text(replyThreadId == nil ? "Voice comment" : "Voice reply")
+          .font(.oa(17, .bold))
+          .foregroundStyle(OA.text)
+          .accessibilityAddTraits(.isHeader)
+        Spacer()
+        Button("Cancel") {
+          model.draft = dictation.cancel()
+          onClose()
+        }
+        .font(.oa(15, .semibold))
+        .foregroundStyle(OA.accentFg)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .padding(EdgeInsets(
+        top: 16,
+        leading: 16,
+        bottom: dictation.state.phase == .review ? 8 : 11,
+        trailing: 16
+      ))
+
+      ScrollViewReader { scrollProxy in
+        ScrollView {
+          VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
+            // Quoted passage matching `t1ia9hczm6Ud8YjC` v3 `.quote` and `NativeReader.quoteHeader`.
+            // The denied state draws neither this card nor the mention strip.
           if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
              dictation.state.phase != .denied {
             VStack(alignment: .leading, spacing: 2) {
@@ -120,7 +129,7 @@ struct VoiceComposerSheet: View {
             .accessibilityHidden(true)
         }
         .padding(EdgeInsets(
-          top: 16,
+          top: 0,
           leading: 16,
           bottom: (isListeningFooterVisible || isReviewFooterVisible) ? 12 : 24,
           trailing: 16
@@ -221,6 +230,7 @@ struct VoiceComposerSheet: View {
       }
       .onDisappear {
         _ = dictation.cancel()
+      }
       }
     }
   }

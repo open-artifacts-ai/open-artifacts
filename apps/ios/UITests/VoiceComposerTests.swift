@@ -66,6 +66,11 @@ final class VoiceComposerTests: XCTestCase {
     XCTAssertTrue(transcript.label.contains("final line stays visible"))
     XCTAssertLessThanOrEqual(transcript.frame.maxY, listeningIndicator.frame.minY + 1)
     XCTAssertTrue(app.frame.contains(CGPoint(x: transcript.frame.midX, y: transcript.frame.maxY - 4)))
+    let cancel = app.buttons["Cancel"]
+    XCTAssertTrue(cancel.exists)
+    XCTAssertTrue(cancel.isHittable)
+    XCTAssertTrue(app.frame.contains(cancel.frame))
+    XCTAssertTrue(app.staticTexts["Voice comment"].exists)
     capture(app, "voice-listening-long")
   }
 
