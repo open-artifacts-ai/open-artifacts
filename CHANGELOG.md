@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.668.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.667.0...v0.668.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 6 settings frame parity, off-thread HTTPS folder sync, and window.oaDesktop presenter bridge ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5950](https://github.com/open-artifacts-ai/open-artifacts/issues/5950)) ([e966bc6](https://github.com/open-artifacts-ai/open-artifacts/commit/e966bc69b27000be2f654d4910bfc08c782aa00e))
+
 ## [0.667.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.666.0...v0.667.0) (2026-12-26)
 
 
