@@ -21,7 +21,7 @@ At the cap, `/healthz`, `memory_search` and `list_user_decisions` with a query r
 
 ### Library search
 
-`search.semantic_library` (default `false`) adds matches by meaning to Library search, `search_artifacts` and the assistant's page search. It needs the same two bindings and uses the same vector ledger as Memory recall and is otherwise separate: its own flag, encoder (384 dimensions, match floor 0.59), counters (`lib:*`) and pause (`library:paused_until`). Its vectors (`b:`) live in the workspace database only, never in the shared index, which is Memory's size.
+`search.semantic_library` (default `false`) adds matches by meaning to Library search, `search_artifacts` and the assistant's page search. It needs only the `AI` binding (no `RECALL_INDEX` Vectorize index) and uses the same vector ledger as Memory recall and is otherwise separate: its own flag, encoder (384 dimensions, match floor 0.59), counters (`lib:*`) and pause (`library:paused_until`). Its vectors (`b:`) live in the workspace database only, never in the shared index, which is Memory's size.
 
 Pages indexed by the former encoder (`l:` vectors in the shared index) are re-embedded on the indexer's runs, up to 1,000 queued per run, spending the import quota. Until a page has its new vector, keywords still find it. The old index entries go through the removal queue.
 

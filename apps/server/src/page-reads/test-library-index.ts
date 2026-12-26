@@ -90,7 +90,7 @@ export async function runTestLibraryIndex(
   maxTicks?: number,
 ): Promise<TestLibraryIndexResult | null> {
   if (!testHooksOn(env)) throw new Error("Test hooks disabled");
-  if (!env.RECALL_INDEX || !libraryBound(env)) return null;
+  if (!libraryBound(env)) return null;
   if (!(await librarySearchEnabled(env, true))) return null;
 
   const limit = Math.min(

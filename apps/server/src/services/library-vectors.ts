@@ -36,11 +36,31 @@ export function encodeVector(
   return out.buffer;
 }
 
-/** A BLOB is an ArrayBuffer from SQLite and a byte array from D1. */
-type Blob = ArrayBuffer | ArrayBufferView | number[] | null;
+/** A BLOB is an ArrayBuffer from SQLite, a byte array from D1, or hex text from hex(vector). */
+type Blob = ArrayBuffer | ArrayBufferView | number[] | string | null;
+
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+function decodeHex(hex: string, expectedBytes: number): ArrayBuffer | null {
+  if (hex.length !== expectedBytes * 2) return null;
+  const out = new Uint8Array(expectedBytes);
+  for (let i = 0; i < expectedBytes; i++) {
+    const hi = hexNibble(hex.charCodeAt(i * 2));
+    const lo = hexNibble(hex.charCodeAt(i * 2 + 1));
+    if (hi < 0 || lo < 0) return null;
+    out[i] = (hi << 4) | lo;
+  }
+  return out.buffer;
+}
 
 /** The bytes of a BLOB at offset 0, or null for any other value. */
-function bytesOf(blob: Blob): ArrayBuffer | null {
+function bytesOf(blob: Blob, expectedBytes: number): ArrayBuffer | null {
+  if (typeof blob === "string") return decodeHex(blob, expectedBytes);
   if (blob instanceof ArrayBuffer) return blob;
   if (ArrayBuffer.isView(blob))
     return new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength).slice()
@@ -66,7 +86,7 @@ export function libraryRanking(spec: LibraryRankSpec) {
   };
   return {
     add(id: string, blob: Blob, model: string | null, size: number | null) {
-      const buffer = bytesOf(blob);
+      const buffer = bytesOf(blob, dims * 4);
       if (
         !encoded ||
         model !== spec.model ||

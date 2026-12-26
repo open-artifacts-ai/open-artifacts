@@ -1,5 +1,10 @@
+import {
+  createExecutionContext,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RECOVERY_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import { drainRecallDeletes } from "../src/page-reads/index.js";
 import { softDelete } from "../src/services/artifacts.js";
@@ -135,13 +140,26 @@ describe("ranking", () => {
     r.add("l:good", blob(1, 0), "m", 2);
     expect(r.result()).toEqual(["l:good"]);
   });
-  it("reads a byte view at any offset", () => {
+  it("reads a byte view, number array, or hex string at any offset", () => {
     const bytes = new Uint8Array(9);
     bytes.set(new Uint8Array(blob(1, 0)), 1);
+    const hexOf = (buf: ArrayBuffer) =>
+      Array.from(new Uint8Array(buf), (b) =>
+        b.toString(16).padStart(2, "0"),
+      ).join("");
     const r = rank(null);
     r.add("l:view", bytes.subarray(1), "m", 2);
     r.add("l:array", Array.from(new Uint8Array(blob(0.8, 0.6))), "m", 2);
-    expect(r.result()).toEqual(["l:view", "l:array"]);
+    r.add("l:hex-upper", hexOf(blob(0.9, 0.43589)).toUpperCase(), "m", 2);
+    r.add("l:hex-lower", hexOf(blob(0.7, 0.71414)).toLowerCase(), "m", 2);
+    r.add("l:hex-bad-char", "zzzzzzzzzzzzzzzz", "m", 2);
+    r.add("l:hex-short", "00112233", "m", 2);
+    expect(r.result()).toEqual([
+      "l:view",
+      "l:hex-upper",
+      "l:array",
+      "l:hex-lower",
+    ]);
   });
   it.each([
     ["a BLOB of an unknown shape", "not bytes" as never, "m", 2],
@@ -238,6 +256,8 @@ describe("local vectors", () => {
     expect(ids(await searchPage({ ...e, DB }, owner, QUERY))).toEqual([recipe]);
     const candidates = seen.filter((q) => q.includes("ls.vector"));
     expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toContain("hex(ls.vector)");
+    expect(candidates[0]).not.toContain("in (select ls.artifact_id");
     expect(candidates[0]).not.toContain("artifact_search");
     expect(candidates[0]).not.toContain('"updated_at" desc');
   });
@@ -319,7 +339,7 @@ describe("local vectors", () => {
 
   it("reads every candidate when there are more than one D1 read holds", async () => {
     const { e, index, recipe } = await indexed();
-    await clone(recipe, 1100);
+    await clone(recipe, 2100);
     const found = await searchPage(e, owner, QUERY, "&limit=100");
     expect(found.items).toHaveLength(100);
     expect(index.queries).toEqual([]);
@@ -406,5 +426,83 @@ describe("moving from the former encoder", () => {
     });
     expect(await stored(recipe)).toMatchObject({ vector: null });
     expect(await vectorsOf(recipe)).toEqual([]);
+  });
+
+  it("re-embeds a legacy unbackfilled row and resets stale attempts", async () => {
+    const { e, recipe } = await indexed();
+    // Simulate a pre-0145 row (null vector/model/dims) that previously had failed attempts.
+    await E.DB.prepare(
+      "update library_search_state set vector=null, vector_model=null, vector_dims=null, attempts=2 where artifact_id=?",
+    )
+      .bind(recipe)
+      .run();
+    // Even if an unchanged edit triggers prepare() before the hourly sweep, it must re-embed.
+    await E.DB.prepare("update versions set text_indexed=1 where artifact_id=?")
+      .bind(recipe)
+      .run();
+    await indexLibrary(e);
+    expect(await stored(recipe)).toMatchObject({ model: MODEL, dims: 384 });
+    expect((await stored(recipe))?.vector).toHaveLength(1536);
+    expect(await stateOf(recipe)).toMatchObject({ attempts: 0 });
+    expect(ids(await searchPage(e, owner, QUERY))).toEqual([recipe]);
+
+    // And requeueStale resets stale attempts when re-queuing legacy rows.
+    await E.DB.prepare(
+      "update library_search_state set vector=null, vector_model=null, vector_dims=null, attempts=2 where artifact_id=?",
+    )
+      .bind(recipe)
+      .run();
+    await indexLibrary(e, Date.now() + 2 * 60 * 60_000);
+    expect((await stored(recipe))?.vector).toHaveLength(1536);
+    expect(await stateOf(recipe)).toMatchObject({ attempts: 0 });
+  });
+
+  it("drains local vectors immediately on softDelete and on RECOVERY_CRON without RECALL_INDEX", async () => {
+    const lib = library();
+    const aiOnly = { ...lib.e, RECALL_INDEX: undefined } as Env;
+    const recipe = await page(owner, RECIPE);
+    const noon = Date.UTC(2026, 5, 1, 12, 0);
+    const ctx1 = createExecutionContext();
+    await scheduled({ cron: RECOVERY_CRON, scheduledTime: noon }, aiOnly, ctx1);
+    await waitOnExecutionContext(ctx1);
+    expect(await vectorsOf(recipe)).toHaveLength(1);
+    expect(ids(await searchPage(aiOnly, owner, QUERY))).toEqual([recipe]);
+
+    // Soft-delete with AI-only env immediately drains the local vector without waiting for cron.
+    await softDelete(aiOnly, owner.member, recipe);
+    expect(await stored(recipe)).toMatchObject({ vector: null });
+    expect(await vectorsOf(recipe)).toEqual([]);
+    expect(
+      await E.DB.prepare(
+        "select count(*) as n from user_word_vector_deletes",
+      ).first("n"),
+    ).toBe(0);
+
+    // And a delete queued by DB trigger alone (e.g. without immediate drain) is cleaned up by RECOVERY_CRON.
+    const second = await page(owner, { ...RECIPE, title: "Second Paella" });
+    const ctx2 = createExecutionContext();
+    await scheduled(
+      { cron: RECOVERY_CRON, scheduledTime: noon + 120_000 },
+      aiOnly,
+      ctx2,
+    );
+    await waitOnExecutionContext(ctx2);
+    expect(await vectorsOf(second)).toHaveLength(1);
+    await E.DB.prepare("update artifacts set deleted_at=1 where id=?")
+      .bind(second)
+      .run();
+    const ctx3 = createExecutionContext();
+    await scheduled(
+      { cron: RECOVERY_CRON, scheduledTime: noon + 240_000 },
+      aiOnly,
+      ctx3,
+    );
+    await waitOnExecutionContext(ctx3);
+    expect(await vectorsOf(second)).toEqual([]);
+    expect(
+      await E.DB.prepare(
+        "select count(*) as n from user_word_vector_deletes",
+      ).first("n"),
+    ).toBe(0);
   });
 });
