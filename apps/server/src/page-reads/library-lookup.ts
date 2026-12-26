@@ -105,6 +105,136 @@ const rankablePagesSql = (adapter: LibraryEncoderAdapter): SQL =>
     and not exists (select 1 from user_word_vector_deletes vd where vd.vector_id = ls.active_id)
     and ${notSealedPageSql()}`;
 
+const candidateProjection = (ranked: boolean): SearchProjection => ({
+  // The request's own search SELECT, asked for these columns alone.
+  // WorkspaceDbDO reads raw BLOBs directly in-process; D1 expands raw BLOBs
+  // into JSON byte arrays, so hex(ls.vector) avoids megabytes of JSON numbers.
+  columns: {
+    id: sql`ls.active_id`.as("vector_id"),
+    vector: ranked
+      ? sql`ls.vector`.as("vector")
+      : sql`hex(ls.vector)`.as("vector"),
+    model: sql`ls.vector_model`.as("vector_model"),
+    dims: sql`ls.vector_dims`.as("vector_dims"),
+    page: sql`ls.artifact_id`.as("page_id"),
+  } as never,
+  table: sql`library_search_state ls`,
+  on: sql`ls.artifact_id = ${artifacts.id}`,
+  order: sql`ls.artifact_id`,
+});
+
+const candidateRows = <T>(
+  rows: Rows<T>,
+  adapter: LibraryEncoderAdapter,
+  ranked: boolean,
+) => {
+  // `limit` rows: searchQuery reads one more than it is asked for.
+  const rankable = rankablePagesSql(adapter);
+  const projection = candidateProjection(ranked);
+  return (limit: number, after?: string) =>
+    rows(
+      null,
+      0,
+      limit - 1,
+      after === undefined
+        ? rankable
+        : and(rankable, sql`ls.artifact_id > ${after}`),
+      undefined,
+      projection,
+    );
+};
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+/** Handle for an in-flight read-only D1 candidate vector prefetch (#5706). */
+export type CandidatePrefetch = {
+  /** Consume the first D1 candidate batch (up to CANDIDATE_PAGE rows). */
+  consume: () => Promise<Candidate[]>;
+  /** Wall-clock ms spent fetching D1 candidates so far (including in-flight batches). */
+  elapsedMs: (now?: number) => number;
+  /** Track elapsed ms for a subsequent batch beyond CANDIDATE_PAGE (even if interrupted mid-flight). */
+  beginBatch: () => () => void;
+};
+
+/**
+ * Start reading the first page of D1 candidate vectors concurrently with
+ * query embedding after quota reservation succeeds (#5706). Returns null on
+ * hosted WorkspaceDbDO (`rankedRead` present), which ranks and resolves in one
+ * RPC.
+ *
+ * Read-only, uses the caller's exact search SELECT (all ACLs and filters),
+ * incurs zero Workers AI cost, and settles into a non-rejecting envelope so
+ * failed or timed-out searches never leak an unhandled rejection.
+ */
+export function prefetchLocalCandidates<T>(
+  env: Env,
+  rows: Rows<T>,
+  adapter: LibraryEncoderAdapter,
+): CandidatePrefetch | null {
+  if ((env.DB as RankingDatabase).rankedRead) return null;
+  const candidates = candidateRows(rows, adapter, false);
+  const batchSize = Math.min(CANDIDATE_PAGE, LIBRARY_MAX_PAGES);
+  const startedAt = Date.now();
+  let settledAt: number | null = null;
+  let extraCompletedMs = 0;
+  let activeBatchStartedAt: number | null = null;
+  // Always resolves to a Settled envelope so unconsumed failures never reject
+  // unhandled, while consume() rethrows the original error when awaited.
+  const settled = new Promise<Settled<Candidate[]>>((resolve) => {
+    try {
+      // Invoke .then() synchronously so Drizzle dispatches the D1 query
+      // immediately alongside embedWithAdapter rather than waiting a tick.
+      const query = candidates(batchSize) as unknown as PromiseLike<
+        Candidate[]
+      >;
+      query.then(
+        (value) => {
+          settledAt = Date.now();
+          resolve({ ok: true, value });
+        },
+        (error) => {
+          settledAt = Date.now();
+          resolve({ ok: false, error });
+        },
+      );
+    } catch (error) {
+      settledAt = Date.now();
+      resolve({ ok: false, error });
+    }
+  });
+  return {
+    consume: async () => {
+      const res = await settled;
+      if (!res.ok) throw res.error;
+      return res.value;
+    },
+    elapsedMs: (now = Date.now()) =>
+      Math.max(0, (settledAt ?? now) - startedAt) +
+      extraCompletedMs +
+      (activeBatchStartedAt === null
+        ? 0
+        : Math.max(0, now - activeBatchStartedAt)),
+    beginBatch: () => {
+      const batchStart = Date.now();
+      activeBatchStartedAt = batchStart;
+      let finished = false;
+      return () => {
+        if (finished) return;
+        finished = true;
+        extraCompletedMs += Math.max(0, Date.now() - batchStart);
+        if (activeBatchStartedAt === batchStart) activeBatchStartedAt = null;
+      };
+    },
+  };
+}
+
+export type LocalMatchesOptions = {
+  /** First D1 candidate batch started concurrently with reserve + embed. */
+  prefetch?: CandidatePrefetch | null;
+  /** Called immediately before Hop 4 (D1 matched-page hydration) starts. */
+  onResolve?: () => void;
+};
+
 /**
  * Rank the local vectors of the pages this request may read and read the best
  * ones (#5706): one call to a workspace database, or pages of candidates and
@@ -118,6 +248,7 @@ export async function localMatches<T extends { vector: string | null }>(
   vector: number[],
   adapter: LibraryEncoderAdapter,
   shouldAbort?: () => boolean,
+  opts?: LocalMatchesOptions,
 ): Promise<T[]> {
   const spec = {
     query: vector,
@@ -127,36 +258,7 @@ export async function localMatches<T extends { vector: string | null }>(
     topK: LIBRARY_WINDOW,
   };
   const ranked = (env.DB as RankingDatabase).rankedRead;
-  // The request's own search SELECT, asked for these columns alone.
-  // WorkspaceDbDO reads raw BLOBs directly in-process; D1 expands raw BLOBs
-  // into JSON byte arrays, so hex(ls.vector) avoids megabytes of JSON numbers.
-  const projection: SearchProjection = {
-    columns: {
-      id: sql`ls.active_id`.as("vector_id"),
-      vector: ranked
-        ? sql`ls.vector`.as("vector")
-        : sql`hex(ls.vector)`.as("vector"),
-      model: sql`ls.vector_model`.as("vector_model"),
-      dims: sql`ls.vector_dims`.as("vector_dims"),
-      page: sql`ls.artifact_id`.as("page_id"),
-    } as never,
-    table: sql`library_search_state ls`,
-    on: sql`ls.artifact_id = ${artifacts.id}`,
-    order: sql`ls.artifact_id`,
-  };
-  // `limit` rows: searchQuery reads one more than it is asked for.
-  const rankable = rankablePagesSql(adapter);
-  const candidates = (limit: number, after?: string) =>
-    rows(
-      null,
-      0,
-      limit - 1,
-      after === undefined
-        ? rankable
-        : and(rankable, sql`ls.artifact_id > ${after}`),
-      undefined,
-      projection,
-    );
+  const candidates = candidateRows(rows, adapter, Boolean(ranked));
   const ordered = (found: T[], ids: string[]) => {
     const rank = new Map(ids.map((id, i) => [id, i]));
     const at = (r: T) => rank.get(r.vector ?? "") ?? rank.size;
@@ -195,13 +297,22 @@ export async function localMatches<T extends { vector: string | null }>(
   }
 
   const ranking = libraryRanking(spec);
-  for (let after = "", scanned = 0; scanned < LIBRARY_MAX_PAGES; ) {
+  let after: string | undefined;
+  for (let scanned = 0; scanned < LIBRARY_MAX_PAGES; ) {
     if (shouldAbort?.()) return [];
     const batchSize = Math.min(CANDIDATE_PAGE, LIBRARY_MAX_PAGES - scanned);
-    const found = (await candidates(
-      batchSize,
-      after,
-    )) as unknown as Candidate[];
+    let found: Candidate[];
+    if (scanned === 0 && opts?.prefetch) {
+      found = await opts.prefetch.consume();
+    } else {
+      const endBatch = opts?.prefetch?.beginBatch();
+      try {
+        found = (await candidates(batchSize, after)) as unknown as Candidate[];
+      } finally {
+        endBatch?.();
+      }
+    }
+    if (shouldAbort?.()) return [];
     for (const r of found) ranking.add(r.id, r.vector, r.model, r.dims);
     scanned += found.length;
     if (found.length < batchSize) break;
@@ -210,16 +321,21 @@ export async function localMatches<T extends { vector: string | null }>(
   if (shouldAbort?.()) return [];
   const ids = ranking.result();
   if (!ids.length) return [];
+  opts?.onResolve?.();
   return ordered(await rows(null, 0, ids.length, matchedPagesSql(ids)), ids);
 }
 
 /** Optional overrides used solely by the staging 4-path benchmark (#5706). */
 export type SemanticPagesOptions<T = never> = {
+  /** Production: starts read-only D1 candidate prefetch alongside reserve + embed. */
+  prefetchLocal?: (adapter: LibraryEncoderAdapter) => CandidatePrefetch | null;
   /** Production: ranks the workspace's own vectors; no index is asked. */
   localMatches?: (
     vector: number[],
     adapter: LibraryEncoderAdapter,
     shouldAbort: () => boolean,
+    prefetch?: CandidatePrefetch | null,
+    onResolve?: () => void,
   ) => Promise<T[]>;
   adapter?: LibraryEncoderAdapter;
   index?: Vectorize;
@@ -295,11 +411,16 @@ export async function semanticPages<T extends { vector: string | null }>(
       ? opts.minScoreOverride
       : adapter.minScore;
   const floor = minScore === null ? Number.NEGATIVE_INFINITY : minScore;
+  const prefetchRef: { current: CandidatePrefetch | null } = { current: null };
   const run = async () => {
     if (!opts?.skipReserve) {
       await reserveLibraryQuery(env, userId, start);
     }
     next("embed");
+    // Only prefetch D1 candidate vectors after quota reservation succeeds so
+    // paused/over-quota searches do zero vector scans and never delay keyword
+    // fallback. Runs concurrently with embedWithAdapter.
+    prefetchRef.current = opts?.prefetchLocal?.(adapter) ?? null;
     const vector = hasPrecomputed
       ? Array.from(
           normalizeFloat32(
@@ -310,7 +431,13 @@ export async function semanticPages<T extends { vector: string | null }>(
       : ((await embedWithAdapter(env, adapter, [q], "query"))[0] as number[]);
     next("query");
     if (opts?.localMatches)
-      return opts.localMatches(vector, adapter, () => expired);
+      return opts.localMatches(
+        vector,
+        adapter,
+        () => expired,
+        prefetchRef.current,
+        () => next("resolve"),
+      );
     if (!useLocal && !index) throw new Error("library_index_unbound");
     const rank = new Map<string, number>();
     if (useLocal && opts?.localRank) {
@@ -380,6 +507,9 @@ export async function semanticPages<T extends { vector: string | null }>(
           : (queryAt ?? end) - embedAt,
       lookupMs: queryAt === undefined ? 0 : (resolveAt ?? end) - queryAt,
       resolveMs: resolveAt === undefined ? 0 : end - resolveAt,
+      candidatesMs: prefetchRef.current
+        ? prefetchRef.current.elapsedMs(end)
+        : 0,
       totalMs: end - start,
       rawMatchedIds,
       filteredOutCount,

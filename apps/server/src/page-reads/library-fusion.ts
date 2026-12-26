@@ -20,6 +20,7 @@ import {
   type LibraryResults,
   localMatches,
   matchedPagesSql,
+  prefetchLocalCandidates,
   type RowsQuery,
   readLibraryResults,
   saveLibraryResults,
@@ -207,6 +208,8 @@ async function librarySlice<T extends Row>(
 
   // Meaning first in line: its quota statement is one row, and the keyword
   // scan would hold it up on a database that runs one statement at a time.
+  // On D1, once quota reservation succeeds, semanticPages prefetches the
+  // read-only candidate vectors concurrently with query embedding.
   const [meaning, keyword] = await Promise.all([
     semanticPages(
       env,
@@ -214,8 +217,12 @@ async function librarySlice<T extends Row>(
       text,
       (ids) => rows(null, 0, ids.length, matchedPagesSql(ids)),
       {
-        localMatches: (vector, adapter, shouldAbort) =>
-          localMatches(env, rows, vector, adapter, shouldAbort),
+        prefetchLocal: (adapter) => prefetchLocalCandidates(env, rows, adapter),
+        localMatches: (vector, adapter, shouldAbort, prefetch, onResolve) =>
+          localMatches(env, rows, vector, adapter, shouldAbort, {
+            prefetch,
+            onResolve,
+          }),
       },
     ),
     rows(m, 0, LIBRARY_WINDOW),

@@ -39,28 +39,30 @@ export function encodeVector(
 /** A BLOB is an ArrayBuffer from SQLite, a byte array from D1, or hex text from hex(vector). */
 type Blob = ArrayBuffer | ArrayBufferView | number[] | string | null;
 
-function hexNibble(code: number): number {
-  if (code >= 48 && code <= 57) return code - 48;
-  if (code >= 65 && code <= 70) return code - 55;
-  if (code >= 97 && code <= 102) return code - 87;
-  return -1;
+const HEX_LUT = new Uint8Array(128).fill(0xff);
+for (let i = 0; i < 10; i++) HEX_LUT[48 + i] = i;
+for (let i = 0; i < 6; i++) {
+  HEX_LUT[65 + i] = 10 + i;
+  HEX_LUT[97 + i] = 10 + i;
 }
 
-function decodeHex(hex: string, expectedBytes: number): ArrayBuffer | null {
-  if (hex.length !== expectedBytes * 2) return null;
-  const out = new Uint8Array(expectedBytes);
+function decodeHexInto(hex: string, out: Uint8Array): boolean {
+  const expectedBytes = out.byteLength;
+  if (hex.length !== expectedBytes * 2) return false;
   for (let i = 0; i < expectedBytes; i++) {
-    const hi = hexNibble(hex.charCodeAt(i * 2));
-    const lo = hexNibble(hex.charCodeAt(i * 2 + 1));
-    if (hi < 0 || lo < 0) return null;
+    const c0 = hex.charCodeAt(i * 2);
+    const c1 = hex.charCodeAt(i * 2 + 1);
+    if ((c0 | c1) >= 128) return false;
+    const hi = HEX_LUT[c0] as number;
+    const lo = HEX_LUT[c1] as number;
+    if ((hi | lo) > 15) return false;
     out[i] = (hi << 4) | lo;
   }
-  return out.buffer;
+  return true;
 }
 
-/** The bytes of a BLOB at offset 0, or null for any other value. */
-function bytesOf(blob: Blob, expectedBytes: number): ArrayBuffer | null {
-  if (typeof blob === "string") return decodeHex(blob, expectedBytes);
+/** The bytes of a non-hex BLOB at offset 0, or null for any other value. */
+function bytesOf(blob: Exclude<Blob, string>): ArrayBuffer | null {
   if (blob instanceof ArrayBuffer) return blob;
   if (ArrayBuffer.isView(blob))
     return new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength).slice()
@@ -76,9 +78,13 @@ function bytesOf(blob: Blob, expectedBytes: number): ArrayBuffer | null {
  */
 export function libraryRanking(spec: LibraryRankSpec) {
   const dims = spec.query.length;
+  const expectedBytes = dims * 4;
   const encoded = encodeVector(spec.query, dims);
   const query = encoded ? new Float32Array(encoded) : new Float32Array(dims);
   const floor = spec.minScore ?? Number.NEGATIVE_INFINITY;
+  // Reused scratch buffer for hex-encoded D1 vectors so scoring allocates nothing per row.
+  const scratchBytes = new Uint8Array(expectedBytes);
+  const scratchFloats = new Float32Array(scratchBytes.buffer);
   let best: { id: string; score: number }[] = [];
   const trim = () => {
     best.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
@@ -86,16 +92,23 @@ export function libraryRanking(spec: LibraryRankSpec) {
   };
   return {
     add(id: string, blob: Blob, model: string | null, size: number | null) {
-      const buffer = bytesOf(blob, dims * 4);
       if (
         !encoded ||
+        blob === null ||
         model !== spec.model ||
         size !== dims ||
-        buffer?.byteLength !== dims * 4 ||
         !id.startsWith(spec.prefix)
       )
         return;
-      const row = new Float32Array(buffer);
+      let row: Float32Array;
+      if (typeof blob === "string") {
+        if (!decodeHexInto(blob, scratchBytes)) return;
+        row = scratchFloats;
+      } else {
+        const buffer = bytesOf(blob);
+        if (buffer?.byteLength !== expectedBytes) return;
+        row = new Float32Array(buffer);
+      }
       let score = 0;
       for (let i = 0; i < dims; i++)
         score += (row[i] as number) * (query[i] as number);
