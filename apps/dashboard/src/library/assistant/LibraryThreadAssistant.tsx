@@ -693,44 +693,75 @@ export function LibraryThreadAssistant({
       return;
     }
 
-    setStopping(true);
-    try {
-      await stopThread();
-      if (hasConfirmedOutgoing || unconfirmedAborted.length > 0) {
-        const abortedKeys = new Set(unconfirmedAborted.map((m) => m.key));
-        setOutgoing((o) =>
-          o.map((m) =>
-            (m.serverId || abortedKeys.has(m.key)) && !m.failed && !m.stopped
-              ? { ...m, stopped: true }
-              : m,
-          ),
-        );
-      }
-      await refresh();
-      if (unconfirmedAborted.length > 0) {
-        const freshEntries =
-          qc.getQueryData<LibraryThread>(libraryThreadQk)?.entries ?? [];
-        const usedEntryIds = new Set<string>();
-        const matchedKeys = new Set<number>();
-        for (const item of unconfirmedAborted) {
-          const hit = freshEntries.find(
-            (e) => !usedEntryIds.has(e.id) && matchesServerEntry(item, e),
-          );
-          if (hit) {
-            usedEntryIds.add(hit.id);
-            matchedKeys.add(item.key);
-          }
-        }
-        if (matchedKeys.size > 0) {
-          setOutgoing((o) => o.filter((m) => !matchedKeys.has(m.key)));
-        }
-      }
-    } catch (err) {
-      fail(err, "Couldn’t stop. It is still running.");
-    } finally {
-      setStopping(false);
-      spent();
+    const abortedKeys = new Set(unconfirmedAborted.map((m) => m.key));
+    if (abortedKeys.size > 0) {
+      setOutgoing((o) =>
+        o.map((m) =>
+          abortedKeys.has(m.key)
+            ? { ...m, stopped: true, reconciling: true }
+            : m,
+        ),
+      );
     }
+
+    setStopping(true);
+    const prevStop = stopPromiseRef.current;
+    let manualStopTask!: Promise<void>;
+    manualStopTask = (async () => {
+      if (prevStop) await prevStop.catch(() => {});
+      try {
+        await stopThread();
+        if (hasConfirmedOutgoing || abortedKeys.size > 0) {
+          setOutgoing((o) =>
+            o.map((m) =>
+              (m.serverId || abortedKeys.has(m.key)) && !m.failed && !m.stopped
+                ? { ...m, stopped: true }
+                : m,
+            ),
+          );
+        }
+        await refresh();
+        if (unconfirmedAborted.length > 0) {
+          const freshEntries =
+            qc.getQueryData<LibraryThread>(libraryThreadQk)?.entries ?? [];
+          const usedEntryIds = new Set<string>();
+          const matchedKeys = new Set<number>();
+          for (const item of unconfirmedAborted) {
+            const hit = freshEntries.find(
+              (e) => !usedEntryIds.has(e.id) && matchesServerEntry(item, e),
+            );
+            if (hit) {
+              usedEntryIds.add(hit.id);
+              matchedKeys.add(item.key);
+            }
+          }
+          setOutgoing((o) =>
+            o
+              .filter((m) => !matchedKeys.has(m.key))
+              .map((m) =>
+                abortedKeys.has(m.key) ? { ...m, reconciling: false } : m,
+              ),
+          );
+        }
+      } catch (err) {
+        if (abortedKeys.size > 0) {
+          setOutgoing((o) =>
+            o.map((m) =>
+              abortedKeys.has(m.key) ? { ...m, reconciling: false } : m,
+            ),
+          );
+        }
+        fail(err, "Couldn’t stop. It is still running.");
+      } finally {
+        setStopping(false);
+        spent();
+        if (stopPromiseRef.current === manualStopTask) {
+          stopPromiseRef.current = null;
+        }
+      }
+    })();
+    stopPromiseRef.current = manualStopTask;
+    await manualStopTask;
   };
 
   const discard = async () => {
@@ -855,7 +886,7 @@ export function LibraryThreadAssistant({
   const matchedServerIdsForInflight = new Set<string>();
   const visibleOutgoing = outgoing.filter((m) => {
     if (m.serverId && allIds.has(m.serverId)) return false;
-    if (!m.serverId && !m.failed && !m.stopped) {
+    if (!m.serverId && !m.failed && (!m.stopped || m.reconciling)) {
       const hit = all.find(
         (e) =>
           !matchedServerIdsForInflight.has(e.id) && matchesServerEntry(m, e),
@@ -935,7 +966,10 @@ export function LibraryThreadAssistant({
       }
       if (changed) setHandledStallIds(kept);
     }
-    if (fallbackStalled && !threadBusy(thread)) {
+    if (
+      fallbackStalled &&
+      (thread?.status === "answered" || thread?.status === "failed")
+    ) {
       setFallbackStalled(false);
     }
   }, [all, stalledEntryId, handledStallIds, fallbackStalled, thread]);
@@ -1551,6 +1585,7 @@ export function LibraryThreadAssistant({
     const isStalled = stalledEntryId === e.id;
     const stopped =
       !isStalled &&
+      !(fallbackStalled && !stalledEntryId) &&
       (e.status === "stopped" ||
         (stopping && (e === running || e.status === "queued")));
     const lastStopped = stopped && isLast;
@@ -1615,7 +1650,7 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
-              disabled={isAutoStopping}
+              disabled={stopping || isAutoStopping}
               onClick={() => {
                 setStalledEntryId(null);
                 void send(
@@ -1651,6 +1686,7 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
+              disabled={stopping || isAutoStopping}
               onClick={() =>
                 void send(
                   e.body,
@@ -1674,6 +1710,7 @@ export function LibraryThreadAssistant({
               <button
                 type="button"
                 className="oa-lib-btn oa-lib-push"
+                disabled={stopping || isAutoStopping}
                 onClick={() =>
                   void send(
                     e.body,
@@ -1900,7 +1937,9 @@ export function LibraryThreadAssistant({
                         <button
                           type="button"
                           className="oa-lib-btn oa-lib-push"
-                          disabled={!!m.reconciling || isAutoStopping}
+                          disabled={
+                            !!m.reconciling || stopping || isAutoStopping
+                          }
                           onClick={() =>
                             void send(
                               m.text,
@@ -1930,7 +1969,9 @@ export function LibraryThreadAssistant({
                         <button
                           type="button"
                           className="oa-lib-btn oa-lib-push"
-                          disabled={!!m.reconciling || isAutoStopping}
+                          disabled={
+                            !!m.reconciling || stopping || isAutoStopping
+                          }
                           onClick={() =>
                             void send(
                               m.text,
@@ -1984,7 +2025,7 @@ export function LibraryThreadAssistant({
                   <button
                     type="button"
                     className="oa-lib-btn oa-lib-push"
-                    disabled={isAutoStopping}
+                    disabled={stopping || isAutoStopping}
                     onClick={() => {
                       setFallbackStalled(false);
                       if (lastAsked) {
