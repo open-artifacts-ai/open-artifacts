@@ -310,10 +310,13 @@ it.each(["unset", "dnt", "gpc"] as const)(
       privacy: mode === "unset" ? undefined : mode,
       platform: "macOS",
     });
-    await page.locator(".hero [data-download]").click();
-    await page.locator("#dl-dialog[open]").waitFor();
+    await page.locator(".hero [data-pick]").click();
+    await page.locator(".hero .dl-menu:not([hidden])").waitFor();
     await page.keyboard.press("Escape");
     await page.goto(new URL("/pricing/", site).href);
+    await page.locator("#get [data-download]").click();
+    await page.locator("#dl-dialog[open]").waitFor();
+    await page.keyboard.press("Escape");
     await page.locator("#year-offer").click();
     expect(await page.locator(".pp-rate b").first().innerText()).toBe("$50/yr");
     await page.goto(new URL("/terms/", site).href);
@@ -365,36 +368,64 @@ it("attributes both navs, hero, download, closer and footer links without collec
   await verify();
 });
 
-it("associates chooser selections with the control that opened it", async () => {
+it("attributes Home split downloads and Pricing chooser selections cleanly", async () => {
   const { page, events, verify } = await visit("/", { platform: "macOS" });
-  const expected = [];
-  for (const [selector, placement, id, os] of [
-    [".hero", "hero", "mac-arm64", "macos_arm64"],
-    ["#get", "closer", "mac-x64", "macos_x64"],
-  ]) {
-    await page.locator(`${selector} [data-download] span`).click();
-    await page.locator(`#dl-dialog [data-installer="${id}"] small`).click();
-    await page.keyboard.press("Escape");
-    expected.push(
+  // On Home, hidden-chip Mac defaults to Apple silicon; switching to Intel updates closer too.
+  await page.locator(".hero [data-main] span").click();
+  await page.locator(".hero [data-pick]").click();
+  await page
+    .locator(".hero .dl-menu")
+    .getByRole("menuitemradio", { name: "macOS · Intel" })
+    .click();
+  await page.locator("#get [data-close] span").click();
+  await expect
+    .poll(() => events().slice(1))
+    .toEqual([
       {
         event: "landing_cta_clicked",
         path: "/",
-        props: { placement, cta: "download_desktop" },
-      },
-      {
-        event: "landing_download_dialog_opened",
-        path: "/",
-        props: { placement, os: "other" },
+        props: { placement: "hero", cta: "download_desktop" },
       },
       {
         event: "landing_download_selected",
         path: "/",
-        props: { placement, os },
+        props: { placement: "hero", os: "macos_arm64" },
       },
-    );
-  }
-  await expect.poll(() => events().slice(1)).toEqual(expected);
+      {
+        event: "landing_cta_clicked",
+        path: "/",
+        props: { placement: "closer", cta: "download_desktop" },
+      },
+      {
+        event: "landing_download_selected",
+        path: "/",
+        props: { placement: "closer", os: "macos_x64" },
+      },
+    ]);
   await verify();
+
+  // On Pricing, the untouched chooser dialog still tracks dialog open + selection.
+  const pricing = await visit("/pricing/", { platform: "macOS" });
+  await pricing.page.locator("#get [data-download] span").click();
+  await pricing.page
+    .locator('#dl-dialog [data-installer="mac-x64"] small')
+    .click();
+  await pricing.page.keyboard.press("Escape");
+  await expect
+    .poll(() => pricing.events().slice(1))
+    .toEqual([
+      {
+        event: "landing_download_dialog_opened",
+        path: "/pricing/",
+        props: { placement: "closer", os: "other" },
+      },
+      {
+        event: "landing_download_selected",
+        path: "/pricing/",
+        props: { placement: "closer", os: "macos_x64" },
+      },
+    ]);
+  await pricing.verify();
 });
 
 it.each([

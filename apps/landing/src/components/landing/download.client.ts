@@ -1,5 +1,20 @@
+import type { InstallerId } from "@oa/shared/desktop-release";
 import { desktopPlatform, isMac } from "../../lib/desktop-platform";
+import { device, icon } from "../../lib/download-icons";
+import {
+  chipHint,
+  computerNames,
+  type DetectedComputer,
+} from "../../lib/download-view";
+import { resolveHeroDownload } from "../../lib/hero-download-view";
 import type { LandingDownloads } from "../../lib/landing";
+
+function isMobileBrowser() {
+  return (
+    /iPhone|iPad|Android/i.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+  );
+}
 
 function prepareChooser(installers: LandingDownloads, preview: string[]) {
   const dialog = document.querySelector<HTMLDialogElement>("#dl-dialog");
@@ -24,25 +39,26 @@ function prepareChooser(installers: LandingDownloads, preview: string[]) {
   return dialog;
 }
 
-async function offerDownload() {
-  const links = document.querySelectorAll<HTMLAnchorElement>("[data-download]");
-  const installers: LandingDownloads = JSON.parse(
-    document.body.dataset.installers ?? "{}",
+/**
+ * Legacy download behavior preserved for surfaces not yet drawn by Design:
+ * - /pricing/ bottom section
+ * - Home page when ONBOARDING_DESKTOP_FIRST=1
+ */
+async function offerLegacyDownload(
+  installers: LandingDownloads,
+  preview: string[],
+  desktopFirst: boolean,
+) {
+  const links = document.querySelectorAll<HTMLAnchorElement>(
+    "[data-download][data-phone]",
   );
   if (!Object.keys(installers).length) {
     for (const link of links) link.hidden = true;
     return;
   }
   for (const link of links) link.hidden = false;
-  if (
-    /iPhone|iPad|Android/i.test(navigator.userAgent) ||
-    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
-  ) {
-    return;
-  }
-  const preview: string[] = JSON.parse(
-    document.body.dataset.previewInstallers ?? "[]",
-  );
+  if (isMobileBrowser()) return;
+
   const platform = await desktopPlatform(navigator);
   const url = platform && installers[platform];
   // MacIntel is also reported on Apple silicon. Ask instead of guessing.
@@ -58,7 +74,6 @@ async function offerDownload() {
   const closerBrowser =
     document.querySelector<HTMLAnchorElement>("#get [data-signup]");
 
-  const desktopFirst = document.body.dataset.desktopFirst === "1";
   const isWindows = platform === "win-x64";
   const isPreview = platform
     ? preview.includes(platform)
@@ -107,6 +122,250 @@ async function offerDownload() {
   } else {
     demo?.classList.replace("btn-white", "btn-glass");
     if (browser) browser.hidden = true;
+  }
+}
+
+/**
+ * Home page split download button + architecture menu + closer CTA
+ * (design of record U4ZEWQENDoKtB8th v1).
+ */
+async function offerHomeDownload(
+  split: HTMLElement,
+  installers: LandingDownloads,
+  preview: string[],
+) {
+  const phoneLinks =
+    document.querySelectorAll<HTMLAnchorElement>("[data-phone]");
+  if (!Object.keys(installers).length) {
+    for (const link of phoneLinks) link.hidden = true;
+    return;
+  }
+  for (const link of phoneLinks) link.hidden = false;
+  if (isMobileBrowser()) return;
+
+  const platform = await desktopPlatform(navigator);
+  const detected: DetectedComputer =
+    platform ?? (isMac(navigator) ? "mac" : "unknown");
+  const initialView = resolveHeroDownload(installers, preview, detected, "");
+  if (!initialView.active) return;
+
+  const pickBtn = split.querySelector<HTMLButtonElement>("[data-pick]");
+  const chipEl = split.querySelector<HTMLElement>("[data-chip]");
+  const menu = split.querySelector<HTMLElement>(".dl-menu");
+  const mainLinks = document.querySelectorAll<HTMLAnchorElement>("[data-main]");
+  const closeLink = document.querySelector<HTMLAnchorElement>("[data-close]");
+  const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");
+  const browser = document.querySelector<HTMLElement>("[data-browser]");
+  const closerBrowser =
+    document.querySelector<HTMLAnchorElement>("#get [data-signup]");
+  const heroNote = document.querySelector<HTMLElement>(".hero [data-note]");
+  const closerNote = document.querySelector<HTMLElement>("#get [data-note]");
+
+  if (!pickBtn || !chipEl || !menu) return;
+
+  let choice: InstallerId | "" = "";
+
+  // Populate menu once with only installers available in this release.
+  menu.replaceChildren();
+  for (const id of initialView.available) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", "menuitemradio");
+    item.tabIndex = -1;
+    item.dataset.k = id;
+    item.innerHTML = `${device(id)}<span>${computerNames[id]}</span>${icon("yes")}`;
+    menu.append(item);
+  }
+  const hint = document.createElement("p");
+  hint.textContent = chipHint;
+  menu.append(hint);
+  const allLink = document.createElement("a");
+  allLink.setAttribute("role", "menuitem");
+  allLink.tabIndex = -1;
+  allLink.href = "/download/";
+  allLink.dataset.all = "";
+  allLink.textContent = "All downloads and checksums";
+  menu.append(allLink);
+
+  function closeMenu(returnFocus = false) {
+    if (!menu || !pickBtn || menu.hidden) return;
+    menu.hidden = true;
+    pickBtn.setAttribute("aria-expanded", "false");
+    if (returnFocus) pickBtn.focus({ preventScroll: true });
+  }
+
+  function openMenu() {
+    if (!menu || !pickBtn) return;
+    menu.hidden = false;
+    pickBtn.setAttribute("aria-expanded", "true");
+    const target =
+      menu.querySelector<HTMLElement>('[aria-checked="true"]') ??
+      menu.querySelector<HTMLElement>("button, a");
+    target?.focus({ preventScroll: true });
+  }
+
+  function renderNote(
+    el: HTMLElement | null,
+    view: Extract<ReturnType<typeof resolveHeroDownload>, { active: true }>,
+    isHero: boolean,
+  ) {
+    if (!el) return;
+    el.replaceChildren();
+    if (isHero) {
+      if (view.unsigned) {
+        const help = document.createElement("a");
+        help.href = view.helpHref;
+        help.dataset.help = "";
+        help.textContent = "Unsigned preview";
+        el.append(help, `. ${view.unsignedGuidance}`);
+      }
+      if (view.showIntelLink) {
+        if (el.childNodes.length) el.append(" ");
+        const intel = document.createElement("button");
+        intel.type = "button";
+        intel.dataset.intel = "";
+        intel.textContent = "Intel Mac? Get that version";
+        el.append(intel);
+      }
+      if (!el.childNodes.length) {
+        el.textContent = view.heroDefaultNote;
+      }
+      return;
+    }
+
+    if (view.unsigned) {
+      const help = document.createElement("a");
+      help.href = view.helpHref;
+      help.dataset.help = "";
+      help.textContent = "Unsigned preview";
+      el.append(help, " · ");
+    }
+    const other = document.createElement("a");
+    other.href = "/download/";
+    other.dataset.all = "";
+    other.textContent = "Other computers";
+    el.append(`${view.closerChip} · `, other);
+  }
+
+  function draw() {
+    const view = resolveHeroDownload(installers, preview, detected, choice);
+    if (!view.active || !pickBtn || !chipEl || !menu) return;
+
+    for (const link of mainLinks) {
+      link.href = view.href;
+      link.dataset.installer = view.selected;
+      const label = link.querySelector<HTMLElement>("[data-label]");
+      if (label) label.textContent = view.buttonLabel;
+    }
+    chipEl.textContent = view.chipLabel;
+    pickBtn.setAttribute("aria-label", view.pickerAriaLabel);
+    for (const item of menu.querySelectorAll<HTMLButtonElement>("[data-k]")) {
+      item.setAttribute(
+        "aria-checked",
+        String(item.dataset.k === view.selected),
+      );
+    }
+    renderNote(heroNote, view, true);
+    renderNote(closerNote, view, false);
+  }
+
+  // Activate desktop UI.
+  split.hidden = false;
+  if (closeLink) closeLink.hidden = false;
+  for (const link of phoneLinks) link.hidden = true;
+  if (browser) browser.hidden = true;
+  demo?.classList.replace("btn-white", "btn-glass");
+  closerBrowser?.classList.replace("btn-white", "btn-glass");
+
+  pickBtn.addEventListener("click", () => {
+    if (menu.hidden) openMenu();
+    else closeMenu(false);
+  });
+  pickBtn.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      openMenu();
+    }
+  });
+  menu.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const item = event.target.closest<HTMLButtonElement>("button[data-k]");
+    if (item?.dataset.k) {
+      choice = item.dataset.k as InstallerId;
+      draw();
+      closeMenu(true);
+      return;
+    }
+    if (event.target.closest("a[data-all]")) {
+      closeMenu(false);
+    }
+  });
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      closeMenu(false);
+      return;
+    }
+    const items = [...menu.querySelectorAll<HTMLElement>("button, a")];
+    if (!items.length) return;
+    const idx = items.indexOf(document.activeElement as HTMLElement);
+    const next: Record<string, number> = {
+      ArrowDown: (idx + 1) % items.length,
+      ArrowUp: (idx - 1 + items.length) % items.length,
+      Home: 0,
+      End: items.length - 1,
+    };
+    const target = next[event.key];
+    if (target !== undefined) {
+      event.preventDefault();
+      items[target]?.focus();
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!(event.target instanceof Node) || !split.contains(event.target)) {
+      closeMenu(false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !menu.hidden) {
+      closeMenu(true);
+    }
+  });
+  heroNote?.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const intel = event.target.closest<HTMLButtonElement>("[data-intel]");
+    if (!intel) return;
+    const wasFocused = document.activeElement === intel;
+    choice = "mac-x64";
+    draw();
+    if (wasFocused) {
+      split
+        .querySelector<HTMLElement>("[data-main]")
+        ?.focus({ preventScroll: true });
+    }
+  });
+
+  draw();
+}
+
+async function offerDownload() {
+  const installers: LandingDownloads = JSON.parse(
+    document.body.dataset.installers ?? "{}",
+  );
+  const preview: string[] = JSON.parse(
+    document.body.dataset.previewInstallers ?? "[]",
+  );
+  const desktopFirst = document.body.dataset.desktopFirst === "1";
+  const split = document.querySelector<HTMLElement>("[data-split]");
+
+  if (split && !desktopFirst) {
+    await offerHomeDownload(split, installers, preview);
+  } else {
+    await offerLegacyDownload(installers, preview, desktopFirst);
   }
 }
 

@@ -1,5 +1,5 @@
 import {
-  desktopRelease,
+  type desktopRelease,
   desktopReleaseResult,
   type InstallerId,
   installers,
@@ -68,6 +68,13 @@ export function downloadLinks(release: LandingRelease): LandingDownloads {
   return links;
 }
 
+/** Direct release download URLs for every verified installer (signed or unsigned preview). */
+export function directDownloadLinks(release: LandingRelease): LandingDownloads {
+  const links: LandingDownloads = {};
+  for (const [id, file] of release?.downloads ?? []) links[id] = file.url;
+  return links;
+}
+
 /** Installers that need the unsigned first-open guidance before download. */
 export function previewInstallers(release: LandingRelease): InstallerId[] {
   return [...(release?.downloads ?? [])]
@@ -129,6 +136,10 @@ export async function landingRelease(
 
 export async function landingDownloads(): Promise<LandingDownloads> {
   return downloadLinks(await landingRelease());
+}
+
+export async function landingDirectDownloads(): Promise<LandingDownloads> {
+  return directDownloadLinks(await landingRelease());
 }
 
 export async function landingPreviewInstallers(): Promise<InstallerId[]> {
