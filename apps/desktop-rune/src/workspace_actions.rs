@@ -4,6 +4,7 @@ use std::path::Path;
 
 use rune::{FileDialogOptions, FileDialogResult, Tx};
 
+use crate::credentials::SessionSecret;
 use crate::folder_sync::{FOLDER_UNAVAILABLE, FolderSyncEngine, SyncState, UPLOAD_UNAVAILABLE};
 use crate::instances::{InstanceConnectionStatus, now_millis};
 use crate::state::{
@@ -88,8 +89,21 @@ impl AppState {
                 }
             }
             FolderDone::Sync(done) => {
-                if let Err(error) = self.folder_sync.finish_sync(*done, now_millis()) {
+                let id = done.folder_id.clone();
+                let reach = done.reach();
+                let quiet = self.folder_sync.is_quiet(&id);
+                // A failed poll shows on its folder only, not as a banner every interval.
+                if let Err(error) = self.folder_sync.finish_sync(*done, now_millis())
+                    && !quiet
+                {
                     self.folder_error = Some(error);
+                }
+                let again = self.folder_sync.take_again(&id);
+                if let Some(poller) = &self.folder_poller {
+                    poller.finished(&id, reach);
+                    if again {
+                        poller.nudge(&id);
+                    }
                 }
             }
         }
@@ -194,12 +208,25 @@ impl AppState {
         if let Some(watcher) = &self.folder_watcher {
             watcher.watch(self.watched_folders());
         }
+        if let Some(poller) = &self.folder_poller {
+            let watched = self.watched_folders();
+            poller.set(
+                self.folder_sync
+                    .records()
+                    .filter(|r| watched.iter().any(|(id, _)| *id == r.folder_id))
+                    .map(|r| (r.folder_id.clone(), r.instance_origin.clone()))
+                    .collect(),
+            );
+        }
     }
 
     /// The watcher saw a change under a folder's root.
     pub fn folder_changed_on_disk(&mut self, folder_id: &str) {
         if self.watched_folders().iter().any(|(id, _)| id == folder_id) {
             self.rescan_folder(folder_id);
+            if let Some(poller) = &self.folder_poller {
+                poller.nudge(folder_id);
+            }
         }
     }
 
@@ -233,29 +260,55 @@ impl AppState {
         }
     }
 
-    pub fn sync_folder_now(&mut self, folder_id: &str) {
-        self.folder_error = None;
-        let connected = self.folders.iter().any(|f| {
+    fn signed_in(&self, folder_id: &str) -> bool {
+        self.folders.iter().any(|f| {
             f.folder_id == folder_id
                 && self
                     .registry
                     .get_by_id(&f.instance_id)
                     .is_some_and(|i| i.status == InstanceConnectionStatus::Connected)
-        });
-        if !connected {
+        })
+    }
+
+    fn folder_token(&self, folder_id: &str) -> Option<SessionSecret> {
+        let folder = self.folders.iter().find(|f| f.folder_id == folder_id)?;
+        self.credentials
+            .read_session_token(&folder.instance_id)
+            .ok()
+            .flatten()
+    }
+
+    /// The background poll came due: pull, then push what is pending.
+    pub fn poll_folder(&mut self, folder_id: &str) {
+        // Never on the UI thread.
+        if self.folder_worker.is_none()
+            || !self.signed_in(folder_id)
+            || !self.watched_folders().iter().any(|(id, _)| id == folder_id)
+            || self.folder_sync.sync_again_after(folder_id)
+        {
+            return;
+        }
+        let token = self.folder_token(folder_id);
+        if let Ok(job) = self.folder_sync.begin_background_sync(folder_id, token) {
+            self.refresh_folder_views();
+            self.run_folder_job(FolderJob::Sync(Box::new(job)), None);
+        }
+    }
+
+    pub fn sync_folder_now(&mut self, folder_id: &str) {
+        self.folder_error = None;
+        if !self.signed_in(folder_id) {
             self.folder_error = Some("Sign in to this instance to upload edits".into());
             return;
         }
-        let token = self
-            .folders
-            .iter()
-            .find(|f| f.folder_id == folder_id)
-            .and_then(|f| {
-                self.credentials
-                    .read_session_token(&f.instance_id)
-                    .ok()
-                    .flatten()
-            });
+        if let Some(poller) = &self.folder_poller {
+            poller.reset(folder_id);
+        }
+        if self.folder_sync.promote(folder_id) {
+            self.refresh_folder_views();
+            return;
+        }
+        let token = self.folder_token(folder_id);
         match self.folder_sync.begin_sync(folder_id, token) {
             Ok(job) => {
                 self.refresh_folder_views();
@@ -306,6 +359,9 @@ impl AppState {
                 if let Ok(Some(path)) = picked {
                     s.folder_error = s.folder_sync.relocate(&id, &path).err();
                     s.rescan_folder(&id);
+                    if let Some(poller) = &s.folder_poller {
+                        poller.nudge(&id);
+                    }
                 }
             },
         );
@@ -459,7 +515,8 @@ impl AppState {
                 } else {
                     "synced"
                 };
-                let ids: Vec<&str> = self
+                // A multi-file page has several files and one id.
+                let ids: std::collections::BTreeSet<&str> = self
                     .folder_sync
                     .records()
                     .filter(|r| r.folder_id == f.folder_id)

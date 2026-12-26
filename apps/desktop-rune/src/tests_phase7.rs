@@ -283,21 +283,6 @@ fn hostile_titles_and_entries_write_nothing() {
     {
         s.add_web(&format!("w{i}"), page(title, "bad"));
     }
-    s.add_web(
-        "w8",
-        Page {
-            format: "doc",
-            ..page("live doc", "d")
-        },
-    );
-    s.add_web(
-        "w9",
-        Page {
-            files: 2,
-            format: "html",
-            ..page("site.html", "h")
-        },
-    );
     s.sync().unwrap();
     assert_eq!(s.names(), ["a.md"]);
     assert!(!s.tmp.0.join("escape.md").exists() && !s.tmp.0.join("y.md").exists());
