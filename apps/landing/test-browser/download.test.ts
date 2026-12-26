@@ -614,6 +614,41 @@ describe("homepage entry", () => {
     await page.close();
   });
 
+  it("closes the open dropdown menu when clicking the Download half of the split button", async () => {
+    const page = await open("unsigned", "mac-arm64");
+    await page.goto(`${sites.unsigned.base}/`);
+    const downloaded: string[] = [];
+    await page.route("**/releases/download/**", async (route) => {
+      downloaded.push(route.request().url());
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition":
+            'attachment; filename="Open-Artifacts-1.2.3-mac-arm64.dmg"',
+        },
+        body: "dmg",
+      });
+    });
+
+    const pick = page.locator(".hero [data-pick]");
+    const menu = page.locator(".hero .dl-menu");
+    const main = page.locator(".hero [data-main]");
+
+    await pick.click();
+    expect(await menu.isVisible()).toBe(true);
+    expect(await pick.getAttribute("aria-expanded")).toBe("true");
+
+    const downloadPromise = page.waitForEvent("download");
+    await main.click();
+    const dl = await downloadPromise;
+    expect(dl.suggestedFilename()).toBe("Open-Artifacts-1.2.3-mac-arm64.dmg");
+    expect(downloaded).toEqual([file("mac-arm64.dmg")]);
+    expect(await menu.isHidden()).toBe(true);
+    expect(await pick.getAttribute("aria-expanded")).toBe("false");
+    await page.close();
+  });
+
   it("hides unsigned warning automatically when all installers are signed", async () => {
     const page = await open("signed", "mac-arm64");
     await page.goto(`${sites.signed.base}/`);

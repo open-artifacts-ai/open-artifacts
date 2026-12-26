@@ -325,8 +325,14 @@ async function offerHomeDownload(
       items[target]?.focus();
     }
   });
+  for (const link of mainLinks) {
+    link.addEventListener("click", () => closeMenu(false));
+  }
   document.addEventListener("pointerdown", (event) => {
-    if (!(event.target instanceof Node) || !split.contains(event.target)) {
+    if (
+      !(event.target instanceof Node) ||
+      (!pickBtn.contains(event.target) && !menu.contains(event.target))
+    ) {
       closeMenu(false);
     }
   });
