@@ -199,6 +199,19 @@ export function stickyTopBarSpec() {
           }
           await shot("deep-scrolled");
 
+          if (!phone) {
+            await bar(page).getByRole("button", { name: "Select" }).click();
+            await page.getByRole("checkbox").nth(8).check();
+            await expect(header(page)).toHaveAttribute(
+              "data-sticky",
+              "selecting",
+            );
+            await expect(
+              header(page).getByRole("button", { name: "Archive" }),
+            ).toBeInViewport();
+            await shot("folder-selecting");
+          }
+
           // Every other page keeps today's header.
           await page.goto("/archived");
           await expect(header(page)).toHaveAttribute("data-sticky", "top");
