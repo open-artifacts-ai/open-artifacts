@@ -214,8 +214,8 @@ async function librarySlice<T extends Row>(
       text,
       (ids) => rows(null, 0, ids.length, matchedPagesSql(ids)),
       {
-        localMatches: (vector, adapter) =>
-          localMatches(env, rows, vector, adapter),
+        localMatches: (vector, adapter, shouldAbort) =>
+          localMatches(env, rows, vector, adapter, shouldAbort),
       },
     ),
     rows(m, 0, LIBRARY_WINDOW),

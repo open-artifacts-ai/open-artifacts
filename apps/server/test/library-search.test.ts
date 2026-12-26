@@ -7,6 +7,7 @@ import { createPat } from "../src/auth/pat.js";
 import { revokeSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import { softDelete } from "../src/services/artifacts.js";
+import { LIBRARY_DEADLINE_MS } from "../src/services/library-search.js";
 import { search } from "../src/services/search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { api, deferred, login } from "./helpers.js";
@@ -122,6 +123,59 @@ describe("flag on", () => {
     expect(on).toEqual(await searchPage(E, owner, q, extra));
     expect(ai.calls).toHaveLength(calls);
     expect(index.queries).toEqual([]);
+  });
+  it("falls back to description then title for semantic-only hits with empty body", async () => {
+    const lib = library();
+    const withDesc = await page(owner, {
+      title: "Sunday Dish",
+      description: "saffron saffron family recipe",
+      content: "   ",
+    });
+    const titleOnly = await page(owner, {
+      title: "Saffron Notes",
+      content: "",
+    });
+    await indexLibrary(lib.e);
+    const found = await searchPage(lib.e, owner, QUERY);
+    const byId = new Map(found.items.map((i) => [i.id, i]));
+    expect(byId.get(withDesc)).toMatchObject({
+      matchKind: "semantic",
+      snippet: "saffron saffron family recipe",
+    });
+    expect(byId.get(titleOnly)).toMatchObject({
+      matchKind: "semantic",
+      snippet: "Saffron Notes",
+    });
+  });
+
+  it("indexes and searches semantically with only env.AI bound (no RECALL_INDEX)", async () => {
+    const lib = library();
+    const aiOnly = { ...lib.e, RECALL_INDEX: undefined } as Env;
+    const recipe = await page(owner, RECIPE);
+    await indexLibrary(aiOnly);
+    expect(await vectorsOf(recipe)).toHaveLength(1);
+    const found = await searchPage(aiOnly, owner, QUERY);
+    expect(ids(found)).toEqual([recipe]);
+    expect(found.items[0]).toMatchObject({ matchKind: "semantic" });
+  });
+
+  it("completes semantic search under real-world 500 ms latency instead of timing out at 350 ms", async () => {
+    const { e, ai, recipe } = await indexed();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const running = search(e, callerOf(owner.member), QUERY);
+    await entered.promise;
+    vi.advanceTimersByTime(500);
+    await E.DB.prepare("select 1").run();
+    release.resolve();
+    const found = await running;
+    expect(ids(found)).toEqual([recipe]);
+    expect(found.items[0]).toMatchObject({ matchKind: "semantic" });
   });
 });
 
@@ -384,7 +438,7 @@ describe("access", () => {
 describe("falling back to keywords", () => {
   const words = "saffron paella";
   it.each(["resolve", "reject"] as const)(
-    "answers at 350 ms without unhandled rejection when the late call %ss",
+    "answers at LIBRARY_DEADLINE_MS without unhandled rejection when the late call %ss",
     async (settle) => {
       const { e, ai, index, recipe } = await indexed();
       const entered = deferred<void>();
@@ -405,7 +459,7 @@ describe("falling back to keywords", () => {
         return r;
       });
       await entered.promise;
-      vi.advanceTimersByTime(349);
+      vi.advanceTimersByTime(LIBRARY_DEADLINE_MS - 1);
       await E.DB.prepare("select 1").run();
       expect(done).toBe(false);
       vi.advanceTimersByTime(1);

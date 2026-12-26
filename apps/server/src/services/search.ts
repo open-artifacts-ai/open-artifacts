@@ -565,7 +565,7 @@ const HIT = new RegExp(
 export function pickSnippet(body: string, desc: string, title: string): string {
   for (const s of [body, desc, title]) if (HIT.test(s)) return s;
   // No real hit: never pass through stray markers.
-  return stripMarks(body || desc || title);
+  return stripMarks(body.trim() || desc.trim() || title.trim());
 }
 
 /**
@@ -864,7 +864,11 @@ export async function search(
     }
     const hit: SearchHit = {
       ...decorated,
-      snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
+      snippet: pickSnippet(
+        r.sb ?? "",
+        r.sd || (m ? (r.a.description ?? "") : ""),
+        r.st || (m ? r.a.title : ""),
+      ),
       ...(kind ? { matchKind: kind } : {}),
     };
     copiedPairs.push({ row: r.a, out: hit });

@@ -2,11 +2,7 @@ import { SEMANTIC_LIBRARY_FLAG } from "@oa/shared";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
-import {
-  isAllowanceError,
-  nextMidnightUtc,
-  recallBound,
-} from "./user-word-recall.js";
+import { isAllowanceError, nextMidnightUtc } from "./user-word-recall.js";
 
 /**
  * Library search by meaning (#5705), next to the keyword list: what one page
@@ -21,7 +17,7 @@ import {
 export const LIBRARY_SOURCE = "lib";
 export const LIBRARY_VECTOR_PREFIX = "l:";
 /** The meaning list has this long before the keyword list stands alone. */
-export const LIBRARY_DEADLINE_MS = 350;
+export const LIBRARY_DEADLINE_MS = 2000;
 /** Results fused from each list. */
 export const LIBRARY_WINDOW = 100;
 /** The Library's encoder; Memory recall has its own (user-word-recall.ts). */
@@ -189,12 +185,18 @@ export async function librarySearchEnabled(
     env,
     flagUserOf({ kind: "anonymous" }),
     undefined,
-    fresh ? { allowStale: false } : undefined,
+    {
+      ...(fresh ? { allowStale: false } : {}),
+      only: [SEMANTIC_LIBRARY_FLAG],
+    },
   );
   return flags[SEMANTIC_LIBRARY_FLAG] === true;
 }
 
-export const libraryBound = recallBound;
+/** True when the Workers AI binding exists (Library vectors are stored locally in DB). */
+export function libraryBound(env: Env): boolean {
+  return Boolean(env.AI);
+}
 
 // ------------------------------------------------------------------ queries
 

@@ -105,6 +105,7 @@ type SourceRow = VersionFormatStorage & {
   /** Of the page's owner; null: no such person. */
   owner: "live" | "erasing" | "erased" | null;
   removing: number;
+  hasVector: number;
 };
 type Ready = SourceRow & { summary: string; newHash: string };
 
@@ -148,7 +149,8 @@ async function claimDue(
             (select case when u.erased_at is not null then 'erased'
                 when u.erase_claimed_at is not null then 'erasing' else 'live' end
                from users u where u.id=a.owner_id) as owner,
-            (s.active_id is not null and not ${KEPT("s.active_id")}) as removing
+            (s.active_id is not null and not ${KEPT("s.active_id")}) as removing,
+            (s.vector is not null and s.vector_model=?2 and s.vector_dims=?3) as hasVector
        from library_search_state s
        join artifacts a on a.id=s.artifact_id
        left join versions v on v.artifact_id=a.id and v.version=a.current_version
@@ -156,7 +158,11 @@ async function claimDue(
       where s.artifact_id in (select value from json_each(?1))
       order by s.priority, s.artifact_id`,
   )
-    .bind(JSON.stringify(taken.map((r) => r.artifact_id)))
+    .bind(
+      JSON.stringify(taken.map((r) => r.artifact_id)),
+      LIBRARY_MODEL,
+      LIBRARY_DIMENSIONS,
+    )
     .all<SourceRow>();
   return results;
 }
@@ -352,7 +358,12 @@ async function prepare(
           body: row.body ?? "",
         });
         const ready = { ...row, summary, newHash: await summaryHash(summary) };
-        if (row.activeId && row.hash === ready.newHash && !row.removing) {
+        if (
+          row.activeId &&
+          row.hasVector === 1 &&
+          row.hash === ready.newHash &&
+          !row.removing
+        ) {
           same.push(ready);
           return;
         }
@@ -502,7 +513,7 @@ async function requeue(env: Env, vectorIds: string[]) {
     ).bind(ids),
     env.DB.prepare(
       `update library_search_state set active_id=null, projection_hash=null, ${NO_LIBRARY_COPY},
-         source_seq=source_seq+1, due_at=0, priority=1
+         source_seq=source_seq+1, due_at=0, attempts=0, priority=1
        where active_id in (select value from json_each(?1))`,
     ).bind(ids),
   ]);
@@ -518,7 +529,7 @@ async function requeueStale(env: Env): Promise<boolean> {
   const { results } = await env.DB.prepare(
     `select s.active_id as id from library_search_state s
       where s.active_id is not null and ${KEPT("s.active_id")}
-        and (s.vector_model is not ?1 or s.vector_dims is not ?2)
+        and (s.vector is null or s.vector_model is not ?1 or s.vector_dims is not ?2)
       limit ${CHANGED_PAGES}`,
   )
     .bind(LIBRARY_MODEL, LIBRARY_DIMENSIONS)
