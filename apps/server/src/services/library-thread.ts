@@ -369,7 +369,15 @@ export async function settleSend(
   sent: { agent: string; state: string },
 ) {
   await env.DB.prepare(
-    "update assistant_thread_sends set agent = ?, state = ? where user_id = ? and chain_id = ?",
+    `update assistant_thread_sends
+        set agent = ?1,
+            state = case
+              when answered_at is not null
+                or state in ('delivered', 'refused', 'expired')
+              then state
+              else ?2
+            end
+      where user_id = ?3 and chain_id = ?4`,
   )
     .bind(sent.agent, sent.state, userId, chainId)
     .run();
@@ -382,7 +390,12 @@ export async function updateSendState(
   state: string,
 ) {
   await env.DB.prepare(
-    "update assistant_thread_sends set state = ? where user_id = ? and chain_id = ?",
+    `update assistant_thread_sends
+        set state = ?1
+      where user_id = ?2
+        and chain_id = ?3
+        and state not in ('delivered', 'refused', 'expired')
+        and (answered_at is null or ?1 = 'delivered')`,
   )
     .bind(state, userId, chainId)
     .run();

@@ -5695,25 +5695,64 @@ export class BusHub extends DurableObject<Env> {
         OWNER_ORG_ID,
         agentId,
       );
-      if (rowIsLive(direct)) {
-        agentLiveCache.set(agentId, true);
-        return true;
-      }
-      // If `agentId` previously held a role that moved to a live holder, follow it.
-      const movedHolders = all<PresenceRow>(
-        sql,
-        `select ${PRESENCE_COLS}
-           from role_moves mv
-           join roles r on r.org_id = mv.org_id and r.id = mv.role_id
-           join agents a on a.org_id = r.org_id and a.id = r.agent_id
-           join machines m on m.id = a.machine_id and m.org_id = a.org_id
-          where mv.org_id = ? and mv.from_agent_id = ?`,
-        OWNER_ORG_ID,
-        agentId,
-      );
-      const live = movedHolders.some(rowIsLive);
+      const live = rowIsLive(direct);
       agentLiveCache.set(agentId, live);
       return live;
+    };
+
+    /**
+     * Follow a role move only when `fromAgentId` held the matching role in
+     * `targetNs` at `createdAt` (never an unrelated historical role).
+     */
+    const movedRoleLive = (
+      fromAgentId: string,
+      createdAt: number,
+      sendLname: string,
+      receiptLname: string,
+      targetNs: string | null,
+    ): boolean => {
+      const movedHolders = targetNs
+        ? all<PresenceRow>(
+            sql,
+            `select ${PRESENCE_COLS}
+               from role_moves mv
+               join roles r on r.org_id = mv.org_id and r.id = mv.role_id
+               join agents a on a.org_id = r.org_id and a.id = r.agent_id
+               join machines m on m.id = a.machine_id and m.org_id = a.org_id
+              where mv.org_id = ? and mv.from_agent_id = ?
+                and mv.held_from <= ? and ? < mv.at
+                and r.namespace = ?
+                and (r.lname in (?, ?) or mv.from_lname in (?, ?))`,
+            OWNER_ORG_ID,
+            fromAgentId,
+            createdAt,
+            createdAt,
+            targetNs,
+            sendLname,
+            receiptLname,
+            sendLname,
+            receiptLname,
+          )
+        : all<PresenceRow>(
+            sql,
+            `select ${PRESENCE_COLS}
+               from role_moves mv
+               join roles r on r.org_id = mv.org_id and r.id = mv.role_id
+               join agents a on a.org_id = r.org_id and a.id = r.agent_id
+               join machines m on m.id = a.machine_id and m.org_id = a.org_id
+              where mv.org_id = ? and mv.from_agent_id = ?
+                and mv.held_from <= ? and ? < mv.at
+                and (r.lname in (?, ?) or mv.from_lname in (?, ?))`,
+            OWNER_ORG_ID,
+            fromAgentId,
+            createdAt,
+            createdAt,
+            sendLname,
+            receiptLname,
+            sendLname,
+            receiptLname,
+          );
+      return movedHolders.some(rowIsLive);
     };
 
     const targetLive = (name: string, targetNs: string | null): boolean => {
@@ -5723,7 +5762,7 @@ export class BusHub extends DurableObject<Env> {
       const cached = targetLiveCache.get(key);
       if (cached !== undefined) return cached;
 
-      // 1. Role lookup: a live session holding this role (including after a takeover/reconnect).
+      // 1. Role lookup: a live session holding this role (scoped to targetNs when known).
       const roleHolders = targetNs
         ? all<PresenceRow>(
             sql,
@@ -5751,7 +5790,7 @@ export class BusHub extends DurableObject<Env> {
         return true;
       }
 
-      // 2. Direct live agent lookup by name (case-insensitive, independent of self-reported status).
+      // 2. Direct live agent lookup by name (scoped to targetNs when known; independent of self-reported status).
       const named = targetNs
         ? all<PresenceRow>(
             sql,
@@ -5759,7 +5798,7 @@ export class BusHub extends DurableObject<Env> {
                from agents a
                join machines m on m.id = a.machine_id and m.org_id = a.org_id
               where a.org_id = ? and lower(a.name) = ? and a.live = 1
-                and (a.namespace = ? or a.global = 1)`,
+                and a.namespace = ?`,
             OWNER_ORG_ID,
             lname,
             targetNs,
@@ -5778,6 +5817,10 @@ export class BusHub extends DurableObject<Env> {
       return live;
     };
 
+    const routeNsByChain = new Map<string, string>();
+    for (const r of this.#assistantRoutes(this.#now()))
+      routeNsByChain.set(r.chainId, r.namespace);
+
     const out: Record<string, AssistantSendState> = {};
     for (const send of sends.slice(0, 50)) {
       if (!send || typeof send.chainId !== "string" || !send.chainId) continue;
@@ -5785,11 +5828,12 @@ export class BusHub extends DurableObject<Env> {
         state: string;
         toAgent: string;
         toName: string;
+        createdAt: number;
         targetNs: string | null;
       }>(
         sql,
         `select r.state, r.to_agent as toAgent, r.to_name as toName,
-                ta.namespace as targetNs
+                r.created_at as createdAt, ta.namespace as targetNs
            from receipts r
            left join agents ta on ta.org_id = r.org_id and ta.id = r.to_agent
           where r.id = ? and r.org_id = ?`,
@@ -5805,16 +5849,30 @@ export class BusHub extends DurableObject<Env> {
           out[send.chainId] = receipt.state;
           continue;
         }
+        const targetNs =
+          receipt.targetNs ?? routeNsByChain.get(send.chainId) ?? null;
+        const sendLname = send.agent.trim().toLowerCase();
+        const receiptLname = receipt.toName.trim().toLowerCase();
         const live =
           agentIdLive(receipt.toAgent) ||
-          targetLive(send.agent, receipt.targetNs) ||
-          (receipt.toName.toLowerCase() !== send.agent.toLowerCase() &&
-            targetLive(receipt.toName, receipt.targetNs));
+          movedRoleLive(
+            receipt.toAgent,
+            receipt.createdAt,
+            sendLname,
+            receiptLname,
+            targetNs,
+          ) ||
+          targetLive(send.agent, targetNs) ||
+          (receiptLname !== sendLname && targetLive(receipt.toName, targetNs));
         out[send.chainId] = live ? "pending" : "queued";
         continue;
       }
-      // No receipt row found (e.g. purged or legacy): check current live presence.
-      out[send.chainId] = targetLive(send.agent, null) ? "pending" : "queued";
+      // No receipt row found (e.g. purged or legacy): check current live presence
+      // (scoped to route namespace when known, else across namespaces).
+      const routeNs = routeNsByChain.get(send.chainId) ?? null;
+      out[send.chainId] = targetLive(send.agent, routeNs)
+        ? "pending"
+        : "queued";
     }
     return out;
   }

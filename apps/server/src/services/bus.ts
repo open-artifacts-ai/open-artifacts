@@ -671,35 +671,51 @@ async function hubSnapshot(
   }
 }
 
+const ASSISTANT_SEND_STATES_BATCH = 50;
+
+export type AssistantSendStatesResult =
+  | { kind: "ok"; states: Record<string, AssistantSendState> }
+  | { kind: "offline" }
+  | { kind: "unavailable"; states: Record<string, AssistantSendState> };
+
 /**
  * #6024: reconciles unresolved Library @Assistant bus sends against the
- * member's BusHub (receipt ack state + live agent/role presence). Never creates
- * a DO when the member has no connected machine, and never throws on hub error.
+ * member's BusHub (receipt ack state + live agent/role presence) in bounded
+ * batches of 50. Never creates a DO when the member has no active non-revoked
+ * connected machine, and never throws on hub error.
  */
 export async function assistantSendStates(
   env: Env,
   userId: string,
   sends: readonly { chainId: string; agent: string }[],
-): Promise<Record<string, AssistantSendState> | null> {
+): Promise<AssistantSendStatesResult | null> {
   if (!busOn(env) || sends.length === 0) return null;
-  const seen = await stmt(
+  const active = await stmt(
     env.DB,
-    "select 1 as ok from bus_machines where user_id = ? and last_used_at is not null limit 1",
+    "select 1 as ok from bus_machines where user_id = ? and last_used_at is not null and revoked_at is null limit 1",
   )
     .bind(userId)
     .first<{ ok: number }>();
-  if (!seen) return null;
+  if (!active) return { kind: "offline" };
   const hub = busHub(env, userId);
-  if (!hub) return null;
-  try {
-    return await within(
-      hub.assistantSendStates(userId, sends),
-      BUS_HUB_TIMEOUT_MS,
-    );
-  } catch (e) {
-    logError("bus_assistant_send_states_failed", e);
-    return null;
+  if (!hub) return { kind: "unavailable", states: {} };
+  const states: Record<string, AssistantSendState> = {};
+  let failed = false;
+  for (let i = 0; i < sends.length; i += ASSISTANT_SEND_STATES_BATCH) {
+    const chunk = sends.slice(i, i + ASSISTANT_SEND_STATES_BATCH);
+    try {
+      const part = await within(
+        hub.assistantSendStates(userId, chunk),
+        BUS_HUB_TIMEOUT_MS,
+      );
+      if (part) Object.assign(states, part);
+      else failed = true;
+    } catch (e) {
+      logError("bus_assistant_send_states_failed", e);
+      failed = true;
+    }
   }
+  return failed ? { kind: "unavailable", states } : { kind: "ok", states };
 }
 
 export type BusView = {

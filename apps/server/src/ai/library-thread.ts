@@ -268,25 +268,46 @@ export async function readLibraryThread(
   const rows = hasEarlier ? found.slice(1) : found;
   const loadedSeqs = new Set(rows.map((r) => r.seq));
   const now = Date.now();
-  const unresolvedSends = sent
+  // Prioritize newest unresolved sends first; assistantSendStates reconciles
+  // every chunk of 50 so older rows can never starve newer sends (#6024).
+  const unresolvedRows = sent
     .filter(
       (s) =>
         s.answered_at === null &&
         !TERMINAL_SEND_STATES.has(s.state) &&
         (loadedSeqs.has(s.message_seq) || now - s.created_at < 60 * 60_000),
     )
-    .map((s) => ({ chainId: s.chain_id, agent: s.agent }));
-  const liveStates =
-    unresolvedSends.length > 0
-      ? await assistantSendStates(env, user.id, unresolvedSends)
+    .sort(
+      (a, b) => b.created_at - a.created_at || b.message_seq - a.message_seq,
+    );
+  const unresolvedSet = new Set(unresolvedRows.map((s) => s.chain_id));
+  const liveResult =
+    unresolvedRows.length > 0
+      ? await assistantSendStates(
+          env,
+          user.id,
+          unresolvedRows.map((s) => ({ chainId: s.chain_id, agent: s.agent })),
+        )
       : null;
   const effectiveState = new Map<string, string>();
   const persistTerminal: Promise<void>[] = [];
   for (const s of sent) {
-    const resolved =
-      s.answered_at !== null
-        ? "delivered"
-        : (liveStates?.[s.chain_id] ?? s.state);
+    let resolved: string;
+    if (s.answered_at !== null) {
+      resolved = "delivered";
+    } else if (unresolvedSet.has(s.chain_id) && liveResult !== null) {
+      if (liveResult.kind === "offline") {
+        // Member has zero active non-revoked machines: accurately offline.
+        resolved = "queued";
+      } else {
+        const verified = liveResult.states[s.chain_id];
+        // Never fall back to an unverified stale "queued" away claim when a
+        // hub read failed, timed out, or omitted the send.
+        resolved = verified ?? (s.state === "queued" ? "pending" : s.state);
+      }
+    } else {
+      resolved = s.state;
+    }
     effectiveState.set(s.chain_id, resolved);
     if (TERMINAL_SEND_STATES.has(resolved) && resolved !== s.state) {
       persistTerminal.push(
