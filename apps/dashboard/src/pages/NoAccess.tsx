@@ -1,4 +1,4 @@
-import { AUTH } from "@oa/shared";
+import { AUTH, AUTH_V10_SCREENS_FLAG } from "@oa/shared";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { useAuthProviders } from "../api/auth";
@@ -17,8 +17,14 @@ export function NoAccess() {
   const navigate = useNavigate();
   const providers = useAuthProviders();
   const name = useInstanceName();
-  // #5958: null while `auth.v10_screens` is off, and the page stays as it was.
-  const refused = useRefused(true);
+  // #5958: fail closed when `auth.v10_screens` is off. Authenticated visitors
+  // carry their flags on `/api/v1/me`; signed-out Access visitors probe
+  // `/auth/refused`, which 404s (null) while the flag is off.
+  const v10Probe =
+    me.status === "authed"
+      ? me.me.flags[AUTH_V10_SCREENS_FLAG] === true
+      : me.status !== "loading";
+  const refused = useRefused(v10Probe);
   // Hosted direct mode never lands here: every refusal is /sign-in?error=.
   const direct = providers.data?.mode === "direct";
   // For the footer: unknown until the server says.

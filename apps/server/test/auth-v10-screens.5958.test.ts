@@ -210,6 +210,94 @@ describe("named invite", () => {
     expect((await requestCode(e, { invite: newToken })).status).toBe(202);
   });
 
+  it("rapid retry within the mail cooldown keeps the delivered email link valid", async () => {
+    const mail = mailer();
+    const e = on(mail.env);
+    const { email, id, invitedAt, inviter } = await invited(e);
+    expect(mail.sent).toHaveLength(1);
+    const mailedToken = new URL(
+      mail.sent[0]?.html.match(
+        /https:\/\/[^"]+\/sign-in\?invite=[^"&]+/,
+      )?.[0] ?? "",
+    ).searchParams.get("invite") as string;
+    expect(mailedToken).toBeTruthy();
+
+    // Immediate second invite is inside the 10-minute cooldown: no second email
+    // is sent and invited_at stays put so the mailed URL remains active.
+    const retry = await inviteMember(e, inviter as never, {
+      email,
+      role: "member",
+    });
+    expect(retry.emailed).toBe(false);
+    expect(mail.sent).toHaveLength(1);
+    const row = await env.DB.prepare(
+      "select invited_at as invitedAt from users where id = ?",
+    )
+      .bind(id)
+      .first<{ invitedAt: number }>();
+    expect(row?.invitedAt).toBe(invitedAt);
+    const res = await info(e, mailedToken);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      status: "active",
+      inviter: "Maya Chen",
+    });
+  });
+
+  it("overlapping re-invites at a fixed clock advance monotonically and never invalidate the mailed link", async () => {
+    const mail = mailer();
+    const e = on(mail.env);
+    const fixedNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(fixedNow);
+    const { email, id, inviter } = await invited(e);
+
+    // Age past cooldown (lapsed), then fire two overlapping re-invites at the exact same clock.
+    const oldAt = fixedNow - 31 * DAY;
+    await env.DB.prepare("update users set invited_at = ? where id = ?")
+      .bind(oldAt, id)
+      .run();
+    const oldToken = await signInviteLink(e, id, oldAt);
+
+    await Promise.all([
+      inviteMember(e, inviter as never, { email, role: "member" }),
+      inviteMember(e, inviter as never, { email, role: "member" }),
+    ]);
+
+    const row = await env.DB.prepare(
+      "select invited_at as invitedAt from users where id = ?",
+    )
+      .bind(id)
+      .first<{ invitedAt: number }>();
+    expect(row?.invitedAt).toBe(fixedNow);
+    expect((await info(e, oldToken)).status).toBe(404);
+
+    // Every link actually mailed by the re-invites resolves as active.
+    const reinviteLinks = mail.sent
+      .slice(1)
+      .map(
+        (m) =>
+          new URL(
+            m.html.match(/https:\/\/[^"]+\/sign-in\?invite=[^"&]+/)?.[0] ?? "",
+          ).searchParams.get("invite") as string,
+      );
+    expect(reinviteLinks.length).toBeGreaterThanOrEqual(1);
+    for (const tok of reinviteLinks) {
+      const r = await info(e, tok);
+      expect(r.status).toBe(200);
+      expect(await r.json()).toMatchObject({ status: "active" });
+    }
+
+    // A delayed older clock never moves invited_at backward.
+    vi.spyOn(Date, "now").mockReturnValue(fixedNow - 5_000);
+    await inviteMember(e, inviter as never, { email, role: "member" });
+    const afterDelayed = await env.DB.prepare(
+      "select invited_at as invitedAt from users where id = ?",
+    )
+      .bind(id)
+      .first<{ invitedAt: number }>();
+    expect(afterDelayed?.invitedAt).toBe(fixedNow);
+  });
+
   it("a code by invite goes to the invited address only", async () => {
     const mail = mailer();
     const e = on(mail.env);

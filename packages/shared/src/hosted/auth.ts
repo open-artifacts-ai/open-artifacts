@@ -147,7 +147,9 @@ export const InviteInfoSchema = z.discriminatedUnion("status", [
 export type InviteInfo = z.infer<typeof InviteInfoSchema>;
 
 /** AUTH.refused (#5958): the account this browser was just refused, if known. */
-export const RefusedAccountSchema = z.object({ email: z.string().optional() });
+export const RefusedAccountSchema = z.strictObject({
+  email: z.string().optional(),
+});
 export type RefusedAccount = z.infer<typeof RefusedAccountSchema>;
 
 export const CodeRequestedSchema = z.object({

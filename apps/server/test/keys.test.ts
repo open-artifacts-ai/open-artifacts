@@ -47,6 +47,8 @@ describe("deriveKey", () => {
       "oa:login-codes",
       "oa:code-email",
       "oa:glink-cookie",
+      "oa:invite-link",
+      "oa:refused-account",
       "oa:audit-cursor",
       "oa:confirm-token",
       "oa:folder-merge-undo",

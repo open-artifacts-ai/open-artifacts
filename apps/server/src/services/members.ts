@@ -401,18 +401,22 @@ export async function inviteMemberOutcome(
   // A re-invite (#2520): an invited, never-signed-in active row gets a fresh
   // invited_at and its own invite.create row (the existing role, as a first
   // invite records it); the audit commits with the update, only when it hit.
+  // Atomic against the current row so concurrent/delayed writes never reuse an
+  // issuance or move invited_at backward. Within the 10-minute email cooldown,
+  // keep invited_at unchanged so a throttled duplicate never invalidates the
+  // only emailed link (#5958).
   const prior = await stmt(
     env.DB,
     "select role, invited_at as invitedAt from users where email = ?1",
   )
     .bind(email)
     .first<{ role: string; invitedAt: number | null }>();
-  const nextInvitedAt = Math.max(Date.now(), (prior?.invitedAt ?? 0) + 1);
+  const now = Date.now();
   const [updated] = await getDb(env).batch([
     getDb(env)
       .update(users)
       .set({
-        invitedAt: nextInvitedAt,
+        invitedAt: sql`case when ${users.invitedAt} is not null and ${now} - ${users.invitedAt} < ${REINVITE_COOLDOWN_MS} then ${users.invitedAt} else max(${now}, coalesce(${users.invitedAt}, 0) + 1) end`,
         ...(input.name ? { displayName: input.name } : {}),
       })
       .where(
@@ -462,13 +466,15 @@ export async function inviteMemberOutcome(
     row = rows[0];
   }
   if (!row) return existingConflict(env, email);
-  // A re-invite mails at most once per address per 10 minutes (the refresh
-  // itself always happens). sendEmail also caps invites per UTC day: the
-  // instance, 5 per recipient and the inviter's own budget.
+  // A re-invite mails at most once per address per 10 minutes; within the
+  // cooldown invited_at stayed put above so the delivered link remains valid.
+  // sendEmail also caps invites per UTC day: the instance, 5 per recipient and
+  // the inviter's own budget.
   const cooledDown =
     !again ||
     prior?.invitedAt == null ||
-    Date.now() - prior.invitedAt >= REINVITE_COOLDOWN_MS;
+    (again.invitedAt !== prior.invitedAt &&
+      now - prior.invitedAt >= REINVITE_COOLDOWN_MS);
   return invited(
     env,
     inviter,
