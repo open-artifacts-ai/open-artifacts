@@ -437,14 +437,15 @@ describe("moving from the former encoder", () => {
       old.push(await page(owner, { ...boats, title: `Old ${i}` }));
     await indexLibrary(lib.e);
     await toLegacy(lib.index, ...old);
-    const today = new Date().toISOString().slice(0, 10);
+    const runAt = Date.now() + 60 * 60_000 + 1;
+    const runDay = new Date(runAt).toISOString().slice(0, 10);
     await E.DB.prepare(
-      "update counters set n=5 where key='lib:embed:bulk' and day=?",
+      "insert into counters(key, n, day) values('lib:embed:bulk', 5, ?) on conflict(key) do update set n=5, day=excluded.day",
     )
-      .bind(today)
+      .bind(runDay)
       .run();
     const edit = await page(owner, RECIPE);
-    await indexLibrary(lib.e, Date.now() + 60 * 60_000 + 1);
+    await indexLibrary(lib.e, runAt);
     expect(await stored(edit)).toMatchObject({ model: MODEL });
     for (const id of old)
       expect(await stateOf(id)).toMatchObject({ active_id: null, attempts: 0 });
