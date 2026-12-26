@@ -37,6 +37,10 @@ export const THREAD_BUSY_MS = 1_000;
 export const THREAD_PENDING_MS = 8_000;
 /** Short freshness window so prefetch -> panel mount reuses one response. */
 const THREAD_STALE_MS = 5_000;
+/** Max wait for POST /messages before aborting into a retryable timeout state (#6025). */
+export const THREAD_SEND_TIMEOUT_MS = 20_000;
+/** Max wait with zero turn progress (syncing/delivered/working) before surfacing a stuck error (#6025). */
+export const THREAD_STALL_TIMEOUT_MS = 65_000;
 
 const lastScopeByClient = new WeakMap<QueryClient, string>();
 
@@ -147,7 +151,7 @@ export function usePrefetchLibraryThread(active = true) {
   }, [eligible, qc, scopeKey]);
 }
 
-export function useLibraryThread(enabled = true) {
+export function useLibraryThread(enabled = true, forceBusy = false) {
   const qc = useQueryClient();
   const me = useMePassiveQuery().data;
   const scope = libraryThreadCacheScope(me);
@@ -181,7 +185,7 @@ export function useLibraryThread(enabled = true) {
     refetchInterval: (q) =>
       isThreadDeniedError(q.state.error)
         ? false
-        : threadBusy(q.state.data)
+        : forceBusy || threadBusy(q.state.data)
           ? THREAD_BUSY_MS
           : q.state.data?.pending.length
             ? THREAD_PENDING_MS
@@ -212,12 +216,16 @@ export const earlierThread = (before: number) => getThread(undefined, before);
 
 const Ok = z.object({ ok: z.boolean() });
 
-export const sendThreadMessage = (input: LibraryThreadSend) =>
+export const sendThreadMessage = (
+  input: LibraryThreadSend,
+  signal?: AbortSignal,
+) =>
   api.send(
     "POST",
     R.assistantThreadMessages,
     input,
     z.object({ id: z.string(), status: z.string() }),
+    signal,
   );
 export const stopThread = () =>
   api.send(

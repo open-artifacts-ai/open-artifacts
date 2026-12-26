@@ -18,7 +18,11 @@ const inFlightRefreshes = new Map<string, Promise<InstanceAuth>>();
  */
 export async function getValidAuthClient(
   instance: InstanceConfig,
-  options: { storage?: StorageLike; fetchFn?: typeof fetch } = {},
+  options: {
+    storage?: StorageLike;
+    fetchFn?: typeof fetch;
+    onAuthResolved?: (auth: InstanceAuth) => void;
+  } = {},
 ): Promise<OaApiClient> {
   if (!instance.auth?.accessToken) {
     throw new Error(
@@ -66,6 +70,7 @@ export async function getValidAuthClient(
     });
   }
 
+  options.onAuthResolved?.(auth);
   return new OaApiClient({
     instanceUrl: instance.url,
     accessToken: auth.accessToken,

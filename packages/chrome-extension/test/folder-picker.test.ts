@@ -180,6 +180,7 @@ function setupFolderPickerEnv(opts?: {
 
   const permissionsRequest = vi.fn(async () => true);
   const permissionsContains = vi.fn(async () => true);
+  const openOptionsPage = vi.fn(async () => {});
 
   vi.stubGlobal("chrome", {
     storage: {
@@ -213,6 +214,10 @@ function setupFolderPickerEnv(opts?: {
     tabs: {
       create: tabsCreate,
     },
+    runtime: {
+      openOptionsPage,
+      getURL: vi.fn((p: string) => `chrome-extension://test/${p}`),
+    },
   });
 
   return {
@@ -222,6 +227,7 @@ function setupFolderPickerEnv(opts?: {
     tabCreated,
     permissionsRequest,
     permissionsContains,
+    openOptionsPage,
     emitStorageChange(changes: Record<string, unknown>, areaName = "local") {
       for (const cb of storageListeners) cb(changes, areaName);
     },
@@ -710,5 +716,420 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
     expect(document.getElementById("instance-info")?.textContent).toContain(
       "Personal",
     );
+  });
+
+  it("shows Open settings on mid-publish 401 (showDirectoryPicker), opens settings on click, and clears after re-sign-in", async () => {
+    const { store, openOptionsPage, emitStorageChange } = setupFolderPickerEnv({
+      uploadsStatus: 401,
+      uploadsBody: {
+        error: "Invalid Bearer oa_pat_expired_secret",
+      },
+    });
+    const dirHandle: DirectoryHandleLike = {
+      kind: "directory",
+      name: "demo-site",
+      async *entries() {
+        yield [
+          "index.html",
+          {
+            kind: "file",
+            name: "index.html",
+            async getFile() {
+              return new File(["<h1>Hi</h1>"], "index.html");
+            },
+          },
+        ];
+      },
+    };
+    window.showDirectoryPicker = vi.fn(
+      async () => dirHandle,
+    ) as unknown as Window["showDirectoryPicker"];
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    const pickBtn = document.getElementById(
+      "pick-folder-btn",
+    ) as HTMLButtonElement;
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const openPageBtn = document.getElementById(
+      "open-page-btn",
+    ) as HTMLButtonElement;
+    const titleInput = document.getElementById(
+      "artifact-title",
+    ) as HTMLInputElement;
+    const progressBar = document.getElementById(
+      "progress-bar",
+    ) as HTMLProgressElement;
+    const status = document.getElementById("status") as HTMLDivElement;
+
+    pickBtn.click();
+
+    await vi.waitFor(() => {
+      expect(openSettingsBtn.hidden).toBe(false);
+    });
+
+    expect(status.hidden).toBe(false);
+    expect(status.dataset.kind).toBe("error");
+    expect(status.className).toBe("msg bad");
+    expect(status.getAttribute("role")).toBe("alert");
+    expect(status.textContent).toBe(
+      "Your session expired. Sign in again to keep saving.",
+    );
+    expect(document.querySelectorAll(".msg:not([hidden])")).toHaveLength(1);
+    expect(openSettingsBtn.textContent).toBe("Open settings");
+    expect(openSettingsBtn.className).toBe("go");
+    expect(pickBtn.hidden).toBe(true);
+    expect(pickBtn.disabled).toBe(true);
+    expect(openPageBtn.hidden).toBe(true);
+    expect(titleInput.disabled).toBe(true);
+    expect(progressBar.hidden).toBe(true);
+    expect(document.body.textContent).not.toContain("oa_pat_expired_secret");
+
+    openSettingsBtn.click();
+    expect(openOptionsPage).toHaveBeenCalledTimes(1);
+
+    // Unrelated workspace edit (without changing the active workspace's token) keeps 401 blocked state
+    store[STORAGE_KEYS.instances] = [
+      {
+        id: "inst_1",
+        label: "HQ",
+        url: "https://hq.open-artifacts.app",
+        auth: { kind: "pat", accessToken: "oa_pat_test" },
+      },
+      {
+        id: "inst_2",
+        label: "Other",
+        url: "https://other.open-artifacts.app",
+      },
+    ];
+    emitStorageChange(
+      { [STORAGE_KEYS.instances]: { newValue: store[STORAGE_KEYS.instances] } },
+      "local",
+    );
+    await flushUi();
+    expect(openSettingsBtn.hidden).toBe(false);
+    expect(status.hidden).toBe(false);
+    expect(status.textContent).toBe(
+      "Your session expired. Sign in again to keep saving.",
+    );
+
+    // Re-signing in updates storage with a fresh token and clears the error + Open settings button
+    store[STORAGE_KEYS.instances] = [
+      {
+        id: "inst_1",
+        label: "HQ",
+        url: "https://hq.open-artifacts.app",
+        auth: { kind: "oauth", accessToken: "oa_fresh_token" },
+      },
+    ];
+    emitStorageChange(
+      { [STORAGE_KEYS.instances]: { newValue: store[STORAGE_KEYS.instances] } },
+      "local",
+    );
+    await flushUi();
+
+    expect(openSettingsBtn.hidden).toBe(true);
+    expect(pickBtn.hidden).toBe(false);
+    expect(pickBtn.disabled).toBe(false);
+    expect(pickBtn.textContent).toBe("Choose folder...");
+    expect(titleInput.disabled).toBe(false);
+    expect(status.hidden).toBe(true);
+  });
+
+  it("shows Open settings on mid-publish 401 in webkitdirectory fallback mode and clears after re-sign-in", async () => {
+    const { store, openOptionsPage, emitStorageChange } = setupFolderPickerEnv({
+      uploadsStatus: 401,
+      uploadsBody: { error: "Token expired" },
+    });
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    const pickBtn = document.getElementById(
+      "pick-folder-btn",
+    ) as HTMLButtonElement;
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const folderInput = document.getElementById(
+      "folder-input",
+    ) as HTMLInputElement;
+    const status = document.getElementById("status") as HTMLDivElement;
+
+    pickBtn.click();
+    Object.defineProperty(folderInput, "files", {
+      value: [makeWebkitFile("site/index.html", "<h1>Hi</h1>")],
+      configurable: true,
+    });
+    folderInput.dispatchEvent(new Event("change"));
+
+    await vi.waitFor(() => {
+      expect(openSettingsBtn.hidden).toBe(false);
+    });
+
+    expect(status.textContent).toBe(
+      "Your session expired. Sign in again to keep saving.",
+    );
+    expect(status.getAttribute("role")).toBe("alert");
+    expect(pickBtn.hidden).toBe(true);
+
+    openSettingsBtn.click();
+    expect(openOptionsPage).toHaveBeenCalledTimes(1);
+
+    store[STORAGE_KEYS.instances] = [
+      {
+        id: "inst_1",
+        label: "HQ",
+        url: "https://hq.open-artifacts.app",
+        auth: { kind: "pat", accessToken: "oa_pat_reauthed" },
+      },
+    ];
+    emitStorageChange(
+      { [STORAGE_KEYS.instances]: { newValue: store[STORAGE_KEYS.instances] } },
+      "local",
+    );
+    await flushUi();
+
+    expect(openSettingsBtn.hidden).toBe(true);
+    expect(pickBtn.hidden).toBe(false);
+    expect(status.hidden).toBe(true);
+  });
+
+  it("restores ready state without blocking fresh credentials when a delayed 401 arrives after mid-upload re-sign-in (showDirectoryPicker)", async () => {
+    const { store, emitStorageChange } = setupFolderPickerEnv({
+      instances: [
+        {
+          id: "inst_1",
+          label: "HQ",
+          url: "https://hq.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_old" },
+        },
+      ],
+      activeInstanceId: "inst_1",
+    });
+
+    let resolveUploadResponse!: (res: Response) => void;
+    let uploadStarted!: () => void;
+    const uploadStartedPromise = new Promise<void>((resolve) => {
+      uploadStarted = resolve;
+    });
+    const baseFetch = globalThis.fetch;
+    let uploadFetchCount = 0;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/uploads")) {
+          uploadFetchCount += 1;
+          uploadStarted();
+          return new Promise<Response>((resolve) => {
+            resolveUploadResponse = resolve;
+          });
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    const dirHandle: DirectoryHandleLike = {
+      kind: "directory",
+      name: "demo-site",
+      async *entries() {
+        yield [
+          "index.html",
+          {
+            kind: "file",
+            name: "index.html",
+            async getFile() {
+              return new File(["<h1>Hi</h1>"], "index.html");
+            },
+          },
+        ];
+      },
+    };
+    window.showDirectoryPicker = vi.fn(
+      async () => dirHandle,
+    ) as unknown as Window["showDirectoryPicker"];
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    const pickBtn = document.getElementById(
+      "pick-folder-btn",
+    ) as HTMLButtonElement;
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const titleInput = document.getElementById(
+      "artifact-title",
+    ) as HTMLInputElement;
+    const progressBar = document.getElementById(
+      "progress-bar",
+    ) as HTMLProgressElement;
+    const status = document.getElementById("status") as HTMLDivElement;
+
+    pickBtn.click();
+    await uploadStartedPromise;
+    expect(progressBar.hidden).toBe(false);
+
+    // User re-signs in with fresh credentials while the old upload request is still in flight
+    store[STORAGE_KEYS.instances] = [
+      {
+        id: "inst_1",
+        label: "HQ",
+        url: "https://hq.open-artifacts.app",
+        auth: { kind: "pat", accessToken: "oa_pat_fresh" },
+      },
+    ];
+    emitStorageChange(
+      { [STORAGE_KEYS.instances]: { newValue: store[STORAGE_KEYS.instances] } },
+      "local",
+    );
+    await flushUi();
+
+    // Delayed 401 arrives for the old token
+    resolveUploadResponse(
+      new Response(JSON.stringify({ error: "Token expired" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(progressBar.hidden).toBe(true);
+      expect(pickBtn.disabled).toBe(false);
+    });
+
+    expect(uploadFetchCount).toBe(1);
+    expect(openSettingsBtn.hidden).toBe(true);
+    expect(pickBtn.hidden).toBe(false);
+    expect(pickBtn.textContent).toBe("Choose folder...");
+    expect(titleInput.disabled).toBe(false);
+    expect(status.hidden).toBe(true);
+
+    // Subsequent storage event must NOT re-block the fresh credentials
+    store[STORAGE_KEYS.instances] = [
+      {
+        id: "inst_1",
+        label: "HQ",
+        url: "https://hq.open-artifacts.app",
+        auth: { kind: "pat", accessToken: "oa_pat_fresh" },
+      },
+      {
+        id: "inst_2",
+        label: "Other",
+        url: "https://other.open-artifacts.app",
+      },
+    ];
+    emitStorageChange(
+      { [STORAGE_KEYS.instances]: { newValue: store[STORAGE_KEYS.instances] } },
+      "local",
+    );
+    await flushUi();
+    expect(openSettingsBtn.hidden).toBe(true);
+    expect(pickBtn.hidden).toBe(false);
+    expect(pickBtn.disabled).toBe(false);
+  });
+
+  it("restores ready state without blocking fresh credentials when a delayed 401 arrives after mid-upload re-sign-in (webkitdirectory)", async () => {
+    const { store, emitStorageChange } = setupFolderPickerEnv({
+      instances: [
+        {
+          id: "inst_1",
+          label: "HQ",
+          url: "https://hq.open-artifacts.app",
+          auth: { kind: "pat", accessToken: "oa_pat_old" },
+        },
+      ],
+      activeInstanceId: "inst_1",
+    });
+
+    let resolveUploadResponse!: (res: Response) => void;
+    let uploadStarted!: () => void;
+    const uploadStartedPromise = new Promise<void>((resolve) => {
+      uploadStarted = resolve;
+    });
+    const baseFetch = globalThis.fetch;
+    let uploadFetchCount = 0;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/uploads")) {
+          uploadFetchCount += 1;
+          uploadStarted();
+          return new Promise<Response>((resolve) => {
+            resolveUploadResponse = resolve;
+          });
+        }
+        return baseFetch(input, init);
+      },
+    );
+
+    await import("../src/folder-picker.ts");
+    await flushUi();
+
+    const pickBtn = document.getElementById(
+      "pick-folder-btn",
+    ) as HTMLButtonElement;
+    const openSettingsBtn = document.getElementById(
+      "open-settings-btn",
+    ) as HTMLButtonElement;
+    const titleInput = document.getElementById(
+      "artifact-title",
+    ) as HTMLInputElement;
+    const progressBar = document.getElementById(
+      "progress-bar",
+    ) as HTMLProgressElement;
+    const folderInput = document.getElementById(
+      "folder-input",
+    ) as HTMLInputElement;
+    const status = document.getElementById("status") as HTMLDivElement;
+
+    pickBtn.click();
+    Object.defineProperty(folderInput, "files", {
+      value: [makeWebkitFile("site/index.html", "<h1>Hi</h1>")],
+      configurable: true,
+    });
+    folderInput.dispatchEvent(new Event("change"));
+    await uploadStartedPromise;
+    expect(progressBar.hidden).toBe(false);
+
+    // User re-signs in with fresh credentials while the old upload request is still in flight
+    store[STORAGE_KEYS.instances] = [
+      {
+        id: "inst_1",
+        label: "HQ",
+        url: "https://hq.open-artifacts.app",
+        auth: { kind: "pat", accessToken: "oa_pat_fresh" },
+      },
+    ];
+    emitStorageChange(
+      { [STORAGE_KEYS.instances]: { newValue: store[STORAGE_KEYS.instances] } },
+      "local",
+    );
+    await flushUi();
+
+    // Delayed 401 arrives for the old token
+    resolveUploadResponse(
+      new Response(JSON.stringify({ error: "Token expired" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(progressBar.hidden).toBe(true);
+      expect(pickBtn.disabled).toBe(false);
+    });
+
+    expect(uploadFetchCount).toBe(1);
+    expect(openSettingsBtn.hidden).toBe(true);
+    expect(pickBtn.hidden).toBe(false);
+    expect(pickBtn.textContent).toBe("Choose folder...");
+    expect(titleInput.disabled).toBe(false);
+    expect(status.hidden).toBe(true);
   });
 });

@@ -1075,7 +1075,7 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
           role: "user",
           body: "Ask Design if final",
           status: "answered",
-          sentTo: [{ name: "Design", state: "pending" }],
+          sentTo: [{ name: "Design", state: "queued" }],
           createdAt: nowIso(),
         },
         {
@@ -1199,6 +1199,136 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
     expect(panel.getByText("Draft replaced by the one below")).toBeTruthy();
     expect(panel.queryByText("Here is a draft.")).toBeNull();
     expect(panel.queryByRole("button", { name: "Make it shorter" })).toBeNull();
+  });
+
+  it.each([
+    ["self-hosted", false],
+    ["hosted", true],
+  ] as const)(
+    "never labels a live agent away on pending, shows away on queued, and clears away -> delivered on reconnect (#6024, %s)",
+    async (_label, hosted) => {
+      let currentState: "pending" | "queued" | "delivered" = "pending";
+      const makeThread = (): LibraryThread => ({
+        status: "answered",
+        entries: [
+          {
+            id: "entryLiveProdAsk1",
+            seq: 1,
+            role: "user",
+            body: "Ask Product about launch readiness",
+            status: "answered",
+            sentTo: [{ name: "Product", state: currentState }],
+            createdAt: nowIso(),
+          },
+          {
+            id: "entryLiveProdRep1",
+            seq: 2,
+            role: "assistant",
+            replyTo: 1,
+            body: "Sent to Product. Their reply will show here.",
+            createdAt: nowIso(),
+          },
+        ],
+        hasEarlier: false,
+        summarized: false,
+        draft: null,
+        steps: [],
+        pending: [{ agent: "Product", sentAt: nowIso() }],
+        unread: false,
+        empty: false,
+      });
+      server.use(
+        http.get("*/api/v1/assistant/thread", () =>
+          HttpResponse.json(makeThread()),
+        ),
+      );
+
+      // 1. Live agent in-flight ("pending"): NEVER renders "Product is away...".
+      renderPanel({ hosted, threadFlag: true });
+      const panel = within(screen.getByRole("dialog"));
+      await panel.findByText("Sent to Product. Their reply will show here.");
+      expect(
+        panel.queryByText("Product is away. They get it when they are back."),
+      ).toBeNull();
+
+      // 2. Truly away agent ("queued"): away banner IS shown accurately.
+      currentState = "queued";
+      await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+      expect(
+        await panel.findByText(
+          "Product is away. They get it when they are back.",
+        ),
+      ).toBeTruthy();
+
+      // 3. Agent reconnects (away -> live "pending"): away banner clears immediately.
+      currentState = "pending";
+      await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+      await waitFor(() =>
+        expect(
+          panel.queryByText("Product is away. They get it when they are back."),
+        ).toBeNull(),
+      );
+
+      // 4. Delivery acked ("delivered"): receipt shown, away banner stays absent.
+      currentState = "delivered";
+      await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+      expect(await panel.findByText("Delivered to Product")).toBeTruthy();
+      expect(
+        panel.queryByText("Product is away. They get it when they are back."),
+      ).toBeNull();
+    },
+  );
+
+  it("never labels a direct-to-agent live message away on pending and clears queued -> delivered (#6024)", async () => {
+    let currentState: "pending" | "queued" | "delivered" = "pending";
+    const makeDirectThread = (): LibraryThread => ({
+      status: "idle",
+      entries: [
+        {
+          id: "entryDirectProd1",
+          seq: 1,
+          role: "user",
+          body: "Status update please",
+          status: "sent",
+          sentTo: [{ name: "Product", state: currentState }],
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: null,
+      steps: [],
+      pending: [{ agent: "Product", sentAt: nowIso() }],
+      unread: false,
+      empty: false,
+    });
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(makeDirectThread()),
+      ),
+    );
+
+    renderPanel({ hosted: true, threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    await panel.findByText("Status update please");
+    expect(
+      panel.queryByText("Product is away. They get it when they are back."),
+    ).toBeNull();
+
+    currentState = "queued";
+    await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+    expect(
+      await panel.findByText(
+        "Product is away. They get it when they are back.",
+      ),
+    ).toBeTruthy();
+
+    currentState = "delivered";
+    await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+    expect(await panel.findByText("Delivered to Product")).toBeTruthy();
+    expect(
+      panel.queryByText("Product is away. They get it when they are back."),
+    ).toBeNull();
   });
 });
 

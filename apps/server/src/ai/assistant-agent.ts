@@ -562,12 +562,14 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       ]);
     }
     // The row a reply is filed under exists before the agent can answer.
+    // Start in "pending" (in-flight) rather than "queued" so a live send never
+    // flashes an away banner before the hub settles its receipt state (#6024).
     if (library)
       await recordSend(this.env, userId, {
         chainId,
         messageSeq: library.messageSeq,
         agent: input.to,
-        state: "queued",
+        state: "pending",
       });
     const clearOrigin = async () => {
       if (library) await dropSend(this.env, userId, chainId);

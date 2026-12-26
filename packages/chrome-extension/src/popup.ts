@@ -638,7 +638,7 @@ async function loadFoldersForInstance(
     }
     if (err instanceof OaApiError && err.kind === "permission_required") {
       setError(
-        `Site access for ${hostOf(instance.url) || instance.url} is not granted yet. Click Save to grant access, or allow it in Extension Options.`,
+        `Site access for ${hostOf(instance.url) || instance.url} is not granted yet. Click Save to grant access, or allow it in Extension settings.`,
       );
     }
     folderBtn.disabled = false;
@@ -680,7 +680,7 @@ async function refreshUI(): Promise<void> {
   if (instances.length === 0) {
     signedOutTitle.textContent = "Sign in to save";
     signedOutCopy.textContent =
-      "Connect an Open Artifacts workspace in Options to start saving captures.";
+      "Connect an Open Artifacts workspace in Extension settings to start saving captures.";
     setView("signed-out");
     return;
   }
@@ -784,7 +784,7 @@ function handleSave(): void {
       if (attemptId !== captureAttemptId) return;
       if (!granted) {
         throw new Error(
-          `Access to ${hostOf(instance.url) || instance.url} was not granted. Allow site access when prompted or in Extension Options to save captures.`,
+          `Access to ${hostOf(instance.url) || instance.url} was not granted. Allow site access when prompted or in Extension settings to save captures.`,
         );
       }
 
