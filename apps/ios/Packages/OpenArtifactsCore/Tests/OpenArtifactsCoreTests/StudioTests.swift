@@ -416,7 +416,10 @@ extension StudioAPITests {
     let designTargets = targets.filter { $0.name == "Design" }
     #expect(designTargets.count == 1)
     #expect(designTargets.first?.key == "role:design")
-    #expect(!targets.contains(where: { $0.key == "u-owner-leo" || $0.userID == "u-owner-leo" || $0.name == "Unlisted" }))
+    let hasInvalidTarget = targets.contains {
+      $0.key == "u-owner-leo" || $0.userID == "u-owner-leo" || $0.name == "Unlisted"
+    }
+    #expect(!hasInvalidTarget)
     let selectedAlex = try #require(alexTargets.first { $0.userID == "u-alex-2" })
     let designTarget = try #require(designTargets.first)
 
