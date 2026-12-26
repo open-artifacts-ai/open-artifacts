@@ -7,6 +7,7 @@ import {
   AI_MEMBER_CREDITS_FLAG,
   AI_TOOL_SEARCH_FLAG,
   AI_WORKSPACE_READS_FLAG,
+  CAPTURE_CHROME_EXTENSION_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_MEETINGS_FLAG,
   CAPTURE_URL_FLAG,
@@ -357,6 +358,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/capture/meeting": {
     user: "the caller",
     runtimeFlag: CAPTURE_MEETINGS_FLAG,
+  },
+  // #6011: Chrome extension account status & Save-from-URL offer dismissal. 404 while capture.chrome_extension is off.
+  "GET /api/v1/capture/chrome-extension": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_CHROME_EXTENSION_FLAG,
+  },
+  "PUT /api/v1/capture/chrome-extension": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_CHROME_EXTENSION_FLAG,
   },
   // #2512 S5: the caller's own browsers; 404 push_unavailable with no VAPID key; changes need a browser session (handler).
   "GET /api/v1/me/push/key": { user: "the caller" },
@@ -1433,6 +1443,8 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/capture/url",
   "POST /api/v1/capture/url/preview",
   "POST /api/v1/capture/meeting",
+  "GET /api/v1/capture/chrome-extension",
+  "PUT /api/v1/capture/chrome-extension",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "GET /api/v1/me/support-access",
   "POST /api/v1/me/support-access",

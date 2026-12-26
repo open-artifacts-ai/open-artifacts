@@ -118,6 +118,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "capture.email": false,
       "capture.url": false,
       "capture.meetings": false,
+      "capture.chrome_extension": false,
       "knowledge.graph": false,
       "admin.support_access": false,
     });

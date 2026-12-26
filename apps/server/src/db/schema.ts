@@ -3013,3 +3013,12 @@ export const apiErrorCounts = sqliteTable(
     check("api_error_counts_count_check", sql`${t.count} >= 0`),
   ],
 );
+
+/** #6011: per-user Chrome extension offer dismissal preference (behind `capture.chrome_extension`). */
+export const chromeExtensionPrefs = sqliteTable("chrome_extension_prefs", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  offerDismissedAt: integer("offer_dismissed_at"),
+  updatedAt: integer("updated_at").notNull(),
+});

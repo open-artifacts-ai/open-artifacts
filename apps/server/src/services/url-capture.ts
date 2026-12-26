@@ -247,6 +247,7 @@ export async function fetchPublicUrl(
       throw new ApiError(
         "bad_request",
         "Sign-in required to read this page. Try pasting the text instead.",
+        { reason: "sign_in_required" },
       );
     }
 

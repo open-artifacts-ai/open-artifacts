@@ -6,6 +6,7 @@ import {
   AI_LOCAL_STDIO_CONNECTORS_FLAG,
   AnswerBodySchema,
   AUTH,
+  CAPTURE_CHROME_EXTENSION_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_MEETINGS_FLAG,
   CAPTURE_URL_FLAG,
@@ -168,6 +169,7 @@ export async function enforce(
         !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
         !reqFlags.includes(CAPTURE_URL_FLAG) &&
         !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
+        !reqFlags.includes(CAPTURE_CHROME_EXTENSION_FLAG) &&
         !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
         !reqFlags.includes(DESKTOP_APP_FLAG) &&
         !reqFlags.includes(ONBOARDING_DESKTOP_FIRST_FLAG) &&
@@ -358,6 +360,7 @@ export const enforcePolicy = (
           !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
           !reqFlags.includes(CAPTURE_URL_FLAG) &&
           !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
+          !reqFlags.includes(CAPTURE_CHROME_EXTENSION_FLAG) &&
           !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
           !reqFlags.includes(DESKTOP_APP_FLAG) &&
           !reqFlags.includes(ONBOARDING_DESKTOP_FIRST_FLAG) &&

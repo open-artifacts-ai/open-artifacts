@@ -72,6 +72,8 @@ export const R = {
   captureUrlPreview: "/api/v1/capture/url/preview",
   /** #5723 (404 while `capture.meetings` is off). POST MeetingCaptureInput -> 201 MeetingCaptureResult: deterministically parses a transcript into a private structured Meeting Markdown artifact with zero automatic LLM calls. Interactive browser member session only. */
   captureMeeting: "/api/v1/capture/meeting",
+  /** #6011 (404 while `capture.chrome_extension` is off). GET -> ChromeExtensionStatus (side-effect-free); PUT ChromeExtensionStatusPutInput -> ChromeExtensionStatus (account-level "Don't show again" dismissal). Interactive browser member session only. */
+  captureChromeExtension: "/api/v1/capture/chrome-extension",
   /** GET -> Teammates (#2577): the other team members, id, name and initials only (never an email). Members only; a guest gets 403. */
   meTeammates: "/api/v1/me/teammates",
   /** POST -> Onboarding (#2577): the caller was asked about "listens to" (once; idempotent). A person in a browser only. */

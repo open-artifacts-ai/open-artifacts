@@ -114,6 +114,11 @@ import { z } from "zod";
  * `capture.meetings`: Zero-bot meeting transcript capture into structured
  * private Meeting artifacts (#5723). Off, `/api/v1/capture/meeting` returns
  * 404 and dashboard capture entry points stay hidden (fail closed).
+ * `capture.chrome_extension`: Chrome extension offers in Save from URL (when a
+ * link needs sign-in, also requires `capture.url`), Settings > Connections
+ * (Browser clip card), `+ New` menu, and Cmd+K search (#6011). Off,
+ * `/api/v1/capture/chrome-extension` returns 404 and all UI spots stay hidden
+ * (fail closed).
  * `knowledge.graph`: Cross-artifact backlinks, decision lineage (`supersedes`),
  * deterministic entity tagging, and permission-filtered entity timelines (#5718).
  * Off, all graph routes 404, graph MCP tools are omitted and fail closed, and
@@ -227,6 +232,9 @@ export const CAPTURE_URL_FLAG = "capture.url" as const;
 export const SCOPED_PATS_FLAG = "auth.scoped_pats" as const;
 /** Runtime flag key for zero-bot meeting transcript capture (#5723). */
 export const CAPTURE_MEETINGS_FLAG = "capture.meetings" as const;
+/** Runtime flag key for Chrome extension offers in Save from URL, Settings, + New, and Cmd+K (#6011). */
+export const CAPTURE_CHROME_EXTENSION_FLAG =
+  "capture.chrome_extension" as const;
 /** Runtime flag key for Knowledge Graph: backlinks, decision lineage, entities & timelines (#5718). */
 export const KNOWLEDGE_GRAPH_FLAG = "knowledge.graph" as const;
 /** Runtime flag key for freehand drawing comment anchors on images and PDFs (#1468). */
@@ -295,6 +303,7 @@ export const RUNTIME_FLAGS = [
   CAPTURE_EMAIL_FLAG,
   CAPTURE_URL_FLAG,
   CAPTURE_MEETINGS_FLAG,
+  CAPTURE_CHROME_EXTENSION_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
   ADMIN_SUPPORT_ACCESS_FLAG,
 ] as const;
@@ -377,6 +386,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [CAPTURE_EMAIL_FLAG]: false,
   [CAPTURE_URL_FLAG]: false,
   [CAPTURE_MEETINGS_FLAG]: false,
+  [CAPTURE_CHROME_EXTENSION_FLAG]: false,
   [KNOWLEDGE_GRAPH_FLAG]: false,
   [ADMIN_SUPPORT_ACCESS_FLAG]: false,
 };
@@ -447,6 +457,7 @@ export const RuntimeFlagsSchema = z.object({
   [CAPTURE_EMAIL_FLAG]: z.boolean().default(false),
   [CAPTURE_URL_FLAG]: z.boolean().default(false),
   [CAPTURE_MEETINGS_FLAG]: z.boolean().default(false),
+  [CAPTURE_CHROME_EXTENSION_FLAG]: z.boolean().default(false),
   [KNOWLEDGE_GRAPH_FLAG]: z.boolean().default(false),
   [ADMIN_SUPPORT_ACCESS_FLAG]: z.boolean().default(false),
 });
@@ -610,6 +621,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [CAPTURE_EMAIL_FLAG]: { tier: "internal" },
   [CAPTURE_URL_FLAG]: { tier: "internal" },
   [CAPTURE_MEETINGS_FLAG]: { tier: "internal" },
+  [CAPTURE_CHROME_EXTENSION_FLAG]: { tier: "internal" },
   [KNOWLEDGE_GRAPH_FLAG]: { tier: "internal" },
   [ADMIN_SUPPORT_ACCESS_FLAG]: { tier: "internal" },
 };

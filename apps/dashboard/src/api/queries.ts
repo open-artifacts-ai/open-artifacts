@@ -89,6 +89,7 @@ import {
   usePendingRoleProposals,
 } from "../foryou/pendingRoleProposals";
 import { toast } from "../layout/toast";
+import { CHROME_EXTENSION_STATUS_KEY } from "./chromeExtension";
 import { ApiClientError, api } from "./client";
 import {
   DashboardMeSchema,
@@ -417,7 +418,7 @@ export const useToggleOAuthClientGithubReads = () =>
 export const useRevokeOAuthClient = () =>
   useInvalidating(
     (grantId: string) => api.send("DELETE", R.oauthClient(grantId), undefined),
-    () => [qk.oauthClients],
+    () => [qk.oauthClients, CHROME_EXTENSION_STATUS_KEY],
     "Couldn't revoke the agent.",
   );
 
