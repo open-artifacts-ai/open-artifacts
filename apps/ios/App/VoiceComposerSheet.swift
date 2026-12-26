@@ -14,9 +14,14 @@ struct VoiceComposerSheet: View {
   @State private var dictation = SpeechDictation()
   @State private var posting = false
   @State private var notify: LegacyNotifyController
+  @State private var directoryTargets: [MentionTarget] = []
   @FocusState private var editorFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.colorSchemeContrast) private var contrast
+
+  private var quickMentionTargets: [MentionTarget] {
+    directoryTargets.isEmpty ? model.mentionableTargets : directoryTargets
+  }
 
   init(model: ReaderModel, onClose: @escaping () -> Void, replyThreadId: String? = nil) {
     self.model = model
@@ -41,8 +46,8 @@ struct VoiceComposerSheet: View {
     ScrollView {
       VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
         HStack {
-          Text("Voice Comment")
-            .font(.oa(16, .bold))
+          Text(replyThreadId == nil ? "Voice comment" : "Voice reply")
+            .font(.oa(17, .bold))
             .foregroundStyle(OA.text)
             .accessibilityAddTraits(.isHeader)
           Spacer()
@@ -50,23 +55,51 @@ struct VoiceComposerSheet: View {
             model.draft = dictation.cancel()
             onClose()
           }
-          .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+          .font(.oa(15, .semibold))
+          .foregroundStyle(OA.accentFg)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
         }
-        // "Highlight Anchor Preserved": the passage the comment pins to. The
-        // denied state draws neither this line nor the chips.
+        // Quoted passage matching `t1ia9hczm6Ud8YjC` v3 `.quote` and `NativeReader.quoteHeader`.
+        // The denied state draws neither this card nor the mention strip.
         if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
            dictation.state.phase != .denied {
-          (Text("Anchored to highlight: ") + Text("\u{201C}\(anchor)\u{201D}").italic())
-            .oaText(11.5)
-            .foregroundStyle(OA.muted)
-            .fixedSize(horizontal: false, vertical: true)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(model.version > 0 ? "\(model.title) \u{00B7} v\(model.version)" : model.title)
+              .font(.oa(12, .semibold))
+              .foregroundStyle(OA.accentFg)
+            Text("\u{201C}\(anchor)\u{201D}")
+              .font(.oa(14))
+              .foregroundStyle(OA.text)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 9)
+          .frame(minHeight: 56)
+          .background(OA.accentSoft, in: UnevenRoundedRectangle(bottomTrailingRadius: 9, topTrailingRadius: 9))
+          .overlay(alignment: .leading) { Rectangle().fill(OA.accentFg).frame(width: 3) }
+          .accessibilityElement(children: .contain)
         }
-        if !model.mentionableAgents.isEmpty,
+        if !quickMentionTargets.isEmpty,
            dictation.state.phase != .denied,
            !dictation.awaitingPermissionPrompt,
            !dictation.awaitingNetworkFallback {
-          MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
-            .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+              ForEach(quickMentionTargets) { person in
+                Button {
+                  dictation.state.mention(person.name)
+                } label: {
+                  MentionRow(target: person, quick: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mention \(person.name)")
+                .accessibilityIdentifier("mention-" + person.id)
+              }
+            }
+          }
+          .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
         }
         phaseBody
       }
@@ -90,7 +123,11 @@ struct VoiceComposerSheet: View {
         .overlay(alignment: .top) { OAHairline() }
       }
     }
-    .task { await dictation.prepare(base: model.draft) }
+    .task {
+      async let loadDir: Void = loadQuickMentions()
+      async let prep: Void = dictation.prepare(base: model.draft)
+      _ = await (loadDir, prep)
+    }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
         Task { await dictation.recheckIfDenied(base: dictation.state.text) }
@@ -313,28 +350,12 @@ struct VoiceComposerSheet: View {
       dictation.typeInstead()
     }
   }
-}
 
-private struct MentionChips: View {
-  let names: [String]
-  let onTap: (String) -> Void
-
-  var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 6) {
-        ForEach(names, id: \.self) { name in
-          Button("@\(name)") { onTap(name) }
-            .font(.oa(12, .semibold))
-            .foregroundStyle(OA.accentFg)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(OA.accentSoft, in: Capsule())
-            .contentShape(OAHitArea(minimum: 44))
-            .buttonStyle(.plain)
-            .accessibilityLabel("Mention \(name)")
-        }
-      }
-      .padding(.vertical, 2)
+  private func loadQuickMentions() async {
+    guard let discussion = model.discussion else { return }
+    if let people = try? await discussion.directory(artifactId: model.artifactId, query: "", thread: replyThreadId),
+       !Task.isCancelled {
+      directoryTargets = people
     }
   }
 }

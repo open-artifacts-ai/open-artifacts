@@ -8,6 +8,7 @@ import OpenArtifactsCore
 struct ShareDemoScreen: View {
   @State var model: ShareModel
   @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   var body: some View {
     GeometryReader { geo in
@@ -38,8 +39,9 @@ struct ShareDemoScreen: View {
         OA.scrim.ignoresSafeArea(edges: .bottom)
 
         let shape = UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24, style: .continuous)
-        ShareSheetView(model: model)
-          .frame(height: max(360, geo.size.height * 0.78))
+        ShareSheetView(model: model, maxHeight: geo.size.height * 0.85)
+          .padding(.bottom, geo.safeAreaInsets.bottom)
+          .background((reduceTransparency ? OA.surface : OA.bg).ignoresSafeArea(edges: .bottom))
           .clipShape(shape)
           .overlay(shape.strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast)))
           .shadow(OA.sheetShadow)

@@ -10,6 +10,51 @@ struct InboxView: View {
   @Bindable var model: InboxModel
   @Environment(StudioEnvironment.self) private var env
   @State private var path: [StudioRoute] = []
+  @State private var searchText = ""
+  @State private var searchPresented = false
+  @State private var searchEditing = false
+  @State private var selectedChip: InboxChip = .all
+
+  private var searchActive: Bool {
+    searchPresented || searchEditing || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private var filterChips: [InboxChip] {
+    model.segment == .needsYou
+      ? [.all, .live, .blocking, .approvals, .snoozed]
+      : [.all, .unread, .mentions, .replies]
+  }
+
+  private var hasActiveFilter: Bool {
+    selectedChip != .all || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private var filteredItems: [InboxItem] {
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return model.visibleItems.filter { item in
+      let matchesChip: Bool = switch selectedChip {
+      case .all: true
+      case .live: item.actor?.kind == .agent
+      case .blocking: ["ask", "request", "role"].contains(item.kind)
+      case .approvals: item.kind == "ask"
+      case .snoozed: item.snoozed == true
+      case .unread: item.readAt == nil
+      case .mentions: item.kind == "mention"
+      case .replies: item.kind == "reply"
+      }
+      guard matchesChip else { return false }
+      guard !query.isEmpty else { return true }
+      let fields: [String] = [
+        item.artifact?.title,
+        item.text,
+        item.excerpt,
+        item.actor?.name,
+        item.kind,
+        model.asks[item.id]?.ask.question,
+      ].compactMap { $0 }
+      return fields.contains { $0.lowercased().contains(query) }
+    }
+  }
 
   var body: some View {
     if let search = env.triage?.inbox {
@@ -22,9 +67,31 @@ struct InboxView: View {
   private var legacyInbox: some View {
     NavigationStack(path: $path) {
       content
+        .background {
+          SearchStateBridge { searchEditing = $0 }
+        }
         .background(OA.bg.ignoresSafeArea())
         .navigationTitle("Inbox")
         .navigationBarTitleDisplayMode(.large)
+        .searchable(
+          text: $searchText,
+          isPresented: $searchPresented,
+          placement: .navigationBarDrawer(displayMode: .always),
+          prompt: "Search Inbox"
+        )
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+        .onChange(of: searchPresented) { _, active in
+          searchEditing = active
+        }
+        .onChange(of: searchActive, initial: true) { _, active in
+          env.setSearching(active, for: .inbox)
+        }
+        .onChange(of: model.segment) { _, _ in
+          selectedChip = .all
+        }
+        .onAppear { env.setSearching(searchActive, for: .inbox) }
+        .onDisappear { searchEditing = false }
         .toolbar {
           ToolbarItem(placement: .topBarLeading) {
             WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
@@ -37,16 +104,19 @@ struct InboxView: View {
     .task { if model.state == .idle { await model.load() } }
   }
 
-  private var segmentPicker: some View {
-    Picker("Inbox section", selection: $model.segment) {
-      Text(model.badgeCount > 0 ? "Needs you (\(model.badgeCount))" : "Needs you")
-        .tag(InboxModel.Segment.needsYou)
-      Text(model.unreadUpdatesCount > 0 ? "Updates (\(model.unreadUpdatesCount))" : "Updates")
-        .tag(InboxModel.Segment.updates)
+  private var segmentControls: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      InboxSegmentControl(
+        selection: model.segment,
+        needsYouCount: model.badgeCount,
+        unreadUpdatesCount: model.unreadUpdatesCount
+      ) { segment in
+        model.segment = segment
+      }
+      FilterStrip(choices: filterChips, selected: selectedChip) { chip in
+        selectedChip = chip
+      }
     }
-    .pickerStyle(.segmented)
-    .labelsHidden()
-    .accessibilityLabel("Inbox section")
   }
 
   @ViewBuilder private var unreadUpdatesBar: some View {
@@ -73,7 +143,7 @@ struct InboxView: View {
     case .idle, .loading:
       ScrollView {
         VStack(spacing: 24) {
-          segmentPicker
+          segmentControls
           ProgressView().frame(maxWidth: .infinity).padding(.top, 48)
         }
         .padding(.horizontal, 16)
@@ -82,7 +152,7 @@ struct InboxView: View {
     case .failed(let message) where model.visibleItems.isEmpty:
       ScrollView {
         VStack(spacing: 16) {
-          segmentPicker
+          segmentControls
           StateMessage(
             systemImage: "wifi.exclamationmark", title: "Couldn't load your inbox", message: message,
             tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
@@ -92,16 +162,16 @@ struct InboxView: View {
         .padding(.top, 4)
       }
     default:
-      if model.visibleItems.isEmpty {
+      if filteredItems.isEmpty {
         ScrollView {
           VStack(spacing: 11) {
-            segmentPicker
+            segmentControls
               .padding(.horizontal, 16)
               .padding(.top, 4)
             unreadUpdatesBar
               .padding(.horizontal, 16)
             emptyState
-              .padding(.top, model.segment == .needsYou ? 72 : 0)
+              .padding(.top, model.segment == .needsYou && !hasActiveFilter ? 72 : 0)
           }
           .padding(.bottom, 18)
         }
@@ -114,8 +184,8 @@ struct InboxView: View {
 
   private var list: some View {
     List {
-      segmentPicker
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
+      segmentControls
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
       if model.segment == .updates && model.unreadUpdatesCount > 0 {
@@ -131,7 +201,7 @@ struct InboxView: View {
           .listRowBackground(Color.clear)
           .transition(.move(edge: .top).combined(with: .opacity))
       }
-      ForEach(Array(model.visibleItems.enumerated()), id: \.element.id) { index, item in
+      ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
         row(item)
           .task(id: model.inboxRevision) { await model.loadVisibleAsk(item) }
           .listRowInsets(EdgeInsets(top: index == 0 ? 4 : 5.5, leading: 16, bottom: 5.5, trailing: 16))
@@ -141,6 +211,7 @@ struct InboxView: View {
     }
     .listStyle(.plain)
     .scrollContentBackground(.hidden)
+    .scrollDismissesKeyboard(.interactively)
     .contentMargins(.bottom, 18, for: .scrollContent)
     .refreshable { await model.load() }
     .oaAnimation(.snappy(duration: 0.2), value: model.actionError)
@@ -208,18 +279,30 @@ struct InboxView: View {
   }
 
   @ViewBuilder private var emptyState: some View {
-    switch model.segment {
-    case .needsYou:
-      StateMessage(
-        glyph: "\u{2713}", title: "All caught up",
-        message: "No agents are waiting on you right now. You will get an instant APNs alert when a new decision lands.",
-        topPadding: 0
-      )
-    case .updates:
-      StateMessage(
-        systemImage: "tray", title: "No updates", message: "Replies, shares and mentions land here.",
-        tint: OA.muted, tintSoft: OA.fill
-      )
+    if hasActiveFilter {
+      TriageEmpty(
+        icon: "magnifyingglass",
+        title: "No matching items",
+        message: "Try another search or clear the current filters.",
+        button: "Clear filters"
+      ) {
+        searchText = ""
+        selectedChip = .all
+      }
+    } else {
+      switch model.segment {
+      case .needsYou:
+        StateMessage(
+          glyph: "\u{2713}", title: "All caught up",
+          message: "No agents are waiting on you right now. You will get a notification when a new decision lands.",
+          topPadding: 0
+        )
+      case .updates:
+        StateMessage(
+          systemImage: "tray", title: "No updates", message: "Replies, shares and mentions land here.",
+          tint: OA.muted, tintSoft: OA.fill
+        )
+      }
     }
   }
 }

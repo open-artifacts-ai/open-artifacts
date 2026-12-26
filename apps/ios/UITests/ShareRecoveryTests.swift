@@ -31,7 +31,10 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertEqual(picker.label, "Captures")
     XCTAssertTrue(app.staticTexts["Only me"].exists)
     XCTAssertTrue(app.staticTexts["Default folder"].exists)
-    XCTAssertTrue(app.staticTexts["Private in Studio. No AI credits used."].exists)
+    XCTAssertTrue(app.buttons["share-edit-defaults"].exists)
+    XCTAssertEqual(app.buttons["share-edit-defaults"].label, "Edit defaults")
+    XCTAssertFalse(app.staticTexts["More options"].exists)
+    XCTAssertTrue(app.staticTexts["Private to you. No AI credits used."].exists)
     capture(app, "share-url-default")
   }
 
@@ -53,6 +56,7 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertEqual(picker.label, "Research notes")
     XCTAssertTrue(nested.staticTexts["Captures / Research notes"].exists)
     XCTAssertTrue(nested.staticTexts["This capture only"].exists)
+    XCTAssertTrue(nested.buttons["share-edit-defaults"].exists)
     capture(nested, "share-nested-folder")
   }
 
@@ -104,7 +108,7 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertFalse(app.buttons["Only me"].exists)
     capture(app, "share-dest-error")
 
-    let more = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS[c] %@", "share-more-options", "More options")).firstMatch
+    let more = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS[c] %@", "share-edit-defaults", "Edit defaults")).firstMatch
     XCTAssertTrue(more.waitForExistence(timeout: 5))
     more.tap()
     app.buttons["Attach to page"].tap()

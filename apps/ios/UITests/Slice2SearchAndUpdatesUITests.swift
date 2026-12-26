@@ -20,6 +20,11 @@ final class Slice2SearchAndUpdatesUITests: XCTestCase {
     updatesSegment.tap()
     let markAllRead = app.buttons["inbox-mark-all-read"]
     XCTAssertTrue(markAllRead.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["All"].exists)
+    XCTAssertTrue(app.buttons["Unread"].exists)
+    XCTAssertTrue(app.buttons["Mentions"].exists)
+    XCTAssertTrue(app.buttons["Replies"].exists)
     capture(app, "Slice2UI-inbox-updates")
 
     // Mark all read affects Updates ONLY; Needs you count stays 3

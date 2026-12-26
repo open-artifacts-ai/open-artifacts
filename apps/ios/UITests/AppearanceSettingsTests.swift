@@ -33,9 +33,12 @@ final class AppearanceSettingsTests: XCTestCase {
     XCTAssertTrue(systemButton.isSelected)
     capture(app, "settings-appearance-system")
 
-    // Notifications, Quiet Hours, and Workspace remain independent and accessible.
+    // Notifications and Workspace cards match `t1ia9hczm6Ud8YjC` v3 (no APNs Active pill or Quiet Hours row).
     XCTAssertTrue(app.staticTexts["iPhone Push Alerts"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.staticTexts["Quiet Hours"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Notify me about"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Asks and @-mentions"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.staticTexts["Quiet Hours"].exists)
+    XCTAssertFalse(app.staticTexts["APNs Active"].exists)
     XCTAssertTrue(app.buttons["Switch or add workspace"].waitForExistence(timeout: 5))
   }
 
