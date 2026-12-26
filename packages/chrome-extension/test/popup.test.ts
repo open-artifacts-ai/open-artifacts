@@ -362,6 +362,7 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     expect(document.getElementById("signed-out-title")?.textContent).toBe(
       "Sign in to save",
     );
+    expect(document.activeElement?.id).not.toBe("signin-btn");
     document.getElementById("signin-btn")?.click();
     expect(mocks.openOptionsPage).toHaveBeenCalledTimes(1);
   });

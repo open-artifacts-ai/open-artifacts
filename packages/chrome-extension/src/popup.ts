@@ -194,8 +194,6 @@ function setView(
   }
   if (next === "saved") {
     openSavedBtn.focus?.();
-  } else if (next === "signed-out") {
-    signinBtn.focus?.();
   } else if (options.focusPrimary) {
     captureBtn.focus?.();
   }
