@@ -819,3 +819,510 @@ test("selecting a page in Library shows a removable page chip and sends context.
     context: { pageIds: payloads[0]?.context?.pageIds },
   });
 });
+
+// #5999: failed send scrolls the "Couldn’t send" row (Retry + Dismiss) fully into view,
+// at 1280px and 390px, in light & dark, self-hosted & hosted, including tall conversations.
+async function expectRowFullyInTrailAndViewport(
+  panel: ReturnType<Page["locator"]>,
+) {
+  const alertRow = panel
+    .locator(".oa-lib-trail .oa-lib-result[role='alert']")
+    .last();
+  const retryBtn = alertRow.getByRole("button", { name: "Retry" });
+  const dismissBtn = alertRow.getByRole("button", { name: "Dismiss" });
+  await expect(alertRow).toBeVisible();
+  await expect(alertRow).toContainText("Couldn’t send");
+  await expect(alertRow).toBeInViewport({ ratio: 1 });
+  await expect(retryBtn).toBeInViewport({ ratio: 1 });
+  await expect(dismissBtn).toBeInViewport({ ratio: 1 });
+
+  const geom = await panel.evaluate((el) => {
+    const trail = el.querySelector(".oa-lib-trail");
+    const rows = el.querySelectorAll(
+      ".oa-lib-trail .oa-lib-result[role='alert']",
+    );
+    const row = rows[rows.length - 1];
+    if (!trail || !row) return null;
+    const tRect = trail.getBoundingClientRect();
+    const rRect = row.getBoundingClientRect();
+    const retry = Array.from(row.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Retry",
+    );
+    const retryRect = retry?.getBoundingClientRect();
+    return {
+      trailScrollable: trail.scrollHeight > trail.clientHeight,
+      rowTopClearance: rRect.top - tRect.top,
+      rowBottomClearance: tRect.bottom - rRect.bottom,
+      rowRightClearance: tRect.right - rRect.right,
+      retryTopClearance: retryRect ? retryRect.top - tRect.top : -1,
+      retryBottomClearance: retryRect ? tRect.bottom - retryRect.bottom : -1,
+    };
+  });
+  expect(geom).not.toBeNull();
+  expect(geom?.trailScrollable).toBe(true);
+  expect(geom?.rowTopClearance).toBeGreaterThanOrEqual(0);
+  expect(geom?.rowBottomClearance).toBeGreaterThanOrEqual(0);
+  expect(geom?.rowRightClearance).toBeGreaterThanOrEqual(0);
+  expect(geom?.retryTopClearance).toBeGreaterThanOrEqual(0);
+  expect(geom?.retryBottomClearance).toBeGreaterThanOrEqual(0);
+}
+
+for (const [install, q] of INSTALLS) {
+  for (const [label, viewport] of [
+    ["desktop-1280", { width: 1280, height: 800 }],
+    ["mobile-390", { width: 390, height: 844 }],
+  ] as const) {
+    for (const scheme of ["light", "dark"] as const) {
+      test(`failed send scrolls Retry row fully into view in tall thread (${install}, ${label}, ${scheme})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.addInitScript(() => {
+          const orig = window.fetch.bind(window);
+          const now = Date.now();
+          const entries = Array.from({ length: 16 }, (_, idx) => {
+            const seq = idx + 1;
+            const isUser = seq % 2 === 1;
+            const turn = Math.ceil(seq / 2);
+            return {
+              id: `tallEntry${String(seq).padStart(7, "0")}`,
+              seq,
+              role: isUser ? "user" : "assistant",
+              body: isUser
+                ? `Launch question ${turn}: what changed in milestone ${turn}?`
+                : `Milestone ${turn} wrapped on schedule. Sign-in latency dropped, docs shipped, and the review notes are linked in Launch.`,
+              ...(isUser
+                ? { status: "answered" }
+                : { replyTo: seq - 1, saveable: seq === 16 }),
+              createdAt: new Date(now - (20 - seq) * 60_000).toISOString(),
+            };
+          });
+          const resolvers: Array<() => void> = [];
+          let postCount = 0;
+          const w = window as unknown as {
+            __postCount5999: () => number;
+            __releaseNext5999: () => void;
+          };
+          w.__postCount5999 = () => postCount;
+          w.__releaseNext5999 = () => {
+            const next = resolvers.shift();
+            if (next) next();
+          };
+          window.fetch = async (input, init) => {
+            const url =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.href
+                  : input.url;
+            const method = (
+              init?.method ?? (input instanceof Request ? input.method : "GET")
+            ).toUpperCase();
+            if (
+              url.includes("/api/v1/assistant/thread") &&
+              !url.includes("/thread/") &&
+              method === "GET"
+            ) {
+              return new Response(
+                JSON.stringify({
+                  status: "answered",
+                  entries,
+                  hasEarlier: false,
+                  summarized: false,
+                  draft: null,
+                  steps: [],
+                  pending: [],
+                  unread: false,
+                  empty: false,
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                },
+              );
+            }
+            if (
+              url.includes("/api/v1/assistant/thread/messages") &&
+              method === "POST"
+            ) {
+              postCount += 1;
+              await new Promise<void>((resolve) => {
+                resolvers.push(resolve);
+              });
+              return new Response(null, { status: 503 });
+            }
+            return orig(input, init);
+          };
+        });
+
+        await openPanel(page, `/?${FLAG_ON}${q}`);
+        const panel = dialog(page);
+        await expect(
+          panel.getByText("Milestone 8 wrapped on schedule.", { exact: false }),
+        ).toBeVisible();
+
+        const trail = panel.locator(".oa-lib-trail");
+        const isTall = await trail.evaluate(
+          (el) => el.scrollHeight > el.clientHeight + 100,
+        );
+        expect(isTall).toBe(true);
+
+        // 1. At the bottom of a tall conversation: send, type a follow-up, let first send fail.
+        const input = panel.getByLabel("Message @Assistant");
+        await input.fill("Compare launch notes for Q4");
+        await panel.getByRole("button", { name: /^Send/ }).click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as { __postCount5999: () => number }
+              ).__postCount5999(),
+            ),
+          )
+          .toBe(1);
+        await input.fill("Draft a summary for Monday");
+
+        await page.evaluate(() =>
+          (
+            window as unknown as { __releaseNext5999: () => void }
+          ).__releaseNext5999(),
+        );
+        await expectRowFullyInTrailAndViewport(panel);
+        await expect(input).toHaveValue("Draft a summary for Monday");
+
+        // 2. Manual scroll-up stays put while reading older messages and editing composer.
+        await trail.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        await input.fill("Draft a shorter summary for Monday");
+        const stayedAtTop = await trail.evaluate((el) => el.scrollTop);
+        expect(stayedAtTop).toBe(0);
+
+        // 3. Clicking Retry while scrolled up (scroll back to Retry, click, scroll up, fail again)
+        // reliably brings the new failed row back into view.
+        const retryBtn = panel.getByRole("button", { name: "Retry" });
+        await retryBtn.scrollIntoViewIfNeeded();
+        await retryBtn.click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as { __postCount5999: () => number }
+              ).__postCount5999(),
+            ),
+          )
+          .toBe(2);
+        await trail.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        await page.evaluate(() =>
+          (
+            window as unknown as { __releaseNext5999: () => void }
+          ).__releaseNext5999(),
+        );
+        await expectRowFullyInTrailAndViewport(panel);
+      });
+    }
+  }
+}
+
+for (const [install, q] of INSTALLS) {
+  for (const [label, viewport] of [
+    ["desktop-1280", { width: 1280, height: 800 }],
+    ["mobile-390", { width: 390, height: 844 }],
+  ] as const) {
+    test(`delayed Show earlier messages settling after a failed send keeps Retry in view (${install}, ${label})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await page.addInitScript(() => {
+        const orig = window.fetch.bind(window);
+        const now = Date.now();
+        const makeEntries = (startSeq: number, count: number, prefix: string) =>
+          Array.from({ length: count }, (_, idx) => {
+            const seq = startSeq + idx;
+            const isUser = seq % 2 === 1;
+            const turn = Math.ceil((idx + 1) / 2);
+            return {
+              id: `${prefix}${String(seq).padStart(7, "0")}`,
+              seq,
+              role: isUser ? "user" : "assistant",
+              body: isUser
+                ? `${prefix} question ${turn}: what changed in milestone ${turn}?`
+                : `${prefix} milestone ${turn} wrapped on schedule. Sign-in latency dropped, docs shipped, and the review notes are linked in Launch.`,
+              ...(isUser ? { status: "answered" } : { replyTo: seq - 1 }),
+              createdAt: new Date(now - (40 - seq) * 60_000).toISOString(),
+            };
+          });
+        const recentEntries = makeEntries(11, 16, "recent");
+        const earlierEntries = makeEntries(1, 10, "earlier");
+        let earlierCount = 0;
+        let postCount = 0;
+        let releaseEarlier!: () => void;
+        let releaseSend!: () => void;
+        const w = window as unknown as {
+          __earlierCount5999: () => number;
+          __postCount5999: () => number;
+          __releaseEarlier5999: () => void;
+          __releaseSend5999: () => void;
+        };
+        w.__earlierCount5999 = () => earlierCount;
+        w.__postCount5999 = () => postCount;
+        w.__releaseEarlier5999 = () => releaseEarlier?.();
+        w.__releaseSend5999 = () => releaseSend?.();
+
+        window.fetch = async (input, init) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          const method = (
+            init?.method ?? (input instanceof Request ? input.method : "GET")
+          ).toUpperCase();
+          if (
+            url.includes("/api/v1/assistant/thread") &&
+            !url.includes("/thread/") &&
+            method === "GET"
+          ) {
+            if (url.includes("before=")) {
+              earlierCount += 1;
+              await new Promise<void>((resolve) => {
+                releaseEarlier = resolve;
+              });
+              return new Response(
+                JSON.stringify({
+                  status: "answered",
+                  entries: earlierEntries,
+                  hasEarlier: false,
+                  summarized: false,
+                  draft: null,
+                  steps: [],
+                  pending: [],
+                  unread: false,
+                  empty: false,
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                },
+              );
+            }
+            return new Response(
+              JSON.stringify({
+                status: "answered",
+                entries: recentEntries,
+                hasEarlier: true,
+                summarized: false,
+                draft: null,
+                steps: [],
+                pending: [],
+                unread: false,
+                empty: false,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (
+            url.includes("/api/v1/assistant/thread/messages") &&
+            method === "POST"
+          ) {
+            postCount += 1;
+            await new Promise<void>((resolve) => {
+              releaseSend = resolve;
+            });
+            return new Response(null, { status: 503 });
+          }
+          return orig(input, init);
+        };
+      });
+
+      await openPanel(page, `/?${FLAG_ON}${q}`);
+      const panel = dialog(page);
+      await expect(
+        panel.getByText("recent milestone 8 wrapped on schedule.", {
+          exact: false,
+        }),
+      ).toBeVisible();
+
+      // 1. Scroll to top and trigger Show earlier messages (held in flight).
+      const trail = panel.locator(".oa-lib-trail");
+      await trail.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await panel
+        .getByRole("button", { name: "Show earlier messages" })
+        .click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (
+              window as unknown as { __earlierCount5999: () => number }
+            ).__earlierCount5999(),
+          ),
+        )
+        .toBe(1);
+
+      // 2. While Show earlier is still in flight, send a message, type a follow-up, and let send fail.
+      const input = panel.getByLabel("Message @Assistant");
+      await input.fill("Compare Q4 launch checklists");
+      await panel.getByRole("button", { name: /^Send/ }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (
+              window as unknown as { __postCount5999: () => number }
+            ).__postCount5999(),
+          ),
+        )
+        .toBe(1);
+      await input.fill("Next message");
+      await page.evaluate(() =>
+        (
+          window as unknown as { __releaseSend5999: () => void }
+        ).__releaseSend5999(),
+      );
+      await expectRowFullyInTrailAndViewport(panel);
+
+      // 3. Now delayed Show earlier resolves and prepends 10 older rows -> Retry row must STAY in view!
+      await page.evaluate(() =>
+        (
+          window as unknown as { __releaseEarlier5999: () => void }
+        ).__releaseEarlier5999(),
+      );
+      await expect(
+        panel.getByText("earlier question 1:", { exact: false }),
+      ).toBeAttached();
+      await expectRowFullyInTrailAndViewport(panel);
+    });
+
+    test(`mid-list failed send scrolls Retry row into view with zero subpixel clip (${install}, ${label})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await page.addInitScript(() => {
+        const orig = window.fetch.bind(window);
+        const now = Date.now();
+        const entries = Array.from({ length: 12 }, (_, idx) => {
+          const seq = idx + 1;
+          const isUser = seq % 2 === 1;
+          const turn = Math.ceil(seq / 2);
+          return {
+            id: `midEntry${String(seq).padStart(7, "0")}`,
+            seq,
+            role: isUser ? "user" : "assistant",
+            body: isUser
+              ? `Mid question ${turn}: summarize milestone ${turn}`
+              : `Milestone ${turn} shipped with updated telemetry, review links, and release notes.`,
+            ...(isUser ? { status: "answered" } : { replyTo: seq - 1 }),
+            createdAt: new Date(now - (20 - seq) * 60_000).toISOString(),
+          };
+        });
+        const resolvers: Array<() => void> = [];
+        let postCount = 0;
+        const w = window as unknown as {
+          __midPostCount5999: () => number;
+          __releaseMidFirst5999: () => void;
+        };
+        w.__midPostCount5999 = () => postCount;
+        w.__releaseMidFirst5999 = () => {
+          const first = resolvers.shift();
+          if (first) first();
+        };
+        window.fetch = async (input, init) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          const method = (
+            init?.method ?? (input instanceof Request ? input.method : "GET")
+          ).toUpperCase();
+          if (
+            url.includes("/api/v1/assistant/thread") &&
+            !url.includes("/thread/") &&
+            method === "GET"
+          ) {
+            return new Response(
+              JSON.stringify({
+                status: "answered",
+                entries,
+                hasEarlier: false,
+                summarized: false,
+                draft: null,
+                steps: [],
+                pending: [],
+                unread: false,
+                empty: false,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (
+            url.includes("/api/v1/assistant/thread/messages") &&
+            method === "POST"
+          ) {
+            postCount += 1;
+            await new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            });
+            return new Response(null, { status: 503 });
+          }
+          return orig(input, init);
+        };
+      });
+
+      await openPanel(page, `/?${FLAG_ON}${q}`);
+      const panel = dialog(page);
+      await expect(
+        panel.getByText("Milestone 6 shipped with updated telemetry", {
+          exact: false,
+        }),
+      ).toBeVisible();
+
+      const input = panel.getByLabel("Message @Assistant");
+      // 1. Send message A (held in flight).
+      await input.fill("First message that fails above a tall follow-up");
+      await panel.getByRole("button", { name: /^Send/ }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (
+              window as unknown as { __midPostCount5999: () => number }
+            ).__midPostCount5999(),
+          ),
+        )
+        .toBe(1);
+
+      // 2. Send a tall multi-line message B so message A is pushed above the top of .oa-lib-trail.
+      const tallMessage = Array.from(
+        { length: 28 },
+        (_, i) =>
+          `Follow-up detail line ${i + 1} with extra context for launch.`,
+      ).join("\n");
+      await input.fill(tallMessage);
+      await panel.getByRole("button", { name: /^Send/ }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (
+              window as unknown as { __midPostCount5999: () => number }
+            ).__midPostCount5999(),
+          ),
+        )
+        .toBe(2);
+
+      // Keep composer non-empty and fail message A while tall message B sits below it.
+      await input.fill("Third draft");
+      await page.evaluate(() =>
+        (
+          window as unknown as { __releaseMidFirst5999: () => void }
+        ).__releaseMidFirst5999(),
+      );
+      await expectRowFullyInTrailAndViewport(panel);
+    });
+  }
+}

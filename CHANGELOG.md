@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.679.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.0...v0.679.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **e2e:** match 6-digit code copy in staging joins spec ([#6000](https://github.com/open-artifacts-ai/open-artifacts/issues/6000)) ([8a38ed9](https://github.com/open-artifacts-ai/open-artifacts/commit/8a38ed9cd447fec6c8b14532c303e236d5064a65))
+
 ## [0.679.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.678.0...v0.679.0) (2026-12-26)
 
 
