@@ -49,6 +49,7 @@ import {
   agyPluginFiles,
   agyPluginProblem,
   agyPluginState,
+  agyTurnHookCommand,
   installAgyPlugin,
   uninstallAgyPlugin,
 } from "../src/steps/antigravity.ts";
@@ -102,10 +103,16 @@ describe("the oa-bus agy plugin (agy S2)", () => {
       command: agyHookCommand(BIN, join(h, ".oa-bus")),
       timeout: 15,
     };
+    const turnHandler = (event: "PreInvocation" | "Stop") => ({
+      type: "command",
+      command: agyTurnHookCommand(BIN, join(h, ".oa-bus"), event),
+      timeout: 15,
+    });
     expect(hooksOf(dir)).toEqual({
       "oa-bus": {
         SessionStart: [handler],
-        PreInvocation: [handler],
+        PreInvocation: [handler, turnHandler("PreInvocation")],
+        Stop: [turnHandler("Stop")],
       },
     });
     expect(checkAdapters(deps).antigravity).toBe("configured");
@@ -1163,10 +1170,16 @@ describe("legacy agy-call PreToolUse upgrade path (#3393)", () => {
 
     // Running `oa-bus install` removes PreToolUse while keeping SessionStart + PreInvocation.
     await installAdapters(deps);
+    const turnHandler = (event: "PreInvocation" | "Stop") => ({
+      type: "command",
+      command: agyTurnHookCommand(BIN, join(h, ".oa-bus"), event),
+      timeout: 15,
+    });
     expect(hooksOf(dir)).toEqual({
       "oa-bus": {
         SessionStart: [handler],
-        PreInvocation: [handler],
+        PreInvocation: [handler, turnHandler("PreInvocation")],
+        Stop: [turnHandler("Stop")],
       },
     });
     expect(checkAdapters(deps).antigravity).toBe("configured");

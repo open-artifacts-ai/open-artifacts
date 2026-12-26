@@ -23,6 +23,7 @@ export {
   daemonLinkProofResult,
   daemonRegisterLaunch,
   daemonRestoreState,
+  daemonSetTurn,
   daemonSetWaiting,
   daemonStatus,
   HelloRefused,

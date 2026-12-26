@@ -318,6 +318,7 @@ import {
   AgentStatusRelay,
   STATUS_COPY,
   shouldAcceptWaiting,
+  TURN_HEARTBEAT_MS,
   type WaitingOrder,
 } from "./status.ts";
 import {
@@ -832,6 +833,8 @@ export type DaemonDeps = {
   status?: {
     statusEveryMs?: number;
     timer?: Timer;
+    /** #4179: the clock for the turn heartbeat. */
+    now?: () => number;
   };
 };
 
@@ -1337,7 +1340,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // Every close goes through here: a closed agent's rate limit mark goes with it.
     for (const ref of limited.keys())
       if (!agents.byRef(ref)?.live) clearLimited(ref);
-    for (const m of [renameFrames, renameHeldUntil, waitingOrder])
+    for (const m of [renameFrames, renameHeldUntil, waitingOrder, turnSent])
       for (const ref of m.keys()) if (!agents.byRef(ref)?.live) m.delete(ref);
     for (const lane of lanes.all()) sendSessions(lane);
     busyChanged();
@@ -2445,6 +2448,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const renameHeldUntil = new Map<string, number>();
   /** #5704: Ordering metadata for the last accepted `set_waiting` per live agent ref. */
   const waitingOrder = new Map<string, WaitingOrder>();
+  /** #4179: per live agent ref, the last accepted `set_turn` and when it last went to the hub. */
+  const turnSent = new Map<string, { order: WaitingOrder; sentAt: number }>();
   /**
    * A Claude `/rename` after connect (#1635): the session file's name changed
    * since the last tick. One `rename` per change; the hub's answer (a `-2`,
@@ -4716,6 +4721,42 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         waiting: req.waiting,
       });
       if (ok) waitingOrder.set(rec.ref, next);
+      return { applied: ok };
+    },
+    // #4179: harness hook reporting a turn starting, going on or ending. The
+    // #5704 ordering drops a late async `working` behind a newer `idle`
+    // (`waiting` here is "ended": it wins a tie). Repeats of one state go to
+    // the hub at most every TURN_HEARTBEAT_MS.
+    onSetTurn: (req) => {
+      const rec = agents.byRef(req.agent_ref);
+      if (!rec || !rec.live) return { applied: false };
+      const lane = laneOfRef(rec.ref);
+      if (!lane || !lane.hub.open || !lane.turnState) return { applied: false };
+      const order: WaitingOrder = {
+        waiting: req.state === "idle",
+        ...(req.at_ms !== undefined ? { atMs: req.at_ms } : {}),
+        ...(req.start_ticks !== undefined
+          ? { startTicks: BigInt(req.start_ticks) }
+          : {}),
+      };
+      const prev = turnSent.get(rec.ref);
+      if (!shouldAcceptWaiting(prev?.order, order)) return { applied: false };
+      const now = (deps.status?.now ?? Date.now)();
+      if (
+        prev?.order.waiting === order.waiting &&
+        now - prev.sentAt < TURN_HEARTBEAT_MS
+      ) {
+        turnSent.set(rec.ref, { order, sentAt: prev.sentAt });
+        return { applied: true };
+      }
+      const ok = sendOn(lane, {
+        v: 1,
+        id: frameId(),
+        type: "agent_turn",
+        from_ref: rec.ref,
+        state: req.state,
+      });
+      if (ok) turnSent.set(rec.ref, { order, sentAt: now });
       return { applied: ok };
     },
     // #3530: local CLI (`oa-bus restore`, `oa-bus start`) querying live count,

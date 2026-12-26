@@ -213,6 +213,13 @@ export const BUS_CAPS = {
    * daemons never see either frame.
    */
   nativeCheck: "native_check",
+  /**
+   * #4179: the daemon may send `agent_turn` (a harness hook saw a turn start
+   * or end). The hub accepts it only on a socket whose hello listed it, and
+   * lists it in `hello_ok.caps`; a daemon sends it only when it did.
+   * Negotiated above the legacy 16-cap ceiling (#3242).
+   */
+  turnState: "turn_state",
 } as const;
 /** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
 export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";

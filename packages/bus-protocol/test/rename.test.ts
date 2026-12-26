@@ -129,6 +129,7 @@ describe("hello caps", () => {
       localStdioMcp: "local_stdio_mcp",
       childCheck: "child_check",
       nativeCheck: "native_check",
+      turnState: "turn_state",
     });
     expect(hasCap({ caps: ["x", "rename"] }, BUS_CAPS.rename)).toBe(true);
     expect(hasCap({ caps: ["x"] }, BUS_CAPS.rename)).toBe(false);

@@ -13,6 +13,11 @@ export const STATUS_STATES = [
 ] as const;
 export const StatusStateSchema = z.enum(STATUS_STATES);
 
+/** #4179: harness-driven turn activity, set by hooks, never by an agent. */
+export const TURN_STATES = ["working", "idle"] as const;
+export const TurnStateSchema = z.enum(TURN_STATES);
+export type TurnState = z.infer<typeof TurnStateSchema>;
+
 /**
  * #3363: fixed, closed set of short labels for daemon-set permission waits.
  * Never free text: a label outside this set is refused on the wire.

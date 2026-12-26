@@ -202,3 +202,6 @@ export function shouldAcceptWaiting(
   }
   return true;
 }
+
+/** #4179: a continuing turn state is re-sent to the hub at most this often. */
+export const TURN_HEARTBEAT_MS = 60_000;

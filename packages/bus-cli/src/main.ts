@@ -6,6 +6,7 @@ import { copyFor, useBusCmd } from "./bus-cmd.ts";
 import { add } from "./commands/add.ts";
 import { agyCall } from "./commands/agy-call.ts";
 import { agyHello } from "./commands/agy-hello.ts";
+import { agyTurn } from "./commands/agy-turn.ts";
 import { agyWatch } from "./commands/agy-watch.ts";
 import { autoUpdate } from "./commands/auto-update.ts";
 import { daemon } from "./commands/daemon.ts";
@@ -200,6 +201,8 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
     case "agy-hello":
       // agy S2: the oa-bus agy plugin's SessionStart hook; OA_BUS_HOME as the adapters read it.
       return agyHello(ctx);
+    case "agy-turn":
+      return agyTurn(ctx);
     case "freehand-hello":
       // FreeHand on_session_start hook.
       return freehandHello(ctx);

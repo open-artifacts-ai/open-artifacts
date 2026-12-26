@@ -71,6 +71,9 @@ create table if not exists agents (
   waiting_label text,
   waiting_since integer,
   waiting_notified_at integer,
+  turn_state text,
+  turn_at integer,
+  turn_seen_at integer,
   unique(machine_id, native_ref)
 );
 create unique index if not exists agents_live_name
@@ -549,6 +552,10 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     ["waiting_label", "text"],
     ["waiting_since", "integer"],
     ["waiting_notified_at", "integer"],
+    // #4179: harness-driven turn activity.
+    ["turn_state", "text"],
+    ["turn_at", "integer"],
+    ["turn_seen_at", "integer"],
   ] as const)
     if (!agentCols.has(col))
       sql.exec(`alter table agents add column ${col} ${type}`);

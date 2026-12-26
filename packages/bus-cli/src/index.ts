@@ -48,6 +48,7 @@ export type Command = (
   | { cmd: "mcp-proof"; tokenFile?: string; instance?: string }
   | { cmd: "agy-call" }
   | { cmd: "agy-hello" }
+  | { cmd: "agy-turn" }
   | { cmd: "freehand-hello" }
   | { cmd: "agy-watch" }
   | { cmd: "waiting-hook" }
@@ -138,6 +139,7 @@ const COMMANDS = new Set([
   "mcp-proof",
   "agy-call",
   "agy-hello",
+  "agy-turn",
   "freehand-hello",
   "agy-watch",
   "waiting-hook",
@@ -558,6 +560,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
       return { cmd, hub: values.instance };
     case "agy-call":
     case "agy-hello":
+    case "agy-turn":
     case "freehand-hello":
     case "agy-watch":
     case "waiting-hook":
