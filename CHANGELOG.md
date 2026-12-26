@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.681.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.680.0...v0.681.0) (2026-12-26)
+
+
+### Features
+
+* **dashboard:** offer the Chrome extension in Save from URL, Settings, + New and ⌘K ([#6011](https://github.com/open-artifacts-ai/open-artifacts/issues/6011)) ([#6014](https://github.com/open-artifacts-ai/open-artifacts/issues/6014)) ([bc1ac6f](https://github.com/open-artifacts-ai/open-artifacts/commit/bc1ac6f49ed479464dd7d168ff1e620e3c7580ab))
+
 ## [0.680.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.4...v0.680.0) (2026-12-26)
 
 
