@@ -270,7 +270,7 @@ async function captureTab(
   const instance = await getActiveInstance();
   if (!instance) {
     throw new Error(
-      "No Open Artifacts instance configured. Open Extension Options to add one.",
+      "No Open Artifacts workspace configured. Open Extension settings to add one.",
     );
   }
   const client = await getValidAuthClient(instance);
@@ -439,7 +439,7 @@ async function captureSelection(
   const instance = await getActiveInstance();
   if (!instance) {
     throw new Error(
-      "No Open Artifacts instance configured. Open Extension Options to add one.",
+      "No Open Artifacts workspace configured. Open Extension settings to add one.",
     );
   }
   const client = await getValidAuthClient(instance);
@@ -567,7 +567,7 @@ export async function clipTabAsMarkdown(
   const instance = await getActiveInstance();
   if (!instance) {
     throw new Error(
-      "No Open Artifacts instance configured. Open Extension Options to add one.",
+      "No Open Artifacts workspace configured. Open Extension settings to add one.",
     );
   }
   const client = await getValidAuthClient(instance);
@@ -782,7 +782,7 @@ async function captureVisibleScreenshot(
   const instance = await getActiveInstance();
   if (!instance) {
     throw new Error(
-      "No Open Artifacts instance configured. Open Extension Options to add one.",
+      "No Open Artifacts workspace configured. Open Extension settings to add one.",
     );
   }
   const client = await getValidAuthClient(instance);
@@ -1066,7 +1066,7 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
           const instances = await listInstances();
           const target = instances.find((i) => i.id === msg.instanceId);
           if (!target) {
-            throw new Error("Instance not found.");
+            throw new Error("Workspace not found.");
           }
           const auth = await signInWithOAuth(target.url);
           await updateInstanceAuth(target.id, auth);

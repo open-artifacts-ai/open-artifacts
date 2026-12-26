@@ -550,4 +550,38 @@ describe("background message sender & payload validation", () => {
     expect(setBadgeText).toHaveBeenCalledWith({ text: "!" });
     expect(errSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("uses workspace and Extension settings copy when no workspace is configured", async () => {
+    const store: Record<string, unknown> = {};
+    vi.stubGlobal("chrome", {
+      runtime: { id: EXT_ID, getURL: (p: string) => `${EXT_BASE}${p}` },
+      storage: {
+        local: {
+          async get(keys: string | string[]) {
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out: Record<string, unknown> = {};
+            for (const k of list) if (k in store) out[k] = store[k];
+            return out;
+          },
+          async set(items: Record<string, unknown>) {
+            Object.assign(store, items);
+          },
+          async remove(keys: string | string[]) {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) delete store[k];
+          },
+        },
+      },
+    });
+
+    await expect(
+      clipTabAsMarkdown({
+        id: 11,
+        url: "https://docs.example.com/intro",
+        title: "Intro",
+      }),
+    ).rejects.toThrow(
+      "No Open Artifacts workspace configured. Open Extension settings to add one.",
+    );
+  });
 });
