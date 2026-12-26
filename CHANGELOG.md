@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.682.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.682.0...v0.682.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ai,library:** always show pending/working indicator on send with stuck/timeout escape hatch ([#6025](https://github.com/open-artifacts-ai/open-artifacts/issues/6025)) ([#6027](https://github.com/open-artifacts-ai/open-artifacts/issues/6027)) ([9609d55](https://github.com/open-artifacts-ai/open-artifacts/commit/9609d55e2e5549125bd875892605c9996c13960d))
+* **bus,dashboard:** reconcile live agent/role presence in Library thread sends ([#6024](https://github.com/open-artifacts-ai/open-artifacts/issues/6024)) ([#6026](https://github.com/open-artifacts-ai/open-artifacts/issues/6026)) ([1790e91](https://github.com/open-artifacts-ai/open-artifacts/commit/1790e91d5843e9667bd37b7ba2aba6627fc7c3ce))
+* **extension:** show Open settings on mid-publish 401 and align popup/background copy ([#6020](https://github.com/open-artifacts-ai/open-artifacts/issues/6020)) ([788303d](https://github.com/open-artifacts-ai/open-artifacts/commit/788303d72a8a57279cba5ff5f39e91ff4e5bb218))
+* **ios:** align Share Extension and demo to approved tall-sheet fallback ([#6010](https://github.com/open-artifacts-ai/open-artifacts/issues/6010)) ([#6021](https://github.com/open-artifacts-ai/open-artifacts/issues/6021)) ([d134eab](https://github.com/open-artifacts-ai/open-artifacts/commit/d134eab5000a67f8f4b0b993fdb619adff1216a0))
+
 ## [0.682.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.681.0...v0.682.0) (2026-12-26)
 
 
