@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.676.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.676.0...v0.676.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **search:** parallelize D1 candidate prefetch with embed and add per-stage timeout timings ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5987](https://github.com/open-artifacts-ai/open-artifacts/issues/5987)) ([f052bda](https://github.com/open-artifacts-ai/open-artifacts/commit/f052bdaa743ea9ce0af93d2bb2f873020ad42afb))
+
 ## [0.676.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.675.0...v0.676.0) (2026-12-26)
 
 
