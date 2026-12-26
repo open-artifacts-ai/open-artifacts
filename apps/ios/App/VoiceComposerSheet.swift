@@ -54,152 +54,174 @@ struct VoiceComposerSheet: View {
   /// The sheet's scrollable content with the listening/finishing indicator,
   /// Notify row, and primary actions pinned in a bottom safe-area inset.
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
-        HStack {
-          Text(replyThreadId == nil ? "Voice comment" : "Voice reply")
-            .font(.oa(17, .bold))
-            .foregroundStyle(OA.text)
-            .accessibilityAddTraits(.isHeader)
-          Spacer()
-          Button("Cancel") {
-            model.draft = dictation.cancel()
-            onClose()
-          }
-          .font(.oa(15, .semibold))
-          .foregroundStyle(OA.accentFg)
-          .frame(minHeight: 44)
-          .contentShape(Rectangle())
-        }
-        // Quoted passage matching `t1ia9hczm6Ud8YjC` v3 `.quote` and `NativeReader.quoteHeader`.
-        // The denied state draws neither this card nor the mention strip.
-        if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
-           dictation.state.phase != .denied {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(model.version > 0 ? "\(model.title) \u{00B7} v\(model.version)" : model.title)
-              .font(.oa(12, .semibold))
-              .foregroundStyle(OA.accentFg)
-            Text("\u{201C}\(anchor)\u{201D}")
-              .font(.oa(14))
+    ScrollViewReader { scrollProxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
+          HStack {
+            Text(replyThreadId == nil ? "Voice comment" : "Voice reply")
+              .font(.oa(17, .bold))
               .foregroundStyle(OA.text)
-              .fixedSize(horizontal: false, vertical: true)
+              .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button("Cancel") {
+              model.draft = dictation.cancel()
+              onClose()
+            }
+            .font(.oa(15, .semibold))
+            .foregroundStyle(OA.accentFg)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 14)
-          .padding(.vertical, 9)
-          .frame(minHeight: 56)
-          .background(OA.accentSoft, in: UnevenRoundedRectangle(bottomTrailingRadius: 9, topTrailingRadius: 9))
-          .overlay(alignment: .leading) { Rectangle().fill(OA.accentFg).frame(width: 3) }
-          .accessibilityElement(children: .contain)
-        }
-        if !quickMentionTargets.isEmpty,
-           dictation.state.phase != .denied,
-           !dictation.awaitingPermissionPrompt,
-           !dictation.awaitingNetworkFallback {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-              ForEach(quickMentionTargets) { person in
-                Button {
-                  insertQuickMention(person)
-                } label: {
-                  MentionRow(target: person, quick: true)
+          // Quoted passage matching `t1ia9hczm6Ud8YjC` v3 `.quote` and `NativeReader.quoteHeader`.
+          // The denied state draws neither this card nor the mention strip.
+          if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
+             dictation.state.phase != .denied {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(model.version > 0 ? "\(model.title) \u{00B7} v\(model.version)" : model.title)
+                .font(.oa(12, .semibold))
+                .foregroundStyle(OA.accentFg)
+              Text("\u{201C}\(anchor)\u{201D}")
+                .font(.oa(14))
+                .foregroundStyle(OA.text)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .frame(minHeight: 56)
+            .background(OA.accentSoft, in: UnevenRoundedRectangle(bottomTrailingRadius: 9, topTrailingRadius: 9))
+            .overlay(alignment: .leading) { Rectangle().fill(OA.accentFg).frame(width: 3) }
+            .accessibilityElement(children: .contain)
+          }
+          if !quickMentionTargets.isEmpty,
+             dictation.state.phase != .denied,
+             !dictation.awaitingPermissionPrompt,
+             !dictation.awaitingNetworkFallback {
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(spacing: 8) {
+                ForEach(quickMentionTargets) { person in
+                  Button {
+                    insertQuickMention(person)
+                  } label: {
+                    MentionRow(target: person, quick: true)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityLabel("Mention \(person.name)")
+                  .accessibilityIdentifier("mention-" + person.id)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Mention \(person.name)")
-                .accessibilityIdentifier("mention-" + person.id)
               }
             }
+            .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
           }
-          .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
+          phaseBody
+          Color.clear
+            .frame(height: 1)
+            .id("voice-transcript-bottom")
+            .accessibilityHidden(true)
         }
-        phaseBody
+        .padding(EdgeInsets(
+          top: 16,
+          leading: 16,
+          bottom: (isListeningFooterVisible || isReviewFooterVisible) ? 12 : 24,
+          trailing: 16
+        ))
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(EdgeInsets(
-        top: 16,
-        leading: 16,
-        bottom: (isListeningFooterVisible || isReviewFooterVisible) ? 12 : 24,
-        trailing: 16
-      ))
-      .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    .scrollBounceBehavior(.basedOnSize)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      if isListeningFooterVisible {
-        VStack(alignment: .leading, spacing: 8) {
-          if dictation.isFinishing {
-            VoiceFinishingBanner()
-          } else {
-            VoiceWave(
-              label: "Listening \u{00B7} \(dictation.state.elapsedLabel)",
-              heights: dictation.state.barHeights,
-              hasPartialSpeech: hasPartialSpeech
-            )
-            .accessibilityIdentifier("voice-listening-indicator")
+      .scrollBounceBehavior(.basedOnSize)
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if isListeningFooterVisible {
+          VStack(alignment: .leading, spacing: 8) {
+            if dictation.isFinishing {
+              VoiceFinishingBanner()
+            } else {
+              VoiceWave(
+                label: "Listening \u{00B7} \(dictation.state.elapsedLabel)",
+                heights: dictation.state.barHeights,
+                hasPartialSpeech: hasPartialSpeech
+              )
+              .accessibilityIdentifier("voice-listening-indicator")
+            }
+            LegacyNotifyRow(controller: notify, style: .standalone)
+            if notify.failedAgentUpdate != nil, let message = model.actionError {
+              legacyNotifyErrorBanner(message)
+            }
+            listeningActions
           }
-          LegacyNotifyRow(controller: notify, style: .standalone)
-          if notify.failedAgentUpdate != nil, let message = model.actionError {
-            legacyNotifyErrorBanner(message)
-          }
-          listeningActions
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .background(OA.surface)
-        .overlay(alignment: .top) { OAHairline() }
-      } else if isReviewFooterVisible {
-        reviewActions
           .padding(.horizontal, 16)
-          .padding(.top, 10)
-          .padding(.bottom, 12)
+          .padding(.top, 8)
+          .padding(.bottom, 10)
           .background(OA.surface)
           .overlay(alignment: .top) { OAHairline() }
+        } else if isReviewFooterVisible {
+          reviewActions
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+            .background(OA.surface)
+            .overlay(alignment: .top) { OAHairline() }
+        }
       }
-    }
-    .task {
-      async let loadDir: Void = loadQuickMentions()
-      async let prep: Void = dictation.prepare(base: draft.text)
-      _ = await (loadDir, prep)
-      draft.update(dictation.state.text)
-      notify.draft = draft
-    }
-    .onChange(of: dictation.state.text) { _, value in
-      draft.update(value)
-      notify.draft = draft
-    }
-    .onChange(of: draft) { _, updated in
-      if dictation.state.text != updated.text {
-        dictation.state.text = updated.text
+      .task {
+        async let loadDir: Void = loadQuickMentions()
+        async let prep: Void = dictation.prepare(base: draft.text)
+        _ = await (loadDir, prep)
+        draft.update(dictation.state.text)
+        notify.draft = draft
       }
-      notify.draft = updated
-    }
-    .onChange(of: scenePhase) { _, phase in
-      if phase == .active {
-        Task { await dictation.recheckIfDenied(base: draft.text) }
-      } else if phase == .background, dictation.state.isListening {
-        dictation.handleInterruption()
+      .onChange(of: draft.text, initial: true) { _, _ in
+        guard dictation.state.phase == .listening else { return }
+        scrollProxy.scrollTo("voice-transcript-bottom", anchor: .bottom)
       }
-    }
-    .onChange(of: dictation.isFinishing) { _, finishing in
-      if finishing {
-        UIAccessibility.post(notification: .announcement, argument: "Finishing dictation. Waiting for the last words.")
+      .onChange(of: dictation.state.transcript, initial: true) { _, _ in
+        guard dictation.state.phase == .listening else { return }
+        scrollProxy.scrollTo("voice-transcript-bottom", anchor: .bottom)
       }
-    }
-    .onChange(of: dictation.awaitingNetworkFallback) { _, waiting in
-      if waiting {
-        UIAccessibility.post(
-          notification: .announcement,
-          argument: "On-device recognition is unavailable. Apple may process speech online."
-        )
+      .onChange(of: dictation.state.phase, initial: true) { _, phase in
+        guard phase == .listening else { return }
+        scrollProxy.scrollTo("voice-transcript-bottom", anchor: .bottom)
       }
-    }
-    .onChange(of: dictation.state.notice) { _, notice in
-      if let notice {
-        UIAccessibility.post(notification: .announcement, argument: notice)
+      .onChange(of: quickMentionTargets.count) { _, _ in
+        guard dictation.state.phase == .listening else { return }
+        scrollProxy.scrollTo("voice-transcript-bottom", anchor: .bottom)
       }
-    }
-    .onDisappear {
-      _ = dictation.cancel()
+      .onChange(of: dictation.state.text) { _, value in
+        draft.update(value)
+        notify.draft = draft
+      }
+      .onChange(of: draft) { _, updated in
+        if dictation.state.text != updated.text {
+          dictation.state.text = updated.text
+        }
+        notify.draft = updated
+      }
+      .onChange(of: scenePhase) { _, phase in
+        if phase == .active {
+          Task { await dictation.recheckIfDenied(base: draft.text) }
+        } else if phase == .background, dictation.state.isListening {
+          dictation.handleInterruption()
+        }
+      }
+      .onChange(of: dictation.isFinishing) { _, finishing in
+        if finishing {
+          UIAccessibility.post(notification: .announcement, argument: "Finishing dictation. Waiting for the last words.")
+        }
+      }
+      .onChange(of: dictation.awaitingNetworkFallback) { _, waiting in
+        if waiting {
+          UIAccessibility.post(
+            notification: .announcement,
+            argument: "On-device recognition is unavailable. Apple may process speech online."
+          )
+        }
+      }
+      .onChange(of: dictation.state.notice) { _, notice in
+        if let notice {
+          UIAccessibility.post(notification: .announcement, argument: notice)
+        }
+      }
+      .onDisappear {
+        _ = dictation.cancel()
+      }
     }
   }
 
@@ -624,6 +646,7 @@ private struct TranscriptCard: View {
       .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(borderColor, lineWidth: borderWidth))
       .accessibilityLabel(text.isEmpty ? "Listening. Start speaking." : text)
       .accessibilityValue(activeSpeech ? "Live transcript" : "")
+      .accessibilityIdentifier("voice-transcript-card")
   }
 
   /// Committed mention identities in accent (or demo `@`-words when no token list is present),
@@ -969,19 +992,31 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
       if dictation.state.phase == .review {
         MentionEditor(draft: $session.draft, focus: focus, label: "Transcript")
       } else {
-        ScrollView {
-          if session.draft.text.isEmpty && dictation.state.isListening {
-            Text("Start speaking\u{2026}")
-              .font(.oa(15))
-              .lineSpacing(3)
-              .foregroundStyle(OA.muted)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          } else {
-            Text(session.draft.text)
-              .font(.oa(15))
-              .lineSpacing(3)
-              .foregroundStyle(OA.text)
-              .frame(maxWidth: .infinity, alignment: .leading)
+        ScrollViewReader { proxy in
+          ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+              if session.draft.text.isEmpty && dictation.state.isListening {
+                Text("Start speaking\u{2026}")
+                  .font(.oa(15))
+                  .lineSpacing(3)
+                  .foregroundStyle(OA.muted)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              } else {
+                Text(session.draft.text)
+                  .font(.oa(15))
+                  .lineSpacing(3)
+                  .foregroundStyle(OA.text)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+              Color.clear
+                .frame(height: 1)
+                .id("native-transcript-bottom")
+                .accessibilityHidden(true)
+            }
+          }
+          .onChange(of: session.draft.text, initial: true) { _, _ in
+            guard dictation.state.isListening else { return }
+            proxy.scrollTo("native-transcript-bottom", anchor: .bottom)
           }
         }
       }

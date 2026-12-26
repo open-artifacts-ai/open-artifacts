@@ -424,7 +424,7 @@ struct TabShell: View {
       ))]
     case "reader", "sheet", "voice", "voice-review", "voice-denied",
          "voice-permission", "voice-fallback", "voice-listening-empty",
-         "voice-finishing", "voice-interrupted", "voice-silence":
+         "voice-listening-long", "voice-finishing", "voice-interrupted", "voice-silence":
       // The voice states anchor the comment to the DoR's highlighted text.
       let anchored = initialScreen != "voice-denied" && initialScreen.hasPrefix("voice")
       libraryPath = [.reader(ReaderTarget(

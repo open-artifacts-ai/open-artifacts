@@ -33,6 +33,9 @@ final class VoiceComposerTests: XCTestCase {
     XCTAssertTrue(listeningIndicator.waitForExistence(timeout: 5))
     XCTAssertTrue(app.frame.contains(listeningIndicator.frame))
     XCTAssertTrue(listeningIndicator.label.contains("Listening \u{00B7}"))
+    let transcript = app.descendants(matching: .any)["voice-transcript-card"]
+    XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+    XCTAssertLessThanOrEqual(transcript.frame.maxY, listeningIndicator.frame.minY + 1)
     capture(app, "voice-listening")
     XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
     XCTAssertGreaterThanOrEqual(send.frame.height, 44)
@@ -49,6 +52,21 @@ final class VoiceComposerTests: XCTestCase {
     XCTAssertTrue(post.isEnabled)
     XCTAssertTrue(post.isHittable)
     capture(app, "voice-review")
+  }
+
+  func testLongListeningTranscriptAutoScrollsNewestLineIntoView() {
+    let app = launch("voice-listening-long")
+    let listeningIndicator = app.descendants(matching: .any)["voice-listening-indicator"]
+    XCTAssertTrue(listeningIndicator.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.frame.contains(listeningIndicator.frame))
+    XCTAssertTrue(listeningIndicator.label.contains("Listening \u{00B7}"))
+
+    let transcript = app.descendants(matching: .any)["voice-transcript-card"]
+    XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+    XCTAssertTrue(transcript.label.contains("final line stays visible"))
+    XCTAssertLessThanOrEqual(transcript.frame.maxY, listeningIndicator.frame.minY + 1)
+    XCTAssertTrue(app.frame.contains(CGPoint(x: transcript.frame.midX, y: transcript.frame.maxY - 4)))
+    capture(app, "voice-listening-long")
   }
 
   func testPermissionPrePromptOffersContinueAndTypeInstead() {

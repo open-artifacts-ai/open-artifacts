@@ -323,7 +323,7 @@ struct ReaderView: View {
     // Dictation ends on Cancel, Send or the back control, not on a stray tap.
     .sheet(isPresented: $voiceOpen) {
       VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.fraction(0.62), .large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(true)
     }
