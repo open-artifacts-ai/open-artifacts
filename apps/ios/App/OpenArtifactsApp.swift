@@ -33,6 +33,13 @@ enum LaunchOptions {
     false
     #endif
   }
+  static var resetCaptureDefaults: Bool {
+    #if DEBUG
+    UserDefaults.standard.bool(forKey: "OAResetCaptureDefaults")
+    #else
+    false
+    #endif
+  }
 
   #if DEBUG
   static let allowDevHTTP = true
@@ -67,9 +74,13 @@ struct OpenArtifactsApp: App {
   private let credentialStore: any CredentialStore
 
   init() {
+    TabBarBadgeStyle.configureAppearance()
     let appearance = AppearanceStore.shared
     if LaunchOptions.resetAppearance {
       appearance.selection = .system
+    }
+    if LaunchOptions.resetCaptureDefaults {
+      CaptureDefaultsStore().clearAll()
     }
     _appearance = State(initialValue: appearance)
     let router = AppRouter()
@@ -413,13 +424,13 @@ struct TabShell: View {
       ))]
     case "reader", "sheet", "voice", "voice-review", "voice-denied",
          "voice-permission", "voice-fallback", "voice-listening-empty",
-         "voice-finishing", "voice-interrupted", "voice-silence":
+         "voice-listening-long", "voice-finishing", "voice-interrupted", "voice-silence":
       // The voice states anchor the comment to the DoR's highlighted text.
       let anchored = initialScreen != "voice-denied" && initialScreen.hasPrefix("voice")
       libraryPath = [.reader(ReaderTarget(
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library",
         openSheet: initialScreen == "sheet", openVoice: initialScreen.hasPrefix("voice"),
-        voiceAnchor: anchored ? "real-time Docs and collaborative commenting" : nil
+        voiceAnchor: anchored ? "Net retention reached 124%." : nil
       ))]
     default:
       libraryPath = initialRoute.map { [$0] } ?? []
@@ -432,6 +443,7 @@ struct TabShell: View {
 
   var body: some View {
     tabContent
+      .background(TabBarBadgeSyncView(badgeCount: env.inboxBadge))
       .tint(OA.accent)
       .overlay(alignment: .bottom) {
         if let text = env.confirmation { ActionToast(text: text).allowsHitTesting(false) }
@@ -531,6 +543,81 @@ struct TabShell: View {
 
   @ViewBuilder private var settingsTab: some View {
     if let settings { SettingsView(model: settings) } else { Color.clear }
+  }
+}
+
+/// Applies the DoR gold tab badge (`#EAB308` background, `#281C04` ink from
+/// `t1ia9hczm6Ud8YjC` v3) to native `UITabBarItem`s without replacing
+/// `UITabBar.standardAppearance`, preserving iOS 26 Liquid Glass tab bar chrome.
+@MainActor
+private enum TabBarBadgeStyle {
+  static func configureAppearance() {
+    let item = UITabBarItem.appearance()
+    apply(to: item)
+  }
+
+  static func apply(to item: UITabBarItem) {
+    item.badgeColor = OA.goldUIColor
+    let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: OA.goldInkUIColor]
+    item.setBadgeTextAttributes(attributes, for: .normal)
+    item.setBadgeTextAttributes(attributes, for: .selected)
+  }
+}
+
+private struct TabBarBadgeSyncView: UIViewRepresentable {
+  let badgeCount: Int
+
+  func makeUIView(context: Context) -> SyncView {
+    let view = SyncView()
+    view.isHidden = true
+    view.isUserInteractionEnabled = false
+    return view
+  }
+
+  func updateUIView(_ uiView: SyncView, context: Context) {
+    uiView.applyBadgeStyle()
+  }
+
+  final class SyncView: UIView {
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      applyBadgeStyle()
+      Task { @MainActor [weak self] in
+        self?.applyBadgeStyle()
+      }
+    }
+
+    func applyBadgeStyle() {
+      guard let tabBarController = findTabBarController() else { return }
+      for item in tabBarController.tabBar.items ?? [] {
+        TabBarBadgeStyle.apply(to: item)
+      }
+    }
+
+    private func findTabBarController() -> UITabBarController? {
+      var responder: UIResponder? = self
+      while let next = responder?.next {
+        if let vc = next as? UIViewController {
+          if let tbc = vc.tabBarController { return tbc }
+          if let tbc = vc as? UITabBarController { return tbc }
+        }
+        responder = next
+      }
+      guard let root = window?.rootViewController else { return nil }
+      return Self.searchTabBarController(in: root)
+    }
+
+    private static func searchTabBarController(in controller: UIViewController) -> UITabBarController? {
+      if let tbc = controller as? UITabBarController { return tbc }
+      for child in controller.children {
+        if let found = searchTabBarController(in: child) { return found }
+      }
+      if let presented = controller.presentedViewController,
+         let found = searchTabBarController(in: presented) {
+        return found
+      }
+      return nil
+    }
   }
 }
 #endif

@@ -107,20 +107,13 @@ struct TriageInbox: View {
 
   private var controls: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Picker("Inbox section", selection: Binding<InboxModel.Segment?>(
-        get: { model.filters.history ? nil : model.filters.segment },
-        set: { value in
-          if let value { model.filters.select(value) }
-        }
-      )) {
-        Text(model.badge > 0 ? "Needs you (\(model.badge))" : "Needs you")
-          .tag(Optional(InboxModel.Segment.needsYou))
-        Text(model.unreadUpdates > 0 ? "Updates (\(model.unreadUpdates))" : "Updates")
-          .tag(Optional(InboxModel.Segment.updates))
+      InboxSegmentControl(
+        selection: model.filters.history ? nil : model.filters.segment,
+        needsYouCount: model.badge,
+        unreadUpdatesCount: model.unreadUpdates
+      ) { segment in
+        model.filters.select(segment)
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .accessibilityLabel("Inbox section")
 
       FilterStrip(choices: model.filters.chips, selected: model.filters.chip) { model.filters.select($0) }
 

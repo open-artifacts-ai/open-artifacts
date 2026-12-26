@@ -407,6 +407,7 @@ final class LegacyNotifyController {
 
   let model: ReaderModel
   let replyThreadID: String?
+  var draft = CommentDraft()
   var updatingAgentKey: String?
   var failedAgentUpdate: FailedAgentUpdate?
   var reloadingRecipients = false
@@ -436,13 +437,25 @@ final class LegacyNotifyController {
   }
 
   var state: ComposerNotifyState {
+    var effectiveDraft = draft
+    effectiveDraft.notifyPageAgent = model.notifyPageAgent
     if let replyThreadID {
       return ComposerNotifyState.resolve(
         pageAgent: model.pageAgent,
         thread: activeThread,
         replyThreadID: replyThreadID,
         commentsState: reloadingRecipients ? .loading : model.commentsState,
-        draft: CommentDraft(),
+        draft: effectiveDraft,
+        canWriteComments: model.canWriteComments && model.discussion != nil
+      )
+    }
+    if !effectiveDraft.recipients.isEmpty {
+      return ComposerNotifyState.resolve(
+        pageAgent: model.pageAgent,
+        thread: nil,
+        replyThreadID: nil,
+        commentsState: model.commentsState,
+        draft: effectiveDraft,
         canWriteComments: model.canWriteComments && model.discussion != nil
       )
     }
@@ -509,11 +522,22 @@ final class LegacyNotifyController {
   /// in-flight thread-agent mute/restore have confirmed.
   @discardableResult
   func send(text: String) async -> Bool {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    await send(draft: CommentDraft(text, notifyPageAgent: model.notifyPageAgent))
+  }
+
+  /// Sends a legacy voice comment or reply while preserving committed mention
+  /// identities (`MentionTarget` keys and member IDs) on the outgoing request.
+  @discardableResult
+  func send(draft: CommentDraft) async -> Bool {
+    let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !model.sending, !blocksSend else { return false }
+    var outgoing = draft
+    if replyThreadID == nil {
+      outgoing.notifyPageAgent = model.notifyPageAgent
+    }
     let original = model.draft
     model.draft = trimmed
-    if await model.sendDraft(replyTo: replyThreadID) {
+    if await model.sendDraft(outgoing, replyTo: replyThreadID) {
       failedAgentUpdate = nil
       return true
     }

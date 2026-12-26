@@ -15,6 +15,7 @@ public final class InboxModel {
 
   public private(set) var state: LoadState = .idle
   public private(set) var needsYou: [InboxItem] = []
+  public private(set) var later: [InboxItem] = []
   public private(set) var updates: [InboxItem] = []
   public private(set) var needsYouCount = 0
   public private(set) var unreadUpdatesCount = 0
@@ -60,6 +61,58 @@ public final class InboxModel {
     }
   }
 
+  /// Filter the loaded inbox items locally using the same preset semantics as
+  /// `InboxQuery` / `InboxChip` (`agent:live`, `type:ask agent:live`,
+  /// `is:approval is:unread`, `is:snoozed`, `is:unread`, `type:mention`, `type:reply`).
+  public func filteredItems(chip: InboxChip, searchText: String = "") -> [InboxItem] {
+    let base: [InboxItem]
+    switch segment {
+    case .needsYou:
+      if chip == .snoozed {
+        var seen = Set<String>()
+        base = (later + needsYou.filter { $0.snoozed == true })
+          .filter { seen.insert($0.id).inserted }
+      } else {
+        base = needsYou.filter { $0.snoozed != true }
+      }
+    case .updates:
+      base = updates
+    }
+
+    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return base.filter { item in
+      let matchesChip: Bool = switch chip {
+      case .all:
+        true
+      case .live:
+        item.agentState == "live"
+      case .blocking:
+        item.kind == "ask" && item.agentState == "live"
+      case .approvals:
+        item.urgency == "approval" && item.readAt == nil && item.decision?.status != "decided"
+      case .snoozed:
+        true
+      case .unread:
+        item.readAt == nil && item.decision?.status != "decided"
+      case .mentions:
+        item.kind == "mention"
+      case .replies:
+        item.kind == "reply"
+      }
+      guard matchesChip else { return false }
+      guard !query.isEmpty else { return true }
+      let fields: [String] = [
+        item.artifact?.title,
+        item.text,
+        item.excerpt,
+        item.actor?.name,
+        item.kind,
+        asks[item.id]?.ask.question,
+      ].compactMap { $0 }
+      return fields.contains { $0.lowercased().contains(query) }
+    }
+  }
+
   /// The Needs you badge: open items still waiting on the person. Only
   /// answers for items the server still lists count against it.
   public var badgeCount: Int {
@@ -72,6 +125,7 @@ public final class InboxModel {
     do {
       let inbox = try await source.inbox()
       needsYou = inbox.needsYou
+      later = inbox.later
       // Older workspaces may still include read history after Done.
       updates = inbox.updates.filter { $0.readAt == nil }
       needsYouCount = inbox.counts.needsYou
@@ -155,6 +209,15 @@ public final class InboxModel {
   public func snooze(_ item: InboxItem) async {
     guard Presentation.allowsSwipeActions(item) else { return }
     let snapshot = remove(item.id)
+    let snoozed = InboxItem(
+      id: item.id, level: item.level, kind: item.kind, artifact: item.artifact,
+      actor: item.actor, text: item.text, excerpt: item.excerpt, href: item.href,
+      createdAt: item.createdAt, readAt: item.readAt, doneAt: item.doneAt,
+      urgency: item.urgency, agentState: item.agentState, snoozed: true,
+      snoozedUntil: item.snoozedUntil
+    )
+    later.removeAll { $0.id == item.id }
+    later.insert(snoozed, at: 0)
     do {
       try await source.snoozeInboxItem(id: item.id)
     } catch {
@@ -195,6 +258,7 @@ public final class InboxModel {
 
   private struct Snapshot {
     let needsYou: [InboxItem]
+    let later: [InboxItem]
     let updates: [InboxItem]
     let needsYouCount: Int
     let unreadUpdatesCount: Int
@@ -202,13 +266,14 @@ public final class InboxModel {
 
   private func remove(_ id: String) -> Snapshot {
     let snapshot = Snapshot(
-      needsYou: needsYou, updates: updates,
+      needsYou: needsYou, later: later, updates: updates,
       needsYouCount: needsYouCount, unreadUpdatesCount: unreadUpdatesCount
     )
     if needsYou.contains(where: { $0.id == id }) {
       needsYou.removeAll { $0.id == id }
       needsYouCount = max(0, needsYouCount - 1)
     }
+    later.removeAll { $0.id == id }
     if updates.contains(where: { $0.id == id }) {
       updates.removeAll { $0.id == id }
       unreadUpdatesCount = max(0, unreadUpdatesCount - 1)
@@ -219,6 +284,7 @@ public final class InboxModel {
   /// Put an optimistically removed item back where it was.
   private func restore(_ s: Snapshot) {
     needsYou = s.needsYou
+    later = s.later
     updates = s.updates
     needsYouCount = s.needsYouCount
     unreadUpdatesCount = s.unreadUpdatesCount
@@ -924,6 +990,45 @@ public final class ReaderModel {
     return Array(seen.prefix(4))
   }
 
+  /// Verified agents (from `thread.agents` / `pageAgent`) and human authors on
+  /// this page's threads as mention targets, used as a fallback when the
+  /// workspace mention directory is unavailable. Never fabricates agent keys
+  /// from comment `author.id` (which is the owner's member ID on agent comments)
+  /// and deduplicates by authoritative identity (`key` or `userID`).
+  public var mentionableTargets: [MentionTarget] {
+    var seen = Set<String>()
+    var targets: [MentionTarget] = []
+    for t in threads {
+      if let threadAgents = t.agents {
+        for agent in threadAgents where !agent.key.isEmpty {
+          let target = MentionTarget(
+            name: agent.name,
+            key: agent.key,
+            product: agent.product,
+            machine: agent.machine,
+            animal: agent.animal,
+            hosted: agent.hosted,
+            linked: agent.linked
+          )
+          if seen.insert(target.id).inserted {
+            targets.append(target)
+          }
+        }
+      }
+      for c in t.comments where c.author.kind != .agent && c.author.me != true {
+        guard let id = c.author.id, !id.isEmpty else { continue }
+        let target = MentionTarget(name: c.author.name, userID: id, handle: c.author.handle)
+        if seen.insert(target.id).inserted {
+          targets.append(target)
+        }
+      }
+    }
+    if let pageAgent, let key = pageAgent.key, !key.isEmpty, seen.insert(pageAgent.id).inserted {
+      targets.append(pageAgent)
+    }
+    return Array(targets.prefix(4))
+  }
+
   /// The count on "Comments (N)": open threads on the page.
   public var commentCount: Int { threads.filter { $0.status == "open" }.count }
 
@@ -956,12 +1061,35 @@ public final class ReaderModel {
   /// Inbox voice replies stay in their thread, even if the request fails.
   @discardableResult
   public func sendDraft(replyTo threadId: String? = nil) async -> Bool {
-    let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    await sendDraft(CommentDraft(draft, notifyPageAgent: notifyPageAgent), replyTo: threadId)
+  }
+
+  /// Sends a legacy comment or reply while preserving any committed mention
+  /// identities (`mentions` agent keys and `people` member IDs) via `discussion`.
+  @discardableResult
+  public func sendDraft(_ commentDraft: CommentDraft, replyTo threadId: String? = nil) async -> Bool {
+    let body = commentDraft.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !body.isEmpty, !sending else { return false }
+    var outgoing = commentDraft
+    if threadId == nil {
+      outgoing.notifyPageAgent = notifyPageAgent
+    }
+    if outgoing.recipients.count > 10 {
+      commentsState = .failed("Choose up to 10 people and agents.")
+      return false
+    }
     sending = true
     defer { sending = false }
     do {
-      if let threadId {
+      if !outgoing.recipients.isEmpty, let discussion {
+        _ = try await discussion.submit(
+          artifactId: artifactId,
+          draft: outgoing,
+          quote: nil,
+          thread: threadId,
+          notifyPageAgent: threadId == nil ? notifyPageAgent : nil
+        )
+      } else if let threadId {
         try await data.reply(artifactId: artifactId, threadId: threadId, body: body)
       } else {
         try await data.addNote(artifactId: artifactId, body: body, notifyPageAgent: notifyPageAgent ? nil : false)

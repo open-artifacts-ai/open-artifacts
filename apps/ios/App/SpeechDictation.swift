@@ -188,7 +188,7 @@ final class SpeechDictation {
 
   #if DEBUG
   /// Demo screenshots: the DoR's dictation states without a microphone
-  /// (`-OADemoScreen voice|voice-permission|voice-fallback|voice-listening-empty|voice-finishing|voice-review|voice-denied|voice-interrupted|voice-silence`).
+  /// (`-OADemoScreen voice|voice-permission|voice-fallback|voice-listening-empty|voice-listening-long|voice-finishing|voice-review|voice-denied|voice-interrupted|voice-silence`).
   private func playDemo() {
     let screen = LaunchOptions.demoScreen
     if screen == "voice-permission" || screen == "m1-permission" {
@@ -208,6 +208,14 @@ final class SpeechDictation {
     if screen == "voice-listening-empty" {
       for v in [0.0, 2, 1, 3, 1, 2, 0] { state.level(v / 19) }
       state.tick(1)
+      return
+    }
+    if screen == "voice-listening-long" {
+      state.partial(
+        "@Product highlight the 2.8x conversion rate in Slide 4, compare Q3 and Q4 enterprise renewal cohorts side by side, call out the self-serve upgrade lag in December, note our iPhone beta rollout schedule for next Friday, and confirm the final line stays visible."
+      )
+      for v in [1.0, 13, 6, 17, 3, 11, 0] { state.level(v / 19) }
+      state.tick(18)
       return
     }
     if screen == "voice-finishing" {

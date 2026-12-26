@@ -73,19 +73,19 @@ public struct MentionTarget: Codable, Equatable, Sendable, Identifiable {
     case key, name, handle, userID = "id", product, appKind, machine, animal, online, canRead, invited, askState, owner, vacant, hosted, linked
   }
 
-  init(name: String, key: String? = nil, userID: String? = nil, product: String? = nil,
-       machine: String? = nil, animal: Animal? = nil, online: Bool? = nil,
+  init(name: String, key: String? = nil, userID: String? = nil, handle: String? = nil,
+       product: String? = nil, machine: String? = nil, animal: Animal? = nil, online: Bool? = nil,
        hosted: Bool? = nil, linked: Bool? = nil) {
     self.name = name
     self.key = key
     self.userID = userID
+    self.handle = handle
     self.product = product
     self.machine = machine
     self.animal = animal
     self.online = online
     self.hosted = hosted
     self.linked = linked
-    handle = nil
     appKind = nil
     canRead = nil
     invited = nil

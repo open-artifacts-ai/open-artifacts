@@ -38,7 +38,8 @@ final class ShareModel {
   var target: ArtifactSummary? { choices.target }
   var mode: Mode = .newArtifact
   var note = ""
-  var moreOptionsExpanded = false
+  var editingDefaults = false
+  var defaultDraftFolderId: String? = nil
   var queuedCount = 0
   var queueStatusMessage: String?
   /// The app the item was shared from ("Mail"), when it is really known.
@@ -56,16 +57,51 @@ final class ShareModel {
   private let credentials = AppGroup.credentialStore()
   private let store: WorkspaceStore
   private let queue: OfflineShareQueue
+  private let captureDefaults: CaptureDefaultsStore
   private var destinationTask: Task<([Folder]?, [ArtifactSummary]?, String?), Never>?
   private var ownerKeysByOrigin: [String: String] = [:]
   private(set) var postingNote = false
   private(set) var noteRetried = false
   private(set) var retryingQueue = false
 
-  init(close: @escaping () -> Void, queue: OfflineShareQueue = .shared) {
+  init(
+    close: @escaping () -> Void,
+    queue: OfflineShareQueue = .shared,
+    captureDefaults: CaptureDefaultsStore = CaptureDefaultsStore()
+  ) {
     self.close = close
     self.queue = queue
+    self.captureDefaults = captureDefaults
     store = WorkspaceStore(credentialStore: credentials, persistence: UserDefaultsWorkspaceListPersistence())
+  }
+
+  var defaultDraftDirty: Bool {
+    defaultDraftFolderId != choices.defaultFolder?.id
+  }
+
+  var defaultDraftFolderLabel: String {
+    guard let id = defaultDraftFolderId else { return ShareDestinations.unfiledLabel }
+    return choices.folders.first(where: { $0.id == id })?.name ?? ShareDestinations.unfiledLabel
+  }
+
+  func openCaptureDefaults() {
+    defaultDraftFolderId = choices.defaultFolder?.id
+    editingDefaults = true
+  }
+
+  func cancelCaptureDefaults() {
+    editingDefaults = false
+  }
+
+  func saveCaptureDefaults() {
+    guard let ws = workspace, choices.loaded, !choices.foldersFailed else { return }
+    let chosen = defaultDraftFolderId.flatMap { id in
+      choices.folders.first(where: { $0.id == id })
+    }
+    let persisted: CaptureDefaultFolder = chosen.map { .folder($0.id) } ?? .unfiled
+    captureDefaults.setDefaultFolder(persisted, forOrigin: ws.address.origin)
+    choices.applyDefault(folder: chosen, revision: choices.revision)
+    editingDefaults = false
   }
 
   /// Cancel in-flight destination queries when the Share Extension is dismissed.
@@ -173,9 +209,10 @@ final class ShareModel {
     destinationTask?.cancel()
     queueStatusMessage = nil
     let request = choices.begin(ws)
+    let savedDefault = captureDefaults.defaultFolder(forOrigin: ws.address.origin)
     #if DEBUG
     if let fixture {
-      choices.finish(request, folders: fixture.folders, pages: fixture.pages)
+      choices.finish(request, folders: fixture.folders, pages: fixture.pages, savedDefault: savedDefault)
       return
     }
     #endif
@@ -200,7 +237,7 @@ final class ShareModel {
       ownerKeysByOrigin[ws.address.origin] = OfflineShareQueue.ownerKey(origin: ws.address.origin, userId: userId)
     }
     queuedCount = queued
-    choices.finish(request, folders: result.0, pages: result.1)
+    choices.finish(request, folders: result.0, pages: result.1, savedDefault: savedDefault)
   }
 
   var destinationFailed: Bool {
@@ -432,32 +469,34 @@ final class ShareModel {
 
     let failed = screen == "share-dest-error"
     let offlineSave = screen == "share-offline-save"
+    let savedDefault = m.captureDefaults.defaultFolder(forOrigin: ws.address.origin)
     m.fixture = DemoFixture(
       folders: [captures, research, board],
       pages: [memo],
       simulateOffline: offlineSave
     )
-    m.choices.finish(request, folders: failed ? nil : [captures, research, board], pages: failed ? nil : [memo])
+    m.choices.finish(
+      request,
+      folders: failed ? nil : [captures, research, board],
+      pages: failed ? nil : [memo],
+      savedDefault: savedDefault
+    )
 
     switch screen {
     case "share-attach":
       m.mode = .attach
-      m.moreOptionsExpanded = true
       m.choices.select(page: memo, revision: request)
       m.phase = .ready
     case "share-attach-saving":
       m.mode = .attach
-      m.moreOptionsExpanded = true
       m.choices.select(page: memo, revision: request)
       m.phase = .saving
     case "share-attach-saved":
       m.mode = .attach
-      m.moreOptionsExpanded = true
       m.choices.select(page: memo, revision: request)
       m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Launch brief.pdf", url: ""))
     case "share-attach-queued":
       m.mode = .attach
-      m.moreOptionsExpanded = true
       m.choices.select(page: memo, revision: request)
       let entry = QueuedShare(
         workspaceOrigin: ws.address.origin,
@@ -477,7 +516,6 @@ final class ShareModel {
       m.phase = .ready
     case "share-note-error":
       m.note = "@Product summarize key renewal terms"
-      m.moreOptionsExpanded = true
       m.phase = .saved(ShareOutcome(
         artifactId: "a-contract", title: "Launch brief.pdf", url: "",
         pendingNote: .init(targetId: "a-contract", text: m.note)
@@ -513,12 +551,26 @@ final class ShareModel {
   #endif
 }
 
-/// Share Extension sheet matching the approved Capture DoR (W8eHSutmuhEdyLae#ios):
+private struct ShareSheetContentHeightKey: PreferenceKey {
+  static let defaultValue: CGFloat = 0
+
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    value = max(value, nextValue())
+  }
+}
+
+/// Share Extension sheet matching the approved Capture DoR (W8eHSutmuhEdyLae v7#ios):
 /// native grabber, Cancel / Open Artifacts / Save header, shared item preview card,
 /// Workspace + Folder destination card defaulting to `Captures` with `Only me` private
-/// badge, offline queue state, auth-missing recovery, and shared App Group appearance parity.
+/// badge and inline `Edit defaults`, offline queue state, auth-missing recovery,
+/// content-fitted height, and shared App Group appearance parity.
 struct ShareSheetView: View {
+  private static let grabberHeight: CGFloat = 17
+
   @Bindable var model: ShareModel
+  var maxHeight: CGFloat? = nil
+  var onContentHeightChange: (@MainActor (CGFloat) -> Void)? = nil
+  @State private var contentHeight: CGFloat = 0
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -526,6 +578,11 @@ struct ShareSheetView: View {
   private var borderWidth: CGFloat { OA.dividerWidth(for: contrast) }
   private var sheetBackground: Color { reduceTransparency ? OA.surface : OA.bg }
   private var cardBackground: Color { OA.surface }
+
+  private var fittedScrollHeight: CGFloat? {
+    guard contentHeight > 0, let maxHeight else { return nil }
+    return min(contentHeight, max(120, maxHeight - Self.grabberHeight))
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -538,8 +595,19 @@ struct ShareSheetView: View {
         .padding(.top, 4)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+          GeometryReader { proxy in
+            Color.clear.preference(key: ShareSheetContentHeightKey.self, value: proxy.size.height)
+          }
+        }
       }
       .scrollBounceBehavior(.basedOnSize)
+      .frame(height: fittedScrollHeight)
+    }
+    .onPreferenceChange(ShareSheetContentHeightKey.self) { height in
+      guard height > 0, abs(height - contentHeight) > 0.5 else { return }
+      contentHeight = height
+      onContentHeightChange?(height + Self.grabberHeight)
     }
     .background(sheetBackground.ignoresSafeArea())
     .oaAnimation(.snappy(duration: 0.2), value: model.phase)
@@ -604,7 +672,11 @@ struct ShareSheetView: View {
         savedView(outcome)
       }
     case .ready, .failed:
-      form
+      if model.editingDefaults {
+        captureDestinationsView
+      } else {
+        form
+      }
     }
   }
 
@@ -776,6 +848,7 @@ struct ShareSheetView: View {
             }
             .accessibilityIdentifier("share-target-page")
           }
+          destinationFooterRow
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -821,6 +894,12 @@ struct ShareSheetView: View {
                   }
                 }
               }
+              Divider()
+              Button {
+                model.mode = .attach
+              } label: {
+                Label("Attach to page", systemImage: "paperclip")
+              }
             } label: {
               HStack {
                 Text(model.choices.selectedFolderLabel)
@@ -851,26 +930,7 @@ struct ShareSheetView: View {
             }
           }
 
-          if !model.choices.foldersFailed {
-            HStack {
-              Text(model.choices.isDefaultFolderSelected ? "Default folder" : "This capture only")
-                .font(.caption)
-                .foregroundStyle(OA.muted)
-              Spacer()
-              if !model.choices.isDefaultFolderSelected, let def = model.choices.defaultFolder {
-                Button {
-                  model.choices.select(folder: def, revision: revision)
-                } label: {
-                  Text("Reset to \(def.name)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(OA.accentFg)
-                    .contentShape(OAHitArea())
-                }
-                .buttonStyle(.plain)
-              }
-            }
-            .padding(.top, 2)
-          }
+          destinationFooterRow
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -881,6 +941,8 @@ struct ShareSheetView: View {
       RoundedRectangle(cornerRadius: 15, style: .circular)
         .strokeBorder(borderColor, lineWidth: borderWidth)
     )
+
+    optionalNoteField
 
     if model.destinationFailed, let workspace = model.workspace {
       HStack(spacing: 10) {
@@ -930,41 +992,249 @@ struct ShareSheetView: View {
       .accessibilityIdentifier("share-error-banner")
     }
 
-    DisclosureGroup(isExpanded: $model.moreOptionsExpanded) {
-      VStack(alignment: .leading, spacing: 10) {
-        Picker("Destination mode", selection: $model.mode) {
-          Text("New artifact").tag(ShareModel.Mode.newArtifact)
-          Text("Attach to page").tag(ShareModel.Mode.attach)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-
-        let prompt = "Optional note (e.g. @Product summarize terms)"
-        TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
-          .lineLimit(1...4)
-          .font(.subheadline)
-          .foregroundStyle(OA.text)
-          .tint(OA.accent)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 10)
-          .frame(minHeight: 44)
-          .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .circular))
-          .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .circular)
-              .strokeBorder(borderColor, lineWidth: borderWidth)
-          )
-      }
-      .padding(.top, 8)
-    } label: {
-      Text("More options")
-        .font(.footnote.weight(.medium))
-        .foregroundStyle(OA.muted)
-    }
-    .tint(OA.muted)
-    .padding(.horizontal, 4)
-    .accessibilityIdentifier("share-more-options")
-
     privacyFooter
+  }
+
+  private var destinationFooterLabel: String {
+    if model.mode == .attach { return "Attach to page" }
+    if model.choices.foldersFailed { return ShareDestinations.unfiledLabel }
+    return model.choices.isDefaultFolderSelected ? "Default folder" : "This capture only"
+  }
+
+  private var optionalNoteField: some View {
+    let prompt = "Optional note (e.g. @Product summarize terms)"
+    return TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
+      .lineLimit(1...4)
+      .font(.subheadline)
+      .foregroundStyle(OA.text)
+      .tint(OA.accent)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 10)
+      .frame(minHeight: 44)
+      .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .circular))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .circular)
+          .strokeBorder(borderColor, lineWidth: borderWidth)
+      )
+      .accessibilityIdentifier("share-note-field")
+  }
+
+  private var destinationFooterRow: some View {
+    HStack(spacing: 8) {
+      Text(destinationFooterLabel)
+        .font(.caption)
+        .foregroundStyle(OA.muted)
+      if model.mode == .newArtifact && model.choices.foldersFailed {
+        Button("Attach to page") {
+          model.mode = .attach
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(OA.accentFg)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("share-mode-attach")
+      }
+      Spacer(minLength: 8)
+      if model.mode == .attach {
+        Button {
+          model.mode = .newArtifact
+        } label: {
+          Text("New artifact")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(OA.accentFg)
+            .contentShape(OAHitArea())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("share-mode-new")
+      } else {
+        Button {
+          model.openCaptureDefaults()
+        } label: {
+          Text("Edit defaults")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(OA.accentFg)
+            .contentShape(OAHitArea())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("share-edit-defaults")
+      }
+    }
+    .padding(.top, 6)
+  }
+
+  /// Capture v7 (`W8eHSutmuhEdyLae` v7) "Capture destinations" defaults editor:
+  /// changes persist across future shares via `CaptureDefaultsStore`, whereas
+  /// picking a folder in the main share sheet only overrides the current capture.
+  @ViewBuilder private var captureDestinationsView: some View {
+    HStack(spacing: 10) {
+      Button("Back") {
+        model.cancelCaptureDefaults()
+      }
+      .font(.oa(15, .medium))
+      .foregroundStyle(OA.muted)
+      .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+      .contentShape(Rectangle())
+      .accessibilityIdentifier("share-defaults-back")
+      Spacer(minLength: 4)
+      Text("Capture destinations")
+        .font(.oa(15.5, .bold))
+        .foregroundStyle(OA.text)
+        .lineLimit(1)
+        .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 4)
+      AccessBadge(text: "Only me", privateOnly: true)
+    }
+    .frame(minHeight: 44)
+
+    Text("Existing captures stay where they are.")
+      .font(.footnote)
+      .foregroundStyle(OA.muted)
+      .padding(.horizontal, 2)
+
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
+        Image(systemName: "folder")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(OA.accentFg)
+          .frame(width: 28, height: 28)
+          .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .circular))
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Default folder")
+            .font(.oa(14, .semibold))
+            .foregroundStyle(OA.text)
+          Text("For new captures")
+            .font(.caption)
+            .foregroundStyle(OA.muted)
+        }
+        Spacer(minLength: 8)
+        if model.choices.foldersFailed {
+          Text("Unavailable")
+            .font(.oa(14, .medium))
+            .foregroundStyle(OA.muted)
+        } else {
+          Menu {
+            Button {
+              model.defaultDraftFolderId = nil
+            } label: {
+              if model.defaultDraftFolderId == nil {
+                Label(ShareDestinations.unfiledLabel, systemImage: "checkmark")
+              } else {
+                Text(ShareDestinations.unfiledLabel)
+              }
+            }
+            if !model.choices.folderOptions.isEmpty {
+              Divider()
+              ForEach(model.choices.folderOptions) { option in
+                Button {
+                  model.defaultDraftFolderId = option.folder.id
+                } label: {
+                  let prefix = String(repeating: "  ", count: min(option.depth, 4))
+                  let labelText = option.depth > 0 ? "\(prefix)\(option.folder.name)" : option.folder.name
+                  if option.folder.id == model.defaultDraftFolderId {
+                    Label(labelText, systemImage: "checkmark")
+                  } else {
+                    Text(labelText)
+                  }
+                }
+              }
+            }
+          } label: {
+            HStack(spacing: 5) {
+              Text(model.defaultDraftFolderLabel)
+                .font(.oa(14, .medium))
+                .foregroundStyle(OA.text)
+                .lineLimit(1)
+              Image(systemName: "chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(OA.muted)
+                .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 36)
+            .background(OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .circular))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .circular)
+                .strokeBorder(borderColor, lineWidth: borderWidth)
+            )
+            .contentShape(OAHitArea())
+          }
+          .disabled(!model.choices.loaded || model.choices.folders.isEmpty)
+          .accessibilityLabel("Default folder, \(model.defaultDraftFolderLabel)")
+          .accessibilityIdentifier("share-default-folder-picker")
+        }
+      }
+
+      if !model.choices.foldersFailed && model.choices.folders.isEmpty {
+        Text("No private folders yet. New captures go to the Library root.")
+          .font(.caption)
+          .foregroundStyle(OA.muted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(cardBackground, in: RoundedRectangle(cornerRadius: 15, style: .circular))
+    .overlay(
+      RoundedRectangle(cornerRadius: 15, style: .circular)
+        .strokeBorder(borderColor, lineWidth: borderWidth)
+    )
+
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) {
+        captureDefaultsStatusLabel
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+        Spacer(minLength: 8)
+        captureDefaultsButtons
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        captureDefaultsStatusLabel
+        HStack(spacing: 10) {
+          Spacer(minLength: 0)
+          captureDefaultsButtons
+        }
+      }
+    }
+    .padding(.top, 2)
+  }
+
+  private var captureDefaultsStatusLabel: some View {
+    Text(model.defaultDraftDirty ? "Unsaved changes" : "Only for you")
+      .font(.caption)
+      .foregroundStyle(OA.muted)
+  }
+
+  private var captureDefaultsButtons: some View {
+    HStack(spacing: 10) {
+      Button {
+        model.defaultDraftFolderId = model.choices.defaultFolder?.id
+      } label: {
+        Text("Reset")
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      .buttonStyle(OAButtonStyle(size: .regular, minimumHitSize: 44))
+      .disabled(!model.defaultDraftDirty)
+      .accessibilityIdentifier("share-defaults-reset")
+      Button {
+        model.saveCaptureDefaults()
+      } label: {
+        Text("Save changes")
+          .font(.oa(14, .semibold))
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+          .foregroundStyle(OA.appleFg)
+          .padding(.horizontal, 16)
+          .frame(minHeight: 36)
+          .background(OA.appleBg, in: Capsule())
+          .opacity(model.defaultDraftDirty && model.choices.loaded && !model.choices.foldersFailed ? 1 : 0.45)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!model.defaultDraftDirty || !model.choices.loaded || model.choices.foldersFailed)
+      .accessibilityIdentifier("share-defaults-save")
+    }
   }
 
   private var privacyFooter: some View {
@@ -984,7 +1254,7 @@ struct ShareSheetView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
       } else {
-        Text("Private in \(model.workspaceDisplayName). No AI credits used.")
+        Text("Private to you. No AI credits used.")
           .font(.caption)
           .fixedSize(horizontal: false, vertical: true)
       }

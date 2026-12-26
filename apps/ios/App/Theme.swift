@@ -171,6 +171,11 @@ enum OA {
   static let amber = dyn(0x8A5A00, 0xF3C15B)
   static let amberSoft = dyn(0xFBF0D9, 0xE7B44F, da: 0.18)
   static let amberDot = dyn(0xD97706, 0xF59E0B)
+  /// High-contrast gold (`#EAB308`) and dark ink (`#281C04`) for Needs you counts and pending Ask jumps (`t1ia9hczm6Ud8YjC` v3).
+  static let gold = Color(UIColor(hex: 0xEAB308))
+  static let goldInk = Color(UIColor(hex: 0x281C04))
+  static var goldUIColor: UIColor { UIColor(hex: 0xEAB308) }
+  static var goldInkUIColor: UIColor { UIColor(hex: 0x281C04) }
   static let danger = dyn(0xBE2F1C, 0xFF7F6B)
   static let dangerSoft = dyn(0xFBE7E3, 0xFF7F6B, da: 0.18)
   /// `--oa-purple`: defined by the DoR, used by no drawn element.

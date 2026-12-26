@@ -5,11 +5,15 @@ import XCTest
 /// queueing, auth recovery, destination errors, and light/dark appearances.
 @MainActor
 final class ShareRecoveryTests: XCTestCase {
-  private func launch(_ screen: String) -> XCUIApplication {
+  private func launch(_ screen: String, resetCaptureDefaults: Bool = true) -> XCUIApplication {
     continueAfterFailure = false
     let app = XCUIApplication()
-    app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-                           "-OADemoMode", "YES", "-OADemoScreen", screen]
+    var args = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                "-OADemoMode", "YES", "-OADemoScreen", screen]
+    if resetCaptureDefaults {
+      args += ["-OAResetCaptureDefaults", "YES"]
+    }
+    app.launchArguments = args
     app.launch()
     return app
   }
@@ -31,7 +35,11 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertEqual(picker.label, "Captures")
     XCTAssertTrue(app.staticTexts["Only me"].exists)
     XCTAssertTrue(app.staticTexts["Default folder"].exists)
-    XCTAssertTrue(app.staticTexts["Private in Studio. No AI credits used."].exists)
+    XCTAssertTrue(app.buttons["share-edit-defaults"].exists)
+    XCTAssertEqual(app.buttons["share-edit-defaults"].label, "Edit defaults")
+    XCTAssertFalse(app.staticTexts["More options"].exists)
+    XCTAssertTrue(app.descendants(matching: .any)["share-note-field"].exists)
+    XCTAssertTrue(app.staticTexts["Private to you. No AI credits used."].exists)
     capture(app, "share-url-default")
   }
 
@@ -53,6 +61,7 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertEqual(picker.label, "Research notes")
     XCTAssertTrue(nested.staticTexts["Captures / Research notes"].exists)
     XCTAssertTrue(nested.staticTexts["This capture only"].exists)
+    XCTAssertTrue(nested.buttons["share-edit-defaults"].exists)
     capture(nested, "share-nested-folder")
   }
 
@@ -62,6 +71,9 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertEqual(ready.buttons["share-save"].label, "Attach to Q4 Board Memo")
     XCTAssertTrue(ready.staticTexts["Inherits page access"].exists)
     XCTAssertFalse(ready.staticTexts["Only me"].exists)
+    XCTAssertFalse(ready.buttons["share-edit-defaults"].exists)
+    XCTAssertTrue(ready.buttons["share-mode-new"].exists)
+    XCTAssertTrue(ready.descendants(matching: .any)["share-note-field"].exists)
     capture(ready, "share-attach-ready")
     ready.terminate()
 
@@ -104,10 +116,9 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertFalse(app.buttons["Only me"].exists)
     capture(app, "share-dest-error")
 
-    let more = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS[c] %@", "share-more-options", "More options")).firstMatch
-    XCTAssertTrue(more.waitForExistence(timeout: 5))
-    more.tap()
-    app.buttons["Attach to page"].tap()
+    let attachMode = app.buttons["share-mode-attach"]
+    XCTAssertTrue(attachMode.waitForExistence(timeout: 5))
+    attachMode.tap()
     let attach = app.buttons["share-save"]
     XCTAssertTrue(attach.waitForExistence(timeout: 5))
     XCTAssertFalse(attach.isEnabled)
@@ -116,12 +127,67 @@ final class ShareRecoveryTests: XCTestCase {
     app.buttons["Retry"].tap()
     XCTAssertTrue(app.buttons["share-target-page"].waitForExistence(timeout: 5))
     XCTAssertFalse(attach.isEnabled)
-    app.buttons["New artifact"].tap()
+    let newMode = app.buttons["share-mode-new"]
+    XCTAssertTrue(newMode.waitForExistence(timeout: 5))
+    newMode.tap()
     XCTAssertEqual(app.buttons["share-save"].label, "Save to Open Artifacts")
     let picker = app.buttons["share-folder-picker"]
     XCTAssertTrue(picker.waitForExistence(timeout: 5))
     XCTAssertEqual(picker.label, "Captures")
     capture(app, "share-ready")
+  }
+
+  func testEditDefaultsPersistsAcrossSharesWhileOneTimePickDoesNot() {
+    let first = launch("share", resetCaptureDefaults: true)
+    let picker = first.buttons["share-folder-picker"]
+    XCTAssertTrue(picker.waitForExistence(timeout: 15))
+    XCTAssertEqual(picker.label, "Captures")
+    XCTAssertTrue(first.staticTexts["Default folder"].exists)
+
+    let editDefaults = first.buttons["share-edit-defaults"]
+    XCTAssertTrue(editDefaults.exists)
+    editDefaults.tap()
+    XCTAssertTrue(first.staticTexts["Capture destinations"].waitForExistence(timeout: 5))
+    XCTAssertTrue(first.staticTexts["Existing captures stay where they are."].exists)
+    let saveChanges = first.buttons["share-defaults-save"]
+    XCTAssertTrue(saveChanges.exists)
+    XCTAssertFalse(saveChanges.isEnabled)
+
+    let defaultPicker = first.buttons["share-default-folder-picker"]
+    XCTAssertTrue(defaultPicker.waitForExistence(timeout: 5))
+    defaultPicker.tap()
+    let q4Board = first.buttons["Q4 Board"]
+    XCTAssertTrue(q4Board.waitForExistence(timeout: 5))
+    q4Board.tap()
+    XCTAssertTrue(q4Board.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(first.staticTexts["Unsaved changes"].exists)
+    XCTAssertTrue(saveChanges.isEnabled)
+    XCTAssertLessThanOrEqual(saveChanges.frame.height, 48)
+    capture(first, "share-capture-destinations")
+    saveChanges.tap()
+
+    XCTAssertTrue(picker.waitForExistence(timeout: 5))
+    XCTAssertEqual(picker.label, "Q4 Board")
+    XCTAssertTrue(first.staticTexts["Default folder"].exists)
+
+    // One-time folder pick overrides only this capture.
+    picker.tap()
+    let research = first.buttons.matching(
+      NSPredicate(format: "identifier != %@ AND label CONTAINS[c] %@", "share-folder-picker", "Research notes")
+    ).firstMatch
+    XCTAssertTrue(research.waitForExistence(timeout: 5))
+    research.tap()
+    XCTAssertTrue(first.staticTexts["This capture only"].waitForExistence(timeout: 5))
+    XCTAssertEqual(picker.label, "Research notes")
+    first.terminate()
+
+    // Next share opens on the saved default (Q4 Board), not the one-time pick.
+    let second = launch("share", resetCaptureDefaults: false)
+    let secondPicker = second.buttons["share-folder-picker"]
+    XCTAssertTrue(secondPicker.waitForExistence(timeout: 15))
+    XCTAssertEqual(secondPicker.label, "Q4 Board")
+    XCTAssertTrue(second.staticTexts["Default folder"].exists)
+    second.terminate()
   }
 
   func testSavedFileOffersNoteOnlyRetry() {
