@@ -214,6 +214,14 @@
     0 2px 6px #11192f18;
   outline: none;
 }
+/* Inner flex column so ultra-short / keyboard scrolling never moves ::after. */
+.oa-lib-body {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  border-radius: inherit;
+}
 @media (prefers-reduced-motion: no-preference) {
   .oa-lib-panel {
     animation: oa-lib-rise 0.2s ease-out;
@@ -227,6 +235,7 @@
 }
 .oa-lib-panel header {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding: 16px;
@@ -314,6 +323,7 @@
 }
 
 .oa-lib-trail {
+  flex: 0 1 auto;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -489,6 +499,7 @@
 
 .oa-lib-controls {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 16px 8px;
@@ -703,9 +714,15 @@ label.oa-lib-access {
     font-size: 16px;
   }
 }
-@media (max-height: 600px) {
-  .oa-lib-panel {
+/*
+ * #6003: keep the header and message box pinned while the conversation scrolls,
+ * falling back to scrolling the inner panel body only when the window is too
+ * short even for the header and message box together.
+ */
+@media (max-height: 280px) {
+  .oa-lib-body {
     overflow: auto;
+    overscroll-behavior: contain;
   }
   .oa-lib-trail {
     overflow: visible;
@@ -739,11 +756,10 @@ label.oa-lib-access {
     var(--oa-lib-clear) -
     max(8px, env(safe-area-inset-top, 0px))
   );
+}
+.oa-lib-panel[data-keyboard] .oa-lib-body {
   overflow: auto;
   overscroll-behavior: contain;
-}
-.oa-lib-panel[data-keyboard] header {
-  flex: none;
 }
 .oa-lib-panel[data-keyboard] .oa-lib-trail {
   flex: 0 1 auto;

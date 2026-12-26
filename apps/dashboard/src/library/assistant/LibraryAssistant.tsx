@@ -150,11 +150,11 @@ export function useKeyboardRoom(
     const pin = () => {
       const el = trail.current;
       if (el) el.scrollTop = el.scrollHeight;
-      // Too short for everything (landscape): the panel itself scrolls.
+      // Too short for everything (landscape): the inner panel body scrolls.
       const field = prompt.current;
-      const panel = field?.closest(".oa-lib-panel");
-      if (panel && document.activeElement === field)
-        panel.scrollTop = panel.scrollHeight;
+      const body = field?.closest(".oa-lib-body");
+      if (body && document.activeElement === field)
+        body.scrollTop = body.scrollHeight;
     };
     pin();
     // Registered after the tracker, so the new metrics are already published.
@@ -263,6 +263,10 @@ export function LibraryAssistant({
   useEffect(() => {
     const el = trail.current;
     if (el) el.scrollTop = el.scrollHeight;
+    const body = el?.closest(".oa-lib-body");
+    if (body && body.scrollHeight > body.clientHeight) {
+      body.scrollTop = body.scrollHeight;
+    }
   }, [open, turns.length, preview?.draft.id, pending, create, failure]);
 
   // As the design does: the prompt when it is there to type in, else Close.
@@ -378,352 +382,357 @@ export function LibraryAssistant({
               e.preventDefault();
           }}
         >
-          <header>
-            <AssistantMark />
-            <Dialog.Title asChild>
-              <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
-            </Dialog.Title>
-            <small>Library</small>
-            <Dialog.Close asChild>
-              <button
-                ref={close}
-                type="button"
-                className="oa-lib-quiet oa-lib-push"
-                aria-label="Close"
-              >
-                <X aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </header>
-          <div className="oa-lib-trail" ref={trail} aria-live="polite">
-            {turns.map((t, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: turns are only appended
-              <div key={i}>
-                <div className="oa-lib-bubble">{t.request}</div>
-                <div className="oa-lib-reply">
-                  <Markdown body={t.reply} />
-                  {t.sources.map((s) => (
-                    <a
-                      key={s.id}
-                      href={viewerPath(s.id)}
-                      target="_blank"
-                      rel="noopener"
-                    >
-                      <BookOpen aria-hidden="true" />
-                      <span>{s.title}</span>
-                      <ArrowUpRight aria-hidden="true" />
-                    </a>
-                  ))}
+          <div className="oa-lib-body">
+            <header>
+              <AssistantMark />
+              <Dialog.Title asChild>
+                <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
+              </Dialog.Title>
+              <small>Library</small>
+              <Dialog.Close asChild>
+                <button
+                  ref={close}
+                  type="button"
+                  className="oa-lib-quiet oa-lib-push"
+                  aria-label="Close"
+                >
+                  <X aria-hidden="true" />
+                </button>
+              </Dialog.Close>
+            </header>
+            <div className="oa-lib-trail" ref={trail} aria-live="polite">
+              {turns.map((t, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: turns are only appended
+                <div key={i}>
+                  <div className="oa-lib-bubble">{t.request}</div>
+                  <div className="oa-lib-reply">
+                    <Markdown body={t.reply} />
+                    {t.sources.map((s) => (
+                      <a
+                        key={s.id}
+                        href={viewerPath(s.id)}
+                        target="_blank"
+                        rel="noopener"
+                      >
+                        <BookOpen aria-hidden="true" />
+                        <span>{s.title}</span>
+                        <ArrowUpRight aria-hidden="true" />
+                      </a>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
-            {!busy && !preview && !create && !failure && latest?.saveable && (
-              <>
-                <button
-                  type="button"
-                  className="oa-lib-btn oa-lib-save"
-                  disabled={destination.readOnly}
-                  onClick={() =>
-                    latest.saveable && chat.previewAnswer(latest.saveable)
-                  }
-                >
-                  <FileText aria-hidden="true" /> Save as page
-                </button>
-                {destination.readOnly && (
-                  <div className="oa-lib-meta">{viewOnly}</div>
-                )}
-                <button
-                  type="button"
-                  className="oa-lib-suggest"
-                  onMouseDown={keepFocus}
-                  onClick={() => fill(follow)}
-                >
-                  <Presentation aria-hidden="true" />
-                  <span>{follow}</span>
-                </button>
-              </>
-            )}
-            {!started && !q && !failure && !limit && (
-              <>
-                <button
-                  type="button"
-                  className="oa-lib-suggest"
-                  onMouseDown={keepFocus}
-                  onClick={() => fill("What changed recently?")}
-                >
-                  <CircleHelp aria-hidden="true" />
-                  <span>What changed recently?</span>
-                  <ArrowUpRight aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="oa-lib-suggest"
-                  onMouseDown={keepFocus}
-                  onClick={() => fill(suggestSlides)}
-                >
-                  <Presentation aria-hidden="true" />
-                  <span>{suggestSlides}</span>
-                  <ArrowUpRight aria-hidden="true" />
-                </button>
-              </>
-            )}
-            {busy && (
-              <>
-                <div className="oa-lib-bubble">{pending}</div>
-                <div className="oa-lib-meta" role="status">
-                  <i className="oa-lib-spin" /> Working on it…
-                </div>
-              </>
-            )}
-            {preview && !create && (
-              <>
-                <div className="oa-lib-bubble">{preview.request}</div>
-                <LibraryDraftPreview
-                  key={preview.draft.id}
-                  draft={preview.draft}
-                  formats={[
-                    ...(docs ? (["doc"] as const) : []),
-                    "html",
-                    ...(slides ? (["slides"] as const) : []),
-                  ]}
-                  disabled={destination.readOnly}
-                  selected={redraftTo ?? preview.draft.format}
-                  selectRef={formatSelect}
-                  onFormat={(format) => {
-                    // A different page is a new thing to agree to.
-                    setAgreed(null);
-                    setPicked(
-                      format === preview.draft.format
-                        ? null
-                        : { id: preview.draft.id, format },
-                    );
-                  }}
-                />
-              </>
-            )}
-            {failure?.kind === "error" && (
-              <Result bad>
-                {failure.message ??
-                  "Assistant couldn’t connect. Your prompt is still here."}
-              </Result>
-            )}
-            {failure?.kind === "create" && (
-              <Result bad>{failure.message}</Result>
-            )}
-            {limit && !busy && (!preview || failure?.kind === "limit") && (
-              <Result bad>
-                {hosted
-                  ? "No credits left. Check Plan & Billing."
-                  : "Provider limit reached. Check the connected provider."}
-              </Result>
-            )}
-            {create === "writing" && preview && (
-              <Result>
-                Creating {FORMAT_LABEL[preview.draft.format]} in{" "}
-                {destination.label}…
-              </Result>
-            )}
-            {create === "lost" && (
-              <Result>
-                The save response was lost. Check status before trying again.
-              </Result>
-            )}
-          </div>
-          {!busy && !create && fallbackUsed && (
-            <div className="oa-lib-notice">
-              <div
-                role="status"
-                className="oa-byok-composer-notice"
-                data-byok-fallback-notice=""
-              >
-                {byokFallbackNoticeText(lastTurnPayer?.fallbackReason)}
-              </div>
-            </div>
-          )}
-          {!busy && !create && !byok && (
-            <div className="oa-lib-notice">
-              <TurnCreditNotice credits={credits} refused={refused} />
-            </div>
-          )}
-          {preview && !create && redraftTo ? (
-            <div className="oa-lib-controls">
-              <small className="oa-lib-cost">
-                {hosted
-                  ? byok
-                    ? "Redrafting sends another request to your workspace key."
-                    : "Redrafting uses another Assistant turn and may spend credits."
-                  : "Redrafting sends another request to your configured model."}
-              </small>
-              <button
-                ref={keep}
-                type="button"
-                className="oa-lib-btn"
-                onClick={() => {
-                  setPicked(null);
-                  formatSelect.current?.focus({ preventScroll: true });
-                }}
-              >
-                Keep {FORMAT_LABEL[preview.draft.format]}
-              </button>
-              <button
-                type="button"
-                className="oa-lib-btn oa-lib-solid oa-lib-push"
-                disabled={!byok && credits.blocked}
-                onClick={() => {
-                  redrafting.current = true;
-                  setPicked(null);
-                  void chat.send(preview.request, redraftTo);
-                }}
-              >
-                Redraft as {FORMAT_LABEL[redraftTo]}
-              </button>
-            </div>
-          ) : preview && !create ? (
-            <div className="oa-lib-controls">
-              <small>{footerAudience}</small>
-              {!destination.readOnly && who.failed && (
-                <div className="oa-lib-access" role="alert">
-                  Couldn’t verify who can access this page.{" "}
+              ))}
+              {!busy && !preview && !create && !failure && latest?.saveable && (
+                <>
                   <button
                     type="button"
-                    className="oa-lib-btn"
-                    onClick={who.retry}
+                    className="oa-lib-btn oa-lib-save"
+                    disabled={destination.readOnly}
+                    onClick={() =>
+                      latest.saveable && chat.previewAnswer(latest.saveable)
+                    }
                   >
-                    Retry
+                    <FileText aria-hidden="true" /> Save as page
                   </button>
-                </div>
-              )}
-              {!destination.readOnly && needsAgreement && who.audience && (
-                <label className="oa-lib-access">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={(e) =>
-                      setAgreed(e.target.checked ? agreeKey : null)
-                    }
-                  />
-                  I understand all {AUDIENCE_WORDS[who.audience][1]} members can
-                  access this page.
-                </label>
-              )}
-              <button
-                type="button"
-                className="oa-lib-btn"
-                onClick={() => {
-                  setAgreed(null);
-                  chat.revise();
-                }}
-              >
-                Revise
-              </button>
-              <button
-                type="button"
-                className="oa-lib-btn oa-lib-solid oa-lib-push"
-                disabled={
-                  destination.readOnly ||
-                  !who.audience ||
-                  (needsAgreement && !checked)
-                }
-                onClick={() =>
-                  who.audience && chat.save({ ...dest, audience: who.audience })
-                }
-              >
-                Create {FORMAT_LABEL[preview.draft.format]}
-              </button>
-            </div>
-          ) : busy || create || limit ? (
-            <div className="oa-lib-controls">
-              <button
-                type="button"
-                className="oa-lib-btn oa-lib-push"
-                disabled={create === "writing"}
-                onClick={() => {
-                  if (busy) chat.stop();
-                  else if (create === "lost") chat.checkStatus();
-                  else setOpen(false);
-                }}
-              >
-                {busy
-                  ? "Stop"
-                  : create === "lost"
-                    ? "Check status"
-                    : create === "writing"
-                      ? "Saving…"
-                      : "Close"}
-              </button>
-            </div>
-          ) : (
-            <form
-              className="oa-lib-compose"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (byok || !credits.blocked) void chat.send(q);
-              }}
-            >
-              <textarea
-                ref={prompt}
-                aria-label="Prompt"
-                placeholder={
-                  started ? "Ask a follow-up…" : "Ask or create something…"
-                }
-                maxLength={HOSTED_AI_ASK_PROMPT_MAX}
-                value={q}
-                // #5658: iOS can snap a pan back with no event, after the
-                // tracker's settle window. Typing and focus re-read it.
-                onFocus={() => syncViewportVar()}
-                onChange={(e) => {
-                  setQ(e.target.value);
-                  syncViewportVar();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }}
-              />
-              <footer>
-                {byok ? (
-                  <span
-                    className="oa-byok-composer-cue"
-                    data-byok-composer-cue=""
+                  {destination.readOnly && (
+                    <div className="oa-lib-meta">{viewOnly}</div>
+                  )}
+                  <button
+                    type="button"
+                    className="oa-lib-suggest"
+                    onMouseDown={keepFocus}
+                    onClick={() => fill(follow)}
                   >
-                    {fallbackUsed
-                      ? "Open Artifacts credits · DeepSeek v4.1 Flash"
-                      : byokComposerCueText(byok)}
-                  </span>
-                ) : hosted ? (
-                  <HostedAiModelPicker
-                    model="deepseek"
-                    onChange={() => {}}
-                    isPaidPlan={
-                      tier === "solo" || tier === "team" || tier === "business"
-                    }
-                    canManageBilling={canManageBilling}
-                    turnCredits={credits}
-                    creditsRemaining={credits.data?.totalRemainingCredits}
-                    weights={credits.data?.modelCreditWeights}
+                    <Presentation aria-hidden="true" />
+                    <span>{follow}</span>
+                  </button>
+                </>
+              )}
+              {!started && !q && !failure && !limit && (
+                <>
+                  <button
+                    type="button"
+                    className="oa-lib-suggest"
+                    onMouseDown={keepFocus}
+                    onClick={() => fill("What changed recently?")}
+                  >
+                    <CircleHelp aria-hidden="true" />
+                    <span>What changed recently?</span>
+                    <ArrowUpRight aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="oa-lib-suggest"
+                    onMouseDown={keepFocus}
+                    onClick={() => fill(suggestSlides)}
+                  >
+                    <Presentation aria-hidden="true" />
+                    <span>{suggestSlides}</span>
+                    <ArrowUpRight aria-hidden="true" />
+                  </button>
+                </>
+              )}
+              {busy && (
+                <>
+                  <div className="oa-lib-bubble">{pending}</div>
+                  <div className="oa-lib-meta" role="status">
+                    <i className="oa-lib-spin" /> Working on it…
+                  </div>
+                </>
+              )}
+              {preview && !create && (
+                <>
+                  <div className="oa-lib-bubble">{preview.request}</div>
+                  <LibraryDraftPreview
+                    key={preview.draft.id}
+                    draft={preview.draft}
+                    formats={[
+                      ...(docs ? (["doc"] as const) : []),
+                      "html",
+                      ...(slides ? (["slides"] as const) : []),
+                    ]}
+                    disabled={destination.readOnly}
+                    selected={redraftTo ?? preview.draft.format}
+                    selectRef={formatSelect}
+                    onFormat={(format) => {
+                      // A different page is a new thing to agree to.
+                      setAgreed(null);
+                      setPicked(
+                        format === preview.draft.format
+                          ? null
+                          : { id: preview.draft.id, format },
+                      );
+                    }}
                   />
-                ) : (
-                  <HostedAiModelBadge hosted={false} model="deepseek" />
+                </>
+              )}
+              {failure?.kind === "error" && (
+                <Result bad>
+                  {failure.message ??
+                    "Assistant couldn’t connect. Your prompt is still here."}
+                </Result>
+              )}
+              {failure?.kind === "create" && (
+                <Result bad>{failure.message}</Result>
+              )}
+              {limit && !busy && (!preview || failure?.kind === "limit") && (
+                <Result bad>
+                  {hosted
+                    ? "No credits left. Check Plan & Billing."
+                    : "Provider limit reached. Check the connected provider."}
+                </Result>
+              )}
+              {create === "writing" && preview && (
+                <Result>
+                  Creating {FORMAT_LABEL[preview.draft.format]} in{" "}
+                  {destination.label}…
+                </Result>
+              )}
+              {create === "lost" && (
+                <Result>
+                  The save response was lost. Check status before trying again.
+                </Result>
+              )}
+            </div>
+            {!busy && !create && fallbackUsed && (
+              <div className="oa-lib-notice">
+                <div
+                  role="status"
+                  className="oa-byok-composer-notice"
+                  data-byok-fallback-notice=""
+                >
+                  {byokFallbackNoticeText(lastTurnPayer?.fallbackReason)}
+                </div>
+              </div>
+            )}
+            {!busy && !create && !byok && (
+              <div className="oa-lib-notice">
+                <TurnCreditNotice credits={credits} refused={refused} />
+              </div>
+            )}
+            {preview && !create && redraftTo ? (
+              <div className="oa-lib-controls">
+                <small className="oa-lib-cost">
+                  {hosted
+                    ? byok
+                      ? "Redrafting sends another request to your workspace key."
+                      : "Redrafting uses another Assistant turn and may spend credits."
+                    : "Redrafting sends another request to your configured model."}
+                </small>
+                <button
+                  ref={keep}
+                  type="button"
+                  className="oa-lib-btn"
+                  onClick={() => {
+                    setPicked(null);
+                    formatSelect.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  Keep {FORMAT_LABEL[preview.draft.format]}
+                </button>
+                <button
+                  type="button"
+                  className="oa-lib-btn oa-lib-solid oa-lib-push"
+                  disabled={!byok && credits.blocked}
+                  onClick={() => {
+                    redrafting.current = true;
+                    setPicked(null);
+                    void chat.send(preview.request, redraftTo);
+                  }}
+                >
+                  Redraft as {FORMAT_LABEL[redraftTo]}
+                </button>
+              </div>
+            ) : preview && !create ? (
+              <div className="oa-lib-controls">
+                <small>{footerAudience}</small>
+                {!destination.readOnly && who.failed && (
+                  <div className="oa-lib-access" role="alert">
+                    Couldn’t verify who can access this page.{" "}
+                    <button
+                      type="button"
+                      className="oa-lib-btn"
+                      onClick={who.retry}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+                {!destination.readOnly && needsAgreement && who.audience && (
+                  <label className="oa-lib-access">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setAgreed(e.target.checked ? agreeKey : null)
+                      }
+                    />
+                    I understand all {AUDIENCE_WORDS[who.audience][1]} members
+                    can access this page.
+                  </label>
                 )}
                 <button
-                  type="submit"
-                  className="oa-lib-btn oa-lib-solid oa-lib-push"
-                  disabled={!q.trim() || (!byok && credits.blocked)}
+                  type="button"
+                  className="oa-lib-btn"
+                  onClick={() => {
+                    setAgreed(null);
+                    chat.revise();
+                  }}
                 >
-                  {failure?.kind === "error" ? (
-                    "Retry"
-                  ) : (
-                    <>
-                      Send
-                      <ArrowUp aria-hidden="true" />
-                    </>
-                  )}
+                  Revise
                 </button>
-              </footer>
-            </form>
-          )}
+                <button
+                  type="button"
+                  className="oa-lib-btn oa-lib-solid oa-lib-push"
+                  disabled={
+                    destination.readOnly ||
+                    !who.audience ||
+                    (needsAgreement && !checked)
+                  }
+                  onClick={() =>
+                    who.audience &&
+                    chat.save({ ...dest, audience: who.audience })
+                  }
+                >
+                  Create {FORMAT_LABEL[preview.draft.format]}
+                </button>
+              </div>
+            ) : busy || create || limit ? (
+              <div className="oa-lib-controls">
+                <button
+                  type="button"
+                  className="oa-lib-btn oa-lib-push"
+                  disabled={create === "writing"}
+                  onClick={() => {
+                    if (busy) chat.stop();
+                    else if (create === "lost") chat.checkStatus();
+                    else setOpen(false);
+                  }}
+                >
+                  {busy
+                    ? "Stop"
+                    : create === "lost"
+                      ? "Check status"
+                      : create === "writing"
+                        ? "Saving…"
+                        : "Close"}
+                </button>
+              </div>
+            ) : (
+              <form
+                className="oa-lib-compose"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (byok || !credits.blocked) void chat.send(q);
+                }}
+              >
+                <textarea
+                  ref={prompt}
+                  aria-label="Prompt"
+                  placeholder={
+                    started ? "Ask a follow-up…" : "Ask or create something…"
+                  }
+                  maxLength={HOSTED_AI_ASK_PROMPT_MAX}
+                  value={q}
+                  // #5658: iOS can snap a pan back with no event, after the
+                  // tracker's settle window. Typing and focus re-read it.
+                  onFocus={() => syncViewportVar()}
+                  onChange={(e) => {
+                    setQ(e.target.value);
+                    syncViewportVar();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                />
+                <footer>
+                  {byok ? (
+                    <span
+                      className="oa-byok-composer-cue"
+                      data-byok-composer-cue=""
+                    >
+                      {fallbackUsed
+                        ? "Open Artifacts credits · DeepSeek v4.1 Flash"
+                        : byokComposerCueText(byok)}
+                    </span>
+                  ) : hosted ? (
+                    <HostedAiModelPicker
+                      model="deepseek"
+                      onChange={() => {}}
+                      isPaidPlan={
+                        tier === "solo" ||
+                        tier === "team" ||
+                        tier === "business"
+                      }
+                      canManageBilling={canManageBilling}
+                      turnCredits={credits}
+                      creditsRemaining={credits.data?.totalRemainingCredits}
+                      weights={credits.data?.modelCreditWeights}
+                    />
+                  ) : (
+                    <HostedAiModelBadge hosted={false} model="deepseek" />
+                  )}
+                  <button
+                    type="submit"
+                    className="oa-lib-btn oa-lib-solid oa-lib-push"
+                    disabled={!q.trim() || (!byok && credits.blocked)}
+                  >
+                    {failure?.kind === "error" ? (
+                      "Retry"
+                    ) : (
+                      <>
+                        Send
+                        <ArrowUp aria-hidden="true" />
+                      </>
+                    )}
+                  </button>
+                </footer>
+              </form>
+            )}
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
