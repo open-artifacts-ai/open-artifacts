@@ -16,6 +16,7 @@ use crate::state::{AppState, DesktopScreen, InstanceDialogMode, SettingsSection}
 use crate::theme::{
     RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, StudioTheme, ThemePreference, fonts,
 };
+use crate::ui::folders_ui::folders_section;
 use crate::ui::titlebar::instance_mark;
 
 fn status_badge(status: InstanceConnectionStatus, t: &StudioTheme) -> El {
@@ -214,7 +215,7 @@ pub fn instance_switcher_popover(s: &AppState, t: &StudioTheme) -> El {
 }
 
 /// Full Settings view with `Instances`, `AI apps`, `Synced folders`, and `General` sections.
-pub fn settings_view(s: &AppState, t: &StudioTheme) -> El {
+pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     let nav_items = [
         (
             SettingsSection::Instances,
@@ -234,30 +235,35 @@ pub fn settings_view(s: &AppState, t: &StudioTheme) -> El {
         ),
     ];
 
-    let mut nav = col()
-        .key("settings-nav")
-        .w(196.0)
-        .h_full()
-        .padding(14.0)
-        .gap(4.0)
-        .fill(t.chrome)
-        .child(
+    let mut nav = if narrow {
+        row().w_full().padding(8.0).scroll_x()
+    } else {
+        col().w(196.0).h_full().padding(14.0)
+    }
+    .key("settings-nav")
+    .gap(4.0)
+    .fill(t.chrome);
+    if !narrow {
+        nav = nav.child(
             text("DESKTOP SETTINGS")
                 .font(fonts::MONO_XS)
                 .color(t.text_muted)
                 .px(8.0)
                 .py(6.0),
         );
+    }
 
     for (section, label, key) in nav_items {
         let active = s.settings_section == section;
+        let mut item = row();
+        if !narrow {
+            item = item.w_full();
+        }
         nav = nav.child(
-            row()
-                .key(key)
+            item.key(key)
                 .role("button")
                 .label(label)
                 .focusable(true)
-                .w_full()
                 .h(30.0)
                 .px(10.0)
                 .items_center()
@@ -270,6 +276,9 @@ pub fn settings_view(s: &AppState, t: &StudioTheme) -> El {
                 .hover(if active { t.accent_soft } else { t.sunken })
                 .on_press(move |s: &mut AppState| {
                     s.settings_section = section;
+                    if section == SettingsSection::SyncedFolders {
+                        s.rescan_folders();
+                    }
                 })
                 .child(
                     text(label)
@@ -279,40 +288,47 @@ pub fn settings_view(s: &AppState, t: &StudioTheme) -> El {
         );
     }
 
-    nav = nav.child(spacer()).child(studio_button(
-        "settings-back-workspace",
-        "← Back to Workspace",
-        ButtonVariant::Default,
-        false,
-        t,
-        |s, _| {
-            s.screen = DesktopScreen::Workspace;
-        },
-    ));
+    if !narrow {
+        nav = nav.child(spacer()).child(studio_button(
+            "settings-back-workspace",
+            "← Back to Workspace",
+            ButtonVariant::Default,
+            false,
+            t,
+            |s, _| {
+                s.screen = DesktopScreen::Workspace;
+            },
+        ));
+    }
 
     let content = match s.settings_section {
         SettingsSection::Instances => settings_instances_section(s, t),
         SettingsSection::AiApps => settings_ai_apps_section(s, t),
-        SettingsSection::SyncedFolders => settings_folders_section(s, t),
+        SettingsSection::SyncedFolders => folders_section(s, narrow, t),
         SettingsSection::StartupAndTray => settings_startup_section(s, t),
     };
 
-    row()
-        .key("settings-root")
+    let root = if narrow { col() } else { row() };
+    let divider = if narrow {
+        el().w_full().h(1.0)
+    } else {
+        el().w(1.0).h_full()
+    };
+    let mut content_pane = col().grow(1.0).min_w(0.0).min_h(0.0);
+    if !narrow {
+        content_pane = content_pane.h_full();
+    }
+    root.key("settings-root")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .fill(t.bg)
         .child(nav)
-        .child(el().w(1.0).h_full().fill(t.divider).a11y_hidden())
+        .child(divider.fill(t.divider).a11y_hidden())
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .h_full()
+            content_pane
                 .scroll(ScrollSpec::default())
-                .padding(24.0)
+                .padding(if narrow { 14.0 } else { 24.0 })
                 .child(col().w_full().max_w(680.0).gap(14.0).child(content)),
         )
 }
@@ -522,71 +538,6 @@ fn settings_ai_apps_section(s: &AppState, t: &StudioTheme) -> El {
                         s.instance_dialog = Some(InstanceDialogMode::ConnectorGrants {
                             connector_id: cid.clone(),
                         });
-                    },
-                )),
-        );
-    }
-
-    section.child(card)
-}
-
-fn settings_folders_section(s: &AppState, t: &StudioTheme) -> El {
-    let section = col()
-        .key("settings-folders-section")
-        .w_full()
-        .gap(12.0)
-        .child(text("Synced folders").font(fonts::XL_SEMI).color(t.text))
-        .child(
-            text("Each local synced folder binds strictly to one (instanceOrigin, remoteFolderId) destination.")
-                .font(fonts::SM)
-                .color(t.text_muted)
-                .wrap(),
-        );
-
-    let mut card = col()
-        .w_full()
-        .radius(9.0)
-        .fill(t.surface)
-        .border(1.0, t.divider);
-
-    for (idx, fld) in s.folders.iter().enumerate() {
-        if idx > 0 {
-            card = card.child(el().w_full().h(1.0).fill(t.divider).a11y_hidden());
-        }
-        let status_str = if fld.paused {
-            "Paused".to_owned()
-        } else if fld.pending_changes > 0 {
-            format!("{} pending", fld.pending_changes)
-        } else {
-            format!("Synced · {} files", fld.file_count)
-        };
-        card = card.child(
-            row()
-                .w_full()
-                .px(15.0)
-                .py(12.0)
-                .gap(12.0)
-                .items_center()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(
-                            text(format!("{} / {}", fld.instance_host, fld.display_name))
-                                .font(fonts::SM_SEMI)
-                                .color(t.text),
-                        )
-                        .child(
-                            text(fld.root_path.as_str())
-                                .font(fonts::MONO_XS)
-                                .color(t.text_muted),
-                        ),
-                )
-                .child(text(status_str).font(fonts::XS_MEDIUM).color(
-                    if fld.paused || fld.pending_changes > 0 {
-                        t.warning
-                    } else {
-                        t.success_fg
                     },
                 )),
         );

@@ -18,6 +18,7 @@ pub mod auth;
 pub mod bus_bridge;
 pub mod credentials;
 pub mod desktop;
+pub mod folder_sync;
 pub mod instances;
 pub mod memory_bootstrap;
 pub mod origins;
@@ -30,9 +31,13 @@ pub mod ui;
 pub mod updater;
 pub mod webview;
 pub mod webview_platform;
+mod workspace_actions;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod tests_phase4;
+
+#[cfg(test)]
+mod tests_phase5;

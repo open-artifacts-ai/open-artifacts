@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::folder_sync::{FolderSyncEngine, FolderUploader, UnavailableUploader};
+use crate::webview::PresenterWindowSpec;
+
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, WindowHandle};
 
 use crate::auth::{
@@ -113,6 +116,8 @@ pub struct SyncedFolderInfo {
     pub pending_changes: usize,
     pub paused: bool,
     pub error: Option<String>,
+    pub conflict_count: usize,
+    pub last_synced_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +190,21 @@ pub struct AppState {
 
     /// Synced folders & AI app connectors (multi-instance scoped).
     pub folders: Vec<SyncedFolderInfo>,
+    pub folder_sync: FolderSyncEngine,
+    pub folder_uploader: Arc<dyn FolderUploader>,
+    pub folder_error: Option<String>,
+    /// Folder whose Details panel is open.
+    pub folder_details: Option<String>,
+    /// Folder named by the open "Stop syncing" dialog.
+    pub folder_stop_confirm: Option<String>,
+
+    /// Set by the `workspace-ready` bridge message; cleared on every document change.
+    pub workspace_ready: bool,
+    pub presenter_queued: bool,
+    pub presenter: Option<PresenterWindowSpec>,
+    /// Links the page asked to open, with the rate limit of `tabs.rs`.
+    pub bridge_external_opens: Vec<(u64, String)>,
+
     pub connectors: Vec<ConnectorSummary>,
     pub pending_decisions: usize,
 
@@ -385,6 +405,8 @@ impl AppState {
                 pending_changes: 0,
                 paused: false,
                 error: None,
+                conflict_count: 0,
+                last_synced_at: None,
             },
             SyncedFolderInfo {
                 folder_id: "fld_notes".into(),
@@ -396,6 +418,8 @@ impl AppState {
                 pending_changes: 2,
                 paused: false,
                 error: None,
+                conflict_count: 0,
+                last_synced_at: None,
             },
         ];
 
@@ -467,6 +491,15 @@ impl AppState {
             bus_status,
             offline: false,
             folders,
+            folder_sync: FolderSyncEngine::in_memory(),
+            folder_uploader: Arc::new(UnavailableUploader),
+            folder_error: None,
+            folder_details: None,
+            folder_stop_confirm: None,
+            workspace_ready: false,
+            presenter_queued: false,
+            presenter: None,
+            bridge_external_opens: Vec::new(),
             connectors,
             pending_decisions: 2,
             instance_menu_open: false,
@@ -612,6 +645,39 @@ impl AppState {
                 }
                 Ok(None)
             }
+            WorkspaceBridgeRequest::Folders { .. } => {
+                self.dismiss_popovers();
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::SyncedFolders;
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::Pick => {
+                if let Some(tx) = tx {
+                    self.pick_synced_folder(tx);
+                }
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::WorkspaceReady => {
+                self.mark_workspace_ready();
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::Presenter { url }
+            | WorkspaceBridgeRequest::OpenPresenter { url } => {
+                self.open_presenter(&url)?;
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::OpenExternal { url } => {
+                self.open_external_from_bridge(&url, now_millis(), tx)?;
+                Ok(None)
+            }
+            WorkspaceBridgeRequest::CopyLink { url } => {
+                let url = crate::webview::https_url(&url)?;
+                if let Some(tx) = tx {
+                    tx.copy(url);
+                    self.status_line = "Link copied".into();
+                }
+                Ok(None)
+            }
             _ => Ok(None),
         }
     }
@@ -703,6 +769,7 @@ impl AppState {
         self.dialog_error = None;
         self.quit_prompt = None;
         self.pending_handoff = None;
+        self.folder_stop_confirm = None;
     }
 
     pub fn pending_changes_for_instance(&self, instance_id: &str) -> usize {
@@ -795,6 +862,20 @@ impl AppState {
                     WebViewAttachConfig::validated(storage, &active_url, allow_dev_http).ok()
                 });
 
+        let slot = if Self::is_secondary_window(window_key) {
+            &mut self.secondary_webview
+        } else {
+            &mut self.webview
+        };
+
+        let previous_url = slot.active_url.clone();
+        slot.bind_tab(&inst.origin, &active_url, allow_dev_http);
+        let document_changed = slot.active_url != previous_url;
+        if document_changed && !Self::is_secondary_window(window_key) {
+            self.workspace_ready = false;
+            self.presenter_queued = false;
+            self.presenter = None;
+        }
         let (slot, host) = if Self::is_secondary_window(window_key) {
             (
                 &mut self.secondary_webview,
@@ -803,8 +884,6 @@ impl AppState {
         } else {
             (&mut self.webview, &mut self.webview_host)
         };
-
-        slot.bind_tab(&inst.origin, &active_url, allow_dev_http);
 
         if let Some(cfg) = attach_cfg {
             let current_origin = host
@@ -856,6 +935,7 @@ impl AppState {
                 if let Ok(tm) = InstanceTabManager::new(&inst.origin, self.allow_dev_http, None) {
                     self.tab_managers.insert(inst.instance_id.clone(), tm);
                 }
+                self.reset_workspace_local_state();
                 self.instance_dialog = None;
                 self.dialog_error = None;
                 self.settings_notice = Some(format!(
@@ -875,6 +955,7 @@ impl AppState {
     }
 
     pub fn confirm_sign_out_instance(&mut self, instance_id: &str) -> bool {
+        self.rescan_folders();
         let pending = self.pending_changes_for_instance(instance_id);
         let target_partition = self
             .registry
@@ -899,11 +980,7 @@ impl AppState {
                         .backend_mut()
                         .clear_partition_for_origin(&partition);
                 }
-                for folder in &mut self.folders {
-                    if folder.instance_id == instance_id {
-                        folder.paused = true;
-                    }
-                }
+                self.set_instance_folders_paused(instance_id, true);
                 self.instance_dialog = None;
                 self.dialog_error = None;
                 self.settings_notice =
@@ -919,6 +996,7 @@ impl AppState {
     }
 
     pub fn confirm_remove_instance(&mut self, instance_id: &str) -> bool {
+        self.rescan_folders();
         let pending = self.pending_changes_for_instance(instance_id);
         let was_primary_active = self.registry.active_instance_id.as_deref() == Some(instance_id);
         let was_secondary_active = self.secondary_instance_id.as_deref() == Some(instance_id);
@@ -940,6 +1018,9 @@ impl AppState {
                     .backend_mut()
                     .clear_partition_for_origin(&removed_partition);
                 self.tab_managers.remove(instance_id);
+                if let Err(err) = self.folder_sync.remove_for_origin(&removed.origin) {
+                    self.folder_error = Some(err);
+                }
                 self.folders.retain(|f| f.instance_id != instance_id);
                 if was_secondary_active {
                     self.secondary_instance_id = self.registry.active_instance_id.clone();
@@ -984,11 +1065,7 @@ impl AppState {
             )
             .is_ok()
         {
-            for folder in &mut self.folders {
-                if folder.instance_id == instance_id {
-                    folder.paused = false;
-                }
-            }
+            self.set_instance_folders_paused(instance_id, false);
             self.instance_dialog = None;
             self.dialog_error = None;
             self.settings_notice = Some("Instance reconnected.".into());
@@ -1676,6 +1753,11 @@ impl AppState {
     fn reset_workspace_local_state(&mut self) {
         self.memory.reset();
         self.local_stdio = LocalStdioRelayStatus::None;
+        self.workspace_ready = false;
+        self.presenter_queued = false;
+        self.presenter = None;
+        self.folder_details = None;
+        self.folder_stop_confirm = None;
         if self.screen == DesktopScreen::MemoryImport {
             self.screen = DesktopScreen::Workspace;
         }
@@ -1834,6 +1916,7 @@ impl AppState {
                 }
                 self.overflow_open = true;
             }
+            _ if scene.starts_with("synced-folders") => self.apply_folder_scene(scene),
             "quit-guard" => {
                 self.theme_override = Some(false);
                 self.screen = DesktopScreen::Workspace;
