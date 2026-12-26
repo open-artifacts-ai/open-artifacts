@@ -46,6 +46,19 @@ Not done yet:
 - No presenter window opens: the validated spec is recorded, and the webview adapters still only queue scripts.
 - The web app does not see a `window.oaDesktop` object here, only `window.__oaDesktopBridge`.
 
+## Phase 6
+
+- **Settings** uses the shipped `SettingsView.tsx` frame: heading, the Account / Workspace /
+  Desktop groups, and `Instances`, `AI apps`, `Synced folders`, `Startup & tray` as a top tab bar.
+  Snapshot scenes: `tabs-<section>-<light|dark>`.
+- **Folder sync** scans and uploads on one `oa-folder-sync` thread (`src/sync_transport.rs`).
+  `HttpsFolderUploader` pushes over the same routes as `packages/local-sync`, HTTPS only (loopback
+  HTTP in dev), no redirects. It is push only: a page changed on the web is reported, never
+  overwritten. Markdown publishes as `markdown`, not as a live Doc. More than 5 removed files
+  archive nothing. Quit, sign out and remove wait for a fresh scan.
+- **`window.oaDesktop`** is injected into the top workspace document, and Presenter opens in its
+  own window pinned to the instance.
+
 ## Commands
 
 ```bash

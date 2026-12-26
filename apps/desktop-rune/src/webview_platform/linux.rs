@@ -28,7 +28,6 @@ use super::{
     NewWindowDelegateOutcome, PlatformWebViewCapabilities, ResponseCspObservation,
     ScriptMessageEvent, WebViewAttachConfig, WebViewAttachment, WebViewLifecycleEvent,
     WebViewPlatformError, WebViewPolicyEngine, WebViewPolicySnapshot, theme_sync_eval_js,
-    workspace_bridge_bootstrap_js,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,11 +149,7 @@ impl LinuxWebKitAdapter {
         config: &WebViewAttachConfig,
         display_server: LinuxDisplayServer,
     ) -> Result<LinuxWebKitConfigPlan, WebViewPlatformError> {
-        let policy = WebViewPolicyEngine::new(
-            &config.instance_origin,
-            &config.initial_url,
-            config.allow_dev_http,
-        )?;
+        let policy = WebViewPolicyEngine::for_config(config)?;
         let driver = display_server.driver();
         let plan = LinuxWebKitConfigPlan {
             display_server,
@@ -162,9 +157,9 @@ impl LinuxWebKitAdapter {
             data_dir: config.storage.data_dir.clone(),
             cache_dir: config.storage.cache_dir.clone(),
             partition_id: config.storage.partition_id.clone(),
-            inject_top_frame_only: true,
+            inject_top_frame_only: !config.pinned_document,
             script_message_channel: BRIDGE_CHANNEL_NAME.to_owned(),
-            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?,
+            bootstrap_js: config.bootstrap_js()?,
             deny_permissions_by_default: true,
         };
         self.active_driver = driver;

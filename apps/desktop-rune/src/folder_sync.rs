@@ -5,13 +5,18 @@
 //! `packages/local-sync/src/safety.ts`. The registry (`synced-folders.json`) is specific to
 //! this shell: Electron keeps its sync state in `local-sync.sqlite`, which is not read here.
 //!
-//! Nothing here uploads. A folder's baseline only advances when a [`FolderUploader`]
-//! acknowledges the change set, so edits stay "pending" until they have really left.
+//! A folder's baseline only advances when a [`FolderUploader`] acknowledges a file, so edits
+//! stay "pending" until they have really left. Scans and uploads are split into jobs
+//! ([`ScanJob`], [`SyncJob`]) that own their inputs, so a worker thread can run them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::credentials::SessionSecret;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -445,6 +450,19 @@ pub struct FolderRecord {
     pub paused: bool,
     pub last_synced_at: Option<u64>,
     pub baseline: BTreeMap<String, String>,
+    /// The workspace folder this one publishes into, once created.
+    #[serde(default)]
+    pub remote_folder_id: Option<String>,
+    /// Relative path to the page it was published as.
+    #[serde(default)]
+    pub remote_files: BTreeMap<String, RemoteFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteFile {
+    pub artifact_id: String,
+    pub version: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -459,6 +477,8 @@ pub enum SyncState {
     Idle,
     Syncing,
     Paused,
+    /// The instance could not be reached or wants a sign-in. The folder itself is fine.
+    Offline,
     Error(String),
 }
 
@@ -471,17 +491,148 @@ pub struct FolderStatus {
     pub last_synced_at: Option<u64>,
 }
 
-/// Sends a change set to the instance. Returning `Ok` is the only thing that clears
-/// pending changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UploadError {
+    Offline,
+    AuthRequired,
+    Unavailable,
+    Failed(String),
+}
+
+impl UploadError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Offline => "Offline. Your edits stay on this computer until you reconnect.",
+            Self::AuthRequired => "Sign in to this instance to upload edits",
+            Self::Unavailable => UPLOAD_UNAVAILABLE,
+            Self::Failed(message) => message,
+        }
+    }
+}
+
+/// One acknowledged path. `content` is the hash that was sent, or `None` once the path no
+/// longer belongs in the baseline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ack {
+    pub content: Option<String>,
+    pub remote: Option<RemoteFile>,
+}
+
+/// What an upload is given and what it reports back, file by file, so a failure part way
+/// keeps everything already sent.
+#[derive(Default)]
+pub struct UploadBatch {
+    pub token: Option<SessionSecret>,
+    /// Every syncable file of the scan behind the change set.
+    pub scanned: BTreeMap<String, String>,
+    pub acks: BTreeMap<String, Ack>,
+    pub remote_folder_id: Option<String>,
+    cancel: Arc<AtomicBool>,
+    /// Set when the worker that runs this batch is shutting down.
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl UploadBatch {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+            || self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.load(Ordering::Acquire))
+    }
+
+    pub fn ack(&mut self, path: &str, content: Option<String>, remote: Option<RemoteFile>) {
+        self.acks.insert(path.to_owned(), Ack { content, remote });
+    }
+}
+
+/// Sends a change set to the instance. Acknowledged files (or `Ok`, for all of them) are
+/// the only thing that clears pending changes.
 pub trait FolderUploader: Send + Sync {
-    fn upload(&self, folder: &FolderRecord, changes: &ChangeSet) -> Result<(), String>;
+    fn upload(
+        &self,
+        folder: &FolderRecord,
+        changes: &ChangeSet,
+        batch: &mut UploadBatch,
+    ) -> Result<(), UploadError>;
 }
 
 pub struct UnavailableUploader;
 
 impl FolderUploader for UnavailableUploader {
-    fn upload(&self, _: &FolderRecord, _: &ChangeSet) -> Result<(), String> {
-        Err(UPLOAD_UNAVAILABLE.into())
+    fn upload(
+        &self,
+        _: &FolderRecord,
+        _: &ChangeSet,
+        _: &mut UploadBatch,
+    ) -> Result<(), UploadError> {
+        Err(UploadError::Unavailable)
+    }
+}
+
+/// A scan to run off the UI thread.
+pub struct ScanJob {
+    pub folder_id: String,
+    root: PathBuf,
+    limits: ScanLimits,
+}
+
+pub struct ScanDone {
+    pub folder_id: String,
+    root: PathBuf,
+    result: Result<FolderScan, String>,
+}
+
+impl ScanJob {
+    pub fn run(self) -> ScanDone {
+        ScanDone {
+            result: scan_folder(&self.root, &self.limits),
+            folder_id: self.folder_id,
+            root: self.root,
+        }
+    }
+}
+
+/// A scan plus upload of one folder, over a snapshot of its record.
+pub struct SyncJob {
+    record: FolderRecord,
+    limits: ScanLimits,
+    batch: UploadBatch,
+}
+
+pub struct SyncDone {
+    pub folder_id: String,
+    root: PathBuf,
+    scan: Result<FolderScan, String>,
+    batch: UploadBatch,
+    outcome: Result<(), UploadError>,
+}
+
+impl SyncJob {
+    /// Also stops this job when `stop` is set.
+    pub fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.batch.stop = Some(stop);
+    }
+
+    pub fn run(mut self, uploader: &dyn FolderUploader) -> SyncDone {
+        let scan = scan_folder(&self.record.root_path, &self.limits);
+        let mut outcome = Ok(());
+        if let Ok(scan) = &scan
+            && !scan.truncated
+        {
+            let changes = ChangeSet::between(&self.record.baseline, scan);
+            if !changes.is_empty() {
+                self.batch.scanned = scan.files.clone();
+                outcome = uploader.upload(&self.record, &changes, &mut self.batch);
+            }
+        }
+        SyncDone {
+            folder_id: self.record.folder_id,
+            root: self.record.root_path,
+            scan,
+            batch: self.batch,
+            outcome,
+        }
     }
 }
 
@@ -490,7 +641,12 @@ struct Folder {
     scan: FolderScan,
     pending: usize,
     error: Option<String>,
-    syncing: bool,
+    offline: bool,
+    /// Set while a sync job is out; setting the flag stops it before its next request.
+    syncing: Option<Arc<AtomicBool>>,
+    scanned: bool,
+    scan_outstanding: bool,
+    scan_again: bool,
 }
 
 impl Folder {
@@ -500,7 +656,17 @@ impl Folder {
             scan: FolderScan::default(),
             pending: 0,
             error: None,
-            syncing: false,
+            offline: false,
+            syncing: None,
+            scanned: false,
+            scan_outstanding: false,
+            scan_again: false,
+        }
+    }
+
+    fn cancel_upload(&self) {
+        if let Some(cancel) = &self.syncing {
+            cancel.store(true, Ordering::Release);
         }
     }
 
@@ -510,8 +676,10 @@ impl Folder {
                 SyncState::Paused
             } else if let Some(error) = &self.error {
                 SyncState::Error(error.clone())
-            } else if self.syncing {
+            } else if self.syncing.is_some() || (self.scan_outstanding && !self.scanned) {
                 SyncState::Syncing
+            } else if self.offline {
+                SyncState::Offline
             } else {
                 SyncState::Idle
             },
@@ -523,11 +691,26 @@ impl Folder {
     }
 
     fn rescan(&mut self, limits: &ScanLimits) -> Option<ChangeSet> {
-        match scan_folder(&self.record.root_path, limits) {
+        let result = scan_folder(&self.record.root_path, limits);
+        self.take_scan(result)
+    }
+
+    fn take_scan(&mut self, result: Result<FolderScan, String>) -> Option<ChangeSet> {
+        self.scanned = true;
+        match result {
             Ok(scan) => {
                 let changes = ChangeSet::between(&self.record.baseline, &scan);
                 self.pending = changes.len();
-                self.error = scan.truncated.then(|| SCAN_INCOMPLETE.to_owned());
+                if scan.truncated {
+                    self.error = Some(SCAN_INCOMPLETE.to_owned());
+                } else if matches!(
+                    self.error.as_deref(),
+                    Some(SCAN_INCOMPLETE | FOLDER_UNAVAILABLE)
+                ) || changes.is_empty()
+                {
+                    // An upload failure stays visible until its edits are gone.
+                    self.error = None;
+                }
                 self.scan = scan;
                 Some(changes)
             }
@@ -535,6 +718,29 @@ impl Folder {
             Err(error) => {
                 self.error = Some(error);
                 None
+            }
+        }
+    }
+
+    /// Moves the baseline and page map for every acknowledged file.
+    fn apply_batch(&mut self, batch: UploadBatch) {
+        if batch.remote_folder_id.is_some() {
+            self.record.remote_folder_id = batch.remote_folder_id;
+        }
+        for (path, ack) in batch.acks {
+            match ack.content {
+                Some(hash) => self.record.baseline.insert(path.clone(), hash),
+                None => self.record.baseline.remove(&path),
+            };
+            match ack.remote {
+                Some(remote) => {
+                    self.record.remote_files.insert(path, remote);
+                }
+                // A file that only became unsyncable keeps its page for when it returns.
+                None if !self.scan.skipped_paths.contains(&path) => {
+                    self.record.remote_files.remove(&path);
+                }
+                None => {}
             }
         }
     }
@@ -548,6 +754,8 @@ pub struct FolderSyncEngine {
     load_error: Option<String>,
     folders: Vec<Folder>,
     pub limits: ScanLimits,
+    /// Set when a worker scans: adding and relocating then leave the scan to the caller.
+    pub defer_scans: bool,
 }
 
 impl FolderSyncEngine {
@@ -568,6 +776,7 @@ impl FolderSyncEngine {
             load_error,
             folders,
             limits: ScanLimits::default(),
+            defer_scans: false,
         }
     }
 
@@ -611,8 +820,12 @@ impl FolderSyncEngine {
             paused: false,
             last_synced_at: None,
             baseline: BTreeMap::new(),
+            remote_folder_id: None,
+            remote_files: BTreeMap::new(),
         });
-        folder.rescan(&self.limits);
+        if !self.defer_scans {
+            folder.rescan(&self.limits);
+        }
         self.folders.push(folder);
         if let Err(error) = self.save() {
             self.folders.pop();
@@ -638,6 +851,9 @@ impl FolderSyncEngine {
     pub fn set_paused(&mut self, folder_id: &str, paused: bool) -> Result<(), String> {
         let index = self.index(folder_id)?;
         let previous = self.folders[index].record.paused;
+        if paused {
+            self.folders[index].cancel_upload();
+        }
         self.folders[index].record.paused = paused;
         self.save().inspect_err(|_| {
             self.folders[index].record.paused = previous;
@@ -648,6 +864,7 @@ impl FolderSyncEngine {
     pub fn remove(&mut self, folder_id: &str) -> Result<(), String> {
         let index = self.index(folder_id)?;
         let folder = self.folders.remove(index);
+        folder.cancel_upload();
         match self.save() {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -661,6 +878,7 @@ impl FolderSyncEngine {
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.folders)
             .into_iter()
             .partition(|f| f.record.instance_origin == origin);
+        removed.iter().for_each(Folder::cancel_upload);
         self.folders = kept;
         self.save().inspect_err(|_| self.folders.extend(removed))
     }
@@ -674,8 +892,11 @@ impl FolderSyncEngine {
             self.folders[index].record.root_path = previous;
             return Err(error);
         }
-        let limits = self.limits;
-        self.folders[index].rescan(&limits);
+        self.folders[index].cancel_upload();
+        if !self.defer_scans {
+            let limits = self.limits;
+            self.folders[index].rescan(&limits);
+        }
         Ok(())
     }
 
@@ -693,52 +914,160 @@ impl FolderSyncEngine {
         Ok(real)
     }
 
-    /// Re-scans and hands the changes to `uploader`; the baseline moves only on success.
-    pub fn sync_now(
+    /// The next scan of a folder, or `None` if one is already out (it is then repeated).
+    pub fn begin_scan(&mut self, folder_id: &str) -> Option<ScanJob> {
+        let limits = self.limits;
+        let index = self.index(folder_id).ok()?;
+        let folder = &mut self.folders[index];
+        if folder.scan_outstanding {
+            folder.scan_again = true;
+            return None;
+        }
+        folder.scan_outstanding = true;
+        Some(ScanJob {
+            folder_id: folder_id.to_owned(),
+            root: folder.record.root_path.clone(),
+            limits,
+        })
+    }
+
+    /// Applies a worker's scan. Returns true if another scan was asked for meanwhile.
+    pub fn apply_scan(&mut self, done: ScanDone) -> bool {
+        let Ok(index) = self.index(&done.folder_id) else {
+            return false;
+        };
+        let folder = &mut self.folders[index];
+        folder.scan_outstanding = false;
+        let again = std::mem::take(&mut folder.scan_again);
+        // A scan of the folder's old location says nothing about the new one.
+        if folder.record.root_path != done.root {
+            return true;
+        }
+        folder.take_scan(done.result);
+        again
+    }
+
+    pub fn scans_outstanding(&self) -> bool {
+        self.folders.iter().any(|f| f.scan_outstanding)
+    }
+
+    /// Stops every running upload before its next request.
+    pub fn cancel_all_uploads(&self) {
+        self.folders.iter().for_each(Folder::cancel_upload);
+    }
+
+    /// Starts a sync of one folder. [`Self::finish_sync`] must receive its result.
+    pub fn begin_sync(
         &mut self,
         folder_id: &str,
-        uploader: &dyn FolderUploader,
-        now_ms: u64,
-    ) -> Result<(), String> {
+        token: Option<SessionSecret>,
+    ) -> Result<SyncJob, String> {
         let index = self.index(folder_id)?;
         let limits = self.limits;
         let folder = &mut self.folders[index];
         if folder.record.paused {
             return Err("Resume sync to upload edits".into());
         }
-        let Some(changes) = folder.rescan(&limits) else {
-            return Err(FOLDER_UNAVAILABLE.into());
+        if folder.syncing.is_some() {
+            return Err("This folder is already syncing".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        folder.syncing = Some(Arc::clone(&cancel));
+        folder.offline = false;
+        folder.error = None;
+        Ok(SyncJob {
+            batch: UploadBatch {
+                token,
+                remote_folder_id: folder.record.remote_folder_id.clone(),
+                cancel,
+                ..UploadBatch::default()
+            },
+            record: folder.record.clone(),
+            limits,
+        })
+    }
+
+    pub fn finish_sync(&mut self, done: SyncDone, now_ms: u64) -> Result<(), String> {
+        let Ok(index) = self.index(&done.folder_id) else {
+            return Ok(());
         };
+        let folder = &mut self.folders[index];
+        folder.syncing = None;
+        if folder.record.root_path != done.root {
+            return Ok(());
+        }
+        if folder.take_scan(done.scan).is_none() {
+            return Err(FOLDER_UNAVAILABLE.into());
+        }
         if folder.scan.truncated {
             return Err(SCAN_INCOMPLETE.into());
         }
         let previous = folder.record.clone();
-        if !changes.is_empty() {
-            folder.syncing = true;
-            let outcome = uploader.upload(&folder.record, &changes);
-            folder.syncing = false;
-            if let Err(error) = outcome {
-                // A build with no uploader is not a broken folder: it stays pending.
-                if error != UPLOAD_UNAVAILABLE {
-                    folder.error = Some(error.clone());
-                }
-                return Err(error);
-            }
-            let mut baseline = folder.scan.files.clone();
-            for path in &folder.scan.conflicts {
-                if let Some(old) = folder.record.baseline.get(path) {
-                    baseline.insert(path.clone(), old.clone());
+        let mut batch = done.batch;
+        // Pausing or stopping on purpose is not a failure.
+        let stopped = batch.cancelled();
+        if done.outcome.is_ok() {
+            let changes = ChangeSet::between(&previous.baseline, &folder.scan);
+            for path in changes.added.iter().chain(&changes.modified) {
+                if !batch.acks.contains_key(path) {
+                    let remote = previous.remote_files.get(path).cloned();
+                    batch.ack(path, folder.scan.files.get(path).cloned(), remote);
                 }
             }
-            folder.record.baseline = baseline;
-            folder.pending = 0;
+            for path in &changes.deleted {
+                if !batch.acks.contains_key(path) {
+                    batch.ack(path, None, None);
+                }
+            }
         }
-        folder.record.last_synced_at = Some(now_ms);
-        self.save().inspect_err(|_| {
-            let folder = &mut self.folders[index];
-            folder.record = previous;
-            folder.pending = changes.len();
-        })
+        folder.apply_batch(batch);
+        folder.pending = ChangeSet::between(&folder.record.baseline, &folder.scan).len();
+        let outcome = match done.outcome {
+            Ok(()) => {
+                folder.error = None;
+                folder.record.last_synced_at = Some(now_ms);
+                Ok(())
+            }
+            Err(_) if stopped => Ok(()),
+            Err(error) => {
+                match &error {
+                    UploadError::Offline | UploadError::AuthRequired => folder.offline = true,
+                    // A build with no uploader is not a broken folder: it stays pending.
+                    UploadError::Unavailable => {}
+                    UploadError::Failed(message) => folder.error = Some(message.clone()),
+                }
+                Err(error.message().to_owned())
+            }
+        };
+        if folder.record != previous {
+            self.save().inspect_err(|_| {
+                let folder = &mut self.folders[index];
+                folder.record = previous;
+                folder.pending = ChangeSet::between(&folder.record.baseline, &folder.scan).len();
+            })?;
+        }
+        outcome
+    }
+
+    /// Scan, upload and apply on the calling thread.
+    pub fn sync_now(
+        &mut self,
+        folder_id: &str,
+        uploader: &dyn FolderUploader,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        self.sync_now_with(folder_id, None, uploader, now_ms)
+    }
+
+    pub fn sync_now_with(
+        &mut self,
+        folder_id: &str,
+        token: Option<SessionSecret>,
+        uploader: &dyn FolderUploader,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let done = self.begin_sync(folder_id, token)?.run(uploader);
+        self.finish_sync(done, now_ms)
     }
 
     fn index(&self, folder_id: &str) -> Result<usize, String> {
@@ -759,6 +1088,25 @@ impl FolderSyncEngine {
     }
 }
 
+impl FolderRecord {
+    fn remote_ids_ok(&self) -> bool {
+        self.remote_folder_id.as_deref().is_none_or(server_id_ok)
+            && self
+                .remote_files
+                .values()
+                .all(|f| server_id_ok(&f.artifact_id))
+    }
+}
+
+/// An id the server issued, safe to put in a path.
+pub(crate) fn server_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn load_registry(path: &Path) -> Result<Vec<FolderRecord>, String> {
     const UNREADABLE: &str = "Synced folder settings could not be read";
     let meta = match fs::symlink_metadata(path) {
@@ -773,7 +1121,10 @@ fn load_registry(path: &Path) -> Result<Vec<FolderRecord>, String> {
     let file: RegistryFile = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
     if file.version != 1
         || file.folders.len() > MAX_FOLDERS
-        || file.folders.iter().any(|f| !f.root_path.is_absolute())
+        || file
+            .folders
+            .iter()
+            .any(|f| !f.root_path.is_absolute() || !f.remote_ids_ok())
     {
         return Err(UNREADABLE.into());
     }

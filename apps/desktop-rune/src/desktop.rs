@@ -18,6 +18,7 @@ use crate::bus_bridge::probe_bus_home;
 use crate::bus_bridge::{
     BoundedRunError, bounded_run_channel, installed_helper_spec, run_bounded_command,
 };
+use crate::folder_sync::{FolderSyncEngine, default_data_dir};
 use crate::memory_bootstrap::{
     DISTILL_TIMEOUT, DistillOutcome, RECEIPT_TIMEOUT, ReceiptOutcome, SCAN_STDOUT_MAX_BYTES,
     SCAN_TIMEOUT, ScanError, authorized_request, classify_distill, classify_receipt,
@@ -26,7 +27,10 @@ use crate::memory_bootstrap::{
 use crate::single_instance::{
     SingleInstanceIpcServer, SingleInstanceMessage, default_single_instance_dir,
 };
-use crate::state::{APP_ID, AppState, DesktopScreen, QuitPromptKind, SettingsSection};
+use crate::state::{
+    APP_ID, AppState, DeferredAction, DesktopScreen, QuitPromptKind, SettingsSection,
+};
+use crate::sync_transport::{FolderWorker, HttpsFolderUploader};
 
 fn with_shortcut(item: MenuItem<AppState>, accel: &str) -> MenuItem<AppState> {
     match accel.parse::<Shortcut>() {
@@ -76,11 +80,7 @@ pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
         MenuItem::separator().menu("File"),
         with_shortcut(
             MenuItem::new("Close Tab", |s: &mut AppState, tx: &mut Tx| {
-                let wk = tx.window_key();
-                if let Some(active_id) = s.tabs_for_window(wk).map(|tm| tm.active_tab().id.clone())
-                {
-                    s.close_tab(wk, &active_id);
-                }
+                s.close_in_window(tx.window_key());
             })
             .id("file-close-tab")
             .menu("File"),
@@ -144,9 +144,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('w') => {
-            if let Some(active_id) = s.tabs_for_window(wk).map(|tm| tm.active_tab().id.clone()) {
-                s.close_tab(wk, &active_id);
-            }
+            s.close_in_window(wk);
             true
         }
         Key::Command('q') => {
@@ -158,10 +156,19 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn request_quit(s: &mut AppState, tx: &mut Tx) {
-    s.rescan_folders();
+    if s.defer_until_scanned(DeferredAction::Quit) {
+        return;
+    }
+    finish_quit(s, tx);
+}
+
+/// Quits, or shows what is still unsaved, from the folder counts already in hand.
+pub fn finish_quit(s: &mut AppState, tx: &mut Tx) {
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
+        s.quit_cleared = true;
         tx.quit();
     } else {
         s.dismiss_all_overlays();
@@ -181,15 +188,43 @@ pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
     CloseResponse::Close
 }
 
+pub fn on_presenter_close(s: &mut AppState, _tx: &mut Tx) -> CloseResponse {
+    s.presenter_closed_by_user();
+    CloseResponse::Close
+}
+
+/// Starts the folder worker with the HTTPS uploader and loads the registry through it.
+pub fn start_folder_sync(s: &mut AppState, handle: AppHandle<AppState>) {
+    s.folder_uploader = Arc::new(HttpsFolderUploader::new(s.allow_dev_http));
+    s.folder_worker = FolderWorker::spawn(Arc::clone(&s.folder_uploader), move |done| {
+        handle.update(move |s: &mut AppState, tx: &mut Tx| {
+            s.apply_folder_done(done, Some(tx));
+        });
+    });
+    s.load_synced_folders(match default_data_dir() {
+        Some(dir) => FolderSyncEngine::open(&dir),
+        None => FolderSyncEngine::in_memory(),
+    });
+}
+
 pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> QuitResponse {
     if reason == QuitReason::SessionEnd {
         s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
         return QuitResponse::Quit;
     }
-    s.rescan_folders();
+    if std::mem::take(&mut s.quit_cleared) {
+        s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
+        return QuitResponse::Quit;
+    }
+    if s.defer_until_scanned(DeferredAction::Quit) {
+        return QuitResponse::Defer;
+    }
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
         QuitResponse::Quit
     } else {
         s.dismiss_all_overlays();

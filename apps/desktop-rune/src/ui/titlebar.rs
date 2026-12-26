@@ -175,9 +175,8 @@ pub fn titlebar_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El {
         let home_active = !in_settings && snap.active_tab_id == snap.home_tab.id;
         let total_artifact_tabs = snap.visible_tabs.len() + snap.overflow_tabs.len();
 
-        let home_label = if in_settings {
-            "← Workspace"
-        } else if total_artifact_tabs > 0 && !compact_width {
+        // Settings has its own "← Workspace" button, so the Home tab keeps its name.
+        let home_label = if total_artifact_tabs > 0 && !compact_width {
             "Open Artifacts"
         } else {
             "Home"

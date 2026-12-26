@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::folder_sync::{
     ChangeSet, FOLDER_UNAVAILABLE, FolderRecord, FolderSyncEngine, FolderUploader,
     REGISTRY_FILE_NAME, ScanLimits, SkipReason, SyncState, UPLOAD_UNAVAILABLE, UnavailableUploader,
-    classify_path, is_conflict_copy, read_bounded, scan_folder,
+    UploadBatch, UploadError, classify_path, is_conflict_copy, read_bounded, scan_folder,
 };
 use rune::{Env, Runtime, Tx};
 
@@ -61,7 +61,12 @@ fn write(root: &Path, rel: &str, body: &str) {
 struct Accepting;
 
 impl FolderUploader for Accepting {
-    fn upload(&self, _: &FolderRecord, _: &ChangeSet) -> Result<(), String> {
+    fn upload(
+        &self,
+        _: &FolderRecord,
+        _: &ChangeSet,
+        _: &mut UploadBatch,
+    ) -> Result<(), UploadError> {
         Ok(())
     }
 }

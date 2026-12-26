@@ -21,7 +21,8 @@ use open_artifacts_desktop_rune::single_instance::{
 };
 use open_artifacts_desktop_rune::state::{APP_ID, AppState, SECONDARY_WINDOW_KEY};
 use open_artifacts_desktop_rune::theme::TITLEBAR_HEIGHT;
-use open_artifacts_desktop_rune::{desktop, folder_sync, ui};
+use open_artifacts_desktop_rune::webview::PresenterWindowSpec;
+use open_artifacts_desktop_rune::{desktop, ui};
 use rune::{App, AppSpec, SharedWindowSpec, Titlebar, Tray, WindowHandle};
 
 type SceneEntry = (&'static str, fn(&mut AppState));
@@ -43,6 +44,28 @@ const SCENES: &[SceneEntry] = &[
     ("find-bar", |s| s.apply_scene("find-bar")),
     ("tab-overflow", |s| s.apply_scene("tab-overflow")),
     ("quit-guard", |s| s.apply_scene("quit-guard")),
+    ("tabs-instances-light", |s| {
+        s.apply_scene("tabs-instances-light")
+    }),
+    ("tabs-instances-dark", |s| {
+        s.apply_scene("tabs-instances-dark")
+    }),
+    ("tabs-ai-apps-light", |s| {
+        s.apply_scene("tabs-ai-apps-light")
+    }),
+    ("tabs-ai-apps-dark", |s| s.apply_scene("tabs-ai-apps-dark")),
+    ("tabs-synced-folders-light", |s| {
+        s.apply_scene("tabs-synced-folders-light")
+    }),
+    ("tabs-synced-folders-dark", |s| {
+        s.apply_scene("tabs-synced-folders-dark")
+    }),
+    ("tabs-startup-tray-light", |s| {
+        s.apply_scene("tabs-startup-tray-light")
+    }),
+    ("tabs-startup-tray-dark", |s| {
+        s.apply_scene("tabs-startup-tray-dark")
+    }),
     ("synced-folders-light", |s| {
         s.apply_scene("synced-folders-light")
     }),
@@ -175,6 +198,16 @@ fn main() {
     .on_close_request(desktop::on_close_request);
 
     let secondary_handle = app.shared_window(sec_spec);
+    let presenter_spec = SharedWindowSpec::new(
+        PresenterWindowSpec::KEY,
+        PresenterWindowSpec::TITLE,
+        PresenterWindowSpec::SIZE,
+        ui::view,
+    )
+    .min_size(PresenterWindowSpec::MIN_SIZE)
+    .keep_running()
+    .on_close_request(desktop::on_presenter_close);
+    let presenter_handle = app.shared_window(presenter_spec);
     let app_handle = app.handle();
 
     let tray_slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
@@ -183,6 +216,7 @@ fn main() {
 
     let init_handle = app_handle.clone();
     let init_secondary = secondary_handle.clone();
+    let init_presenter = presenter_handle.clone();
     let ready_handle = app_handle.clone();
     let ready_tray = Arc::clone(&tray_slot);
     let ready_ipc = Arc::clone(&ipc_slot);
@@ -193,12 +227,11 @@ fn main() {
         s.credentials = open_artifacts_desktop_rune::credentials::InstanceCredentialStore::system();
         s.app_handle = Some(init_handle);
         s.secondary_window = Some(init_secondary);
-        // The demo folders are scene data; the real app shows only registered ones.
+        s.presenter_window = Some(init_presenter);
+        // The demo folders are scene data; the real app loads only registered ones, once
+        // it is running and can take the worker's results.
         if !headless {
-            s.load_synced_folders(match folder_sync::default_data_dir() {
-                Some(dir) => folder_sync::FolderSyncEngine::open(&dir),
-                None => folder_sync::FolderSyncEngine::in_memory(),
-            });
+            s.folders.clear();
         }
         s
     })
@@ -217,9 +250,10 @@ fn main() {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
+            let worker_handle = ready_handle.clone();
             ready_handle.update(move |s: &mut AppState, _| {
                 desktop::spawn_bus_probe(s);
-                s.rescan_folders();
+                desktop::start_folder_sync(s, worker_handle);
                 if let Some(url) = cold_launch_url {
                     let _ = s.handle_deep_link(&url);
                 }

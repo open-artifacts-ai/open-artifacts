@@ -22,11 +22,10 @@ use crate::webview::{
 };
 
 use super::{
-    BRIDGE_CHANNEL_NAME, FindInPageResult, NativeWebViewBackend, NavigationDelegateOutcome,
-    NewWindowDelegateOutcome, PlatformWebViewCapabilities, ResponseCspObservation,
-    ScriptMessageEvent, WebViewAttachConfig, WebViewAttachment, WebViewLifecycleEvent,
-    WebViewPlatformError, WebViewPolicyEngine, WebViewPolicySnapshot, theme_sync_eval_js,
-    workspace_bridge_bootstrap_js,
+    FindInPageResult, NativeWebViewBackend, NavigationDelegateOutcome, NewWindowDelegateOutcome,
+    PlatformWebViewCapabilities, ResponseCspObservation, ScriptMessageEvent, WebViewAttachConfig,
+    WebViewAttachment, WebViewLifecycleEvent, WebViewPlatformError, WebViewPolicyEngine,
+    WebViewPolicySnapshot, theme_sync_eval_js,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,11 +170,7 @@ impl WindowsWebView2Adapter {
         config: &WebViewAttachConfig,
         binding: DcompVisualBinding,
     ) -> Result<WindowsWebView2ConfigPlan, WebViewPlatformError> {
-        let policy = WebViewPolicyEngine::new(
-            &config.instance_origin,
-            &config.initial_url,
-            config.allow_dev_http,
-        )?;
+        let policy = WebViewPolicyEngine::for_config(config)?;
         let host_mode = if binding.is_ready() {
             WebView2HostMode::DirectCompositionVisual
         } else {
@@ -187,7 +182,7 @@ impl WindowsWebView2Adapter {
             partition_id: config.storage.partition_id.clone(),
             host_mode,
             dcomp_generation: binding.generation,
-            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?,
+            bootstrap_js: config.bootstrap_js()?,
             default_deny_permissions: true,
             web_message_main_frame_only: true,
             status_bar_enabled: false,
