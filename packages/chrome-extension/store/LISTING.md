@@ -69,8 +69,13 @@ All extension JavaScript is compiled and bundled locally into the extension pack
 
 - **Zero Telemetry & Zero Analytics:** The extension does not collect usage telemetry, analytics, crash reports, browsing history, or advertising identifiers.
 - **No Background Browsing Observation:** The extension never reads tabs in the background and has no always-on content scripts. It only accesses the active tab when the user clicks the extension icon, invokes the keyboard shortcut, or selects a context menu item.
-- **User-Chosen Destination Only:** Captured content (page text/HTML, selected text, visible screenshot PNG, direct file bytes, or chosen local folder files) is transmitted solely to the Open Artifacts workspace URL explicitly configured and authorized by the user, with `credentials: "omit"` and `redirect: "manual"` so browser cookies are never sent and tokens are never leaked across redirects.
+- **User-Chosen Destination Only:** Captured content (active tab URL, page title, page text/HTML, selected text, visible screenshot PNG, direct file bytes, or chosen local folder files; URL is also recorded in the artifact source attribution and commit message) is transmitted solely to the Open Artifacts workspace URL explicitly configured and authorized by the user, with `credentials: "omit"` and `redirect: "manual"` so browser cookies are never sent and tokens are never leaked across redirects.
 - **Authentication Data:** OAuth 2.1 tokens (`publish` scope) or optional Personal Access Tokens are stored locally in `chrome.storage.local` and sent only to the matching workspace origin. Users can sign out or remove a workspace at any time in Extension Options.
+- **Chrome Web Store Data Usage Disclosures (Developer Dashboard Privacy Tab):**
+  - **Website content:** Checked. User-initiated captures (page text/HTML, selections, visible tab screenshots, and direct files) are sent exclusively to the user's configured Open Artifacts workspace.
+  - **Web history:** Checked. The active tab's URL and page title are sent to the user's configured workspace only when the user explicitly initiates a capture, and a local-only URL-to-artifact mapping is stored in `chrome.storage.local` to support v2+ updates (clearable anytime in Extension Options).
+  - **Authentication information:** Checked. OAuth 2.1 tokens or Personal Access Tokens are stored locally in `chrome.storage.local` and sent only to the user's configured workspace origin.
+  - **All other categories** (Personally identifiable information, Health information, Financial and payment information, Personal communications, Location, User activity): Unchecked.
 - **Chrome Web Store Limited Use Certification:**
   - Data is never sold to third parties.
   - Data is never used or transferred for purposes unrelated to the extension's single purpose.

@@ -28,12 +28,14 @@ import { signInWithOAuth } from "./lib/oauth.ts";
 import { normalizeScreenshotPayload } from "./lib/screenshot-capture.ts";
 import { renderSelectionHtml } from "./lib/selection-template.ts";
 import {
+  clearLastCaptureError,
   getActiveInstance,
   getLastFolderId,
   getUrlArtifactMapping,
   listInstances,
   normalizeStoredFolderId,
   resolveDefaultCaptureFolderId,
+  setLastCaptureError,
   setUrlArtifactMapping,
   updateInstanceAuth,
 } from "./lib/storage.ts";
@@ -84,6 +86,9 @@ async function openInNextTab(
 }
 
 function setActionErrorBadge(hasError: boolean): void {
+  if (!hasError) {
+    void clearLastCaptureError().catch(() => {});
+  }
   if (typeof chrome === "undefined" || !chrome.action?.setBadgeText) return;
   try {
     void chrome.action.setBadgeText({ text: hasError ? "!" : "" });
@@ -93,6 +98,16 @@ function setActionErrorBadge(hasError: boolean): void {
   } catch {
     // Ignore badge API errors in restricted contexts
   }
+}
+
+export function reportContextMenuCaptureError(
+  context: "Selection" | "Page",
+  err: unknown,
+): void {
+  const message = err instanceof Error ? err.message : String(err);
+  void setLastCaptureError(message).catch(() => {});
+  setActionErrorBadge(true);
+  console.error(`[Open Artifacts] ${context} capture failed:`, message);
 }
 
 async function saveCaptureOrExplain404<T>(
@@ -525,11 +540,7 @@ if (typeof chrome !== "undefined" && chrome.contextMenus?.onClicked) {
       if (info.selectionText) {
         void captureSelection(info.selectionText, info.pageUrl, tab).catch(
           (err: unknown) => {
-            setActionErrorBadge(true);
-            console.error(
-              "[Open Artifacts] Selection capture failed:",
-              err instanceof Error ? err.message : String(err),
-            );
+            reportContextMenuCaptureError("Selection", err);
           },
         );
       }
@@ -538,11 +549,7 @@ if (typeof chrome !== "undefined" && chrome.contextMenus?.onClicked) {
 
     if (info.menuItemId === CONTEXT_MENU_IDS.capturePage && tab) {
       void captureTab(tab).catch((err: unknown) => {
-        setActionErrorBadge(true);
-        console.error(
-          "[Open Artifacts] Page capture failed:",
-          err instanceof Error ? err.message : String(err),
-        );
+        reportContextMenuCaptureError("Page", err);
       });
     }
   });

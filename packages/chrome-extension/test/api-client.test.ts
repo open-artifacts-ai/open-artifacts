@@ -1142,7 +1142,23 @@ describe("file-capture helpers", () => {
       await expect(offlineClient.getMe()).rejects.toMatchObject({
         kind: "network_error",
         message: expect.stringMatching(/Could not reach/i),
+        cause: expect.any(TypeError),
       });
+
+      // Non-TypeError rejections (e.g. AbortError or programming errors) are never swallowed
+      const abortErr = new DOMException(
+        "The operation was aborted.",
+        "AbortError",
+      );
+      const abortClient = new OaApiClient({
+        instanceUrl: "https://oa.example.com",
+        accessToken: "oa_pat_tok",
+        authMode: "pat",
+        fetchFn: async () => {
+          throw abortErr;
+        },
+      });
+      await expect(abortClient.getMe()).rejects.toBe(abortErr);
     } finally {
       if (prevChrome === undefined) {
         delete (globalThis as { chrome?: unknown }).chrome;

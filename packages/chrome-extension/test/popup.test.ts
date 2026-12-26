@@ -582,4 +582,66 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
       /Allow site access when prompted or in Extension Options/i,
     );
   });
+
+  it("does not focus Cancel on Save and ignores repeated Ctrl+Enter keydown events", async () => {
+    let resolvePerm!: (v: boolean) => void;
+    const mocks = setupChromeMock({
+      permissionPromise: () =>
+        new Promise((r) => {
+          resolvePerm = r;
+        }),
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    // Repeated Ctrl+Enter must be ignored
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        repeat: true,
+        bubbles: true,
+      }),
+    );
+    await flushUi();
+    expect(document.getElementById("view-busy")?.hidden).toBe(true);
+
+    // Non-repeated Ctrl+Enter starts Save without moving focus onto Cancel
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        repeat: false,
+        bubbles: true,
+      }),
+    );
+    await flushUi();
+    expect(document.getElementById("view-busy")?.hidden).toBe(false);
+    expect(document.activeElement?.id).not.toBe("cancel-busy-btn");
+
+    resolvePerm(true);
+    await flushUi();
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces and clears a pending context-menu capture error when popup opens", async () => {
+    setupChromeMock({});
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.lastCaptureError]:
+        "Previously captured page was deleted or is no longer accessible. Check 'Publish as new' to save a new copy.",
+    });
+
+    await import("../src/popup.ts");
+    await flushUi();
+
+    expect(document.getElementById("view-form")?.hidden).toBe(false);
+    expect(document.getElementById("error-banner")?.hidden).toBe(false);
+    expect(document.getElementById("error-banner")?.textContent).toContain(
+      "Check 'Publish as new'",
+    );
+    const remaining = await chrome.storage.local.get(
+      STORAGE_KEYS.lastCaptureError,
+    );
+    expect(remaining[STORAGE_KEYS.lastCaptureError]).toBeUndefined();
+  });
 });

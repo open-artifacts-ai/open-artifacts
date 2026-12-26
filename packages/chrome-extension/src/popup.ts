@@ -11,7 +11,9 @@ import {
 } from "./lib/constants.ts";
 import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import {
+  clearLastCaptureError,
   getActiveInstance,
+  getLastCaptureError,
   getLastFolderId,
   getUrlArtifactMapping,
   type InstanceConfig,
@@ -192,8 +194,6 @@ function setView(
   }
   if (next === "saved") {
     openSavedBtn.focus?.();
-  } else if (next === "busy") {
-    cancelBusyBtn.focus?.();
   } else if (next === "signed-out") {
     signinBtn.focus?.();
   } else if (options.focusPrimary) {
@@ -660,12 +660,20 @@ async function refreshUI(): Promise<void> {
   publishAsNewCheckbox.checked = false;
   setError("");
 
-  const [instances, active, tabs] = await Promise.all([
+  const [instances, active, tabs, pendingCaptureError] = await Promise.all([
     listInstances(),
     getActiveInstance(),
     chrome.tabs.query({ active: true, currentWindow: true }),
+    getLastCaptureError().catch(() => null),
   ]);
   if (gen !== refreshGen) return;
+
+  if (pendingCaptureError) {
+    void clearLastCaptureError().catch(() => {});
+  }
+  if (typeof chrome !== "undefined" && chrome.action?.setBadgeText) {
+    void chrome.action.setBadgeText({ text: "" });
+  }
 
   activeTab = tabs[0] ?? null;
   currentInstance = active;
@@ -695,7 +703,15 @@ async function refreshUI(): Promise<void> {
     return;
   }
 
+  if (pendingCaptureError && isUnauthorizedError(pendingCaptureError)) {
+    showReauthView(active, true);
+    return;
+  }
+
   setView("form");
+  if (pendingCaptureError) {
+    setError(pendingCaptureError);
+  }
   renderMode();
   if (currentMode === "selection" && selectionStatus === "idle") {
     void readSelectionPreview();
@@ -823,7 +839,7 @@ function handleSave(): void {
         showReauthView(instance, true);
         return;
       }
-      setView("form", { focusPrimary: true });
+      setView("form");
       setError(err instanceof Error ? err.message : String(err));
       renderMode();
     }
@@ -942,6 +958,7 @@ document.addEventListener("keydown", (ev) => {
     window.close();
   } else if (
     ev.key === "Enter" &&
+    !ev.repeat &&
     (ev.ctrlKey || ev.metaKey) &&
     !viewForm.hidden &&
     folderList.hidden &&
@@ -993,10 +1010,6 @@ for (const id of [
   el<HTMLButtonElement>(id).addEventListener("click", () => {
     window.close();
   });
-}
-
-if (typeof chrome !== "undefined" && chrome.action?.setBadgeText) {
-  void chrome.action.setBadgeText({ text: "" });
 }
 
 void refreshUI();

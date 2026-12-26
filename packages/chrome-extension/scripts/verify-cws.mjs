@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { inflateRawSync } from "node:zlib";
+import { inflateRawSync, inflateSync } from "node:zlib";
 import { crc32 } from "./brand-icon.mjs";
 
 const PKG_ROOT = join(import.meta.dirname, "..");
@@ -71,19 +71,70 @@ function collectFiles(dir, baseDir = dir) {
   return entries;
 }
 
-function readPngDimensions(buf) {
-  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    return null;
+function readAndVerifyPng(buf) {
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return { ok: false, reason: "invalid PNG signature or truncated file" };
   }
-  const ihdrLen = buf.readUInt32BE(8);
-  const ihdrType = buf.subarray(12, 16).toString("ascii");
-  if (ihdrType !== "IHDR" || ihdrLen < 13 || buf.length < 24) {
-    return null;
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let hasIhdr = false;
+  let hasIend = false;
+  const idatParts = [];
+
+  while (offset < buf.length) {
+    if (offset + 12 > buf.length) {
+      return { ok: false, reason: "truncated PNG chunk header" };
+    }
+    const len = buf.readUInt32BE(offset);
+    if (offset + 12 + len > buf.length) {
+      return { ok: false, reason: "truncated PNG chunk payload" };
+    }
+    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
+    const data = buf.subarray(offset + 8, offset + 8 + len);
+    const storedCrc = buf.readUInt32BE(offset + 8 + len);
+    const computedCrc = crc32(buf.subarray(offset + 4, offset + 8 + len));
+    if (storedCrc !== computedCrc) {
+      return { ok: false, reason: `corrupt CRC32 in ${type} chunk` };
+    }
+    if (type === "IHDR") {
+      if (len < 13) {
+        return { ok: false, reason: "invalid IHDR length" };
+      }
+      hasIhdr = true;
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === "IDAT") {
+      idatParts.push(data);
+    } else if (type === "IEND") {
+      hasIend = true;
+      break;
+    }
+    offset += 12 + len;
   }
-  return {
-    width: buf.readUInt32BE(16),
-    height: buf.readUInt32BE(20),
-  };
+
+  if (!hasIhdr || !hasIend || idatParts.length === 0) {
+    return { ok: false, reason: "missing required IHDR/IDAT/IEND chunks" };
+  }
+  try {
+    const raw = inflateSync(Buffer.concat(idatParts));
+    if (bitDepth === 8 && colorType === 6) {
+      const expectedBytes = height * (width * 4 + 1);
+      if (raw.length !== expectedBytes) {
+        return { ok: false, reason: "decoded RGBA scanline size mismatch" };
+      }
+    } else if (raw.length === 0) {
+      return { ok: false, reason: "empty IDAT payload" };
+    }
+  } catch {
+    return { ok: false, reason: "corrupt compressed IDAT stream" };
+  }
+
+  return { ok: true, width, height };
 }
 
 function parseAndVerifyZip(zipBuf) {
@@ -192,16 +243,16 @@ function validateIconsMap(label, iconMap, extDir, errors) {
       errors.push(`manifest.json ${label}["${key}"] file not found: ${rel}`);
       continue;
     }
-    const dims = readPngDimensions(readFileSync(full));
-    if (!dims) {
+    const png = readAndVerifyPng(readFileSync(full));
+    if (!png.ok) {
       errors.push(
-        `manifest.json ${label}["${key}"] is not a valid PNG: ${rel}`,
+        `manifest.json ${label}["${key}"] is not a valid PNG (${png.reason}): ${rel}`,
       );
       continue;
     }
-    if (dims.width !== size || dims.height !== size) {
+    if (png.width !== size || png.height !== size) {
       errors.push(
-        `manifest.json ${label}["${key}"] expected ${size}x${size}px, got ${dims.width}x${dims.height}px (${rel}).`,
+        `manifest.json ${label}["${key}"] expected ${size}x${size}px, got ${png.width}x${png.height}px (${rel}).`,
       );
     }
   }
@@ -277,8 +328,18 @@ function validateHtmlFile(relPath, html, extDir, errors) {
 }
 
 function validateJsBundle(relPath, code, errors) {
+  checkCopyHygiene(relPath, code, errors);
+
   if (/(?<![.\w$])eval\s*\(/.test(code)) {
     errors.push(`${relPath} contains forbidden eval() call.`);
+  }
+  if (
+    /\b(?:globalThis|window|self)\s*(?:\.\s*eval\s*\(|\[\s*["'`]eval["'`]\s*\])/.test(
+      code,
+    ) ||
+    /\(\s*0\s*,\s*eval\s*\)\s*\(/.test(code)
+  ) {
+    errors.push(`${relPath} contains forbidden indirect eval() call.`);
   }
   if (/\bnew\s+Function\s*\(/.test(code)) {
     errors.push(`${relPath} contains forbidden new Function() call.`);
@@ -294,6 +355,18 @@ function validateJsBundle(relPath, code, errors) {
   if (/\bdocument\.write(?:ln)?\s*\(/.test(code)) {
     errors.push(`${relPath} contains forbidden document.write() call.`);
   }
+  if (/\bimport\s*\(\s*["'`]\s*(?:https?:)?\/\//i.test(code)) {
+    errors.push(`${relPath} contains forbidden remote dynamic import().`);
+  }
+  if (/\bimportScripts\s*\([^)]*(?:https?:)?\/\//i.test(code)) {
+    errors.push(`${relPath} contains forbidden remote importScripts().`);
+  }
+  if (/\bcreateElement\s*\(\s*["'`]script["'`]\s*\)/i.test(code)) {
+    errors.push(`${relPath} dynamically creates a <script> element.`);
+  }
+  if (/<script\b[^>]*\bsrc\s*=\s*["'`](?:https?:)?\/\//i.test(code)) {
+    errors.push(`${relPath} contains a remote <script src="..."> reference.`);
+  }
   if (code.includes("@oa/")) {
     errors.push(`${relPath} contains unresolved workspace import "@oa/".`);
   }
@@ -305,7 +378,8 @@ function validateJsBundle(relPath, code, errors) {
  */
 export function verifyCwsPackage(options = {}) {
   const extDir = options.extDir ?? DEFAULT_EXT_DIR;
-  const zipPath = options.zipPath ?? DEFAULT_ZIP_PATH;
+  const zipPath =
+    options.zipPath === undefined ? DEFAULT_ZIP_PATH : options.zipPath;
   const listingPath =
     options.listingPath === undefined
       ? DEFAULT_LISTING_PATH

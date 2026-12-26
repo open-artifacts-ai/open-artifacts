@@ -69,7 +69,22 @@ pickBtn.addEventListener("click", () => {
         );
       }
 
-      const dirHandle = await window.showDirectoryPicker({ mode: "read" });
+      let dirHandle: FileSystemDirectoryHandle;
+      try {
+        dirHandle = await window.showDirectoryPicker({ mode: "read" });
+      } catch (pickerErr) {
+        if (
+          pickerErr instanceof DOMException &&
+          pickerErr.name === "SecurityError"
+        ) {
+          setStatus(
+            "Site access was granted. Click 'Choose Local Folder...' again to select your folder.",
+            "info",
+          );
+          return;
+        }
+        throw pickerErr;
+      }
       pickBtn.disabled = true;
       setStatus("Validating folder contents...", "info");
 
@@ -114,11 +129,6 @@ pickBtn.addEventListener("click", () => {
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setStatus("Folder selection cancelled.", "info");
-      } else if (err instanceof DOMException && err.name === "SecurityError") {
-        setStatus(
-          "Site access was granted. Click 'Choose Local Folder...' again to select your folder.",
-          "info",
-        );
       } else {
         setStatus(err instanceof Error ? err.message : String(err), "error");
       }

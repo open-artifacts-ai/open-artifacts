@@ -258,9 +258,17 @@ export class OaApiError extends Error {
 
   constructor(
     message: string,
-    opts: { status: number; kind: OaApiErrorKind; retryAfterMs?: number },
+    opts: {
+      status: number;
+      kind: OaApiErrorKind;
+      retryAfterMs?: number;
+      cause?: unknown;
+    },
   ) {
-    super(message);
+    super(
+      message,
+      opts.cause !== undefined ? { cause: opts.cause } : undefined,
+    );
     this.name = "OaApiError";
     this.status = opts.status;
     this.kind = opts.kind;
@@ -321,17 +329,15 @@ function isRedirectResponse(res: Response): boolean {
 }
 
 /**
- * Translates a raw `fetch()` rejection into a clear, actionable `OaApiError`
+ * Translates a Fetch API network `TypeError` into a clear, actionable `OaApiError`
  * distinguishing missing optional host permission from general network errors.
+ * Non-`TypeError` errors (such as `AbortError` or programming errors) are returned untouched.
  */
 export async function toNetworkError(
   origin: string,
   err: unknown,
-): Promise<Error> {
-  if (err instanceof OaApiError) {
-    return err;
-  }
-  if (err instanceof TypeError && /illegal invocation/i.test(err.message)) {
+): Promise<unknown> {
+  if (!(err instanceof TypeError) || /illegal invocation/i.test(err.message)) {
     return err;
   }
   let hasPermission = true;
@@ -343,12 +349,12 @@ export async function toNetworkError(
   if (!hasPermission) {
     return new OaApiError(
       `Access to ${origin} is not granted yet. Allow site access when prompted or in Extension Options.`,
-      { status: 0, kind: "permission_required" },
+      { status: 0, kind: "permission_required", cause: err },
     );
   }
   return new OaApiError(
     `Could not reach ${origin}. Check your network connection and workspace URL in Extension Options.`,
-    { status: 0, kind: "network_error" },
+    { status: 0, kind: "network_error", cause: err },
   );
 }
 

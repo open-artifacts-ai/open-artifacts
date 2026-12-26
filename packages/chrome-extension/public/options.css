@@ -112,9 +112,14 @@ button {
   align-self: flex-start;
 }
 
-button:hover:not(:disabled) {
+:where(button:not(.primary):not(.danger)):hover:not(:disabled) {
   border-color: var(--muted);
   filter: brightness(0.97);
+}
+
+button.primary:hover:not(:disabled),
+button.danger:hover:not(:disabled) {
+  filter: brightness(0.95);
 }
 
 button:disabled,
