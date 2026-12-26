@@ -119,3 +119,97 @@ for (const [width, height] of [
     expect(await dot(page)).toBe("running");
   });
 }
+
+/** Rightmost rendered edge of the pitch text lines (accounts for text-wrap: balance). */
+const pitchTextRight = async (page: Page) => {
+  await page.evaluate(() => document.fonts.ready);
+  return page.locator(".oa-auth .tag").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = [...range.getClientRects()];
+    if (rects.length === 0) throw new Error("Pitch text has no rendered lines");
+    return Math.max(...rects.map((r) => r.right));
+  });
+};
+
+for (const width of [901, 960, 1000]) {
+  test(`reduced-motion play button is a 44px circle clearing the pitch at ${width}px (#5964)`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width, height: 820 });
+    await signIn(page);
+
+    const play = page.getByRole("button", { name: "Play animation" });
+    await expect(play).toBeVisible();
+    await expect(play).toHaveAccessibleName("Play animation");
+    await expect(play.locator("span")).toBeHidden();
+
+    const btnBox = await play.boundingBox();
+    const textRight = await pitchTextRight(page);
+    if (!btnBox) throw new Error("Play button has no bounding box");
+    expect(Math.round(btnBox.width)).toBe(44);
+    expect(Math.round(btnBox.height)).toBe(44);
+    expect(btnBox.x).toBeGreaterThan(textRight);
+
+    await expect(
+      page.locator("body").evaluate((el) => el.scrollWidth),
+    ).resolves.toBeLessThanOrEqual(width);
+
+    await play.click();
+    expect(await dot(page)).toBe("running");
+  });
+}
+
+test("reduced-motion play button keeps its label at 1001px and clears the pitch (#5964)", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1001, height: 820 });
+  await signIn(page);
+
+  const play = page.getByRole("button", { name: "Play animation" });
+  await expect(play).toBeVisible();
+  await expect(play).toHaveAccessibleName("Play animation");
+  await expect(play.locator("span")).toBeVisible();
+  await expect(play.locator("span")).toHaveText("Play animation");
+
+  const btnBox = await play.boundingBox();
+  const textRight = await pitchTextRight(page);
+  if (!btnBox) throw new Error("Play button has no bounding box");
+  expect(btnBox.width).toBeGreaterThan(44);
+  expect(Math.round(btnBox.height)).toBe(44);
+  expect(btnBox.x).toBeGreaterThan(textRight);
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  for (const [width, height, expectText] of [
+    [1280, 820, true],
+    [390, 844, false],
+  ] as const) {
+    test(`reduced-motion play button clears the pitch at ${width}px in ${colorScheme} mode (#5964)`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: "reduce", colorScheme });
+      await page.setViewportSize({ width, height });
+      await signIn(page);
+
+      const play = page.getByRole("button", { name: "Play animation" });
+      await expect(play).toBeVisible();
+      await expect(play).toHaveAccessibleName("Play animation");
+      if (expectText) {
+        await expect(play.locator("span")).toBeVisible();
+        await expect(play.locator("span")).toHaveText("Play animation");
+      } else {
+        await expect(play.locator("span")).toBeHidden();
+      }
+
+      const btnBox = await play.boundingBox();
+      const textRight = await pitchTextRight(page);
+      if (!btnBox) throw new Error("Play button has no bounding box");
+      expect(Math.round(btnBox.height)).toBe(44);
+      if (!expectText) expect(Math.round(btnBox.width)).toBe(44);
+      expect(btnBox.x).toBeGreaterThan(textRight);
+    });
+  }
+}

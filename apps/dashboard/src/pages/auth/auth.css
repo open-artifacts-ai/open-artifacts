@@ -1,5 +1,5 @@
 /* The sign-in screens, v10 look (#5959). Ported from the design of record
-   (dq3Yp4PywsnN2wrB v7); everything is scoped to .oa-auth. */
+   (dq3Yp4PywsnN2wrB v8); everything is scoped to .oa-auth. */
 .oa-auth {
   --page: #fff;
   --matte: #eef0f3;
@@ -857,6 +857,16 @@
   stroke-width: 2;
 }
 
+@media (max-width: 1000px) {
+  .oa-auth .hold0.txt {
+    width: 44px;
+    padding: 0;
+    display: grid;
+  }
+  .oa-auth .hold0.txt span {
+    display: none;
+  }
+}
 @media (max-width: 900px) {
   .oa-auth {
     --r: 18px;
