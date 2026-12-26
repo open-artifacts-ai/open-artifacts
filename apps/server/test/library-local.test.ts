@@ -193,9 +193,8 @@ describe("local vectors", () => {
     await E.DB.prepare("update library_search_state set vector=?")
       .bind(unit(score).buffer)
       .run();
-    vi.spyOn(e.AI as never, "run" as never).mockResolvedValue({
-      data: [Array.from(unit(1))],
-    } as never);
+    const ai = e.AI as unknown as { run(): Promise<unknown> };
+    vi.spyOn(ai, "run").mockResolvedValue({ data: [Array.from(unit(1))] });
     expect(ids(await searchPage(e, owner, QUERY))).toEqual(
       matches ? [recipe] : [],
     );
