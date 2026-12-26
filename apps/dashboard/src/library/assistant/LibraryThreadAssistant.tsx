@@ -190,6 +190,33 @@ const foundNothing = (e: LibraryThreadEntry) =>
 const nowStep = (step: string) =>
   step.replace(/^Searched/, "Searching").replace(/^Read/, "Reading");
 
+/** Scroll a failed-message alert row cleanly into view with zero subpixel clip. */
+function revealFailedRow(el: HTMLDivElement | null, row: HTMLDivElement) {
+  if (el && el.lastElementChild === row) {
+    el.scrollTop = el.scrollHeight;
+  }
+  row.scrollIntoView?.({ block: "nearest" });
+  if (!el || el.scrollHeight <= el.clientHeight) return;
+  const tRect = el.getBoundingClientRect();
+  const rRect = row.getBoundingClientRect();
+  if (rRect.height <= 0 || tRect.height <= 0) return;
+  const pad = Math.min(
+    8,
+    Math.max(0, Math.floor((tRect.height - rRect.height) / 2)),
+  );
+  if (rRect.top < tRect.top + pad) {
+    el.scrollTop = Math.max(
+      0,
+      Math.floor(el.scrollTop - (tRect.top + pad - rRect.top)),
+    );
+  } else if (rRect.bottom > tRect.bottom - pad) {
+    el.scrollTop = Math.min(
+      el.scrollHeight - el.clientHeight,
+      Math.ceil(el.scrollTop + (rRect.bottom - (tRect.bottom - pad))),
+    );
+  }
+}
+
 export function LibraryThreadAssistant({
   destination,
   docs,
@@ -539,10 +566,13 @@ export function LibraryThreadAssistant({
   const showEarlier = async () => {
     if (all.length === 0) return;
     const before = Math.min(...all.map((e) => e.seq));
-    const el = trail.current;
-    const fromEnd = el ? el.scrollHeight - el.scrollTop : 0;
     try {
       const page = await earlierThread(before);
+      const el = trail.current;
+      // Measure right before prepending so any intervening send/failure scroll is preserved.
+      if (el) {
+        pendingPrepend.current = { fromEnd: el.scrollHeight - el.scrollTop };
+      }
       setRetained((now) => {
         const base =
           thread && !thread.empty
@@ -552,15 +582,13 @@ export function LibraryThreadAssistant({
         return [...page.entries.filter((e) => !knownIds.has(e.id)), ...base];
       });
       if (!page.hasEarlier) setNoEarlier(true);
-      requestAnimationFrame(() => {
-        if (el) el.scrollTop = el.scrollHeight - fromEnd;
-      });
     } catch (err) {
       fail(err, "Couldn’t load earlier messages.");
     }
   };
 
   const trail = useRef<HTMLDivElement>(null);
+  const pendingPrepend = useRef<{ fromEnd: number } | null>(null);
   const failedRows = useRef(new Map<number, HTMLDivElement>());
   const redraftActs = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
@@ -576,8 +604,18 @@ export function LibraryThreadAssistant({
     trail.current = el;
     setTrailShown(!!el);
   }, []);
+  // Preserve viewport anchor synchronously when Show earlier messages prepends rows.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run when retained history updates
+  useLayoutEffect(() => {
+    const pending = pendingPrepend.current;
+    if (!pending) return;
+    pendingPrepend.current = null;
+    const el = trail.current;
+    if (el) el.scrollTop = el.scrollHeight - pending.fromEnd;
+  }, [retained]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to the newest part when the conversation changes
   useLayoutEffect(() => {
+    pendingPrepend.current = null;
     const el = trail.current;
     if (el) el.scrollTop = el.scrollHeight;
     if (picked) redraftActs.current?.scrollIntoView?.({ block: "nearest" });
@@ -599,11 +637,11 @@ export function LibraryThreadAssistant({
   // scroll its alert row (with Retry and Dismiss) cleanly into view once.
   useLayoutEffect(() => {
     if (failedNotice === null) return;
+    pendingPrepend.current = null;
     const el = trail.current;
     const row = failedRows.current.get(failedNotice);
     if (row) {
-      if (el && el.lastElementChild === row) el.scrollTop = el.scrollHeight;
-      row.scrollIntoView?.({ block: "nearest" });
+      revealFailedRow(el, row);
     } else if (el) {
       el.scrollTop = el.scrollHeight;
     }
