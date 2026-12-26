@@ -776,9 +776,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       active.abort(reason);
     }
     this.#abortStepControllers(runId, reason);
+    // Delete KV recovery marker & watchdog ONLY after D1 settlement succeeds
+    // (or confirms loss of ownership). If D1 throws, keep the marker intact so
+    // the next GET /thread or retry can still recover (#6029).
+    await settleTimedOutLibraryTurn(this.env, userId, runId);
     this.#kv.delete(`${LIBRARY_RUN_PREFIX}${runId}`);
     this.#kv.delete(`${LIBRARY_WATCHDOG_PREFIX}${runId}`);
-    await settleTimedOutLibraryTurn(this.env, userId, runId);
   }
 
   /** #6029: actively aborts ONLY the exact targeted Library runId on Stop/Erase. */

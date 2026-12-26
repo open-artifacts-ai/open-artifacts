@@ -33,6 +33,7 @@ import {
 } from "../src/ai/meter-types.js";
 import { app } from "../src/app.js";
 import type { Env } from "../src/env.js";
+import * as flagsModule from "../src/flags/index.js";
 import * as db from "../src/services/library-thread.js";
 import { api, deferred, login, NO_CHARGE } from "./helpers.js";
 
@@ -1350,6 +1351,324 @@ describe.each([
       expect(wrote).toBe(false);
       expect((await db.threadRow(e, who.userId))?.draft_json).toBeNull();
       expect(await db.entries(e, who.userId, 10)).toHaveLength(1);
+    });
+
+    it("aborts a hung hosted reserveTurn at turn deadline and releases a late-resolving reservation", async () => {
+      if (HOSTED !== "1") return;
+      vi.useFakeTimers();
+      const who = await person();
+      const reserveStarted = deferred<void>();
+      const lateReserve = deferred<{
+        allowed: true;
+        reservationId: string;
+        reservedMicroUsd: number;
+      }>();
+      const leakedResId = newId();
+      const customReleased: Array<{ reservationId: string; reason: string }> =
+        [];
+      const customSettled: string[] = [];
+
+      registerHostedAiMeter({
+        reserveTurn: async () => {
+          reserveStarted.resolve();
+          return lateReserve.promise;
+        },
+        settleTurn: async (input) => {
+          customSettled.push(input.reservationId);
+          return NO_CHARGE;
+        },
+        releaseTurn: async (input) => {
+          customReleased.push({
+            reservationId: input.reservationId,
+            reason: input.reason,
+          });
+        },
+      });
+
+      setLibraryThreadTimeouts({
+        turnTimeoutMs: 2_000,
+        callTimeoutMs: 1_500,
+      });
+      const e = envWith(scriptedModel(["Never called"]).AI);
+      expect((await start(e, who, "Hung in reserveTurn")).status).toBe(
+        "delivered",
+      );
+      await reserveStarted.promise;
+
+      // Turn deadline fires while reserveTurn is still pending.
+      await vi.advanceTimersByTimeAsync(2_100);
+      await settle();
+
+      const after = await thread(e, who);
+      expect(after.status).toBe("failed");
+      expect(after.entries[0]).toMatchObject({
+        body: "Hung in reserveTurn",
+        status: "failed",
+        error: db.TURN_TIMEOUT_ERROR,
+      });
+      expect(customSettled).toHaveLength(0);
+      expect(customReleased).toHaveLength(0);
+
+      // Late resolution from reserveTurn MUST immediately release the reservation!
+      lateReserve.resolve({
+        allowed: true,
+        reservationId: leakedResId,
+        reservedMicroUsd: 100,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(customSettled).toHaveLength(0);
+      expect(customReleased).toEqual([
+        { reservationId: leakedResId, reason: "timeout_empty_reply" },
+      ]);
+    });
+
+    it("does not invoke connector after abort during connector flag recheck before first invoke", async () => {
+      const who = await person();
+      const flagRecheckStarted = deferred<void>();
+      type FlagsResult = Awaited<ReturnType<typeof flagsModule.runtimeFlags>>;
+      const flagRecheckGate = deferred<FlagsResult>();
+      let invokeCalls = 0;
+
+      const connectorAgent = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          servers: async () => [
+            {
+              slug: "demo",
+              name: "Demo",
+              presetId: "google" as const,
+              writePolicy: "read_only" as const,
+            },
+          ],
+          invoke: async () => {
+            invokeCalls += 1;
+            return { content: "should never run" };
+          },
+          manage: async () => ({ data: {} }),
+          report: async () => {},
+          scratchClear: async () => {},
+          step: async () => ({
+            content: "",
+            finishReason: "tool_calls",
+            usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 10 },
+            toolCalls: [
+              {
+                id: "tc_1",
+                name: CALL,
+                arguments: { connector: "demo", tool: "ping", args: {} },
+              },
+            ],
+          }),
+        }),
+      } as unknown as Env["ASSISTANT_AGENT"];
+
+      const origRuntimeFlags = flagsModule.runtimeFlags;
+      let flagCalls = 0;
+      let firstFlags: FlagsResult | undefined;
+      vi.spyOn(flagsModule, "runtimeFlags").mockImplementation(
+        async (...args) => {
+          flagCalls += 1;
+          // 1st call is pre-flight inside runHostedAiTurn; 2nd call is the connector flag recheck before first invoke.
+          if (flagCalls === 2) {
+            flagRecheckStarted.resolve();
+            return flagRecheckGate.promise;
+          }
+          const res = await origRuntimeFlags(...args);
+          firstFlags = res;
+          return res;
+        },
+      );
+
+      const controller = new AbortController();
+      const e = envWith(scriptedModel(["unused"]).AI, {
+        FLAG_OVERRIDES: `${ON},${AI_CONNECTORS_FLAG}=true`,
+        ASSISTANT_AGENT: connectorAgent,
+      });
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+
+      const turnPromise = runHostedAiTurn({
+        env: e,
+        user: auth.user,
+        caller: auth.caller,
+        prompt: "Ping demo connector",
+        entryPoint: "library",
+        signal: controller.signal,
+        stepTimeoutMs: 60_000,
+      }).catch((err) => err);
+
+      await flagRecheckStarted.promise;
+      controller.abort(new Error("stopped"));
+      await turnPromise;
+
+      // Release deferred connector flag check AFTER abort: first agent.invoke MUST NOT run!
+      if (!firstFlags) throw new Error("expected firstFlags");
+      flagRecheckGate.resolve(firstFlags);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(invokeCalls).toBe(0);
+    });
+
+    it("releases hosted credit reservation when cancelled() triggers after a tool-only step with no mutations", async () => {
+      if (HOSTED !== "1") return;
+      const who = await person();
+      const e = envWith(
+        scriptedModel([
+          [{ name: "search_artifacts", args: { q: "budget" } }],
+          "Never reached",
+        ]).AI,
+      );
+      const { mintHostedAiJobCaller } = await import(
+        "../src/page-reads/index.js"
+      );
+      const auth = await mintHostedAiJobCaller(e, who.userId);
+      if (!auth) throw new Error("expected auth");
+
+      let cancelChecks = 0;
+      await runHostedAiTurn({
+        env: e,
+        user: auth.user,
+        caller: auth.caller,
+        prompt: "Find budget notes",
+        entryPoint: "library",
+        cancelled: async () => {
+          cancelChecks += 1;
+          // 1st check before step 1 -> false; 2nd check after tool-only model step -> true!
+          return cancelChecks >= 2;
+        },
+      });
+
+      expect(cancelChecks).toBe(2);
+      expect(releasedTurns).toHaveLength(1);
+      expect(releasedTurns[0].reason).toBe("cancelled_empty_reply");
+      expect(settledTurns).toHaveLength(0);
+    });
+
+    it("keeps KV recovery marker intact when watchdogLibraryTurn D1 batch settlement fails", async () => {
+      const who = await person();
+      const stub = assistant(env as Env, who.userId);
+      await db.ensureThread(env as Env, who.userId);
+      await db.appendEntry(env as Env, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Working with failing watchdog D1",
+        status: "queued",
+      });
+      const runId = newId();
+      expect(await db.claimRun(env as Env, who.userId, runId)).toBe(true);
+      expect(await db.startRun(env as Env, who.userId, runId)).not.toBeNull();
+
+      await runInDurableObject(stub, (instance, state) => {
+        const realDb = (instance as unknown as { env: Env }).env.DB;
+        const failingDb = new Proxy(realDb, {
+          get(target, prop, receiver) {
+            if (prop === "batch") {
+              return async () => {
+                throw new Error("simulated D1 batch failure");
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }) as D1Database;
+        configureDo(instance, {
+          FLAG_OVERRIDES: ON,
+          PLAN: "paid",
+          FEATURES: "spaces",
+          HOSTED,
+          TIER: "team",
+          DB: failingDb,
+        });
+        state.storage.kv.put("assistant:name", `assistant:${who.userId}`);
+        state.storage.kv.put(`library:run:${runId}`, {
+          startedAt: Date.now(),
+        });
+        state.storage.kv.put(`library:watchdog:${runId}`, "watchdog-sched-err");
+      });
+
+      // Watchdog fails due to D1 batch error -> row stays `working` AND marker stays intact!
+      const errMsg = await runInDurableObject(stub, async (instance) => {
+        try {
+          await (
+            instance as unknown as {
+              watchdogLibraryTurn(arg: {
+                userId: string;
+                runId: string;
+              }): Promise<void>;
+            }
+          ).watchdogLibraryTurn({ userId: who.userId, runId });
+          return null;
+        } catch (err) {
+          return err instanceof Error ? err.message : String(err);
+        }
+      });
+      expect(errMsg).toContain("simulated D1 batch failure");
+
+      expect((await db.entryBySeq(env as Env, who.userId, 1))?.status).toBe(
+        "working",
+      );
+      expect(await stub.checkLibraryTurn(who.userId, runId)).toBe("crashed");
+      const markerState = await runInDurableObject(
+        stub,
+        (_instance, state) => ({
+          marker: state.storage.kv.get(`library:run:${runId}`),
+          watchdog: state.storage.kv.get(`library:watchdog:${runId}`),
+        }),
+      );
+      expect(markerState.marker).toBeTruthy();
+      expect(markerState.watchdog).toBe("watchdog-sched-err");
+    });
+
+    it("does not extend updated_at when startRun is redelivered on an already-working run past stale threshold", async () => {
+      const who = await person();
+      let clock = 3_000_000;
+      const e = envWith(scriptedModel(["ok"]).AI);
+      await db.ensureThread(e, who.userId);
+      await db.appendEntry(e, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Redelivered working run",
+        status: "queued",
+      });
+      const runId = newId();
+      expect(await db.claimRun(e, who.userId, runId, clock)).toBe(true);
+      expect(await db.startRun(e, who.userId, runId, clock)).not.toBeNull();
+      const startedUpdatedAt = (
+        await e.DB.prepare(
+          "select updated_at from assistant_threads where user_id = ?",
+        )
+          .bind(who.userId)
+          .first<{ updated_at: number }>()
+      )?.updated_at;
+      expect(startedUpdatedAt).toBe(clock);
+
+      // Redeliver startRun 151s into the working run: must return null AND NOT extend updated_at!
+      clock += 151_000;
+      expect(await db.startRun(e, who.userId, runId, clock)).toBeNull();
+      const afterRedeliveryUpdatedAt = (
+        await e.DB.prepare(
+          "select updated_at from assistant_threads where user_id = ?",
+        )
+          .bind(who.userId)
+          .first<{ updated_at: number }>()
+      )?.updated_at;
+      expect(afterRedeliveryUpdatedAt).toBe(startedUpdatedAt);
+
+      // Atomic expireStaleRun at 150s threshold still succeeds immediately!
+      expect(
+        await db.expireStaleRun(e, who.userId, {
+          now: clock,
+          deliveredStaleMs: 30_000,
+          runStaleMs: 150_000,
+        }),
+      ).toBe(true);
+      expect((await db.entryBySeq(e, who.userId, 1))?.status).toBe("failed");
+      expect((await db.threadRow(e, who.userId))?.run_id).toBeNull();
     });
   },
 );

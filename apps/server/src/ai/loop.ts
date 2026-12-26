@@ -559,9 +559,15 @@ export async function runHostedAiTurn(
 
   const peer = entryPoint === "bus_peer";
   const flags = canConnect(user)
-    ? await runtimeFlags(env, user, exec, { allowStale: false })
+    ? await raceWithSignal(
+        runtimeFlags(env, user, exec, { allowStale: false }),
+        opts.signal,
+      )
     : null;
-  const byokRoute = await resolveByokRoute(env, flags, now());
+  const byokRoute = await raceWithSignal(
+    resolveByokRoute(env, flags, now()),
+    opts.signal,
+  );
   const oaAvailable = Boolean(env.AI && typeof env.AI.run === "function");
   if (!byokRoute && !oaAvailable) {
     throw new ApiError(
@@ -584,10 +590,13 @@ export async function runHostedAiTurn(
     !peer && flags?.[HOSTED_AI_FLAG] && flags[MCP_INSTANCE_CONFIG_FLAG],
   );
   const prefs = configOn
-    ? await getAssistantPrefs(env, user.id).catch((e: unknown) => {
-        logWarn("hosted_ai_prefs_load_failed", e);
-        return null;
-      })
+    ? await raceWithSignal(
+        getAssistantPrefs(env, user.id).catch((e: unknown) => {
+          logWarn("hosted_ai_prefs_load_failed", e);
+          return null;
+        }),
+        opts.signal,
+      )
     : null;
   let activeByok: ByokRoute | null = byokRoute;
   let fallbackReason: "rate_limited" | "provider_error" | "timeout" | null =
@@ -619,9 +628,12 @@ export async function runHostedAiTurn(
   if (!opts.skipRateLimit) {
     const minute = new Date(now()).toISOString().slice(0, 16);
     if (
-      (await takeAll(env, [
-        [`prefs:ai:${user.id}`, HOSTED_AI_TURNS_PER_MIN, minute],
-      ])) !== -1
+      (await raceWithSignal(
+        takeAll(env, [
+          [`prefs:ai:${user.id}`, HOSTED_AI_TURNS_PER_MIN, minute],
+        ]),
+        opts.signal,
+      )) !== -1
     ) {
       throw new ApiError(
         "rate_limited",
@@ -648,11 +660,24 @@ export async function runHostedAiTurn(
   let originalReserve = 0;
 
   if (activeByok) {
-    byokAdmission = await admitByokTurn(env, {
+    let admittedConsumed = false;
+    const admitPromise = admitByokTurn(env, {
       userId: user.id,
       now: now(),
       ttlMs: admissionTtlMs,
     });
+    if (opts.signal) {
+      admitPromise.then(
+        (adm) => {
+          if (!admittedConsumed && opts.signal?.aborted && adm) {
+            void endTurn(env, adm.id, now()).catch(() => {});
+          }
+        },
+        () => {},
+      );
+    }
+    byokAdmission = await raceWithSignal(admitPromise, opts.signal);
+    admittedConsumed = true;
   } else if (hosted) {
     meter =
       opts.meter !== undefined
@@ -664,7 +689,9 @@ export async function runHostedAiTurn(
         "Hosted AI credit metering is not configured on this instance.",
       );
     }
-    const reserved = await meter.reserveTurn({
+    const activeMeter = meter;
+    let reserveConsumed = false;
+    const reservePromise = activeMeter.reserveTurn({
       userId: user.id,
       model,
       turnId,
@@ -673,6 +700,33 @@ export async function runHostedAiTurn(
       ttlMs: admissionTtlMs,
       ...(artifactId ? { artifactId } : {}),
     });
+    if (opts.signal) {
+      reservePromise.then(
+        (res) => {
+          if (
+            !reserveConsumed &&
+            opts.signal?.aborted &&
+            res.allowed &&
+            res.reservationId
+          ) {
+            void activeMeter
+              .releaseTurn({
+                reservationId: res.reservationId,
+                userId: user.id,
+                turnId,
+                reason:
+                  opts.signal.reason instanceof TurnTimeoutError
+                    ? "timeout_empty_reply"
+                    : "cancelled_empty_reply",
+              })
+              .catch(() => {});
+          }
+        },
+        () => {},
+      );
+    }
+    const reserved = await raceWithSignal(reservePromise, opts.signal);
+    reserveConsumed = true;
     if (!reserved.allowed) {
       throw new ApiError(
         reserved.reason === "insufficient_credits"
@@ -825,7 +879,8 @@ export async function runHostedAiTurn(
     // Release the BYOK slot before reserving the OA slot so one turn never
     // consumes two concurrency/rate-limit slots.
     await endByokAdmission();
-    const reserved = await fallbackMeter.reserveTurn({
+    let fallbackReserveConsumed = false;
+    const fallbackReservePromise = fallbackMeter.reserveTurn({
       userId: user.id,
       model: HOSTED_AI_DEFAULT_MODEL,
       turnId,
@@ -834,6 +889,33 @@ export async function runHostedAiTurn(
       ttlMs: admissionTtlMs,
       ...(artifactId ? { artifactId } : {}),
     });
+    if (opts.signal) {
+      fallbackReservePromise.then(
+        (res) => {
+          if (
+            !fallbackReserveConsumed &&
+            opts.signal?.aborted &&
+            res.allowed &&
+            res.reservationId
+          ) {
+            void fallbackMeter
+              .releaseTurn({
+                reservationId: res.reservationId,
+                userId: user.id,
+                turnId,
+                reason:
+                  opts.signal.reason instanceof TurnTimeoutError
+                    ? "timeout_empty_reply"
+                    : "cancelled_empty_reply",
+              })
+              .catch(() => {});
+          }
+        },
+        () => {},
+      );
+    }
+    const reserved = await raceWithSignal(fallbackReservePromise, opts.signal);
+    fallbackReserveConsumed = true;
     if (!reserved.allowed) {
       throw new ApiError(
         reserved.reason === "insufficient_credits"
@@ -1039,14 +1121,18 @@ export async function runHostedAiTurn(
     );
     if (costMicroUsd < originalReserve) return null;
     try {
-      const funded = await meter.fundedMicroUsd({
-        reservationId,
-        userId: user.id,
-      });
+      const funded = await raceWithSignal(
+        meter.fundedMicroUsd({
+          reservationId,
+          userId: user.id,
+        }),
+        opts.signal,
+      );
       return funded !== null && costMicroUsd >= funded
         ? "credit_exhausted"
         : null;
     } catch (err) {
+      if (isTurnAbortError(err)) throw err;
       // Never keep spending against a balance we cannot read.
       logWarn("hosted_ai_funding_check_failed", err);
       return "unavailable";
@@ -1463,7 +1549,10 @@ export async function runHostedAiTurn(
     let cancelled = false;
     while (steps < maxSteps) {
       throwIfAborted();
-      if (await opts.cancelled?.()) {
+      if (
+        opts.cancelled &&
+        (await raceWithSignal(opts.cancelled(), opts.signal))
+      ) {
         cancelled = true;
         break;
       }
@@ -1627,14 +1716,22 @@ export async function runHostedAiTurn(
               : tc;
         // Stop pressed while the model was thinking: run nothing more.
         throwIfAborted();
-        if (await opts.cancelled?.()) {
+        if (
+          opts.cancelled &&
+          (await raceWithSignal(opts.cancelled(), opts.signal))
+        ) {
           cancelled = true;
           hitCap = true;
           break;
         }
         const st = statusForTool(action.name);
         await emitStatus(st.phase, st.label, true);
-        await opts.onToolStep?.(action.name, action.arguments);
+        if (opts.onToolStep) {
+          await raceWithSignal(
+            opts.onToolStep(action.name, action.arguments),
+            opts.signal,
+          );
+        }
 
         const toolOutcome = await runBounded<
           { kind: "break" } | { kind: "content"; content: string }
@@ -1718,12 +1815,17 @@ export async function runHostedAiTurn(
                   args: z.record(z.string(), z.unknown()).optional(),
                 })
                 .safeParse(action.arguments);
+              const connectorsFlags = agent
+                ? await raceWithSignal(
+                    runtimeFlags(env, user, exec, { allowStale: false }),
+                    toolSignal,
+                  )
+                : null;
+              if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
               if (
                 !agent ||
                 (!remote.tools.length && route?.kind !== "external") ||
-                !(await runtimeFlags(env, user, exec, { allowStale: false }))[
-                  AI_CONNECTORS_FLAG
-                ]
+                !connectorsFlags?.[AI_CONNECTORS_FLAG]
               ) {
                 content = "Connectors are disabled.";
               } else if (
@@ -1733,6 +1835,7 @@ export async function runHostedAiTurn(
               ) {
                 content = "Invalid connector arguments.";
               } else {
+                if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                 const { connector, tool, args } = parsed.data;
                 const invokeArgs = (allowBrokerRefresh: boolean) =>
                   action.name === CALL
@@ -2078,7 +2181,7 @@ export async function runHostedAiTurn(
 
     if (meter && reservationId) {
       if (
-        stoppedReason === "timeout" &&
+        (stoppedReason === "timeout" || cancelled) &&
         !hasSubstantiveReply &&
         !hasCommittedMutation()
       ) {
@@ -2086,7 +2189,7 @@ export async function runHostedAiTurn(
           reservationId,
           userId: user.id,
           turnId,
-          reason: "timeout_empty_reply",
+          reason: cancelled ? "cancelled_empty_reply" : "timeout_empty_reply",
         });
         settled = true;
       } else if (!oaModelInvoked) {
@@ -2185,6 +2288,16 @@ export async function runHostedAiTurn(
     const abortReason =
       err instanceof TurnTimeoutError ? "timeout" : "unavailable";
     logByokUsage(abortReason);
+    const boundCleanup = <T>(p: Promise<T>) =>
+      opts.signal || isTurnAbortError(err)
+        ? within(
+            p.catch((e) => {
+              logWarn("hosted_ai_meter_cleanup_failed", e);
+              return undefined;
+            }),
+            2_000,
+          )
+        : p;
     if (meter && reservationId && !settled) {
       try {
         if (
@@ -2192,25 +2305,29 @@ export async function runHostedAiTurn(
           !hasSubstantiveReply &&
           !hasCommittedMutation()
         ) {
-          await meter.releaseTurn({
-            reservationId,
-            userId: user.id,
-            turnId,
-            reason:
-              err instanceof TurnTimeoutError
-                ? "timeout_empty_reply"
-                : "cancelled_empty_reply",
-          });
+          await boundCleanup(
+            meter.releaseTurn({
+              reservationId,
+              userId: user.id,
+              turnId,
+              reason:
+                err instanceof TurnTimeoutError
+                  ? "timeout_empty_reply"
+                  : "cancelled_empty_reply",
+            }),
+          );
           settled = true;
         } else if (oaModelInvoked) {
-          await settle(abortReason);
+          await boundCleanup(settle(abortReason));
         } else {
-          await meter.releaseTurn({
-            reservationId,
-            userId: user.id,
-            turnId,
-            reason: err instanceof Error ? err.message : "error",
-          });
+          await boundCleanup(
+            meter.releaseTurn({
+              reservationId,
+              userId: user.id,
+              turnId,
+              reason: err instanceof Error ? err.message : "error",
+            }),
+          );
           settled = true;
         }
       } catch (meterErr) {
@@ -2219,7 +2336,14 @@ export async function runHostedAiTurn(
     }
     throw err;
   } finally {
-    await endByokAdmission();
+    if (opts.signal?.aborted) {
+      await within(
+        endByokAdmission().catch(() => {}),
+        1_000,
+      );
+    } else {
+      await endByokAdmission();
+    }
     if (scratch) {
       if (opts.signal?.aborted) {
         await within(

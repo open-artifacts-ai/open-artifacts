@@ -164,28 +164,28 @@ export async function claimRun(
   return claimed.meta.changes > 0;
 }
 
-/** Moves the run's message from delivered to working, once, refreshing updated_at. */
+/** Moves the run's message from delivered to working, once, refreshing updated_at ONLY on actual transition. */
 export async function startRun(
   env: Env,
   userId: string,
   runId: string,
   now = Date.now(),
 ) {
-  const [started] = await env.DB.batch([
+  const [, started] = await env.DB.batch([
+    env.DB.prepare(
+      `update assistant_threads set updated_at = ?3
+       where user_id = ?1 and run_id = ?2
+         and exists (
+           select 1 from assistant_thread_messages m
+            where m.user_id = ?1 and m.seq = assistant_threads.run_seq and m.status = 'delivered'
+         )`,
+    ).bind(userId, runId, now),
     env.DB.prepare(
       `update assistant_thread_messages set status = 'working'
        where user_id = ?1 and status = 'delivered'
          and seq = (select run_seq from assistant_threads where user_id = ?1 and run_id = ?2)
        returning *`,
     ).bind(userId, runId),
-    env.DB.prepare(
-      `update assistant_threads set updated_at = ?3
-       where user_id = ?1 and run_id = ?2
-         and exists (
-           select 1 from assistant_thread_messages m
-            where m.user_id = ?1 and m.seq = assistant_threads.run_seq and m.status = 'working'
-         )`,
-    ).bind(userId, runId, now),
   ]);
   return (started.results?.[0] as EntryRow | undefined) ?? null;
 }
