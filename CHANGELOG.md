@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.677.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.676.1...v0.677.0) (2026-12-26)
+
+
+### Features
+
+* **ai,library:** persistent single-thread Library @Assistant server, auto-compaction & leak safeguard ([#5948](https://github.com/open-artifacts-ai/open-artifacts/issues/5948) Slice 1) ([#5967](https://github.com/open-artifacts-ai/open-artifacts/issues/5967)) ([5da642a](https://github.com/open-artifacts-ai/open-artifacts/commit/5da642a4acddd6b3cfc632b9eeb04ef08d279411))
+
 ## [0.676.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.676.0...v0.676.1) (2026-12-26)
 
 
