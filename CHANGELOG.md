@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.677.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.677.0...v0.677.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ai:** match private Library context prompts to page-only writes ([#5993](https://github.com/open-artifacts-ai/open-artifacts/issues/5993)) ([79f701d](https://github.com/open-artifacts-ai/open-artifacts/commit/79f701d270087de05e32551ccdb98514618fe584))
+
 ## [0.677.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.676.1...v0.677.0) (2026-12-26)
 
 
