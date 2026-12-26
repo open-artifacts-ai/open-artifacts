@@ -937,6 +937,116 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
     });
   });
 
+  it("sets full title on long page chips and preserves context.pageIds + folderId on Retry", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let calls = 0;
+    let currentThread: LibraryThread = emptyThread();
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(currentThread),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        sent.push(body);
+        calls += 1;
+        if (calls === 1) {
+          await firstGate;
+          return HttpResponse.json({ error: "unavailable" }, { status: 503 });
+        }
+        if (calls === 2) {
+          currentThread = {
+            status: "failed",
+            entries: [
+              {
+                id: "entryFailedPage1",
+                seq: 1,
+                role: "user",
+                body: String(body.prompt),
+                status: "failed",
+                error: "Assistant couldn’t finish. Your message is kept.",
+                createdAt: nowIso(),
+              },
+            ],
+            hasEarlier: false,
+            summarized: false,
+            draft: null,
+            steps: [],
+            pending: [],
+            unread: false,
+            empty: false,
+          };
+          return HttpResponse.json(
+            { id: "entryFailedPage1", status: "delivered" },
+            { status: 202 },
+          );
+        }
+        return HttpResponse.json(
+          { id: "entryRetryOk1111", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    const longTitle =
+      "Quarterly Enterprise Pricing & Margin Analysis With Very Long Title That Should Ellipsize";
+    lastClient.setQueryData(qk.me, makeMe({ hosted: false, thread: true }));
+    render(
+      <LibraryAssistant
+        destination={folderDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden
+        selectedPages={[{ id: "LongPageId000001", title: longTitle }]}
+        onCreated={vi.fn()}
+      />,
+      { wrapper },
+    );
+
+    const panel = within(screen.getByRole("dialog"));
+    const chipText = await panel.findByText(longTitle);
+    const chipEl = chipText.closest(".oa-lib-chip");
+    expect(chipEl?.getAttribute("title")).toBe(longTitle);
+    expect(chipText.tagName).toBe("SPAN");
+
+    // 1. Client-side failed outgoing message: send -> move on to type newer text -> 503 -> remove chip -> Retry still sends original pageIds + folderId!
+    const input = panel.getByLabelText("Message @Assistant");
+    fireEvent.change(input, { target: { value: "Summarize pricing" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    fireEvent.change(input, { target: { value: "Unrelated draft" } });
+    releaseFirst();
+    const retryOutgoing = await panel.findByRole("button", { name: "Retry" });
+    fireEvent.click(panel.getByRole("button", { name: `Remove ${longTitle}` }));
+    expect(panel.queryByText(longTitle)).toBeNull();
+    fireEvent.click(retryOutgoing);
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({
+      prompt: "Summarize pricing",
+      context: {
+        folderId: folderDest.folderId,
+        pageIds: ["LongPageId000001"],
+      },
+    });
+
+    // 2. Server-side failed turn: Retry also preserves the sent context (folderId + pageIds).
+    const retryServer = await panel.findByRole("button", { name: "Retry" });
+    fireEvent.click(retryServer);
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]).toMatchObject({
+      prompt: "Summarize pricing",
+      context: {
+        folderId: folderDest.folderId,
+        pageIds: ["LongPageId000001"],
+      },
+    });
+  });
+
   it("matches Design fixes: replaced draft hides old body & suggestion, away sits after reply, nomatch shows closestPage & Search, loadfail uses Ask a follow-up", async () => {
     const sentAndDraft2: LibraryThread = {
       status: "answered",

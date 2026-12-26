@@ -258,6 +258,9 @@ export function LibraryThreadAssistant({
   const [agreed, setAgreed] = useState<string | null>(null);
   const [picked, setPicked] = useState<LibraryDraftFormat | null>(null);
   const nextKey = useRef(0);
+  const sentContext = useRef(
+    new Map<string, LibraryThreadSend["context"] | undefined>(),
+  );
   const composerRef = useRef({ q: "", agentTo: null as string | null });
   composerRef.current = { q, agentTo };
 
@@ -270,6 +273,7 @@ export function LibraryThreadAssistant({
       setAnswer(null);
       setAgreed(null);
       setPicked(null);
+      sentContext.current.clear();
       return;
     }
     setRetained((prev) => {
@@ -318,12 +322,34 @@ export function LibraryThreadAssistant({
     const key = nextKey.current++;
     const to =
       extra?.to?.name ?? (fromComposer ? (agentTo ?? undefined) : undefined);
+    const hasExplicitContext = extra !== undefined && "context" in extra;
+    const ctxFolder = hasExplicitContext
+      ? extra.context?.folderId
+      : destination.folderId && !folderOff
+        ? destination.folderId
+        : undefined;
+    const ctxPages = hasExplicitContext
+      ? extra.context?.pageIds
+      : !extra?.format && activePages.length > 0
+        ? activePages.map((p) => p.id)
+        : undefined;
+    const context =
+      ctxFolder || ctxPages?.length
+        ? {
+            ...(ctxFolder ? { folderId: ctxFolder } : {}),
+            ...(ctxPages?.length ? { pageIds: ctxPages } : {}),
+          }
+        : undefined;
+    const storedExtra: Partial<LibraryThreadSend> = {
+      ...extra,
+      context,
+    };
     setFailure(null);
     setOutgoing((o) => [
       ...(opts.retryKey !== undefined
         ? o.filter((m) => m.key !== opts.retryKey)
         : o),
-      { key, text: prompt, to, extra },
+      { key, text: prompt, to, extra: storedExtra },
     ]);
     if (fromComposer) {
       setQ("");
@@ -333,25 +359,13 @@ export function LibraryThreadAssistant({
     setAnswer(null);
     setPicked(null);
     try {
-      const ctxFolder =
-        destination.folderId && !folderOff ? destination.folderId : undefined;
-      const ctxPages =
-        fromComposer && activePages.length > 0
-          ? activePages.map((p) => p.id)
-          : undefined;
-      const context =
-        ctxFolder || ctxPages
-          ? {
-              ...(ctxFolder ? { folderId: ctxFolder } : {}),
-              ...(ctxPages ? { pageIds: ctxPages } : {}),
-            }
-          : undefined;
-      await sendThreadMessage({
-        prompt,
-        ...(context ? { context } : {}),
-        ...(to ? { to: { name: to } } : {}),
+      const sent = await sendThreadMessage({
         ...extra,
+        prompt,
+        ...(context ? { context } : { context: undefined }),
+        ...(to ? { to: { name: to } } : {}),
       });
+      if (sent?.id) sentContext.current.set(sent.id, context);
       await refresh();
       setOutgoing((o) => o.filter((m) => m.key !== key));
     } catch (err) {
@@ -1055,7 +1069,14 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
-              onClick={() => void send(e.body)}
+              onClick={() =>
+                void send(
+                  e.body,
+                  sentContext.current.has(e.id)
+                    ? { context: sentContext.current.get(e.id) }
+                    : undefined,
+                )
+              }
             >
               Try again
             </button>
@@ -1071,7 +1092,14 @@ export function LibraryThreadAssistant({
               <button
                 type="button"
                 className="oa-lib-btn oa-lib-push"
-                onClick={() => void send(e.body)}
+                onClick={() =>
+                  void send(
+                    e.body,
+                    sentContext.current.has(e.id)
+                      ? { context: sentContext.current.get(e.id) }
+                      : undefined,
+                  )
+                }
               >
                 Retry
               </button>
@@ -1330,7 +1358,7 @@ export function LibraryThreadAssistant({
             {chips.length > 0 && (
               <div className="oa-lib-chips">
                 {chips.map((c) => (
-                  <span className="oa-lib-chip" key={c.key}>
+                  <span className="oa-lib-chip" key={c.key} title={c.text}>
                     {c.icon}
                     <span>{c.text}</span>
                     <button

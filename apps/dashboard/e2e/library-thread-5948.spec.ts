@@ -698,10 +698,124 @@ test("selecting a page in Library shows a removable page chip and sends context.
   await expect(pill(page)).toBeVisible();
   await pill(page).click();
   const panel = dialog(page);
-  await expect(
-    panel.locator(".oa-lib-chip").filter({ hasText: title }),
-  ).toBeVisible();
-  await expect(
-    panel.getByRole("button", { name: `Remove ${title}` }),
-  ).toBeVisible();
+  const chip = panel.locator(".oa-lib-chip").filter({ hasText: title });
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveAttribute("title", title);
+  const removeBtn = panel.getByRole("button", { name: `Remove ${title}` });
+  await expect(removeBtn).toBeVisible();
+
+  // Long page titles stay clamped to <=240px with ellipsis and keep the remove button inside.
+  const chipLayout = await chip.evaluate((el) => {
+    const span = el.querySelector(":scope > span") as HTMLElement | null;
+    const btn = el.querySelector("button") as HTMLElement | null;
+    if (span) {
+      span.textContent =
+        "Extremely Long Page Title That Should Truncate With An Ellipsis Inside The Chip";
+    }
+    const chipRect = el.getBoundingClientRect();
+    const btnRect = btn?.getBoundingClientRect();
+    const spanStyle = span ? getComputedStyle(span) : null;
+    return {
+      width: chipRect.width,
+      height: chipRect.height,
+      btnInside: btnRect ? btnRect.right <= chipRect.right + 1 : false,
+      overflow: spanStyle?.overflow,
+      textOverflow: spanStyle?.textOverflow,
+      whiteSpace: spanStyle?.whiteSpace,
+    };
+  });
+  expect(chipLayout.width).toBeLessThanOrEqual(240.5);
+  expect(chipLayout.height).toBeLessThanOrEqual(24);
+  expect(chipLayout.btnInside).toBe(true);
+  expect(chipLayout.overflow).toBe("hidden");
+  expect(chipLayout.textOverflow).toBe("ellipsis");
+  expect(chipLayout.whiteSpace).toBe("nowrap");
+
+  // Failed send + Retry preserves context.pageIds even after moving on in the composer.
+  await page.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    const payloads: Array<Record<string, unknown>> = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let calls = 0;
+    const win = window as unknown as {
+      __pageRetryPayloads: Array<Record<string, unknown>>;
+      __releasePageFirst: () => void;
+    };
+    win.__pageRetryPayloads = payloads;
+    win.__releasePageFirst = () => releaseFirst();
+    window.fetch = async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (
+        url.includes("/api/v1/assistant/thread/messages") &&
+        method === "POST"
+      ) {
+        payloads.push(JSON.parse(String(init?.body ?? "{}")));
+        calls += 1;
+        if (calls === 1) {
+          await gate;
+          return new Response(JSON.stringify({ error: "unavailable" }), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+      return orig(input, init);
+    };
+  });
+
+  const input = panel.getByLabel("Message @Assistant");
+  await input.fill("Summarize this page");
+  await panel.getByRole("button", { name: /^Send/ }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __pageRetryPayloads: unknown[] })
+            .__pageRetryPayloads.length,
+      ),
+    )
+    .toBe(1);
+  await input.fill("Next question");
+  await page.evaluate(() =>
+    (
+      window as unknown as { __releasePageFirst: () => void }
+    ).__releasePageFirst(),
+  );
+  await expect(panel.getByRole("button", { name: "Retry" })).toBeVisible();
+  await removeBtn.click();
+  await panel.getByRole("button", { name: "Retry" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __pageRetryPayloads: unknown[] })
+            .__pageRetryPayloads.length,
+      ),
+    )
+    .toBe(2);
+  const payloads = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __pageRetryPayloads: Array<{
+            prompt?: string;
+            context?: { pageIds?: string[] };
+          }>;
+        }
+      ).__pageRetryPayloads,
+  );
+  expect(payloads[0]?.context?.pageIds?.length).toBe(1);
+  expect(payloads[1]).toMatchObject({
+    prompt: "Summarize this page",
+    context: { pageIds: payloads[0]?.context?.pageIds },
+  });
 });
