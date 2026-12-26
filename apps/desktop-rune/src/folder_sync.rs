@@ -490,6 +490,15 @@ pub struct RemoteFile {
     /// The directory of the multi-file page this file came from. Such files are pulled only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<String>,
+    /// A live Doc: pulled only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_doc: bool,
+}
+
+/// Whether `path` is a file under the directory `dir`.
+pub(crate) fn is_inside(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -728,15 +737,35 @@ impl SyncJob {
                 &mut changes.deleted,
             ] {
                 list.retain(|path| {
-                    let inside = roots.iter().any(|root| {
-                        path.strip_prefix(root)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                    });
+                    let inside = roots.iter().any(|root| is_inside(path, root));
                     if inside {
                         bundled.get_or_insert_with(|| path.clone());
                     }
                     !inside
                 });
+            }
+            // A live Doc takes edits only through its room: sending the file would be refused
+            // after its bytes had already been uploaded.
+            let is_doc = |path: &String| record.remote_files.get(path).is_some_and(|r| r.is_doc);
+            let renamed: Vec<(String, String)> = changes
+                .deleted
+                .iter()
+                .filter(|old| is_doc(old))
+                .filter_map(|old| {
+                    let hash = record.baseline.get(old)?;
+                    let new = changes
+                        .added
+                        .iter()
+                        .find(|new| scan.files.get(*new) == Some(hash))?;
+                    Some((old.clone(), new.clone()))
+                })
+                .collect();
+            let mut doc_edit = changes.modified.iter().find(|p| is_doc(p)).cloned();
+            changes.modified.retain(|path| !is_doc(path));
+            for (old, new) in renamed {
+                changes.deleted.retain(|path| *path != old);
+                changes.added.retain(|path| *path != new);
+                doc_edit.get_or_insert(new);
             }
             if !changes.is_empty() {
                 self.batch.scanned = scan.files.clone();
@@ -747,6 +776,12 @@ impl SyncJob {
                 outcome = outcome.and(Err(UploadError::Failed(format!(
                     "{path} changed here and on the web. The web version was saved beside it; \
                      merge them, then delete the conflict copy."
+                ))));
+            }
+            if let Some(path) = doc_edit {
+                outcome = outcome.and(Err(UploadError::Failed(format!(
+                    "{path} is a live Doc. Edit it in Open Artifacts; your copy stays on this \
+                     computer."
                 ))));
             }
             if let Some(path) = bundled {
@@ -1139,6 +1174,9 @@ impl FolderSyncEngine {
         let running = folder.syncing.is_some() && folder.quiet;
         if running {
             folder.quiet = false;
+            folder.offline = false;
+            folder.error = None;
+            folder.error_stays = false;
         }
         running
     }
@@ -1302,6 +1340,11 @@ impl FolderRecord {
                 .remote_files
                 .values()
                 .all(|f| server_id_ok(&f.artifact_id))
+            && self.remote_files.iter().all(|(path, f)| {
+                f.bundle.as_deref().is_none_or(|dir| {
+                    classify_path(&format!("{dir}/index.html")).is_ok() && is_inside(path, dir)
+                })
+            })
     }
 }
 

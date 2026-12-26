@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -244,10 +245,13 @@ fn a_doc_changed_on_both_sides_keeps_the_local_edit_and_a_local_edit_is_never_pu
     s.put("d1", doc("Plan", "v1"));
     s.sync().unwrap();
 
-    // Only here: the instance refuses a whole-file publish to a Doc.
-    write(&s.root, "Plan.md", "mine");
+    // Only here: nothing is sent, not even the upload a large file would start.
+    s.server.seen.lock().unwrap().clear();
+    write(&s.root, "Plan.md", &"x".repeat(200 * 1024));
     let err = s.sync().unwrap_err();
     assert!(err.contains("live Doc"), "{err}");
+    assert!(s.writes().is_empty(), "{:?}", s.writes());
+    write(&s.root, "Plan.md", "mine");
     assert_eq!(s.read("Plan.md").as_deref(), Some("mine"));
     assert_eq!(s.status().pending_changes, 1);
 
@@ -599,6 +603,7 @@ struct App {
     server: Server,
     root: PathBuf,
     id: String,
+    down: Arc<AtomicBool>,
     _tmp: TempDir,
 }
 
@@ -607,7 +612,15 @@ impl App {
     fn new() -> Self {
         let pages: Pages = Arc::default();
         let state = Arc::clone(&pages);
-        let server = Server::start(move |r: &Seen| route(&mut state.lock().unwrap(), r));
+        let down = Arc::new(AtomicBool::new(false));
+        let failing = Arc::clone(&down);
+        let server = Server::start(move |r: &Seen| {
+            if failing.load(Ordering::Acquire) {
+                (503, "{}".into())
+            } else {
+                route(&mut state.lock().unwrap(), r)
+            }
+        });
         let tmp = TempDir::new();
         let root = tmp.sub("Notes");
         write(&root, "a.md", "# A");
@@ -648,6 +661,7 @@ impl App {
             server,
             root,
             id,
+            down,
             _tmp: tmp,
         };
         app.pump();
@@ -705,14 +719,31 @@ fn a_poll_pulls_a_live_doc_and_a_local_edit_is_pushed_without_sync_now() {
     );
 }
 
+/// Long enough for a nudge to reach the channel, to show that none does.
+const QUIET: Duration = Duration::from_millis(500);
+
 #[test]
-fn a_poll_during_a_sync_runs_once_more_after_it() {
+fn a_timer_tick_during_a_sync_does_not_queue_another() {
     let mut app = App::new();
     app.poll();
     app.poll();
     app.pump();
-    assert_eq!(app.due.recv_timeout(WAIT).unwrap(), app.id);
+    assert!(app.due.recv_timeout(QUIET).is_err());
     assert!(app.done.try_recv().is_err(), "one sync at a time");
+}
+
+#[test]
+fn an_edit_during_a_sync_runs_once_more_only_if_the_instance_answered() {
+    for down in [false, true] {
+        let mut app = App::new();
+        app.down.store(down, Ordering::Release);
+        app.poll();
+        app.s.folder_changed_on_disk(&app.id.clone());
+        assert_eq!(app.due.recv_timeout(WAIT).unwrap(), app.id, "the edit");
+        app.pump();
+        app.pump();
+        assert_eq!(app.due.recv_timeout(QUIET).is_ok(), !down, "down: {down}");
+    }
 }
 
 #[test]
@@ -746,4 +777,95 @@ fn paused_removed_and_signed_out_folders_are_not_polled() {
     app.s.remove_folder(&app.id.clone());
     app.poll();
     assert_eq!(app.requests(), before);
+}
+
+#[test]
+fn a_renamed_doc_is_neither_published_nor_archived() {
+    let mut s = Synced::new();
+    s.put("d1", doc("Plan", "v1"));
+    s.sync().unwrap();
+    fs::rename(s.root.join("Plan.md"), s.root.join("Renamed.md")).unwrap();
+    assert!(s.sync().unwrap_err().contains("live Doc"));
+    assert!(s.writes().is_empty(), "{:?}", s.writes());
+}
+
+#[test]
+fn a_bundle_with_nothing_to_write_is_fetched_once() {
+    let mut s = Synced::new();
+    s.put("b1", bundle("app", &[("app.js", "j"), ("app.css", "c")]));
+    assert!(s.sync().is_err());
+    s.server.seen.lock().unwrap().clear();
+    assert!(s.sync().is_err());
+    assert_eq!(s.requests().len(), 1, "{:?}", s.requests());
+}
+
+#[test]
+fn no_other_page_is_written_inside_a_bundle_directory() {
+    let single = |format: &'static str| Page {
+        format,
+        entry: "doc.md".into(),
+        files: files(&[("doc.md", "other")]),
+        ..bundle("site/notes.md", &[])
+    };
+    let site = || bundle("site", &[("index.html", "i"), ("b.txt", "b")]);
+    for format in ["doc", "markdown"] {
+        let mut s = Synced::new();
+        s.put("a1", site());
+        s.put("z1", single(format));
+        s.sync().unwrap();
+        assert_eq!(s.names("site"), ["b.txt", "index.html"], "{format}");
+        // Nor on a later sync, when the bundle is already bound.
+        s.sync().unwrap();
+        assert_eq!(s.names("site"), ["b.txt", "index.html"], "{format}");
+
+        let mut s = Synced::new();
+        s.put("a1", single(format));
+        s.put("z1", site());
+        s.sync().unwrap();
+        assert_eq!(s.names("site"), ["notes.md"], "{format}");
+    }
+}
+
+#[test]
+fn a_page_that_became_a_bundle_is_left_alone_and_fetched_once() {
+    let mut s = Synced::new();
+    {
+        let mut pages = s.pages.lock().unwrap();
+        let p = pages.get_mut("mine1").unwrap();
+        p.version += 1;
+        p.files.insert("more.txt".into(), "m".into());
+    }
+    s.sync().unwrap();
+    s.server.seen.lock().unwrap().clear();
+    s.sync().unwrap();
+    assert_eq!(s.requests().len(), 1, "{:?}", s.requests());
+    assert_eq!(s.read("a.md").as_deref(), Some("# A"));
+}
+
+#[test]
+fn sync_now_taking_over_a_poll_clears_the_old_result() {
+    let mut s = Synced::new();
+    s.put("b1", bundle("app", &[("app.js", "j"), ("app.css", "c")]));
+    assert!(s.sync().is_err());
+    let _job = s.engine.begin_background_sync(&s.id, token()).unwrap();
+    assert!(matches!(s.status().state, SyncState::Error(_)));
+    assert!(s.engine.promote(&s.id));
+    assert_eq!(s.status().state, SyncState::Syncing);
+}
+
+#[test]
+fn a_registry_with_an_unsafe_bundle_directory_is_refused() {
+    let tmp = TempDir::new();
+    for (bundle, ok) in [("site", true), ("../x", false), ("other", false)] {
+        let record = json!({"version": 1, "folders": [{
+            "folderId": "f", "instanceOrigin": "https://x.example", "displayName": "n",
+            "rootPath": tmp.0, "paused": false, "lastSyncedAt": null, "baseline": {},
+            "remoteFiles": {"site/index.html":
+                {"artifactId": "a", "version": 1, "bundle": bundle}},
+        }]});
+        let data = tmp.sub("data");
+        write(&data, "synced-folders.json", &record.to_string());
+        let engine = FolderSyncEngine::open(&data);
+        assert_eq!(engine.load_error().is_none(), ok, "{bundle}");
+    }
 }

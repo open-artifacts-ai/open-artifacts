@@ -5,6 +5,7 @@ use std::path::Path;
 use rune::{FileDialogOptions, FileDialogResult, Tx};
 
 use crate::credentials::SessionSecret;
+use crate::folder_poller::Reach;
 use crate::folder_sync::{FOLDER_UNAVAILABLE, FolderSyncEngine, SyncState, UPLOAD_UNAVAILABLE};
 use crate::instances::{InstanceConnectionStatus, now_millis};
 use crate::state::{
@@ -98,7 +99,8 @@ impl AppState {
                 {
                     self.folder_error = Some(error);
                 }
-                let again = self.folder_sync.take_again(&id);
+                // Never cut a backoff short for an instance that did not answer.
+                let again = self.folder_sync.take_again(&id) && reach != Reach::Unreachable;
                 if let Some(poller) = &self.folder_poller {
                     poller.finished(&id, reach);
                     if again {
@@ -209,7 +211,8 @@ impl AppState {
             watcher.watch(self.watched_folders());
         }
         if let Some(poller) = &self.folder_poller {
-            let watched = self.watched_folders();
+            let mut watched = self.watched_folders();
+            watched.retain(|(id, _)| self.signed_in(id));
             poller.set(
                 self.folder_sync
                     .records()
@@ -224,9 +227,15 @@ impl AppState {
     pub fn folder_changed_on_disk(&mut self, folder_id: &str) {
         if self.watched_folders().iter().any(|(id, _)| id == folder_id) {
             self.rescan_folder(folder_id);
-            if let Some(poller) = &self.folder_poller {
-                poller.nudge(folder_id);
-            }
+            self.sync_soon(folder_id);
+        }
+    }
+
+    /// Syncs a folder at once, and again after a sync that is already running.
+    fn sync_soon(&mut self, folder_id: &str) {
+        self.folder_sync.sync_again_after(folder_id);
+        if let Some(poller) = &self.folder_poller {
+            poller.nudge(folder_id);
         }
     }
 
@@ -284,11 +293,11 @@ impl AppState {
         if self.folder_worker.is_none()
             || !self.signed_in(folder_id)
             || !self.watched_folders().iter().any(|(id, _)| id == folder_id)
-            || self.folder_sync.sync_again_after(folder_id)
         {
             return;
         }
         let token = self.folder_token(folder_id);
+        // Refused while a sync is running: one at a time.
         if let Ok(job) = self.folder_sync.begin_background_sync(folder_id, token) {
             self.refresh_folder_views();
             self.run_folder_job(FolderJob::Sync(Box::new(job)), None);
@@ -358,9 +367,9 @@ impl AppState {
             move |s: &mut AppState, picked: FileDialogResult, _| {
                 if let Ok(Some(path)) = picked {
                     s.folder_error = s.folder_sync.relocate(&id, &path).err();
-                    s.rescan_folder(&id);
-                    if let Some(poller) = &s.folder_poller {
-                        poller.nudge(&id);
+                    if s.folder_error.is_none() {
+                        s.rescan_folder(&id);
+                        s.sync_soon(&id);
                     }
                 }
             },

@@ -1730,6 +1730,9 @@ impl AppState {
             added.instance_id
         };
 
+        // A signed-in instance's folders are polled again.
+        self.watch_folders();
+
         if let Some(cancel) = self.pending_auth_cancel.take() {
             cancel.cancel();
         }

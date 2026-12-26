@@ -26,7 +26,7 @@ use crate::auth::tls_http_client;
 use crate::folder_sync::{
     ChangeSet, FileKind, FolderRecord, FolderScan, FolderUploader, RemoteFile, ScanDone, ScanJob,
     ScanLimits, SkipReason, SyncDone, SyncJob, UploadBatch, UploadError, classify_path,
-    conflict_original, is_conflict_copy, read_bounded, server_id_ok,
+    conflict_original, is_conflict_copy, is_inside, read_bounded, server_id_ok,
 };
 use crate::folder_write::{conflict_stamp, remove_unchanged, write_conflict_copy, write_file};
 use crate::instances::now_millis;
@@ -311,6 +311,7 @@ impl Session<'_> {
             },
             version: reply.body["version"].as_u64().unwrap_or(1),
             bundle: None,
+            is_doc: false,
         })
     }
 
@@ -622,12 +623,13 @@ impl Pull<'_> {
         }
         // Paths and bundle directories that already belong to a page.
         let mut claimed: BTreeSet<String> = folder.remote_files.keys().cloned().collect();
-        claimed.extend(
-            folder
-                .remote_files
-                .values()
-                .filter_map(|r| r.bundle.clone()),
-        );
+        // Nothing else is written inside a bundle's directory.
+        let mut roots: BTreeSet<String> = folder
+            .remote_files
+            .values()
+            .filter_map(|r| r.bundle.clone())
+            .collect();
+        claimed.extend(roots.iter().cloned());
         for page in &pages {
             self.check_stopped()?;
             let members = bound.get(page.id.as_str());
@@ -642,7 +644,7 @@ impl Pull<'_> {
             }
             let result = match members {
                 Some(members) => self.changed(page, members),
-                None => self.discover(page, &mut claimed),
+                None => self.discover(page, &mut claimed, &mut roots),
             };
             if let Err(error) = result {
                 self.keep(error)?;
@@ -688,16 +690,24 @@ impl Pull<'_> {
         let version = self.version(page)?;
         // A file that became a multi-file page on the web stays as it is.
         if page.format != "doc" && version.files.len() > 1 {
+            self.reject(page, None);
             return Ok(());
         }
         self.single(path, page, &version, true)
     }
 
     /// A page this folder has not seen.
-    fn discover(&mut self, page: &Page, claimed: &mut BTreeSet<String>) -> Result<(), UploadError> {
+    fn discover(
+        &mut self,
+        page: &Page,
+        claimed: &mut BTreeSet<String>,
+        roots: &mut BTreeSet<String>,
+    ) -> Result<(), UploadError> {
+        let inside =
+            |path: &str, roots: &BTreeSet<String>| roots.iter().any(|root| is_inside(path, root));
         let path = new_path(page);
         if page.format == "doc" {
-            let Some(path) = path.filter(|p| claimed.insert(p.clone())) else {
+            let Some(path) = path.filter(|p| !inside(p, roots) && claimed.insert(p.clone())) else {
                 return Ok(());
             };
             let version = self.version(page)?;
@@ -715,17 +725,20 @@ impl Pull<'_> {
                 self.reject(page, None);
                 return Ok(());
             };
-            let inside = format!("{root}/");
-            if claimed.iter().any(|c| c.starts_with(&inside)) || !claimed.insert(root.clone()) {
+            if inside(&root, roots)
+                || claimed.iter().any(|c| is_inside(c, &root))
+                || !claimed.insert(root.clone())
+            {
                 return Ok(());
             }
+            roots.insert(root.clone());
             return self.bundle(page, &root, &version, &Vec::new());
         }
         let Some(path) = path else {
             self.reject(page, None);
             return Ok(());
         };
-        if !claimed.insert(path.clone()) {
+        if inside(&path, roots) || !claimed.insert(path.clone()) {
             return Ok(());
         }
         self.single(&path, page, &version, false)
@@ -901,6 +914,7 @@ impl Pull<'_> {
             artifact_id: page.id.clone(),
             version: page.version,
             bundle: None,
+            is_doc: page.format == "doc",
         };
         self.batch.ack(path, Some(baseline), Some(remote));
         Ok(())
@@ -961,6 +975,7 @@ impl Pull<'_> {
             downloaded.push((path, Content::new(bytes)));
         }
         self.check_stopped()?;
+        let nothing_to_write = downloaded.is_empty();
 
         let held: BTreeSet<&String> = members.iter().map(|(path, _)| *path).collect();
         let mut failure = None;
@@ -971,6 +986,15 @@ impl Pull<'_> {
                 .baseline
                 .get(&path)
                 .filter(|_| held.contains(&path));
+            // Another page's file is never taken over.
+            if self
+                .folder
+                .remote_files
+                .get(&path)
+                .is_some_and(|r| r.artifact_id != page.id)
+            {
+                continue;
+            }
             // Something the scan would not read: left alone.
             if self.scan.skipped_paths.contains(&path) || self.scan.conflicts.contains(&path) {
                 if let Some(base) = base {
@@ -1004,6 +1028,7 @@ impl Pull<'_> {
                 artifact_id: page.id.clone(),
                 version: at,
                 bundle: Some(root.to_owned()),
+                is_doc: false,
             });
             self.batch.ack(&path, baseline, remote);
         }
@@ -1014,7 +1039,7 @@ impl Pull<'_> {
             Some(file) => {
                 let message =
                     format!("{file} in {title} was not saved: that file type does not sync");
-                if listed.len() == 1 {
+                if nothing_to_write {
                     self.reject(page, Some(message.clone()));
                 }
                 Err(failed(message))
