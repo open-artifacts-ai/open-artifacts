@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.680.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.4...v0.680.0) (2026-12-26)
+
+
+### Features
+
+* **landing:** download Desktop installer directly from hero with architecture dropdown ([#5966](https://github.com/open-artifacts-ai/open-artifacts/issues/5966)) ([#6013](https://github.com/open-artifacts-ai/open-artifacts/issues/6013)) ([abcfc33](https://github.com/open-artifacts-ai/open-artifacts/commit/abcfc33edda27884481e0cb109da0e6d3db3c8ce))
+
 ## [0.679.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.3...v0.679.4) (2026-12-26)
 
 
