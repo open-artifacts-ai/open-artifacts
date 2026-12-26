@@ -105,16 +105,34 @@ export function applyStatus(
       seen: number | null;
       state: string | null;
       label: string | null;
+      turnState: string | null;
+      turnAt: number | null;
+      turnSeenAt: number | null;
     }>(
-      "select status_at as at, status_seen_at as seen, status as state, status_label as label from agents where id = ? and live = 1",
+      "select status_at as at, status_seen_at as seen, status as state, status_label as label, turn_state as turnState, turn_at as turnAt, turn_seen_at as turnSeenAt from agents where id = ? and live = 1",
       agentId,
     )
     .toArray()[0];
   if (row === undefined) return { applied: false, due: null };
+  // #4179: what readers see, with this self-report last refreshed at `seen`.
+  const shown = (seen: number | null) =>
+    effectiveStatus(
+      {
+        ...row,
+        status: row.state,
+        statusLabel: row.label,
+        statusAt: row.at,
+        statusSeenAt: seen,
+      },
+      now,
+    );
+  const before = shown(row.seen);
   // #4138: re-saying an expired `working` starts a new span (fresh status_at).
+  // #4179: so does a claim a newer turn had overridden.
   if (
     row.state === next.state &&
     row.label === label &&
+    before?.state === next.state &&
     !workingExpired(row.state, row.at, row.seen, now)
   ) {
     sql.exec(
@@ -122,7 +140,10 @@ export function applyStatus(
       now,
       agentId,
     );
-    return { applied: false, due: null };
+    // The refresh can hand the view from the turn back to the self-report.
+    const after = shown(now);
+    const applied = after?.at !== before.at || after?.label !== before.label;
+    return { applied, due: null };
   }
   if (row.at === null || now >= row.at + STATUS_WINDOW_MS) {
     set(sql, agentId, next, now);

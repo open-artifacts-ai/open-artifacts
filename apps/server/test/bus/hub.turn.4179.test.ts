@@ -4,7 +4,12 @@ import { runInDurableObject } from "cloudflare:test";
 import { WORKING_STATUS_TTL_MS } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { BusHub } from "../../src/bus/hub.js";
-import { type StatusCols, statusFields } from "../../src/bus/status.js";
+import {
+  applyStatus,
+  applyTurn,
+  type StatusCols,
+  statusFields,
+} from "../../src/bus/status.js";
 import { daemon, hubOf, machine, up, waitFor } from "./helpers.js";
 
 const T = Date.parse("2030-01-01T00:00:00Z");
@@ -188,6 +193,50 @@ describe("agent_turn frames", () => {
       status: "idle",
       statusLabel: "note",
     });
+  });
+
+  it.each([
+    ["working", "idle"],
+    ["idle", "working"],
+  ] as const)(
+    "re-saying %s over a newer %s turn applies it",
+    async (claim, turn) => {
+      const { d, ref } = await agent(["turn_state"]);
+      await settled(d, ref);
+      const out = await inHub((_, s) => {
+        const sql = s.storage.sql;
+        const id = sql
+          .exec<{ id: string }>(
+            "select id from agents where native_ref = ?",
+            ref,
+          )
+          .one().id;
+        applyStatus(sql, id, { state: claim, label: "n" }, T);
+        applyTurn(sql, id, turn, T + 6000);
+        return applyStatus(sql, id, { state: claim, label: "n" }, T + 12_000);
+      });
+      expect(out).toEqual({ applied: true, due: null });
+      expect(statusFields(await row(ref), T + 12_000)).toEqual({
+        status: claim,
+        statusLabel: "n",
+        statusAt: at(T + 12_000),
+      });
+    },
+  );
+
+  it("a re-said state that only moves the start time is still announced", async () => {
+    const { d, ref } = await agent(["turn_state"]);
+    await settled(d, ref);
+    const out = await inHub((_, s) => {
+      const sql = s.storage.sql;
+      const id = sql
+        .exec<{ id: string }>("select id from agents where native_ref = ?", ref)
+        .one().id;
+      applyStatus(sql, id, { state: "idle" }, T);
+      applyTurn(sql, id, "idle", T + 6000);
+      return applyStatus(sql, id, { state: "idle" }, T + 12_000);
+    });
+    expect(out).toEqual({ applied: true, due: null });
   });
 
   it("refuses agent_turn from a daemon that did not list turn_state", async () => {

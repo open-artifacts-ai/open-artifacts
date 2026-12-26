@@ -120,8 +120,10 @@ export function agyTurnHookCommand(
   const home = `export OA_BUS_HOME=${sh(busHome)}; `;
   if (event === "Stop") return `${home}exec ${argv}`;
   return (
-    `${home}m="$OA_BUS_HOME/antigravity/turn.$ANTIGRAVITY_CONVERSATION_ID"; ` +
+    `${home}m="$OA_BUS_HOME/antigravity/$PPID.turn.$ANTIGRAVITY_CONVERSATION_ID"; ` +
     `if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && ` +
+    `[ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && ` +
+    `case "$ANTIGRAVITY_CONVERSATION_ID" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) false;; *) true;; esac && ` +
     `[ -n "$(find "$m" -mmin -1 2>/dev/null)" ]; ` +
     `then echo '{}'; else exec ${argv}; fi`
   );

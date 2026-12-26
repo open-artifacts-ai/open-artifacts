@@ -316,8 +316,12 @@ export function writeAgyConversation(
         rmSync(join(dir, name), { force: true });
       continue;
     }
-    // agy S3: the watcher's files of a gone agy process go with its record.
-    const m = /^(\d+)(?:\.watch|\.sent|\.convx?\.[^/]+)?\.json$/.exec(name);
+    // agy S3: the watcher's files of a gone agy process go with its record,
+    // as do its #4179 turn markers.
+    const m =
+      /^(\d+)(?:(?:\.watch|\.sent|\.convx?\.[^/]+)?\.json|\.turn\.[^/]+)$/.exec(
+        name,
+      );
     if (m && Number(m[1]) !== c.pid && !alive(Number(m[1])))
       rmSync(join(dir, name), { force: true });
   }
