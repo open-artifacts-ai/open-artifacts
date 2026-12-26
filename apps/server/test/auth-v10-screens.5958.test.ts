@@ -210,10 +210,10 @@ describe("named invite", () => {
     expect((await requestCode(e, { invite: newToken })).status).toBe(202);
   });
 
-  it("rapid retry within the mail cooldown keeps the delivered email link valid", async () => {
+  it("rapid retry within the mail cooldown keeps the delivered email link and original inviter intact", async () => {
     const mail = mailer();
     const e = on(mail.env);
-    const { email, id, invitedAt, inviter } = await invited(e);
+    const { email, id, invitedAt } = await invited(e);
     expect(mail.sent).toHaveLength(1);
     const mailedToken = new URL(
       mail.sent[0]?.html.match(
@@ -222,9 +222,14 @@ describe("named invite", () => {
     ).searchParams.get("invite") as string;
     expect(mailedToken).toBeTruthy();
 
-    // Immediate second invite is inside the 10-minute cooldown: no second email
-    // is sent and invited_at stays put so the mailed URL remains active.
-    const retry = await inviteMember(e, inviter as never, {
+    // A DIFFERENT admin retries during the 10-minute cooldown: no second email
+    // is sent, invited_at stays put, and invited_by stays Maya Chen!
+    const otherAdminId = await seedUser(uniq("alex"), "admin");
+    await env.DB.prepare("update users set display_name = ? where id = ?")
+      .bind("Alex Rivera", otherAdminId)
+      .run();
+    const otherAdmin = await getUser(e, otherAdminId);
+    const retry = await inviteMember(e, otherAdmin as never, {
       email,
       role: "member",
     });
@@ -244,7 +249,7 @@ describe("named invite", () => {
     });
   });
 
-  it("overlapping re-invites at a fixed clock advance monotonically and never invalidate the mailed link", async () => {
+  it("overlapping re-invites at a fixed clock send exactly 1 replacement email and never move invited_at backward", async () => {
     const mail = mailer();
     const e = on(mail.env);
     const fixedNow = Date.now();
@@ -258,7 +263,7 @@ describe("named invite", () => {
       .run();
     const oldToken = await signInviteLink(e, id, oldAt);
 
-    await Promise.all([
+    const results = await Promise.all([
       inviteMember(e, inviter as never, { email, role: "member" }),
       inviteMember(e, inviter as never, { email, role: "member" }),
     ]);
@@ -271,25 +276,28 @@ describe("named invite", () => {
     expect(row?.invitedAt).toBe(fixedNow);
     expect((await info(e, oldToken)).status).toBe(404);
 
-    // Every link actually mailed by the re-invites resolves as active.
-    const reinviteLinks = mail.sent
-      .slice(1)
-      .map(
-        (m) =>
-          new URL(
-            m.html.match(/https:\/\/[^"]+\/sign-in\?invite=[^"&]+/)?.[0] ?? "",
-          ).searchParams.get("invite") as string,
-      );
-    expect(reinviteLinks.length).toBeGreaterThanOrEqual(1);
-    for (const tok of reinviteLinks) {
-      const r = await info(e, tok);
-      expect(r.status).toBe(200);
-      expect(await r.json()).toMatchObject({ status: "active" });
-    }
+    // Atomic cooldown gate: exactly ONE of the two concurrent callers sent an email!
+    expect(results.filter((r) => r.emailed)).toHaveLength(1);
+    expect(mail.sent.slice(1)).toHaveLength(1);
+    const tok = new URL(
+      mail.sent[1]?.html.match(
+        /https:\/\/[^"]+\/sign-in\?invite=[^"&]+/,
+      )?.[0] ?? "",
+    ).searchParams.get("invite") as string;
+    const r = await info(e, tok);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({
+      status: "active",
+      inviter: "Maya Chen",
+    });
 
     // A delayed older clock never moves invited_at backward.
     vi.spyOn(Date, "now").mockReturnValue(fixedNow - 5_000);
-    await inviteMember(e, inviter as never, { email, role: "member" });
+    const delayed = await inviteMember(e, inviter as never, {
+      email,
+      role: "member",
+    });
+    expect(delayed.emailed).toBe(false);
     const afterDelayed = await env.DB.prepare(
       "select invited_at as invitedAt from users where id = ?",
     )
