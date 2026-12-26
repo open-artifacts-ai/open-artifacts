@@ -1,5 +1,6 @@
 //! `Switch workspace`, ported from `SettingsView.tsx` (`.switch-card`) and `settings.css`.
 
+use rune::tok::TextStyle;
 use rune::{Color, El, ScrollSpec, Span, Tx, col, el, rich, row, spacer, text, text_input};
 
 use crate::state::AppState;
@@ -7,9 +8,14 @@ use crate::theme::{
     RADIUS_LG, RADIUS_MD, RADIUS_SM, StudioTheme, TITLEBAR_HEIGHT, fonts, mac_light_green,
     mac_light_red, mac_light_yellow,
 };
-use crate::ui::settings_tabs::{BODY, SUB};
+use crate::ui::settings_tabs::BODY;
 use crate::ui::titlebar::oa_brand_mark;
 use crate::workspace_address::{Address, resolve, saved_input};
+
+/// The card's 12px text: buttons, then the note, waiting and error lines.
+const BUTTON: TextStyle = TextStyle::new(12.0, 500.0);
+const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(17.4);
+const BAR_TITLE: TextStyle = TextStyle::new(12.5, 600.0);
 
 #[derive(Clone, Copy)]
 enum Style {
@@ -50,7 +56,7 @@ fn button(
         .radius(RADIUS_SM)
         .fill(fill)
         .border(1.0, border)
-        .child(text(label).font(fonts::SM_MEDIUM).color(fg).a11y_hidden());
+        .child(text(label).font(BUTTON).color(fg).a11y_hidden());
     if !disabled {
         button = button.focusable(true).on_press(on_press);
     }
@@ -62,25 +68,26 @@ fn titlebar(t: &StudioTheme) -> El {
         .w_full()
         .child(
             row()
+                .key("switch-titlebar")
                 .w_full()
                 .h(TITLEBAR_HEIGHT - 1.0)
                 .px(14.0)
                 .gap(10.0)
                 .items_center()
-                .fill(t.surface_2)
+                .fill(t.chrome)
                 .window_drag()
                 .child(
                     row()
                         .gap(8.0)
                         .a11y_hidden()
-                        .child(el().size(11.0, 11.0).radius(5.5).fill(mac_light_red()))
-                        .child(el().size(11.0, 11.0).radius(5.5).fill(mac_light_yellow()))
-                        .child(el().size(11.0, 11.0).radius(5.5).fill(mac_light_green())),
+                        .child(el().size(12.0, 12.0).radius(6.0).fill(mac_light_red()))
+                        .child(el().size(12.0, 12.0).radius(6.0).fill(mac_light_yellow()))
+                        .child(el().size(12.0, 12.0).radius(6.0).fill(mac_light_green())),
                 )
                 .child(oa_brand_mark(15.0, t))
                 .child(
                     text("Open Artifacts · Switch Workspace")
-                        .font(fonts::SM_SEMI)
+                        .font(BAR_TITLE)
                         .color(t.text)
                         .grow(1.0)
                         .min_w(0.0)
@@ -107,7 +114,7 @@ fn submit(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
-pub fn switch_screen(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
+pub fn switch_screen(s: &AppState, narrow: bool, system_dark: bool, t: &StudioTheme) -> El {
     let (origin, host) = s
         .connected_active_instance()
         .map(|i| (i.origin.clone(), i.host()))
@@ -193,7 +200,7 @@ pub fn switch_screen(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
                     text(
                         "Local synced folders on disk are never deleted when switching workspaces.",
                     )
-                    .font(fonts::STEP.lh(17.4))
+                    .font(SMALL)
                     .color(t.text_2)
                     .grow(1.0)
                     .wrap(),
@@ -203,7 +210,7 @@ pub fn switch_screen(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         body = body.child(
             row().role("status").w_full().child(
                 text("Waiting for sign-in in your browser...")
-                    .font(SUB)
+                    .font(SMALL)
                     .color(t.text)
                     .wrap(),
             ),
@@ -223,7 +230,7 @@ pub fn switch_screen(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             row()
                 .role("alert")
                 .w_full()
-                .child(text(error).font(SUB).color(t.danger).grow(1.0).wrap()),
+                .child(text(error).font(SMALL).color(t.danger).grow(1.0).wrap()),
         );
     }
 
@@ -256,17 +263,27 @@ pub fn switch_screen(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     let card = col()
         .key("switch-card")
         .w_full()
-        .max_w(440.0)
         .radius(RADIUS_LG)
         .fill(t.surface)
         .border(1.0, t.border)
-        .shadow(4.0, 14.0, t.shadow_color)
         .clip_rounded(RADIUS_LG)
         .child(head)
         .child(line(t))
         .child(body)
         .child(line(t))
         .child(foot);
+    // `--oa-shadow-2`: a ring outside the border and a soft shadow, on their own element so
+    // the card's clip does not cut them off.
+    let alpha = if s.is_dark(system_dark) { 0.40 } else { 0.06 };
+    let card = col()
+        .key("switch-card-ring")
+        .w_full()
+        .max_w(442.0)
+        .padding(1.0)
+        .radius(RADIUS_LG + 1.0)
+        .border(1.0, t.border_strong)
+        .shadow(4.0, 14.0, Color::BLACK.alpha(alpha))
+        .child(card);
 
     col()
         .key("switch-screen")

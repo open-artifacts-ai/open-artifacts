@@ -33,7 +33,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if !is_secondary {
         match s.screen {
             DesktopScreen::SignIn if s.showing_switch_card() => {
-                return switch_ui::switch_screen(s, cx.window_width() <= 640.0, &t);
+                return switch_ui::switch_screen(
+                    s,
+                    cx.window_width() <= 640.0,
+                    cx.system_dark(),
+                    &t,
+                );
             }
             DesktopScreen::SignIn => return overlays::signin_screen(s, &t),
             DesktopScreen::Onboarding => return overlays::onboarding_screen(s, &t),

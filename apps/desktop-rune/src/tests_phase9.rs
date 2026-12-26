@@ -398,6 +398,47 @@ fn continue_waits_for_a_new_valid_address() {
 }
 
 #[test]
+fn switch_card_matches_the_shipped_edge_and_type() {
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let rt = runtime(scene(&format!("switch-error-{theme}")), SIZES[0]);
+        let t = crate::theme::StudioTheme::resolve(dark);
+        let ring = rect(&rt, "switch-card-ring");
+        let card = rect(&rt, "switch-card");
+        assert!(
+            close(card[2], 440.0) && ring[2] - card[2] == 2.0,
+            "{ring:?} {card:?}"
+        );
+        let element = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        assert_eq!(
+            element("switch-card-ring").border_color,
+            Some(t.border_strong)
+        );
+        assert_eq!(element("switch-titlebar").fill, t.chrome);
+        for e in rt.elements() {
+            let size = match e.text.as_deref() {
+                Some("Cancel (stay on hq)" | "Continue in browser") => (12.0, None),
+                Some(s) if s.starts_with("← Back to") => (12.0, None),
+                Some(s) if s.starts_with("Local synced") => (12.0, Some(17.4)),
+                Some(s) if s.starts_with("Sign-in timed out") => (12.0, Some(17.4)),
+                Some("Open Artifacts · Switch Workspace") => (12.5, None),
+                _ => continue,
+            };
+            let style = e.text_style.unwrap();
+            assert_eq!(style.size, size.0, "{:?}", e.text);
+            if let Some(lh) = size.1 {
+                assert!((style.line_height - lh).abs() < 0.01, "{:?}", e.text);
+            }
+        }
+    }
+}
+
+#[test]
 fn switch_card_shots_fit_at_both_widths() {
     for size in SIZES {
         for name in ["switch", "switch-waiting", "switch-error"] {
