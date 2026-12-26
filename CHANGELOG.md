@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.669.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.668.0...v0.669.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 7 live filesystem watcher and bidirectional pull sync with conflict copies ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5954](https://github.com/open-artifacts-ai/open-artifacts/issues/5954)) ([0ac3919](https://github.com/open-artifacts-ai/open-artifacts/commit/0ac3919e1fc2820e29e09c20c7bee7755149ad6d))
+
 ## [0.668.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.667.0...v0.668.0) (2026-12-26)
 
 
