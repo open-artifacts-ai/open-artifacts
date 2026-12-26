@@ -166,26 +166,6 @@
   }
 }
 
-.oa-lib-panel::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: inherit;
-  padding: 1px;
-  background: linear-gradient(
-    110deg,
-    #5fa7d0cc,
-    #838dbc70 38%,
-    #9381cbaa 80%,
-    #be91be9c
-  );
-  mask:
-    linear-gradient(#fff 0 0) content-box,
-    linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-}
-
 .oa-lib-veil {
   position: fixed;
   z-index: 50;
@@ -201,14 +181,20 @@
   translate: -50% 0;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
   width: min(544px, calc(var(--oa-lib-width, 100vw) * 0.96));
-  max-height: calc(100dvh - 48px);
+  max-height: calc(100dvh - var(--oa-lib-gap, 0px) - 48px);
+  border: 1px solid transparent;
   border-radius: 18px;
   font-size: 13px;
   line-height: 1.48;
   overflow-wrap: anywhere;
   color: var(--oa-text);
-  background: var(--oa-surface);
+  background:
+    linear-gradient(var(--oa-surface), var(--oa-surface)) padding-box,
+    linear-gradient(110deg, #5fa7d0cc, #838dbc70 38%, #9381cbaa 80%, #be91be9c)
+    border-box;
+  background-color: var(--oa-surface);
   box-shadow:
     0 12px 42px #11192f33,
     0 2px 6px #11192f18;
@@ -227,6 +213,7 @@
 }
 .oa-lib-panel header {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding: 16px;
@@ -314,6 +301,7 @@
 }
 
 .oa-lib-trail {
+  flex: 0 1 auto;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -489,6 +477,7 @@
 
 .oa-lib-controls {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 16px 8px;
@@ -703,9 +692,15 @@ label.oa-lib-access {
     font-size: 16px;
   }
 }
-@media (max-height: 600px) {
+/*
+ * #6003: keep the header and message box pinned while the conversation scrolls,
+ * falling back to scrolling the whole panel only when the window is too short
+ * even for the header and message box together.
+ */
+@media (max-height: 280px) {
   .oa-lib-panel {
     overflow: auto;
+    overscroll-behavior: contain;
   }
   .oa-lib-trail {
     overflow: visible;

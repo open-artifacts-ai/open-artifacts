@@ -263,6 +263,10 @@ export function LibraryAssistant({
   useEffect(() => {
     const el = trail.current;
     if (el) el.scrollTop = el.scrollHeight;
+    const panel = el?.closest(".oa-lib-panel");
+    if (panel && panel.scrollHeight > panel.clientHeight) {
+      panel.scrollTop = panel.scrollHeight;
+    }
   }, [open, turns.length, preview?.draft.id, pending, create, failure]);
 
   // As the design does: the prompt when it is there to type in, else Close.

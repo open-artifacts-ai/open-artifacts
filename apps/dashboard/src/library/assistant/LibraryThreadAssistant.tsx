@@ -575,6 +575,10 @@ export function LibraryThreadAssistant({
   useLayoutEffect(() => {
     const el = trail.current;
     if (el) el.scrollTop = el.scrollHeight;
+    const panel = el?.closest(".oa-lib-panel");
+    if (panel && panel.scrollHeight > panel.clientHeight) {
+      panel.scrollTop = panel.scrollHeight;
+    }
     if (picked) redraftActs.current?.scrollIntoView?.({ block: "nearest" });
   }, [
     trailShown,
