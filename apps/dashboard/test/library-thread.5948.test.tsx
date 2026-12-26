@@ -15,13 +15,20 @@ import {
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { HostedAssistantSettingsCard } from "../src/ai/HostedAssistantSettingsCard";
-import { libraryThreadQk } from "../src/api/libraryThread";
+import { ApiClientError } from "../src/api/client";
+import {
+  libraryThreadQk,
+  libraryThreadScopeQk,
+} from "../src/api/libraryThread";
 import {
   libraryThreadCacheScope,
+  MAX_LIBRARY_THREAD_CACHE_BYTES,
   readLibraryThreadCache,
+  utf8ByteLength,
   writeLibraryThreadCache,
 } from "../src/api/libraryThreadCache";
 import { qk } from "../src/api/queries";
+import { reportApiError } from "../src/api/queryClient";
 import type { LibraryDestination } from "../src/library/assistant/LibraryAssistant";
 import { LibraryAssistant } from "../src/library/assistant/LibraryAssistantSwitch";
 import { installHarness, lastClient, mount, server, wrapper } from "./harness";
@@ -731,7 +738,13 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
     ).toBeTruthy();
 
     current = emptyThread();
-    lastClient.setQueryData<LibraryThread>(libraryThreadQk, emptyThread());
+    const eraseScopeKey =
+      libraryThreadCacheScope(makeMe({ hosted: false, thread: true }))?.key ??
+      null;
+    lastClient.setQueryData<LibraryThread>(
+      libraryThreadScopeQk(eraseScopeKey),
+      emptyThread(),
+    );
     await waitFor(() => expect(panel.queryByText("Row 49")).toBeNull());
     expect(panel.queryByText("Row 51")).toBeNull();
     expect(panel.queryByRole("button", { name: "Create Doc" })).toBeNull();
@@ -1276,8 +1289,11 @@ describe("Settings Erase row (#5948)", () => {
       expect(await screen.findByText("History erased")).toBeTruthy();
       expect(screen.getByText("Nothing to erase.")).toBeTruthy();
       expect(trigger.disabled).toBe(true);
+      const scopeKey =
+        libraryThreadCacheScope(makeMe({ hosted, thread: true }))?.key ?? null;
       expect(
-        lastClient.getQueryData<LibraryThread>(libraryThreadQk)?.empty,
+        lastClient.getQueryData<LibraryThread>(libraryThreadScopeQk(scopeKey))
+          ?.empty,
       ).toBe(true);
     },
   );
@@ -1930,9 +1946,14 @@ describe("LibraryThreadAssistant loading state, cache hydration, and background 
     mount("/");
     // Thread history prefetches BEFORE /ai/library even resolves!
     await waitFor(() => expect(threadRequests).toBe(1));
+    const prefetchScopeKey =
+      libraryThreadCacheScope(makeMe({ hosted: false, thread: true }))?.key ??
+      null;
     await waitFor(() =>
       expect(
-        lastClient.getQueryData<LibraryThread>(libraryThreadQk)?.entries.length,
+        lastClient.getQueryData<LibraryThread>(
+          libraryThreadScopeQk(prefetchScopeKey),
+        )?.entries.length,
       ).toBe(2),
     );
     // Now /ai/library resolves -> opening the panel paints the thread immediately with no extra fetch.
@@ -1945,5 +1966,318 @@ describe("LibraryThreadAssistant loading state, cache hydration, and background 
     expect(panel.getByText("Draft a launch note")).toBeTruthy();
     expect(panel.queryByText("Loading conversation…")).toBeNull();
     expect(threadRequests).toBe(1);
+  });
+
+  it("resets panel state and isolates cache when personalSpaceId changes for the same userId, and ignores late earlierThread responses", async () => {
+    const meSpaceA = {
+      ...makeMe({ hosted: true, thread: true }),
+      personalSpaceId: "SpacePersonalAAAA",
+    };
+    const meSpaceB = {
+      ...meSpaceA,
+      personalSpaceId: "SpacePersonalBBBB",
+    };
+    const scopeA = libraryThreadCacheScope(meSpaceA);
+    const earlierGate = deferred();
+    const spaceBGate = deferred();
+    let activeSpace: "A" | "B" = "A";
+    server.use(
+      http.get("*/api/v1/assistant/thread", async ({ request }) => {
+        if (new URL(request.url).searchParams.has("before")) {
+          await earlierGate.promise;
+          return HttpResponse.json({
+            ...emptyThread(),
+            empty: false,
+            entries: [
+              {
+                id: "lateEarlierSpaceA",
+                seq: 0,
+                role: "user",
+                body: "Late Space A earlier message",
+                status: "answered",
+                createdAt: nowIso(),
+              },
+            ],
+          });
+        }
+        if (activeSpace === "A") {
+          return HttpResponse.json({
+            ...draftThread(),
+            hasEarlier: true,
+          });
+        }
+        await spaceBGate.promise;
+        return HttpResponse.json(emptyThread());
+      }),
+    );
+
+    lastClient.setQueryData(qk.me, meSpaceA);
+    const { rerender } = render(
+      <LibraryAssistant
+        destination={libraryDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+      { wrapper },
+    );
+    const panel = within(screen.getByRole("dialog"));
+    await panel.findByText("Draft a launch note");
+    expect(readLibraryThreadCache(scopeA)?.entries.length).toBe(2);
+
+    // Start Show earlier messages in Space A (held in flight), then switch personalSpaceId -> Space B.
+    fireEvent.click(
+      panel.getByRole("button", { name: "Show earlier messages" }),
+    );
+    activeSpace = "B";
+    lastClient.setQueryData(qk.me, meSpaceB);
+    rerender(
+      <LibraryAssistant
+        destination={libraryDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+    );
+
+    // Space A messages must vanish immediately; Space B shows loading state and Space A cache is purged.
+    expect(panel.queryByText("Draft a launch note")).toBeNull();
+    expect(panel.getByText("Loading conversation…")).toBeTruthy();
+    expect(readLibraryThreadCache(scopeA)).toBeUndefined();
+
+    // Release Space A's late earlierThread response and Space B's empty thread -> Space A data must NEVER appear in Space B!
+    earlierGate.resolve();
+    spaceBGate.resolve();
+    await panel.findByText("What changed recently?");
+    expect(panel.queryByText("Late Space A earlier message")).toBeNull();
+    expect(panel.queryByText("Draft a launch note")).toBeNull();
+  });
+
+  it.each([403, 404] as const)(
+    "immediately clears visible messages, React Query data, and localStorage cache on %d denial",
+    async (status) => {
+      const me = makeMe({ hosted: false, thread: true });
+      const scope = libraryThreadCacheScope(me);
+      let deny = false;
+      server.use(
+        http.get("*/api/v1/assistant/thread", () => {
+          if (deny) {
+            return HttpResponse.json(
+              { error: { code: "forbidden", message: "Denied" } },
+              { status },
+            );
+          }
+          return HttpResponse.json(draftThread());
+        }),
+      );
+
+      renderPanel({ hosted: false, threadFlag: true });
+      const panel = within(screen.getByRole("dialog"));
+      await panel.findByText("Draft a launch note");
+      expect(readLibraryThreadCache(scope)?.entries.length).toBe(2);
+
+      // Next refresh returns 403/404 -> visible messages, query data, and localStorage must all clear immediately!
+      deny = true;
+      await lastClient.invalidateQueries({ queryKey: libraryThreadQk });
+      await panel.findByRole("alert");
+      expect(panel.queryByText("Draft a launch note")).toBeNull();
+      expect(panel.queryByText("Here is a draft.")).toBeNull();
+      expect(readLibraryThreadCache(scope)).toBeUndefined();
+      expect(
+        lastClient.getQueryData(libraryThreadScopeQk(scope?.key ?? null)),
+      ).toBeUndefined();
+    },
+  );
+
+  it("hides Erase row and makes zero thread fetches for restricted members (canConnect: false) in Settings", async () => {
+    let threadRequests = 0;
+    server.use(
+      http.get("*/api/v1/assistant/thread", () => {
+        threadRequests += 1;
+        return HttpResponse.json(draftThread());
+      }),
+    );
+    lastClient.setQueryData(qk.me, {
+      ...makeMe({ hosted: true, thread: true, role: "member" }),
+      canConnect: false,
+    });
+    render(<HostedAssistantSettingsCard />, { wrapper });
+    expect(screen.queryByText("Your Library conversation")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Erase history/ })).toBeNull();
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(threadRequests).toBe(0);
+  });
+
+  it("enforces strict UTF-8 byte budget, entry count cap, and non-future TTL on both cache write and read", () => {
+    const scope = libraryThreadCacheScope(
+      makeMe({ hosted: true, thread: true }),
+    );
+    expect(scope).not.toBeNull();
+    if (!scope) return;
+
+    // 1. Multibyte UTF-8: 25,000 3-byte CJK chars has JS .length=25,000 (<65,536) but 75,000 UTF-8 bytes (>64 KiB)!
+    const bigUtf8 = "漢".repeat(25_000);
+    expect(bigUtf8.length).toBeLessThan(MAX_LIBRARY_THREAD_CACHE_BYTES);
+    expect(utf8ByteLength(bigUtf8)).toBeGreaterThan(
+      MAX_LIBRARY_THREAD_CACHE_BYTES,
+    );
+    const oversizedThread: LibraryThread = {
+      ...draftThread(),
+      entries: [
+        {
+          id: "entryBigUtf80001",
+          seq: 1,
+          role: "user",
+          body: bigUtf8,
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entrySmallOk0002",
+          seq: 2,
+          role: "assistant",
+          replyTo: 1,
+          body: "Compact follow-up",
+          createdAt: nowIso(),
+        },
+      ],
+      draft: null,
+    };
+    writeLibraryThreadCache(scope, oversizedThread);
+    const storedRaw = localStorage.getItem(scope.key);
+    expect(storedRaw).not.toBeNull();
+    expect(utf8ByteLength(storedRaw ?? "")).toBeLessThanOrEqual(
+      MAX_LIBRARY_THREAD_CACHE_BYTES,
+    );
+    expect(readLibraryThreadCache(scope)?.entries.map((e) => e.id)).toEqual([
+      "entrySmallOk0002",
+    ]);
+
+    // 2. Read rejects tampered storage payload > 64 KiB UTF-8 even if UTF-16 .length < 64 KiB.
+    localStorage.setItem(
+      scope.key,
+      JSON.stringify({ v: 1, savedAt: Date.now(), thread: oversizedThread }),
+    );
+    expect(readLibraryThreadCache(scope)).toBeUndefined();
+    expect(localStorage.getItem(scope.key)).toBeNull();
+
+    // 3. Read rejects future savedAt timestamp.
+    localStorage.setItem(
+      scope.key,
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now() + 60_000,
+        thread: draftThread(),
+      }),
+    );
+    expect(readLibraryThreadCache(scope)).toBeUndefined();
+    expect(localStorage.getItem(scope.key)).toBeNull();
+
+    // 4. Read rejects > 30 entries.
+    const tooManyEntries: LibraryThread = {
+      ...emptyThread(),
+      empty: false,
+      entries: Array.from({ length: 31 }, (_, i) => ({
+        id: `entryCap${String(i + 1).padStart(8, "0")}`,
+        seq: i + 1,
+        role: "user" as const,
+        body: `Msg ${i + 1}`,
+        status: "answered" as const,
+        createdAt: nowIso(),
+      })),
+    };
+    localStorage.setItem(
+      scope.key,
+      JSON.stringify({ v: 1, savedAt: Date.now(), thread: tooManyEntries }),
+    );
+    expect(readLibraryThreadCache(scope)).toBeUndefined();
+    expect(localStorage.getItem(scope.key)).toBeNull();
+  });
+
+  it("purges thread cache on direct /me 401 and prevents an in-flight thread fetch from repopulating it", async () => {
+    const me = makeMe({ hosted: true, thread: true });
+    const scope = libraryThreadCacheScope(me);
+    writeLibraryThreadCache(scope, draftThread());
+
+    const inFlightGate = deferred();
+    server.use(
+      http.get("*/api/v1/assistant/thread", async () => {
+        await inFlightGate.promise;
+        return HttpResponse.json(draftThread());
+      }),
+    );
+
+    renderPanel({ hosted: true, threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    expect(panel.getByText("Draft a launch note")).toBeTruthy();
+
+    // Simulate a direct 401 originating on /me itself (where me.state.error === error already).
+    const direct401 = new ApiClientError(
+      "unauthorized",
+      "Session expired",
+      401,
+    );
+    const meQuery = lastClient.getQueryCache().find({ queryKey: qk.me });
+    meQuery?.setState({
+      status: "error",
+      error: direct401,
+      errorUpdatedAt: Date.now(),
+      fetchStatus: "idle",
+    });
+    reportApiError(lastClient, direct401);
+
+    // Cache is purged immediately even on a direct /me 401.
+    expect(readLibraryThreadCache(scope)).toBeUndefined();
+
+    // Late in-flight GET /api/v1/assistant/thread resolves afterwards -> MUST NOT repopulate storage!
+    inFlightGate.resolve();
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(readLibraryThreadCache(scope)).toBeUndefined();
+  });
+
+  it("never shows empty-thread suggestions while refreshing or after a failed refresh over an earlier empty response", async () => {
+    const refreshGate = deferred();
+    let mode: "empty" | "fail-refresh" | "recover" = "empty";
+    server.use(
+      http.get("*/api/v1/assistant/thread", async () => {
+        if (mode === "empty") return HttpResponse.json(emptyThread());
+        if (mode === "fail-refresh") {
+          await refreshGate.promise;
+          return new HttpResponse(null, { status: 503 });
+        }
+        return HttpResponse.json(emptyThread());
+      }),
+    );
+
+    renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    expect(await panel.findByText("What changed recently?")).toBeTruthy();
+
+    // Trigger refresh while held -> empty suggestions MUST hide and explicit loading state MUST show.
+    mode = "fail-refresh";
+    const refetchPromise = lastClient.invalidateQueries({
+      queryKey: libraryThreadQk,
+    });
+    expect(await panel.findByText("Loading conversation…")).toBeTruthy();
+    expect(panel.queryByText("What changed recently?")).toBeNull();
+
+    // Refresh fails -> error + Retry MUST show (NEVER empty suggestions!).
+    refreshGate.resolve();
+    await refetchPromise;
+    expect(await panel.findByRole("alert")).toBeTruthy();
+    expect(panel.queryByText("What changed recently?")).toBeNull();
+    expect(panel.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    // Retry succeeds with confirmed empty -> empty suggestions return cleanly.
+    mode = "recover";
+    fireEvent.click(panel.getByRole("button", { name: "Retry" }));
+    expect(await panel.findByText("What changed recently?")).toBeTruthy();
+    expect(panel.queryByRole("alert")).toBeNull();
   });
 });

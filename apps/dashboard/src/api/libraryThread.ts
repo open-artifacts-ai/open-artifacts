@@ -19,14 +19,18 @@ import { ApiClientError, api } from "./client";
 import {
   clearAllLibraryThreadCaches,
   clearLibraryThreadCache,
+  currentLibraryThreadCacheGeneration,
+  LIBRARY_THREAD_QK_PREFIX,
   type LibraryThreadCacheScope,
   libraryThreadCacheScope,
+  libraryThreadScopeQk,
   readLibraryThreadCache,
   writeLibraryThreadCache,
 } from "./libraryThreadCache";
 import { useFlag, useMePassiveQuery } from "./useFlag";
 
-export const libraryThreadQk = ["assistant", "thread"] as const;
+export const libraryThreadQk = LIBRARY_THREAD_QK_PREFIX;
+export { libraryThreadScopeQk };
 
 /** How often to read while a turn runs, and while an agent's reply is out. */
 export const THREAD_BUSY_MS = 1_000;
@@ -35,6 +39,9 @@ export const THREAD_PENDING_MS = 8_000;
 const THREAD_STALE_MS = 5_000;
 
 const lastScopeByClient = new WeakMap<QueryClient, string>();
+
+export const isThreadDeniedError = (err: unknown): boolean =>
+  err instanceof ApiClientError && [401, 403, 404].includes(err.status);
 
 export const threadBusy = (t: LibraryThread | undefined) =>
   t?.status === "delivered" ||
@@ -49,20 +56,35 @@ const getThread = (signal?: AbortSignal, before?: number) =>
   );
 
 async function fetchLibraryThread(
+  qc: QueryClient,
   scope: LibraryThreadCacheScope | null,
   signal?: AbortSignal,
 ): Promise<LibraryThread> {
+  const gen = currentLibraryThreadCacheGeneration();
+  const scopeKey = scope?.key ?? null;
+  const queryKey = libraryThreadScopeQk(scopeKey);
   try {
     const data = await getThread(signal);
-    writeLibraryThreadCache(scope, data);
+    const activeScope = lastScopeByClient.get(qc);
+    const stillCurrent =
+      gen === currentLibraryThreadCacheGeneration() &&
+      (activeScope === undefined ||
+        scopeKey === null ||
+        activeScope === scopeKey);
+    if (!stillCurrent) {
+      throw new DOMException("Stale thread fetch discarded", "AbortError");
+    }
+    writeLibraryThreadCache(scope, data, gen);
     return data;
   } catch (err) {
-    if (err instanceof ApiClientError) {
-      if (err.status === 401 || err.status === 403) {
-        clearAllLibraryThreadCaches();
-      } else if (err.status === 404) {
+    if (isThreadDeniedError(err)) {
+      if (err instanceof ApiClientError && err.status === 404) {
         clearLibraryThreadCache(scope);
+      } else {
+        clearAllLibraryThreadCaches();
       }
+      const entry = qc.getQueryCache().find({ queryKey, exact: true });
+      entry?.setState({ data: undefined, dataUpdatedAt: 0 });
     }
     throw err;
   }
@@ -79,6 +101,21 @@ function recordScope(qc: QueryClient, scope: LibraryThreadCacheScope | null) {
   lastScopeByClient.set(qc, scope.key);
 }
 
+/** Shared eligibility rule for persistent Library @Assistant thread reads. */
+export function useLibraryThreadEligible(active = true): boolean {
+  const hostedAiFlag = useFlag(HOSTED_AI_FLAG);
+  const threadFlag = useFlag(LIBRARY_THREAD_FLAG);
+  const me = useMePassiveQuery().data;
+  return (
+    active &&
+    hostedAiFlag &&
+    threadFlag &&
+    !isEmbed() &&
+    me?.canConnect === true &&
+    me.user.role !== "guest"
+  );
+}
+
 /**
  * #6023: prefetch the Library @Assistant conversation in the background as soon
  * as a signed-in member with `ai.library_thread` enters the Library or a folder,
@@ -87,30 +124,23 @@ function recordScope(qc: QueryClient, scope: LibraryThreadCacheScope | null) {
  */
 export function usePrefetchLibraryThread(active = true) {
   const qc = useQueryClient();
-  const hostedAiFlag = useFlag(HOSTED_AI_FLAG);
-  const threadFlag = useFlag(LIBRARY_THREAD_FLAG);
+  const eligible = useLibraryThreadEligible(active);
   const me = useMePassiveQuery().data;
   const scope = libraryThreadCacheScope(me);
   const scopeKey = scope?.key ?? null;
-  const eligible =
-    active &&
-    hostedAiFlag &&
-    threadFlag &&
-    !isEmbed() &&
-    me?.canConnect === true &&
-    me.user.role !== "guest";
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by stable scopeKey
   useEffect(() => {
     if (!eligible || !scope) return;
     if (isScopeSwitch(qc, scope)) {
       clearAllLibraryThreadCaches();
+      void qc.cancelQueries({ queryKey: libraryThreadQk });
       qc.removeQueries({ queryKey: libraryThreadQk });
     }
     recordScope(qc, scope);
     void qc.prefetchQuery({
-      queryKey: libraryThreadQk,
-      queryFn: ({ signal }) => fetchLibraryThread(scope, signal),
+      queryKey: libraryThreadScopeQk(scopeKey),
+      queryFn: ({ signal }) => fetchLibraryThread(qc, scope, signal),
       staleTime: THREAD_STALE_MS,
       retry: false,
     });
@@ -125,7 +155,7 @@ export function useLibraryThread(enabled = true) {
   const switched = isScopeSwitch(qc, scope);
 
   if (switched) {
-    // Purge storage synchronously so another account can never hydrate it.
+    // Purge storage synchronously so another account or workspace can never hydrate it.
     clearAllLibraryThreadCaches();
   }
 
@@ -134,25 +164,28 @@ export function useLibraryThread(enabled = true) {
     if (!scope) return;
     if (isScopeSwitch(qc, scope)) {
       clearAllLibraryThreadCaches();
+      void qc.cancelQueries({ queryKey: libraryThreadQk });
       qc.removeQueries({ queryKey: libraryThreadQk });
     }
     recordScope(qc, scope);
   }, [qc, scopeKey]);
 
   const query = useQuery<LibraryThread>({
-    queryKey: libraryThreadQk,
+    queryKey: libraryThreadScopeQk(scopeKey),
     enabled: enabled && !switched,
     retry: false,
     staleTime: THREAD_STALE_MS,
     placeholderData: (): LibraryThread | undefined =>
       enabled && !switched ? readLibraryThreadCache(scope) : undefined,
-    queryFn: ({ signal }) => fetchLibraryThread(scope, signal),
+    queryFn: ({ signal }) => fetchLibraryThread(qc, scope, signal),
     refetchInterval: (q) =>
-      threadBusy(q.state.data)
-        ? THREAD_BUSY_MS
-        : q.state.data?.pending.length
-          ? THREAD_PENDING_MS
-          : false,
+      isThreadDeniedError(q.state.error)
+        ? false
+        : threadBusy(q.state.data)
+          ? THREAD_BUSY_MS
+          : q.state.data?.pending.length
+            ? THREAD_PENDING_MS
+            : false,
   });
 
   if (switched) {
@@ -163,6 +196,13 @@ export function useLibraryThread(enabled = true) {
       isPending: true,
       isFetching: true,
       isError: false,
+    };
+  }
+  if (isThreadDeniedError(query.error)) {
+    return {
+      ...query,
+      data: undefined as LibraryThread | undefined,
+      isPlaceholderData: false,
     };
   }
   return query;

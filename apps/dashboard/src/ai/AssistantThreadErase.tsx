@@ -5,9 +5,15 @@ import { useEffect, useState } from "react";
 import {
   eraseThread,
   libraryThreadQk,
+  libraryThreadScopeQk,
   useLibraryThread,
+  useLibraryThreadEligible,
 } from "../api/libraryThread";
-import { clearAllLibraryThreadCaches } from "../api/libraryThreadCache";
+import {
+  clearAllLibraryThreadCaches,
+  libraryThreadCacheScope,
+} from "../api/libraryThreadCache";
+import { useMePassiveQuery } from "../api/useFlag";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import "./assistantThreadErase.css";
 
@@ -16,7 +22,10 @@ const TOAST_MS = 4_000;
 /** #5948 (7np4xorrZUzXG41W v1): the one place the conversation can be erased. */
 export function AssistantThreadErase() {
   const qc = useQueryClient();
-  const thread = useLibraryThread();
+  const me = useMePassiveQuery().data;
+  const scope = libraryThreadCacheScope(me);
+  const eligible = useLibraryThreadEligible();
+  const thread = useLibraryThread(eligible);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -35,9 +44,10 @@ export function AssistantThreadErase() {
     setFailed(false);
     try {
       await eraseThread();
+      await qc.cancelQueries({ queryKey: libraryThreadQk });
       clearAllLibraryThreadCaches();
       // Reconcile the cached thread immediately so navigating to Library starts empty.
-      qc.setQueryData<LibraryThread>(libraryThreadQk, {
+      qc.setQueryData<LibraryThread>(libraryThreadScopeQk(scope?.key ?? null), {
         status: "idle",
         entries: [],
         hasEarlier: false,

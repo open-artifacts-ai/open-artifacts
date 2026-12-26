@@ -1,13 +1,23 @@
 // #6023: compact, strictly scoped browser cache for the Library @Assistant
 // conversation so reloads paint immediately while refreshing in the background.
 // Never persists empty threads, never leaks across origins/installs/accounts,
-// and clears on erase, logout, account switch, or 401/403.
+// enforces strict UTF-8 byte & TTL bounds on both read and write, and clears
+// with a monotonic generation bump on erase, logout, account switch, or 401/403.
 import { type LibraryThread, LibraryThreadSchema } from "@oa/shared";
 
 const CACHE_PREFIX = "oa:library-thread:v1:";
-const MAX_CACHE_BYTES = 64 * 1024;
-const MAX_CACHED_ENTRIES = 30;
-const MAX_CACHE_AGE_MS = 24 * 60 * 60 * 1000;
+export const MAX_LIBRARY_THREAD_CACHE_BYTES = 64 * 1024;
+export const MAX_LIBRARY_THREAD_CACHED_ENTRIES = 30;
+export const MAX_LIBRARY_THREAD_CACHE_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Shared React Query key prefix for all scoped Library @Assistant thread queries. */
+export const LIBRARY_THREAD_QK_PREFIX = [
+  "assistant",
+  "library-thread",
+] as const;
+
+export const libraryThreadScopeQk = (scopeKey: string | null) =>
+  [...LIBRARY_THREAD_QK_PREFIX, scopeKey ?? "none"] as const;
 
 export type LibraryThreadCacheScope = {
   key: string;
@@ -29,6 +39,20 @@ type CacheEnvelope = {
   savedAt: number;
   thread: LibraryThread;
 };
+
+const utf8Encoder = new TextEncoder();
+export const utf8ByteLength = (text: string) => utf8Encoder.encode(text).length;
+
+let cacheGeneration = 0;
+
+export function currentLibraryThreadCacheGeneration(): number {
+  return cacheGeneration;
+}
+
+export function bumpLibraryThreadCacheGeneration(): number {
+  cacheGeneration += 1;
+  return cacheGeneration;
+}
 
 function getStorage(): Storage | null {
   if (typeof window === "undefined") return null;
@@ -67,31 +91,38 @@ function purgeOtherScopes(storage: Storage, keepKey: string) {
   }
 }
 
-function compactThread(thread: LibraryThread): CacheEnvelope | null {
+function compactThread(thread: LibraryThread): string | null {
   const trimmedEntries =
-    thread.entries.length > MAX_CACHED_ENTRIES
-      ? thread.entries.slice(-MAX_CACHED_ENTRIES)
+    thread.entries.length > MAX_LIBRARY_THREAD_CACHED_ENTRIES
+      ? thread.entries.slice(-MAX_LIBRARY_THREAD_CACHED_ENTRIES)
       : thread.entries;
   const base: LibraryThread = {
     ...thread,
     entries: trimmedEntries,
-    hasEarlier: thread.hasEarlier || thread.entries.length > MAX_CACHED_ENTRIES,
+    hasEarlier:
+      thread.hasEarlier ||
+      thread.entries.length > MAX_LIBRARY_THREAD_CACHED_ENTRIES,
   };
-  const wrap = (t: LibraryThread): CacheEnvelope => ({
-    v: 1,
-    savedAt: Date.now(),
-    thread: t,
-  });
+  const serialize = (t: LibraryThread): string =>
+    JSON.stringify({
+      v: 1,
+      savedAt: Date.now(),
+      thread: t,
+    } satisfies CacheEnvelope);
 
-  let candidate = wrap(base);
-  if (JSON.stringify(candidate).length <= MAX_CACHE_BYTES) return candidate;
+  let serialized = serialize(base);
+  if (utf8ByteLength(serialized) <= MAX_LIBRARY_THREAD_CACHE_BYTES) {
+    return serialized;
+  }
 
   // Drop a large unsaved draft first; the background fetch restores it cleanly.
   let withoutDraft: LibraryThread = { ...base, draft: null };
-  candidate = wrap(withoutDraft);
-  if (JSON.stringify(candidate).length <= MAX_CACHE_BYTES) return candidate;
+  serialized = serialize(withoutDraft);
+  if (utf8ByteLength(serialized) <= MAX_LIBRARY_THREAD_CACHE_BYTES) {
+    return withoutDraft.entries.length > 0 ? serialized : null;
+  }
 
-  // Trim oldest entries until the serialized envelope fits within the budget.
+  // Trim oldest entries until the UTF-8 envelope fits within the strict byte budget.
   let entries = [...withoutDraft.entries];
   while (entries.length > 0) {
     entries = entries.slice(Math.max(1, Math.floor(entries.length / 2)));
@@ -100,9 +131,9 @@ function compactThread(thread: LibraryThread): CacheEnvelope | null {
       entries,
       hasEarlier: true,
     };
-    candidate = wrap(withoutDraft);
-    if (JSON.stringify(candidate).length <= MAX_CACHE_BYTES) {
-      return entries.length > 0 ? candidate : null;
+    serialized = serialize(withoutDraft);
+    if (utf8ByteLength(serialized) <= MAX_LIBRARY_THREAD_CACHE_BYTES) {
+      return entries.length > 0 ? serialized : null;
     }
   }
   return null;
@@ -122,12 +153,23 @@ export function readLibraryThreadCache(
     return undefined;
   }
   if (!raw) return undefined;
+  if (utf8ByteLength(raw) > MAX_LIBRARY_THREAD_CACHE_BYTES) {
+    try {
+      storage.removeItem(scope.key);
+    } catch {
+      // Ignore storage errors.
+    }
+    return undefined;
+  }
   try {
     const parsed = JSON.parse(raw) as Partial<CacheEnvelope>;
+    const now = Date.now();
     if (
       parsed.v !== 1 ||
       typeof parsed.savedAt !== "number" ||
-      Date.now() - parsed.savedAt > MAX_CACHE_AGE_MS
+      !Number.isFinite(parsed.savedAt) ||
+      parsed.savedAt > now ||
+      now - parsed.savedAt > MAX_LIBRARY_THREAD_CACHE_AGE_MS
     ) {
       storage.removeItem(scope.key);
       return undefined;
@@ -138,7 +180,11 @@ export function readLibraryThreadCache(
       return undefined;
     }
     const thread = checked.data;
-    if (thread.empty || (thread.entries.length === 0 && !thread.draft)) {
+    if (
+      thread.empty ||
+      thread.entries.length > MAX_LIBRARY_THREAD_CACHED_ENTRIES ||
+      (thread.entries.length === 0 && !thread.draft)
+    ) {
       storage.removeItem(scope.key);
       return undefined;
     }
@@ -156,8 +202,15 @@ export function readLibraryThreadCache(
 export function writeLibraryThreadCache(
   scope: LibraryThreadCacheScope | null,
   thread: LibraryThread,
+  expectedGeneration?: number,
 ): void {
   if (!scope) return;
+  if (
+    expectedGeneration !== undefined &&
+    expectedGeneration !== cacheGeneration
+  ) {
+    return;
+  }
   const storage = getStorage();
   if (!storage) return;
   purgeOtherScopes(storage, scope.key);
@@ -169,13 +222,16 @@ export function writeLibraryThreadCache(
     }
     return;
   }
-  const envelope = compactThread(thread);
+  const serialized = compactThread(thread);
   try {
-    if (!envelope) {
+    if (
+      !serialized ||
+      utf8ByteLength(serialized) > MAX_LIBRARY_THREAD_CACHE_BYTES
+    ) {
       storage.removeItem(scope.key);
       return;
     }
-    storage.setItem(scope.key, JSON.stringify(envelope));
+    storage.setItem(scope.key, serialized);
   } catch {
     // Private browsing or quota exceeded: drop any stale copy silently.
     try {
@@ -189,6 +245,7 @@ export function writeLibraryThreadCache(
 export function clearLibraryThreadCache(
   scope: LibraryThreadCacheScope | null,
 ): void {
+  bumpLibraryThreadCacheGeneration();
   if (!scope) return;
   const storage = getStorage();
   if (!storage) return;
@@ -200,6 +257,7 @@ export function clearLibraryThreadCache(
 }
 
 export function clearAllLibraryThreadCaches(): void {
+  bumpLibraryThreadCacheGeneration();
   const storage = getStorage();
   if (!storage) return;
   try {
