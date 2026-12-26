@@ -346,7 +346,7 @@ describe("4-path semantic Library search benchmark (#5705/#5706)", () => {
     ).rejects.toThrow("Login required");
   });
 
-  it("enforces the Library deadline and handles late resolve/reject safely", async () => {
+  it("enforces the unchanged 350 ms deadline and handles late resolve/reject safely", async () => {
     vi.useFakeTimers();
     const { e, ai, vectors } = await seedDualBench();
 

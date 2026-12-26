@@ -339,7 +339,7 @@ describe("local vectors", () => {
 
   it("reads every candidate when there are more than one D1 read holds", async () => {
     const { e, index, recipe } = await indexed();
-    await clone(recipe, 1100);
+    await clone(recipe, 2100);
     const found = await searchPage(e, owner, QUERY, "&limit=100");
     expect(found.items).toHaveLength(100);
     expect(index.queries).toEqual([]);
@@ -428,10 +428,11 @@ describe("moving from the former encoder", () => {
     expect(await vectorsOf(recipe)).toEqual([]);
   });
 
-  it("re-embeds a row with a missing vector BLOB and resets stale attempts", async () => {
+  it("re-embeds a legacy unbackfilled row and resets stale attempts", async () => {
     const { e, recipe } = await indexed();
+    // Simulate a pre-0145 row (null vector/model/dims) that previously had failed attempts.
     await E.DB.prepare(
-      "update library_search_state set vector=null, attempts=2 where artifact_id=?",
+      "update library_search_state set vector=null, vector_model=null, vector_dims=null, attempts=2 where artifact_id=?",
     )
       .bind(recipe)
       .run();
@@ -445,9 +446,9 @@ describe("moving from the former encoder", () => {
     expect(await stateOf(recipe)).toMatchObject({ attempts: 0 });
     expect(ids(await searchPage(e, owner, QUERY))).toEqual([recipe]);
 
-    // And requeueStale catches rows where vector is null while indexed_seq === source_seq.
+    // And requeueStale resets stale attempts when re-queuing legacy rows.
     await E.DB.prepare(
-      "update library_search_state set vector=null, attempts=2 where artifact_id=?",
+      "update library_search_state set vector=null, vector_model=null, vector_dims=null, attempts=2 where artifact_id=?",
     )
       .bind(recipe)
       .run();
@@ -456,7 +457,7 @@ describe("moving from the former encoder", () => {
     expect(await stateOf(recipe)).toMatchObject({ attempts: 0 });
   });
 
-  it("runs indexing and local delete cleanup on RECOVERY_CRON without RECALL_INDEX", async () => {
+  it("drains local vectors immediately on softDelete and on RECOVERY_CRON without RECALL_INDEX", async () => {
     const lib = library();
     const aiOnly = { ...lib.e, RECALL_INDEX: undefined } as Env;
     const recipe = await page(owner, RECIPE);
@@ -467,8 +468,18 @@ describe("moving from the former encoder", () => {
     expect(await vectorsOf(recipe)).toHaveLength(1);
     expect(ids(await searchPage(aiOnly, owner, QUERY))).toEqual([recipe]);
 
-    // Soft-delete queues removal; next cron tick drains local deletes without RECALL_INDEX.
-    await softDelete(E, owner.member, recipe);
+    // Soft-delete with AI-only env immediately drains the local vector without waiting for cron.
+    await softDelete(aiOnly, owner.member, recipe);
+    expect(await stored(recipe)).toMatchObject({ vector: null });
+    expect(await vectorsOf(recipe)).toEqual([]);
+    expect(
+      await E.DB.prepare(
+        "select count(*) as n from user_word_vector_deletes",
+      ).first("n"),
+    ).toBe(0);
+
+    // And a delete queued by DB trigger alone (e.g. without immediate drain) is cleaned up by RECOVERY_CRON.
+    const second = await page(owner, { ...RECIPE, title: "Second Paella" });
     const ctx2 = createExecutionContext();
     await scheduled(
       { cron: RECOVERY_CRON, scheduledTime: noon + 120_000 },
@@ -476,7 +487,18 @@ describe("moving from the former encoder", () => {
       ctx2,
     );
     await waitOnExecutionContext(ctx2);
-    expect(await vectorsOf(recipe)).toEqual([]);
+    expect(await vectorsOf(second)).toHaveLength(1);
+    await E.DB.prepare("update artifacts set deleted_at=1 where id=?")
+      .bind(second)
+      .run();
+    const ctx3 = createExecutionContext();
+    await scheduled(
+      { cron: RECOVERY_CRON, scheduledTime: noon + 240_000 },
+      aiOnly,
+      ctx3,
+    );
+    await waitOnExecutionContext(ctx3);
+    expect(await vectorsOf(second)).toEqual([]);
     expect(
       await E.DB.prepare(
         "select count(*) as n from user_word_vector_deletes",

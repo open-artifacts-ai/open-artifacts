@@ -529,7 +529,7 @@ async function requeueStale(env: Env): Promise<boolean> {
   const { results } = await env.DB.prepare(
     `select s.active_id as id from library_search_state s
       where s.active_id is not null and ${KEPT("s.active_id")}
-        and (s.vector is null or s.vector_model is not ?1 or s.vector_dims is not ?2)
+        and (s.vector_model is not ?1 or s.vector_dims is not ?2)
       limit ${CHANGED_PAGES}`,
   )
     .bind(LIBRARY_MODEL, LIBRARY_DIMENSIONS)

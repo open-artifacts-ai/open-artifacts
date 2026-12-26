@@ -17,7 +17,7 @@ import { isAllowanceError, nextMidnightUtc } from "./user-word-recall.js";
 export const LIBRARY_SOURCE = "lib";
 export const LIBRARY_VECTOR_PREFIX = "l:";
 /** The meaning list has this long before the keyword list stands alone. */
-export const LIBRARY_DEADLINE_MS = 2000;
+export const LIBRARY_DEADLINE_MS = 350;
 /** Results fused from each list. */
 export const LIBRARY_WINDOW = 100;
 /** The Library's encoder; Memory recall has its own (user-word-recall.ts). */

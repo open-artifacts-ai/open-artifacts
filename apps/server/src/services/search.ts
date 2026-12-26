@@ -867,7 +867,7 @@ export async function search(
       snippet: pickSnippet(
         r.sb ?? "",
         r.sd || (m ? (r.a.description ?? "") : ""),
-        r.st || (m ? r.a.title : ""),
+        r.st ?? "",
       ),
       ...(kind ? { matchKind: kind } : {}),
     };

@@ -89,7 +89,7 @@ type Candidate = {
 };
 
 /** How many candidates one D1 read brings to the Worker. */
-const CANDIDATE_PAGE = 1000;
+const CANDIDATE_PAGE = 2000;
 
 /**
  * Pages with a vector of this encoder that matchedPagesSql would serve, on

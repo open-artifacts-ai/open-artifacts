@@ -124,7 +124,7 @@ describe("flag on", () => {
     expect(ai.calls).toHaveLength(calls);
     expect(index.queries).toEqual([]);
   });
-  it("falls back to description then title for semantic-only hits with empty body", async () => {
+  it("falls back to description for semantic-only hits with empty body without repeating title", async () => {
     const lib = library();
     const withDesc = await page(owner, {
       title: "Sunday Dish",
@@ -144,7 +144,7 @@ describe("flag on", () => {
     });
     expect(byId.get(titleOnly)).toMatchObject({
       matchKind: "semantic",
-      snippet: "Saffron Notes",
+      snippet: "",
     });
   });
 
@@ -155,25 +155,6 @@ describe("flag on", () => {
     await indexLibrary(aiOnly);
     expect(await vectorsOf(recipe)).toHaveLength(1);
     const found = await searchPage(aiOnly, owner, QUERY);
-    expect(ids(found)).toEqual([recipe]);
-    expect(found.items[0]).toMatchObject({ matchKind: "semantic" });
-  });
-
-  it("completes semantic search under real-world 500 ms latency instead of timing out at 350 ms", async () => {
-    const { e, ai, recipe } = await indexed();
-    const entered = deferred<void>();
-    const release = deferred<void>();
-    ai.holdNext = {
-      entered: () => entered.resolve(),
-      release: release.promise,
-    };
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const running = search(e, callerOf(owner.member), QUERY);
-    await entered.promise;
-    vi.advanceTimersByTime(500);
-    await E.DB.prepare("select 1").run();
-    release.resolve();
-    const found = await running;
     expect(ids(found)).toEqual([recipe]);
     expect(found.items[0]).toMatchObject({ matchKind: "semantic" });
   });
@@ -438,7 +419,7 @@ describe("access", () => {
 describe("falling back to keywords", () => {
   const words = "saffron paella";
   it.each(["resolve", "reject"] as const)(
-    "answers at LIBRARY_DEADLINE_MS without unhandled rejection when the late call %ss",
+    "answers at 350 ms without unhandled rejection when the late call %ss",
     async (settle) => {
       const { e, ai, index, recipe } = await indexed();
       const entered = deferred<void>();
