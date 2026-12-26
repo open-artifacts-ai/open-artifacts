@@ -279,6 +279,7 @@ export function LibraryThreadAssistant({
   const [q, setQ] = useState("");
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
   const [stopping, setStopping] = useState(false);
+  const [retryInFlight, setRetryInFlight] = useState(false);
   const [autoStoppingCount, setAutoStoppingCount] = useState(0);
   const [discarding, setDiscarding] = useState(false);
   const [creating, setCreating] = useState<LibraryDraftFormat | null>(null);
@@ -339,6 +340,7 @@ export function LibraryThreadAssistant({
   const sendControllers = useRef(new Map<number, AbortController>());
   const sendAbortReasons = useRef(new Map<number, "stop" | "timeout">());
   const sendTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const retryInFlightRef = useRef(false);
   const stopPromiseRef = useRef<Promise<void> | null>(null);
   const allEntriesRef = useRef<LibraryThreadEntry[]>([]);
   const hadRetainedRef = useRef(false);
@@ -455,10 +457,17 @@ export function LibraryThreadAssistant({
   const send = async (
     text: string,
     extra?: Partial<LibraryThreadSend>,
-    opts: { fromComposer?: boolean; retryKey?: number } = {},
+    opts: { fromComposer?: boolean; retryKey?: number; isRetry?: boolean } = {},
   ): Promise<void> => {
     const prompt = text.trim();
     if (!prompt || blocked) return;
+    if (opts.isRetry) {
+      if (retryInFlightRef.current || stopping || stopPromiseRef.current) {
+        return;
+      }
+      retryInFlightRef.current = true;
+      setRetryInFlight(true);
+    }
     const fromComposer = opts.fromComposer ?? false;
     const key = nextKey.current++;
     const to =
@@ -633,6 +642,10 @@ export function LibraryThreadAssistant({
         setFailedNotice(key);
       }
     } finally {
+      if (opts.isRetry) {
+        retryInFlightRef.current = false;
+        setRetryInFlight(false);
+      }
       spent();
     }
   };
@@ -1588,7 +1601,7 @@ export function LibraryThreadAssistant({
       !(fallbackStalled && !stalledEntryId) &&
       (e.status === "stopped" ||
         (stopping && (e === running || e.status === "queued")));
-    const lastStopped = stopped && isLast;
+    const lastStopped = stopped && isLast && !busy;
     const sentShownOnReply =
       !!e.sentTo?.length &&
       all.some((r) => r.role === "assistant" && r.replyTo === e.seq);
@@ -1650,7 +1663,7 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
-              disabled={stopping || isAutoStopping}
+              disabled={busy || retryInFlight || stopping || isAutoStopping}
               onClick={() => {
                 setStalledEntryId(null);
                 void send(
@@ -1658,6 +1671,7 @@ export function LibraryThreadAssistant({
                   sentContext.current.has(e.id)
                     ? { context: sentContext.current.get(e.id) }
                     : undefined,
+                  { isRetry: true },
                 );
               }}
             >
@@ -1686,13 +1700,14 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
-              disabled={stopping || isAutoStopping}
+              disabled={busy || retryInFlight || stopping || isAutoStopping}
               onClick={() =>
                 void send(
                   e.body,
                   sentContext.current.has(e.id)
                     ? { context: sentContext.current.get(e.id) }
                     : undefined,
+                  { isRetry: true },
                 )
               }
             >
@@ -1710,13 +1725,14 @@ export function LibraryThreadAssistant({
               <button
                 type="button"
                 className="oa-lib-btn oa-lib-push"
-                disabled={stopping || isAutoStopping}
+                disabled={busy || retryInFlight || stopping || isAutoStopping}
                 onClick={() =>
                   void send(
                     e.body,
                     sentContext.current.has(e.id)
                       ? { context: sentContext.current.get(e.id) }
                       : undefined,
+                    { isRetry: true },
                   )
                 }
               >
@@ -1938,7 +1954,11 @@ export function LibraryThreadAssistant({
                           type="button"
                           className="oa-lib-btn oa-lib-push"
                           disabled={
-                            !!m.reconciling || stopping || isAutoStopping
+                            !!m.reconciling ||
+                            busy ||
+                            retryInFlight ||
+                            stopping ||
+                            isAutoStopping
                           }
                           onClick={() =>
                             void send(
@@ -1947,7 +1967,7 @@ export function LibraryThreadAssistant({
                                 ...m.extra,
                                 ...(m.to ? { to: { name: m.to } } : {}),
                               },
-                              { retryKey: m.key },
+                              { retryKey: m.key, isRetry: true },
                             )
                           }
                         >
@@ -1970,7 +1990,10 @@ export function LibraryThreadAssistant({
                           type="button"
                           className="oa-lib-btn oa-lib-push"
                           disabled={
-                            !!m.reconciling || stopping || isAutoStopping
+                            !!m.reconciling ||
+                            retryInFlight ||
+                            stopping ||
+                            isAutoStopping
                           }
                           onClick={() =>
                             void send(
@@ -1979,7 +2002,7 @@ export function LibraryThreadAssistant({
                                 ...m.extra,
                                 ...(m.to ? { to: { name: m.to } } : {}),
                               },
-                              { retryKey: m.key },
+                              { retryKey: m.key, isRetry: true },
                             )
                           }
                         >
@@ -2025,7 +2048,9 @@ export function LibraryThreadAssistant({
                   <button
                     type="button"
                     className="oa-lib-btn oa-lib-push"
-                    disabled={stopping || isAutoStopping}
+                    disabled={
+                      busy || retryInFlight || stopping || isAutoStopping
+                    }
                     onClick={() => {
                       setFallbackStalled(false);
                       if (lastAsked) {
@@ -2034,6 +2059,7 @@ export function LibraryThreadAssistant({
                           sentContext.current.has(lastAsked.id)
                             ? { context: sentContext.current.get(lastAsked.id) }
                             : undefined,
+                          { isRetry: true },
                         );
                       } else {
                         void query.refetch();

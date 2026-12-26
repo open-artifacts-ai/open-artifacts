@@ -1326,6 +1326,7 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
       ],
     });
     const stopGate = deferred();
+    const retryGate = deferred();
     let sendCalls = 0;
     let stopCalls = 0;
     let current: LibraryThread = emptyThread();
@@ -1356,6 +1357,7 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
           await gate.promise;
           return new HttpResponse(null, { status: 499 });
         }
+        await retryGate.promise;
         current = {
           status: "answered",
           entries: [
@@ -1460,7 +1462,18 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
     }) as HTMLButtonElement;
     expect(tryAgainReady.disabled).toBe(false);
 
+    // Rapid double-click on Try again while Retry POST is held pending MUST dispatch 0 extra POSTs
+    // and hide Try again immediately while busy!
     fireEvent.click(tryAgainReady);
+    fireEvent.click(tryAgainReady);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sendCalls).toBe(2);
+    expect(panel.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+
+    retryGate.resolve();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -1478,6 +1491,7 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
         "Date",
       ],
     });
+    const retryGate = deferred();
     let stopCalls = 0;
     let sendCalls = 0;
     // Working status with NO visible working/delivered/queued user entry -> __fallback__ busy!
@@ -1514,16 +1528,20 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
       http.get("*/api/v1/assistant/thread", () => HttpResponse.json(current)),
       http.post("*/api/v1/assistant/thread/stop", () => {
         stopCalls += 1;
-        // Server stops and threadBusy becomes false!
+        // Server stops and marks the visible user row stopped too -> Try again MUST NOT reappear during Retry!
         current = {
           ...current,
           status: "stopped",
           steps: [],
+          entries: current.entries.map((e) =>
+            e.role === "user" ? { ...e, status: "stopped" } : e,
+          ),
         };
         return HttpResponse.json({ stopped: true });
       }),
-      http.post("*/api/v1/assistant/thread/messages", () => {
+      http.post("*/api/v1/assistant/thread/messages", async () => {
         sendCalls += 1;
+        await retryGate.promise;
         current = {
           ...current,
           status: "answered",
@@ -1576,8 +1594,19 @@ describe("LibraryThreadAssistant pending/working indicator & stuck/timeout escap
     }) as HTMLButtonElement;
     expect(retryBtn.disabled).toBe(false);
 
-    // Clicking Retry resends the last user message and clears the alert cleanly on answer.
+    // Rapid double-click on fallback Retry while POST is pending sends 0 extra POSTs
+    // and MUST NOT reveal a stopped "Try again" button while busy!
     fireEvent.click(retryBtn);
+    fireEvent.click(retryBtn);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sendCalls).toBe(1);
+    expect(panel.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(panel.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(panel.getByRole("status").textContent).toContain("Working on it…");
+
+    retryGate.resolve();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
