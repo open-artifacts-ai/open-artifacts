@@ -247,7 +247,7 @@ for (const vp of SHORT_VIEWPORTS) {
 test.describe("desktop 1280x800 border & height parity", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("preserves the masked ::after border with zero height growth", async ({
+  test("preserves the masked ::after border with zero height growth and 16px top on tall drafts", async ({
     page,
   }) => {
     await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=answered`);
@@ -255,8 +255,74 @@ test.describe("desktop 1280x800 border & height parity", () => {
     expect(m.panel.afterContent).toBe('""');
     expect(m.panel.overflow).toBe("visible");
     expect(Math.round(m.panel.height)).toBe(702);
+
+    await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=draft`);
+    const tall = await measureLayout(page);
+    expect(Math.round(tall.panel.top)).toBe(16);
+    expect(tall.panel.overflow).toBe("visible");
   });
 });
+
+for (const height of [290, 320] as const) {
+  test.describe(`short draft with 5 page chips at 1280x${height}`, () => {
+    test.use({ viewport: { width: 1280, height } });
+
+    test("hides .oa-lib-next, keeps chips on a single scrolling row, and keeps composer inside panel", async ({
+      page,
+    }) => {
+      await page.goto(`/?${FLAG_ON}&hosted=solo&thread=draft`);
+      await page.getByRole("button", { name: "Select", exact: true }).click();
+      const boxes = page.locator(
+        'input[type="checkbox"][aria-label^="Select "]',
+      );
+      await expect(boxes.nth(4)).toBeVisible();
+      for (let i = 0; i < 5; i++) {
+        await boxes.nth(i).check();
+      }
+      await pill(page).click();
+      const panel = dialog(page);
+      await expect(panel).toBeVisible();
+      await settleAnimations(page);
+
+      // .oa-lib-next is hidden <= 360px so the composer stays inside the panel.
+      await expect(panel.locator(".oa-lib-next")).toBeHidden();
+      await expect(panel.locator(".oa-lib-chip")).toHaveCount(5);
+
+      const chipsInfo = await panel.locator(".oa-lib-chips").evaluate((el) => {
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        const chipTops = [...el.querySelectorAll(".oa-lib-chip")].map((c) =>
+          Math.round(c.getBoundingClientRect().top),
+        );
+        return {
+          flexWrap: s.flexWrap,
+          overflowX: s.overflowX,
+          height: r.height,
+          singleRow: new Set(chipTops).size === 1,
+        };
+      });
+      expect(chipsInfo.flexWrap).toBe("nowrap");
+      expect(chipsInfo.overflowX).toBe("auto");
+      expect(chipsInfo.singleRow).toBe(true);
+      expect(chipsInfo.height).toBeLessThanOrEqual(30);
+
+      const m = await measureLayout(page);
+      expect(m.panel.top).toBeGreaterThanOrEqual(0);
+      expect(m.panel.bottom).toBeLessThanOrEqual(height + 0.5);
+      expect(m.panel.overflow).toBe("visible");
+      expect(m.panel.scrollTop).toBe(0);
+      expect(m.compose.bottom).toBeLessThanOrEqual(m.panel.bottom + 0.5);
+      expect(m.send.bottom).toBeLessThanOrEqual(m.panel.bottom + 0.5);
+      await expect(panel.locator("header")).toBeInViewport({ ratio: 1 });
+      await expect(panel.getByLabel("Message @Assistant")).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(panel.getByRole("button", { name: /^Send/ })).toBeInViewport(
+        { ratio: 1 },
+      );
+    });
+  });
+}
 
 test.describe("hosted model picker at 1280x600", () => {
   test.use({ viewport: { width: 1280, height: 600 } });

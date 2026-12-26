@@ -312,3 +312,16 @@
 .oa-lib-open > .oa-lib-dot {
   flex: none;
 }
+@media (max-height: 360px) {
+  .oa-lib-next {
+    display: none;
+  }
+  .oa-lib-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .oa-lib-chip {
+    flex: none;
+  }
+}
