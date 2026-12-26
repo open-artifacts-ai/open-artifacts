@@ -15,11 +15,10 @@ use crate::webview::{
 };
 
 use super::{
-    BRIDGE_CHANNEL_NAME, FindInPageResult, NativeWebViewBackend, NavigationDelegateOutcome,
-    NewWindowDelegateOutcome, PlatformWebViewCapabilities, ResponseCspObservation,
-    ScriptMessageEvent, WebViewAttachConfig, WebViewAttachment, WebViewLifecycleEvent,
-    WebViewPlatformError, WebViewPolicyEngine, WebViewPolicySnapshot, theme_sync_eval_js,
-    workspace_bridge_bootstrap_js,
+    FindInPageResult, NativeWebViewBackend, NavigationDelegateOutcome, NewWindowDelegateOutcome,
+    PlatformWebViewCapabilities, ResponseCspObservation, ScriptMessageEvent, WebViewAttachConfig,
+    WebViewAttachment, WebViewLifecycleEvent, WebViewPlatformError, WebViewPolicyEngine,
+    WebViewPolicySnapshot, theme_sync_eval_js,
 };
 
 #[derive(Default)]
@@ -80,20 +79,20 @@ impl HeadlessWebViewBackend {
             .map_or(&[], Vec::as_slice)
     }
 
-    pub fn cleared_partitions(&self) -> &[String] {
-        &self.cleared_partitions
-    }
-
     pub fn set_mock_document_text(&mut self, text: impl Into<String>) {
         self.mock_document_text = text.into();
-    }
-
-    pub fn evaluated_scripts(&self) -> &[String] {
-        &self.evaluated_scripts
     }
 }
 
 impl NativeWebViewBackend for HeadlessWebViewBackend {
+    fn evaluated_scripts(&self) -> &[String] {
+        &self.evaluated_scripts
+    }
+
+    fn cleared_partitions(&self) -> &[String] {
+        &self.cleared_partitions
+    }
+
     fn driver(&self) -> PlatformWebViewDriver {
         PlatformWebViewDriver::Headless
     }
@@ -113,18 +112,14 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
         slot: &NativeView,
         config: &WebViewAttachConfig,
     ) -> Result<WebViewAttachment, WebViewPlatformError> {
-        let policy = WebViewPolicyEngine::new(
-            &config.instance_origin,
-            &config.initial_url,
-            config.allow_dev_http,
-        )?;
-        let bootstrap = workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?;
+        let policy = WebViewPolicyEngine::for_config(config)?;
+        let bootstrap = config.bootstrap_js()?;
         let view_id = slot.id().get();
         self.attached_view_id = Some(view_id);
         self.storage = Some(config.storage.clone());
         self.policy = Some(policy);
         self.visible = true;
-        self.bridge_bootstrap_script = Some(bootstrap);
+        self.bridge_bootstrap_script = Some(bootstrap).filter(|js| !js.is_empty());
         self.navigation_log.push(config.initial_url.clone());
         self.lifecycle.push(WebViewLifecycleEvent::Attached {
             driver: PlatformWebViewDriver::Headless,
@@ -137,7 +132,7 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
             native_view_id: view_id,
             storage_partition: config.storage.partition_id.clone(),
             storage_uuid: config.storage.uuid_hyphenated(),
-            bridge_script_installed: true,
+            bridge_script_installed: !config.pinned_document,
             live_surface_bound: false,
         })
     }

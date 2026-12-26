@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -13,11 +13,18 @@ use rune::{Env, Runtime, Tx};
 use serde_json::{Value, json};
 
 use crate::credentials::SessionSecret;
-use crate::folder_sync::{FolderSyncEngine, SyncState, UploadError};
+use crate::folder_sync::{
+    ChangeSet, FolderRecord, FolderSyncEngine, FolderUploader, SyncState, UploadBatch, UploadError,
+};
+use crate::origins::NavigationDecision;
 use crate::state::{AppState, DeferredAction, DesktopScreen, SettingsSection};
 use crate::sync_transport::{FolderDone, FolderJob, FolderWorker, HttpsFolderUploader};
+use crate::webview::PartitionStorageSpec;
 use crate::webview_platform::headless::HeadlessWebViewBackend;
-use crate::webview_platform::{WebViewHostCoordinator, workspace_bridge_bootstrap_js};
+use crate::webview_platform::{
+    NativeWebViewBackend, WebViewAttachConfig, WebViewHostCoordinator,
+    workspace_bridge_bootstrap_js,
+};
 
 struct TempDir(PathBuf);
 
@@ -515,8 +522,8 @@ fn quit_defers_until_the_scan_lands() {
 #[test]
 fn shim_exposes_a_frozen_desktop_bridge_the_dashboard_can_use() {
     let js = workspace_bridge_bootstrap_js("oaDesktopBridge").unwrap();
-    assert!(js.contains("Object.defineProperty(window,'oaDesktop'"));
-    assert!(js.contains("Object.freeze(desktop)"));
+    assert!(js.contains("define(window,'oaDesktop'"));
+    assert!(js.contains("freeze(desktop)"));
     for member in [
         "isDesktop",
         "themePreference",
@@ -702,4 +709,213 @@ fn presenter_accepts_the_url_the_dashboard_sends() {
     let sent = format!("{page}/v/1/presenter#session=4IIChNjJO5eEczlwG1wB1Q");
     let spec = crate::webview::PresenterWindowSpec::new(page, &sent, "http://localhost:8951", true);
     assert_eq!(spec.unwrap().url(), sent);
+}
+
+#[test]
+fn ids_that_are_not_ids_never_reach_a_path() {
+    let server = Server::start(healthy);
+    let tmp = TempDir::new();
+    let data = tmp.sub("data");
+    let root = tmp.sub("Notes");
+    write(&root, "a.md", "# A");
+    let mut engine = FolderSyncEngine::open(&data);
+    let id = engine.add_folder(&root, &server.origin, "Notes").unwrap();
+    sync(&mut engine, &id, 1).unwrap();
+
+    // A tampered registry is refused whole.
+    let registry = data.join(crate::folder_sync::REGISTRY_FILE_NAME);
+    let good = fs::read_to_string(&registry).unwrap();
+    for (from, to) in [("art", "../../me"), ("fold1", "a/b")] {
+        let start = good.find(&format!("\"{from}")).unwrap() + 1;
+        let end = start + good[start..].find('"').unwrap();
+        let bad = format!("{}{to}{}", &good[..start], &good[end..]);
+        fs::write(&registry, bad).unwrap();
+        let reopened = FolderSyncEngine::open(&data);
+        assert!(reopened.load_error().is_some(), "{to}");
+        assert!(!reopened.contains(&id));
+    }
+
+    // A reserved upload may not choose a path either.
+    let server = Server::start(|r| {
+        if r.path == "/api/v1/uploads" {
+            (
+                201,
+                r#"{"uploadId":"u","artifactId":"../x","url":"{origin}/api/v1/uploads/u"}"#.into(),
+            )
+        } else {
+            healthy(r)
+        }
+    });
+    let tmp = TempDir::new();
+    let (mut engine, id, root) = folder(&tmp, &server.origin);
+    fs::write(root.join("p.pdf"), b"%PDF").unwrap();
+    engine.rescan(&id);
+    assert!(sync(&mut engine, &id, 2).is_err());
+    assert_eq!(engine.status(&id).unwrap().pending_changes, 1);
+}
+
+#[test]
+fn a_doc_that_grew_past_the_cap_after_the_scan_is_not_sent() {
+    let server = Server::start(healthy);
+    let tmp = TempDir::new();
+    let (mut engine, id, root) = folder(&tmp, &server.origin);
+    let job = engine.begin_sync(&id, token()).unwrap();
+    let grow = GrowThenUpload(root.join("a.md"));
+    let done = job.run(&grow);
+    assert!(engine.finish_sync(done, 1).is_err());
+    assert!(server.lines().is_empty(), "{:?}", server.lines());
+}
+
+/// Grows the file between the scan and the real upload.
+struct GrowThenUpload(PathBuf);
+
+impl FolderUploader for GrowThenUpload {
+    fn upload(
+        &self,
+        folder: &FolderRecord,
+        changes: &ChangeSet,
+        batch: &mut UploadBatch,
+    ) -> Result<(), UploadError> {
+        fs::write(&self.0, vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
+        uploader().upload(folder, changes, batch)
+    }
+}
+
+#[test]
+fn quitting_or_stopping_the_worker_cancels_uploads() {
+    let server = Server::start(healthy);
+    let tmp = TempDir::new();
+    let (mut engine, id, _) = folder(&tmp, &server.origin);
+    let job = engine.begin_sync(&id, token()).unwrap();
+    engine.cancel_all_uploads();
+    let done = job.run(&uploader());
+    assert!(server.lines().is_empty());
+    let _ = engine.finish_sync(done, 1);
+
+    let mut job = engine.begin_sync(&id, token()).unwrap();
+    job.stop_with(Arc::new(AtomicBool::new(true)));
+    let _ = engine.finish_sync(job.run(&uploader()), 2);
+    assert!(server.lines().is_empty());
+}
+
+#[test]
+fn the_presenter_webview_has_no_bridge_and_cannot_leave_its_page() {
+    let origin = "https://hq.open-artifacts.app";
+    let url = format!("{origin}/a/d/v/1/presenter#session=abcdefghijklmnopqrstuv");
+    let tmp = TempDir::new();
+    let storage = PartitionStorageSpec::for_instance(&tmp.0, origin, false).unwrap();
+    let config = WebViewAttachConfig::validated(storage, &url, false)
+        .unwrap()
+        .pinned_document();
+    let mut slot = crate::state::AppState::default_demo().presenter_webview;
+    let mut backend = HeadlessWebViewBackend::new();
+    let attachment = backend.attach(&slot.native_view, &config).unwrap();
+    assert!(!attachment.bridge_script_installed);
+    assert_eq!(backend.bridge_bootstrap_script(), None);
+    assert!(
+        backend
+            .dispatch_bridge_message(r#"{"action":"settings"}"#, &url, true)
+            .is_err()
+    );
+    for (target, redirect) in [
+        (format!("{origin}/settings"), false),
+        (format!("{origin}/a/other/v/1/presenter"), true),
+        ("https://evil.example/".into(), false),
+    ] {
+        assert!(
+            matches!(
+                backend.evaluate_navigation(&target, true, redirect),
+                NavigationDecision::Block { .. }
+            ),
+            "{target}"
+        );
+    }
+    assert!(matches!(
+        backend.evaluate_navigation(&url, true, false),
+        NavigationDecision::Allow { .. }
+    ));
+    let mut linux = crate::webview_platform::linux::LinuxWebKitAdapter::new();
+    let plan = linux
+        .prepare_plan(
+            &config,
+            crate::webview_platform::linux::LinuxDisplayServer::X11,
+        )
+        .unwrap();
+    assert!(plan.bootstrap_js.is_empty() && !plan.inject_top_frame_only);
+    WebViewHostCoordinator::new(Box::new(backend)).detach(&mut slot);
+}
+
+fn app_with_presenter() -> (AppState, String, String) {
+    let mut s = AppState::default_demo();
+    s.webview_host = WebViewHostCoordinator::new(Box::new(HeadlessWebViewBackend::new()));
+    s.presenter_webview_host = WebViewHostCoordinator::new(Box::new(HeadlessWebViewBackend::new()));
+    let inst = s.active_instance().unwrap().clone();
+    let tab = format!("{}/a/deck1", inst.origin);
+    let _ = s
+        .tab_managers
+        .get_mut(&inst.instance_id)
+        .unwrap()
+        .open_tab(&tab, None);
+    s.sync_active_webview(None);
+    let url = format!("{tab}/v/1/presenter#session=abcdefghijklmnopqrstuv");
+    (s, tab, url)
+}
+
+fn scripts(host: &WebViewHostCoordinator) -> String {
+    host.backend().evaluated_scripts().join("\n")
+}
+
+#[test]
+fn a_refused_presenter_message_still_settles_the_page_promise() {
+    let (mut s, tab, _) = app_with_presenter();
+    let raw = r#"{"action":"open-presenter","url":""}"#;
+    assert!(s.handle_bridge_message(raw, &tab, true, None).is_err());
+    assert!(scripts(&s.webview_host).contains("presenter(false)"));
+}
+
+#[test]
+fn close_tab_in_the_presenter_window_closes_only_the_presenter() {
+    let (mut s, _, url) = app_with_presenter();
+    s.open_presenter(&url).unwrap();
+    let tabs = s.tabs_for_window(None).unwrap().tabs().len();
+    s.close_in_window(Some("presenter"));
+    assert!(s.presenter.is_none());
+    assert_eq!(s.tabs_for_window(None).unwrap().tabs().len(), tabs);
+}
+
+#[test]
+fn sign_out_clears_the_presenter_partition_and_theme_reaches_it() {
+    let (mut s, _, url) = app_with_presenter();
+    s.open_presenter(&url).unwrap();
+    s.set_theme_preference_from_ui(crate::theme::ThemePreference::Dark, None)
+        .unwrap();
+    assert!(scripts(&s.presenter_webview_host).contains("'dark'"));
+    for tm in s.tab_managers.values_mut() {
+        tm.clear_all_dirty();
+    }
+    let inst = s.active_instance().unwrap().clone();
+    let partition = inst.partition(s.allow_dev_http);
+    s.folders.clear();
+    assert!(s.confirm_sign_out_instance(&inst.instance_id));
+    assert!(
+        s.presenter_webview_host
+            .backend()
+            .cleared_partitions()
+            .contains(&partition)
+    );
+}
+
+#[test]
+fn removing_a_folder_tells_the_sidebar() {
+    let (mut s, _, _) = app_with_presenter();
+    s.mark_workspace_ready();
+    let before = scripts(&s.webview_host)
+        .matches("__oaDesktopHost.sidebar")
+        .count();
+    let id = s.folders[0].folder_id.clone();
+    s.remove_folder(&id);
+    let after = scripts(&s.webview_host)
+        .matches("__oaDesktopHost.sidebar")
+        .count();
+    assert_eq!(after, before + 1);
 }

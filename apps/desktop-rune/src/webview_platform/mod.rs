@@ -88,9 +88,25 @@ pub struct WebViewAttachConfig {
     pub initial_url: String,
     pub storage: PartitionStorageSpec,
     pub allow_dev_http: bool,
+    /// Show exactly `initial_url`: no bridge, no messages, no other main-frame document.
+    pub pinned_document: bool,
 }
 
 impl WebViewAttachConfig {
+    pub fn pinned_document(mut self) -> Self {
+        self.pinned_document = true;
+        self
+    }
+
+    /// The document-start script, empty when the view gets no bridge.
+    pub fn bootstrap_js(&self) -> Result<String, WebViewPlatformError> {
+        if self.pinned_document {
+            Ok(String::new())
+        } else {
+            workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)
+        }
+    }
+
     pub fn validated(
         storage: PartitionStorageSpec,
         initial_url: impl Into<String>,
@@ -117,6 +133,7 @@ impl WebViewAttachConfig {
             initial_url: parsed.to_string(),
             storage,
             allow_dev_http,
+            pinned_document: false,
         })
     }
 }
@@ -249,14 +266,20 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebVi
          if(window!==window.top)return;\
          if(Object.prototype.hasOwnProperty.call(window,'__oaDesktopBridge'))return;\
          var currentTheme='system';\
+         var stringify=JSON.stringify,Pending=Promise,freeze=Object.freeze,create=Object.create,\
+             define=Object.defineProperty,defineAll=Object.defineProperties,\
+             bind=Function.prototype.call.bind.bind(Function.prototype.call),\
+             push=bind(Array.prototype.push),shift=bind(Array.prototype.shift),slice=bind(Array.prototype.slice),\
+             indexOf=bind(Array.prototype.indexOf),splice=bind(Array.prototype.splice),forEach=bind(Array.prototype.forEach);\
          var validTheme=function(v){{return v==='system'||v==='light'||v==='dark';}};\
          var post=function(payload){{\
-           var raw=JSON.stringify(payload);\
+           var raw=stringify(payload);\
            if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers['{channel_name}']){{\
-             window.webkit.messageHandlers['{channel_name}'].postMessage(raw);\
+             window.webkit.messageHandlers['{channel_name}'].postMessage(raw);return true;\
            }}else if(window.chrome&&window.chrome.webview&&typeof window.chrome.webview.postMessage==='function'){{\
-             window.chrome.webview.postMessage(raw);\
+             window.chrome.webview.postMessage(raw);return true;\
            }}\
+           return false;\
          }};\
          var applyTheme=function(pref){{\
            if(!validTheme(pref)||pref===currentTheme)return;\
@@ -264,34 +287,38 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebVi
            window.dispatchEvent(new CustomEvent('oa-desktop-theme',{{detail:{{preference:pref,themePreference:pref}}}}));\
          }};\
          var api={{}};\
-         Object.defineProperties(api,{{\
+         defineAll(api,{{\
            isDesktop:{{value:true,enumerable:true}},\
            themePreference:{{get:function(){{return currentTheme;}},enumerable:true}},\
            request:{{value:post,enumerable:true}},\
            reportThemePreference:{{value:function(pref){{if(validTheme(pref)){{currentTheme=pref;post({{action:'theme',preference:pref}});}}}},enumerable:true}},\
            __applyTheme:{{value:applyTheme,enumerable:false}}\
          }});\
-         Object.defineProperty(window,'__oaDesktopBridge',{{\
-           value:Object.freeze(api),\
+         define(window,'__oaDesktopBridge',{{\
+           value:freeze(api),\
            writable:false,configurable:false,enumerable:false\
          }});\
 \
          var ready=function(){{post({{action:'workspace-ready'}});}};\
          var commands=[],sidebarListeners=[],presenterWaits=[];\
-         var sidebar={{folders:[],liveAgentCount:0,connectedAppCount:0}};\
-         var send=function(payload){{post(payload);return Promise.resolve();}};\
+         var sidebar=freeze({{folders:freeze([]),liveAgentCount:0,connectedAppCount:0}});\
+         var send=function(payload){{post(payload);return Pending.resolve();}};\
          var listen=function(list,cb){{\
            if(typeof cb!=='function')return function(){{}};\
-           list.push(cb);\
-           return function(){{var i=list.indexOf(cb);if(i>=0)list.splice(i,1);}};\
+           push(list,cb);\
+           return function(){{var i=indexOf(list,cb);if(i>=0)splice(list,i,1);}};\
          }};\
-         var emit=function(list,value){{list.slice().forEach(function(cb){{try{{cb(value);}}catch(e){{}}}});}};\
-         var desktop=Object.create(null);\
-         Object.defineProperties(desktop,{{\
+         var emit=function(list,value){{forEach(slice(list),function(cb){{try{{cb(value);}}catch(e){{}}}});}};\
+         var desktop=create(null);\
+         defineAll(desktop,{{\
            isDesktop:{{value:true,enumerable:true}},\
            themePreference:{{get:function(){{return currentTheme;}},enumerable:true}},\
-           reportThemePreference:{{value:function(pref){{if(validTheme(pref)){{currentTheme=pref;post({{action:'theme',preference:pref}});}}return Promise.resolve();}},enumerable:true}},\
-           openPresenter:{{value:function(url){{return new Promise(function(resolve,reject){{presenterWaits.push([resolve,reject]);post({{action:'open-presenter',url:String(url)}});}});}},enumerable:true}},\
+           reportThemePreference:{{value:function(pref){{if(validTheme(pref)){{currentTheme=pref;post({{action:'theme',preference:pref}});}}return Pending.resolve();}},enumerable:true}},\
+           openPresenter:{{value:function(url){{return new Pending(function(resolve,reject){{\
+             var refuse=function(){{reject(new Error('Presenter refused'));}};\
+             if(presenterWaits.length>=4)return refuse();\
+             if(post({{action:'open-presenter',url:String(url)}}))push(presenterWaits,[resolve,reject]);else refuse();\
+           }});}},enumerable:true}},\
            openExternal:{{value:function(url){{return send({{action:'open-external',url:String(url)}});}},enumerable:true}},\
            copyLink:{{value:function(url){{return send({{action:'copy-link',url:String(url)}});}},enumerable:true}},\
            onCommand:{{value:function(cb){{return listen(commands,cb);}},enumerable:true}},\
@@ -300,18 +327,18 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebVi
            openSyncedFolders:{{value:function(id){{return send(id===undefined?{{action:'folders'}}:{{action:'folders',folderId:String(id)}});}},enumerable:true}},\
            pickAndAddFolder:{{value:function(){{return send({{action:'pick'}});}},enumerable:true}},\
            openTab:{{value:function(url,title){{return send(title===undefined?{{action:'tab',url:String(url)}}:{{action:'tab',url:String(url),title:String(title)}});}},enumerable:true}},\
-           getDesktopSidebarState:{{value:function(){{return Promise.resolve(sidebar);}},enumerable:true}},\
+           getDesktopSidebarState:{{value:function(){{return Pending.resolve(sidebar);}},enumerable:true}},\
            subscribeDesktopSidebarState:{{value:function(cb){{return listen(sidebarListeners,cb);}},enumerable:true}}\
          }});\
-         Object.defineProperty(window,'oaDesktop',{{\
-           value:Object.freeze(desktop),\
+         define(window,'oaDesktop',{{\
+           value:freeze(desktop),\
            writable:false,configurable:false,enumerable:true\
          }});\
-         Object.defineProperty(window,'__oaDesktopHost',{{\
-           value:Object.freeze({{\
+         define(window,'__oaDesktopHost',{{\
+           value:freeze({{\
              command:function(name){{emit(commands,String(name));}},\
-             presenter:function(ok){{var wait=presenterWaits.shift();if(!wait)return;if(ok)wait[0]();else wait[1](new Error('Presenter refused'));}},\
-             sidebar:function(state){{sidebar=Object.freeze(state);emit(sidebarListeners,sidebar);}}\
+             presenter:function(ok){{var wait=shift(presenterWaits);if(!wait)return;if(ok)wait[0]();else wait[1](new Error('Presenter refused'));}},\
+             sidebar:function(state){{sidebar=freeze(state);emit(sidebarListeners,sidebar);}}\
            }}),\
            writable:false,configurable:false,enumerable:false\
          }});\
@@ -336,9 +363,27 @@ pub struct WebViewPolicyEngine {
     rejected_bridge_count: usize,
     last_policy_event: String,
     external_handoffs: Vec<String>,
+    pinned_url: Option<String>,
+}
+
+/// `url` without its fragment, which never loads another document.
+fn document_of(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
 }
 
 impl WebViewPolicyEngine {
+    pub fn for_config(config: &WebViewAttachConfig) -> Result<Self, WebViewPlatformError> {
+        let mut engine = Self::new(
+            &config.instance_origin,
+            &config.initial_url,
+            config.allow_dev_http,
+        )?;
+        if config.pinned_document {
+            engine.pinned_url = Some(engine.active_url.clone());
+        }
+        Ok(engine)
+    }
+
     pub fn new(
         instance_origin: &str,
         initial_url: &str,
@@ -372,6 +417,7 @@ impl WebViewPolicyEngine {
             rejected_bridge_count: 0,
             last_policy_event: "Main frame pinned; awaiting server CSP".into(),
             external_handoffs: Vec::new(),
+            pinned_url: None,
         })
     }
 
@@ -409,6 +455,18 @@ impl WebViewPolicyEngine {
         is_main_frame: bool,
         is_redirect: bool,
     ) -> NavigationDecision {
+        if is_main_frame
+            && self.pinned_url.as_deref().is_some_and(|pinned| {
+                Url::parse(target_url)
+                    .map_or(true, |t| document_of(t.as_str()) != document_of(pinned))
+            })
+        {
+            self.blocked_navigation_count += 1;
+            self.last_policy_event = format!("Blocked (pinned document): {target_url}");
+            return NavigationDecision::Block {
+                reason: "pinned_document".into(),
+            };
+        }
         let allowed = [self.instance_origin.clone()];
         let decision = decide_navigation(&NavigationInput {
             source_zone: DesktopZone::Server,
@@ -496,12 +554,16 @@ impl WebViewPolicyEngine {
         sender_url: &str,
         sender_is_main_frame: bool,
     ) -> Result<WorkspaceBridgeRequest, String> {
-        let res = handle_workspace_bridge_message(
-            raw_json,
-            sender_url,
-            sender_is_main_frame,
-            &self.instance_origin,
-        );
+        let res = if self.pinned_url.is_some() {
+            Err("This view has no bridge".into())
+        } else {
+            handle_workspace_bridge_message(
+                raw_json,
+                sender_url,
+                sender_is_main_frame,
+                &self.instance_origin,
+            )
+        };
         if res.is_err() {
             self.rejected_bridge_count += 1;
             self.last_policy_event = "Rejected unauthorized workspace bridge message".into();
@@ -662,6 +724,10 @@ pub trait NativeWebViewBackend {
         is_main_frame: bool,
         requesting_url: &str,
     ) -> bool;
+    /// Scripts queued by [`Self::evaluate_script`], where the adapter records them.
+    fn evaluated_scripts(&self) -> &[String] {
+        &[]
+    }
     /// Queues a script for the attached top-level workspace document.
     fn evaluate_script(&mut self, js: &str) -> Result<(), WebViewPlatformError>;
     fn dispatch_bridge_message(
@@ -681,6 +747,10 @@ pub trait NativeWebViewBackend {
         &mut self,
         partition_id: &str,
     ) -> Result<(), WebViewPlatformError>;
+    /// Partitions purged so far, where the adapter records them.
+    fn cleared_partitions(&self) -> &[String] {
+        &[]
+    }
     /// Returns the currently attached storage partition identifier, if any.
     fn active_partition(&self) -> Option<&str>;
     /// Returns session cookies currently stored for `partition_id` (used for partition isolation verification).

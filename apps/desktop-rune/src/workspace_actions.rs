@@ -270,6 +270,7 @@ impl AppState {
             return;
         }
         self.folders.retain(|f| f.folder_id != folder_id);
+        self.push_sidebar_state();
     }
 
     pub fn locate_folder(&mut self, folder_id: &str, tx: &mut Tx) {
@@ -460,6 +461,50 @@ impl AppState {
         ));
     }
 
+    /// A message from the workspace webview. A refused presenter request is still answered,
+    /// so the page's promise settles.
+    pub fn handle_bridge_message(
+        &mut self,
+        raw_json: &str,
+        sender_url: &str,
+        sender_is_main_frame: bool,
+        tx: Option<&mut Tx>,
+    ) -> Result<(), String> {
+        let request = self.webview_host.dispatch_bridge_message(
+            &mut self.webview,
+            raw_json,
+            sender_url,
+            sender_is_main_frame,
+        );
+        match request {
+            Ok(request) => self.apply_workspace_bridge_request(request, tx).map(drop),
+            Err(error) => {
+                let action = serde_json::from_str::<serde_json::Value>(raw_json)
+                    .ok()
+                    .and_then(|v| v["action"].as_str().map(str::to_owned));
+                if sender_is_main_frame
+                    && matches!(action.as_deref(), Some("presenter" | "open-presenter"))
+                {
+                    self.answer_presenter(false);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Close Tab: in the presenter window it closes the presenter, never a workspace tab.
+    pub fn close_in_window(&mut self, window_key: Option<&str>) {
+        if window_key == Some(PresenterWindowSpec::KEY) {
+            self.close_presenter();
+            self.presenter_closed_by_user();
+        } else if let Some(id) = self
+            .tabs_for_window(window_key)
+            .map(|tm| tm.active_tab().id.clone())
+        {
+            self.close_tab(window_key, &id);
+        }
+    }
+
     /// Validates the page's presenter URL against the active document and records the window.
     pub fn open_presenter(&mut self, url: &str) -> Result<(), String> {
         let inst = self.active_instance().ok_or("No active instance")?.clone();
@@ -492,7 +537,9 @@ impl AppState {
         )
         .ok()
         .and_then(|storage| {
-            WebViewAttachConfig::validated(storage, &url, self.allow_dev_http).ok()
+            WebViewAttachConfig::validated(storage, &url, self.allow_dev_http)
+                .ok()
+                .map(WebViewAttachConfig::pinned_document)
         });
         if let Some(config) = config {
             // Always a fresh attach: a new session token must be a new document.

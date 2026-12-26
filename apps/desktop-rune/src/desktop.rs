@@ -80,11 +80,7 @@ pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
         MenuItem::separator().menu("File"),
         with_shortcut(
             MenuItem::new("Close Tab", |s: &mut AppState, tx: &mut Tx| {
-                let wk = tx.window_key();
-                if let Some(active_id) = s.tabs_for_window(wk).map(|tm| tm.active_tab().id.clone())
-                {
-                    s.close_tab(wk, &active_id);
-                }
+                s.close_in_window(tx.window_key());
             })
             .id("file-close-tab")
             .menu("File"),
@@ -148,9 +144,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('w') => {
-            if let Some(active_id) = s.tabs_for_window(wk).map(|tm| tm.active_tab().id.clone()) {
-                s.close_tab(wk, &active_id);
-            }
+            s.close_in_window(wk);
             true
         }
         Key::Command('q') => {
@@ -173,6 +167,7 @@ pub fn finish_quit(s: &mut AppState, tx: &mut Tx) {
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
         s.quit_cleared = true;
         tx.quit();
     } else {
@@ -215,10 +210,12 @@ pub fn start_folder_sync(s: &mut AppState, handle: AppHandle<AppState>) {
 pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> QuitResponse {
     if reason == QuitReason::SessionEnd {
         s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
         return QuitResponse::Quit;
     }
     if std::mem::take(&mut s.quit_cleared) {
         s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
         return QuitResponse::Quit;
     }
     if s.defer_until_scanned(DeferredAction::Quit) {
@@ -227,6 +224,7 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
+        s.folder_sync.cancel_all_uploads();
         QuitResponse::Quit
     } else {
         s.dismiss_all_overlays();

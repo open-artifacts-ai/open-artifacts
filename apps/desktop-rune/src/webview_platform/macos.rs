@@ -28,7 +28,6 @@ use super::{
     NewWindowDelegateOutcome, PlatformWebViewCapabilities, ResponseCspObservation,
     ScriptMessageEvent, WebViewAttachConfig, WebViewAttachment, WebViewLifecycleEvent,
     WebViewPlatformError, WebViewPolicyEngine, WebViewPolicySnapshot, theme_sync_eval_js,
-    workspace_bridge_bootstrap_js,
 };
 
 /// Safe handle metadata extracted from Rune's AppKit `NativeView` (`NSView` address validated non-zero).
@@ -58,7 +57,7 @@ impl MacosWkWebViewConfigPlan {
             partition_id: config.storage.partition_id.clone(),
             script_message_handler: BRIDGE_CHANNEL_NAME.to_owned(),
             inject_for_main_frame_only: true,
-            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?,
+            bootstrap_js: config.bootstrap_js()?,
             allow_popups: false,
             java_script_can_open_windows_automatically: false,
         })
@@ -151,11 +150,7 @@ impl MacosWkWebViewAdapter {
         &mut self,
         config: &WebViewAttachConfig,
     ) -> Result<MacosWkWebViewConfigPlan, WebViewPlatformError> {
-        let policy = WebViewPolicyEngine::new(
-            &config.instance_origin,
-            &config.initial_url,
-            config.allow_dev_http,
-        )?;
+        let policy = WebViewPolicyEngine::for_config(config)?;
         let plan = MacosWkWebViewConfigPlan::from_attach_config(config)?;
         self.policy = Some(policy);
         self.plan = Some(plan.clone());

@@ -573,6 +573,7 @@ pub fn quit_guard_modal(
                                 }
                                 s.memory.cancel_scan();
                                 // The user chose to quit: the guard must not ask again.
+                                s.folder_sync.cancel_all_uploads();
                                 s.quit_cleared = true;
                                 tx.quit();
                             }

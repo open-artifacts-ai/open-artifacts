@@ -20,8 +20,8 @@ use url::Url;
 
 use crate::auth::tls_http_client;
 use crate::folder_sync::{
-    ChangeSet, FileKind, FolderRecord, FolderUploader, RemoteFile, ScanDone, ScanJob, SyncDone,
-    SyncJob, UploadBatch, UploadError, classify_path, read_bounded,
+    ChangeSet, FileKind, FolderRecord, FolderUploader, RemoteFile, ScanDone, ScanJob, ScanLimits,
+    SyncDone, SyncJob, UploadBatch, UploadError, classify_path, read_bounded, server_id_ok,
 };
 use crate::origins::{NormalizeOriginOptions, normalize_instance_origin};
 
@@ -90,19 +90,10 @@ impl HttpsFolderUploader {
     }
 }
 
-/// Segments of an id the server issued, safe to put in a path.
-fn id_ok(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
 fn issued_id(reply: &Reply, key: &str) -> Result<String, UploadError> {
     reply
         .text(key)
-        .filter(|id| id_ok(id))
+        .filter(|id| server_id_ok(id))
         .map(str::to_owned)
         .ok_or_else(|| failed("The instance sent an unexpected reply"))
 }
@@ -206,6 +197,10 @@ impl Session<'_> {
             FileKind::Image => "image",
             FileKind::Docx | FileKind::Text => "code",
         };
+        let refused = || failed("Refused an unexpected page id");
+        if existing.is_some_and(|remote| !server_id_ok(&remote.artifact_id)) {
+            return Err(refused());
+        }
         let mut payload = match existing {
             Some(remote) => json!({ "expectedVersion": remote.version }),
             None => json!({
@@ -243,6 +238,9 @@ impl Session<'_> {
             if existing.is_none()
                 && let Some(reserved) = upload.text("artifactId")
             {
+                if !server_id_ok(reserved) {
+                    return Err(refused());
+                }
                 payload["id"] = json!(reserved);
             }
             payload["entry"] = json!(name);
@@ -270,6 +268,9 @@ impl Session<'_> {
 
     /// Soft delete: the page can be restored in Open Artifacts.
     fn archive(&self, artifact_id: &str) -> Result<(), UploadError> {
+        if !server_id_ok(artifact_id) {
+            return Err(failed("Refused an unexpected page id"));
+        }
         let reply = self.call(
             Method::Delete,
             &format!("/api/v1/artifacts/{artifact_id}"),
@@ -384,10 +385,17 @@ impl FolderUploader for HttpsFolderUploader {
                 continue;
             }
             let full = folder.root_path.join(path);
-            let bytes = std::fs::symlink_metadata(&full).ok().and_then(|meta| {
-                read_bounded(Some(&folder.root_path), &full, &meta, MAX_FILE_BYTES)
+            // The same caps as the scan: the file may have grown since.
+            let file = classify_path(path).ok().and_then(|kind| {
+                let limit = match kind {
+                    FileKind::Doc => ScanLimits::default().max_doc_bytes,
+                    _ => MAX_FILE_BYTES,
+                };
+                let meta = std::fs::symlink_metadata(&full).ok()?;
+                let bytes = read_bounded(Some(&folder.root_path), &full, &meta, limit)?;
+                Some((bytes, kind))
             });
-            let (Some(bytes), Ok(kind)) = (bytes, classify_path(path)) else {
+            let Some((bytes, kind)) = file else {
                 keep(Err(failed(format!("Could not read {path}"))))?;
                 continue;
             };
@@ -473,7 +481,8 @@ impl FolderWorker {
                     }
                     deliver(match job {
                         FolderJob::Scan(job) => FolderDone::Scan(job.run()),
-                        FolderJob::Sync(job) => {
+                        FolderJob::Sync(mut job) => {
+                            job.stop_with(Arc::clone(&stopping));
                             FolderDone::Sync(Box::new(job.run(uploader.as_ref())))
                         }
                     });

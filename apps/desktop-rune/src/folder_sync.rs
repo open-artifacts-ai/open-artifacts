@@ -528,11 +528,17 @@ pub struct UploadBatch {
     pub acks: BTreeMap<String, Ack>,
     pub remote_folder_id: Option<String>,
     cancel: Arc<AtomicBool>,
+    /// Set when the worker that runs this batch is shutting down.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl UploadBatch {
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
+            || self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.load(Ordering::Acquire))
     }
 
     pub fn ack(&mut self, path: &str, content: Option<String>, remote: Option<RemoteFile>) {
@@ -603,6 +609,11 @@ pub struct SyncDone {
 }
 
 impl SyncJob {
+    /// Also stops this job when `stop` is set.
+    pub fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.batch.stop = Some(stop);
+    }
+
     pub fn run(mut self, uploader: &dyn FolderUploader) -> SyncDone {
         let scan = scan_folder(&self.record.root_path, &self.limits);
         let mut outcome = Ok(());
@@ -940,6 +951,11 @@ impl FolderSyncEngine {
         self.folders.iter().any(|f| f.scan_outstanding)
     }
 
+    /// Stops every running upload before its next request.
+    pub fn cancel_all_uploads(&self) {
+        self.folders.iter().for_each(Folder::cancel_upload);
+    }
+
     /// Starts a sync of one folder. [`Self::finish_sync`] must receive its result.
     pub fn begin_sync(
         &mut self,
@@ -1072,6 +1088,25 @@ impl FolderSyncEngine {
     }
 }
 
+impl FolderRecord {
+    fn remote_ids_ok(&self) -> bool {
+        self.remote_folder_id.as_deref().is_none_or(server_id_ok)
+            && self
+                .remote_files
+                .values()
+                .all(|f| server_id_ok(&f.artifact_id))
+    }
+}
+
+/// An id the server issued, safe to put in a path.
+pub(crate) fn server_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn load_registry(path: &Path) -> Result<Vec<FolderRecord>, String> {
     const UNREADABLE: &str = "Synced folder settings could not be read";
     let meta = match fs::symlink_metadata(path) {
@@ -1086,7 +1121,10 @@ fn load_registry(path: &Path) -> Result<Vec<FolderRecord>, String> {
     let file: RegistryFile = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
     if file.version != 1
         || file.folders.len() > MAX_FOLDERS
-        || file.folders.iter().any(|f| !f.root_path.is_absolute())
+        || file
+            .folders
+            .iter()
+            .any(|f| !f.root_path.is_absolute() || !f.remote_ids_ok())
     {
         return Err(UNREADABLE.into());
     }

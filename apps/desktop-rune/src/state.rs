@@ -725,6 +725,9 @@ impl AppState {
             if self.secondary_webview_host.is_attached() {
                 let _ = self.secondary_webview_host.sync_theme_preference(pref);
             }
+            if self.presenter_webview_host.is_attached() {
+                let _ = self.presenter_webview_host.sync_theme_preference(pref);
+            }
         }
     }
 
@@ -1033,6 +1036,10 @@ impl AppState {
                         .secondary_webview_host
                         .backend_mut()
                         .clear_partition_for_origin(&partition);
+                    let _ = self
+                        .presenter_webview_host
+                        .backend_mut()
+                        .clear_partition_for_origin(&partition);
                 }
                 self.set_instance_folders_paused(instance_id, true);
                 self.instance_dialog = None;
@@ -1077,6 +1084,10 @@ impl AppState {
                     .clear_partition_for_origin(&removed_partition);
                 let _ = self
                     .secondary_webview_host
+                    .backend_mut()
+                    .clear_partition_for_origin(&removed_partition);
+                let _ = self
+                    .presenter_webview_host
                     .backend_mut()
                     .clear_partition_for_origin(&removed_partition);
                 self.tab_managers.remove(instance_id);
