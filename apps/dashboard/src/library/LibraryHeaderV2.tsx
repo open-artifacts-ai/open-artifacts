@@ -275,6 +275,8 @@ export type LibraryToolbarV2Props = {
   leftElement?: React.ReactNode;
   /** Accessible name for the Filter popover (defaults to "Filter Library"). */
   filterPopoverLabel?: string;
+  /** #4812: only the operators, for the sticky top bar. `compact` is Filter alone. */
+  bar?: "full" | "compact";
 };
 
 type ActiveChip = {
@@ -572,6 +574,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
     >
       <FilterFunnelIcon />
       <span>Filter</span>
+      {p.bar === "compact" && <span className="oa-sr">Filter</span>}
       {activeCount > 0 && (
         <span className="libv2-cnt-badge" data-filter-count="">
           {activeCount}
@@ -582,6 +585,98 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       </span>
     </button>
   );
+
+  const selectToggle = p.canSelect && p.onSelectingChange && (
+    <button
+      type="button"
+      data-library-select-trigger=""
+      aria-pressed={Boolean(p.selecting)}
+      className={`libv2-btn libv2-btn-xs${p.selecting ? " libv2-btn-accent-soft libv2-select-done" : ""}`}
+      onClick={() => p.onSelectingChange?.(!p.selecting)}
+    >
+      {p.selecting ? "Done" : "Select"}
+    </button>
+  );
+
+  const filterControl = isPhone ? (
+    <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
+      <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
+        data-library-filter-popover=""
+      >
+        <div className="libv2-sheet">{filterPanelBody(true)}</div>
+      </SheetContent>
+    </Sheet>
+  ) : (
+    <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+      <PopoverTrigger asChild>{filterTrigger}</PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        collisionPadding={12}
+        className="libv2-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
+        aria-label={p.filterPopoverLabel ?? "Filter Library"}
+        data-library-filter-popover=""
+      >
+        <div className="libv2-popover">{filterPanelBody(false)}</div>
+      </PopoverContent>
+    </Popover>
+  );
+
+  const sortAndView = (
+    <>
+      {/* #4507: Sort and Grid | List stay inline at every width (DoR 5qXBmHGMEiRrwBzY); the phone sheet only holds filters. */}
+      <>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="libv2-btn libv2-btn-xs libv2-sort-trigger"
+              data-library-sort-trigger=""
+              aria-label={`Sort: ${sortLabel}`}
+            >
+              <span>
+                <span className="libv2-sort-prefix">Sort: </span>
+                {sortLabel}
+              </span>
+              <span aria-hidden="true" className="text-[10px] opacity-75">
+                ▾
+              </span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {SORT_OPTIONS.map((o) => (
+              <DropdownMenuItem
+                key={o.value}
+                data-sort-option={o.value}
+                onSelect={() => p.onSort(o.value)}
+              >
+                <span className="flex w-full items-center justify-between gap-4">
+                  <span>{o.label}</span>
+                  {p.sort === o.value && <span aria-hidden="true">✓</span>}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <ViewToggle view={p.view} onView={p.onView} />
+      </>
+    </>
+  );
+
+  if (p.bar === "compact") return filterControl;
+  if (p.bar === "full")
+    return (
+      <div className="libv2-toolbar-right">
+        {selectToggle}
+        {filterControl}
+        {sortAndView}
+      </div>
+    );
 
   return (
     <div className="libv2-toolbar-row" data-library-toolbar-v2="">
@@ -611,82 +706,9 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       )}
 
       <div className="libv2-toolbar-right">
-        {p.canSelect && p.onSelectingChange && (
-          <button
-            type="button"
-            data-library-select-trigger=""
-            aria-pressed={Boolean(p.selecting)}
-            className={`libv2-btn libv2-btn-xs${p.selecting ? " libv2-btn-accent-soft libv2-select-done" : ""}`}
-            onClick={() => p.onSelectingChange?.(!p.selecting)}
-          >
-            {p.selecting ? "Done" : "Select"}
-          </button>
-        )}
-        {isPhone ? (
-          <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
-            <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
-            <SheetContent
-              side="bottom"
-              showCloseButton={false}
-              className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
-              data-library-filter-popover=""
-            >
-              <div className="libv2-sheet">{filterPanelBody(true)}</div>
-            </SheetContent>
-          </Sheet>
-        ) : (
-          <Popover open={filterOpen} onOpenChange={setFilterOpen}>
-            <PopoverTrigger asChild>{filterTrigger}</PopoverTrigger>
-            <PopoverContent
-              align="end"
-              sideOffset={6}
-              collisionPadding={12}
-              className="libv2-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
-              aria-label={p.filterPopoverLabel ?? "Filter Library"}
-              data-library-filter-popover=""
-            >
-              <div className="libv2-popover">{filterPanelBody(false)}</div>
-            </PopoverContent>
-          </Popover>
-        )}
-
-        {/* #4507: Sort and Grid | List stay inline at every width (DoR 5qXBmHGMEiRrwBzY); the phone sheet only holds filters. */}
-        <>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-xs libv2-sort-trigger"
-                data-library-sort-trigger=""
-                aria-label={`Sort: ${sortLabel}`}
-              >
-                <span>
-                  <span className="libv2-sort-prefix">Sort: </span>
-                  {sortLabel}
-                </span>
-                <span aria-hidden="true" className="text-[10px] opacity-75">
-                  ▾
-                </span>
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {SORT_OPTIONS.map((o) => (
-                <DropdownMenuItem
-                  key={o.value}
-                  data-sort-option={o.value}
-                  onSelect={() => p.onSort(o.value)}
-                >
-                  <span className="flex w-full items-center justify-between gap-4">
-                    <span>{o.label}</span>
-                    {p.sort === o.value && <span aria-hidden="true">✓</span>}
-                  </span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <ViewToggle view={p.view} onView={p.onView} />
-        </>
+        {selectToggle}
+        {filterControl}
+        {sortAndView}
       </div>
     </div>
   );

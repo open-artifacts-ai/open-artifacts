@@ -40,6 +40,10 @@ import { z } from "zod";
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
  * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
  * `dashboard.auto_reload`: silently auto-reload stale dashboard tabs when safe (#5739).
+ * `dashboard.sticky_top_bar`: one top bar on the Library and folders that
+ * takes the page name and controls once scrolled, search shrinking to a button
+ * (#4812 Slice 1, DoR A5ZTAxjtCUSB6zHg v5). Off, the header and pages render
+ * exactly as before (fail closed).
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
  * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
  * Off, both 404 (fail closed).
@@ -167,6 +171,9 @@ export const VIEWER_PERMISSION_REQUESTS_FLAG =
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 /** Runtime flag key for silently auto-reloading stale dashboard tabs (#5739). */
 export const DASHBOARD_AUTO_RELOAD_FLAG = "dashboard.auto_reload" as const;
+/** Runtime flag key for the Library and folder sticky top bar (#4812). */
+export const DASHBOARD_STICKY_TOP_BAR_FLAG =
+  "dashboard.sticky_top_bar" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
 /** Runtime flag key for verified subscription rates and quote-bound Checkout (#5702). */
@@ -255,6 +262,7 @@ export const RUNTIME_FLAGS = [
   VIEWER_PERMISSION_REQUESTS_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   DASHBOARD_AUTO_RELOAD_FLAG,
+  DASHBOARD_STICKY_TOP_BAR_FLAG,
   REFERRAL_INVITES_FLAG,
   GRANDFATHERED_PRICING_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
@@ -334,6 +342,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [VIEWER_PERMISSION_REQUESTS_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [DASHBOARD_AUTO_RELOAD_FLAG]: false,
+  [DASHBOARD_STICKY_TOP_BAR_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
   [GRANDFATHERED_PRICING_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
@@ -401,6 +410,7 @@ export const RuntimeFlagsSchema = z.object({
   [VIEWER_PERMISSION_REQUESTS_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [DASHBOARD_AUTO_RELOAD_FLAG]: z.boolean().default(false),
+  [DASHBOARD_STICKY_TOP_BAR_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [GRANDFATHERED_PRICING_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
@@ -561,6 +571,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [VIEWER_PERMISSION_REQUESTS_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [DASHBOARD_AUTO_RELOAD_FLAG]: { tier: "internal" },
+  [DASHBOARD_STICKY_TOP_BAR_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [GRANDFATHERED_PRICING_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },

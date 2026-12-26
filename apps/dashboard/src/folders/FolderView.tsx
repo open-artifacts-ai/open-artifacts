@@ -38,6 +38,7 @@ import { artifactPermissions, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
 import { LoadError } from "../layout/LoadError";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
@@ -49,7 +50,10 @@ import {
 import { LibraryAssistant } from "../library/assistant/LibraryAssistant";
 import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
-import { LibraryToolbarV2 } from "../library/LibraryHeaderV2";
+import {
+  LibraryToolbarV2,
+  type LibraryToolbarV2Props,
+} from "../library/LibraryHeaderV2";
 import { LibraryItems } from "../library/LibraryItems";
 import {
   type AsksParam,
@@ -500,6 +504,104 @@ export function FolderView({ folderId }: { folderId: string }) {
   }
 
   const countLabel = folderCountLabel(subfolders.length, pages.length);
+  const toolbar: LibraryToolbarV2Props = {
+    authedMember: me.status === "authed" && !guest,
+    inSpace: Boolean(spaceObj),
+    multiMember: multiMember,
+    format: format,
+    audience: audience,
+    agent: agent,
+    via: undefined,
+    asks: asks,
+    needsCount: childrenQ.isSuccess
+      ? needsCount(rows, Boolean(childrenQ.hasNextPage))
+      : undefined,
+    sort: sort,
+    view: view,
+    agentCatalog: agentCatalog,
+    busAgentsError: busAgentsError,
+    onRetryBusAgents: retryBusAgents,
+    onFormat: (f) => set({ format: f }),
+    onAudience: (a) => set({ audience: a }),
+    onAgent: (a) => set({ agent: a }),
+    onAsks: setAsks,
+    onClearAll: clearAllFilters,
+    onSort: (next) => set({ sort: next === "updated" ? undefined : next }),
+    onView: setView,
+    canSelect: !isSealed && hasManageableChildren,
+    selecting: effectiveSelecting,
+    onSelectingChange: setSelecting,
+    filterPopoverLabel: "Filter folder",
+    leftElement: (
+      <span
+        className="flex-1 text-[12px] text-muted-foreground"
+        data-folder-count=""
+      >
+        {childrenQ.isSuccess ? countLabel : " "}
+      </span>
+    ),
+  };
+  const newMenu = (
+    <CreateArtifactMenu
+      trigger="header"
+      docs={canCreatePage ? docs : undefined}
+      canCreateArtifacts={canCreatePage}
+      spaceId={folder.spaceId && !isPersonal ? folder.spaceId : undefined}
+      folderId={folder.id}
+      folderName={folder.name}
+      canCreateFolder={canCreateFolder}
+      onUploadFiles={canCreatePage ? triggerUpload : undefined}
+      onNewFolder={
+        canCreateFolder ? () => setDialog({ kind: "new" }) : undefined
+      }
+    />
+  );
+  // #4812: the root and every ancestor, cut to "…, parent, folder" when deep.
+  const path = [
+    { id: null, name: spaceLabel, href: spaceRootHref },
+    ...folder.breadcrumb.map((c) => ({
+      id: c.id,
+      name: c.name,
+      href: `/f/${encodeURIComponent(c.id)}`,
+    })),
+  ];
+  const barPath = path.flatMap((c, i) => {
+    if (path.length < 4 || i >= path.length - 2) return [c];
+    return i === 0 ? [{ ...c, label: "…" }] : [];
+  });
+  const barTitle = (compact: boolean) =>
+    compact ? (
+      <span className="oa-sticky-title" title={folder.name}>
+        {folder.name}
+      </span>
+    ) : (
+      <nav aria-label="Folder path" className="oa-sticky-path">
+        {barPath.map((c, i) => (
+          <span key={c.id ?? "root"}>
+            {i > 0 && (
+              <ChevronRight className="size-3.5 flex-none" aria-hidden="true" />
+            )}
+            {i === barPath.length - 1 ? (
+              <span aria-current="page" className="font-medium text-foreground">
+                {c.name}
+              </span>
+            ) : (
+              <BreadcrumbDropLink
+                href={c.href}
+                label={"label" in c ? (c.label as string) : c.name}
+                dropInfo={{
+                  folderId: c.id,
+                  name: c.name,
+                  spaceId: folder.spaceId ?? null,
+                  readOnly: isDirectShare || !canMove,
+                }}
+                className="rounded-sm py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+              />
+            )}
+          </span>
+        ))}
+      </nav>
+    );
   return (
     <section className={PAGE} data-folder-view={folder.id}>
       {/* Breadcrumb trail */}
@@ -650,23 +752,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 />
               )
             }
-            menu={
-              <CreateArtifactMenu
-                trigger="header"
-                docs={canCreatePage ? docs : undefined}
-                canCreateArtifacts={canCreatePage}
-                spaceId={
-                  folder.spaceId && !isPersonal ? folder.spaceId : undefined
-                }
-                folderId={folder.id}
-                folderName={folder.name}
-                canCreateFolder={canCreateFolder}
-                onUploadFiles={canCreatePage ? triggerUpload : undefined}
-                onNewFolder={
-                  canCreateFolder ? () => setDialog({ kind: "new" }) : undefined
-                }
-              />
-            }
+            menu={newMenu}
           />
         )}
       </div>
@@ -689,45 +775,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
       {/* ROW 2: Full Library operator strip (#4382 DoR Row 2) */}
-      <LibraryToolbarV2
-        authedMember={me.status === "authed" && !guest}
-        inSpace={Boolean(spaceObj)}
-        multiMember={multiMember}
-        format={format}
-        audience={audience}
-        agent={agent}
-        via={undefined}
-        asks={asks}
-        needsCount={
-          childrenQ.isSuccess
-            ? needsCount(rows, Boolean(childrenQ.hasNextPage))
-            : undefined
-        }
-        sort={sort}
-        view={view}
-        agentCatalog={agentCatalog}
-        busAgentsError={busAgentsError}
-        onRetryBusAgents={retryBusAgents}
-        onFormat={(f) => set({ format: f })}
-        onAudience={(a) => set({ audience: a })}
-        onAgent={(a) => set({ agent: a })}
-        onAsks={setAsks}
-        onClearAll={clearAllFilters}
-        onSort={(next) => set({ sort: next === "updated" ? undefined : next })}
-        onView={setView}
-        canSelect={!isSealed && hasManageableChildren}
-        selecting={effectiveSelecting}
-        onSelectingChange={setSelecting}
-        filterPopoverLabel="Filter folder"
-        leftElement={
-          <span
-            className="flex-1 text-[12px] text-muted-foreground"
-            data-folder-count=""
-          >
-            {childrenQ.isSuccess ? countLabel : " "}
-          </span>
-        }
-      />
+      <LibraryToolbarV2 {...toolbar} />
 
       {/* Children loading / error / empty / lists */}
       <PinReadError {...pins.status} />
@@ -901,6 +949,15 @@ export function FolderView({ folderId }: { folderId: string }) {
         </Button>
       )}
 
+      <StickyTopBar
+        title={barTitle}
+        controls={(compact) => (
+          <>
+            <LibraryToolbarV2 {...toolbar} bar={compact ? "compact" : "full"} />
+            {hasNewMenu && newMenu}
+          </>
+        )}
+      />
       {/* Dialogs */}
       {dialog?.kind === "new" && (
         <FolderNameDialog

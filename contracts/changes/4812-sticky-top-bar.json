@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Dashboard tests (sticky-top-bar.4812.test.tsx) and Playwright (4812-sticky-top-bar.spec.ts) cover flag off (today's header) and flag on at desktop and phone widths, hosted and self-hosted.",
+  "changes": ["add runtimeFlags dashboard.sticky_top_bar"]
+}

@@ -35,6 +35,7 @@ import {
   folderCountLabel,
   SharedBreadcrumb,
 } from "../folders/SharedBreadcrumb";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import {
   AgentSetupBody,
@@ -76,6 +77,7 @@ import {
   LibraryErrorV2,
   LibraryOrganizedEmpty,
   LibraryToolbarV2,
+  type LibraryToolbarV2Props,
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
@@ -794,6 +796,63 @@ export function Library({ scope }: { scope: Scope }) {
     />
   );
 
+  const toolbar: LibraryToolbarV2Props = {
+    leftElement: sharedRoot ? (
+      <span
+        className="flex-1 text-[12px] text-muted-foreground"
+        data-folder-count=""
+      >
+        {q.isSuccess ? folderCountLabel(topFolders.length, items.length) : " "}
+      </span>
+    ) : undefined,
+    filterPopoverLabel: sharedRoot ? "Filter folder" : undefined,
+    pendingShares: incoming.count,
+    authedMember: me.status === "authed" && !guest,
+    inSpace: Boolean(space),
+    multiMember: multiMember,
+    format: s.format,
+    audience: audience,
+    agent: agent,
+    via: agentVia === undefined ? undefined : { label: viaName ?? "" },
+    asks: asks,
+    needsCount: q.isSuccess
+      ? needsCount(rows, Boolean(q.hasNextPage))
+      : undefined,
+    sort: sort,
+    view: view,
+    agentCatalog: agentCatalog,
+    busAgentsError: busAgentsError,
+    onRetryBusAgents: retryBusAgents,
+    onFormat: (format) => set({ format }),
+    onAudience: (next) => set({ audience: next }),
+    onAgent: (next) => set({ agent: next, agentVia: undefined }),
+    onAsks: setAsks,
+    onClearAll: clearAllFilters,
+    onSort: (next) => set({ sort: next === "updated" ? undefined : next }),
+    onView: (v) => {
+      writeStoredLibraryView(v);
+      set({ view: v });
+    },
+    canSelect: hasManageableItems,
+    selecting: effectiveSelecting,
+    onSelectingChange: setSelecting,
+  };
+  /* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */
+  const newMenu = canCreate && (!space || canPublishHere) && (
+    <CreateArtifactMenu
+      trigger="header"
+      docs={docs}
+      spaceId={uploadSpace}
+      canCreateFolder={canCreateFolder}
+      onGate={showDocsGate ? gate.show : undefined}
+      onUploadFiles={() => libraryFilePickerRef.current?.click()}
+      onNewFolder={() => setNewFolderOpen(true)}
+    />
+  );
+  const barTitle = sharedRoot
+    ? space.name
+    : (spaceName ?? (guest ? GUEST.home : "Library"));
+
   return (
     <section className={PAGE}>
       {sharedRoot && !showRevoked && (
@@ -872,21 +931,7 @@ export function Library({ scope }: { scope: Scope }) {
               )
             )
           }
-          menu={
-            /* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */
-            canCreate &&
-            (!space || canPublishHere) && (
-              <CreateArtifactMenu
-                trigger="header"
-                docs={docs}
-                spaceId={uploadSpace}
-                canCreateFolder={canCreateFolder}
-                onGate={showDocsGate ? gate.show : undefined}
-                onUploadFiles={() => libraryFilePickerRef.current?.click()}
-                onNewFolder={() => setNewFolderOpen(true)}
-              />
-            )
-          }
+          menu={newMenu}
         />
       </div>
       {/* One tree whether or not /me has loaded: the results never remount
@@ -897,58 +942,30 @@ export function Library({ scope }: { scope: Scope }) {
         onValueChange={changeScope}
         className="gap-[var(--oa-space-4)]"
       >
-        <LibraryToolbarV2
-          leftElement={
-            sharedRoot ? (
-              <span
-                className="flex-1 text-[12px] text-muted-foreground"
-                data-folder-count=""
-              >
-                {q.isSuccess
-                  ? folderCountLabel(topFolders.length, items.length)
-                  : " "}
-              </span>
-            ) : undefined
-          }
-          filterPopoverLabel={sharedRoot ? "Filter folder" : undefined}
-          pendingShares={incoming.count}
-          authedMember={me.status === "authed" && !guest}
-          inSpace={Boolean(space)}
-          multiMember={multiMember}
-          format={s.format}
-          audience={audience}
-          agent={agent}
-          via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
-          asks={asks}
-          needsCount={
-            q.isSuccess ? needsCount(rows, Boolean(q.hasNextPage)) : undefined
-          }
-          sort={sort}
-          view={view}
-          agentCatalog={agentCatalog}
-          busAgentsError={busAgentsError}
-          onRetryBusAgents={retryBusAgents}
-          onFormat={(format) => set({ format })}
-          onAudience={(next) => set({ audience: next })}
-          onAgent={(next) => set({ agent: next, agentVia: undefined })}
-          onAsks={setAsks}
-          onClearAll={clearAllFilters}
-          onSort={(next) =>
-            set({ sort: next === "updated" ? undefined : next })
-          }
-          onView={(v) => {
-            writeStoredLibraryView(v);
-            set({ view: v });
-          }}
-          canSelect={hasManageableItems}
-          selecting={effectiveSelecting}
-          onSelectingChange={setSelecting}
-        />
+        <LibraryToolbarV2 {...toolbar} />
         {/* Not a tab stop: Tab goes from the tabs straight to the filters. */}
         <TabsContent value={scope} tabIndex={-1} className={PAGE}>
           {showRevoked ? revokedPanel : results}
         </TabsContent>
       </Tabs>
+      {!showRevoked && (
+        <StickyTopBar
+          title={() => (
+            <span className="oa-sticky-title" title={barTitle}>
+              {barTitle}
+            </span>
+          )}
+          controls={(compact) => (
+            <>
+              <LibraryToolbarV2
+                {...toolbar}
+                bar={compact ? "compact" : "full"}
+              />
+              {newMenu}
+            </>
+          )}
+        />
+      )}
       {assistant && !showRevoked && (
         <LibraryAssistant
           // A conversation belongs to one destination.

@@ -1,0 +1,159 @@
+/* #4812 Slice 1 (DoR A5ZTAxjtCUSB6zHg v5, "One bar that changes on scroll").
+   Only mounted while dashboard.sticky_top_bar is on. */
+.oa-sticky-search {
+  display: contents;
+}
+.oa-sticky-slot,
+.oa-sticky-selection {
+  display: none;
+}
+.oa-shell-header[data-sticky="bar"] {
+  column-gap: 8px;
+}
+.oa-shell-header[data-sticky="selecting"] {
+  background: var(--oa-accent-soft);
+}
+[data-sticky="bar"] > .oa-sticky-slot,
+[data-sticky="selecting"] > .oa-sticky-selection {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.oa-sticky-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--oa-text);
+}
+.oa-sticky-path {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--oa-text-sm);
+  color: var(--muted-foreground);
+}
+.oa-sticky-path > span {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.oa-sticky-path > span:not(:last-child) {
+  flex: 0 100 auto;
+}
+.oa-sticky-path a,
+.oa-sticky-path [aria-current] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One size for every control in the bar. */
+.oa-sticky-content .libv2-btn {
+  position: relative;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.oa-sticky-content .libv2-btn-icon {
+  width: 30px;
+  padding: 0;
+}
+.oa-sticky-content .libv2-btn svg,
+.oa-sticky-content .libv2-seg svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.oa-sticky-content .libv2-seg {
+  height: 30px;
+  padding: 2px;
+}
+.oa-sticky-content .libv2-toolbar-right {
+  margin: 0;
+  gap: 8px;
+}
+.oa-sticky-content .oa-sticky-search-btn {
+  margin-left: auto;
+}
+
+/* Phone and narrow windows: Filter is its icon, New drops its chevron. */
+.oa-sticky-compact [data-library-filter-trigger] {
+  width: 30px;
+  padding: 0;
+}
+.oa-sticky-compact
+  [data-library-filter-trigger]
+  > span:not(.libv2-cnt-badge):not(.oa-sr),
+.oa-sticky-compact [data-create-artifact-trigger] > span[aria-hidden] {
+  display: none;
+}
+.oa-sticky-compact [data-library-filter-trigger] .libv2-cnt-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+}
+
+/* 30px faces, 44px touch targets. */
+@media (pointer: coarse), (max-width: 600px) {
+  .oa-sticky-content .libv2-btn:not(.libv2-seg-btn)::after {
+    content: "";
+    position: absolute;
+    inset: -7px -4px;
+  }
+}
+
+/* The selection bar is the top bar itself, not a card inside it. */
+.oa-sticky-selection .libv2-lib-sel-bar,
+.oa-sticky-selection .libv2-folder-sel-bar {
+  flex: 1;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.oa-sticky-selection .libv2-btn {
+  height: 30px;
+  padding: 0 10px;
+}
+
+.oa-sticky-ghost {
+  position: fixed;
+  z-index: 40;
+  margin: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-sticky="bar"] > .oa-sticky-slot > * {
+    animation: oa-sticky-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) 90ms both;
+  }
+  [data-sticky="selecting"] > .oa-sticky-selection > * {
+    animation: oa-sticky-drop 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+@keyframes oa-sticky-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes oa-sticky-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
