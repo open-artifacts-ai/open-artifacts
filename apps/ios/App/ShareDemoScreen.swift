@@ -7,6 +7,7 @@ import OpenArtifactsCore
 /// app; only `ShareSheetView` is product UI.
 struct ShareDemoScreen: View {
   @State var model: ShareModel
+  var onSheetFrame: (@MainActor (CGRect) -> Void)? = nil
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -16,6 +17,8 @@ struct ShareDemoScreen: View {
         // `.ios-body`: the status strip stays `--ios-bg`, undimmed.
         OA.bg.ignoresSafeArea()
         // `.safari-bg`: surface, padding 14 16, gap 10, the whole group at 48%.
+        // Constrained and clipped to `geo.size` so decorative preview content never
+        // stretches the host stack beyond compact viewports (#6010).
         VStack(alignment: .leading, spacing: 10) {
           Text("Attachment Preview").oaText(12).foregroundStyle(OA.muted)
           Text("Q4 Vendor Contract Draft").oaText(17, 700).foregroundStyle(OA.text)
@@ -31,7 +34,8 @@ struct ShareDemoScreen: View {
         }
         .padding(.vertical, 14)
         .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        .clipped()
         .background(OA.surface.ignoresSafeArea(edges: .bottom))
         .compositingGroup()
         .opacity(0.48)
@@ -48,11 +52,21 @@ struct ShareDemoScreen: View {
           .background(reduceTransparency ? OA.surface : OA.bg)
           .clipShape(shape)
           .overlay(shape.strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast)))
+          .background {
+            if let onSheetFrame {
+              GeometryReader { sheetGeo in
+                let frame = sheetGeo.frame(in: .global)
+                Color.clear
+                  .onAppear { onSheetFrame(frame) }
+                  .onChange(of: frame) { _, updated in onSheetFrame(updated) }
+              }
+            }
+          }
           .shadow(OA.sheetShadow)
           .padding(.top, 10)
           .ignoresSafeArea(edges: .bottom)
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+      .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
     }
   }
 }

@@ -16,6 +16,11 @@ private final class LayoutDisplayFrame: NSObject {
 }
 
 @MainActor
+private final class SheetFrameBox {
+  var frame: CGRect?
+}
+
+@MainActor
 final class ShareSheetLayoutTests: XCTestCase {
   private func nextFrame() async {
     await withCheckedContinuation { continuation in
@@ -31,6 +36,16 @@ final class ShareSheetLayoutTests: XCTestCase {
       if let match = firstScrollView(in: child) { return match }
     }
     return nil
+  }
+
+  private func renderedContentRects(in scrollView: UIScrollView) -> [CGRect] {
+    let viewRects = scrollView.subviews
+      .map(\.frame)
+      .filter { $0.width > 12 && $0.height > 12 }
+    if !viewRects.isEmpty { return viewRects }
+    return (scrollView.layer.sublayers ?? [])
+      .map(\.frame)
+      .filter { $0.width > 12 && $0.height > 12 }
   }
 
   private func mountInWindow<V: View>(
@@ -101,34 +116,39 @@ final class ShareSheetLayoutTests: XCTestCase {
     }
   }
 
-  func testShareDemoScreenMountsTallTopAlignedSheetInPortrait() async throws {
+  func testShareDemoScreenMountsTallTopAlignedSheetFlushToBottomInPortrait() async throws {
     let model = ShareModel.demo("share-signed-out", close: {})
+    let sheetBox = SheetFrameBox()
     let mounted = try await mountInWindow(
       size: CGSize(width: 390, height: 844),
-      view: ShareDemoScreen(model: model).tint(OA.accent)
+      view: ShareDemoScreen(model: model) { rect in
+        sheetBox.frame = rect
+      }
+      .tint(OA.accent)
     )
     defer { mounted.teardown() }
 
+    let sheetRect = try XCTUnwrap(sheetBox.frame, "ShareDemoScreen did not report its clipped sheet frame")
     let scrollView = try XCTUnwrap(firstScrollView(in: mounted.host.view))
     let scrollRect = scrollView.convert(scrollView.bounds, to: mounted.window)
     let safeArea = mounted.window.safeAreaInsets
-    let grabberHeight: CGFloat = 17
-    let sheetMinY = scrollRect.minY - grabberHeight
-    let sheetMaxY = scrollRect.maxY + safeArea.bottom
 
-    // The inner UIScrollView fills the tall sheet (~787pt installed height, not a ~150pt fitted card).
+    // Clipped sheet sits 10pt below the top safe area and flush to the bottom edge (0pt bottom strip).
+    XCTAssertEqual(sheetRect.minY, safeArea.top + 10, accuracy: 1)
+    XCTAssertEqual(sheetRect.maxY, mounted.window.bounds.height, accuracy: 1)
+
+    // Inner UIScrollView fills the tall sheet (~770pt in portrait, not a ~150pt fitted card).
     XCTAssertGreaterThan(scrollRect.height, 650)
-    // Sheet top starts 10pt below the top safe area (y = 57 on iPhone), matching the installed extension.
-    XCTAssertGreaterThanOrEqual(sheetMinY, safeArea.top + 10 - 1)
-    XCTAssertLessThan(sheetMinY, safeArea.top + 20)
-    // Sheet sits flush to the bottom of the window (0pt exposed bottom strip).
-    XCTAssertEqual(sheetMaxY, mounted.window.bounds.height, accuracy: 1)
-    // Content starts at the top of the scroll view rather than vertically centered.
+    XCTAssertEqual(scrollRect.minY, sheetRect.minY + 17, accuracy: 2)
+    XCTAssertLessThanOrEqual(scrollRect.maxY, mounted.window.bounds.height + 1)
+
+    // Content is top-aligned inside the tall scroll view (not vertically centered).
     XCTAssertLessThanOrEqual(scrollView.contentOffset.y + scrollView.adjustedContentInset.top, 1)
-    let contentSubviews = scrollView.subviews.filter { $0.frame.width >= scrollView.bounds.width - 2 }
-    if let contentHost = contentSubviews.first {
-      XCTAssertLessThanOrEqual(contentHost.frame.minY, 20)
-    }
+    let topContentMinY = try XCTUnwrap(
+      renderedContentRects(in: scrollView).map(\.minY).min(),
+      "Expected rendered content inside ShareSheetView scroll view"
+    )
+    XCTAssertLessThanOrEqual(topContentMinY, 20)
     XCTAssertGreaterThan(scrollView.contentSize.height, 0)
     XCTAssertLessThan(scrollView.contentSize.height, scrollView.bounds.height)
   }
@@ -137,25 +157,41 @@ final class ShareSheetLayoutTests: XCTestCase {
     let model = ShareModel.demo("share-save-error", close: {})
     model.note = "Follow up with @Product on renewal terms and timeline before Friday review."
     let compactSize = CGSize(width: 390, height: 320)
+    let sheetBox = SheetFrameBox()
     let mounted = try await mountInWindow(
       size: compactSize,
-      view: ShareDemoScreen(model: model)
-        .environment(\.dynamicTypeSize, .accessibility3)
-        .tint(OA.accent)
+      view: ShareDemoScreen(model: model) { rect in
+        sheetBox.frame = rect
+      }
+      .environment(\.dynamicTypeSize, .accessibility3)
+      .tint(OA.accent)
     )
     defer { mounted.teardown() }
 
+    let sheetRect = try XCTUnwrap(sheetBox.frame, "ShareDemoScreen did not report its clipped sheet frame")
     let scrollView = try XCTUnwrap(firstScrollView(in: mounted.host.view))
     let scrollRect = scrollView.convert(scrollView.bounds, to: mounted.window)
 
-    // Compact viewports shorter than 360pt never overflow the window height.
+    // Both sheet and scroll view stay strictly inside the compact viewport (no top or bottom overflow).
+    XCTAssertGreaterThanOrEqual(sheetRect.minY, 0)
+    XCTAssertLessThanOrEqual(sheetRect.maxY, compactSize.height + 1)
+    XCTAssertGreaterThanOrEqual(scrollRect.minY, 0)
     XCTAssertLessThanOrEqual(scrollRect.maxY, compactSize.height + 1)
     XCTAssertGreaterThan(scrollRect.height, 0)
-    // Tall accessibility content overflows scrollView bounds and remains scrollable.
-    XCTAssertGreaterThanOrEqual(scrollView.contentSize.height, scrollView.bounds.height)
+
+    // Tall accessibility content overflows scrollView bounds and scrolls cleanly to the bottom.
+    XCTAssertGreaterThan(scrollView.contentSize.height, scrollView.bounds.height)
+    let maxOffsetY = max(
+      0,
+      scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
+    )
+    XCTAssertGreaterThan(maxOffsetY, 20)
+    scrollView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+    scrollView.layoutIfNeeded()
+    XCTAssertEqual(scrollView.contentOffset.y, maxOffsetY, accuracy: 1)
   }
 
-  func testShareModelRealTransitionsAcrossDefaultsSaveAndOfflineRetry() async throws {
+  func testShareModelRealTransitionsAcrossDefaultsAttachSaveAndOfflineRetry() async throws {
     let defaultsStore = CaptureDefaultsStore()
     defaultsStore.clearAll()
     defer { defaultsStore.clearAll() }
@@ -186,8 +222,30 @@ final class ShareSheetLayoutTests: XCTestCase {
     await model.save()
     if case .saved(let outcome) = model.phase {
       XCTAssertFalse(outcome.artifactId.isEmpty)
+      XCTAssertEqual(model.savedHeading, "Saved to Q4 Board")
     } else {
       XCTFail("Expected .saved after save(), got \(model.phase)")
+    }
+
+    // Real Attach-to-page selection and save() flow.
+    let attachModel = ShareModel.demo("share", close: {})
+    attachModel.mode = .attach
+    XCTAssertFalse(attachModel.canSave)
+    let memo = try XCTUnwrap(attachModel.choices.pages.first)
+    XCTAssertEqual(memo.title, "Q4 Board Memo")
+    attachModel.choices.select(page: memo, revision: attachModel.choices.revision)
+    XCTAssertEqual(attachModel.target?.id, memo.id)
+    XCTAssertEqual(attachModel.saveTitle, "Attach")
+    XCTAssertEqual(attachModel.saveAccessibilityLabel, "Attach to Q4 Board Memo")
+    XCTAssertTrue(attachModel.canSave)
+
+    await attachModel.save()
+    if case .saved(let outcome) = attachModel.phase {
+      XCTAssertFalse(outcome.artifactId.isEmpty)
+      XCTAssertEqual(attachModel.savedHeading, "Attached to Q4 Board Memo")
+      XCTAssertEqual(attachModel.destinationSubtitle, "Studio \u{00B7} Q4 Board Memo")
+    } else {
+      XCTFail("Expected .saved after attach save(), got \(attachModel.phase)")
     }
 
     // Real offline save() -> .queued, then retryQueued() -> .saved.
