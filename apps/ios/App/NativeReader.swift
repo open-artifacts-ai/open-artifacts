@@ -114,15 +114,21 @@ final class ReaderConversation {
   func applyDeepLink(commentId: String?, thread: CommentThread) {
     filter = ReaderThreadFilter.resolvedFilter(current: filter, for: thread)
     highlightedThreadID = thread.id
-    let target = commentId ?? thread.comments.first?.id
-    if ReaderThreadFilter.isOpen(thread),
-       let ask = ReaderThreadFilter.viewerPendingAsks(in: [thread]).first(where: { $0.id == target }) {
-      choice = nil
-      sheet = .decision(ask.id)
-    } else {
-      sheet = .thread(thread.id)
-      scrollToReply = commentId
+    if ReaderThreadFilter.isOpen(thread) {
+      let pendingAsks = ReaderThreadFilter.viewerPendingAsks(in: [thread])
+      let matchedAsk: ReaderAskSummary? = if let commentId {
+        pendingAsks.first(where: { $0.id == commentId })
+      } else {
+        pendingAsks.last
+      }
+      if let ask = matchedAsk {
+        choice = nil
+        sheet = .decision(ask.id)
+        return
+      }
     }
+    sheet = .thread(thread.id)
+    scrollToReply = commentId
   }
 
   func begin(_ quote: ReaderQuote? = nil, voice: Bool = false, thread: String? = nil) {
@@ -570,6 +576,11 @@ struct ReaderSurface<Canvas: View>: View {
     .onChange(of: dynamicTypeSize.isAccessibilitySize, initial: true) { _, isAccessibility in
       if isAccessibility {
         sheetDetent = .large
+      }
+    }
+    .onDisappear {
+      if session.inlineGrace?.sending != true {
+        session.undoInlineChoice()
       }
     }
   }
@@ -1255,23 +1266,43 @@ struct ReaderSurface<Canvas: View>: View {
           if card.comment.author.kind == .agent { await session.loadDirectory("") }
         }
     }
-    Text(card.ask.question).font(.oa(17, .bold))
+    Text(card.ask.question)
+      .font(.oa(17, .bold))
+      .foregroundStyle(OA.text)
+      .fixedSize(horizontal: false, vertical: true)
     if card.ask.role == "decide" {
       let pending = session.pending(card.id)
       let chosen = choice(for: pending)
       let locked = pending != nil || model.sending
       ForEach(card.ask.options) { option in
         Button { session.choice = option.id } label: {
-          HStack {
+          HStack(spacing: 8) {
             Text(option.label)
-            if chosen == option.id { Image(systemName: "checkmark") }
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if chosen == option.id {
+              Image(systemName: "checkmark")
+                .font(.system(size: 13, weight: .bold))
+                .accessibilityHidden(true)
+            }
           }
-          .font(.oa(15, .semibold)).frame(maxWidth: .infinity, minHeight: 44)
+          .font(.oa(15, .semibold))
+          .padding(.horizontal, 12)
+          .padding(.vertical, 10)
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
           .background(chosen == option.id ? OA.accentSoft : OA.surface)
           .foregroundStyle(chosen == option.id ? OA.accentFg : OA.text)
           .clipShape(RoundedRectangle(cornerRadius: 12))
-          .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(OA.sep, lineWidth: OA.hairline))
-        }.disabled(locked).opacity(locked ? 0.55 : 1)
+          .overlay(
+            RoundedRectangle(cornerRadius: 12)
+              .strokeBorder(chosen == option.id ? OA.accent : OA.sep, lineWidth: chosen == option.id ? 1 : OA.hairline)
+          )
+        }
+        .buttonStyle(.plain)
+        .disabled(locked)
+        .opacity(locked ? 0.55 : 1)
+        .accessibilityAddTraits(chosen == option.id ? .isSelected : [])
       }
       if let pending {
         PendingPick(item: pending, session: session)

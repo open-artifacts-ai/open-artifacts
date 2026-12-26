@@ -4,8 +4,10 @@ import {
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { callerOf } from "../src/auth/authz.js";
 import { RECOVERY_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
+import type { RankingDatabase } from "../src/multitenant/d1.js";
 import { drainRecallDeletes } from "../src/page-reads/index.js";
 import { softDelete } from "../src/services/artifacts.js";
 import {
@@ -14,9 +16,12 @@ import {
   putFolderShare,
   trashFolder,
 } from "../src/services/folders.js";
+import { LIBRARY_DEADLINE_MS } from "../src/services/library-search.js";
 import { libraryRanking } from "../src/services/library-vectors.js";
 import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { search } from "../src/services/search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
+import { deferred } from "./helpers.js";
 import {
   ids,
   indexLibrary,
@@ -41,7 +46,10 @@ beforeEach(async () => {
   owner = await person("local-owner");
   reader = await person("local-reader");
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 // The fake model puts "saffron", "spice" and "paprika" on one idea.
 const RECIPE = { title: "Paella", content: "saffron saffron saffron" };
@@ -504,5 +512,383 @@ describe("moving from the former encoder", () => {
         "select count(*) as n from user_word_vector_deletes",
       ).first("n"),
     ).toBe(0);
+  });
+});
+
+describe("parallel D1 prefetch and per-stage timing telemetry (#5706)", () => {
+  const parseTimingLogs = (lines: string[]) =>
+    lines
+      .filter((l) => l.includes("library_search_timing"))
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it("prefetches D1 candidates after reserve and concurrently with embed before embed resolves", async () => {
+    const { e, ai, recipe } = await indexed();
+    const events: string[] = [];
+    const embedEntered = deferred<void>();
+    const embedRelease = deferred<void>();
+    const candidatesSeen = deferred<void>();
+
+    ai.holdNext = {
+      entered: () => {
+        events.push("embed:start");
+        embedEntered.resolve();
+      },
+      release: embedRelease.promise.then(() => {
+        events.push("embed:end");
+      }),
+    };
+
+    const DB = new Proxy(e.DB, {
+      get(db, key) {
+        const v = Reflect.get(db, key);
+        if (key !== "prepare") return typeof v === "function" ? v.bind(db) : v;
+        return (query: string) => {
+          if (query.includes("insert into counters")) {
+            events.push("reserve:prepare");
+            const stmt = db.prepare(query);
+            const wrap = (s: D1PreparedStatement): D1PreparedStatement =>
+              new Proxy(s, {
+                get(t, k) {
+                  if (k === "bind")
+                    return (...a: unknown[]) => wrap(t.bind(...a));
+                  if (k === "all")
+                    return async (...a: unknown[]) => {
+                      const res = await t.all(...(a as []));
+                      events.push("reserve:done");
+                      return res;
+                    };
+                  const val = Reflect.get(t, k);
+                  return typeof val === "function" ? val.bind(t) : val;
+                },
+              });
+            return wrap(stmt);
+          }
+          if (query.includes("hex(ls.vector)")) {
+            events.push("candidates:prepare");
+            candidatesSeen.resolve();
+          }
+          return db.prepare(query);
+        };
+      },
+    });
+
+    const running = searchPage({ ...e, DB }, owner, QUERY);
+    await Promise.all([embedEntered.promise, candidatesSeen.promise]);
+    // Quota reservation completes first; then candidate prefetch starts
+    // concurrently with embedWithAdapter (before embed finishes).
+    const reserveDoneIdx = events.indexOf("reserve:done");
+    const candidatesIdx = events.indexOf("candidates:prepare");
+    const embedStartIdx = events.indexOf("embed:start");
+    expect(reserveDoneIdx).toBeGreaterThan(events.indexOf("reserve:prepare"));
+    expect(candidatesIdx).toBeGreaterThan(reserveDoneIdx);
+    expect(embedStartIdx).toBeGreaterThan(candidatesIdx);
+    expect(events).not.toContain("embed:end");
+
+    embedRelease.resolve();
+    expect(ids(await running)).toEqual([recipe]);
+  });
+
+  it("skips candidate scans when paused/over-quota and suppresses prefetch rejections on embed errors", async () => {
+    const { e, ai, recipe } = await indexed();
+    const words = "saffron paella";
+
+    const failingCandidateDb = (
+      mode: "reject_candidates" | "normal",
+    ): { DB: D1Database; candidateReads: () => number } => {
+      let reads = 0;
+      const DB = new Proxy(e.DB, {
+        get(db, key) {
+          const v = Reflect.get(db, key);
+          if (key !== "prepare")
+            return typeof v === "function" ? v.bind(db) : v;
+          return (query: string) => {
+            if (!query.includes("hex(ls.vector)")) return db.prepare(query);
+            reads++;
+            if (mode === "normal") return db.prepare(query);
+            const fail = async () => {
+              await Promise.resolve();
+              throw new Error("simulated_prefetch_d1_error");
+            };
+            const stmt = db.prepare(query);
+            const wrap = (s: D1PreparedStatement): D1PreparedStatement =>
+              new Proxy(s, {
+                get(t, k) {
+                  if (k === "bind")
+                    return (...a: unknown[]) => wrap(t.bind(...a));
+                  if (
+                    k === "all" ||
+                    k === "raw" ||
+                    k === "run" ||
+                    k === "first"
+                  )
+                    return fail;
+                  const val = Reflect.get(t, k);
+                  return typeof val === "function" ? val.bind(t) : val;
+                },
+              });
+            return wrap(stmt);
+          };
+        },
+      });
+      return { DB, candidateReads: () => reads };
+    };
+
+    // Case 1: LibraryPaused (paused setting) -> keyword fallback, 0 AI calls, 0 candidate scans.
+    await E.DB.prepare(
+      "insert into settings(key,value) values('library:paused_until', ?1) on conflict(key) do update set value=excluded.value",
+    )
+      .bind(String(Date.now() + 60_000))
+      .run();
+    const callsBefore = ai.calls.length;
+    const pausedDb = failingCandidateDb("reject_candidates");
+    const pausedRes = await searchPage({ ...e, DB: pausedDb.DB }, owner, words);
+    expect(ids(pausedRes)).toEqual([recipe]);
+    expect(pausedRes.items[0]).not.toHaveProperty("matchKind");
+    expect(ai.calls).toHaveLength(callsBefore);
+    expect(pausedDb.candidateReads()).toBe(0);
+    await E.DB.prepare("select 1").run();
+
+    // Case 2: Embed error + rejecting candidate prefetch -> keyword fallback, 0 unhandled rejections.
+    await E.DB.prepare(
+      "delete from settings where key='library:paused_until'",
+    ).run();
+    ai.failWith = new Error("embed_boom");
+    const errDb = failingCandidateDb("reject_candidates");
+    const errRes = await searchPage({ ...e, DB: errDb.DB }, owner, words);
+    expect(ids(errRes)).toEqual([recipe]);
+    expect(errRes.items[0]).not.toHaveProperty("matchKind");
+    expect(errDb.candidateReads()).toBe(1);
+    await E.DB.prepare("select 1").run();
+  });
+
+  it("leaves hosted rankedRead path untouched without prefetching D1 candidates", async () => {
+    const { e, recipe } = await indexed();
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args) => {
+      logs.push(args.map(String).join(" "));
+    });
+
+    let hexQueries = 0;
+    let rankedCalls = 0;
+    const rankedRead: NonNullable<RankingDatabase["rankedRead"]> = async (
+      candidates,
+      then,
+      slot,
+      spec,
+    ) => {
+      rankedCalls++;
+      const rawCandidates = (await e.DB.prepare(candidates.sql)
+        .bind(...candidates.params)
+        .raw()) as unknown[][];
+      const ranking = libraryRanking(spec);
+      for (const [id, vec, model, dims] of rawCandidates) {
+        ranking.add(
+          id as string,
+          vec as number[] | ArrayBuffer | null,
+          model as string | null,
+          dims as number | null,
+        );
+      }
+      const matchedIds = ranking.result();
+      if (!matchedIds.length) return { ids: [], rows: [] };
+      const params = [...then.params];
+      params[slot] = JSON.stringify(matchedIds);
+      const rows = (await e.DB.prepare(then.sql)
+        .bind(...params)
+        .raw()) as unknown[][];
+      return { ids: matchedIds, rows };
+    };
+    const rankedDb = new Proxy(e.DB, {
+      get(db, key) {
+        if (key === "rankedRead") return rankedRead;
+        const v = Reflect.get(db, key);
+        if (key !== "prepare") return typeof v === "function" ? v.bind(db) : v;
+        return (query: string) => {
+          if (query.includes("hex(ls.vector)")) hexQueries++;
+          return db.prepare(query);
+        };
+      },
+    }) as RankingDatabase;
+
+    const found = await searchPage({ ...e, DB: rankedDb }, owner, QUERY);
+    expect(ids(found)).toEqual([recipe]);
+    expect(found.items[0]).toMatchObject({ matchKind: "semantic" });
+    expect(rankedCalls).toBe(1);
+    expect(hexQueries).toBe(0);
+
+    const timings = parseTimingLogs(logs);
+    expect(timings).toHaveLength(1);
+    expect(timings[0]).toMatchObject({
+      outcome: "ok",
+      stage: "query",
+      interrupted: false,
+      candidatesMs: 0,
+      resolveMs: 0,
+    });
+  });
+
+  it("logs exact per-stage ms on both ok and timeout with zero PII", async () => {
+    const { e, ai, recipe } = await indexed();
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args) => {
+      logs.push(args.map(String).join(" "));
+    });
+
+    // 1. Successful D1 search logs reserveMs, embedMs, queryMs, resolveMs, candidatesMs.
+    const okFound = await searchPage(e, owner, QUERY);
+    expect(ids(okFound)).toEqual([recipe]);
+    const okTimings = parseTimingLogs(logs);
+    expect(okTimings).toHaveLength(1);
+    expect(okTimings[0]).toMatchObject({
+      outcome: "ok",
+      stage: "resolve",
+      interrupted: false,
+    });
+    for (const k of [
+      "reserveMs",
+      "embedMs",
+      "queryMs",
+      "resolveMs",
+      "candidatesMs",
+      "totalMs",
+    ]) {
+      expect(typeof okTimings[0]?.[k]).toBe("number");
+      expect(okTimings[0]?.[k] as number).toBeGreaterThanOrEqual(0);
+    }
+
+    // 2. Timeout during embed logs completed reserveMs and in-flight embedMs & candidatesMs at 350ms, with zero PII.
+    logs.length = 0;
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const t0 = Date.now();
+    const running = search(e, callerOf(owner.member), "saffron paella");
+    await entered.promise;
+    vi.advanceTimersByTime(LIBRARY_DEADLINE_MS);
+    const timedOut = await running;
+    expect(ids(timedOut)).toEqual([recipe]);
+    expect(timedOut.items[0]).not.toHaveProperty("matchKind");
+
+    const timeoutTimings = parseTimingLogs(logs);
+    expect(timeoutTimings).toHaveLength(1);
+    expect(timeoutTimings[0]).toMatchObject({
+      outcome: "timeout",
+      stage: "embed",
+      interrupted: true,
+      totalMs: LIBRARY_DEADLINE_MS,
+      queryMs: 0,
+      resolveMs: 0,
+    });
+    expect(timeoutTimings[0]?.reserveMs as number).toBeGreaterThanOrEqual(0);
+    expect(timeoutTimings[0]?.embedMs as number).toBeGreaterThanOrEqual(0);
+    expect(
+      (timeoutTimings[0]?.reserveMs as number) +
+        (timeoutTimings[0]?.embedMs as number),
+    ).toBe(LIBRARY_DEADLINE_MS);
+    expect(timeoutTimings[0]?.candidatesMs as number).toBeGreaterThanOrEqual(0);
+    expect(Date.now() - t0).toBe(LIBRARY_DEADLINE_MS);
+
+    for (const line of logs.filter((l) =>
+      l.includes("library_search_timing"),
+    )) {
+      expect(line).not.toContain("saffron");
+      expect(line).not.toContain(recipe);
+      expect(line).not.toContain("rawMatchedIds");
+      expect(line).not.toContain("filteredOutCount");
+    }
+
+    release.resolve();
+    await E.DB.prepare("select 1").run();
+  });
+
+  it("reuses prefetched page 1 once and keyset-pages batch 2+ when candidates exceed 2,000", async () => {
+    const { e, recipe } = await indexed();
+    await clone(recipe, 2050);
+    const candidateSqls: string[] = [];
+    const DB = new Proxy(e.DB, {
+      get(db, key) {
+        const v = Reflect.get(db, key);
+        if (key !== "prepare") return typeof v === "function" ? v.bind(db) : v;
+        return (query: string) => {
+          if (query.includes("hex(ls.vector)")) candidateSqls.push(query);
+          return db.prepare(query);
+        };
+      },
+    });
+    const found = await searchPage({ ...e, DB }, owner, QUERY, "&limit=100");
+    expect(found.items).toHaveLength(100);
+    // Exactly 2 D1 candidate queries: page 1 (prefetched, no keyset predicate)
+    // and page 2 (keyset continuation `ls.artifact_id > ?`).
+    expect(candidateSqls).toHaveLength(2);
+    expect(candidateSqls[0]).not.toContain("ls.artifact_id >");
+    expect(candidateSqls[1]).toContain("ls.artifact_id >");
+  });
+
+  it("drops pages edited, sealed, or unshared while embed is in flight after prefetch", async () => {
+    const { e, ai, recipe } = await indexed();
+    const { email } = reader.member;
+    await putShare(E, owner.member, recipe, { email, role: "viewer" });
+
+    // Case 1: Page unshared from reader while embed is held (prefetch already read the candidate).
+    {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      ai.holdNext = {
+        entered: () => entered.resolve(),
+        release: release.promise,
+      };
+      const running = searchPage(e, reader, QUERY);
+      await entered.promise;
+      await deleteShare(E, owner.member, recipe, email);
+      release.resolve();
+      expect(ids(await running)).toEqual([]);
+    }
+
+    // Case 2: Page edited while embed is held (prefetch already read the stale vector).
+    {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      ai.holdNext = {
+        entered: () => entered.resolve(),
+        release: release.promise,
+      };
+      const running = searchPage(e, owner, QUERY);
+      await entered.promise;
+      await E.DB.prepare("update artifacts set title='Boats' where id=?")
+        .bind(recipe)
+        .run();
+      release.resolve();
+      expect(ids(await running)).toEqual([]);
+    }
+
+    // Re-index and verify Case 3: Page moved into a sealed folder while embed is held.
+    await indexLibrary(e);
+    await E.DB.prepare("update artifacts set title='Paella' where id=?")
+      .bind(recipe)
+      .run();
+    await indexLibrary(e);
+    const sealedFolder = await makeFolder(E, owner.member, { name: "Vault" });
+    await E.DB.prepare("update folders set kind='sealed' where id=?")
+      .bind(sealedFolder.id)
+      .run();
+    {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      ai.holdNext = {
+        entered: () => entered.resolve(),
+        release: release.promise,
+      };
+      const running = searchPage(e, owner, QUERY);
+      await entered.promise;
+      await E.DB.prepare("update artifacts set folder_id=?1 where id=?2")
+        .bind(sealedFolder.id, recipe)
+        .run();
+      release.resolve();
+      expect(ids(await running)).toEqual([]);
+    }
   });
 });

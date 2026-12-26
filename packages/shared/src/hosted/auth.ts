@@ -137,7 +137,7 @@ export const InviteInfoSchema = z.discriminatedUnion("status", [
     status: z.literal("active"),
     inviter: z.string(),
     workspace: z.string(),
-    /** "d***@acme.com" */
+    /** "d•••@acme.com" */
     maskedEmail: z.string(),
     /** The methods that admit this address, of the two the page draws. */
     methods: z.array(z.enum(["google", "email"])),

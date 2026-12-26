@@ -290,6 +290,23 @@ final class ReaderThreadFilterTests: XCTestCase {
       """)
     XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(oneUseAction))
 
+    let connectorApproval = try makeComment("""
+      {"question":"Send email?","role":"decide","connectorApproval":{"tool":"gmail"},"options":[{"id":"a","label":"Approve"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(connectorApproval))
+
+    let memoryProposal = try makeComment("""
+      {"question":"Save memory?","role":"decide","memoryProposal":{"fact":"dark"},"options":[{"id":"a","label":"Approve"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(memoryProposal))
+
+    for reservedId in ["send_signing_invites_1", "confirm_folder_move_1", "confirm_memory_always_on_1"] {
+      let reserved = try makeComment("""
+        {"question":"Confirm?","role":"decide","options":[{"id":"\(reservedId)","label":"Confirm"}]}
+        """)
+      XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(reserved), "Expected \(reservedId) to be blocked inline")
+    }
+
     let editedCommentJSON = """
       {
         "id": "c-edited",
@@ -396,6 +413,73 @@ final class ReaderThreadFilterTests: XCTestCase {
       ReaderThreadFilter.emptyCommentPrompt(title: "Q4 Board Memo", pageNoun: "memo", canWriteComments: false),
       "No comments on this page yet."
     )
+  }
+
+  func testMidSentenceKeepAsTextClearsMentionQueryAtCaret() {
+    var draft = CommentDraft("Hello @prod world")
+    draft.selection = NSRange(location: 11, length: 0)
+    XCTAssertEqual(draft.query, "prod")
+
+    draft.replace(draft.selection, with: " ")
+    XCTAssertEqual(draft.text, "Hello @prod  world")
+    XCTAssertNil(draft.query)
+  }
+
+  func testThreadOnlyDeepLinkOpensFollowUpPendingAsk() {
+    let threads = makeThreads()
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: DemoDataSource())
+    let session = ReaderConversation(model)
+
+    // open-multi-ask has c-multi-1 (answered) followed by c-multi-2 (open pending Ask).
+    let multiAskThread = threads.first { $0.id == "open-multi-ask" }!
+    session.applyDeepLink(commentId: nil, thread: multiAskThread)
+    XCTAssertEqual(session.highlightedThreadID, "open-multi-ask")
+    XCTAssertEqual(session.sheet, .decision("c-multi-2"))
+
+    // Explicit commentId for the already-answered first ask still opens the thread, not the follow-up decision.
+    session.applyDeepLink(commentId: "c-multi-1", thread: multiAskThread)
+    XCTAssertEqual(session.sheet, .thread("open-multi-ask"))
+    XCTAssertEqual(session.scrollToReply, "c-multi-1")
+  }
+
+  func testPushRouterReceivePreservesThreadAndCommentLink() async throws {
+    let origin = "https://team.example.com"
+    let workspace = Workspace(address: try WorkspaceAddress(raw: origin))
+    let page = try await DemoDataSource().artifact(id: "a-q4-memo")
+    let router = PushRouter()
+
+    let askPush = try XCTUnwrap(PushNotification(userInfo: [
+      "workspace": origin,
+      "deviceId": "phone-1",
+      "url": "/a/a-q4-memo?thread=open-multi-ask",
+      "approval": ["commentId": "c-multi-2", "optionId": "yes", "question": "Weigh in on rollout order?"],
+    ], approve: false))
+
+    try await router.receive(
+      askPush,
+      workspaces: { [workspace] },
+      resolvePage: { _, _ in page }
+    )
+    let askDestination = try XCTUnwrap(router.destination)
+    XCTAssertEqual(askDestination.workspace, workspace)
+    XCTAssertEqual(askDestination.deviceId, "phone-1")
+    XCTAssertTrue(askDestination.target.openSheet)
+    XCTAssertEqual(askDestination.target.linkedComment, CommentLink(threadId: "open-multi-ask", commentId: "c-multi-2"))
+
+    let pagePush = try XCTUnwrap(PushNotification(userInfo: [
+      "workspace": origin,
+      "deviceId": "phone-1",
+      "url": "/a/a-q4-memo",
+    ], approve: false))
+
+    try await router.receive(
+      pagePush,
+      workspaces: { [workspace] },
+      resolvePage: { _, _ in page }
+    )
+    let pageDestination = try XCTUnwrap(router.destination)
+    XCTAssertFalse(pageDestination.target.openSheet)
+    XCTAssertNil(pageDestination.target.linkedComment)
   }
 }
 

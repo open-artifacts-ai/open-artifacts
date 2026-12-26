@@ -24,64 +24,72 @@ async function mockAuth(
 ) {
   await page.addInitScript((cfg) => {
     const origFetch = window.fetch.bind(window);
-    window.fetch = (input, init) => {
+    const codeRequests: unknown[] = [];
+    (window as unknown as { __codeRequests: unknown[] }).__codeRequests =
+      codeRequests;
+    window.fetch = async (input, init) => {
       const url = new URL(
         String(input instanceof Request ? input.url : input),
         window.location.origin,
       );
       if (url.pathname === "/auth/providers") {
-        return Promise.resolve(
-          Response.json(
-            cfg.mode === "hosted"
-              ? {
-                  mode: "direct",
-                  hosted: true,
-                  providers: [
-                    {
-                      id: "google",
-                      start: "/auth/login/google",
-                      domains: ["acme.com"],
-                    },
-                    { id: "email", domainCodes: true, guests: true },
-                  ],
-                }
-              : {
-                  mode: "access",
-                  hosted: false,
-                  providers: [{ id: "access", start: "/auth/login" }],
-                },
-          ),
+        return Response.json(
+          cfg.mode === "hosted"
+            ? {
+                mode: "direct",
+                hosted: true,
+                providers: [
+                  {
+                    id: "google",
+                    start: "/auth/login/google",
+                    domains: ["acme.com"],
+                  },
+                  { id: "email", domainCodes: true, guests: true },
+                ],
+              }
+            : {
+                mode: "access",
+                hosted: false,
+                providers: [{ id: "access", start: "/auth/login" }],
+              },
         );
       }
       if (url.pathname === "/api/v1/me") {
-        return Promise.resolve(
-          new Response(JSON.stringify({ error: "unauthenticated" }), {
-            status: 401,
-            headers: { "content-type": "application/json" },
-          }),
-        );
+        return new Response(JSON.stringify({ error: "unauthenticated" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
       }
       if (url.pathname === "/auth/invite") {
-        if (!cfg.invite)
-          return Promise.resolve(new Response(null, { status: 404 }));
-        return Promise.resolve(Response.json(cfg.invite));
+        if (!cfg.invite) return new Response(null, { status: 404 });
+        return Response.json(cfg.invite);
       }
       if (url.pathname === "/auth/refused") {
-        if (!cfg.refused)
-          return Promise.resolve(new Response(null, { status: 404 }));
-        return Promise.resolve(Response.json(cfg.refused));
+        if (!cfg.refused) return new Response(null, { status: 404 });
+        return Response.json(cfg.refused);
       }
       if (url.pathname === "/auth/code/request") {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              maskedEmail: "d***@acme.com",
-              codeLength: 8,
-              resendAfter: 30,
-              expiresIn: 600,
-            }),
-            { status: 202, headers: { "content-type": "application/json" } },
-          ),
+        const raw =
+          input instanceof Request
+            ? await input.clone().text()
+            : typeof init?.body === "string"
+              ? init.body
+              : "{}";
+        const parsed = JSON.parse(raw || "{}") as {
+          email?: string;
+          invite?: string;
+        };
+        codeRequests.push(parsed);
+        return new Response(
+          JSON.stringify({
+            maskedEmail: parsed.email
+              ? "o\u2022\u2022\u2022@acme.com"
+              : "d\u2022\u2022\u2022@acme.com",
+            codeLength: 8,
+            resendAfter: 30,
+            expiresIn: 600,
+          }),
+          { status: 202, headers: { "content-type": "application/json" } },
         );
       }
       return origFetch(input, init);
@@ -105,11 +113,11 @@ for (const colorScheme of ["light", "dark"] as const) {
           status: "active",
           inviter: "Maya Chen",
           workspace: "Acme",
-          maskedEmail: "d***@acme.com",
+          maskedEmail: "d\u2022\u2022\u2022@acme.com",
           methods: ["google", "email"],
         },
       });
-      await page.goto("/sign-in?invite=u1.sig");
+      await page.goto("/sign-in?invite=u1.1700000000000.sig&next=%2Fa%2Fpage1");
       await expect(
         page.getByRole("heading", { name: "Maya Chen invited you to Acme" }),
       ).toBeVisible();
@@ -140,6 +148,25 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(
         page.getByRole("textbox", { name: "Code", exact: true }),
       ).toBeVisible();
+
+      // Clicking "use a different email" exits invite mode cleanly and submits the newly entered address.
+      await page.getByRole("button", { name: "use a different email" }).click();
+      await expect(page).not.toHaveURL(/invite=/);
+      const emailInput = page.getByRole("textbox", { name: "Email" });
+      await expect(emailInput).toBeVisible();
+      await emailInput.fill("other@acme.com");
+      await page.getByRole("button", { name: "Email me a code" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Check your email" }),
+      ).toBeVisible();
+      const reqs = await page.evaluate(
+        () =>
+          (window as unknown as { __codeRequests: unknown[] }).__codeRequests,
+      );
+      expect(reqs).toEqual([
+        { invite: "u1.1700000000000.sig", next: "/a/page1" },
+        { email: "other@acme.com", next: "/a/page1" },
+      ]);
     });
 
     for (const mode of ["hosted", "self-hosted"] as const) {
@@ -176,30 +203,34 @@ for (const colorScheme of ["light", "dark"] as const) {
   }
 }
 
-test("expired invite renders the expired split screen", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 820 });
-  await mockAuth(page, {
-    mode: "hosted",
-    invite: { status: "expired", workspace: "Acme" },
+for (const mode of ["hosted", "self-hosted"] as const) {
+  test(`expired invite renders the expired split screen in ${mode} mode`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await mockAuth(page, {
+      mode,
+      invite: { status: "expired", workspace: "Acme" },
+    });
+    await page.goto("/sign-in?invite=u1.1700000000000.old");
+    await expect(
+      page.getByRole("heading", { name: "This invite has expired" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Ask whoever invited you to Acme to send a new one."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Log in with another account" }),
+    ).toBeVisible();
   });
-  await page.goto("/sign-in?invite=u1.old");
-  await expect(
-    page.getByRole("heading", { name: "This invite has expired" }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Ask whoever invited you to Acme to send a new one."),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "Log in with another account" }),
-  ).toBeVisible();
-});
+}
 
 test("flag off (404) falls back to existing sign-in and no-access views", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 820 });
   await mockAuth(page, { mode: "hosted", invite: null, refused: null });
-  await page.goto("/sign-in?invite=u1.sig");
+  await page.goto("/sign-in?invite=u1.1700000000000.sig");
   await expect(
     page.getByRole("link", { name: "Continue with Google" }),
   ).toBeVisible();

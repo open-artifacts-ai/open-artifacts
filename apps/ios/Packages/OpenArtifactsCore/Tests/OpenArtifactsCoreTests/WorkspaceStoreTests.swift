@@ -132,4 +132,29 @@ struct WorkspaceStoreTests {
     await store.load()
     #expect(await store.all == [a, b])
   }
+
+  @Test("removing last workspace clears stale persisted activeId on reload and next add")
+  func staleActiveIdRecoveredOnReloadAndAdd() async throws {
+    let creds = InMemoryCredentialStore()
+    let persistence = InMemoryWorkspaceListPersistence()
+    let store1 = WorkspaceStore(credentialStore: creds, persistence: persistence)
+    let ws1 = Workspace(id: "ws-old", address: try WorkspaceAddress(raw: "https://old.open-artifacts.app"))
+
+    await store1.add(ws1)
+    #expect(await store1.activeWorkspaceId == "ws-old")
+    try await store1.remove(id: "ws-old")
+
+    // Simulate app relaunch with stale activeId still stored in persistence.
+    let store2 = WorkspaceStore(credentialStore: creds, persistence: persistence)
+    await store2.load()
+    #expect(await store2.all.isEmpty)
+    #expect(await store2.active == nil)
+    #expect(await store2.activeWorkspaceId == nil)
+
+    // Adding a new workspace must become active instead of retaining the deleted ID.
+    let ws2 = Workspace(id: "ws-new", address: try WorkspaceAddress(raw: "https://new.open-artifacts.app"))
+    await store2.add(ws2)
+    #expect(await store2.active == ws2)
+    #expect(await store2.activeWorkspaceId == "ws-new")
+  }
 }

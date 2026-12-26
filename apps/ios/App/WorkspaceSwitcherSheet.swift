@@ -21,9 +21,12 @@ struct WorkspaceSwitcherSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack {
-        Text("Workspaces").font(.oa(17, .bold)).foregroundStyle(OA.text)
+        Text("Workspaces")
+          .font(.oa(17, .bold))
+          .foregroundStyle(OA.text)
+          .accessibilityAddTraits(.isHeader)
         Spacer()
-        Button("Done", action: onDone).buttonStyle(OAButtonStyle())
+        Button("Done", action: onDone).buttonStyle(OAButtonStyle(minimumHitSize: 44))
       }
       ForEach(workspaces) { ws in
         Button {
@@ -38,14 +41,15 @@ struct WorkspaceSwitcherSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(ws.id == activeId ? .isSelected : [])
-        // Sign out is not drawn by the DoR; it stays reachable by long press.
+        // Sign out is not drawn by the DoR; it stays reachable by long press and VoiceOver actions.
         .contextMenu {
           Button("Sign Out", role: .destructive) {
-            Task {
-              _ = try? await workspaceStore.signOut(id: ws.id)
-              onDone()
-              onChange()
-            }
+            signOut(ws)
+          }
+        }
+        .accessibilityActions {
+          Button("Sign Out") {
+            signOut(ws)
           }
         }
       }
@@ -55,6 +59,14 @@ struct WorkspaceSwitcherSheet: View {
     .task {
       workspaces = await workspaceStore.all
       activeId = await workspaceStore.activeWorkspaceId
+    }
+  }
+
+  private func signOut(_ ws: Workspace) {
+    Task {
+      _ = try? await workspaceStore.signOut(id: ws.id)
+      onDone()
+      onChange()
     }
   }
 

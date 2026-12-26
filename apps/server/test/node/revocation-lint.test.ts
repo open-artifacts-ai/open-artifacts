@@ -203,6 +203,11 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #1291: an agent's self-reported bus status (working, idle...), a column
   // of the BusHub's own agents table, never a member's status.
   "bus/status.ts:set": "a bus agent's self-reported status, not access",
+  // #5948: the status of a message in the member's own Library conversation.
+  "services/library-thread.ts:claimRun": "a message's status, not access",
+  "services/library-thread.ts:startRun": "a message's status, not access",
+  "services/library-thread.ts:finishRun": "a message's status, not access",
+  "services/library-thread.ts:stopRun": "a message's status, not access",
   // #1291: a machine's first connect reads status, role and restricted_* in
   // its WHERE (the canConnect floor) and writes only last_used_at.
   "bus/routes.ts:connect": "a read: the first-use check's canConnect floor",

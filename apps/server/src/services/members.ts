@@ -387,7 +387,9 @@ export async function inviteMemberOutcome(
     const [back] = await getDb(env).batch([
       getDb(env)
         .update(users)
-        .set({ invitedAt: Date.now() })
+        .set({
+          invitedAt: sql`max(${Date.now()}, coalesce(${users.invitedAt}, 0) + 1)`,
+        })
         .where(and(eq(users.id, gone.id), eq(users.status, "active")))
         .returning(),
       inviteCreateAuditByEmail(env, email, inviter.id, restored.role),
@@ -405,11 +407,12 @@ export async function inviteMemberOutcome(
   )
     .bind(email)
     .first<{ role: string; invitedAt: number | null }>();
+  const nextInvitedAt = Math.max(Date.now(), (prior?.invitedAt ?? 0) + 1);
   const [updated] = await getDb(env).batch([
     getDb(env)
       .update(users)
       .set({
-        invitedAt: Date.now(),
+        invitedAt: nextInvitedAt,
         ...(input.name ? { displayName: input.name } : {}),
       })
       .where(
@@ -483,7 +486,7 @@ async function invited(
   env: Env,
   inviter: Member,
   email: string,
-  row: Parameters<typeof toMember>[0],
+  row: Parameters<typeof toMember>[0] & { invitedAt?: number | null },
   reach: Awaited<ReturnType<typeof inviteReach>>,
   ways: LoginWay[],
   reinvited: boolean,
@@ -512,10 +515,11 @@ async function invited(
   if (cooledDown && emailEnabled(env)) {
     const instance = (await getSettings(env).catch(() => DEFAULT_SETTINGS))
       .name;
-    // #5958: the link names the invite, so the page can name the inviter.
+    // #5958: the link names this specific invite issuance, so the page can name
+    // the inviter and supersede older links on re-invite.
     const inviteToken =
-      (await v10Screens(env)) && env.SESSION_SECRET
-        ? await signInviteLink(env, row.id)
+      (await v10Screens(env)) && env.SESSION_SECRET && row.invitedAt != null
+        ? await signInviteLink(env, row.id, row.invitedAt)
         : undefined;
     emailed = await sendEmail(
       env,
@@ -1294,6 +1298,11 @@ const ERASE_WIPES = [
   `delete from connector_handoffs where user_id = ?1`,
   `delete from ai_turn_admissions where user_id = ?1`,
   `delete from assistant_prefs where user_id = ?1`,
+  // #5948: their Library conversation, summary, drafts and reply addresses
+  // (whatever the flag says now).
+  `delete from assistant_thread_sends where user_id = ?1`,
+  `delete from assistant_thread_messages where user_id = ?1`,
+  `delete from assistant_threads where user_id = ?1`,
   `delete from github_repo_access where user_id = ?1`,
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.

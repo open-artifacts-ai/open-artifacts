@@ -613,7 +613,9 @@ export function mountCodes(app: AppType): void {
     const email = !parsed.success
       ? null
       : "invite" in parsed.data
-        ? (invite?.email ?? null)
+        ? invite && !invite.lapsed
+          ? invite.email
+          : null
         : "link" in parsed.data
           ? parsed.data.email !== undefined
             ? link?.relay === true

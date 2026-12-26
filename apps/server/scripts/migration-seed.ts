@@ -50,6 +50,9 @@ export const SHAPE = {
   xshare_seen: 50_000,
   follows: 50_000,
   assistant_prefs: 500,
+  assistant_threads: 500,
+  assistant_thread_messages: 50_000,
+  assistant_thread_sends: 5_000,
   connector_handoffs: 500,
   ask_follows: 10_000,
   share_notice_agents: 5_000,
@@ -2317,6 +2320,45 @@ export const RULES: Record<string, Rule> = {
             created_at: at,
             rotated_at: at,
             updated_at: at,
+          }
+        : null;
+    },
+  },
+  assistant_threads: {
+    rows: (c) => Math.min(c.count("assistant_threads"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      return u ? { user_id: u.id, updated_at: c.time() } : null;
+    },
+  },
+  assistant_thread_messages: {
+    rows: (c) => c.count("assistant_thread_messages"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      return u
+        ? {
+            user_id: u.id,
+            seq: Math.floor(i / c.users.length) + 1,
+            id: c.id("atm"),
+            author: i % 2 ? "assistant" : "user",
+            body: "A message",
+            created_at: c.time(),
+          }
+        : null;
+    },
+  },
+  assistant_thread_sends: {
+    rows: (c) => c.count("assistant_thread_sends"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      return u
+        ? {
+            user_id: u.id,
+            chain_id: `chain-${i}`,
+            message_seq: 1,
+            agent: "Design",
+            state: "pending",
+            created_at: c.time(),
           }
         : null;
     },

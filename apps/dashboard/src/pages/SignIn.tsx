@@ -637,8 +637,20 @@ function Invited({
   providers: AuthProviders;
   next: string;
 }) {
+  const navigate = useNavigate();
   const [step, setStep] = useState<"email" | "code">("email");
   const onStep = useCallback((s: "email" | "code") => setStep(s), []);
+  // #5958: "use a different email" exits invite mode (strips ?invite=) and
+  // opens the standard email-code input while preserving safe `next`.
+  const onStartOver = useCallback(
+    () =>
+      void navigate({
+        to: SIGN_IN_PAGE as string,
+        search: { method: "code", next } as never,
+        replace: true,
+      }),
+    [navigate, next],
+  );
   const google = providers.providers.find(
     (p): p is Extract<typeof p, { id: "google" }> =>
       p.id === "google" &&
@@ -675,6 +687,7 @@ function Invited({
           next={next}
           turnstileSiteKey={email.turnstileSiteKey}
           onStep={onStep}
+          onStartOver={onStartOver}
           invite={token}
           secondary={google !== undefined}
         />
@@ -749,12 +762,40 @@ export function SignIn({
       </SplitShell>
     );
   const data = providers.data;
-  // AuthProviders.hosted says which; an older server's Access mode is
-  // self-hosted, as before.
-  if (data.mode === "access") return access(data.hosted ?? false);
   // Direct mode covers hosted and self-hosted installs alike; an older server
-  // doesn't say which, so claim neither.
-  const hosted = data.hosted ?? null;
+  // doesn't say which, so claim neither. An older server's Access mode is
+  // self-hosted, as before.
+  const hosted =
+    data.mode === "access" ? (data.hosted ?? false) : (data.hosted ?? null);
+  if (shownError === "invite_expired")
+    return (
+      <SplitShell hosted={hosted}>
+        <Stopped
+          title="This invite has expired"
+          lead={`Ask whoever invited you to ${name} to send a new one.`}
+          next={to}
+        />
+      </SplitShell>
+    );
+  if (invited.isLoading)
+    return (
+      <SplitShell hosted={hosted}>
+        <Loading />
+      </SplitShell>
+    );
+  if (invite !== undefined && invited.data?.status === "expired")
+    return (
+      <SplitShell hosted={hosted}>
+        <Stopped
+          title="This invite has expired"
+          lead={`Ask whoever invited you to ${invited.data.workspace} to send a new one.`}
+          next={to}
+        />
+      </SplitShell>
+    );
+  // Active Access-only invites intentionally fall back to AccessSignIn because
+  // DoR dq3Yp4PywsnN2wrB v8 `invite-team` draws Google + email code only.
+  if (data.mode === "access") return access(data.hosted ?? false);
   if (shownError === "removed" || shownError === "seat_limit")
     return (
       <QuietShell hosted={hosted}>
@@ -773,17 +814,7 @@ export function SignIn({
         )}
       </QuietShell>
     );
-  if (shownError === "invite_expired")
-    return (
-      <SplitShell hosted={hosted}>
-        <Stopped
-          title="This invite has expired"
-          lead={`Ask whoever invited you to ${name} to send a new one.`}
-          next={to}
-        />
-      </SplitShell>
-    );
-  if (invited.isLoading || refused.isLoading)
+  if (refused.isLoading)
     return (
       <SplitShell hosted={hosted}>
         <Loading />
@@ -814,16 +845,6 @@ export function SignIn({
           invite={invited.data}
           token={invite}
           providers={data}
-          next={to}
-        />
-      </SplitShell>
-    );
-  if (invite !== undefined && invited.data?.status === "expired")
-    return (
-      <SplitShell hosted={hosted}>
-        <Stopped
-          title="This invite has expired"
-          lead={`Ask whoever invited you to ${invited.data.workspace} to send a new one.`}
           next={to}
         />
       </SplitShell>

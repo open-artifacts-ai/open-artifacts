@@ -149,6 +149,8 @@ export type LibrarySemanticSpan = {
   embedMs: number;
   lookupMs: number;
   resolveMs: number;
+  /** Wall-clock ms spent fetching D1 candidate vectors (overlapped with embed/query); 0 on hosted DO. */
+  candidatesMs?: number;
   totalMs: number;
   /** Kept in memory for benchmark diagnostics only; never logged. */
   rawMatchedIds: string[];
@@ -178,18 +180,33 @@ export type LibraryTimingSpan = {
   totalMs: number;
 };
 
+const clampMs = (value: number | undefined): number =>
+  typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.round(value))
+    : 0;
+
 /** Privacy-safe log payload: no text, hashes, page IDs, vectors, or counts. */
 export function sanitizeTimingLog(span: LibrarySemanticSpan): {
   outcome: LibraryOutcome;
   stage: LibraryStage;
   totalMs: number;
   interrupted: boolean;
+  reserveMs: number;
+  embedMs: number;
+  queryMs: number;
+  resolveMs: number;
+  candidatesMs: number;
 } {
   return {
     outcome: span.outcome,
     stage: span.stage,
-    totalMs: span.totalMs,
+    totalMs: clampMs(span.totalMs),
     interrupted: span.interrupted,
+    reserveMs: clampMs(span.reserveMs),
+    embedMs: clampMs(span.embedMs),
+    queryMs: clampMs(span.lookupMs),
+    resolveMs: clampMs(span.resolveMs),
+    candidatesMs: clampMs(span.candidatesMs),
   };
 }
 

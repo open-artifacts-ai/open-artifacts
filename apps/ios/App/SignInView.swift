@@ -61,7 +61,9 @@ struct SignInView: View {
                 .background(OA.surface, in: tile)
                 .overlay(tile.strokeBorder(OA.sep, lineWidth: OA.hairline))
                 .shadow(OA.logoShadow)
-              Text("Open Artifacts").oaText(24, 700, tracking: -0.6)
+              Text("Open Artifacts")
+                .oaText(24, 700, tracking: -0.6)
+                .accessibilityAddTraits(.isHeader)
               Text("Enter your workspace slug or self-hosted domain to sign in.")
                 .oaText(14).foregroundStyle(OA.text2).frame(maxWidth: 290)
             }
@@ -90,6 +92,7 @@ struct SignInView: View {
         .frame(minHeight: geometry.size.height)
       }
       .scrollBounceBehavior(.basedOnSize)
+      .scrollDismissesKeyboard(.interactively)
     }
     .foregroundStyle(OA.text)
     .background(OA.bg.ignoresSafeArea())
@@ -106,8 +109,13 @@ struct SignInView: View {
       }
       TextField("Workspace address", text: $addressText, prompt: OA.prompt("acme or artifacts.example.com"))
         .keyboardType(.URL)
+        .textContentType(.URL)
+        .submitLabel(.go)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
+        .onSubmit {
+          if canSignIn { signIn(.workspace) }
+        }
         .oaInput(error: failure != nil || (!addressText.isEmpty && !canSignIn && !isLoading))
         .onChange(of: addressText) { failure = nil }
 

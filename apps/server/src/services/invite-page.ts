@@ -1,4 +1,5 @@
 import { AUTH_V10_SCREENS_FLAG, type InviteInfo, type Role } from "@oa/shared";
+import { inviteTtlDays } from "../auth/authz.js";
 import { readInviteLink } from "../auth/invite-link.js";
 import { stmt } from "../db/stmt.js";
 import { senderName } from "../email/templates.js";
@@ -8,6 +9,10 @@ import { inviteLapsed } from "./identity.js";
 import { getSettings } from "./members.js";
 import { invitedByKey } from "./onboarding.js";
 import { inviteReach } from "./reach.js";
+
+const DAY_MS = 86_400_000;
+/** How long after lapse an expired invite still names its workspace before returning 404. */
+export const INVITE_EXPIRED_GRACE_MS = 30 * DAY_MS;
 
 /** `auth.v10_screens` for a signed-out visitor. */
 export const v10Screens = async (
@@ -19,19 +24,19 @@ export const v10Screens = async (
   ];
 
 /**
- * The pending invite a signed link names, or null: a bad token, a row that
- * signed in, was removed or was never invited, or an inviter we no longer
- * know (the page has nothing to say without one).
+ * The pending invite a signed link names, or null: a bad token, a superseded
+ * link after re-invite (`invitedAt` mismatch), a row that signed in, was
+ * removed or was never invited, or a lapsed invite past its disclosure window.
  */
 export async function pendingInvite(env: Env, token: string) {
-  const id = await readInviteLink(env, token);
-  if (!id) return null;
+  const parsed = await readInviteLink(env, token);
+  if (!parsed) return null;
   const row = await stmt(
     env.DB,
     `select email, role, status, invited_at as invitedAt, last_seen_at as lastSeenAt
      from users where id = ?1`,
   )
-    .bind(id)
+    .bind(parsed.userId)
     .first<{
       email: string;
       role: Role;
@@ -40,18 +45,27 @@ export async function pendingInvite(env: Env, token: string) {
       lastSeenAt: number | null;
     }>();
   if (
-    !row ||
-    row.status !== "active" ||
+    row?.status !== "active" ||
     row.invitedAt === null ||
+    row.invitedAt !== parsed.invitedAt ||
     row.lastSeenAt !== null
   )
     return null;
-  return { id, ...row, lapsed: inviteLapsed(row, Date.now()) };
+  const now = Date.now();
+  const lapsed = inviteLapsed(row, now);
+  if (lapsed) {
+    const ttlDays = inviteTtlDays(row.role);
+    const maxAgeMs =
+      ttlDays !== null ? ttlDays * DAY_MS + INVITE_EXPIRED_GRACE_MS : Infinity;
+    if (now - row.invitedAt > maxAgeMs) return null;
+  }
+  return { id: parsed.userId, ...row, lapsed };
 }
 
+/** Matches DoR dq3Yp4PywsnN2wrB v8: "d•••@acme.com". */
 const mask = (email: string) => {
   const at = email.lastIndexOf("@");
-  return `${email.slice(0, 1)}***${email.slice(at)}`;
+  return `${email.slice(0, 1)}\u2022\u2022\u2022${email.slice(at)}`;
 };
 
 export async function inviteInfo(

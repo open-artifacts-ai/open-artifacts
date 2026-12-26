@@ -291,4 +291,40 @@ struct ReaderWorkspaceTests {
     #expect(fx.body()["optionId"] as? String == "two")
     #expect(fx.requests.filter { $0.httpMethod == "POST" }.count == 3)
   }
+
+  @Test func sensitiveAndReservedAsksCannotBeQueuedOffline() throws {
+    let decoder = JSONDecoder()
+    func decodeComment(_ askJSON: String) throws -> OpenArtifactsCore.Comment {
+      let ask = try decoder.decode(CommentAsk.self, from: Data(askJSON.utf8))
+      return Comment(id: "q-sens", body: "", author: Author(kind: .agent, name: "Design"),
+                     createdAt: "2026-12-21T09:00:00Z", ask: ask)
+    }
+
+    #expect(ask.canQueue)
+
+    let connector = try decodeComment("""
+      {"question":"Send email?","role":"decide","connectorApproval":{"tool":"gmail"},"options":[{"id":"yes","label":"Approve"}]}
+      """)
+    #expect(!connector.canQueue)
+
+    let memory = try decodeComment("""
+      {"question":"Remember preference?","role":"decide","memoryProposal":{"fact":"dark"},"options":[{"id":"yes","label":"Approve"}]}
+      """)
+    #expect(!memory.canQueue)
+
+    let signing = try decodeComment("""
+      {"question":"Send signing invites?","role":"decide","options":[{"id":"send_signing_invites_1","label":"Send"}]}
+      """)
+    #expect(!signing.canQueue)
+
+    let folderMove = try decodeComment("""
+      {"question":"Move folder?","role":"decide","options":[{"id":"confirm_folder_move_1","label":"Move"}]}
+      """)
+    #expect(!folderMove.canQueue)
+
+    let memoryAlwaysOn = try decodeComment("""
+      {"question":"Enable memory?","role":"decide","options":[{"id":"confirm_memory_always_on_1","label":"Enable"}]}
+      """)
+    #expect(!memoryAlwaysOn.canQueue)
+  }
 }

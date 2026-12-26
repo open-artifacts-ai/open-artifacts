@@ -473,6 +473,7 @@ public actor OfflineShareQueue {
     }
 
     for entry in snapshot {
+      if Task.isCancelled { break }
       if entry.status == .failed && !includeFailed { continue }
       if let ownerKey, let entryOwner = entry.ownerKey, entryOwner != ownerKey {
         remove(id: entry.id)

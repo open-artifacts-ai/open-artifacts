@@ -289,6 +289,7 @@ export {
   libraryPageMade,
   reserveLibraryPage,
 } from "./library-assistant.js";
+export { libraryFolderName, pageIsMineAlone } from "./library-thread.js";
 // Depends on services/artifacts.ts; must evaluate after grants.js and sealed.js.
 export {
   createSealedFolder,

@@ -5,6 +5,7 @@ import { createApp } from "../src/app.js";
 import { signInviteLink } from "../src/auth/invite-link.js";
 import type { Env } from "../src/env.js";
 import { inviteMember } from "../src/services/members.js";
+import { getUser } from "../src/services/users.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 
@@ -47,17 +48,26 @@ async function invited(e: Env = on()) {
   await env.DB.prepare("update users set display_name = ? where id = ?")
     .bind("Maya Chen", inviterId)
     .run();
-  const inviter = await env.DB.prepare(
-    "select id, email, name, role from users where id = ?",
-  )
-    .bind(inviterId)
-    .first();
+  const inviter = await getUser(e, inviterId);
+  if (!inviter) throw new Error("missing seeded inviter");
   const email = uniq("dana");
   const member = await inviteMember(e, inviter as never, {
     email,
     role: "member",
   });
-  return { email, id: member.id, token: await signInviteLink(e, member.id) };
+  const row = await env.DB.prepare(
+    "select invited_at as invitedAt from users where id = ?",
+  )
+    .bind(member.id)
+    .first<{ invitedAt: number }>();
+  const invitedAt = row?.invitedAt as number;
+  return {
+    email,
+    id: member.id,
+    invitedAt,
+    inviter,
+    token: await signInviteLink(e, member.id, invitedAt),
+  };
 }
 
 beforeEach(() => {
@@ -83,7 +93,7 @@ describe("flag off (default)", () => {
 });
 
 describe("named invite", () => {
-  it("the email links the signed invite, which names the inviter and masks the address", async () => {
+  it("the email links the signed invite, which names the inviter and masks the address with bullets", async () => {
     const mail = mailer();
     const e = on(mail.env);
     const { email, token } = await invited(e);
@@ -97,22 +107,24 @@ describe("named invite", () => {
     expect(body).toMatchObject({
       status: "active",
       inviter: "Maya Chen",
-      maskedEmail: `d***@a.com`,
+      maskedEmail: "d\u2022\u2022\u2022@a.com",
       methods: ["google", "email"],
     });
     expect(JSON.stringify(body)).not.toContain(email);
   });
 
-  it("a forged, altered or unknown token says nothing", async () => {
-    const { id, token } = await invited();
+  it("a forged, altered, legacy or unknown token says nothing", async () => {
+    const { id, invitedAt, token } = await invited();
     const forged = await signInviteLink(
       { SESSION_SECRET: "another-secret-that-is-32-chars-long!!" },
       id,
+      invitedAt,
     );
     for (const t of [
       "",
       "x",
       `${id}.AAAAAAAAAAAAAAAAAAAAAA`,
+      `${id}.${invitedAt}.AAAAAAAAAAAAAAAAAAAAAA`,
       forged,
       `${token}x`,
     ])
@@ -131,13 +143,71 @@ describe("named invite", () => {
     expect((await requestCode(on(), { invite: token })).status).toBe(400);
   });
 
-  it("a lapsed invite says expired and nothing about the person", async () => {
-    const { id, token } = await invited();
+  it("a lapsed invite says expired within the grace window, refuses code requests, and 404s after the grace window", async () => {
+    const e = on();
+    const { id } = await invited(e);
+    const lapsedAt = Date.now() - 31 * DAY;
     await env.DB.prepare("update users set invited_at = ? where id = ?")
-      .bind(Date.now() - 31 * DAY, id)
+      .bind(lapsedAt, id)
       .run();
-    const body = await (await info(on(), token)).json();
-    expect(body).toEqual({ status: "expired", workspace: expect.any(String) });
+    const lapsedToken = await signInviteLink(e, id, lapsedAt);
+    const res = await info(e, lapsedToken);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      status: "expired",
+      workspace: expect.any(String),
+    });
+    // Lapsed invite token must NOT enter the code request flow.
+    expect((await requestCode(e, { invite: lapsedToken })).status).toBe(400);
+
+    // Past the 30-day post-lapse grace window (>60 days total), expired stops disclosing workspace.
+    const staleAt = Date.now() - 62 * DAY;
+    await env.DB.prepare("update users set invited_at = ? where id = ?")
+      .bind(staleAt, id)
+      .run();
+    const staleToken = await signInviteLink(e, id, staleAt);
+    expect((await info(e, staleToken)).status).toBe(404);
+    expect((await requestCode(e, { invite: staleToken })).status).toBe(400);
+  });
+
+  it("re-inviting supersedes the old link across lapse and activates only the new link", async () => {
+    const mail = mailer();
+    const e = on(mail.env);
+    const { email, id, inviter } = await invited(e);
+    // Simulate original link lapsing.
+    const oldAt = Date.now() - 31 * DAY;
+    await env.DB.prepare("update users set invited_at = ? where id = ?")
+      .bind(oldAt, id)
+      .run();
+    const oldToken = await signInviteLink(e, id, oldAt);
+    expect(await (await info(e, oldToken)).json()).toEqual({
+      status: "expired",
+      workspace: expect.any(String),
+    });
+
+    // Re-invite the same email.
+    await inviteMember(e, inviter as never, { email, role: "member" });
+    const row = await env.DB.prepare(
+      "select invited_at as invitedAt from users where id = ?",
+    )
+      .bind(id)
+      .first<{ invitedAt: number }>();
+    const newAt = row?.invitedAt as number;
+    expect(newAt).toBeGreaterThan(oldAt);
+    const newToken = await signInviteLink(e, id, newAt);
+
+    // Old link MUST stay dead (404 + 400 on code request) — never revived!
+    expect((await info(e, oldToken)).status).toBe(404);
+    expect((await requestCode(e, { invite: oldToken })).status).toBe(400);
+
+    // New link is active and works for code requests.
+    const fresh = await info(e, newToken);
+    expect(fresh.status).toBe(200);
+    expect(await fresh.json()).toMatchObject({
+      status: "active",
+      inviter: "Maya Chen",
+    });
+    expect((await requestCode(e, { invite: newToken })).status).toBe(202);
   });
 
   it("a code by invite goes to the invited address only", async () => {
@@ -146,7 +216,9 @@ describe("named invite", () => {
     const { email, token } = await invited(e);
     const res = await requestCode(e, { invite: token });
     expect(res.status).toBe(202);
-    expect(await res.json()).toMatchObject({ maskedEmail: `d***@a.com` });
+    expect(await res.json()).toMatchObject({
+      maskedEmail: "d***@a.com",
+    });
     await Promise.all(pending);
     expect(mail.codeFor(email)).toMatch(/^\d{8}$/);
   });

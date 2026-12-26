@@ -1,29 +1,43 @@
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { deriveKey } from "./keys.js";
 
-// The token in an invite email's link (#5958): `<userId>.<hmac>`. It names the
-// invited row and nothing else, grants nothing (admission is unchanged), and
-// only what the row still says is shown: a row that signed in, was removed or
-// lapsed no longer reads as a pending invite.
+// The token in an invite email's link (#5958): `<userId>.<invitedAt>.<hmac>`.
+// It binds the link to one specific invite issuance (`invitedAt`), grants
+// nothing (admission is unchanged), and only what the row still says is shown:
+// a row that signed in, was removed, was re-invited (new `invitedAt`), or
+// passed the expired disclosure window no longer resolves.
 
-const signed = (userId: string) => `oa:invite\0${userId}`;
+const signed = (userId: string, invitedAt: number) =>
+  `oa:invite\0${userId}\0${invitedAt}`;
 
 export async function signInviteLink(
   env: { SESSION_SECRET: string },
   userId: string,
+  invitedAt: number,
 ): Promise<string> {
   const key = await deriveKey(env, "oa:invite-link");
-  return `${userId}.${await hmacSign(key, signed(userId))}`;
+  return `${userId}.${invitedAt}.${await hmacSign(key, signed(userId, invitedAt))}`;
 }
 
-/** The token's user id, or null when it wasn't signed by this install. */
+/** The token's `{ userId, invitedAt }`, or null when invalid or unsigned by this install. */
 export async function readInviteLink(
   env: { SESSION_SECRET: string },
   token: string,
-): Promise<string | null> {
-  const m = /^([A-Za-z0-9_-]{1,64})\.([A-Za-z0-9_-]{16,128})$/.exec(token);
+): Promise<{ userId: string; invitedAt: number } | null> {
+  const m = /^([A-Za-z0-9_-]{1,64})\.(\d{1,16})\.([A-Za-z0-9_-]{16,128})$/.exec(
+    token,
+  );
   if (!m || !env.SESSION_SECRET) return null;
-  const [, userId, sig] = m as unknown as [string, string, string];
+  const [, userId, rawInvitedAt, sig] = m as unknown as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const invitedAt = Number(rawInvitedAt);
+  if (!Number.isSafeInteger(invitedAt) || invitedAt <= 0) return null;
   const key = await deriveKey(env, "oa:invite-link");
-  return (await hmacVerify(key, signed(userId), sig)) ? userId : null;
+  return (await hmacVerify(key, signed(userId, invitedAt), sig))
+    ? { userId, invitedAt }
+    : null;
 }
