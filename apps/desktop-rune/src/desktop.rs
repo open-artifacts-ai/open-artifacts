@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use rune::{
-    AppHandle, CloseResponse, Key, KeyEvent, MenuItem, QuitReason, QuitResponse, Shortcut, Tray,
-    TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
+    AppHandle, CloseResponse, Key, KeyEvent, QuitReason, QuitResponse, Tray, TrayEvent, TrayIcon,
+    TrayItem, TraySpec, Tx,
 };
 use rune_notify::Identity;
 
+use crate::app_menu::{MenuAction, open_settings, run_menu_action};
 use crate::auth::{DesktopHandoffLink, exchange_desktop_handoff_code, loopback_http_client};
 use crate::bus_bridge::probe_bus_home;
 use crate::bus_bridge::{
@@ -34,71 +35,7 @@ use crate::state::{
 };
 use crate::sync_transport::{FolderWorker, HttpsFolderUploader};
 
-fn with_shortcut(item: MenuItem<AppState>, accel: &str) -> MenuItem<AppState> {
-    match accel.parse::<Shortcut>() {
-        Ok(shortcut) => item.key_equivalent(shortcut),
-        Err(_) => item,
-    }
-}
-
-pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
-    vec![
-        with_shortcut(
-            MenuItem::new("Quick Open…", |s: &mut AppState, _tx: &mut Tx| {
-                s.open_quick_open();
-            })
-            .id("file-quick-open")
-            .menu("File"),
-            "mod+k",
-        ),
-        with_shortcut(
-            MenuItem::new("Find in Page…", |s: &mut AppState, _tx: &mut Tx| {
-                s.toggle_find_bar();
-            })
-            .id("edit-find")
-            .menu("Edit"),
-            "mod+f",
-        ),
-        with_shortcut(
-            MenuItem::new("Settings…", |s: &mut AppState, _tx: &mut Tx| {
-                s.end_workspace_switch();
-                s.dismiss_all_overlays();
-                s.screen = DesktopScreen::Settings;
-                s.settings_section = SettingsSection::Instances;
-            })
-            .id("app-settings")
-            .menu("File"),
-            "mod+,",
-        ),
-        with_shortcut(
-            MenuItem::new("Presenter View", |s: &mut AppState, tx: &mut Tx| {
-                if !AppState::is_secondary_window(tx.window_key()) {
-                    s.request_presenter();
-                }
-            })
-            .id("presenter")
-            .menu("Presentation"),
-            "mod+shift+p",
-        ),
-        MenuItem::separator().menu("File"),
-        with_shortcut(
-            MenuItem::new("Close Tab", |s: &mut AppState, tx: &mut Tx| {
-                s.close_in_window(tx.window_key());
-            })
-            .id("file-close-tab")
-            .menu("File"),
-            "mod+w",
-        ),
-        with_shortcut(
-            MenuItem::new("Quit Open Artifacts", |s: &mut AppState, tx: &mut Tx| {
-                request_quit(s, tx);
-            })
-            .id("file-quit")
-            .menu("File"),
-            "mod+q",
-        ),
-    ]
-}
+pub use crate::app_menu::native_menu_items;
 
 /// Cross-platform keyboard shortcuts (also covers Linux where native menu bars are unsupported).
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -115,6 +52,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 || s.instance_menu_open
                 || s.overflow_open
                 || s.helper_open
+                || s.update_open
                 || s.quit_prompt.is_some()
                 || s.folder_stop_confirm.is_some()
                 || s.pending_handoff.is_some()
@@ -133,14 +71,23 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('f') => {
-            s.toggle_find_bar();
+            run_menu_action(s, MenuAction::Find, tx);
+            true
+        }
+        Key::Command('t') => {
+            s.new_tab(wk);
+            true
+        }
+        Key::Command('r') => {
+            s.reload_tab(wk);
+            true
+        }
+        Key::Enter if s.find_open && ev.mods.shift => {
+            s.find_prev();
             true
         }
         Key::Command(',') => {
-            s.end_workspace_switch();
-            s.dismiss_all_overlays();
-            s.screen = DesktopScreen::Settings;
-            s.settings_section = SettingsSection::Instances;
+            run_menu_action(s, MenuAction::Settings, tx);
             true
         }
         Key::Command('[') => {
@@ -174,10 +121,7 @@ pub fn request_quit(s: &mut AppState, tx: &mut Tx) {
 pub fn finish_quit(s: &mut AppState, tx: &mut Tx) {
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
-        s.memory.cancel_scan();
-        s.folder_sync.cancel_all_uploads();
-        s.folder_watcher = None;
-        s.folder_poller = None;
+        s.stop_background();
         s.quit_cleared = true;
         tx.quit();
     } else {
@@ -227,17 +171,11 @@ pub fn start_folder_sync(s: &mut AppState, handle: AppHandle<AppState>) {
 
 pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> QuitResponse {
     if reason == QuitReason::SessionEnd {
-        s.memory.cancel_scan();
-        s.folder_sync.cancel_all_uploads();
-        s.folder_watcher = None;
-        s.folder_poller = None;
+        s.stop_background();
         return QuitResponse::Quit;
     }
     if std::mem::take(&mut s.quit_cleared) {
-        s.memory.cancel_scan();
-        s.folder_sync.cancel_all_uploads();
-        s.folder_watcher = None;
-        s.folder_poller = None;
+        s.stop_background();
         return QuitResponse::Quit;
     }
     if s.defer_until_scanned(DeferredAction::Quit) {
@@ -245,10 +183,7 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
     }
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
-        s.memory.cancel_scan();
-        s.folder_sync.cancel_all_uploads();
-        s.folder_watcher = None;
-        s.folder_poller = None;
+        s.stop_background();
         QuitResponse::Quit
     } else {
         s.dismiss_all_overlays();
@@ -264,6 +199,23 @@ pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
 pub fn register_notifications() {
     let identity = Identity::new(APP_ID, "Open Artifacts").activation("open-artifacts");
     let _ = rune_notify::register(&identity);
+    rune_notify::prepare();
+}
+
+/// Routes notification clicks back to the workspace and artifact they named.
+pub fn route_notification_clicks(handle: AppHandle<AppState>) {
+    rune_notify::on_click(move |click| {
+        let (Some(instance), Some(url)) = (click.get("instance"), click.get("url")) else {
+            return;
+        };
+        let (instance, url) = (instance.to_owned(), url.to_owned());
+        handle.open();
+        handle.update(move |s: &mut AppState, _| {
+            if s.open_notification(&instance, &url) {
+                rune_notify::bring_to_front();
+            }
+        });
+    });
 }
 
 /// Spawns an off-UI-thread probe against the local `oa-bus` daemon (Unix socket or
@@ -478,23 +430,6 @@ pub fn start_loopback_browser_signin(s: &mut AppState, tx: &mut Tx) -> bool {
     true
 }
 
-/// Checks for staged desktop updates off the UI thread via `rune-update` (`ElectronYamlFeed`).
-pub fn spawn_update_check(s: &mut AppState) {
-    let Some(handle) = s.app_handle.clone() else {
-        return;
-    };
-    s.update_state = crate::state::UpdateBannerState::Checking;
-    let _ = rune::task::spawn("oa-update-check", move || {
-        let mut controller =
-            crate::updater::DesktopUpdateController::production(env!("CARGO_PKG_VERSION"));
-        let _ = controller.check_and_stage_default(None);
-        let next_banner = controller.banner_state();
-        handle.update(move |state: &mut AppState, _| {
-            state.update_state = next_banner;
-        });
-    });
-}
-
 /// Exchanges a confirmed `open-artifacts://handoff` single-use code off the UI thread
 /// (`POST <origin>/auth/desktop/token`, `grant_type=handoff_code`) and transitions cleanly to
 /// the 3-step Desktop-first onboarding screen (`#5851` / `#5898`).
@@ -603,7 +538,7 @@ impl TrayMenuModel {
             label: "Quick Open".into(),
         });
         entries.push(TrayMenuEntry::Action {
-            id: "settings".into(),
+            id: "open:settings".into(),
             label: "Settings…".into(),
         });
         entries.push(TrayMenuEntry::Separator);
@@ -637,6 +572,49 @@ impl TrayMenuModel {
     }
 }
 
+/// What a tray menu id does. Anything else is ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    Switch(String),
+    OpenWorkspace,
+    QuickCapture,
+    Settings,
+    Quit,
+}
+
+impl TrayAction {
+    pub fn parse(id: &str) -> Option<Self> {
+        if let Some(instance) = id.strip_prefix("switch:") {
+            return Some(Self::Switch(instance.to_owned()));
+        }
+        match id {
+            "open-workspace" => Some(Self::OpenWorkspace),
+            // There is no capture window here yet: capture opens Quick Open.
+            "quick-open" | "open:quick_capture" => Some(Self::QuickCapture),
+            "open:settings" => Some(Self::Settings),
+            "quit" => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+pub fn apply_tray_action(s: &mut AppState, action: TrayAction, tx: &mut Tx) {
+    match action {
+        TrayAction::Switch(instance) => s.switch_instance(&instance),
+        TrayAction::OpenWorkspace => {
+            s.dismiss_all_overlays();
+            s.screen = DesktopScreen::Workspace;
+        }
+        TrayAction::QuickCapture => {
+            if !s.quick_open {
+                s.open_quick_open();
+            }
+        }
+        TrayAction::Settings => open_settings(s, SettingsSection::Instances),
+        TrayAction::Quit => request_quit(s, tx),
+    }
+}
+
 pub fn install_tray(
     handle: AppHandle<AppState>,
     tray_slot: Arc<Mutex<Option<Tray>>>,
@@ -654,38 +632,12 @@ pub fn install_tray(
             }
         }
         TrayEvent::Menu(id) => {
-            if let Some(inst_id) = id.strip_prefix("switch:").map(str::to_owned) {
-                handle.open();
-                handle.update(move |s: &mut AppState, _| {
-                    s.switch_instance(&inst_id);
-                });
+            let Some(action) = TrayAction::parse(&id) else {
                 return;
-            }
-            match id.as_str() {
-                "open-workspace" => {
-                    handle.open();
-                    handle.update(|s: &mut AppState, _| {
-                        s.dismiss_all_overlays();
-                        s.screen = DesktopScreen::Workspace;
-                    });
-                }
-                "quick-open" => {
-                    handle.open();
-                    handle.update(|s: &mut AppState, _| {
-                        s.open_quick_open();
-                    });
-                }
-                "settings" => {
-                    handle.open();
-                    handle.update(|s: &mut AppState, _| {
-                        s.dismiss_all_overlays();
-                        s.screen = DesktopScreen::Settings;
-                        s.settings_section = SettingsSection::Instances;
-                    });
-                }
-                "quit" => handle.quit(),
-                _ => {}
-            }
+            };
+            // Quit opens the window too, so a pending-changes prompt is seen.
+            handle.open();
+            handle.update(move |s: &mut AppState, tx: &mut Tx| apply_tray_action(s, action, tx));
         }
         _ => {}
     }) {

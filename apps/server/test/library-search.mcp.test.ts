@@ -1,7 +1,9 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { executeHostedAiTool } from "../src/ai/tools.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { mintHostedAiJobCaller } from "../src/page-reads/index.js";
 import { deferred } from "./helpers.js";
 import {
   indexLibrary,
@@ -63,6 +65,45 @@ it("refuses when the token is revoked while the search is running", async () => 
     const r = await running;
     expect(r.isError).toBe(true);
     expect(textOf(r)).not.toContain("Paella");
+  } finally {
+    await close(client);
+  }
+});
+
+it("@Assistant search_artifacts finds pages by meaning with full parity", async () => {
+  const { e, owner, id, client } = await setup();
+  try {
+    const minted = await mintHostedAiJobCaller(e, owner.userId);
+    expect(minted).not.toBeNull();
+    const out = await executeHostedAiTool(
+      {
+        env: e,
+        user: owner.member,
+        caller: (minted as NonNullable<typeof minted>).caller,
+        agent: { name: "Assistant", version: null, via: null } as never,
+        images: {
+          images: [],
+          totalBytes: 0,
+          add() {
+            return { ok: false, reason: "limit" };
+          },
+        } as never,
+        effects: {
+          createdArtifacts: [],
+          updatedArtifacts: [],
+          createdAsks: [],
+          stagedMemoryProposals: [],
+          savedMemory: [],
+          forgotMemory: [],
+          repliedComments: [],
+          resolvedThreads: [],
+        } as never,
+      },
+      "search_artifacts",
+      { q: "spice paprika" },
+    );
+    expect(out.ok).toBe(true);
+    expect(out.output.items).toEqual([expect.objectContaining({ id })]);
   } finally {
     await close(client);
   }

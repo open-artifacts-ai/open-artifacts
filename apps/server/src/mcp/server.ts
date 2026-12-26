@@ -55,6 +55,7 @@ import {
   type DesktopProofKey,
   observeDesktopSetup,
 } from "./desktop-connection.js";
+import { isAllowedExtensionOrigin } from "./extension-oauth.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
 import type { MemoryCredential } from "./memory-auth.js";
 import {
@@ -574,12 +575,9 @@ export function mcpUnauthorized(
   });
 }
 
-/** Chrome extension origin format: 32 lowercase characters in `a`–`p`. */
-const CHROME_EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
-
 function normalizeMcpExtensionOrigin(request: Request): Request {
   const origin = request.headers.get("origin");
-  if (origin && CHROME_EXTENSION_ORIGIN.test(origin)) {
+  if (origin && isAllowedExtensionOrigin(origin)) {
     const headers = new Headers(request.headers);
     headers.delete("origin");
     return new Request(request, { headers });
@@ -689,8 +687,9 @@ export async function refuseReadOnlyMcpCall(
 /**
  * Stateless Streamable HTTP handler: a fresh server per request. No CORS (MCP
  * clients aren't browsers); a browser Origin must be the app host, except for
- * valid Chrome extension origins (`chrome-extension://<32 a-p chars>`), which
- * authenticate strictly via Bearer tokens (never cookies).
+ * valid browser extension origins (`chrome-extension://<32 a-p chars>` or
+ * `moz-extension://<uuid>`), which authenticate strictly via Bearer tokens
+ * (never cookies).
  */
 export function mcpHandler(
   env: Env,

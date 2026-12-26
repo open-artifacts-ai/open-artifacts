@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.673.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.673.0...v0.673.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth:** switch reduced-motion play button to 44px circle at &lt;=1000px ([#5964](https://github.com/open-artifacts-ai/open-artifacts/issues/5964)) ([#5974](https://github.com/open-artifacts-ai/open-artifacts/issues/5974)) ([ba12d73](https://github.com/open-artifacts-ai/open-artifacts/commit/ba12d73048a358647cd3dcf25792f3674787499c))
+
+## [0.673.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.672.0...v0.673.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 10 verified updater install, native notifications, and tray/find/menu wiring ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5965](https://github.com/open-artifacts-ai/open-artifacts/issues/5965)) ([6a41c6a](https://github.com/open-artifacts-ai/open-artifacts/commit/6a41c6a7d4d1ef6bc0fe0b4a7b3883802cb4a219))
+* **release:** build and attach Chrome extension zip and SHA-256 to GitHub Releases ([#5969](https://github.com/open-artifacts-ai/open-artifacts/issues/5969)) ([#5971](https://github.com/open-artifacts-ai/open-artifacts/issues/5971)) ([e9ac899](https://github.com/open-artifacts-ai/open-artifacts/commit/e9ac899167f4dd641f5cb6255cac3422a394578d))
+
+## [0.672.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.671.0...v0.672.0) (2026-12-26)
+
+
+### Features
+
+* **auth:** restyle SignIn, CodeSignIn, and auth routes to v10 Landing refresh ([#5959](https://github.com/open-artifacts-ai/open-artifacts/issues/5959)) ([#5962](https://github.com/open-artifacts-ai/open-artifacts/issues/5962)) ([9de84dc](https://github.com/open-artifacts-ai/open-artifacts/commit/9de84dc9c3d91a2524819f83afa86c775332fa7c))
+
 ## [0.671.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.670.0...v0.671.0) (2026-12-26)
 
 

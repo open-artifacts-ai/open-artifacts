@@ -106,6 +106,52 @@ Limits:
 - The six Settings tabs share one scrolling row; spacing follows `settings.css` and
   `instances.css` (Design check on PR #5950).
 
+## Phase 10: update install, notifications, tray, menu and Find
+
+- **Updates** (`src/update_install.rs`): `Download update` streams into a `0o600` file in
+  `<data dir>/updates`, follows redirects only to the release hosts, checks the manifest's SHA-512
+  as the bytes arrive, re-reads the file (SHA-256) before renaming it and again before `Restart to
+  install`. The handoff runs no shell: `open` on macOS, the setup program on Windows, an AppImage
+  swap with rollback on Linux. It waits behind the unsaved-changes guard.
+- **Notifications** (`src/notifications.rs`): each signed-in workspace's desktop feed is read every
+  30 s, as in the Electron app (`oa-bus` carries no interrupts). The first read is silent, the
+  workspace preference is honored, bursts collapse to one, and a click opens that artifact.
+- **Tray and menu** (`src/app_menu.rs`): the tray follows the current workspaces and counts; the
+  menu has New Tab, Reload, Find and the other actions this shell supports.
+- **Find** asks the webview (`window.find` in the native adapters).
+
+Limits:
+
+- No code signature is checked. The Electron app refuses to update unsigned; so must this one
+  before it ships beyond dogfood.
+- The release feed publishes the Electron app's files, and none for Linux. Installing one replaces
+  nothing until this shell is what the feed ships; on macOS the archive is only opened.
+- The update card under the titlebar pill shows no release notes, and does not promise restored
+  tabs, which this shell does not have yet.
+- There is no quick capture window. The `open:quick_capture` tray action opens Quick Open.
+- Native webviews report no match counts, and `window.find` does not search sandboxed artifact
+  frames.
+- Notification actions (`Open tab`, `Snooze 1h`) are not offered.
+
+## Phase 11: Release packaging & update feeds
+
+- **Cross-platform packagers (`apps/desktop-rune/scripts/`):**
+  - `package-macos.sh` (with `package-mac.sh` compat shim): builds `Open Artifacts.app` (`Contents/MacOS/open-artifacts-desktop`, `Contents/Info.plist` with `CFBundleURLTypes` for `open-artifacts://`, `LSMinimumSystemVersion` `13.0`, icon bundling, and optional `codesign` / `xcrun notarytool` hooks with ad-hoc unsigned fallback), emitting `Open-Artifacts-<version>-mac-<arch>.zip`, `.dmg` (when `hdiutil` is available on macOS), and `.sha256` sidecars.
+  - `package-windows.ps1` (with `package-win.ps1` compat shim): stages Windows portable bundles and per-user installer staging (`install-per-user.ps1`, `register-protocol.reg` with `REG_EXPAND_SZ`, `installer-manifest.json`, optional Authenticode signing hook), emitting `Open-Artifacts-<version>-win-<arch>.zip` + `.sha256`.
+  - `package-linux.sh`: builds a Linux AppDir (`AppRun`, `open-artifacts.desktop` with `MimeType=x-scheme-handler/open-artifacts;`, icon, `bundle-manifest.json`), deterministic `.tar.gz` and `.tar.zst` (when `zstd` is installed), plus `.AppImage` when `appimagetool` is present (falling back cleanly to `.tar.gz`/`.tar.zst`).
+  - `stamp-version.mjs`: stamps the release semver into `Cargo.toml` and `Cargo.lock` prior to `cargo build --locked` in release CI so `env!("CARGO_PKG_VERSION")` matches the release tag instead of `0.1.0`.
+- **Update feed & checksum generator (`apps/desktop-rune/scripts/generate-update-feed.mjs`):**
+  - Pure Node (zero external dependencies) emitting block-style `latest-mac.yml`, `latest.yml`, and `latest-linux.yml` in `rune-update`'s `ElectronYamlFeed` schema (standard base64 SHA-512, exact byte `size`, `version`, `path`, `releaseDate`, optional `--base-url` HTTPS prefix) plus `SHA256SUMS.txt`. Rejects prerelease versions, path traversal, escaping symlinks, empty payloads, and corrupt `.sha256` sidecars.
+- **Release workflow (`.github/workflows/desktop-rune-release.yml`):**
+  - Runs on `v*-rune` tag pushes and manual `workflow_dispatch` from `main` (`tag`, `prerelease` default `true`, `dry_run` default `false`). Pins the exact tag/main commit (`source_sha`), stamps `Cargo.toml`/`Cargo.lock`, builds `--locked --release --features native-webview` binaries with a clean `target/` on `macos-15` (arm64), `macos-15-intel` (x64), `windows-latest` (x64), and `ubuntu-latest` (x64), generates and verifies `latest*.yml` + `SHA256SUMS.txt` in a read-only job, and publishes an unsigned preview GitHub Release with `--latest=false` (never displacing server `/releases/latest`), `--prerelease` (by default), and `--clobber`.
+
+Current Phase 11 limits (tracked for post-Phase-11 cutover):
+
+- **Unsigned previews:** `desktop-rune-release.yml` currently wires no Apple/Windows signing secrets; builds are unsigned previews (verify `SHA256SUMS.txt` before installing; on macOS clear quarantine with `xattr -dr com.apple.quarantine "Open Artifacts.app"`). Optional signing hooks exist in `package-macos.sh` and `package-windows.ps1`.
+- **In-app auto-update is not yet wired to `v*-rune`:** `src/updater.rs` still reads `https://open-artifacts.com/desktop` (built by the landing site from signed Electron `v*-desktop` releases) and allowlists `vX.Y.Z-desktop[.N]` tags and `win-x64-setup.exe`. Keeping Rune on `v*-rune` prevents colliding with production Electron releases until cutover wires signed installers, Windows setup `.exe`, and Rune feed hosting.
+- **Linux AppImage:** `ubuntu-latest` does not preinstall `appimagetool`, so CI ships `.tar.gz` and `.tar.zst` until `appimagetool` is added to the Linux release runner.
+- **Archive determinism:** Linux `.tar.gz`/`.tar.zst` (GNU tar + `gzip -n`) and `zip`-based dry runs are byte-deterministic; live macOS `ditto`/`hdiutil` and Windows `Compress-Archive` embed filesystem timestamps.
+
 ## Commands
 
 ```bash

@@ -130,6 +130,7 @@ import { isDesignEnabled } from "./design-enabled.js";
 import { apiFormat, refuseDocSettings } from "./doc-format.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
+import { libraryBound } from "./library-search.js";
 import type { ManifestEntry } from "./manifest.js";
 import { refuseMemoryCaps } from "./memory-shape.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
@@ -2226,7 +2227,7 @@ export async function softDelete(
   invalidateAskSlotsCache(id, env);
   // Includes forget_memory. The delete trigger already durably queued the
   // IDs in the guarded mutation. A remote failure is retried by cron.
-  if (env.RECALL_INDEX)
+  if (env.RECALL_INDEX || libraryBound(env))
     await drainRecallDeletes(env, Date.now(), { artifact: id });
 }
 

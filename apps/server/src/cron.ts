@@ -52,6 +52,7 @@ import {
   githubReadsConfigured,
 } from "./services/github-app.js";
 import { sweepInboxLater } from "./services/inbox-later.js";
+import { libraryBound } from "./services/library-search.js";
 import { memberIndexTick } from "./services/member-index.js";
 import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
@@ -64,7 +65,7 @@ import { drainSharing } from "./services/xshare-out.js";
 /** Erase pending IDs even while serving is off. Each stage also rechecks the budget and
  * any pause from the previous stage before touching the index. */
 async function embedRecall(env: Env): Promise<void> {
-  if (env.RECALL_INDEX) await drainRecallDeletes(env);
+  if (env.RECALL_INDEX || libraryBound(env)) await drainRecallDeletes(env);
   if (await recallEnabled(env)) {
     await reconcileUserWords(env);
     await embedUserWords(env);

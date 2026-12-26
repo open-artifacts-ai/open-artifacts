@@ -339,13 +339,23 @@ impl NativeWebViewBackend for MacosWkWebViewAdapter {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn find_in_page(&mut self, query: &str, _forward: bool) -> FindInPageResult {
+    fn find_in_page(&mut self, query: &str, forward: bool) -> FindInPageResult {
         self.find_state.query = query.trim().to_owned();
+        if !self.find_state.query.is_empty() {
+            let _ = self.evaluate_script(&crate::webview_platform::find_script(
+                &self.find_state.query,
+                forward,
+            ));
+        }
         self.find_state.clone()
     }
 
     fn clear_find(&mut self) {
+        let had = !self.find_state.query.is_empty();
         self.find_state = FindInPageResult::default();
+        if had {
+            let _ = self.evaluate_script(crate::webview_platform::CLEAR_FIND_SCRIPT);
+        }
     }
 
     fn apply_theme_preference(

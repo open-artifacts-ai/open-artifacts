@@ -22,6 +22,142 @@ export interface OAuthTokenResponse {
   token_type?: string;
 }
 
+export interface ExtensionIdentityApi {
+  getRedirectURL(path?: string): string;
+  launchWebAuthFlow(details: {
+    url: string;
+    interactive: boolean;
+  }): Promise<string | undefined>;
+}
+
+/**
+ * Valid single DNS host label (1-63 lowercase alphanumerics/hyphens, no
+ * leading/trailing hyphen) for Chrome (`*.chromiumapp.org`) and Firefox
+ * (`*.extensions.allizom.org`) extension OAuth redirect domains.
+ */
+const EXTENSION_HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const ALLOWED_EXTENSION_REDIRECT_SUFFIXES = [
+  ".chromiumapp.org",
+  ".extensions.allizom.org",
+] as const;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in redirect URIs
+const REDIRECT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Returns the browser WebExtension `identity` API, preferring Firefox's
+ * Promise-native `browser.identity` and falling back to `chrome.identity`.
+ */
+export function getIdentityApi(): ExtensionIdentityApi {
+  const globalObj = globalThis as typeof globalThis & {
+    browser?: { identity?: ExtensionIdentityApi };
+    chrome?: { identity?: ExtensionIdentityApi };
+  };
+  const api = globalObj.browser?.identity ?? globalObj.chrome?.identity;
+  if (!api) {
+    throw new Error("Browser identity API is unavailable.");
+  }
+  return api;
+}
+
+/**
+ * Strictly validates an extension OAuth redirect URI from Chrome
+ * (`https://<id>.chromiumapp.org/...`) or Firefox
+ * (`https://<id>.extensions.allizom.org/...`). Fails closed on HTTP,
+ * userinfo, non-default ports, fragments, nested subdomains, suffix spoofing,
+ * control characters, backslashes, or path traversal.
+ */
+export function validateExtensionRedirectUri(raw: string): string {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error("OAuth redirect URI is required.");
+  }
+  const trimmed = raw.trim();
+  if (REDIRECT_CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error("OAuth redirect URI contains invalid control characters.");
+  }
+  if (trimmed.includes("#") || trimmed.includes("\\")) {
+    throw new Error("OAuth redirect URI contains disallowed characters.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("OAuth redirect URI must be a valid URL.");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error("OAuth redirect URI must use https://.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("OAuth redirect URI must not include credentials.");
+  }
+  if (parsed.port !== "") {
+    throw new Error("OAuth redirect URI must not specify a custom port.");
+  }
+
+  const rawAfterAuthority = trimmed.slice(trimmed.indexOf("://") + 3);
+  const authorityEnd = rawAfterAuthority.search(/[/?#]/);
+  const rawAuthority =
+    authorityEnd === -1
+      ? rawAfterAuthority
+      : rawAfterAuthority.slice(0, authorityEnd);
+  if (rawAuthority.includes("@")) {
+    throw new Error("OAuth redirect URI must not include credentials.");
+  }
+  if (!/^[a-z0-9.-]+$/i.test(rawAuthority)) {
+    throw new Error("OAuth redirect URI host contains disallowed characters.");
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (rawAuthority.toLowerCase() !== host) {
+    throw new Error("OAuth redirect URI host must be canonical ASCII.");
+  }
+  let matchedSuffix: string | null = null;
+  for (const suffix of ALLOWED_EXTENSION_REDIRECT_SUFFIXES) {
+    if (host.endsWith(suffix)) {
+      matchedSuffix = suffix;
+      break;
+    }
+  }
+  if (!matchedSuffix) {
+    throw new Error(
+      "OAuth redirect URI must use a Chrome (*.chromiumapp.org) or Firefox (*.extensions.allizom.org) extension redirect domain.",
+    );
+  }
+
+  const label = host.slice(0, host.length - matchedSuffix.length);
+  if (!EXTENSION_HOST_LABEL_RE.test(label)) {
+    throw new Error(
+      "OAuth redirect URI must have a single valid extension host label.",
+    );
+  }
+
+  // Reject raw or percent-encoded path traversal segments (`..` / `.`)
+  const pathStart = rawAfterAuthority.indexOf("/");
+  const rawPath =
+    pathStart === -1
+      ? "/"
+      : rawAfterAuthority.slice(pathStart).split("?")[0] || "/";
+  for (const seg of rawPath.split("/")) {
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      throw new Error(
+        "OAuth redirect URI contains malformed percent-encoding.",
+      );
+    }
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\")
+    ) {
+      throw new Error("OAuth redirect URI must not contain path traversal.");
+    }
+  }
+
+  return parsed.toString();
+}
+
 function base64UrlEncode(bytes: Uint8Array): string {
   let binary = "";
   for (const b of bytes) {
@@ -124,10 +260,11 @@ export async function ensureOAuthClient(params: {
   fetchFn?: typeof fetch;
 }): Promise<string> {
   const origin = validateInstanceUrl(params.instanceUrl);
+  const redirectUri = validateExtensionRedirectUri(params.redirectUri);
   const fetchFn = params.fetchFn ?? defaultFetch;
 
   const existing = await getOAuthClientRegistration(origin, params.storage);
-  if (existing && existing.redirectUri === params.redirectUri) {
+  if (existing && existing.redirectUri === redirectUri) {
     return existing.clientId;
   }
 
@@ -143,7 +280,7 @@ export async function ensureOAuthClient(params: {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         client_name: OAUTH_CLIENT_NAME,
-        redirect_uris: [params.redirectUri],
+        redirect_uris: [redirectUri],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
         token_endpoint_auth_method: "none",
@@ -171,7 +308,7 @@ export async function ensureOAuthClient(params: {
     origin,
     {
       clientId: json.client_id,
-      redirectUri: params.redirectUri,
+      redirectUri,
       registeredAt: new Date().toISOString(),
     },
     params.storage,
@@ -348,15 +485,20 @@ export async function refreshAccessToken(params: {
 
 /**
  * Runs the full interactive OAuth 2.1 + PKCE sign-in flow using
- * `chrome.identity.launchWebAuthFlow`.
+ * `browser.identity.launchWebAuthFlow` (Firefox) or
+ * `chrome.identity.launchWebAuthFlow` (Chrome/Chromium).
  */
 export async function signInWithOAuth(
   instanceUrl: string,
   storage?: StorageLike,
   fetchFn: typeof fetch = defaultFetch,
+  identity: ExtensionIdentityApi = getIdentityApi(),
 ): Promise<InstanceAuth> {
   const origin = validateInstanceUrl(instanceUrl);
-  const redirectUri = chrome.identity.getRedirectURL("oauth-callback");
+  const redirectUri = validateExtensionRedirectUri(
+    identity.getRedirectURL("oauth-callback"),
+  );
+  const expectedRedirect = new URL(redirectUri);
   const meta = await discoverOAuthMetadata(origin, fetchFn);
   const clientId = await ensureOAuthClient({
     instanceUrl: origin,
@@ -378,7 +520,7 @@ export async function signInWithOAuth(
     state,
   });
 
-  const callbackUrl = await chrome.identity.launchWebAuthFlow({
+  const callbackUrl = await identity.launchWebAuthFlow({
     url: authUrl,
     interactive: true,
   });
@@ -387,6 +529,12 @@ export async function signInWithOAuth(
   }
 
   const parsedCallback = new URL(callbackUrl);
+  if (
+    parsedCallback.origin !== expectedRedirect.origin ||
+    parsedCallback.pathname !== expectedRedirect.pathname
+  ) {
+    throw new Error("OAuth callback URL did not match expected redirect URI.");
+  }
   const error = parsedCallback.searchParams.get("error");
   if (error) {
     const desc = parsedCallback.searchParams.get("error_description");
