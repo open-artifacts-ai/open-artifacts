@@ -29,7 +29,7 @@ const PUBLIC_ASSETS = [
 ];
 
 const SOURCE_BUNDLE_DIRS = ["src", "public", "scripts"];
-const SOURCE_BUNDLE_ROOT_FILES = ["package.json", "tsconfig.json"];
+const SOURCE_BUNDLE_ROOT_FILES = ["package.json"];
 const EXCLUDED_NAMES = new Set([
   "node_modules",
   "dist",
@@ -186,6 +186,37 @@ node scripts/build-firefox.mjs --zip --version ${version}
 }
 
 /**
+ * Produces a self-contained `tsconfig.json` for the AMO source bundle by
+ * resolving any parent `"extends"` (such as `../../tsconfig.base.json`) so
+ * standalone rebuilds produce the exact same esbuild output with zero warnings.
+ */
+function buildStandaloneTsconfig(pkgRoot) {
+  const pkgTsconfigPath = join(pkgRoot, "tsconfig.json");
+  const pkgTsconfig = JSON.parse(readFileSync(pkgTsconfigPath, "utf8"));
+
+  let baseCompilerOptions = {};
+  if (typeof pkgTsconfig.extends === "string") {
+    const basePath = resolve(pkgRoot, pkgTsconfig.extends);
+    const baseTsconfig = JSON.parse(readFileSync(basePath, "utf8"));
+    if (
+      baseTsconfig.compilerOptions &&
+      typeof baseTsconfig.compilerOptions === "object"
+    ) {
+      baseCompilerOptions = baseTsconfig.compilerOptions;
+    }
+  }
+
+  const standalone = {
+    compilerOptions: {
+      ...baseCompilerOptions,
+      ...(pkgTsconfig.compilerOptions ?? {}),
+    },
+    include: ["src", "scripts"],
+  };
+  return `${JSON.stringify(standalone, null, 2)}\n`;
+}
+
+/**
  * Builds the AMO unminified source bundle ZIP (`open-artifacts-firefox-source.zip`)
  * plus its `.sha256` checksum file, strictly excluding `node_modules/`, `dist/`,
  * `.git/`, secrets, and temporary/hidden files.
@@ -208,6 +239,10 @@ export function buildFirefoxSourceBundle(options = {}) {
       data: readFileSync(join(pkgRoot, relFile)),
     });
   }
+  entries.push({
+    relPath: "tsconfig.json",
+    data: Buffer.from(buildStandaloneTsconfig(pkgRoot), "utf8"),
+  });
   entries.push({
     relPath: "AMO-BUILD.md",
     data: Buffer.from(buildAmoReadme(pkg, version), "utf8"),
@@ -247,28 +282,32 @@ export async function buildFirefoxExtension(options = {}) {
   mkdirSync(join(firefoxDir, "icons"), { recursive: true });
 
   await build({
+    absWorkingDir: pkgRoot,
     entryPoints: [
-      at("src/background.ts"),
-      at("src/popup.ts"),
-      at("src/options.ts"),
-      at("src/folder-picker.ts"),
+      "src/background.ts",
+      "src/popup.ts",
+      "src/options.ts",
+      "src/folder-picker.ts",
     ],
     outdir: firefoxDir,
     bundle: true,
     platform: "browser",
-    target: "firefox121",
+    target: "firefox140",
     format: "esm",
+    tsconfig: "tsconfig.json",
     legalComments: "none",
     logLevel: "warning",
   });
 
   await build({
-    entryPoints: [at("src/capture-content.ts")],
+    absWorkingDir: pkgRoot,
+    entryPoints: ["src/capture-content.ts"],
     outfile: join(firefoxDir, "capture-content.js"),
     bundle: true,
     platform: "browser",
-    target: "firefox121",
+    target: "firefox140",
     format: "iife",
+    tsconfig: "tsconfig.json",
     legalComments: "none",
     logLevel: "warning",
   });

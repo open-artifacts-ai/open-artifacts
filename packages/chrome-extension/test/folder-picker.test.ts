@@ -100,6 +100,9 @@ function setupFolderPickerEnv() {
     },
   );
 
+  const permissionsRequest = vi.fn(async () => true);
+  const permissionsContains = vi.fn(async () => true);
+
   vi.stubGlobal("chrome", {
     storage: {
       local: {
@@ -119,15 +122,21 @@ function setupFolderPickerEnv() {
       },
     },
     permissions: {
-      contains: vi.fn(async () => true),
-      request: vi.fn(async () => true),
+      contains: permissionsContains,
+      request: permissionsRequest,
     },
     tabs: {
       create: tabsCreate,
     },
   });
 
-  return { uploadedPayloads, tabsCreate, tabCreated };
+  return {
+    uploadedPayloads,
+    tabsCreate,
+    tabCreated,
+    permissionsRequest,
+    permissionsContains,
+  };
 }
 
 beforeEach(() => {
@@ -144,7 +153,8 @@ afterEach(() => {
 
 describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallback)", () => {
   it("uses window.showDirectoryPicker when available (Chrome/Chromium)", async () => {
-    const { uploadedPayloads, tabsCreate, tabCreated } = setupFolderPickerEnv();
+    const { uploadedPayloads, tabsCreate, tabCreated, permissionsRequest } =
+      setupFolderPickerEnv();
     const makeHandle = (name: string, content: string): FileHandleLike => ({
       kind: "file",
       name,
@@ -171,6 +181,8 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
       "pick-folder-btn",
     ) as HTMLButtonElement;
     pickBtn.click();
+    // Firefox user-gesture guarantee: permissions.request() must fire synchronously on tick 0
+    expect(permissionsRequest).toHaveBeenCalledTimes(1);
     await tabCreated;
 
     expect(pickerSpy).toHaveBeenCalledTimes(1);
@@ -193,7 +205,8 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
   });
 
   it("falls back to hidden <input type='file' webkitdirectory multiple> when showDirectoryPicker is unavailable (Firefox)", async () => {
-    const { uploadedPayloads, tabsCreate, tabCreated } = setupFolderPickerEnv();
+    const { uploadedPayloads, tabsCreate, tabCreated, permissionsRequest } =
+      setupFolderPickerEnv();
 
     await import("../src/folder-picker.ts");
     await flushUi();
@@ -211,6 +224,8 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
 
     const clickSpy = vi.spyOn(folderInput, "click");
     pickBtn.click();
+    // Both permissions.request() and folderInput.click() run synchronously in the click gesture
+    expect(permissionsRequest).toHaveBeenCalledTimes(1);
     expect(clickSpy).toHaveBeenCalledTimes(1);
 
     // Simulate Firefox returning files with webkitRelativePath
@@ -227,6 +242,9 @@ describe("folder-picker UI (showDirectoryPicker + Firefox webkitdirectory fallba
     });
     folderInput.dispatchEvent(new Event("change"));
     await tabCreated;
+
+    // change handler must NEVER call permissions.request() outside a click gesture
+    expect(permissionsRequest).toHaveBeenCalledTimes(1);
 
     expect(uploadedPayloads).toHaveLength(1);
     const publishBody = JSON.parse(uploadedPayloads[0]?.body ?? "{}") as {

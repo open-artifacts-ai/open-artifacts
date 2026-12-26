@@ -1,5 +1,16 @@
 export const FIREFOX_GECKO_ID = "extension@open-artifacts.com";
-export const FIREFOX_STRICT_MIN_VERSION = "121.0";
+// Firefox 140 ESR introduced `data_collection_permissions` on desktop (and
+// 128+ supports `optional_host_permissions`), while Firefox for Android
+// introduced `data_collection_permissions` in 142. Setting both yields 0
+// errors and 0 warnings in `web-ext lint` (superseding 121.0 in issue #5976).
+export const FIREFOX_STRICT_MIN_VERSION = "140.0";
+export const FIREFOX_ANDROID_STRICT_MIN_VERSION = "142.0";
+// Required by Mozilla AMO for all new Firefox extensions: the extension sends
+// OAuth/PAT credentials and user-initiated page content only to the user's
+// configured Open Artifacts instance.
+export const FIREFOX_DATA_COLLECTION_PERMISSIONS = {
+  required: ["authenticationInfo", "websiteContent"],
+};
 
 const FIREFOX_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const GECKO_EMAIL_ID_RE = /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -12,7 +23,8 @@ const GECKO_UUID_ID_RE =
  * - Replaces `background.service_worker` with `background.scripts: ["background.js"]`
  *   (keeping `type: "module"` and removing `service_worker`).
  * - Removes Chrome-only `minimum_chrome_version`.
- * - Adds `browser_specific_settings.gecko` with `id` and `strict_min_version`.
+ * - Adds `browser_specific_settings.gecko` with `id`, `strict_min_version`,
+ *   and `data_collection_permissions`.
  */
 export function createFirefoxManifest(chromeManifest, options = {}) {
   if (!chromeManifest || typeof chromeManifest !== "object") {
@@ -53,6 +65,14 @@ export function createFirefoxManifest(chromeManifest, options = {}) {
       id: options.geckoId ?? FIREFOX_GECKO_ID,
       strict_min_version:
         options.strictMinVersion ?? FIREFOX_STRICT_MIN_VERSION,
+      data_collection_permissions: structuredClone(
+        options.dataCollectionPermissions ??
+          FIREFOX_DATA_COLLECTION_PERMISSIONS,
+      ),
+    },
+    gecko_android: {
+      strict_min_version:
+        options.androidStrictMinVersion ?? FIREFOX_ANDROID_STRICT_MIN_VERSION,
     },
   };
 
@@ -133,7 +153,33 @@ export function validateFirefoxManifest(manifest) {
       !/^\d+\.\d+(?:\.\d+)?$/.test(gecko.strict_min_version)
     ) {
       errors.push(
-        "browser_specific_settings.gecko.strict_min_version must be a valid Firefox version (e.g. 121.0).",
+        "browser_specific_settings.gecko.strict_min_version must be a valid Firefox version (e.g. 128.0).",
+      );
+    } else if (
+      Array.isArray(manifest.optional_host_permissions) &&
+      manifest.optional_host_permissions.length > 0 &&
+      Number.parseInt(gecko.strict_min_version.split(".")[0], 10) < 128
+    ) {
+      warnings.push(
+        "optional_host_permissions requires Firefox strict_min_version >= 128.0.",
+      );
+    }
+    const dcp = gecko.data_collection_permissions;
+    if (
+      !dcp ||
+      typeof dcp !== "object" ||
+      !Array.isArray(dcp.required) ||
+      dcp.required.length === 0
+    ) {
+      warnings.push(
+        "browser_specific_settings.gecko.data_collection_permissions.required is required by AMO.",
+      );
+    } else if (
+      typeof gecko.strict_min_version === "string" &&
+      Number.parseInt(gecko.strict_min_version.split(".")[0], 10) < 140
+    ) {
+      warnings.push(
+        "data_collection_permissions requires Firefox strict_min_version >= 140.0.",
       );
     }
   }

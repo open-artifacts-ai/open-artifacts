@@ -157,6 +157,15 @@ declare namespace browser {
       interactive: boolean;
     }): Promise<string | undefined>;
   }
+
+  namespace permissions {
+    function request(
+      permissions: chrome.permissions.Permissions,
+    ): Promise<boolean>;
+    function contains(
+      permissions: chrome.permissions.Permissions,
+    ): Promise<boolean>;
+  }
 }
 
 interface Window {

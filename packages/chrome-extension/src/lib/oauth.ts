@@ -93,7 +93,23 @@ export function validateExtensionRedirectUri(raw: string): string {
     throw new Error("OAuth redirect URI must not specify a custom port.");
   }
 
+  const rawAfterAuthority = trimmed.slice(trimmed.indexOf("://") + 3);
+  const authorityEnd = rawAfterAuthority.search(/[/?#]/);
+  const rawAuthority =
+    authorityEnd === -1
+      ? rawAfterAuthority
+      : rawAfterAuthority.slice(0, authorityEnd);
+  if (rawAuthority.includes("@")) {
+    throw new Error("OAuth redirect URI must not include credentials.");
+  }
+  if (!/^[a-z0-9.-]+$/i.test(rawAuthority)) {
+    throw new Error("OAuth redirect URI host contains disallowed characters.");
+  }
+
   const host = parsed.hostname.toLowerCase();
+  if (rawAuthority.toLowerCase() !== host) {
+    throw new Error("OAuth redirect URI host must be canonical ASCII.");
+  }
   let matchedSuffix: string | null = null;
   for (const suffix of ALLOWED_EXTENSION_REDIRECT_SUFFIXES) {
     if (host.endsWith(suffix)) {
@@ -115,7 +131,6 @@ export function validateExtensionRedirectUri(raw: string): string {
   }
 
   // Reject raw or percent-encoded path traversal segments (`..` / `.`)
-  const rawAfterAuthority = trimmed.slice(trimmed.indexOf("://") + 3);
   const pathStart = rawAfterAuthority.indexOf("/");
   const rawPath =
     pathStart === -1

@@ -5,7 +5,10 @@ import {
   readWebkitDirectoryFiles,
   type ValidatedFolderBundle,
 } from "./lib/folder-upload.ts";
-import { requestInstanceOriginPermission } from "./lib/permissions.ts";
+import {
+  hasInstanceOriginPermission,
+  requestInstanceOriginPermission,
+} from "./lib/permissions.ts";
 import {
   getActiveInstance,
   getLastFolderId,
@@ -26,6 +29,10 @@ const titleInput = el<HTMLInputElement>("artifact-title");
 const statusEl = el<HTMLDivElement>("status");
 const instanceEl = el<HTMLDivElement>("instance-info");
 
+let cachedInstance: InstanceConfig | null = null;
+let cachedHostPermission = false;
+let pendingPermissionPromise: Promise<boolean> | null = null;
+
 function setStatus(
   message: string,
   kind: "info" | "error" | "success" = "info",
@@ -37,6 +44,7 @@ function setStatus(
 
 async function init(): Promise<void> {
   const instance = await getActiveInstance();
+  cachedInstance = instance;
   if (!instance) {
     instanceEl.textContent =
       "No instance configured. Open Extension Options first.";
@@ -48,6 +56,7 @@ async function init(): Promise<void> {
     pickBtn.disabled = true;
     return;
   }
+  cachedHostPermission = await hasInstanceOriginPermission(instance.url);
   instanceEl.textContent = `Publishing privately to ${instance.label} (${instance.url})`;
 }
 
@@ -97,26 +106,58 @@ async function uploadFolderBundle(params: {
 }
 
 pickBtn.addEventListener("click", () => {
+  const targetInstance = cachedInstance;
+  if (!targetInstance?.auth?.accessToken) {
+    setStatus("Sign in to an Open Artifacts instance first.", "error");
+    return;
+  }
+
+  // Invoke permissions.request() synchronously inside the click handler with
+  // zero prior `await` so Firefox preserves the user input gesture.
+  const permissionPromise = requestInstanceOriginPermission(targetInstance.url);
+
   const showDirectoryPicker = window.showDirectoryPicker;
   // Firefox lacks the File System Access API (`window.showDirectoryPicker`).
-  // Trigger the hidden `<input type="file" webkitdirectory multiple>` synchronously
-  // inside the click event so transient user activation is preserved.
+  // Fall back to the hidden `<input type="file" webkitdirectory multiple>`.
   if (typeof showDirectoryPicker !== "function") {
-    folderInput.value = "";
-    folderInput.click();
+    if (cachedHostPermission) {
+      pendingPermissionPromise = permissionPromise;
+      folderInput.value = "";
+      folderInput.click();
+      return;
+    }
+    void (async () => {
+      try {
+        const granted = await permissionPromise;
+        if (!granted) {
+          throw new Error(
+            `Permission to connect to ${targetInstance.url} was denied.`,
+          );
+        }
+        cachedHostPermission = true;
+        pendingPermissionPromise = Promise.resolve(true);
+        folderInput.value = "";
+        folderInput.click();
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : String(err), "error");
+      }
+    })();
     return;
   }
 
   void (async () => {
     try {
-      const instance = await getActiveInstance();
+      const granted = await permissionPromise;
+      if (!granted) {
+        throw new Error(
+          `Permission to connect to ${targetInstance.url} was denied.`,
+        );
+      }
+      cachedHostPermission = true;
+
+      const instance = (await getActiveInstance()) ?? targetInstance;
       if (!instance?.auth?.accessToken) {
         throw new Error("Sign in to an Open Artifacts instance first.");
-      }
-
-      const granted = await requestInstanceOriginPermission(instance.url);
-      if (!granted) {
-        throw new Error(`Permission to connect to ${instance.url} was denied.`);
       }
 
       const dirHandle = await showDirectoryPicker.call(window, {
@@ -144,11 +185,14 @@ pickBtn.addEventListener("click", () => {
 });
 
 folderInput.addEventListener("cancel", () => {
+  pendingPermissionPromise = null;
   setStatus("Folder selection cancelled.", "info");
 });
 
 folderInput.addEventListener("change", () => {
   void (async () => {
+    const permissionPromise = pendingPermissionPromise;
+    pendingPermissionPromise = null;
     try {
       const files = folderInput.files;
       if (!files || files.length === 0) {
@@ -156,15 +200,18 @@ folderInput.addEventListener("change", () => {
         return;
       }
 
-      const instance = await getActiveInstance();
+      const instance = (await getActiveInstance()) ?? cachedInstance;
       if (!instance?.auth?.accessToken) {
         throw new Error("Sign in to an Open Artifacts instance first.");
       }
 
-      const granted = await requestInstanceOriginPermission(instance.url);
+      const granted = permissionPromise
+        ? await permissionPromise
+        : await hasInstanceOriginPermission(instance.url);
       if (!granted) {
         throw new Error(`Permission to connect to ${instance.url} was denied.`);
       }
+      cachedHostPermission = true;
 
       pickBtn.disabled = true;
       setStatus("Validating folder contents…", "info");

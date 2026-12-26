@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { crc32 } from "../scripts/brand-icon.mjs";
@@ -18,6 +18,8 @@ import {
 } from "../scripts/build-firefox.mjs";
 import {
   createFirefoxManifest,
+  FIREFOX_ANDROID_STRICT_MIN_VERSION,
+  FIREFOX_DATA_COLLECTION_PERMISSIONS,
   FIREFOX_GECKO_ID,
   FIREFOX_STRICT_MIN_VERSION,
   validateFirefoxManifest,
@@ -86,8 +88,14 @@ describe("Firefox MV3 manifest transformation & AMO validation", () => {
       gecko: {
         id: FIREFOX_GECKO_ID,
         strict_min_version: FIREFOX_STRICT_MIN_VERSION,
+        data_collection_permissions: FIREFOX_DATA_COLLECTION_PERMISSIONS,
+      },
+      gecko_android: {
+        strict_min_version: FIREFOX_ANDROID_STRICT_MIN_VERSION,
       },
     });
+    expect(FIREFOX_STRICT_MIN_VERSION).toBe("140.0");
+    expect(FIREFOX_ANDROID_STRICT_MIN_VERSION).toBe("142.0");
     expect(firefox.permissions).toEqual(chromeManifest.permissions);
     expect(firefox.optional_host_permissions).toEqual(
       chromeManifest.optional_host_permissions,
@@ -212,7 +220,13 @@ describe("Firefox MV3 build & AMO unminified source bundle", () => {
       expect(builtManifest.browser_specific_settings).toEqual({
         gecko: {
           id: "extension@open-artifacts.com",
-          strict_min_version: "121.0",
+          strict_min_version: "140.0",
+          data_collection_permissions: {
+            required: ["authenticationInfo", "websiteContent"],
+          },
+        },
+        gecko_android: {
+          strict_min_version: "142.0",
         },
       });
 
@@ -259,6 +273,34 @@ describe("Firefox MV3 build & AMO unminified source bundle", () => {
       const amoDoc = srcEntries.get("AMO-BUILD.md")?.toString("utf8") ?? "";
       expect(amoDoc).toContain("node scripts/build-firefox.mjs --zip");
       expect(amoDoc).toContain("dist/open-artifacts-firefox-extension.zip");
+
+      // Self-contained tsconfig.json in AMO source ZIP (no broken ../../tsconfig.base.json extends)
+      const bundledTsconfig = JSON.parse(
+        srcEntries.get("tsconfig.json")?.toString("utf8") ?? "{}",
+      ) as Record<string, unknown>;
+      expect(bundledTsconfig.extends).toBeUndefined();
+      expect(
+        (bundledTsconfig.compilerOptions as Record<string, unknown>)?.strict,
+      ).toBe(true);
+
+      // Rebuilding directly from the extracted AMO source bundle reproduces the
+      // exact shipped Firefox extension ZIP byte-for-byte (identical SHA-256).
+      const extractedDir = mkdtempSync(join(tmpdir(), "oa-amo-repro-"));
+      try {
+        for (const [relPath, data] of srcEntries.entries()) {
+          const dest = join(extractedDir, relPath);
+          mkdirSync(dirname(dest), { recursive: true });
+          writeFileSync(dest, data);
+        }
+        const rebuilt = await buildFirefoxExtension({
+          pkgRoot: extractedDir,
+          outDir: join(extractedDir, "dist"),
+          zip: true,
+        });
+        expect(rebuilt.zipSha256).toBe(result.zipSha256);
+      } finally {
+        rmSync(extractedDir, { recursive: true, force: true });
+      }
     } finally {
       rmSync(tempOut, { recursive: true, force: true });
     }

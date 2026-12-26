@@ -96,7 +96,30 @@ export function validateExtensionRedirectUri(
     };
   }
 
+  const afterScheme = trimmed.slice(trimmed.indexOf("://") + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const rawAuthority =
+    authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (rawAuthority.includes("@")) {
+    return {
+      ok: false,
+      reason: "Extension redirect URI must not include userinfo.",
+    };
+  }
+  if (!/^[a-z0-9.-]+$/i.test(rawAuthority)) {
+    return {
+      ok: false,
+      reason: "Extension redirect URI host contains disallowed characters.",
+    };
+  }
+
   const host = parsed.hostname.toLowerCase();
+  if (rawAuthority.toLowerCase() !== host) {
+    return {
+      ok: false,
+      reason: "Extension redirect URI host must be canonical ASCII.",
+    };
+  }
   let kind: ExtensionRedirectKind | null = null;
   let suffix = "";
   if (host.endsWith(".chromiumapp.org")) {
@@ -124,7 +147,6 @@ export function validateExtensionRedirectUri(
   }
 
   // Reject raw or percent-encoded path traversal segments (`..` / `.`)
-  const afterScheme = trimmed.slice(trimmed.indexOf("://") + 3);
   const pathStart = afterScheme.indexOf("/");
   const rawPath =
     pathStart === -1 ? "/" : afterScheme.slice(pathStart).split("?")[0] || "/";
