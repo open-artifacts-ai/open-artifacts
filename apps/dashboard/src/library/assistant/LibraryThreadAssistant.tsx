@@ -1046,7 +1046,7 @@ export function LibraryThreadAssistant({
                 <Check aria-hidden="true" />
                 <span>Delivered to {s.name}</span>
               </div>
-            ) : s.state === "pending" || s.state === "queued" ? (
+            ) : s.state === "queued" || s.state === "away" ? (
               <div className="oa-lib-away" key={s.name}>
                 <Clock aria-hidden="true" />
                 <span>{s.name} is away. They get it when they are back.</span>
@@ -1121,7 +1121,7 @@ export function LibraryThreadAssistant({
                 <Check aria-hidden="true" />
                 <span>Delivered to {s.name}</span>
               </div>
-            ) : s.state === "pending" || s.state === "queued" ? (
+            ) : s.state === "queued" || s.state === "away" ? (
               <div className="oa-lib-away" key={s.name}>
                 <Clock aria-hidden="true" />
                 <span>{s.name} is away. They get it when they are back.</span>

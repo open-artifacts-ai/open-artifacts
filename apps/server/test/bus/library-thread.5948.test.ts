@@ -3,7 +3,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { BUS_CAPS, type ClientFrame, newId } from "@oa/bus-protocol";
 import { type LibraryThread, R } from "@oa/shared";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-stub.js";
 import { app } from "../../src/app.js";
 import { BusHub } from "../../src/bus/hub.js";
@@ -253,4 +253,235 @@ it("never files a reply into another member's conversation", async () => {
       hop: 2,
     }),
   ).toBe("unavailable");
+});
+
+describe("Library thread live presence & away state reconciliation (#6024)", () => {
+  async function roleScene(hosted: boolean) {
+    const m = await member("owner");
+    const hub = await hubOf(m.userId);
+    const a = assistant(e, m.userId);
+    const overrides: Partial<Env> = {
+      FLAG_OVERRIDES: flags,
+      PLAN: "paid",
+      ...(hosted ? { HOSTED: "1", FEATURES: "bus", TIER: "team" } : {}),
+      AI: { run: vi.fn(async () => ({ response: "Sent." })) } as unknown as Ai,
+    };
+    await runInDurableObject(hub, (i) => configure(i, overrides));
+    await runInDurableObject(a, (i) => configure(i, overrides));
+    const mach = await machine("Workstation", m.userId);
+    const connectDaemon = async () => {
+      const sock = await daemon(mach.token);
+      sock.send({
+        ...hello(),
+        caps: [BUS_CAPS.ids, BUS_CAPS.links, BUS_CAPS.roles],
+      } as ClientFrame);
+      await waitFor(sock, "hello_ok");
+      return sock;
+    };
+    const d = await connectDaemon();
+    d.send(up("up-prod", "prod-ref", "ProdSession", "project"));
+    await waitFor(d, "agent_ok");
+    const agentId = (await hub.snapshot()).agents.find(
+      (x) => x.name === "ProdSession",
+    )?.id;
+    if (!agentId) throw new Error("missing ProdSession agent");
+    expect((await hub.putRole("project", "Product", agentId)).ok).toBe(true);
+    const env = { ...e, ...overrides } as Env;
+    const call = (path: string, method = "GET", body?: unknown) =>
+      api(app as never, path, m.cookie, { method, body }, env);
+    const thread = async () =>
+      (await (await call(R.assistantThread)).json()) as LibraryThread;
+    return { ...m, hub, a, d, mach, connectDaemon, call, thread };
+  }
+
+  describe.each([
+    ["self-hosted", false],
+    ["hosted", true],
+  ] as const)("%s", (_mode, hosted) => {
+    it("never marks a live role holder away (blank, idle, or working) and reconciles ack -> delivered", async () => {
+      const s = await roleScene(hosted);
+
+      // Test across blank status, explicit idle, and explicit working.
+      for (const statusState of [undefined, "idle", "working"] as const) {
+        if (statusState) {
+          s.d.send({
+            v: 1,
+            id: newId(),
+            type: "status",
+            from_ref: "prod-ref",
+            state: statusState,
+            ...(statusState === "working" ? { label: "Reviewing spec" } : {}),
+          } as ClientFrame);
+        }
+        const prompt = `Ping Product (${statusState ?? "blank"})`;
+        const res = await s.call(R.assistantThreadMessages, "POST", {
+          prompt,
+          to: { name: "Product" },
+        });
+        expect(res.status, await res.clone().text()).toBe(202);
+        const delivered = await waitFor(s.d, "deliver");
+
+        // Before daemon ack: Product is live, so state MUST be "pending" (never "queued"/away).
+        const beforeAck = await s.thread();
+        const entryBefore = beforeAck.entries.find((x) => x.body === prompt);
+        expect(entryBefore?.sentTo).toEqual([
+          { name: "Product", state: "pending" },
+        ]);
+
+        // After daemon ack: reconciles receipt state to "delivered" and persists to D1.
+        s.d.send({
+          v: 1,
+          id: newId(),
+          type: "ack",
+          msg_id: delivered.msg_id,
+        } as ClientFrame);
+        // Ping the hub via a roster frame so the ack frame is guaranteed processed before reading.
+        s.d.send({
+          v: 1,
+          id: newId(),
+          type: "list",
+          from_ref: "prod-ref",
+        } as ClientFrame);
+        await waitFor(s.d, "roster");
+
+        const afterAck = await s.thread();
+        const entryAfter = afterAck.entries.find((x) => x.body === prompt);
+        expect(entryAfter?.sentTo).toEqual([
+          { name: "Product", state: "delivered" },
+        ]);
+      }
+
+      // Cross-member isolation: another userId cannot query this hub's send states.
+      const other = await member("member");
+      expect(
+        await s.hub.assistantSendStates(other.userId, [
+          { chainId: newId(), agent: "Product" },
+        ]),
+      ).toEqual({});
+    });
+
+    it("marks a truly away/offline agent queued and clears away -> delivered when it reconnects", async () => {
+      const s = await roleScene(hosted);
+
+      // Disconnect the machine so Product is genuinely away (offline socket).
+      s.d.close();
+      await s.d.closed;
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "Offline check for Product",
+        to: { name: "Product" },
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+
+      // While offline, state MUST be "queued" (away banner shown).
+      const whileAway = await s.thread();
+      expect(whileAway.entries[0]?.sentTo).toEqual([
+        { name: "Product", state: "queued" },
+      ]);
+
+      // Machine reconnects and re-registers Product; hub flushes queued mail.
+      const d2 = await s.connectDaemon();
+      d2.send(up("up-prod-2", "prod-ref", "Product", "project"));
+      await waitFor(d2, "agent_ok");
+      const flushed = await waitFor(d2, "deliver");
+
+      // Even before ack, Product is now live on the bus -> away state clears to "pending".
+      const onceLive = await s.thread();
+      expect(onceLive.entries[0]?.sentTo).toEqual([
+        { name: "Product", state: "pending" },
+      ]);
+
+      // Once daemon acks, state transitions cleanly to "delivered".
+      d2.send({
+        v: 1,
+        id: newId(),
+        type: "ack",
+        msg_id: flushed.msg_id,
+      } as ClientFrame);
+      d2.send({
+        v: 1,
+        id: newId(),
+        type: "list",
+        from_ref: "prod-ref",
+      } as ClientFrame);
+      await waitFor(d2, "roster");
+
+      const afterAck = await s.thread();
+      expect(afterAck.entries[0]?.sentTo).toEqual([
+        { name: "Product", state: "delivered" },
+      ]);
+    });
+
+    it("clears away immediately when a new live session takes over the Product role", async () => {
+      const s = await roleScene(hosted);
+
+      // Original holder's machine disconnects -> Product is away.
+      s.d.close();
+      await s.d.closed;
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "Role handover check",
+        to: { name: "Product" },
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      expect((await s.thread()).entries[0]?.sentTo).toEqual([
+        { name: "Product", state: "queued" },
+      ]);
+
+      // A brand-new session on a live second machine claims the Product role.
+      const mach2 = await machine("Laptop-2", s.userId);
+      const d2 = await daemon(mach2.token);
+      d2.send({
+        ...hello(),
+        caps: [BUS_CAPS.ids, BUS_CAPS.links, BUS_CAPS.roles],
+      } as ClientFrame);
+      await waitFor(d2, "hello_ok");
+      d2.send(up("up-new", "new-prod-ref", "NewSession", "project"));
+      await waitFor(d2, "agent_ok");
+      const newAgentId = (await s.hub.snapshot()).agents.find(
+        (x) => x.name === "NewSession",
+      )?.id;
+      if (!newAgentId) throw new Error("missing NewSession agent");
+      expect((await s.hub.putRole("project", "Product", newAgentId)).ok).toBe(
+        true,
+      );
+
+      // Role Product now has a live holder -> away banner clears ("pending", never "queued").
+      const afterTakeover = await s.thread();
+      expect(afterTakeover.entries[0]?.sentTo).toEqual([
+        { name: "Product", state: "pending" },
+      ]);
+    });
+
+    it("marks sentTo delivered when the agent replies even without a prior ack", async () => {
+      const s = await roleScene(hosted);
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "Quick reply check",
+        to: { name: "Product" },
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      await waitFor(s.d, "deliver");
+
+      // Agent replies directly without sending an explicit ack frame first.
+      s.d.send({
+        v: 1,
+        id: newId(),
+        type: "send",
+        from_ref: "prod-ref",
+        to_name: "Assistant",
+        body: "All green here.",
+      } as ClientFrame);
+      await waitFor(s.d, "receipt_update");
+
+      const afterReply = await s.thread();
+      expect(afterReply.entries[0]?.sentTo).toEqual([
+        { name: "Product", state: "delivered" },
+      ]);
+      expect(afterReply.entries.at(-1)).toMatchObject({
+        role: "agent",
+        agent: "Product",
+        body: "All green here.",
+      });
+    });
+  });
 });

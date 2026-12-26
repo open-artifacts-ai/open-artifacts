@@ -375,6 +375,19 @@ export async function settleSend(
     .run();
 }
 
+export async function updateSendState(
+  env: Env,
+  userId: string,
+  chainId: string,
+  state: string,
+) {
+  await env.DB.prepare(
+    "update assistant_thread_sends set state = ? where user_id = ? and chain_id = ?",
+  )
+    .bind(state, userId, chainId)
+    .run();
+}
+
 export async function dropSend(env: Env, userId: string, chainId: string) {
   await env.DB.prepare(
     "delete from assistant_thread_sends where user_id = ? and chain_id = ?",
@@ -470,7 +483,7 @@ export async function takeReply(
       reply.pageId,
     ),
     env.DB.prepare(
-      `update assistant_thread_sends set answered_at = ?4
+      `update assistant_thread_sends set answered_at = ?4, state = 'delivered'
         where user_id = ?1 and chain_id = ?2 and lower(agent) = lower(?3) and answered_at is null`,
     ).bind(userId, chainId, agent, Date.now()),
   ]);

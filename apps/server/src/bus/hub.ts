@@ -141,6 +141,7 @@ import {
 import { noteMemberFirst } from "../services/analytics.js";
 import {
   type AgentPresence,
+  type AssistantSendState,
   type BusCloseKind,
   type BusyAgents,
   busCloseKind,
@@ -5653,6 +5654,169 @@ export class BusHub extends DurableObject<Env> {
     }
     await this.#commitArm();
     return result.ok ? { ...result, replaced: [...replaced] } : result;
+  }
+
+  /**
+   * #6024: resolves the live delivery/presence state of Library @Assistant bus
+   * sends (`assistant_thread_sends`). Checks both the BusHub receipt table
+   * (daemon `ack` -> `delivered`, `refused`, `expired`) and current live
+   * session / role-holder presence (`sessionPresence === "live"`), so a live
+   * agent or role holder is never falsely labelled away (`queued`), and a
+   * reconnected session or new role holder immediately clears any away state.
+   */
+  async assistantSendStates(
+    userId: string,
+    sends: readonly { chainId: string; agent: string }[],
+  ): Promise<Record<string, AssistantSendState>> {
+    if (
+      !userId ||
+      userId !== this.#userId() ||
+      !Array.isArray(sends) ||
+      sends.length === 0
+    )
+      return {};
+    const sql = this.ctx.storage.sql;
+    const online = new Map<string, boolean>();
+    const agentLiveCache = new Map<string, boolean>();
+    const targetLiveCache = new Map<string, boolean>();
+
+    const rowIsLive = (row: PresenceRow | null | undefined): boolean =>
+      !!row && sessionPresence(this.ctx, online, row)?.state === "live";
+
+    const agentIdLive = (agentId: string): boolean => {
+      const cached = agentLiveCache.get(agentId);
+      if (cached !== undefined) return cached;
+      const direct = one<PresenceRow>(
+        sql,
+        `select ${PRESENCE_COLS}
+           from agents a
+           join machines m on m.id = a.machine_id and m.org_id = a.org_id
+          where a.org_id = ? and a.id = ?`,
+        OWNER_ORG_ID,
+        agentId,
+      );
+      if (rowIsLive(direct)) {
+        agentLiveCache.set(agentId, true);
+        return true;
+      }
+      // If `agentId` previously held a role that moved to a live holder, follow it.
+      const movedHolders = all<PresenceRow>(
+        sql,
+        `select ${PRESENCE_COLS}
+           from role_moves mv
+           join roles r on r.org_id = mv.org_id and r.id = mv.role_id
+           join agents a on a.org_id = r.org_id and a.id = r.agent_id
+           join machines m on m.id = a.machine_id and m.org_id = a.org_id
+          where mv.org_id = ? and mv.from_agent_id = ?`,
+        OWNER_ORG_ID,
+        agentId,
+      );
+      const live = movedHolders.some(rowIsLive);
+      agentLiveCache.set(agentId, live);
+      return live;
+    };
+
+    const targetLive = (name: string, targetNs: string | null): boolean => {
+      const lname = name.trim().toLowerCase();
+      if (!lname) return false;
+      const key = `${targetNs ?? ""}\n${lname}`;
+      const cached = targetLiveCache.get(key);
+      if (cached !== undefined) return cached;
+
+      // 1. Role lookup: a live session holding this role (including after a takeover/reconnect).
+      const roleHolders = targetNs
+        ? all<PresenceRow>(
+            sql,
+            `select ${PRESENCE_COLS}
+               from roles r
+               join agents a on a.org_id = r.org_id and a.id = r.agent_id
+               join machines m on m.id = a.machine_id and m.org_id = a.org_id
+              where r.org_id = ? and r.lname = ? and r.namespace = ?`,
+            OWNER_ORG_ID,
+            lname,
+            targetNs,
+          )
+        : all<PresenceRow>(
+            sql,
+            `select ${PRESENCE_COLS}
+               from roles r
+               join agents a on a.org_id = r.org_id and a.id = r.agent_id
+               join machines m on m.id = a.machine_id and m.org_id = a.org_id
+              where r.org_id = ? and r.lname = ?`,
+            OWNER_ORG_ID,
+            lname,
+          );
+      if (roleHolders.some(rowIsLive)) {
+        targetLiveCache.set(key, true);
+        return true;
+      }
+
+      // 2. Direct live agent lookup by name (case-insensitive, independent of self-reported status).
+      const named = targetNs
+        ? all<PresenceRow>(
+            sql,
+            `select ${PRESENCE_COLS}
+               from agents a
+               join machines m on m.id = a.machine_id and m.org_id = a.org_id
+              where a.org_id = ? and lower(a.name) = ? and a.live = 1
+                and (a.namespace = ? or a.global = 1)`,
+            OWNER_ORG_ID,
+            lname,
+            targetNs,
+          )
+        : all<PresenceRow>(
+            sql,
+            `select ${PRESENCE_COLS}
+               from agents a
+               join machines m on m.id = a.machine_id and m.org_id = a.org_id
+              where a.org_id = ? and lower(a.name) = ? and a.live = 1`,
+            OWNER_ORG_ID,
+            lname,
+          );
+      const live = named.some(rowIsLive);
+      targetLiveCache.set(key, live);
+      return live;
+    };
+
+    const out: Record<string, AssistantSendState> = {};
+    for (const send of sends.slice(0, 50)) {
+      if (!send || typeof send.chainId !== "string" || !send.chainId) continue;
+      const receipt = one<{
+        state: string;
+        toAgent: string;
+        toName: string;
+        targetNs: string | null;
+      }>(
+        sql,
+        `select r.state, r.to_agent as toAgent, r.to_name as toName,
+                ta.namespace as targetNs
+           from receipts r
+           left join agents ta on ta.org_id = r.org_id and ta.id = r.to_agent
+          where r.id = ? and r.org_id = ?`,
+        send.chainId,
+        OWNER_ORG_ID,
+      );
+      if (receipt) {
+        if (
+          receipt.state === "delivered" ||
+          receipt.state === "refused" ||
+          receipt.state === "expired"
+        ) {
+          out[send.chainId] = receipt.state;
+          continue;
+        }
+        const live =
+          agentIdLive(receipt.toAgent) ||
+          targetLive(send.agent, receipt.targetNs) ||
+          (receipt.toName.toLowerCase() !== send.agent.toLowerCase() &&
+            targetLive(receipt.toName, receipt.targetNs));
+        out[send.chainId] = live ? "pending" : "queued";
+        continue;
+      }
+      // No receipt row found (e.g. purged or legacy): check current live presence.
+      out[send.chainId] = targetLive(send.agent, null) ? "pending" : "queued";
+    }
+    return out;
   }
 
   #assistantRoutes(now: number) {

@@ -23,6 +23,7 @@ const METHODS = [
   "assistantSetStatus",
   "assistantListAgents",
   "assistantSendMessage",
+  "assistantSendStates",
   "assistantStatus",
   "currentAssistantStatus",
   "snapshot",
