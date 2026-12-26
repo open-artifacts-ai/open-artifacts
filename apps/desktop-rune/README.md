@@ -41,8 +41,6 @@ Not done yet:
 
 - **Nothing uploads.** Sync now reports that upload is unavailable and the changes stay pending.
 - The registry is not Electron's `local-sync.sqlite`; folders synced by the Electron app are not imported.
-- Folders are rescanned at launch, on opening the panel, on actions and before quit, sign-out or removal.
-  There is no file watcher.
 - No presenter window opens: the validated spec is recorded, and the webview adapters still only queue scripts.
 - The web app does not see a `window.oaDesktop` object here, only `window.__oaDesktopBridge`.
 
@@ -53,11 +51,31 @@ Not done yet:
   Snapshot scenes: `tabs-<section>-<light|dark>`.
 - **Folder sync** scans and uploads on one `oa-folder-sync` thread (`src/sync_transport.rs`).
   `HttpsFolderUploader` pushes over the same routes as `packages/local-sync`, HTTPS only (loopback
-  HTTP in dev), no redirects. It is push only: a page changed on the web is reported, never
-  overwritten. Markdown publishes as `markdown`, not as a live Doc. More than 5 removed files
+  HTTP in dev), no redirects. Markdown publishes as `markdown`, not as a live Doc. More than 5 removed files
   archive nothing. Quit, sign out and remove wait for a fresh scan.
 - **`window.oaDesktop`** is injected into the top workspace document, and Presenter opens in its
   own window pinned to the instance.
+
+## Phase 7: file watcher and pull sync
+
+- **Watcher** (`src/folder_watcher.rs`, `notify`): active, unpaused folder roots are watched on one
+  `oa-folder-watch` thread, debounced 250 ms (at most 5 s), and rescanned. Dot and `node_modules`
+  paths, temp and lock files are ignored. It only rescans; it does not upload.
+- **Sync now pulls first, then pushes.** A page changed or added on the web is written to disk
+  (atomic, no symlinks, only over the bytes it expects; `src/folder_write.rs`).
+- **Changed on both sides:** the local file is left as it is and the web's content is saved beside it
+  as `name (conflict YYYY-MM-DD HH-MM).ext` (UTC). The file is not uploaded until that copy is
+  deleted or renamed; then the local file becomes the next version. Electron does the reverse (web
+  content takes the file name) and stamps local time.
+- **Deleted on the web:** an unedited file is removed, an edited one is published again. A page moved
+  to another folder, or more than 5 removals at once, keeps the files.
+
+Limits:
+
+- Live Docs and multi-file bundles are not pulled; subfolders of the workspace folder are not read.
+- There is no periodic remote poll: web changes arrive on Sync now.
+- The watcher has no polling fallback; if the OS refuses a watch, that root is rescanned as before.
+- A root that disappears and comes back is watched again at the next folder action.
 
 ## Commands
 

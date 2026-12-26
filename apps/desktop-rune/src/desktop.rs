@@ -19,6 +19,7 @@ use crate::bus_bridge::{
     BoundedRunError, bounded_run_channel, installed_helper_spec, run_bounded_command,
 };
 use crate::folder_sync::{FolderSyncEngine, default_data_dir};
+use crate::folder_watcher::FolderWatcher;
 use crate::memory_bootstrap::{
     DISTILL_TIMEOUT, DistillOutcome, RECEIPT_TIMEOUT, ReceiptOutcome, SCAN_STDOUT_MAX_BYTES,
     SCAN_TIMEOUT, ScanError, authorized_request, classify_distill, classify_receipt,
@@ -168,6 +169,7 @@ pub fn finish_quit(s: &mut AppState, tx: &mut Tx) {
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
+        s.folder_watcher = None;
         s.quit_cleared = true;
         tx.quit();
     } else {
@@ -196,6 +198,10 @@ pub fn on_presenter_close(s: &mut AppState, _tx: &mut Tx) -> CloseResponse {
 /// Starts the folder worker with the HTTPS uploader and loads the registry through it.
 pub fn start_folder_sync(s: &mut AppState, handle: AppHandle<AppState>) {
     s.folder_uploader = Arc::new(HttpsFolderUploader::new(s.allow_dev_http));
+    let changes = handle.clone();
+    s.folder_watcher = FolderWatcher::spawn(move |folder_id| {
+        changes.update(move |s: &mut AppState, _| s.folder_changed_on_disk(&folder_id));
+    });
     s.folder_worker = FolderWorker::spawn(Arc::clone(&s.folder_uploader), move |done| {
         handle.update(move |s: &mut AppState, tx: &mut Tx| {
             s.apply_folder_done(done, Some(tx));
@@ -211,11 +217,13 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
     if reason == QuitReason::SessionEnd {
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
+        s.folder_watcher = None;
         return QuitResponse::Quit;
     }
     if std::mem::take(&mut s.quit_cleared) {
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
+        s.folder_watcher = None;
         return QuitResponse::Quit;
     }
     if s.defer_until_scanned(DeferredAction::Quit) {
@@ -225,6 +233,7 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
     if dirty.is_empty() && s.pending_folder_changes() == 0 {
         s.memory.cancel_scan();
         s.folder_sync.cancel_all_uploads();
+        s.folder_watcher = None;
         QuitResponse::Quit
     } else {
         s.dismiss_all_overlays();

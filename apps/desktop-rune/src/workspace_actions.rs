@@ -176,7 +176,31 @@ impl AppState {
                 None => self.folders.push(view),
             }
         }
+        self.watch_folders();
         self.push_sidebar_state();
+    }
+
+    /// The folders to watch: listed and not paused.
+    pub fn watched_folders(&self) -> Vec<(String, std::path::PathBuf)> {
+        self.folder_sync
+            .records()
+            .filter(|r| !r.paused)
+            .filter(|r| self.folders.iter().any(|f| f.folder_id == r.folder_id))
+            .map(|r| (r.folder_id.clone(), r.root_path.clone()))
+            .collect()
+    }
+
+    pub(crate) fn watch_folders(&self) {
+        if let Some(watcher) = &self.folder_watcher {
+            watcher.watch(self.watched_folders());
+        }
+    }
+
+    /// The watcher saw a change under a folder's root.
+    pub fn folder_changed_on_disk(&mut self, folder_id: &str) {
+        if self.watched_folders().iter().any(|(id, _)| id == folder_id) {
+            self.rescan_folder(folder_id);
+        }
     }
 
     pub fn pending_folder_changes(&self) -> usize {
@@ -270,6 +294,7 @@ impl AppState {
             return;
         }
         self.folders.retain(|f| f.folder_id != folder_id);
+        self.watch_folders();
         self.push_sidebar_state();
     }
 

@@ -207,6 +207,8 @@ pub struct AppState {
     pub folder_error: Option<String>,
     /// Scans and uploads run here; `None` (tests, headless) runs them inline.
     pub folder_worker: Option<FolderWorker>,
+    /// Rescans a folder when its files change on disk.
+    pub folder_watcher: Option<crate::folder_watcher::FolderWatcher>,
     pub after_scan: Option<DeferredAction>,
     /// The deferred quit passed its checks: the next quit request goes through.
     pub quit_cleared: bool,
@@ -521,6 +523,7 @@ impl AppState {
             folder_uploader: Arc::new(UnavailableUploader),
             folder_error: None,
             folder_worker: None,
+            folder_watcher: None,
             after_scan: None,
             quit_cleared: false,
             folder_details: None,
@@ -1095,6 +1098,7 @@ impl AppState {
                     self.folder_error = Some(err);
                 }
                 self.folders.retain(|f| f.instance_id != instance_id);
+                self.watch_folders();
                 if was_secondary_active {
                     self.secondary_instance_id = self.registry.active_instance_id.clone();
                 }
