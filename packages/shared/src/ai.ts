@@ -262,6 +262,10 @@ export const LibraryThreadEntrySchema = z.object({
   agent: z.string().optional(),
   /** Agents this message was passed to, with the bus receipt state. */
   sentTo: z.array(z.object({ name: z.string(), state: z.string() })).optional(),
+  /** Live ACL-checked closest page when a search found no direct match. */
+  closestPage: z.lazy(() => LibrarySourceSchema).optional(),
+  /** One alternative search term when a search found no direct match. */
+  searchTerm: z.string().optional(),
   /** The page `promote` made. */
   made: z
     .object({

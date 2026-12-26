@@ -146,26 +146,53 @@ for (const [install, q] of INSTALLS) {
     test("living draft replacement, no-match recovery, agent reply, and error rollbacks", async ({
       page,
     }) => {
-      // Revised draft shows replacement note and follow-up suggestion.
+      // First draft shows Make it shorter; revised draft hides old body & Make it shorter.
+      await openPanel(page, `/?${FLAG_ON}&thread=draft${q}`);
+      await expect(
+        dialog(page).getByRole("button", { name: "Make it shorter" }),
+      ).toBeVisible();
+
       await openPanel(page, `/?${FLAG_ON}&thread=draft2${q}`);
       await expect(
         dialog(page).getByText("Draft replaced by the one below"),
       ).toBeVisible();
+      await expect(dialog(page).getByText("Here is a draft.")).toHaveCount(0);
       await expect(
         dialog(page).getByText("Draft, not saved · updated just now"),
       ).toBeVisible();
       await expect(
         dialog(page).getByRole("button", { name: "Make it shorter" }),
-      ).toBeVisible();
+      ).toHaveCount(0);
 
-      // No-match offers useful next actions.
+      // No-match offers Closest page link and Search button before Ask an agent.
       await openPanel(page, `/?${FLAG_ON}&thread=nomatch${q}`);
+      await expect(dialog(page).getByText("Closest page")).toBeVisible();
+      await expect(
+        dialog(page).getByRole("link", { name: "Retention notes, November" }),
+      ).toBeVisible();
+      await expect(
+        dialog(page).getByRole("button", { name: /Search “cancellations”/ }),
+      ).toBeVisible();
       await expect(
         dialog(page).getByRole("button", { name: "Ask an agent" }),
       ).toBeVisible();
       await expect(
         dialog(page).getByRole("button", { name: "Draft this page" }),
       ).toBeVisible();
+
+      // Agent is away: away line appears after "Sent to Design. Their reply will show here.".
+      await openPanel(page, `/?${FLAG_ON}&thread=sent${q}`);
+      const sentOrderOk = await dialog(page).evaluate((el) => {
+        const reply = el.querySelector(".oa-lib-reply");
+        const away = el.querySelector(".oa-lib-away");
+        return Boolean(
+          reply &&
+            away &&
+            reply.compareDocumentPosition(away) &
+              Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+      });
+      expect(sentOrderOk).toBe(true);
 
       // Agent reply lets user target the agent with a removable chip.
       await openPanel(page, `/?${FLAG_ON}&thread=agent${q}`);
@@ -186,11 +213,14 @@ for (const [install, q] of INSTALLS) {
       );
       await expect(input).toHaveValue("Keep this message");
 
-      // Load failure offers Retry.
+      // Load failure offers Retry and uses "Ask a follow-up…" placeholder.
       await openPanel(page, `/?${FLAG_ON}&threadfail=load${q}`);
       await expect(dialog(page).getByRole("alert")).toContainText(
         "Couldn’t load your conversation. Nothing is lost.",
       );
+      await expect(
+        dialog(page).getByLabel("Message @Assistant"),
+      ).toHaveAttribute("placeholder", "Ask a follow-up…");
       await expect(
         dialog(page).getByRole("button", { name: "Retry" }),
       ).toBeVisible();
@@ -249,6 +279,9 @@ for (const [install, q] of INSTALLS) {
         .getByRole("button", { name: "Erase history" })
         .click();
       await expect(page.getByText("History erased")).toBeVisible();
+      // Toast sizes to its content (~138px), not stretched to 200px by .oa-erase > div.
+      const toastBox = await page.locator(".oa-toast").boundingBox();
+      expect(toastBox?.width ?? 999).toBeLessThan(180);
       await expect(page.getByText("Nothing to erase.")).toBeVisible();
       await expect(eraseBtn).toBeDisabled();
     });
@@ -277,6 +310,14 @@ for (const [label, viewport] of [
           "16px",
         );
       }
+      // Changing format scrolls Keep Doc and Redraft as Slides cleanly into view.
+      await dialog(page).getByLabel("Format").selectOption("slides");
+      await expect(
+        dialog(page).getByRole("button", { name: "Keep Doc" }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(
+        dialog(page).getByRole("button", { name: "Redraft as Slides" }),
+      ).toBeInViewport({ ratio: 1 });
 
       // Settings Erase row also fits cleanly without horizontal overflow.
       await page.goto(`/settings/agents?${FLAG_ON}&hosted=solo&thread=resumed`);
@@ -638,4 +679,29 @@ test.describe("mobile 390px touch targets", () => {
     expect(erase.topHitsSelf).toBe(true);
     expect(erase.botHitsSelf).toBe(true);
   });
+});
+
+test("selecting a page in Library shows a removable page chip and sends context.pageIds", async ({
+  page,
+}) => {
+  await page.goto(`/?${FLAG_ON}&hosted=solo`);
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  const firstCheckbox = page
+    .locator('input[type="checkbox"][aria-label^="Select "]')
+    .first();
+  await expect(firstCheckbox).toBeVisible();
+  const label = (await firstCheckbox.getAttribute("aria-label")) ?? "";
+  const title = label.replace(/^Select /, "");
+  await firstCheckbox.check();
+
+  // Pill stays accessible while pages are selected.
+  await expect(pill(page)).toBeVisible();
+  await pill(page).click();
+  const panel = dialog(page);
+  await expect(
+    panel.locator(".oa-lib-chip").filter({ hasText: title }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: `Remove ${title}` }),
+  ).toBeVisible();
 });

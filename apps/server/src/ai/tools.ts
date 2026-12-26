@@ -141,6 +141,9 @@ export type HostedAiToolSideEffects = {
   savedMemories: number;
   /** #5425 Library turns: pages opened, and the unsaved preview. */
   read?: string[];
+  /** #5948 Library turns: search queries run and readable hit IDs returned. */
+  searched?: string[];
+  searchQueries?: string[];
   preview?: LibraryDraftBody;
   /** Committed workspace writes that do not publish a page version. */
   workspaceWrites?: number;
@@ -1056,6 +1059,18 @@ export async function executeHostedAiTool(
             },
           },
         );
+        ctx.effects.searchQueries = [
+          ...(ctx.effects.searchQueries ?? []),
+          input.q,
+        ];
+        if (result.items.length > 0) {
+          ctx.effects.searched = [
+            ...new Set([
+              ...(ctx.effects.searched ?? []),
+              ...result.items.slice(0, 5).map((hit) => hit.id),
+            ]),
+          ].slice(0, 10);
+        }
         return {
           ok: true,
           output: {

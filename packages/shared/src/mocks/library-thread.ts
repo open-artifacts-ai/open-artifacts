@@ -208,6 +208,8 @@ export function libraryThreadMock(
       say("No page you can open covers a churn forecast.", {
         replyTo: q.seq,
         steps: ["Searched “churn forecast”"],
+        closestPage: source(0, "Retention notes, November"),
+        searchTerm: "cancellations",
       });
       status = "answered";
     },

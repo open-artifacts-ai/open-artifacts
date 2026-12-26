@@ -174,6 +174,7 @@ export function LibraryItems({
   onSelectingChange,
   selectionVariant = "folder",
   heading,
+  onSelectedChange,
 }: {
   items: ArtifactSummary[];
   pins?: LibraryPins["list"];
@@ -191,6 +192,8 @@ export function LibraryItems({
   selectionVariant?: "folder" | "library";
   /** Optional heading rendered below the desktop selection bar and above the items list/grid (FolderView "Pages"). */
   heading?: ReactNode;
+  /** #5948: reports currently selected pages so the Library Assistant can offer context chips. */
+  onSelectedChange?: (pages: { id: string; title: string }[]) => void;
 }) {
   const me = useMe();
   const hosted = useHosted();
@@ -258,7 +261,20 @@ export function LibraryItems({
       return next;
     });
   }, [manageableIds]);
-  const picked = selected ? manageable.filter((a) => selected.has(a.id)) : [];
+  const picked = selected ? Array.from(selected.values()) : [];
+  const onSelectedChangeRef = useRef(onSelectedChange);
+  onSelectedChangeRef.current = onSelectedChange;
+  const pickedKey = picked.map((a) => `${a.id}:${a.title}`).join("\0");
+  useEffect(() => {
+    onSelectedChangeRef.current?.(
+      pickedKey
+        ? pickedKey.split("\0").map((row) => {
+            const sep = row.indexOf(":");
+            return { id: row.slice(0, sep), title: row.slice(sep + 1) };
+          })
+        : [],
+    );
+  }, [pickedKey]);
   // #4812: with the sticky top bar, the selection actions live in it.
   const selectionSlot = useStickySelectionSlot(controlled && Boolean(selected));
   const authed = me.status === "authed";

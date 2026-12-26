@@ -36,7 +36,10 @@
   margin-bottom: 12px;
 }
 .oa-lib-thread .oa-lib-reply p {
-  margin: 0 0 6px;
+  margin: 0;
+}
+.oa-lib-thread .oa-lib-reply p + p {
+  margin-top: 6px;
 }
 .oa-lib-thread .oa-lib-reply > a:last-child {
   margin-bottom: 0;
@@ -197,6 +200,29 @@
 .oa-lib-none p {
   margin: 0 0 10px;
 }
+.oa-lib-none > small {
+  font-size: 11px;
+  color: var(--oa-text-muted);
+}
+.oa-lib-none > a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 4px 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--oa-accent-fg);
+  text-decoration: none;
+}
+.oa-lib-none > a:hover {
+  text-decoration: underline;
+}
+.oa-lib-none > a svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
 .oa-lib-next {
   flex: none;
   padding: 0 16px 4px;
@@ -237,6 +263,11 @@
   background: none;
   color: var(--oa-text-muted);
   cursor: pointer;
+}
+@media (max-width: 600px) {
+  .oa-lib-open[data-above-selection] {
+    bottom: calc(max(18px, env(safe-area-inset-bottom)) + 56px);
+  }
 }
 @media (max-width: 640px), (pointer: coarse) {
   .oa-lib-older {

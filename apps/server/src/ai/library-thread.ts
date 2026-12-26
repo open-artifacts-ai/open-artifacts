@@ -31,6 +31,7 @@ import { getSummary } from "../services/artifacts.js";
 import { busOn } from "../services/bus.js";
 import { docsCreationEnabled } from "../services/docs-available.js";
 import * as db from "../services/library-thread.js";
+import { search } from "../services/search.js";
 import { assistant } from "./assistant-stub.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
@@ -106,6 +107,111 @@ async function stepLines(who: Who, steps: readonly db.ThreadStep[]) {
   return out;
 }
 
+const STOP_WORDS = new Set([
+  "about",
+  "after",
+  "before",
+  "could",
+  "does",
+  "from",
+  "have",
+  "into",
+  "just",
+  "more",
+  "most",
+  "open",
+  "page",
+  "pages",
+  "search",
+  "should",
+  "show",
+  "some",
+  "that",
+  "their",
+  "them",
+  "there",
+  "these",
+  "they",
+  "this",
+  "what",
+  "when",
+  "where",
+  "which",
+  "while",
+  "with",
+  "would",
+  "your",
+]);
+
+/** Real closest readable page & one real alternative search term on no-match (never invented). */
+async function noMatchHints(
+  who: Who,
+  prompt: string,
+  searched: readonly string[] | undefined,
+  searchQueries: readonly string[] | undefined,
+): Promise<{ closestPageId?: string; searchTerm?: string }> {
+  const tried = new Set(
+    (searchQueries ?? []).map((q) => q.trim().toLowerCase()).filter(Boolean),
+  );
+  const words = [
+    ...new Set(
+      (prompt.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter(
+        (w) => !STOP_WORDS.has(w) && !tried.has(w),
+      ),
+    ),
+  ];
+  let closestPageId: string | undefined;
+  for (const id of searched ?? []) {
+    const [resolved] = await sourcesFor(who, [id]);
+    if (resolved && "id" in resolved) {
+      closestPageId = resolved.id;
+      break;
+    }
+  }
+  if (!closestPageId) {
+    const probe = words[0];
+    if (probe) {
+      const fresh = await mintHostedAiJobCaller(who.env, who.user.id);
+      if (fresh) {
+        const res = await search(
+          who.env,
+          fresh.caller,
+          probe,
+          undefined,
+          3,
+          undefined,
+          undefined,
+          {
+            excludeMemory: true,
+            maxBytes: 4_000,
+            credential: {
+              kind: "assistant_read",
+              userId: fresh.user.id,
+              sessionEpoch: fresh.sessionEpoch,
+            },
+          },
+        ).catch(() => null);
+        for (const hit of res?.items ?? []) {
+          const [resolved] = await sourcesFor(who, [hit.id]);
+          if (resolved && "id" in resolved) {
+            closestPageId = resolved.id;
+            break;
+          }
+        }
+      }
+    }
+  }
+  const altQuery = (searchQueries ?? [])
+    .slice(1)
+    .map((q) => q.trim())
+    .find((q) => q.length >= 2 && q.length <= 40);
+  const searchTerm = altQuery ?? words.find((w) => w.length <= 40);
+  return {
+    ...(closestPageId ? { closestPageId } : {}),
+    ...(searchTerm ? { searchTerm } : {}),
+  };
+}
+
 /** Canonical page title for a saved answer (matches `answerPage`). */
 function saveTitleOf(prompt: string | null | undefined): string {
   const line =
@@ -155,6 +261,9 @@ export async function readLibraryThread(
       saveable && typeof meta.replyTo === "number"
         ? bySeq.get(meta.replyTo)
         : undefined;
+    const closestResolved = meta.closestPageId
+      ? (await sourcesFor(who, [meta.closestPageId]))[0]
+      : undefined;
     out.push({
       id: r.id,
       seq: r.seq,
@@ -181,6 +290,10 @@ export async function readLibraryThread(
       ...(meta.drafted ? { drafted: true } : {}),
       ...(meta.agent ? { agent: meta.agent } : {}),
       ...(to.length ? { sentTo: to } : {}),
+      ...(closestResolved && "id" in closestResolved
+        ? { closestPage: closestResolved }
+        : {}),
+      ...(meta.searchTerm ? { searchTerm: meta.searchTerm } : {}),
       ...(meta.made
         ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
         : {}),
@@ -483,6 +596,17 @@ export async function runLibraryTurn(
       throw new ApiError("ai_unavailable", "Assistant couldn’t finish.");
     const steps = (await db.threadRow(env, userId))?.steps_json;
     const previous = (await db.threadRow(env, userId))?.draft_json;
+    const hints =
+      !preview &&
+      !turn.effects.read?.length &&
+      turn.effects.searchQueries?.length
+        ? await noMatchHints(
+            who,
+            message.body,
+            turn.effects.searched,
+            turn.effects.searchQueries,
+          )
+        : {};
     finished = await db.finishRun(env, userId, runId, {
       status: "answered",
       ...(preview
@@ -502,6 +626,7 @@ export async function runLibraryTurn(
             ? { sources: turn.effects.read.slice(0, 20) }
             : {}),
           ...(steps ? { steps: JSON.parse(steps) } : {}),
+          ...hints,
           ...(!preview && docs && turn.stoppedReason === "completed"
             ? { pageId: newId() }
             : {}),

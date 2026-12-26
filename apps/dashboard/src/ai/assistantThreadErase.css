@@ -8,7 +8,7 @@
   margin-top: 4px;
   border-top: 1px solid var(--oa-divider);
 }
-.oa-erase > div {
+.oa-erase > div:first-child {
   flex: 1;
   min-width: 200px;
 }

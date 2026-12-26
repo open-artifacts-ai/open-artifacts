@@ -432,6 +432,9 @@ export function Library({ scope }: { scope: Scope }) {
     sort,
   ]);
   const [selecting, setSelecting] = useState(false);
+  const [selectedPages, setSelectedPages] = useState<
+    { id: string; title: string }[]
+  >([]);
   const [prevSelectionResetKey, setPrevSelectionResetKey] =
     useState(selectionResetKey);
   if (selectionResetKey !== prevSelectionResetKey) {
@@ -764,6 +767,7 @@ export function Library({ scope }: { scope: Scope }) {
           showSpace={!space}
           selecting={effectiveSelecting}
           onSelectingChange={setSelecting}
+          onSelectedChange={setSelectedPages}
           selectionVariant="library"
         />
       )}
@@ -973,6 +977,7 @@ export function Library({ scope }: { scope: Scope }) {
           open={assistantOpen}
           onOpenChange={setAssistantOpen}
           hidden={effectiveSelecting}
+          selectedPages={effectiveSelecting ? selectedPages : undefined}
           onCreated={(id) => void navigate({ to: viewerPath(id) })}
           destination={
             space && !personal

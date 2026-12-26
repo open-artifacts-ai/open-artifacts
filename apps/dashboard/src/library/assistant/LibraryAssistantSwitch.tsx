@@ -5,11 +5,14 @@ import { LibraryAssistant as OneShotAssistant } from "./LibraryAssistant";
 import { LibraryThreadAssistant } from "./LibraryThreadAssistant";
 
 /** #5948: the lasting conversation behind `ai.library_thread`, else #5425's panel. */
-export function LibraryAssistant(
-  props: ComponentProps<typeof OneShotAssistant>,
-) {
+export function LibraryAssistant({
+  selectedPages,
+  ...props
+}: ComponentProps<typeof OneShotAssistant> & {
+  selectedPages?: { id: string; title: string }[];
+}) {
   return useFlag(LIBRARY_THREAD_FLAG) ? (
-    <LibraryThreadAssistant {...props} />
+    <LibraryThreadAssistant {...props} selectedPages={selectedPages} />
   ) : (
     <OneShotAssistant {...props} />
   );

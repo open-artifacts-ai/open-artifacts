@@ -24,6 +24,7 @@ import {
   Folder,
   Lock,
   Presentation,
+  Search,
   Square,
   X,
 } from "lucide-react";
@@ -196,6 +197,7 @@ export function LibraryThreadAssistant({
   open,
   onOpenChange,
   hidden,
+  selectedPages,
 }: {
   destination: LibraryDestination;
   docs: boolean;
@@ -203,6 +205,7 @@ export function LibraryThreadAssistant({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   hidden: boolean;
+  selectedPages?: { id: string; title: string }[];
 }) {
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
@@ -237,6 +240,20 @@ export function LibraryThreadAssistant({
   const [dismissedFolder, setDismissedFolder] = useState<string | null>(null);
   const folderOff =
     !!destination.folderId && dismissedFolder === destination.folderId;
+  const [dismissedPageIds, setDismissedPageIds] = useState<string[]>([]);
+  const selectedIdsKey = (selectedPages ?? []).map((p) => p.id).join("\0");
+  useEffect(() => {
+    const currentIds = new Set(
+      selectedIdsKey ? selectedIdsKey.split("\0") : [],
+    );
+    setDismissedPageIds((prev) => {
+      const kept = prev.filter((id) => currentIds.has(id));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [selectedIdsKey]);
+  const activePages = (selectedPages ?? [])
+    .filter((p) => !dismissedPageIds.includes(p.id))
+    .slice(0, 5);
   const [agentTo, setAgentTo] = useState<string | null>(null);
   const [agreed, setAgreed] = useState<string | null>(null);
   const [picked, setPicked] = useState<LibraryDraftFormat | null>(null);
@@ -316,11 +333,22 @@ export function LibraryThreadAssistant({
     setAnswer(null);
     setPicked(null);
     try {
+      const ctxFolder =
+        destination.folderId && !folderOff ? destination.folderId : undefined;
+      const ctxPages =
+        fromComposer && activePages.length > 0
+          ? activePages.map((p) => p.id)
+          : undefined;
+      const context =
+        ctxFolder || ctxPages
+          ? {
+              ...(ctxFolder ? { folderId: ctxFolder } : {}),
+              ...(ctxPages ? { pageIds: ctxPages } : {}),
+            }
+          : undefined;
       await sendThreadMessage({
         prompt,
-        ...(destination.folderId && !folderOff
-          ? { context: { folderId: destination.folderId } }
-          : {}),
+        ...(context ? { context } : {}),
         ...(to ? { to: { name: to } } : {}),
         ...extra,
       });
@@ -517,6 +545,7 @@ export function LibraryThreadAssistant({
   };
 
   const trail = useRef<HTMLDivElement>(null);
+  const redraftActs = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
@@ -532,6 +561,7 @@ export function LibraryThreadAssistant({
   useLayoutEffect(() => {
     const el = trail.current;
     if (el) el.scrollTop = el.scrollHeight;
+    if (picked) redraftActs.current?.scrollIntoView?.({ block: "nearest" });
   }, [
     trailShown,
     who.audience,
@@ -541,6 +571,7 @@ export function LibraryThreadAssistant({
     thread?.draft?.revision,
     outgoing.length,
     answer,
+    picked,
     failure,
   ]);
 
@@ -600,6 +631,17 @@ export function LibraryThreadAssistant({
             remove: () => setDismissedFolder(destination.folderId ?? null),
           },
         ]
+      : []),
+    ...(!loadFailed
+      ? activePages.map((p) => ({
+          key: `page:${p.id}`,
+          icon: <FileText aria-hidden="true" />,
+          text: p.title,
+          remove: () =>
+            setDismissedPageIds((prev) =>
+              prev.includes(p.id) ? prev : [...prev, p.id],
+            ),
+        }))
       : []),
   ];
 
@@ -661,7 +703,7 @@ export function LibraryThreadAssistant({
           }
         />
         {redraftTo ? (
-          <div className="oa-lib-row oa-lib-acts">
+          <div className="oa-lib-row oa-lib-acts" ref={redraftActs}>
             <small className="oa-lib-dim">
               {hosted
                 ? byok
@@ -838,7 +880,30 @@ export function LibraryThreadAssistant({
         return (
           <div className="oa-lib-none">
             <Markdown body={e.body} />
+            {e.closestPage && (
+              <>
+                <small>Closest page</small>
+                <a
+                  href={viewerPath(e.closestPage.id)}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  <BookOpen aria-hidden="true" />
+                  <span>{e.closestPage.title}</span>
+                  <ArrowUpRight aria-hidden="true" />
+                </a>
+              </>
+            )}
             <div className="oa-lib-row">
+              {e.searchTerm && (
+                <button
+                  type="button"
+                  className="oa-lib-btn"
+                  onClick={() => fill(`Search for ${e.searchTerm}`)}
+                >
+                  <Search aria-hidden="true" /> Search “{e.searchTerm}”
+                </button>
+              )}
               <button
                 type="button"
                 className="oa-lib-btn"
@@ -859,13 +924,19 @@ export function LibraryThreadAssistant({
           </div>
         );
       }
+      if (e.drafted && e !== lastDrafted && draft) {
+        return (
+          <div className="oa-lib-did">
+            <FileText aria-hidden="true" /> Draft replaced by the one below
+          </div>
+        );
+      }
+      const parentAsk =
+        typeof e.replyTo === "number"
+          ? all.find((a) => a.role === "user" && a.seq === e.replyTo)
+          : undefined;
       return (
         <>
-          {e.drafted && e !== lastDrafted && draft && (
-            <div className="oa-lib-did">
-              <FileText aria-hidden="true" /> Draft replaced by the one below
-            </div>
-          )}
           {read > 0 && (
             <div className="oa-lib-did">
               <Check aria-hidden="true" /> Read {read}{" "}
@@ -889,6 +960,19 @@ export function LibraryThreadAssistant({
               ) : null,
             )}
           </div>
+          {parentAsk?.sentTo?.map((s) =>
+            s.state === "delivered" ? (
+              <div className="oa-lib-receipt" key={s.name}>
+                <Check aria-hidden="true" />
+                <span>Delivered to {s.name}</span>
+              </div>
+            ) : s.state === "pending" || s.state === "queued" ? (
+              <div className="oa-lib-away" key={s.name}>
+                <Clock aria-hidden="true" />
+                <span>{s.name} is away. They get it when they are back.</span>
+              </div>
+            ) : null,
+          )}
           {e.sources?.some((s) => "gone" in s) && (
             <div className="oa-lib-gone">
               <Lock aria-hidden="true" />
@@ -912,6 +996,9 @@ export function LibraryThreadAssistant({
       e.status === "stopped" ||
       (stopping && (e === running || e.status === "queued"));
     const lastStopped = stopped && isLast;
+    const sentShownOnReply =
+      !!e.sentTo?.length &&
+      all.some((r) => r.role === "assistant" && r.replyTo === e.seq);
     return (
       <>
         <div className="oa-lib-bubble">{e.body}</div>
@@ -947,19 +1034,20 @@ export function LibraryThreadAssistant({
             )}
           </ul>
         )}
-        {e.sentTo?.map((s) =>
-          s.state === "delivered" ? (
-            <div className="oa-lib-receipt" key={s.name}>
-              <Check aria-hidden="true" />
-              <span>Delivered to {s.name}</span>
-            </div>
-          ) : s.state === "pending" || s.state === "queued" ? (
-            <div className="oa-lib-away" key={s.name}>
-              <Clock aria-hidden="true" />
-              <span>{s.name} is away. They get it when they are back.</span>
-            </div>
-          ) : null,
-        )}
+        {!sentShownOnReply &&
+          e.sentTo?.map((s) =>
+            s.state === "delivered" ? (
+              <div className="oa-lib-receipt" key={s.name}>
+                <Check aria-hidden="true" />
+                <span>Delivered to {s.name}</span>
+              </div>
+            ) : s.state === "pending" || s.state === "queued" ? (
+              <div className="oa-lib-away" key={s.name}>
+                <Clock aria-hidden="true" />
+                <span>{s.name} is away. They get it when they are back.</span>
+              </div>
+            ) : null,
+          )}
         {lastStopped && (
           <div className="oa-lib-stopped">
             <Square aria-hidden="true" />
@@ -1021,11 +1109,14 @@ export function LibraryThreadAssistant({
     >
       {!open && (
         <div className="oa-lib-space" style={column} data-library-assistant="">
-          {!hidden && (
+          {(!hidden || activePages.length > 0) && (
             <button
               ref={pill}
               type="button"
               className="oa-lib-open"
+              data-above-selection={
+                hidden && activePages.length > 0 ? "" : undefined
+              }
               aria-haspopup="dialog"
               aria-label={
                 pillState ? `Open Assistant, ${pillState}` : "Open Assistant"
@@ -1211,7 +1302,7 @@ export function LibraryThreadAssistant({
               </div>
             )}
           </div>
-          {draft && !answer && !busy && !q && (
+          {draft && (draft.revision ?? 1) === 1 && !answer && !busy && !q && (
             <div className="oa-lib-next">
               <button
                 type="button"
@@ -1259,7 +1350,7 @@ export function LibraryThreadAssistant({
               placeholder={
                 busy
                   ? "Add something while it works…"
-                  : empty || loadFailed
+                  : empty && !loadFailed
                     ? "Ask or create something…"
                     : "Ask a follow-up…"
               }

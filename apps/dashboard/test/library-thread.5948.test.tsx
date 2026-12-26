@@ -876,6 +876,202 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
     expect(discardBtn.disabled).toBe(false);
     expect(formatSel.disabled).toBe(false);
   });
+
+  it("renders selected page chips (capped at 5), allows removing them, and sends context.pageIds", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(emptyThread()),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+        sent.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json(
+          { id: "mockMsgPages1111", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+    const pages = Array.from({ length: 6 }, (_, i) => ({
+      id: `PageId000000000${i}`,
+      title: `Page ${i + 1}`,
+    }));
+    lastClient.setQueryData(qk.me, makeMe({ hosted: false, thread: true }));
+    render(
+      <LibraryAssistant
+        destination={folderDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden
+        selectedPages={pages}
+        onCreated={vi.fn()}
+      />,
+      { wrapper },
+    );
+    const panel = within(screen.getByRole("dialog"));
+    expect(await panel.findByText("Q4 Launch folder")).toBeTruthy();
+    expect(panel.getByText("Page 1")).toBeTruthy();
+    expect(panel.getByText("Page 5")).toBeTruthy();
+    expect(panel.queryByText("Page 6")).toBeNull();
+
+    // Remove Page 2 chip before sending -> remaining 4 pageIds are sent (plus Page 6 promoted into top 5).
+    fireEvent.click(panel.getByRole("button", { name: "Remove Page 2" }));
+    expect(panel.queryByText("Page 2")).toBeNull();
+    const input = panel.getByLabelText("Message @Assistant");
+    fireEvent.change(input, { target: { value: "Compare these" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      prompt: "Compare these",
+      context: {
+        folderId: folderDest.folderId,
+        pageIds: [
+          "PageId0000000000",
+          "PageId0000000002",
+          "PageId0000000003",
+          "PageId0000000004",
+          "PageId0000000005",
+        ],
+      },
+    });
+  });
+
+  it("matches Design fixes: replaced draft hides old body & suggestion, away sits after reply, nomatch shows closestPage & Search, loadfail uses Ask a follow-up", async () => {
+    const sentAndDraft2: LibraryThread = {
+      status: "answered",
+      entries: [
+        {
+          id: "entrySentUser111",
+          seq: 1,
+          role: "user",
+          body: "Ask Design if final",
+          status: "answered",
+          sentTo: [{ name: "Design", state: "pending" }],
+          createdAt: nowIso(),
+        },
+        {
+          id: "entrySentReply11",
+          seq: 2,
+          role: "assistant",
+          replyTo: 1,
+          body: "Sent to Design. Their reply will show here.",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryNoMatchAsk1",
+          seq: 3,
+          role: "user",
+          body: "What was our churn forecast?",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryNoMatchRep1",
+          seq: 4,
+          role: "assistant",
+          replyTo: 3,
+          body: "No page you can open covers a churn forecast.",
+          steps: ["Searched “churn forecast”"],
+          closestPage: {
+            id: "mockRetentPage11",
+            title: "Retention notes, November",
+          },
+          searchTerm: "cancellations",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryDraftAsk111",
+          seq: 5,
+          role: "user",
+          body: "Draft launch note",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryDraftRep111",
+          seq: 6,
+          role: "assistant",
+          replyTo: 5,
+          drafted: true,
+          body: "Here is a draft.",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryDraftAsk222",
+          seq: 7,
+          role: "user",
+          body: "Shorter",
+          status: "answered",
+          createdAt: nowIso(),
+        },
+        {
+          id: "entryDraftRep222",
+          seq: 8,
+          role: "assistant",
+          replyTo: 7,
+          drafted: true,
+          body: "Shortened.",
+          createdAt: nowIso(),
+        },
+      ],
+      hasEarlier: false,
+      summarized: false,
+      draft: {
+        id: "mockDraft1111111",
+        revision: 2,
+        format: "doc",
+        title: "Launch note",
+        content: "Short version.",
+      },
+      steps: [],
+      pending: [],
+      unread: false,
+      empty: false,
+    };
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(sentAndDraft2),
+      ),
+    );
+    renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+
+    // Fix #6: "Sent to Design..." appears BEFORE "Design is away...".
+    const sentReply = await panel.findByText(
+      "Sent to Design. Their reply will show here.",
+    );
+    const awayLine = panel.getByText(
+      "Design is away. They get it when they are back.",
+    );
+    expect(
+      Boolean(
+        sentReply.compareDocumentPosition(awayLine) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Fix #1: No-match renders Closest page link and Search button before Ask an agent.
+    expect(panel.getByText("Closest page")).toBeTruthy();
+    expect(
+      panel.getByRole("link", { name: "Retention notes, November" }),
+    ).toBeTruthy();
+    const searchBtn = panel.getByRole("button", {
+      name: /Search “cancellations”/,
+    });
+    const askAgentBtn = panel.getByRole("button", { name: "Ask an agent" });
+    expect(
+      Boolean(
+        searchBtn.compareDocumentPosition(askAgentBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Fix #4 & #5: Replaced draft hides old "Here is a draft." body and hides "Make it shorter".
+    expect(panel.getByText("Draft replaced by the one below")).toBeTruthy();
+    expect(panel.queryByText("Here is a draft.")).toBeNull();
+    expect(panel.queryByRole("button", { name: "Make it shorter" })).toBeNull();
+  });
 });
 
 describe("Settings Erase row (#5948)", () => {

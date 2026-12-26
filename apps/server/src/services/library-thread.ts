@@ -43,6 +43,8 @@ export type EntryMeta = {
   made?: { id: string; title: string; audience: string; place?: string };
   replyTo?: number;
   drafted?: boolean;
+  closestPageId?: string;
+  searchTerm?: string;
 };
 
 export type EntryRow = {

@@ -490,6 +490,31 @@ describe.each([
     );
   });
 
+  it("returns live ACL-checked closestPage and real searchTerm on no-match, and drops closestPage if deleted", async () => {
+    const who = await person();
+    const page = await publish(who, {
+      title: "Retention notes",
+      content: "Retention and cancellations notes for Q4.",
+    });
+    const { e } = await say(
+      who,
+      "What was our churn retention forecast?",
+      [{ name: "search_artifacts", args: { q: "retention" } }],
+      "No page you can open covers a churn forecast.",
+    );
+    const first = (await thread(e, who)).entries.at(-1);
+    expect(first?.closestPage).toEqual({ id: page, title: "Retention notes" });
+    expect(first?.searchTerm).toBeTruthy();
+    expect(first?.searchTerm).not.toBe("retention");
+
+    // Once deleted, live ACL check omits closestPage completely.
+    expect((await call(e, who, `/api/v1/artifacts/${page}`, "DELETE")).ok).toBe(
+      true,
+    );
+    const afterDelete = (await thread(e, who)).entries.at(-1);
+    expect(afterDelete?.closestPage).toBeUndefined();
+  });
+
   it("saves an answer as a page, and refuses a changed audience", async () => {
     const who = await person();
     const { e } = await say(who, "What is new?", "Nothing much.");
