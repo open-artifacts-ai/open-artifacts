@@ -370,7 +370,7 @@ pub fn quick_open_modal(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El 
 
 /// Floating Find-in-Page bar rendered natively by Rune (no second Electron `WebContentsView`).
 pub fn find_bar_overlay(s: &AppState, t: &StudioTheme) -> El {
-    let counter = if s.find_query.text.trim().is_empty() {
+    let counter = if s.find_query.text.trim().is_empty() || !s.find_counted {
         String::new()
     } else {
         format!("{}/{}", s.find_active_match, s.find_total_matches)
@@ -380,7 +380,7 @@ pub fn find_bar_overlay(s: &AppState, t: &StudioTheme) -> El {
         .key("oa-find-bar")
         .role("dialog")
         .label("Find in page")
-        .on_escape(|s: &mut AppState, _| s.find_open = false)
+        .on_escape(|s: &mut AppState, _| s.close_find())
         .pin(None, Some(52.0), Some(16.0), None)
         .w(376.0)
         .h(42.0)
@@ -436,7 +436,7 @@ pub fn find_bar_overlay(s: &AppState, t: &StudioTheme) -> El {
                 .radius(RADIUS_SM)
                 .center()
                 .hover(t.sunken)
-                .on_press(|s: &mut AppState| s.find_open = false)
+                .on_press(|s: &mut AppState| s.close_find())
                 .child(text("×").font(fonts::SM).color(t.text_2)),
         )
 }

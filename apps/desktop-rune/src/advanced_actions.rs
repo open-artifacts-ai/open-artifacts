@@ -207,7 +207,13 @@ fn private_log_dir(bus_home: &Path) -> std::io::Result<PathBuf> {
 
 impl AppState {
     pub fn check_for_updates(&mut self) {
-        if self.update_check == UpdateCheck::Checking {
+        if matches!(
+            self.update_check,
+            UpdateCheck::Checking
+                | UpdateCheck::Downloading { .. }
+                | UpdateCheck::Verifying { .. }
+                | UpdateCheck::Ready { .. }
+        ) {
             return;
         }
         let checker = Arc::clone(&self.update_checker);

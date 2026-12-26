@@ -454,6 +454,9 @@ fn status_pill(s: &AppState, compact: bool, t: &StudioTheme) -> El {
                 .role("button")
                 .label(format!("Update ready v{version}"))
                 .focusable(true)
+                .on_press(|s: &mut AppState| {
+                    crate::app_menu::open_settings(s, SettingsSection::Updates);
+                })
                 .h(22.0)
                 .px(8.0)
                 .gap(5.0)

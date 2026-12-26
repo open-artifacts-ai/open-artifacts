@@ -105,6 +105,13 @@ pub fn updates_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         UpdateCheck::Checking => "Checking for updates…".to_owned(),
         UpdateCheck::UpToDate => "Up to date.".to_owned(),
         UpdateCheck::Available { version } => format!("Version {version} is available."),
+        UpdateCheck::Downloading { version, percent } => {
+            format!("Downloading version {version} · {percent}%")
+        }
+        UpdateCheck::Verifying { version } => format!("Verifying version {version}…"),
+        UpdateCheck::Ready { version } => format!("Version {version} is ready to install."),
+        UpdateCheck::DownloadFailed { .. } => "Download failed. Try again.".to_owned(),
+        UpdateCheck::InstallFailed { .. } => "Could not start the installer. Try again.".to_owned(),
         UpdateCheck::Failed => "Update check failed. Try again.".to_owned(),
     };
     let platform = if cfg!(target_os = "macos") {
@@ -114,14 +121,40 @@ pub fn updates_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     } else {
         "Linux"
     };
-    let check = chunk_button(
-        "settings-check-updates",
-        "Check for updates",
-        s.update_check == UpdateCheck::Checking,
-        narrow,
-        t,
-        |s, _| s.check_for_updates(),
-    );
+    let button = |key, label, run: fn(&mut AppState, &mut Tx)| {
+        chunk_button(key, label, false, narrow, t, run)
+    };
+    let action = match &s.update_check {
+        UpdateCheck::Available { .. } => {
+            button("settings-download-update", "Download update", |s, _| {
+                s.download_update();
+            })
+        }
+        UpdateCheck::Downloading { .. } | UpdateCheck::Verifying { .. } => {
+            button("settings-cancel-update", "Cancel", |s, _| s.cancel_update())
+        }
+        UpdateCheck::Ready { .. } => {
+            button("settings-install-update", "Restart to install", |s, tx| {
+                s.restart_to_install(tx)
+            })
+        }
+        UpdateCheck::DownloadFailed { .. } => {
+            button("settings-retry-update", "Retry", |s, _| s.download_update())
+        }
+        UpdateCheck::InstallFailed { .. } => button("settings-retry-update", "Retry", |s, tx| {
+            s.restart_to_install(tx);
+        }),
+        UpdateCheck::Idle | UpdateCheck::Checking | UpdateCheck::UpToDate | UpdateCheck::Failed => {
+            chunk_button(
+                "settings-check-updates",
+                "Check for updates",
+                s.update_check == UpdateCheck::Checking,
+                narrow,
+                t,
+                |s, _| s.check_for_updates(),
+            )
+        }
+    };
     section(
         "settings-updates-section",
         "Updates",
@@ -130,7 +163,7 @@ pub fn updates_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             "settings-row-version",
             format!("Version {}", env!("CARGO_PKG_VERSION")),
             detail,
-            vec![check],
+            vec![action],
             narrow,
             t,
         )],
