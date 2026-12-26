@@ -121,6 +121,9 @@ public final class InboxSearchModel {
   public private(set) var inlineAsks: [String: InboxModel.AskRef] = [:]
   /// Active 5-second grace / in-flight / uncertain inline choice state per inbox item id.
   public private(set) var inlinePhases: [String: InlineAskPhase] = [:]
+  /// Increments after each successful server load so views can re-hydrate inline ask
+  /// metadata after pull-to-refresh without refetching on every debounced keystroke.
+  public private(set) var loadedRevision = 0
   public var error: String?
   public var saveError: String?
   public var notice: String?
@@ -234,7 +237,10 @@ public final class InboxSearchModel {
         let stillUnreadOnServer = Set(page.items.filter { $0.readAt == nil }.map(\.id))
         locallyReadIDs.formIntersection(stillUnreadOnServer)
       }
+      let liveIds = Set(rows.map(\.id))
+      inlineAsks = inlineAsks.filter { liveIds.contains($0.key) || inlinePhases[$0.key] != nil }
       result = selection
+      loadedRevision += 1
       state = .loaded
     } catch {
       guard token == revision, filters == selection, !Task.isCancelled else { return }
@@ -350,8 +356,8 @@ public final class InboxSearchModel {
           let link = item.commentLink,
           let threadId = link.threadId,
           let commentId = link.commentId else { return }
-    if inlineAsks[item.id] != nil && hydratedCommentsRevision == revision { return }
-    let current = revision
+    if inlineAsks[item.id] != nil && hydratedCommentsRevision == loadedRevision { return }
+    let current = loadedRevision
     if hydratedCommentsRevision != current {
       hydratedCommentsRevision = current
       hydratedComments.removeAll()
@@ -361,7 +367,7 @@ public final class InboxSearchModel {
       list = cached
     } else {
       guard let fetched = try? await client.comments(artifactId: artifactId),
-            !Task.isCancelled, revision == current else { return }
+            !Task.isCancelled, loadedRevision == current else { return }
       hydratedComments[artifactId] = fetched
       list = fetched
     }
@@ -434,6 +440,16 @@ public final class InboxSearchModel {
     graceTasks[itemId]?.cancel()
     graceTasks[itemId] = nil
     inlinePhases[itemId] = nil
+  }
+
+  /// Cancel all active grace countdowns locally (e.g., on workspace switch or view teardown).
+  /// Never cancels in-flight `.sending` writes or clears `.uncertain` locks.
+  public func cancelPendingGraceChoices() {
+    for (itemId, phase) in inlinePhases where phase.isGrace {
+      graceTasks[itemId]?.cancel()
+      graceTasks[itemId] = nil
+      inlinePhases[itemId] = nil
+    }
   }
 
   /// Commit an active grace choice immediately. Guaranteed to dispatch strictly once per selection.

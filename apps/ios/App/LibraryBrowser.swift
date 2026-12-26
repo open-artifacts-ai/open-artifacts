@@ -132,7 +132,7 @@ struct LibraryBrowser: View {
     }
     .scrollDismissesKeyboard(.interactively)
     .scrollPosition(id: $model.row)
-    .refreshable { await retry() }
+    .refreshable { await refresh() }
     .background {
       SearchStateBridge { searchFocused = $0 }
     }
@@ -256,6 +256,15 @@ struct LibraryBrowser: View {
     guard !Task.isCancelled, next == selection else { return }
     displayed = next
     model.row = target
+  }
+
+  private func refresh() async {
+    if model.offline || (actions && model.folder != nil && env.workspace?.offline == true) {
+      await env.workspace?.reconnect()
+      return
+    }
+    await model.load()
+    await model.loadPinned(enabled: env.workspace?.features.pins == true)
   }
 
   private func retry() async {

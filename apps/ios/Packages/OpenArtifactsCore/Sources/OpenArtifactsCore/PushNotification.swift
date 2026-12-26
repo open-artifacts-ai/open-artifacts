@@ -8,6 +8,7 @@ public struct PushNotification: Sendable {
   public let deviceId: String
   public let artifactId: String
   public let threadId: String?
+  public let commentId: String?
   let approval: Approval?
 
   public init?(userInfo: [AnyHashable: Any], approve: Bool) {
@@ -19,13 +20,19 @@ public struct PushNotification: Sendable {
     self.origin = origin
     deviceId = device
     artifactId = String(match.1)
-    threadId = match.2.map(String.init)
+    let parsedThread = match.2.map(String.init)
+    threadId = parsedThread
+    let fields = userInfo["approval"] as? [String: String]
+    let validComment = parsedThread != nil
+      ? fields?["commentId"].flatMap { $0.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil ? $0 : nil }
+      : nil
+    commentId = validComment
     guard approve else { approval = nil; return }
-    guard threadId != nil, let aps = userInfo["aps"] as? [String: Any],
+    guard parsedThread != nil, let aps = userInfo["aps"] as? [String: Any],
           aps["category"] as? String == Self.category,
           let alert = aps["alert"] as? [String: String],
-          let fields = userInfo["approval"] as? [String: String],
-          let comment = fields["commentId"], comment.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil,
+          let fields,
+          let comment = validComment,
           let option = fields["optionId"], !option.isEmpty,
           let question = fields["question"], !question.isEmpty,
           alert["body"]?.hasSuffix(" asks: " + question) == true else { return nil }

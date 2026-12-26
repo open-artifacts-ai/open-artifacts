@@ -282,10 +282,10 @@ struct AskInboxCard: View {
           }
         }
         HStack(spacing: 8) {
-          Button("Inspect page", action: onInspect).buttonStyle(OAButtonStyle())
+          Button("Inspect page", action: onInspect).buttonStyle(OAButtonStyle(minimumHitSize: 44))
           Spacer(minLength: 8)
           Button("Send answer", action: onSend)
-            .buttonStyle(OAButtonStyle(kind: .accent))
+            .buttonStyle(OAButtonStyle(kind: .accent, minimumHitSize: 44))
             .disabled(picked == nil)
         }
         .padding(.top, 2)
@@ -298,7 +298,7 @@ struct AskInboxCard: View {
         }
         HStack {
           Button(ask != nil && !canDecide ? "Inspect page" : "Open page to answer", action: onInspect)
-            .buttonStyle(OAButtonStyle())
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
           Spacer()
         }
         .padding(.top, 2)
@@ -331,7 +331,7 @@ struct AskOptionRow: View {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
           .strokeBorder(picked ? OA.accent : OA.sep, lineWidth: 1)
       )
-      .contentShape(Rectangle())
+      .contentShape(OAHitArea())
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(picked ? .isSelected : [])
@@ -397,14 +397,14 @@ struct UpdateInboxCard: View {
           .foregroundStyle(OA.text2)
           .fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 8) {
-          Button("Read", action: onRead).buttonStyle(OAButtonStyle())
+          Button("Read", action: onRead).buttonStyle(OAButtonStyle(minimumHitSize: 44))
           Button(action: onReply) {
             HStack(spacing: 8) {
               OAIcon(.mic, size: 13)
               Text("Voice reply")
             }
           }
-          .buttonStyle(OAButtonStyle())
+          .buttonStyle(OAButtonStyle(minimumHitSize: 44))
         }
         .padding(.top, 2)
       }
@@ -457,11 +457,15 @@ struct ActionErrorBanner: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
-      Image(systemName: "exclamationmark.circle").font(.system(size: 13, weight: .semibold))
+      Image(systemName: "exclamationmark.circle")
+        .font(.system(size: 13, weight: .semibold))
+        .accessibilityHidden(true)
       Text(message).font(.oa(12.5, .medium)).fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 4)
       Button(action: onDismiss) {
-        Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+        Image(systemName: "xmark")
+          .font(.system(size: 11, weight: .bold))
+          .contentShape(OAHitArea())
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Dismiss")
@@ -470,7 +474,7 @@ struct ActionErrorBanner: View {
     .padding(.vertical, 9)
     .padding(.horizontal, 11)
     .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    .accessibilityElement(children: .combine)
+    .accessibilityElement(children: .contain)
   }
 }
 

@@ -20,16 +20,31 @@ final class PushRouter {
   var destination: Destination?
 
   func receive(_ push: PushNotification) async throws {
+    try await receive(
+      push,
+      workspaces: { try await UserDefaultsWorkspaceListPersistence().load() },
+      resolvePage: { ws, push in
+        let client = APIClient(workspace: ws.address, credentialStore: AppGroup.credentialStore())
+        return try await client.handlePush(push)
+      }
+    )
+  }
+
+  func receive(
+    _ push: PushNotification,
+    workspaces: () async throws -> [Workspace],
+    resolvePage: (Workspace, PushNotification) async throws -> ArtifactSummary?
+  ) async throws {
     guard !LaunchOptions.demoMode,
-          let ws = try await UserDefaultsWorkspaceListPersistence().load().first(where: {
+          let ws = try await workspaces().first(where: {
             $0.address.origin == push.origin
           }) else { return }
-    let client = APIClient(workspace: ws.address, credentialStore: AppGroup.credentialStore())
-    guard let page = try await client.handlePush(push) else { return }
+    guard let page = try await resolvePage(ws, push) else { return }
     destination = Destination(
       workspace: ws, deviceId: push.deviceId,
       target: ReaderTarget(artifactId: page.id, title: page.title, version: page.currentVersion,
-                           backTitle: "Library", openSheet: push.threadId != nil)
+                           backTitle: "Library", openSheet: push.threadId != nil,
+                           linkedComment: push.threadId.map { CommentLink(threadId: $0, commentId: push.commentId) })
     )
   }
 }

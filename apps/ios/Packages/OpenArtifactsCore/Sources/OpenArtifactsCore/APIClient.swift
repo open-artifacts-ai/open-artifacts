@@ -16,7 +16,7 @@ public actor APIClient {
   private let credentialStore: any CredentialStore
   let transport: any HTTPTransport
   private let oauthClient: OAuthClient?
-  private var isRefreshing = false
+  private var refreshTask: Task<OAuthCredential?, Never>?
   /// Workspace-local, version-specific display metadata only. Discarded
   /// with this client when the account changes.
   var codeFormats: [String: (version: Int, format: LibraryFormat)] = [:]
@@ -516,24 +516,41 @@ public actor APIClient {
   }
 
   private func attemptTokenRefresh(credential: OAuthCredential) async throws -> OAuthCredential? {
-    guard !isRefreshing, let refreshToken = credential.refreshToken, let oauthClient else {
+    if let existing = refreshTask {
+      return await existing.value
+    }
+    if let current = try? await credentialStore.load(for: workspace.origin),
+       current.accessToken != credential.accessToken, !current.accessToken.isEmpty {
+      return current
+    }
+    if let existing = refreshTask {
+      return await existing.value
+    }
+    guard let refreshToken = credential.refreshToken, let oauthClient else {
       return nil
     }
-    isRefreshing = true
-    defer { isRefreshing = false }
-
-    do {
-      let tokenResponse = try await oauthClient.refreshToken(refreshToken)
-      let newCredential = OAuthCredential(
-        accessToken: tokenResponse.accessToken,
-        refreshToken: tokenResponse.refreshToken ?? refreshToken,
-        expiresAt: tokenResponse.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) }
-      )
-      try await credentialStore.save(newCredential, for: workspace.origin)
-      return newCredential
-    } catch {
-      return nil
+    let store = credentialStore
+    let origin = workspace.origin
+    let task = Task<OAuthCredential?, Never> {
+      do {
+        let tokenResponse = try await oauthClient.refreshToken(refreshToken)
+        var newCredential = OAuthCredential(
+          accessToken: tokenResponse.accessToken,
+          refreshToken: tokenResponse.refreshToken ?? refreshToken,
+          expiresAt: tokenResponse.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) }
+        )
+        newCredential.tokenId = credential.tokenId
+        newCredential.webSession = credential.webSession
+        try await store.save(newCredential, for: origin)
+        return newCredential
+      } catch {
+        return nil
+      }
     }
+    refreshTask = task
+    let result = await task.value
+    if refreshTask == task { refreshTask = nil }
+    return result
   }
 
   func mapStatusError(_ statusCode: Int) throws {

@@ -733,10 +733,23 @@ final class AppleSpeechInput: SpeechInput {
       }
     }
 
+    let mediaReset = center.addObserver(
+      forName: AVAudioSession.mediaServicesWereResetNotification,
+      object: session,
+      queue: nil
+    ) { @Sendable [weak self] _ in
+      guard let self else { return }
+      Task { @MainActor [weak self] in
+        guard let self, self.runToken == token, self.tap != nil else { return }
+        event(.interrupted(notice: "Audio services restarted. Review your transcript or record again."))
+      }
+    }
+
     observers = [
       NotificationToken(interruption),
       NotificationToken(routeChange),
       NotificationToken(engineConfig),
+      NotificationToken(mediaReset),
     ]
   }
 

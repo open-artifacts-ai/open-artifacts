@@ -96,4 +96,40 @@ struct PushNotificationTests {
     #expect(post.headers.contains { $0.key.lowercased() == "x-oa-push-action" && $0.value == "approve" })
     #expect(post.body == Data(#"{"optionId":"ship"}"#.utf8))
   }
+
+  @Test func commentLinkPublicInitializerMatchesTargetThread() {
+    let author = Author(kind: .agent, name: "Product")
+    let t1 = CommentThread(
+      id: "t-1",
+      createdAt: "2026-12-21T08:00:00Z",
+      comments: [Comment(id: "c-1", body: "First", author: author, createdAt: "2026-12-21T08:00:00Z")]
+    )
+    let t2 = CommentThread(
+      id: "t-42",
+      createdAt: "2026-12-21T08:10:00Z",
+      comments: [Comment(id: "c-42", body: "Target", author: author, createdAt: "2026-12-21T08:10:00Z")]
+    )
+    let link = CommentLink(threadId: "t-42")
+    #expect(link.threadId == "t-42")
+    #expect(link.commentId == nil)
+    #expect(link.thread(in: [t1, t2])?.id == "t-42")
+  }
+
+  @Test func openPushCarriesValidatedCommentIdWhenThreadPresent() throws {
+    let open = try #require(PushNotification(userInfo: info, approve: false))
+    #expect(open.threadId == "t1")
+    #expect(open.commentId == "c1")
+
+    var malformed = info
+    malformed["approval"] = ["commentId": "../bad", "optionId": "ship", "question": question]
+    let openMalformed = try #require(PushNotification(userInfo: malformed, approve: false))
+    #expect(openMalformed.threadId == "t1")
+    #expect(openMalformed.commentId == nil)
+
+    var pageOnly = info
+    pageOnly["url"] = "/a/art-1"
+    let openPageOnly = try #require(PushNotification(userInfo: pageOnly, approve: false))
+    #expect(openPageOnly.threadId == nil)
+    #expect(openPageOnly.commentId == nil)
+  }
 }

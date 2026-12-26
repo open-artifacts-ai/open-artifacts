@@ -109,6 +109,7 @@ struct OpenArtifactsApp: App {
             .id(ObjectIdentifier(studio))
         } else if !checkedSession {
           ProgressView()
+            .accessibilityLabel("Loading workspace")
         } else {
           SignInView(workspaceStore: workspaceStore) {
             Task { await workspaceChanged() }
@@ -273,6 +274,7 @@ struct OpenArtifactsApp: App {
     guard let ws = await workspaceStore.active,
           let credential = try? await credentialStore.load(for: ws.address.origin),
           credential.webSession?.isValid(for: ws.address) == true else {
+      studio?.triage?.inbox?.cancelPendingGraceChoices()
       studio = nil
       checkedSession = true
       return
@@ -304,6 +306,7 @@ struct OpenArtifactsApp: App {
       env.tab = route == nil ? .inbox : .library
     }
     initialRoute = route
+    studio?.triage?.inbox?.cancelPendingGraceChoices()
     studio = env
     // URL delivery must not wait on APNs registration or replay while it runs.
     if link != nil { pendingLink = nil }
@@ -324,12 +327,22 @@ struct OpenArtifactsApp: App {
       guard count > 0 else { continue }
       let client = APIClient(workspace: ws.address, credentialStore: credentialStore, boundSession: credential.webSession)
       let ownerKey: String?
-      if let me = try? await client.me() {
-        ownerKey = OfflineShareQueue.ownerKey(origin: ws.address.origin, userId: me.user.id)
-      } else {
+      do {
+        let me = try await client.me()
+        ownerKey = me.user.id.isEmpty ? nil : OfflineShareQueue.ownerKey(origin: ws.address.origin, userId: me.user.id)
+      } catch APIError.unauthorized {
+        continue
+      } catch let error where ShareNetwork.isOffline(error) {
+        continue
+      } catch {
         ownerKey = nil
       }
-      _ = await OfflineShareQueue.shared.drain(for: ws.address, using: client, ownerKey: ownerKey)
+      let report = await OfflineShareQueue.shared.drain(for: ws.address, using: client, ownerKey: ownerKey)
+      if !report.uploaded.isEmpty, studio?.workspaceOrigin == ws.address.origin {
+        studio?.libraryRevision += 1
+        let uploadedCount = report.uploaded.count
+        studio?.confirm(uploadedCount == 1 ? "Uploaded 1 queued capture" : "Uploaded \(uploadedCount) queued captures")
+      }
     }
   }
 
