@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.679.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.1...v0.679.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ai,library:** scroll failed @Assistant message Retry row into view ([#5999](https://github.com/open-artifacts-ai/open-artifacts/issues/5999)) ([#6002](https://github.com/open-artifacts-ai/open-artifacts/issues/6002)) ([3a6bdca](https://github.com/open-artifacts-ai/open-artifacts/commit/3a6bdca3139968aabca2588afd7fda99ea31904d))
+
 ## [0.679.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.679.0...v0.679.1) (2026-12-26)
 
 
