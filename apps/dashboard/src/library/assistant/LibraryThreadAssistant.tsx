@@ -575,9 +575,9 @@ export function LibraryThreadAssistant({
   useLayoutEffect(() => {
     const el = trail.current;
     if (el) el.scrollTop = el.scrollHeight;
-    const panel = el?.closest(".oa-lib-panel");
-    if (panel && panel.scrollHeight > panel.clientHeight) {
-      panel.scrollTop = panel.scrollHeight;
+    const body = el?.closest(".oa-lib-body");
+    if (body && body.scrollHeight > body.clientHeight) {
+      body.scrollTop = body.scrollHeight;
     }
     if (picked) redraftActs.current?.scrollIntoView?.({ block: "nearest" });
   }, [
@@ -1190,259 +1190,261 @@ export function LibraryThreadAssistant({
               e.preventDefault();
           }}
         >
-          <header>
-            <AssistantMark />
-            <Dialog.Title asChild>
-              <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
-            </Dialog.Title>
-            <small>Library</small>
-            <Dialog.Close asChild>
-              <button
-                ref={close}
-                type="button"
-                className="oa-lib-quiet oa-lib-push"
-                aria-label="Close"
-              >
-                <X aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </header>
-          <div className="oa-lib-trail" ref={setTrail} aria-live="polite">
-            {loadFailed && (
-              <div className="oa-lib-result" role="alert">
-                <CircleAlert aria-hidden="true" />
-                <span>Couldn’t load your conversation. Nothing is lost.</span>
+          <div className="oa-lib-body">
+            <header>
+              <AssistantMark />
+              <Dialog.Title asChild>
+                <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
+              </Dialog.Title>
+              <small>Library</small>
+              <Dialog.Close asChild>
+                <button
+                  ref={close}
+                  type="button"
+                  className="oa-lib-quiet oa-lib-push"
+                  aria-label="Close"
+                >
+                  <X aria-hidden="true" />
+                </button>
+              </Dialog.Close>
+            </header>
+            <div className="oa-lib-trail" ref={setTrail} aria-live="polite">
+              {loadFailed && (
+                <div className="oa-lib-result" role="alert">
+                  <CircleAlert aria-hidden="true" />
+                  <span>Couldn’t load your conversation. Nothing is lost.</span>
+                  <button
+                    type="button"
+                    className="oa-lib-btn oa-lib-push"
+                    onClick={() => void query.refetch()}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+              {hasEarlier && (
                 <button
                   type="button"
-                  className="oa-lib-btn oa-lib-push"
-                  onClick={() => void query.refetch()}
+                  className="oa-lib-older"
+                  onClick={() => void showEarlier()}
                 >
-                  Retry
+                  Show earlier messages
                 </button>
-              </div>
-            )}
-            {hasEarlier && (
-              <button
-                type="button"
-                className="oa-lib-older"
-                onClick={() => void showEarlier()}
-              >
-                Show earlier messages
-              </button>
-            )}
-            {thread?.summarized && (
-              <div className="oa-lib-fold">
-                Older messages are summarized for @Assistant. You can still read
-                them.
-              </div>
-            )}
-            {all.map((e) => {
-              const label = dayLabel(e.createdAt);
-              const head = label !== day;
-              day = label;
-              return (
-                <Fragment key={e.id}>
-                  {head && (
-                    <div className="oa-lib-day">
-                      <span>{label}</span>
+              )}
+              {thread?.summarized && (
+                <div className="oa-lib-fold">
+                  Older messages are summarized for @Assistant. You can still
+                  read them.
+                </div>
+              )}
+              {all.map((e) => {
+                const label = dayLabel(e.createdAt);
+                const head = label !== day;
+                day = label;
+                return (
+                  <Fragment key={e.id}>
+                    {head && (
+                      <div className="oa-lib-day">
+                        <span>{label}</span>
+                      </div>
+                    )}
+                    {entry(e)}
+                    {cardAfter === e.id && !creating && draftCard()}
+                  </Fragment>
+                );
+              })}
+              {!cardAfter && !creating && draftCard()}
+              {outgoing.map((m) => (
+                <Fragment key={m.key}>
+                  <div className="oa-lib-bubble">{m.text}</div>
+                  {m.to && (
+                    <div className="oa-lib-receipt">
+                      <Bot aria-hidden="true" />
+                      <span>To {m.to}</span>
                     </div>
                   )}
-                  {entry(e)}
-                  {cardAfter === e.id && !creating && draftCard()}
+                  {m.failed && (
+                    <div className="oa-lib-result" role="alert">
+                      <CircleAlert aria-hidden="true" />
+                      <span>{m.failed}</span>
+                      <button
+                        type="button"
+                        className="oa-lib-btn oa-lib-push"
+                        onClick={() =>
+                          void send(
+                            m.text,
+                            {
+                              ...m.extra,
+                              ...(m.to ? { to: { name: m.to } } : {}),
+                            },
+                            { retryKey: m.key },
+                          )
+                        }
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        className="oa-lib-btn"
+                        onClick={() =>
+                          setOutgoing((o) => o.filter((x) => x.key !== m.key))
+                        }
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
                 </Fragment>
-              );
-            })}
-            {!cardAfter && !creating && draftCard()}
-            {outgoing.map((m) => (
-              <Fragment key={m.key}>
-                <div className="oa-lib-bubble">{m.text}</div>
-                {m.to && (
-                  <div className="oa-lib-receipt">
-                    <Bot aria-hidden="true" />
-                    <span>To {m.to}</span>
-                  </div>
-                )}
-                {m.failed && (
-                  <div className="oa-lib-result" role="alert">
-                    <CircleAlert aria-hidden="true" />
-                    <span>{m.failed}</span>
-                    <button
-                      type="button"
-                      className="oa-lib-btn oa-lib-push"
-                      onClick={() =>
-                        void send(
-                          m.text,
-                          {
-                            ...m.extra,
-                            ...(m.to ? { to: { name: m.to } } : {}),
-                          },
-                          { retryKey: m.key },
-                        )
-                      }
-                    >
-                      Retry
-                    </button>
-                    <button
-                      type="button"
-                      className="oa-lib-btn"
-                      onClick={() =>
-                        setOutgoing((o) => o.filter((x) => x.key !== m.key))
-                      }
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                )}
-              </Fragment>
-            ))}
-            {empty && !q && !failure && (
-              <>
-                <button
-                  type="button"
-                  className="oa-lib-suggest"
-                  onMouseDown={keepFocus}
-                  onClick={() => fill("What changed recently?")}
-                >
-                  <CircleHelp aria-hidden="true" />
-                  <span>What changed recently?</span>
-                  <ArrowUpRight aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="oa-lib-suggest"
-                  onMouseDown={keepFocus}
-                  onClick={() => fill(suggestSlides)}
-                >
-                  <Presentation aria-hidden="true" />
-                  <span>{suggestSlides}</span>
-                  <ArrowUpRight aria-hidden="true" />
-                </button>
-              </>
-            )}
-            {creating && (
-              <div className="oa-lib-result" role="status">
-                <Clock aria-hidden="true" />
-                <span>
-                  Creating {FORMAT_LABEL[creating]} in {destination.label}…
-                </span>
-              </div>
-            )}
-            {failure && (
-              <div className="oa-lib-result" role="alert">
-                <CircleAlert aria-hidden="true" />
-                <span>{failure}</span>
-              </div>
-            )}
-          </div>
-          {draft && (draft.revision ?? 1) === 1 && !answer && !busy && !q && (
-            <div className="oa-lib-next">
-              <button
-                type="button"
-                className="oa-lib-suggest"
-                onMouseDown={keepFocus}
-                onClick={() => fill(FOLLOW_UP)}
-              >
-                <ArrowUp aria-hidden="true" />
-                <span>{FOLLOW_UP}</span>
-              </button>
-            </div>
-          )}
-          {!byok && (
-            <div className="oa-lib-notice">
-              <TurnCreditNotice credits={credits} refused={false} />
-            </div>
-          )}
-          <form
-            className="oa-lib-compose"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send(q, undefined, { fromComposer: true });
-            }}
-          >
-            {chips.length > 0 && (
-              <div className="oa-lib-chips">
-                {chips.map((c) => (
-                  <span className="oa-lib-chip" key={c.key} title={c.text}>
-                    {c.icon}
-                    <span>{c.text}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${c.text}`}
-                      onClick={c.remove}
-                    >
-                      <X aria-hidden="true" />
-                    </button>
+              ))}
+              {empty && !q && !failure && (
+                <>
+                  <button
+                    type="button"
+                    className="oa-lib-suggest"
+                    onMouseDown={keepFocus}
+                    onClick={() => fill("What changed recently?")}
+                  >
+                    <CircleHelp aria-hidden="true" />
+                    <span>What changed recently?</span>
+                    <ArrowUpRight aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="oa-lib-suggest"
+                    onMouseDown={keepFocus}
+                    onClick={() => fill(suggestSlides)}
+                  >
+                    <Presentation aria-hidden="true" />
+                    <span>{suggestSlides}</span>
+                    <ArrowUpRight aria-hidden="true" />
+                  </button>
+                </>
+              )}
+              {creating && (
+                <div className="oa-lib-result" role="status">
+                  <Clock aria-hidden="true" />
+                  <span>
+                    Creating {FORMAT_LABEL[creating]} in {destination.label}…
                   </span>
-                ))}
-              </div>
-            )}
-            <textarea
-              ref={prompt}
-              aria-label="Message @Assistant"
-              placeholder={
-                busy
-                  ? "Add something while it works…"
-                  : empty && !loadFailed
-                    ? "Ask or create something…"
-                    : "Ask a follow-up…"
-              }
-              disabled={loadFailed}
-              maxLength={HOSTED_AI_ASK_PROMPT_MAX}
-              value={q}
-              onFocus={() => syncViewportVar()}
-              onChange={(e) => {
-                setQ(e.target.value);
-                syncViewportVar();
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                  e.preventDefault();
-                  e.currentTarget.form?.requestSubmit();
-                }
-              }}
-            />
-            <footer>
-              {byok ? (
-                <span
-                  className="oa-byok-composer-cue"
-                  data-byok-composer-cue=""
-                >
-                  {byokComposerCueText(byok)}
-                </span>
-              ) : hosted ? (
-                <HostedAiModelPicker
-                  model="deepseek"
-                  onChange={() => {}}
-                  isPaidPlan={
-                    tier === "solo" || tier === "team" || tier === "business"
-                  }
-                  canManageBilling={canManageBilling}
-                  turnCredits={credits}
-                  creditsRemaining={credits.data?.totalRemainingCredits}
-                  weights={credits.data?.modelCreditWeights}
-                />
-              ) : (
-                <HostedAiModelBadge hosted={false} model="deepseek" />
+                </div>
               )}
-              {busy && threadBusy(thread) && (
+              {failure && (
+                <div className="oa-lib-result" role="alert">
+                  <CircleAlert aria-hidden="true" />
+                  <span>{failure}</span>
+                </div>
+              )}
+            </div>
+            {draft && (draft.revision ?? 1) === 1 && !answer && !busy && !q && (
+              <div className="oa-lib-next">
                 <button
                   type="button"
-                  className="oa-lib-btn oa-lib-push"
-                  onClick={() => void stop()}
+                  className="oa-lib-suggest"
+                  onMouseDown={keepFocus}
+                  onClick={() => fill(FOLLOW_UP)}
                 >
-                  <Square aria-hidden="true" /> Stop
+                  <ArrowUp aria-hidden="true" />
+                  <span>{FOLLOW_UP}</span>
                 </button>
+              </div>
+            )}
+            {!byok && (
+              <div className="oa-lib-notice">
+                <TurnCreditNotice credits={credits} refused={false} />
+              </div>
+            )}
+            <form
+              className="oa-lib-compose"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void send(q, undefined, { fromComposer: true });
+              }}
+            >
+              {chips.length > 0 && (
+                <div className="oa-lib-chips">
+                  {chips.map((c) => (
+                    <span className="oa-lib-chip" key={c.key} title={c.text}>
+                      {c.icon}
+                      <span>{c.text}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${c.text}`}
+                        onClick={c.remove}
+                      >
+                        <X aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
               )}
-              <button
-                type="submit"
-                className={`oa-lib-btn oa-lib-solid${busy && threadBusy(thread) ? "" : " oa-lib-push"}`}
-                disabled={!q.trim() || blocked || loadFailed}
-              >
-                Send
-                <ArrowUp aria-hidden="true" />
-              </button>
-            </footer>
-          </form>
+              <textarea
+                ref={prompt}
+                aria-label="Message @Assistant"
+                placeholder={
+                  busy
+                    ? "Add something while it works…"
+                    : empty && !loadFailed
+                      ? "Ask or create something…"
+                      : "Ask a follow-up…"
+                }
+                disabled={loadFailed}
+                maxLength={HOSTED_AI_ASK_PROMPT_MAX}
+                value={q}
+                onFocus={() => syncViewportVar()}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  syncViewportVar();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }}
+              />
+              <footer>
+                {byok ? (
+                  <span
+                    className="oa-byok-composer-cue"
+                    data-byok-composer-cue=""
+                  >
+                    {byokComposerCueText(byok)}
+                  </span>
+                ) : hosted ? (
+                  <HostedAiModelPicker
+                    model="deepseek"
+                    onChange={() => {}}
+                    isPaidPlan={
+                      tier === "solo" || tier === "team" || tier === "business"
+                    }
+                    canManageBilling={canManageBilling}
+                    turnCredits={credits}
+                    creditsRemaining={credits.data?.totalRemainingCredits}
+                    weights={credits.data?.modelCreditWeights}
+                  />
+                ) : (
+                  <HostedAiModelBadge hosted={false} model="deepseek" />
+                )}
+                {busy && threadBusy(thread) && (
+                  <button
+                    type="button"
+                    className="oa-lib-btn oa-lib-push"
+                    onClick={() => void stop()}
+                  >
+                    <Square aria-hidden="true" /> Stop
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className={`oa-lib-btn oa-lib-solid${busy && threadBusy(thread) ? "" : " oa-lib-push"}`}
+                  disabled={!q.trim() || blocked || loadFailed}
+                >
+                  Send
+                  <ArrowUp aria-hidden="true" />
+                </button>
+              </footer>
+            </form>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

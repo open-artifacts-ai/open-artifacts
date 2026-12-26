@@ -1,8 +1,10 @@
 // #6003: in short windows (1280x600, 390x500, phone landscape), keep the
 // Library @Assistant header and message box pinned in view while only the
 // conversation (.oa-lib-trail) scrolls and the border stays around the panel.
-// Fall back to panel scroll only in ultra-short windows too short for header +
-// message box together, while preserving #5709's phone keyboard handling.
+// Fall back to scrolling the inner panel body (.oa-lib-body) only in
+// ultra-short windows too short for header + message box together, keeping
+// .oa-lib-panel::after stationary around the frame, while preserving #5709's
+// phone keyboard handling.
 import { expect, type Page, test } from "@playwright/test";
 
 const FLAG_OFF = "flags=agents.hosted_ai,slides.enabled";
@@ -37,12 +39,13 @@ async function openPanel(page: Page, url: string) {
 
 async function measureLayout(page: Page) {
   return dialog(page).evaluate((panel) => {
+    const body = panel.querySelector(".oa-lib-body");
     const header = panel.querySelector("header");
     const trail = panel.querySelector(".oa-lib-trail");
     const compose = panel.querySelector(".oa-lib-compose");
     const textarea = panel.querySelector(".oa-lib-compose textarea");
     const send = panel.querySelector('.oa-lib-compose button[type="submit"]');
-    if (!header || !trail || !compose || !textarea || !send) {
+    if (!body || !header || !trail || !compose || !textarea || !send) {
       throw new Error("Missing Assistant panel parts");
     }
     const pr = panel.getBoundingClientRect();
@@ -51,11 +54,13 @@ async function measureLayout(page: Page) {
     const cr = compose.getBoundingClientRect();
     const sr = send.getBoundingClientRect();
     const panelStyle = getComputedStyle(panel);
+    const bodyStyle = getComputedStyle(body);
     const afterStyle = getComputedStyle(panel, "::after");
     return {
       panel: {
         top: pr.top,
         bottom: pr.bottom,
+        height: pr.height,
         left: pr.left,
         right: pr.right,
         scrollHeight: panel.scrollHeight,
@@ -63,6 +68,12 @@ async function measureLayout(page: Page) {
         scrollTop: panel.scrollTop,
         overflow: panelStyle.overflow,
         afterContent: afterStyle.content,
+      },
+      body: {
+        scrollHeight: body.scrollHeight,
+        clientHeight: body.clientHeight,
+        scrollTop: body.scrollTop,
+        overflow: bodyStyle.overflow,
       },
       header: { top: hr.top, bottom: hr.bottom, height: hr.height },
       trail: {
@@ -141,7 +152,7 @@ for (const vp of SHORT_VIEWPORTS) {
           ).toBeInViewport({ ratio: 1 });
 
           const before = await measureLayout(page);
-          // Panel stays inside the viewport and does not scroll itself.
+          // Outer panel and inner body stay inside viewport and do not scroll.
           expect(before.panel.top).toBeGreaterThanOrEqual(0);
           expect(before.panel.bottom).toBeLessThanOrEqual(vp.height + 0.5);
           expect(before.panel.left).toBeGreaterThanOrEqual(0);
@@ -151,8 +162,11 @@ for (const vp of SHORT_VIEWPORTS) {
             before.panel.clientHeight + 1,
           );
           expect(before.panel.scrollTop).toBe(0);
-          // Border is painted via background border-box, never a scrolling ::after.
-          expect(before.panel.afterContent).toBe("none");
+          expect(before.panel.afterContent).toBe('""');
+          expect(before.body.overflow).toBe("visible");
+          expect(before.body.scrollHeight).toBeLessThanOrEqual(
+            before.body.clientHeight + 1,
+          );
 
           // Header and composer stay strictly inside the panel bounds.
           expect(before.header.top).toBeGreaterThanOrEqual(
@@ -178,6 +192,7 @@ for (const vp of SHORT_VIEWPORTS) {
           const atTop = await measureLayout(page);
           expect(atTop.trail.scrollTop).toBe(0);
           expect(atTop.panel.scrollTop).toBe(0);
+          expect(atTop.body.scrollTop).toBe(0);
           expect(Math.abs(atTop.header.top - before.header.top)).toBeLessThan(
             1,
           );
@@ -191,33 +206,57 @@ for (const vp of SHORT_VIEWPORTS) {
       }
     }
 
-    test(`thread OFF (hosted + self-hosted): pins header and composer while only trail scrolls`, async ({
-      page,
-    }) => {
-      for (const [, q] of INSTALLS) {
-        await openPanel(page, `/?${FLAG_OFF}${q}`);
-        await seedLongLegacyTurns(page);
+    for (const scheme of ["light", "dark"] as const) {
+      test(`thread OFF (${scheme}, hosted + self-hosted): pins header and composer while only trail scrolls`, async ({
+        page,
+      }) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        for (const [, q] of INSTALLS) {
+          await openPanel(page, `/?${FLAG_OFF}${q}`);
+          await seedLongLegacyTurns(page);
 
-        const panel = dialog(page);
-        await expect(panel.locator("header")).toBeInViewport({ ratio: 1 });
-        await expect(panel.getByLabel("Prompt")).toBeInViewport({ ratio: 1 });
-        await expect(
-          panel.getByRole("button", { name: /^Send/ }),
-        ).toBeInViewport({ ratio: 1 });
+          const panel = dialog(page);
+          await expect(panel.locator("header")).toBeInViewport({ ratio: 1 });
+          await expect(panel.getByLabel("Prompt")).toBeInViewport({ ratio: 1 });
+          await expect(
+            panel.getByRole("button", { name: /^Send/ }),
+          ).toBeInViewport({ ratio: 1 });
 
-        const m = await measureLayout(page);
-        expect(m.panel.top).toBeGreaterThanOrEqual(0);
-        expect(m.panel.bottom).toBeLessThanOrEqual(vp.height + 0.5);
-        expect(m.panel.overflow).toBe("visible");
-        expect(m.panel.scrollHeight).toBeLessThanOrEqual(
-          m.panel.clientHeight + 1,
-        );
-        expect(m.send.bottom).toBeLessThanOrEqual(m.panel.bottom + 0.5);
-        expect(m.trail.scrollHeight).toBeGreaterThan(m.trail.clientHeight + 10);
-      }
-    });
+          const m = await measureLayout(page);
+          expect(m.panel.top).toBeGreaterThanOrEqual(0);
+          expect(m.panel.bottom).toBeLessThanOrEqual(vp.height + 0.5);
+          expect(m.panel.overflow).toBe("visible");
+          expect(m.panel.afterContent).toBe('""');
+          expect(m.panel.scrollHeight).toBeLessThanOrEqual(
+            m.panel.clientHeight + 1,
+          );
+          expect(m.body.overflow).toBe("visible");
+          expect(m.body.scrollHeight).toBeLessThanOrEqual(
+            m.body.clientHeight + 1,
+          );
+          expect(m.send.bottom).toBeLessThanOrEqual(m.panel.bottom + 0.5);
+          expect(m.trail.scrollHeight).toBeGreaterThan(
+            m.trail.clientHeight + 10,
+          );
+        }
+      });
+    }
   });
 }
+
+test.describe("desktop 1280x800 border & height parity", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("preserves the masked ::after border with zero height growth", async ({
+    page,
+  }) => {
+    await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=answered`);
+    const m = await measureLayout(page);
+    expect(m.panel.afterContent).toBe('""');
+    expect(m.panel.overflow).toBe("visible");
+    expect(Math.round(m.panel.height)).toBe(702);
+  });
+});
 
 test.describe("hosted model picker at 1280x600", () => {
   test.use({ viewport: { width: 1280, height: 600 } });
@@ -241,21 +280,24 @@ for (const vp of [
       hasTouch: vp.hasTouch,
     });
 
-    test("scrolls the panel itself so header, conversation, and composer remain reachable", async ({
+    test("scrolls the inner body while keeping .oa-lib-panel::after stationary", async ({
       page,
     }) => {
       await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=answered`);
       const panel = dialog(page);
       const initial = await measureLayout(page);
 
-      // Too short for header + composer together: panel scrolls, no ::after border artifact.
-      expect(initial.panel.overflow).toBe("auto");
-      expect(initial.panel.afterContent).toBe("none");
-      expect(initial.panel.scrollHeight).toBeGreaterThan(
-        initial.panel.clientHeight + 10,
+      // Outer panel stays stationary so ::after never moves with scrolled content.
+      expect(initial.panel.overflow).toBe("visible");
+      expect(initial.panel.scrollTop).toBe(0);
+      expect(initial.panel.afterContent).toBe('""');
+
+      // Inner body scrolls and opens at the bottom so composer + Send are in view.
+      expect(initial.body.overflow).toBe("auto");
+      expect(initial.body.scrollHeight).toBeGreaterThan(
+        initial.body.clientHeight + 10,
       );
-      // Opens scrolled to bottom so the focused composer + Send are in view.
-      expect(initial.panel.scrollTop).toBeGreaterThan(0);
+      expect(initial.body.scrollTop).toBeGreaterThan(0);
       await expect(panel.getByLabel("Message @Assistant")).toBeInViewport({
         ratio: 1,
       });
@@ -263,11 +305,13 @@ for (const vp of [
         { ratio: 1 },
       );
 
-      // Scrolling to top reaches the header cleanly.
-      await panel.evaluate((el) => {
+      // Scrolling inner body to top reaches the header cleanly while panel stays fixed.
+      await panel.locator(".oa-lib-body").evaluate((el) => {
         el.scrollTop = 0;
       });
       await expect(panel.locator("header")).toBeInViewport({ ratio: 1 });
+      const atTop = await measureLayout(page);
+      expect(atTop.panel.scrollTop).toBe(0);
     });
   });
 }
@@ -289,13 +333,15 @@ test.describe("phone keyboard with ai.library_thread ON", () => {
     const m = await measureLayout(page);
     expect(m.panel.top).toBeGreaterThanOrEqual(0);
     expect(m.panel.bottom).toBeLessThanOrEqual(440);
+    expect(m.panel.overflow).toBe("visible");
+    expect(m.panel.scrollTop).toBe(0);
     expect(m.header.top).toBeGreaterThanOrEqual(0);
     expect(m.send.bottom).toBeLessThanOrEqual(440 - 54 + 0.5);
-    expect(m.panel.scrollHeight).toBeLessThanOrEqual(m.panel.clientHeight + 1);
+    expect(m.body.scrollHeight).toBeLessThanOrEqual(m.body.clientHeight + 1);
     expect(m.trail.scrollHeight).toBeGreaterThan(m.trail.clientHeight + 10);
   });
 
-  test("844x390 landscape with keyboard scrolls panel to the focused composer", async ({
+  test("844x390 landscape with keyboard scrolls inner body to the focused composer", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 844, height: 390 });
@@ -311,7 +357,12 @@ test.describe("phone keyboard with ai.library_thread ON", () => {
     await expect
       .poll(async () => {
         const m = await measureLayout(page);
-        return m.compose.top >= 0 && m.send.bottom <= 200;
+        return (
+          m.panel.scrollTop === 0 &&
+          m.panel.overflow === "visible" &&
+          m.compose.top >= 0 &&
+          m.send.bottom <= 200
+        );
       })
       .toBe(true);
     const input = panel.getByLabel("Message @Assistant");

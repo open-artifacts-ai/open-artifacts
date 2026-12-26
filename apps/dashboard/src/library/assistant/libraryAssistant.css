@@ -166,6 +166,26 @@
   }
 }
 
+.oa-lib-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    110deg,
+    #5fa7d0cc,
+    #838dbc70 38%,
+    #9381cbaa 80%,
+    #be91be9c
+  );
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
 .oa-lib-veil {
   position: fixed;
   z-index: 50;
@@ -181,24 +201,26 @@
   translate: -50% 0;
   display: flex;
   flex-direction: column;
-  box-sizing: border-box;
   width: min(544px, calc(var(--oa-lib-width, 100vw) * 0.96));
   max-height: calc(100dvh - var(--oa-lib-gap, 0px) - 48px);
-  border: 1px solid transparent;
   border-radius: 18px;
   font-size: 13px;
   line-height: 1.48;
   overflow-wrap: anywhere;
   color: var(--oa-text);
-  background:
-    linear-gradient(var(--oa-surface), var(--oa-surface)) padding-box,
-    linear-gradient(110deg, #5fa7d0cc, #838dbc70 38%, #9381cbaa 80%, #be91be9c)
-    border-box;
-  background-color: var(--oa-surface);
+  background: var(--oa-surface);
   box-shadow:
     0 12px 42px #11192f33,
     0 2px 6px #11192f18;
   outline: none;
+}
+/* Inner flex column so ultra-short / keyboard scrolling never moves ::after. */
+.oa-lib-body {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  border-radius: inherit;
 }
 @media (prefers-reduced-motion: no-preference) {
   .oa-lib-panel {
@@ -694,11 +716,11 @@ label.oa-lib-access {
 }
 /*
  * #6003: keep the header and message box pinned while the conversation scrolls,
- * falling back to scrolling the whole panel only when the window is too short
- * even for the header and message box together.
+ * falling back to scrolling the inner panel body only when the window is too
+ * short even for the header and message box together.
  */
 @media (max-height: 280px) {
-  .oa-lib-panel {
+  .oa-lib-body {
     overflow: auto;
     overscroll-behavior: contain;
   }
@@ -734,11 +756,10 @@ label.oa-lib-access {
     var(--oa-lib-clear) -
     max(8px, env(safe-area-inset-top, 0px))
   );
+}
+.oa-lib-panel[data-keyboard] .oa-lib-body {
   overflow: auto;
   overscroll-behavior: contain;
-}
-.oa-lib-panel[data-keyboard] header {
-  flex: none;
 }
 .oa-lib-panel[data-keyboard] .oa-lib-trail {
   flex: 0 1 auto;
