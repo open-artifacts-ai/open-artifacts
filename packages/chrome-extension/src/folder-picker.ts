@@ -164,24 +164,26 @@ async function init(): Promise<void> {
   }
 }
 
+interface FailedUploadContext {
+  id: string;
+  url: string;
+  usedAuthKey: string;
+}
+
 async function handleUnauthorizedError(
   err: unknown,
-  failedWorkspace: { id: string; url: string } | null,
+  failed: FailedUploadContext | null,
 ): Promise<void> {
   const latest = await getActiveInstance();
   if (
-    failedWorkspace &&
-    (!latest ||
-      latest.id !== failedWorkspace.id ||
-      latest.url !== failedWorkspace.url)
+    !failed ||
+    !latest ||
+    latest.id !== failed.id ||
+    latest.url !== failed.url ||
+    !latest.auth?.accessToken ||
+    isExpiredOAuth(latest) ||
+    workspaceAuthKey(latest) !== failed.usedAuthKey
   ) {
-    rejectedAuthKey = null;
-    setBusy(false);
-    lastPublishedUrl = null;
-    await init();
-    return;
-  }
-  if (!latest || !latest.auth?.accessToken || isExpiredOAuth(latest)) {
     rejectedAuthKey = null;
     setBusy(false);
     lastPublishedUrl = null;
@@ -190,7 +192,7 @@ async function handleUnauthorizedError(
   }
   cachedInstance = latest;
   hasSignedInInstance = false;
-  rejectedAuthKey = workspaceAuthKey(latest);
+  rejectedAuthKey = failed.usedAuthKey;
   setBusy(false);
   setStatus(
     formatUserError(err, {
@@ -205,8 +207,9 @@ async function uploadFolderBundle(params: {
   instance: InstanceConfig;
   folderName: string;
   bundle: ValidatedFolderBundle;
+  onAuthKey?: (authKey: string) => void;
 }): Promise<void> {
-  const { instance, folderName, bundle } = params;
+  const { instance, folderName, bundle, onAuthKey } = params;
   const title =
     titleInput.value.trim() || folderName || "Local Folder Artifact";
   const folderId = resolveDefaultCaptureFolderId(
@@ -227,7 +230,11 @@ async function uploadFolderBundle(params: {
     "info",
   );
 
-  const client = await getValidAuthClient(instance);
+  const client = await getValidAuthClient(instance, {
+    onAuthResolved: (resolvedAuth) => {
+      onAuthKey?.(workspaceAuthKey({ ...instance, auth: resolvedAuth }));
+    },
+  });
   const result = await client.saveCapture({
     title,
     format: bundle.format,
@@ -365,7 +372,7 @@ pickBtn.addEventListener("click", () => {
   }
 
   void (async () => {
-    let verifiedWorkspace: InstanceConfig | null = null;
+    let uploadContext: FailedUploadContext | null = null;
     try {
       const granted = await permissionPromise;
       if (!granted) {
@@ -408,18 +415,24 @@ pickBtn.addEventListener("click", () => {
       if (!verifiedInstance) {
         return;
       }
-      verifiedWorkspace = verifiedInstance;
+      uploadContext = {
+        id: verifiedInstance.id,
+        url: verifiedInstance.url,
+        usedAuthKey: workspaceAuthKey(verifiedInstance),
+      };
       await uploadFolderBundle({
         instance: verifiedInstance,
         folderName: dirHandle.name,
         bundle,
+        onAuthKey: (authKey) => {
+          if (uploadContext) {
+            uploadContext.usedAuthKey = authKey;
+          }
+        },
       });
     } catch (err) {
       if (isUnauthorizedError(err)) {
-        await handleUnauthorizedError(
-          err,
-          verifiedWorkspace ?? clickedWorkspace,
-        );
+        await handleUnauthorizedError(err, uploadContext);
         return;
       }
       setBusy(false);
@@ -459,7 +472,7 @@ folderInput.addEventListener("change", () => {
         : null);
     pendingPermissionPromise = null;
     pendingPickWorkspace = null;
-    let verifiedWorkspace: InstanceConfig | null = null;
+    let uploadContext: FailedUploadContext | null = null;
     try {
       const files = folderInput.files;
       if (!files || files.length === 0) {
@@ -500,18 +513,24 @@ folderInput.addEventListener("change", () => {
       if (!verifiedInstance) {
         return;
       }
-      verifiedWorkspace = verifiedInstance;
+      uploadContext = {
+        id: verifiedInstance.id,
+        url: verifiedInstance.url,
+        usedAuthKey: workspaceAuthKey(verifiedInstance),
+      };
       await uploadFolderBundle({
         instance: verifiedInstance,
         folderName,
         bundle,
+        onAuthKey: (authKey) => {
+          if (uploadContext) {
+            uploadContext.usedAuthKey = authKey;
+          }
+        },
       });
     } catch (err) {
       if (isUnauthorizedError(err)) {
-        await handleUnauthorizedError(
-          err,
-          verifiedWorkspace ?? expectedWorkspace,
-        );
+        await handleUnauthorizedError(err, uploadContext);
         return;
       }
       setBusy(false);
