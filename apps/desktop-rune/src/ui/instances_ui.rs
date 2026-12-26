@@ -8,7 +8,8 @@
 //!   and `AI app instance access` checkboxes.
 
 use rune::{
-    Align, Color, El, Icon, ScrollSpec, Side, Tx, col, el, icon, row, spacer, text, text_input,
+    Align, Color, El, Icon, ScrollSpec, Side, Span, Tx, col, el, icon, rich, row, spacer, text,
+    text_input,
 };
 
 use crate::instances::{InstanceConnectionStatus, InstanceRecord};
@@ -17,6 +18,7 @@ use crate::theme::{
     RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, StudioTheme, ThemePreference, fonts,
 };
 use crate::ui::folders_ui::folders_section;
+use crate::ui::settings_tabs::{BODY, HEADING, SUB, TITLE, advanced_section, updates_section};
 use crate::ui::titlebar::instance_mark;
 
 fn status_badge(status: InstanceConnectionStatus, t: &StudioTheme) -> El {
@@ -222,27 +224,30 @@ fn settings_tab(
     t: &StudioTheme,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
-    col()
+    let mut tab = col()
         .key(key)
         .role("button")
         .label(label)
         .checked(active)
-        .focusable(true)
-        .child(
-            row().h(32.0).items_center().child(
-                text(label)
-                    .font(fonts::SM_MEDIUM)
-                    .color(if active { t.text } else { t.text_muted })
-                    .a11y_hidden(),
-            ),
-        )
-        .child(
-            el().w_full()
-                .h(2.0)
-                .fill(if active { t.text } else { Color::TRANSPARENT })
+        .focusable(true);
+    if active {
+        tab = tab.on_mount_any(move |tx: &mut Tx| tx.scroll_into_view(key));
+    }
+    tab.child(
+        row().h(32.0).items_center().child(
+            text(label)
+                .font(fonts::SM_MEDIUM)
+                .color(if active { t.text } else { t.text_muted })
                 .a11y_hidden(),
-        )
-        .on_press(on_press)
+        ),
+    )
+    .child(
+        el().w_full()
+            .h(2.0)
+            .fill(if active { t.text } else { Color::TRANSPARENT })
+            .a11y_hidden(),
+    )
+    .on_press(on_press)
 }
 
 /// A row of tabs over a hairline; it scrolls sideways when it does not fit.
@@ -277,24 +282,32 @@ fn open_web_settings(s: &mut AppState, path: &str) {
 /// Settings in the shipped `SettingsView.tsx` frame: heading, the Account / Workspace /
 /// Desktop groups, then the Desktop sections as a top tab bar.
 pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
+    // `.setting-head`: stays at the top while the settings body scrolls.
     let head = row()
+        .key("settings-head")
         .w_full()
+        .py(10.0)
         .gap(8.0)
         .items_center()
+        .fill(t.bg)
+        .sticky_top(0.0)
         .child(
             text("Settings")
                 .font(fonts::XL_SEMI)
                 .color(t.text)
                 .grow(1.0),
         )
-        .child(studio_button(
-            "settings-back-workspace",
-            "← Workspace",
-            ButtonVariant::Default,
-            false,
-            t,
-            |s, _| s.screen = DesktopScreen::Workspace,
-        ));
+        .child(
+            studio_button(
+                "settings-back-workspace",
+                "← Workspace",
+                ButtonVariant::Default,
+                false,
+                t,
+                |s, _| s.screen = DesktopScreen::Workspace,
+            )
+            .border(1.0, t.border_strong),
+        );
 
     let groups = settings_tab_bar(
         "settings-groups",
@@ -327,12 +340,22 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             "Startup & tray",
             "nav-settings-startup",
         ),
+        (SettingsSection::Updates, "Updates", "nav-settings-updates"),
+        (
+            SettingsSection::Advanced,
+            "Advanced",
+            "nav-settings-advanced",
+        ),
     ];
     let tabs = sections
         .into_iter()
         .map(|(section, label, key)| {
             settings_tab(key, label, s.settings_section == section, t, move |s| {
                 s.settings_section = section;
+                s.settings_note = None;
+                if section == SettingsSection::Advanced {
+                    s.refresh_cli_ready();
+                }
                 if section == SettingsSection::SyncedFolders {
                     s.rescan_folders();
                 }
@@ -345,22 +368,32 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         SettingsSection::AiApps => settings_ai_apps_section(s, t),
         SettingsSection::SyncedFolders => folders_section(s, narrow, t),
         SettingsSection::StartupAndTray => settings_startup_section(s, narrow, t),
+        SettingsSection::Updates => updates_section(s, narrow, t),
+        SettingsSection::Advanced => advanced_section(s, narrow, t),
     };
+
+    let mut body = col()
+        .w_full()
+        .max_w(680.0)
+        .gap(20.0)
+        .child(settings_tab_bar("settings-nav", tabs, t))
+        .child(content);
+    if let Some(note) = &s.settings_note {
+        body = body.child(
+            row()
+                .key("settings-note")
+                .role("status")
+                .w_full()
+                .child(text(note.as_str()).font(BODY).color(t.text).wrap()),
+        );
+    }
 
     let measure = col()
         .w_full()
         .max_w(880.0)
-        .gap(12.0)
         .child(head)
-        .child(groups)
-        .child(
-            col()
-                .w_full()
-                .max_w(680.0)
-                .gap(20.0)
-                .child(settings_tab_bar("settings-nav", tabs, t))
-                .child(content),
-        );
+        .child(col().w_full().mt(2.0).mb(10.0).child(groups))
+        .child(body);
 
     col()
         .key("settings-root")
@@ -379,13 +412,24 @@ fn settings_instances_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El
     let mut section = col()
         .key("settings-instances-section")
         .w_full()
-        .gap(12.0)
-        .child(text("Instances").font(fonts::LG_SEMI).color(t.text))
+        .gap(14.0)
         .child(
-            text("Switch here or use the title bar. Other instances stay connected.")
-                .font(fonts::SM)
-                .color(t.text_muted)
-                .wrap(),
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    text("Instances")
+                        .key("settings-instances-title")
+                        .font(HEADING)
+                        .color(t.text),
+                )
+                .child(
+                    text("Switch here or use the title bar. Other instances stay connected.")
+                        .key("settings-instances-sub")
+                        .font(BODY)
+                        .color(t.text_muted)
+                        .wrap(),
+                ),
         );
 
     if let Some(notice) = &s.settings_notice {
@@ -415,11 +459,17 @@ fn settings_instances_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El
 
     if s.registry.instances.is_empty() {
         card = card.child(
-            col().padding(15.0).gap(4.0).child(
-                text("No instances connected")
-                    .font(fonts::SM_SEMI)
-                    .color(t.text),
-            ),
+            col()
+                .w_full()
+                .px(15.0)
+                .py(13.0)
+                .child(text("No instances connected").font(TITLE).color(t.text))
+                .child(
+                    text("Add an Open Artifacts address to get started.")
+                        .font(SUB)
+                        .color(t.text_muted)
+                        .wrap(),
+                ),
         );
     } else {
         for (idx, inst) in s.registry.instances.iter().enumerate() {
@@ -470,11 +520,21 @@ fn settings_instances_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El
                 },
             ));
 
+            // Only the name is bold (`.oa-inst-row-title strong`).
             let title_text = if is_current {
                 format!("{} · Current", inst.label)
             } else {
                 inst.label.clone()
             };
+            let mut title = rich(
+                title_text,
+                vec![Span::new(0, inst.label.len()).weight(600.0)],
+            )
+            .font(BODY)
+            .color(t.text);
+            if is_current {
+                title = title.key("instance-title-current");
+            }
 
             let identity = row()
                 .grow(1.0)
@@ -486,10 +546,14 @@ fn settings_instances_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(2.0)
-                        .child(text(title_text).font(fonts::SM_SEMI).color(t.text).wrap())
-                        .child(text(inst.host()).font(fonts::XS).color(t.text_muted).wrap())
-                        .child(status_badge(inst.status, t)),
+                        .child(title)
+                        .child(text(inst.host()).font(SUB).color(t.text_muted).wrap())
+                        .child(
+                            row()
+                                .h(18.85)
+                                .items_center()
+                                .child(status_badge(inst.status, t)),
+                        ),
                 );
             let entry = col()
                 .key(format!("settings-inst-row-{}", inst.instance_id))
@@ -682,6 +746,9 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         .radius(9.0)
         .fill(t.sunken)
         .border(1.0, t.divider);
+    if !narrow {
+        appearance_picker = appearance_picker.w(276.0);
+    }
 
     for choice in ThemePreference::ALL {
         let selected = active_pref == choice;
@@ -694,7 +761,7 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
             .checked(selected)
             .focusable(true)
             .h(30.0)
-            .px(10.0)
+            .w(88.0)
             .gap(5.0)
             .center()
             .radius(RADIUS_MD)
@@ -719,7 +786,7 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
                     .a11y_hidden(),
             );
         if narrow {
-            option = option.grow(1.0).h(36.0).px(4.0);
+            option = option.w(0.0).grow(1.0).h(36.0).px(4.0);
         }
         if selected {
             option = option.shadow(1.0, 3.0, Color::BLACK.alpha(0.14));
@@ -730,9 +797,9 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     let copy = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(2.0)
-        .child(text("Appearance").font(fonts::SM_SEMI).color(t.text))
-        .child(text(appearance_sub).font(fonts::XS).color(t.text_2).wrap());
+        .gap(3.0)
+        .child(text("Appearance").font(TITLE).color(t.text))
+        .child(text(appearance_sub).font(SUB).color(t.text_2).wrap());
     // At narrow widths the picker takes its own full row (`.nativePick`, settings.css).
     let mut appearance_chunk = col().w_full().px(15.0).py(13.0).gap(10.0);
     appearance_chunk = if narrow {
@@ -801,6 +868,7 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
         .child(
             row()
+                .key("settings-row-login")
                 .w_full()
                 .px(15.0)
                 .py(13.0)
@@ -810,15 +878,15 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(2.0)
+                        .gap(3.0)
                         .child(
                             text("Start Open Artifacts at login")
-                                .font(fonts::SM_SEMI)
+                                .font(TITLE)
                                 .color(t.text),
                         )
                         .child(
                             text("Keep local folder sync and AI connections ready.")
-                                .font(fonts::XS)
+                                .font(SUB)
                                 .color(t.text_2),
                         ),
                 )
@@ -835,6 +903,7 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
         .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
         .child(
             row()
+                .key("settings-row-tray")
                 .w_full()
                 .px(15.0)
                 .py(13.0)
@@ -844,11 +913,11 @@ fn settings_startup_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(2.0)
-                        .child(text(tray_row_title).font(fonts::SM_SEMI).color(t.text))
+                        .gap(3.0)
+                        .child(text(tray_row_title).font(TITLE).color(t.text))
                         .child(
                             text("Keep syncing when you close the window.")
-                                .font(fonts::XS)
+                                .font(SUB)
                                 .color(t.text_2),
                         ),
                 )

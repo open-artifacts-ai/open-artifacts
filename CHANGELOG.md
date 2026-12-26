@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.671.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.670.0...v0.671.0) (2026-12-26)
+
+
+### Features
+
+* **desktop-rune:** Phase 9 Settings Updates & Advanced tabs and Design parity polish ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5960](https://github.com/open-artifacts-ai/open-artifacts/issues/5960)) ([85b2644](https://github.com/open-artifacts-ai/open-artifacts/commit/85b2644ddb025e94a60c8f96ec95d201151f0ffa))
+* **search:** switch DO-local Library search to BGE Small 384d at 0.59 threshold ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5961](https://github.com/open-artifacts-ai/open-artifacts/issues/5961)) ([8a5c251](https://github.com/open-artifacts-ai/open-artifacts/commit/8a5c25102653f91fda91373c50a791fa8fba8dea))
+
 ## [0.670.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.669.0...v0.670.0) (2026-12-26)
 
 

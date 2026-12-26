@@ -15,6 +15,7 @@ import {
   resetLibrary,
   stateOf,
   type U,
+  vectorCount,
   vectorsOf,
 } from "./library-fakes.js";
 
@@ -48,15 +49,18 @@ describe("what is indexed", () => {
     const text = lib.ai.documents()[0] ?? "";
     for (const part of ["Paella", "Sunday lunch", "Rice", "saffron"])
       expect(text).toContain(part);
-    const [vector] = vectorsOf(lib.index, id);
-    expect(vector).toMatch(/^l:[\w-]{22}$/);
+    const [vector] = await vectorsOf(id);
+    expect(vector).toMatch(/^b:[\w-]{22}$/);
     expect(vector).not.toContain(id);
-    expect(lib.index.store.get(vector as string)?.metadata).toEqual({
-      s: "lib",
-      a: id,
-      t: expect.any(Number),
-      v: 1,
-    });
+    // Its ledger row names no physical vector: nothing is in the index.
+    expect(
+      await E.DB.prepare(
+        "select physical_id, kind, user_id from recall_vectors where vector_id=?",
+      )
+        .bind(vector)
+        .first(),
+    ).toEqual({ physical_id: null, kind: "lib", user_id: owner.userId });
+    expect(lib.index.upserts).toEqual([]);
     expect(await stateOf(id)).toMatchObject({ active_id: vector });
   });
 
@@ -96,14 +100,14 @@ describe("what is indexed", () => {
       made.push(id);
     }
     await indexLibrary(lib.e);
-    for (const id of made) expect(vectorsOf(lib.index, id)).toEqual([]);
+    for (const id of made) expect(await vectorsOf(id)).toEqual([]);
   });
 
   it("an unchanged summary costs nothing; a changed one replaces the vector", async () => {
     const lib = library();
     const id = await page(owner, RECIPE);
     await indexLibrary(lib.e);
-    const [first] = vectorsOf(lib.index, id);
+    const [first] = await vectorsOf(id);
     await E.DB.prepare("update versions set text_indexed=1 where artifact_id=?")
       .bind(id)
       .run();
@@ -115,7 +119,7 @@ describe("what is indexed", () => {
       .run();
     await indexLibrary(lib.e);
     await drain(lib);
-    const now = vectorsOf(lib.index, id);
+    const now = await vectorsOf(id);
     expect(now).toHaveLength(1);
     expect(now).not.toContain(first);
   });
@@ -139,7 +143,7 @@ describe("what is indexed", () => {
     await indexLibrary(lib.e);
     await drain(lib);
     expect(lib.ai.documents().at(-1)).toContain("Risotto");
-    expect(vectorsOf(lib.index, id)).toEqual([(await stateOf(id))?.active_id]);
+    expect(await vectorsOf(id)).toEqual([(await stateOf(id))?.active_id]);
   });
 });
 
@@ -171,7 +175,7 @@ it("a page whose creator was erased is settled once, not claimed forever", async
   const state = await stateOf(id);
   expect(state?.indexed_seq).toBe(state?.source_seq);
   expect(lib.ai.calls).toEqual([]);
-  expect(vectorsOf(lib.index, id)).toEqual([]);
+  expect(await vectorsOf(id)).toEqual([]);
 });
 
 describe("removal", () => {
@@ -179,7 +183,7 @@ describe("removal", () => {
     const lib = library();
     const id = await page(owner, RECIPE);
     await indexLibrary(lib.e);
-    const [first] = vectorsOf(lib.index, id);
+    const [first] = await vectorsOf(id);
     await softDelete(E, owner.member, id);
     expect(
       await E.DB.prepare(
@@ -191,7 +195,7 @@ describe("removal", () => {
     await runIndex(id);
     await indexLibrary(lib.e);
     await drain(lib);
-    const after = vectorsOf(lib.index, id);
+    const after = await vectorsOf(id);
     expect(after).toHaveLength(1);
     expect(after).not.toContain(first);
   });
@@ -202,7 +206,7 @@ describe("removal", () => {
     await indexLibrary(lib.e);
     await softDelete(E, owner.member, id);
     await drain({ ...lib, e: lib.off });
-    expect(vectorsOf(lib.index, id)).toEqual([]);
+    expect(await vectorsOf(id)).toEqual([]);
   });
 
   it("a purge waits until the vector is gone", async () => {
@@ -213,7 +217,7 @@ describe("removal", () => {
     lib.index.settleWrites();
     for (let i = 0; i < 3 && !(await purgeNow(lib.e, id)); i++)
       lib.index.settleWrites();
-    expect(vectorsOf(lib.index, id)).toEqual([]);
+    expect(await vectorsOf(id)).toEqual([]);
     expect(await stateOf(id)).toBeNull();
     expect(
       await E.DB.prepare(
@@ -232,7 +236,7 @@ describe("removal", () => {
     ).run();
     await indexLibrary(lib.e);
     expect(lib.ai.calls).toEqual([]);
-    expect(vectorsOf(lib.index, id)).toEqual([]);
+    expect(await vectorsOf(id)).toEqual([]);
   });
 });
 
@@ -245,14 +249,14 @@ describe("quota", () => {
       imports.push(await page(owner, { ...RECIPE, title: `Import ${i}` }));
     await indexLibrary(lib.e);
     expect(await counter("lib:embed:bulk")).toBe(5);
-    expect(lib.index.store.size).toBe(5);
+    expect(await vectorCount()).toBe(5);
     const edit = await page(owner, { ...RECIPE, title: "Edited today" });
     await indexLibrary(lib.e);
     expect(await stateOf(edit)).toMatchObject({ priority: 0 });
-    expect(vectorsOf(lib.index, edit)).toHaveLength(1);
+    expect(await vectorsOf(edit)).toHaveLength(1);
     expect(await counter("lib:embed:docs")).toBe(6);
     await indexLibrary(lib.e);
-    expect(lib.index.store.size).toBe(6);
+    expect(await vectorCount()).toBe(6);
   });
 
   it("a Memory pause and a full Memory counter do not stop the Library", async () => {
@@ -267,7 +271,7 @@ describe("quota", () => {
       ).bind(new Date().toISOString().slice(0, 10)),
     ]);
     await indexLibrary(lib.e);
-    expect(vectorsOf(lib.index, id)).toHaveLength(1);
+    expect(await vectorsOf(id)).toHaveLength(1);
     expect(await counter("recall:embeddings")).toBe(512);
   });
 
@@ -280,8 +284,8 @@ describe("quota", () => {
     await indexLibrary(lib.e, now);
     expect(await stateOf(bad)).toMatchObject({ attempts: 1 });
     await indexLibrary(lib.e, now + 11 * 60_000);
-    expect(vectorsOf(lib.index, good)).toHaveLength(1);
-    expect(vectorsOf(lib.index, bad)).toEqual([]);
+    expect(await vectorsOf(good)).toHaveLength(1);
+    expect(await vectorsOf(bad)).toEqual([]);
     expect(await stateOf(bad)).toMatchObject({ attempts: 2 });
     // Attempt 3 hits MAX_ATTEMPTS and parks the row (indexed_seq === source_seq).
     await indexLibrary(lib.e, now + 32 * 60_000);
@@ -306,7 +310,6 @@ describe("quota", () => {
       expect(await stateOf(id)).toMatchObject({ attempts: 1 });
     lib.ai.failWhen = () => false;
     lib.ai.calls.length = 0;
-    lib.index.upserts.length = 0;
     let statements = 0;
     const countedDb = new Proxy(E.DB, {
       get(db, key) {
@@ -321,10 +324,9 @@ describe("quota", () => {
       },
     });
     await indexLibrary({ ...lib.e, DB: countedDb }, now + 11 * 60_000);
-    // At most 4 isolated single-page retries run per tick, coalesced into 1 upsert.
+    // At most 4 isolated single-page retries run per tick, written together.
     expect(lib.ai.calls).toHaveLength(4);
-    expect(lib.index.upserts).toHaveLength(1);
-    expect(lib.index.upserts[0]).toHaveLength(4);
+    expect(await vectorCount()).toBe(4);
     expect(statements).toBeLessThan(50);
   });
 
@@ -344,32 +346,23 @@ describe("quota", () => {
     await indexLibrary(lib.e);
     for (const id of edits) {
       expect(await stateOf(id)).toMatchObject({ priority: 0 });
-      expect(vectorsOf(lib.index, id)).toHaveLength(1);
+      expect(await vectorsOf(id)).toHaveLength(1);
     }
   });
 
-  it("an index that refuses writes pauses the Library and leaves nothing behind", async () => {
+  it("a database that refuses the write pauses the Library and leaves nothing behind", async () => {
     const lib = library();
     const id = await page(owner, RECIPE);
     const now = Date.now();
-    lib.index.failWrites = new Error("down");
+    await E.DB.prepare(
+      "create trigger refuse_vectors before insert on recall_vectors begin select raise(abort,'down'); end",
+    ).run();
     await indexLibrary(lib.e, now);
     expect(await stateOf(id)).toMatchObject({ active_id: null });
-    lib.index.failWrites = null;
+    await E.DB.prepare("drop trigger refuse_vectors").run();
     await indexLibrary(lib.e, now + 60_000);
     expect(lib.ai.calls).toHaveLength(1);
     await indexLibrary(lib.e, now + 16 * 60_000);
-    expect(vectorsOf(lib.index, id)).toHaveLength(1);
+    expect(await vectorsOf(id)).toHaveLength(1);
   });
-});
-
-it("embeds the pages again when the index was made anew", async () => {
-  const lib = library();
-  const id = await page(owner, RECIPE);
-  const now = Date.now();
-  await indexLibrary(lib.e, now);
-  lib.index.store.clear();
-  lib.index.settleWrites();
-  await indexLibrary(lib.e, now + 2 * 60 * 60_000);
-  expect(vectorsOf(lib.index, id)).toHaveLength(1);
 });

@@ -14,6 +14,7 @@ import {
   diagnoseStarvation,
   EMBEDDING_GEMMA_2_ADAPTER,
   embedWithAdapter,
+  LIBRARY_ADAPTER,
   ndcgAtK,
   normalizeFloat32,
   packFloat32Matrix,
@@ -38,9 +39,19 @@ describe("encoder adapters and isolation (#5705/#5706)", () => {
     expect(EMBEDDING_GEMMA_2_ADAPTER.documentPrefix).toBe(
       RECALL_DOCUMENT_PREFIX,
     );
-    expect(EMBEDDING_GEMMA_2_ADAPTER.minScore).toBe(LIBRARY_MIN_SCORE);
+    expect(EMBEDDING_GEMMA_2_ADAPTER.minScore).toBe(0.76);
     expect(EMBEDDING_GEMMA_2_ADAPTER.source).toBe(LIBRARY_SOURCE);
     expect(EMBEDDING_GEMMA_2_ADAPTER.vectorPrefix).toBe(LIBRARY_VECTOR_PREFIX);
+
+    // Production: BGE Small at the measured floor, no index of its own.
+    expect(LIBRARY_ADAPTER).toMatchObject({
+      model: "@cf/baai/bge-small-en-v1.5",
+      generation: "@cf/baai/bge-small-en-v1.5",
+      dimensions: 384,
+      minScore: LIBRARY_MIN_SCORE,
+      queryPrefix: BGE_SMALL_EN_ADAPTER.queryPrefix,
+    });
+    expect(LIBRARY_MIN_SCORE).toBe(0.59);
 
     expect(BGE_SMALL_EN_ADAPTER.model).toBe("@cf/baai/bge-small-en-v1.5");
     expect(BGE_SMALL_EN_ADAPTER.dimensions).toBe(384);

@@ -13,6 +13,8 @@ import {
 import type { RankingDatabase } from "../multitenant/d1.js";
 import {
   LIBRARY_DEADLINE_MS,
+  LIBRARY_DIMENSIONS,
+  LIBRARY_MODEL,
   LIBRARY_WINDOW,
   LibraryPaused,
   type MatchKind,
@@ -20,9 +22,9 @@ import {
   reserveLibraryQuery,
 } from "../services/library-search.js";
 import {
-  EMBEDDING_GEMMA_2_ADAPTER,
   type ExactRankHit,
   embedWithAdapter,
+  LIBRARY_ADAPTER,
   type LibraryEncoderAdapter,
   type LibrarySemanticSpan,
   type LibraryStage,
@@ -91,10 +93,14 @@ type Candidate = {
 /** How many candidates one D1 read brings to the Worker. */
 const CANDIDATE_PAGE = 1000;
 
-/** Pages with a vector that matchedPagesSql would serve, on record to stay. */
+/**
+ * Pages with a vector of this encoder that matchedPagesSql would serve, on
+ * record to stay. A page still to be re-embedded is not one of them.
+ */
 const rankablePagesSql = (): SQL =>
   sql`${artifacts.id} in (select ls.artifact_id from library_search_state ls
     where ls.active_id is not null and ls.indexed_seq = ls.source_seq
+      and ls.vector_model = ${LIBRARY_MODEL} and ls.vector_dims = ${LIBRARY_DIMENSIONS}
       and not exists (select 1 from library_search_changes lc where lc.artifact_id = ls.artifact_id)
       and exists (select 1 from recall_vectors rv where rv.vector_id = ls.active_id)
       and not exists (select 1 from user_word_vector_deletes vd where vd.vector_id = ls.active_id))
@@ -105,14 +111,14 @@ const rankablePagesSql = (): SQL =>
  * ones (#5706): one call to a workspace database, or pages of candidates and
  * then one read on D1. The candidates are the rows of the request's own search
  * SELECT, so every filter and access rule applies before anything is ranked.
- * Null: some such page has no local vector, and the shared index answers.
+ * A page with no vector yet is left to keyword search.
  */
 export async function localMatches<T extends { vector: string | null }>(
   env: Env,
   rows: Rows<T>,
   vector: number[],
   adapter: LibraryEncoderAdapter,
-): Promise<T[] | null> {
+): Promise<T[]> {
   const spec = {
     query: vector,
     model: adapter.generation,
@@ -153,7 +159,7 @@ export async function localMatches<T extends { vector: string | null }>(
 
   const ranked = (env.DB as RankingDatabase).rankedRead;
   if (ranked) {
-    let ids: string[] | null = null;
+    let ids: string[] = [];
     // Unguessable, so no filter value of the request can stand for it.
     const slot = `${RANKED_SLOT}:${crypto.randomUUID()}`;
     // Stands in for the database for one statement: drizzle maps the rows.
@@ -180,7 +186,7 @@ export async function localMatches<T extends { vector: string | null }>(
       matchedPagesSql([slot]),
       pageDb({ DB: replay }),
     );
-    return ids && ordered(found, ids);
+    return ordered(found, ids);
   }
 
   const ranking = libraryRanking(spec);
@@ -190,22 +196,21 @@ export async function localMatches<T extends { vector: string | null }>(
       after,
     )) as unknown as Candidate[];
     for (const r of found) ranking.add(r.id, r.vector, r.model, r.dims);
-    if (!ranking.complete || found.length < CANDIDATE_PAGE) break;
+    if (found.length < CANDIDATE_PAGE) break;
     after = found[found.length - 1]?.page as string;
   }
   const ids = ranking.result();
-  if (!ids) return null;
   if (!ids.length) return [];
   return ordered(await rows(null, 0, ids.length, matchedPagesSql(ids)), ids);
 }
 
 /** Optional overrides used solely by the staging 4-path benchmark (#5706). */
 export type SemanticPagesOptions<T = never> = {
-  /** Tried before the shared index; null falls through to it. */
+  /** Production: ranks the workspace's own vectors; no index is asked. */
   localMatches?: (
     vector: number[],
     adapter: LibraryEncoderAdapter,
-  ) => Promise<T[] | null>;
+  ) => Promise<T[]>;
   adapter?: LibraryEncoderAdapter;
   index?: Vectorize;
   /** When null, disables score cutoff for uncalibrated challenger models. */
@@ -226,7 +231,7 @@ export type SemanticPagesOptions<T = never> = {
 /**
  * The pages nearest in meaning, best first, or null when the keyword list has
  * to stand alone: over quota, paused, any error, or past the deadline. The
- * index only proposes vector IDs. `resolve` reads their pages under the
+ * ranking only proposes vector IDs. `resolve` reads their pages under the
  * caller's live access and filters, inside the same deadline, so a page this
  * caller cannot open never takes a rank, a count or a log line.
  */
@@ -237,7 +242,7 @@ export async function semanticPages<T extends { vector: string | null }>(
   resolve: (vectorIds: string[]) => Promise<T[]>,
   opts?: SemanticPagesOptions<T>,
 ): Promise<T[] | null> {
-  const adapter = opts?.adapter ?? EMBEDDING_GEMMA_2_ADAPTER;
+  const adapter = opts?.adapter ?? LIBRARY_ADAPTER;
   const index = opts?.index ?? env[adapter.indexBinding];
   const useLocal = typeof opts?.localRank === "function";
   const hasPrecomputed = opts?.precomputedQueryVector !== undefined;
@@ -294,10 +299,7 @@ export async function semanticPages<T extends { vector: string | null }>(
         )
       : ((await embedWithAdapter(env, adapter, [q], "query"))[0] as number[]);
     next("query");
-    const local = await opts?.localMatches?.(vector, adapter);
-    if (local) return local;
-    // The same stage goes on: the local try is lookup time, not embed time.
-    if (expired) throw late;
+    if (opts?.localMatches) return opts.localMatches(vector, adapter);
     if (!useLocal && !index) throw new Error("library_index_unbound");
     const rank = new Map<string, number>();
     if (useLocal && opts?.localRank) {

@@ -66,6 +66,34 @@ const SCENES: &[SceneEntry] = &[
     ("tabs-startup-tray-dark", |s| {
         s.apply_scene("tabs-startup-tray-dark")
     }),
+    ("tabs-instances-empty-light", |s| {
+        s.apply_scene("tabs-instances-empty-light")
+    }),
+    ("tabs-instances-empty-dark", |s| {
+        s.apply_scene("tabs-instances-empty-dark")
+    }),
+    ("tabs-updates-light", |s| {
+        s.apply_scene("tabs-updates-light")
+    }),
+    ("tabs-updates-dark", |s| s.apply_scene("tabs-updates-dark")),
+    ("tabs-advanced-light", |s| {
+        s.apply_scene("tabs-advanced-light")
+    }),
+    ("tabs-advanced-dark", |s| {
+        s.apply_scene("tabs-advanced-dark")
+    }),
+    ("switch-light", |s| s.apply_scene("switch-light")),
+    ("switch-dark", |s| s.apply_scene("switch-dark")),
+    ("switch-waiting-light", |s| {
+        s.apply_scene("switch-waiting-light")
+    }),
+    ("switch-waiting-dark", |s| {
+        s.apply_scene("switch-waiting-dark")
+    }),
+    ("switch-error-light", |s| {
+        s.apply_scene("switch-error-light")
+    }),
+    ("switch-error-dark", |s| s.apply_scene("switch-error-dark")),
     ("synced-folders-light", |s| {
         s.apply_scene("synced-folders-light")
     }),

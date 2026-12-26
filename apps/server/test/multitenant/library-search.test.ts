@@ -62,7 +62,7 @@ function shared() {
   };
 }
 
-it("keeps workspaces apart in one index, and the purge of one leaves the other", async () => {
+it("keeps workspaces apart, and the purge of one leaves the other", async () => {
   const { base, index } = shared();
   const [a, b] = await Promise.all([
     workspace(base, "ilibrary000a", "saffron saffron saffron"),
@@ -70,33 +70,32 @@ it("keeps workspaces apart in one index, and the purge of one leaves the other",
   ]);
   await tick(a.e);
   await tick(b.e);
-  expect([...index.store.keys()].map((k) => k.slice(0, 15)).sort()).toEqual([
-    "ilibrary000a:l:",
-    "ilibrary000b:l:",
-  ]);
+  // Library vectors stay in each workspace's database.
+  expect(index.upserts).toEqual([]);
   expect(await a.find("spice paprika")).toMatchObject([
     { id: "page", matchKind: "semantic" },
   ]);
-  expect(index.queries).toEqual([]);
-  // Without its local vector the workspace asks the shared index, as before.
-  await a.e.DB.prepare("update library_search_state set vector=null").run();
-  expect(await a.find("spice paprika")).toHaveLength(1);
-  expect(index.queries.at(-1)).toMatchObject({
-    namespace: "ilibrary000a",
-    filter: { installId: "ilibrary000a", s: "lib" },
-  });
   expect(await b.find("spice paprika")).toEqual([]);
+  expect(index.queries).toEqual([]);
 
+  // What the former encoder left in the shared index goes with its workspace.
+  for (const w of ["ilibrary000a", "ilibrary000b"]) {
+    await index.upsert([{ id: `${w}:l:old`, values: [1], metadata: {} }]);
+    await reconcileTenantRecall(base, w, [`${w}:l:old`]);
+  }
   index.settleWrites();
   for (let i = 0; i < 4; i++) {
     if (await purgeTenantRecall(base, "ilibrary000a")) break;
     index.settleWrites();
   }
-  expect([...index.store.keys()]).toEqual([
-    expect.stringMatching(/^ilibrary000b:l:/),
-  ]);
+  expect([...index.store.keys()]).not.toContain("ilibrary000a:l:old");
+  expect(
+    await a.e.DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
   await tick(a.e);
-  expect(index.store.size).toBe(1);
+  expect(
+    await a.e.DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
   expect(await b.find("release shipping")).toMatchObject([{ id: "page" }]);
 });
 

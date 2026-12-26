@@ -61,6 +61,7 @@ pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
         ),
         with_shortcut(
             MenuItem::new("Settings…", |s: &mut AppState, _tx: &mut Tx| {
+                s.end_workspace_switch();
                 s.dismiss_all_overlays();
                 s.screen = DesktopScreen::Settings;
                 s.settings_section = SettingsSection::Instances;
@@ -104,6 +105,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let wk = tx.window_key();
     match ev.key {
         Key::Escape => {
+            if s.showing_switch_card() {
+                s.cancel_switch_workspace();
+                return true;
+            }
             if s.instance_dialog.is_some()
                 || s.quick_open
                 || s.find_open
@@ -132,6 +137,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command(',') => {
+            s.end_workspace_switch();
             s.dismiss_all_overlays();
             s.screen = DesktopScreen::Settings;
             s.settings_section = SettingsSection::Instances;

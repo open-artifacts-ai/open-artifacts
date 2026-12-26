@@ -88,7 +88,24 @@ pub enum SettingsSection {
     AiApps,
     SyncedFolders,
     StartupAndTray,
+    Updates,
+    Advanced,
 }
+
+/// What the `Updates` tab knows about the release feed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateCheck {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+    },
+    Failed,
+}
+
+pub type UpdateChecker = Arc<dyn Fn() -> UpdateCheck + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstanceDialogMode {
@@ -251,6 +268,18 @@ pub struct AppState {
     pub settings_notice: Option<String>,
     pub quit_prompt: Option<(QuitPromptKind, Vec<DesktopTab>)>,
     pub update_state: UpdateBannerState,
+    pub update_check: UpdateCheck,
+    pub update_checker: UpdateChecker,
+    /// Status line under the Settings tab (`note` in `SettingsView.tsx`).
+    pub settings_note: Option<String>,
+    /// The sign-in screen was opened by `Switch workspace` and can be cancelled.
+    pub switching_workspace: bool,
+    /// Where `Install CLI tools` writes `oa` and `oa-bus`.
+    pub cli_bin_dir: Option<PathBuf>,
+    /// `refresh_cli_ready`, cached for the view.
+    pub cli_ready: bool,
+    /// The installed app `oa` points at; `None` for a development build.
+    pub cli_app_exe: Option<PathBuf>,
 
     /// Sign-in screen, onboarding handoff (`#5851`/`#5898`), and pending browser auth state.
     pub signin_input: TextEdit,
@@ -557,6 +586,13 @@ impl AppState {
             settings_notice: None,
             quit_prompt: None,
             update_state: UpdateBannerState::Idle,
+            update_check: UpdateCheck::Idle,
+            update_checker: Arc::new(crate::advanced_actions::check_release_feed),
+            settings_note: None,
+            switching_workspace: false,
+            cli_ready: false,
+            cli_bin_dir: crate::advanced_actions::default_cli_bin_dir(),
+            cli_app_exe: crate::advanced_actions::installed_app_exe(),
             signin_input: TextEdit::new(""),
             signin_waiting_origin: None,
             signin_error: None,
@@ -843,6 +879,7 @@ impl AppState {
 
     pub fn switch_instance(&mut self, instance_id: &str) {
         if self.registry.switch_active(instance_id).is_ok() {
+            self.end_workspace_switch();
             self.dismiss_popovers();
             self.reset_workspace_local_state();
             self.refresh_local_stdio_status();
@@ -1740,6 +1777,7 @@ impl AppState {
         self.signin_waiting_origin = None;
         self.signin_error = None;
         self.reset_workspace_local_state();
+        self.switching_workspace = false;
         self.screen = DesktopScreen::Workspace;
         // Switch and bind the active webview to the signed-in instance's isolated partition
         // BEFORE setting any session cookie, and verify the attached origin matches strictly.
@@ -2000,6 +2038,34 @@ impl AppState {
                 self.overflow_open = true;
             }
             _ if scene.starts_with("synced-folders") => self.apply_folder_scene(scene),
+            "switch-light"
+            | "switch-dark"
+            | "switch-waiting-light"
+            | "switch-waiting-dark"
+            | "switch-error-light"
+            | "switch-error-dark" => {
+                self.theme_override = Some(scene.ends_with("-dark"));
+                self.dismiss_all_overlays();
+                self.switch_workspace();
+                if scene.starts_with("switch-waiting") {
+                    self.signin_input.replace_text("acme");
+                    self.signin_waiting_origin = Some("https://acme.open-artifacts.app".into());
+                } else if scene.starts_with("switch-error") {
+                    self.signin_input.replace_text("acme");
+                    self.signin_error = Some(
+                        "Sign-in timed out. Start a new sign-in to connect this workspace.".into(),
+                    );
+                }
+            }
+            "tabs-instances-empty-light" | "tabs-instances-empty-dark" => {
+                self.apply_scene(if scene.ends_with("-dark") {
+                    "tabs-instances-dark"
+                } else {
+                    "tabs-instances-light"
+                });
+                self.registry.instances.clear();
+                self.registry.active_instance_id = None;
+            }
             // `tabs-<section>-<light|dark>`: each Settings section in the tab frame.
             _ if scene.starts_with("tabs-") => {
                 let dark = scene.ends_with("-dark");
@@ -2012,6 +2078,8 @@ impl AppState {
                     s if s.starts_with("tabs-instances") => SettingsSection::Instances,
                     s if s.starts_with("tabs-ai-apps") => SettingsSection::AiApps,
                     s if s.starts_with("tabs-synced-folders") => SettingsSection::SyncedFolders,
+                    s if s.starts_with("tabs-updates") => SettingsSection::Updates,
+                    s if s.starts_with("tabs-advanced") => SettingsSection::Advanced,
                     _ => SettingsSection::StartupAndTray,
                 };
             }
