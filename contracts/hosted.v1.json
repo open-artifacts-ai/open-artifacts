@@ -336,7 +336,8 @@
     "0142_telemetry_errors.sql": "additive-reviewed",
     "0143_backfill_legacy_ask_effects.sql": "additive-verified",
     "0144_backfill_notification_interrupt.sql": "non-additive",
-    "0145_library_local_vectors.sql": "additive-reviewed"
+    "0145_library_local_vectors.sql": "additive-reviewed",
+    "0146_assistant_library_threads.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -826,6 +827,24 @@
       "anon401": true,
       "auth": "artifact"
     },
+    "DELETE /api/v1/assistant/thread": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
+    "DELETE /api/v1/assistant/thread/draft": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
     "DELETE /api/v1/bus/links/:id": {
       "action": "mcp.connect",
       "auth": "org",
@@ -1278,6 +1297,15 @@
     "GET /api/v1/artifacts/:id/versions/:v/presenter-notes": {
       "action": "presenter.notes",
       "auth": "artifact"
+    },
+    "GET /api/v1/assistant/thread": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
     },
     "GET /api/v1/audit": {
       "action": "audit.read",
@@ -2255,6 +2283,42 @@
       "auth": "artifact",
       "signedIn": true
     },
+    "POST /api/v1/assistant/thread/messages": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
+    "POST /api/v1/assistant/thread/promote": {
+      "action": "artifact.create",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
+    "POST /api/v1/assistant/thread/read": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
+    "POST /api/v1/assistant/thread/stop": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
     "POST /api/v1/billing/ai-credits/allocations": {
       "action": "billing.allocate",
       "auth": "org",
@@ -2993,6 +3057,10 @@
       "tier": "internal"
     },
     "ai.guarded_authoring": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.library_thread": {
       "defaultEnabled": false,
       "tier": "internal"
     },

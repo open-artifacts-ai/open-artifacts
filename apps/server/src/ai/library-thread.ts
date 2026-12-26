@@ -1,0 +1,635 @@
+// #5948: one lasting Library conversation per member. The server keeps it, runs
+// each turn apart from the request, summarizes old turns for the model, files
+// agents' replies into it, and is the only source of the context a mention may
+// use, and then only on a page nobody else can read.
+import {
+  HOSTED_AI_FLAG,
+  LIBRARY_THREAD_FLAG,
+  type LibraryDraftFormat,
+  type LibraryThread,
+  type LibraryThreadEntry,
+  type LibraryThreadPromote,
+  type LibraryThreadSend,
+  type LibraryThreadStatus,
+  type Member,
+  newId,
+} from "@oa/shared";
+import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
+import { ApiError } from "../http/errors.js";
+import { logWarn } from "../log.js";
+import {
+  authorizePage,
+  folderTarget,
+  libraryFolderName,
+  libraryPageMade,
+  mintHostedAiJobCaller,
+  pageIsMineAlone,
+  type RequestCaller,
+} from "../page-reads/index.js";
+import { getSummary } from "../services/artifacts.js";
+import { busOn } from "../services/bus.js";
+import * as db from "../services/library-thread.js";
+import { assistant } from "./assistant-stub.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
+import {
+  answerPage,
+  createLibraryPage,
+  libraryAvailability,
+  requireEligible,
+  signPreview,
+} from "./library.js";
+import type { LibraryDraftBody } from "./library-preview.js";
+import {
+  runHostedAiTurn,
+  SYNC_HTTP_MAX_STEPS,
+  SYNC_HTTP_MAX_TOOL_CALLS,
+  SYNC_HTTP_TOKEN_BUDGET,
+  SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
+} from "./loop.js";
+import { wrapUntrustedContent } from "./tools.js";
+import { estimateTokens } from "./turn-accounting.js";
+
+type Who = {
+  env: Env;
+  user: Member;
+  caller: RequestCaller;
+  exec?: Pick<ExecutionContext, "waitUntil">;
+};
+
+const PAGE_SIZE = 50;
+const SOURCES_MAX = 5;
+/** Recent entries stay word for word; older ones are summarized past this. */
+let budget = { tokens: 8_000, keep: 8 };
+export function setLibraryThreadBudget(next?: typeof budget) {
+  budget = next ?? { tokens: 8_000, keep: 8 };
+}
+
+/** The flag, re-read with no stale copy: a turn may outlive it. */
+export async function libraryThreadOn(env: Env, user: Member) {
+  const flags = await runtimeFlags(env, user, undefined, { allowStale: false });
+  return flags[HOSTED_AI_FLAG] === true && flags[LIBRARY_THREAD_FLAG] === true;
+}
+
+/** Titles only for pages the member can still open, never private memory. */
+async function sourcesFor(who: Who, ids: readonly string[]) {
+  const out: NonNullable<LibraryThreadEntry["sources"]> = [];
+  for (const id of new Set(ids)) {
+    if (out.length === SOURCES_MAX) break;
+    try {
+      const proof = await authorizePage(who.env, who.caller, id, "view");
+      if (proof.sealed) continue;
+      out.push({ id, title: (await getSummary(who.env, proof)).title });
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      out.push({ gone: true });
+    }
+  }
+  return out;
+}
+
+async function stepLines(who: Who, steps: readonly db.ThreadStep[]) {
+  const out: string[] = [];
+  for (const step of steps) {
+    if (typeof step === "string") {
+      out.push(step);
+      continue;
+    }
+    const [page] = await sourcesFor(who, [step.read]);
+    out.push(
+      page && "id" in page
+        ? `Read ${page.title}`
+        : "Read a page that is no longer available",
+    );
+  }
+  return out;
+}
+
+export async function readLibraryThread(
+  who: Who & { before?: number },
+): Promise<LibraryThread> {
+  const { env, user } = who;
+  requireEligible(env, user);
+  await db.expireStaleRun(env, user.id);
+  const [row, found, sent] = await Promise.all([
+    db.threadRow(env, user.id),
+    db.entries(env, user.id, PAGE_SIZE + 1, who.before),
+    db.sends(env, user.id),
+  ]);
+  const hasEarlier = found.length > PAGE_SIZE;
+  const rows = hasEarlier ? found.slice(1) : found;
+  const out: LibraryThreadEntry[] = [];
+  for (const r of rows) {
+    const meta = db.metaOf(r);
+    const to = sent
+      .filter((s) => s.message_seq === r.seq)
+      .map((s) => ({ name: s.agent, state: s.state }));
+    out.push({
+      id: r.id,
+      seq: r.seq,
+      role: r.author,
+      body: r.body,
+      createdAt: new Date(r.created_at).toISOString(),
+      ...(r.status ? { status: r.status } : {}),
+      ...(meta.error ? { error: meta.error } : {}),
+      ...(meta.sources?.length
+        ? { sources: await sourcesFor(who, meta.sources) }
+        : {}),
+      ...(meta.steps?.length
+        ? { steps: await stepLines(who, meta.steps) }
+        : {}),
+      ...(meta.pageId ? { saveable: true } : {}),
+      ...(meta.agent ? { agent: meta.agent } : {}),
+      ...(to.length ? { sentTo: to } : {}),
+      ...(meta.made
+        ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
+        : {}),
+    });
+  }
+  // Status, unread and empty describe the conversation, not the page asked for.
+  const latest = who.before ? await db.entries(env, user.id, PAGE_SIZE) : rows;
+  const last = [...latest]
+    .reverse()
+    .find((r) => r.author === "user" && r.status);
+  const running = row?.run_id
+    ? latest.find((r) => r.seq === row.run_seq)
+    : undefined;
+  const status: LibraryThreadStatus = row?.run_id
+    ? running?.status === "delivered"
+      ? "delivered"
+      : "working"
+    : last?.status === "answered" ||
+        last?.status === "stopped" ||
+        last?.status === "failed"
+      ? last.status
+      : "idle";
+  const newest = latest.at(-1);
+  return {
+    status,
+    entries: out,
+    hasEarlier,
+    summarized: !!row?.summary,
+    draft: row?.draft_json ? JSON.parse(row.draft_json) : null,
+    steps: row?.steps_json
+      ? await stepLines(who, JSON.parse(row.steps_json))
+      : [],
+    pending: sent
+      .filter((s) => !s.answered_at && Date.now() - s.created_at < 60 * 60_000)
+      .map((s) => ({
+        agent: s.agent,
+        sentAt: new Date(s.created_at).toISOString(),
+      })),
+    unread:
+      !!newest && newest.author !== "user" && newest.seq > (row?.read_seq ?? 0),
+    empty: latest.length === 0 && !row?.summary && !row?.draft_json,
+  };
+}
+
+/** Starts the oldest waiting message, if nothing is running. */
+export async function runNext(
+  env: Env,
+  userId: string,
+  exec?: Pick<ExecutionContext, "waitUntil">,
+): Promise<number | null> {
+  const runId = newId();
+  if (!(await db.claimRun(env, userId, runId))) return null;
+  const claimed = (await db.threadRow(env, userId))?.run_seq ?? null;
+  // The member's Assistant object runs it, past the request's lifetime.
+  if (env.ASSISTANT_AGENT) {
+    await assistant(env, userId).startLibraryTurn(userId, runId);
+    return claimed;
+  }
+  const { trackHostedAiTask } = await import("./dispatch.js");
+  trackHostedAiTask(runLibraryTurn(env, userId, runId), exec);
+  return claimed;
+}
+
+/** Accepts a message: it is stored before anything else can fail. */
+export async function sendLibraryMessage(
+  who: Who & { input: LibraryThreadSend },
+): Promise<{ id: string; status: "delivered" | "queued" | "sent" }> {
+  const { env, user, input, exec } = who;
+  requireEligible(env, user);
+  const id = newId();
+  if (input.to) return sendToAgent(who, id, input.to);
+  const availability = await libraryAvailability(who);
+  if (!availability.available)
+    throw new ApiError("ai_unavailable", "Hosted AI is currently unavailable.");
+  if (input.format === "doc" && !availability.docs)
+    throw new ApiError("bad_request", "That format isn’t available here.", {
+      path: "format",
+    });
+  await db.ensureThread(env, user.id);
+  const seq = await db.appendEntry(env, user.id, {
+    id,
+    author: "user",
+    body: input.prompt,
+    status: "queued",
+    meta: {
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.format ? { format: input.format } : {}),
+      ...(input.context ? { context: input.context } : {}),
+    },
+  });
+  const claimed = await runNext(env, user.id, exec);
+  return { id, status: claimed === seq ? "delivered" : "queued" };
+}
+
+async function sendToAgent(
+  { env, user, input }: Who & { input: LibraryThreadSend },
+  id: string,
+  to: NonNullable<LibraryThreadSend["to"]>,
+): Promise<{ id: string; status: "sent" }> {
+  const unavailable = new ApiError(
+    "conflict",
+    "That agent can’t be reached right now.",
+  );
+  if (!env.ASSISTANT_AGENT || !busOn(env)) throw unavailable;
+  await db.ensureThread(env, user.id);
+  const seq = await db.appendEntry(env, user.id, {
+    id,
+    author: "user",
+    body: input.prompt,
+    status: "sent",
+  });
+  let sent = false;
+  try {
+    const result = await assistant(env, user.id).sendBusMessage(
+      user.id,
+      { to: to.name, to_namespace: to.namespace, text: input.prompt },
+      undefined,
+      { messageSeq: seq },
+    );
+    sent = !!result?.ok;
+  } finally {
+    if (!sent) await db.dropEntry(env, user.id, id);
+  }
+  if (!sent) throw unavailable;
+  return { id, status: "sent" };
+}
+
+export async function stopLibraryTurn({ env, user }: Who) {
+  requireEligible(env, user);
+  return { stopped: await db.stopRun(env, user.id) };
+}
+
+export async function eraseLibraryThread({ env, user }: Who) {
+  await db.eraseThread(env, user.id);
+  return { ok: true as const };
+}
+
+const transcript = (rows: readonly db.EntryRow[]) =>
+  rows.map((r) => ({
+    role: r.author,
+    ...(r.author === "agent" ? { agent: db.metaOf(r).agent } : {}),
+    text: r.body,
+  }));
+
+/**
+ * The conversation as untrusted data for a prompt: the summary, the newest
+ * turns that fit twice the budget, and the living draft.
+ */
+async function threadData(env: Env, userId: string, before?: number) {
+  const row = await db.threadRow(env, userId);
+  if (!row) return [];
+  const rows = (
+    await db.entries(env, userId, 40, before, row.summary_through)
+  ).filter((r) => r.status !== "queued" && r.status !== "stopped");
+  while (
+    rows.length > 1 &&
+    estimateTokens(transcript(rows)) > budget.tokens * 2
+  )
+    rows.shift();
+  return [
+    ...(row.summary
+      ? [
+          "Summary of older turns: " +
+            wrapUntrustedContent("library_summary", row.summary),
+        ]
+      : []),
+    ...(rows.length
+      ? [
+          "Earlier in this conversation, oldest first: " +
+            wrapUntrustedContent(
+              "library_conversation",
+              JSON.stringify(transcript(rows)),
+            ),
+        ]
+      : []),
+    ...(row.draft_json
+      ? [
+          "The current unsaved draft (revise this one when asked for changes): " +
+            wrapUntrustedContent("library_draft", row.draft_json),
+        ]
+      : []),
+  ];
+}
+
+/**
+ * The context an @Assistant mention on a page may carry. Empty unless the flag
+ * is on and nobody but the member can read the page, checked now.
+ */
+export async function privateThreadContext(
+  env: Env,
+  user: Member,
+  artifactId: string,
+) {
+  if (!(await libraryThreadOn(env, user))) return null;
+  if (!(await pageIsMineAlone(env, user.id, artifactId))) return null;
+  const lines = await threadData(env, user.id);
+  if (!lines.length) return null;
+  return {
+    lines: [
+      "- This page is private to the user alone, so here is their Library conversation with you. Use it only if their request needs it.",
+      ...lines,
+    ],
+    /** Rechecked before every write and before the reply is posted. */
+    stillPrivate: () => pageIsMineAlone(env, user.id, artifactId),
+  };
+}
+
+async function lookingAt(
+  who: Who,
+  context: { folderId?: string; pageIds?: string[] } | undefined,
+) {
+  const lines: string[] = [];
+  if (context?.folderId)
+    try {
+      await folderTarget(who.env, who.user, context.folderId, undefined);
+      const name = await libraryFolderName(who.env, context.folderId);
+      if (name)
+        lines.push(
+          `- The user is looking at folder ${context.folderId}: ${wrapUntrustedContent("folder_name", name)}`,
+        );
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+    }
+  for (const id of context?.pageIds ?? []) {
+    const [source] = await sourcesFor(who, [id]);
+    if (source && "id" in source)
+      lines.push(
+        `- The user added page ${id}: ${wrapUntrustedContent("page_title", source.title)}`,
+      );
+  }
+  return lines;
+}
+
+/** One turn. Every failure lands in the conversation; nothing is thrown. */
+export async function runLibraryTurn(
+  env: Env,
+  userId: string,
+  runId: string,
+): Promise<void> {
+  const auth = await mintHostedAiJobCaller(env, userId);
+  if (!auth || !isEligibleForHostedAi(env, auth.user)) return;
+  const { user, caller } = auth;
+  if (!(await libraryThreadOn(env, user))) return;
+  const message = await db.startRun(env, userId, runId);
+  if (!message) return;
+  const who = { env, user, caller };
+  const meta = db.metaOf(message);
+  // False once Stop or Erase took the run: then nothing more happens.
+  let finished = false;
+  try {
+    const { docs } = await libraryAvailability(who);
+    const formats: LibraryDraftFormat[] = [
+      ...(docs ? (["doc"] as const) : []),
+      "html",
+      "slides",
+    ];
+    const format = meta.format as LibraryDraftFormat | undefined;
+    const turn = await runHostedAiTurn({
+      env,
+      user,
+      caller,
+      prompt: message.body,
+      model: meta.model as never,
+      entryPoint: "library",
+      previewFormats: formats,
+      untrustedContext: true,
+      libraryThread: { messageSeq: message.seq },
+      cancelled: async () => !(await db.runIsCurrent(env, userId, runId)),
+      onToolStep: async (name, args) => {
+        const step =
+          name === "search_artifacts" && typeof args.q === "string"
+            ? `Searched “${args.q.slice(0, 60)}”`
+            : name === "get_artifact" && typeof args.id === "string"
+              ? { read: args.id }
+              : null;
+        if (step) await db.addStep(env, userId, runId, step);
+      },
+      maxToolCalls: SYNC_HTTP_MAX_TOOL_CALLS,
+      maxSteps: SYNC_HTTP_MAX_STEPS,
+      wallClockBudgetMs: SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
+      tokenBudget: SYNC_HTTP_TOKEN_BUDGET,
+      contextLines: [
+        "- Task: the user is in their Library, in one lasting conversation with you. Answer their question, or prepare a new page.",
+        "- Answer questions from pages you search and read. Open a page with get_artifact before relying on it. The pages you open are listed as sources under your answer, so leave links out of the text. If nothing matches, say no matching pages were found and suggest a more specific question.",
+        "- When they ask you to make, draft, write or turn something into a page, deck, document or site, call preview_page once with the finished page. When they ask for changes to the current draft, call preview_page with the whole revised page. If it is unclear whether they want a page, answer first.",
+        ...(env.ASSISTANT_AGENT && busOn(env)
+          ? [
+              "- When the user asks to reach one of their connected agents, use list_agents and send_message. Their reply shows in this conversation.",
+            ]
+          : []),
+        format
+          ? `- Use the ${format} format.`
+          : `- Pick the format from the request. Available: ${formats.join(", ")}.`,
+        ...(await lookingAt(who, meta.context)),
+        ...(await threadData(env, userId, message.seq)),
+      ],
+    });
+    const preview = turn.effects.preview;
+    if (!preview && turn.stoppedReason === "unavailable")
+      throw new ApiError("ai_unavailable", "Assistant couldn’t finish.");
+    const steps = (await db.threadRow(env, userId))?.steps_json;
+    const previous = (await db.threadRow(env, userId))?.draft_json;
+    finished = await db.finishRun(env, userId, runId, {
+      status: "answered",
+      ...(preview
+        ? {
+            draftJson: JSON.stringify(
+              draftRow(preview, previous ? JSON.parse(previous) : null),
+            ),
+          }
+        : {}),
+      reply: {
+        id: newId(),
+        body: turn.reply,
+        meta: {
+          ...(turn.effects.read?.length
+            ? { sources: turn.effects.read.slice(0, 20) }
+            : {}),
+          ...(steps ? { steps: JSON.parse(steps) } : {}),
+          ...(!preview && docs && turn.stoppedReason === "completed"
+            ? { pageId: newId() }
+            : {}),
+        },
+      },
+    });
+  } catch (err) {
+    if (!(await db.runIsCurrent(env, userId, runId))) return;
+    logWarn(
+      "library_thread_turn_failed",
+      err instanceof Error ? err.name : "unknown",
+    );
+    finished = await db.finishRun(env, userId, runId, {
+      status: "failed",
+      error:
+        err instanceof ApiError &&
+        ["insufficient_credits", "rate_limited", "plan_read_only"].includes(
+          err.code,
+        )
+          ? err.message
+          : "Assistant couldn’t finish. Your message is kept.",
+    });
+  }
+  if (!finished || !(await libraryThreadOn(env, user))) return;
+  await compactLibraryThread(env, userId).catch((err) =>
+    logWarn(
+      "library_thread_compact_failed",
+      err instanceof Error ? err.name : "unknown",
+    ),
+  );
+  await runNext(env, userId);
+}
+
+/** The living draft keeps its page id across revisions, so Create is one page. */
+function draftRow(
+  body: LibraryDraftBody,
+  previous: { id: string; revision: number } | null,
+) {
+  return {
+    ...body,
+    id: previous?.id ?? newId(),
+    revision: (previous?.revision ?? 0) + 1,
+  };
+}
+
+/**
+ * Summarizes older turns for the model once they pass the budget. The entries
+ * stay: the member can still read them.
+ */
+export async function compactLibraryThread(env: Env, userId: string) {
+  const auth = await mintHostedAiJobCaller(env, userId);
+  if (!auth || !isEligibleForHostedAi(env, auth.user)) return;
+  if (!(await libraryThreadOn(env, auth.user))) return;
+  const row = await db.threadRow(env, userId);
+  if (!row) return;
+  const rows = (
+    await db.entries(env, userId, 500, undefined, row.summary_through)
+  ).filter((r) => r.status !== "queued" && r.status !== "delivered");
+  if (
+    rows.length <= budget.keep ||
+    estimateTokens(transcript(rows)) <= budget.tokens
+  )
+    return;
+  const old = rows.slice(0, -budget.keep);
+  // One pass summarizes what fits; the rest waits for the next turn.
+  while (old.length > 1 && estimateTokens(transcript(old)) > budget.tokens * 3)
+    old.pop();
+  const turn = await runHostedAiTurn({
+    env,
+    user: auth.user,
+    caller: auth.caller,
+    entryPoint: "library",
+    toolless: true,
+    skipRateLimit: true,
+    untrustedContext: true,
+    reasoningEffort: "low",
+    maxSteps: 1,
+    tokenBudget: 32_000,
+    wallClockBudgetMs: 60_000,
+    prompt:
+      "Write a concise summary (under 300 words) of this conversation for your own later use. Keep decisions, names, page titles, open questions and the user's preferences. Reply with the summary only.",
+    contextLines: [
+      ...(row.summary
+        ? [wrapUntrustedContent("library_summary", row.summary)]
+        : []),
+      wrapUntrustedContent(
+        "library_conversation",
+        JSON.stringify(transcript(old)),
+      ),
+    ],
+  });
+  if (turn.stoppedReason !== "completed" || !turn.reply.trim()) return;
+  await db.setSummary(
+    env,
+    userId,
+    turn.reply.slice(0, 6_000),
+    row.summary_through,
+    old[old.length - 1],
+  );
+}
+
+/** Saves an answer or the living draft as a private page, once. */
+export async function promoteLibraryThread(
+  who: Who & { input: LibraryThreadPromote },
+): Promise<{ id: string }> {
+  const { env, user, input } = who;
+  requireEligible(env, user);
+  const row = await db.threadRow(env, user.id);
+  let body: LibraryDraftBody;
+  let pageId: string;
+  if (input.draftId) {
+    const draft = row?.draft_json ? JSON.parse(row.draft_json) : null;
+    if (draft?.id !== input.draftId) {
+      // A lost reply: the page this draft made is already there.
+      if (await libraryPageMade(env, user.id, input.draftId))
+        return { id: input.draftId };
+      throw new ApiError("not_found", "That draft is gone.");
+    }
+    const { id, revision: _, ...rest } = draft;
+    pageId = id;
+    body = rest;
+  } else {
+    const entry = await db.entryById(env, user.id, input.entryId ?? "");
+    const meta = entry ? db.metaOf(entry) : {};
+    if (!entry || entry.author !== "assistant" || !meta.pageId)
+      throw new ApiError("not_found", "That answer can’t be saved.");
+    pageId = meta.pageId;
+    if (await libraryPageMade(env, user.id, pageId)) return { id: pageId };
+    const [asked] = (await db.entries(env, user.id, 20, entry.seq))
+      .filter((r) => r.author === "user")
+      .slice(-1);
+    const sources = (await sourcesFor(who, meta.sources ?? [])).flatMap((s) =>
+      "id" in s ? [s] : [],
+    );
+    body = answerPage(
+      { env, input: { prompt: asked?.body ?? "Answer" } },
+      { reply: entry.body },
+      sources,
+    );
+  }
+  const signed = await signPreview(env, user.id, body, pageId);
+  const made = await createLibraryPage({
+    ...who,
+    input: {
+      ...signed,
+      audience: input.audience,
+      ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+      ...(input.folderId ? { folderId: input.folderId } : {}),
+    },
+  });
+  if (input.draftId) await db.clearDraft(env, user.id, input.draftId);
+  await db.appendEntry(env, user.id, {
+    id: newId(),
+    author: "assistant",
+    body: `Created “${body.title}”.`,
+    meta: {
+      made: { id: made.id, title: body.title, audience: input.audience },
+    },
+  });
+  return made;
+}
+
+export async function discardLibraryDraft({ env, user }: Who) {
+  requireEligible(env, user);
+  await db.clearDraft(env, user.id);
+  return { ok: true as const };
+}
+
+export async function markLibraryRead({ env, user }: Who, seq: number) {
+  requireEligible(env, user);
+  await db.markRead(env, user.id, seq);
+  return { ok: true as const };
+}

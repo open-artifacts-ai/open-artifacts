@@ -109,6 +109,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "ai.tool_search": false,
       "ai.member_credits": false,
       "ai.byok": false,
+      "ai.library_thread": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
       "onboarding.desktop_first": false,

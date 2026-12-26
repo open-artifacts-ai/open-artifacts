@@ -23,6 +23,12 @@ import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { busOn } from "../services/bus.js";
+import {
+  dropSend,
+  recordSend,
+  settleSend,
+  takeReply,
+} from "../services/library-thread.js";
 import type { SliceArgs } from "../services/text-window.js";
 import {
   BUS_ACK,
@@ -56,6 +62,7 @@ import {
   untrusted,
 } from "./connector-tools.js";
 import { runBusPeerTurn, trackHostedAiTask } from "./dispatch.js";
+import { libraryThreadOn, runLibraryTurn } from "./library-thread.js";
 import type { HostedAiStatusUpdate } from "./loop.js";
 import { generateStep } from "./provider.js";
 import {
@@ -538,21 +545,33 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     userId: string,
     input: BusSend,
     thread?: Thread,
+    /** #5948: the Library message this send belongs to. */
+    library?: { messageSeq: number },
   ): Promise<BusReceipt | null> {
     const hub = this.#memberBus(userId);
     if (!hub || !BusSend.safeParse(input).success) return null;
     // Install correlation before delivery. A fast peer can answer before
     // this RPC returns. Only the hub can supply the matching receipt ID.
     const chainId = newId();
-    if (thread) {
+    const origin = thread ?? (library ? { library: true as const } : null);
+    if (origin) {
       const at = Date.now();
       this.#kv.put(BUS_ORIGINS, [
         ...this.#origins(at).slice(1 - MAX_BUS_ROUTES),
-        { ...thread, chainId, peer: input.to, at },
+        { ...origin, chainId, peer: input.to, at },
       ]);
     }
-    const clearOrigin = () => {
-      if (thread)
+    // The row a reply is filed under exists before the agent can answer.
+    if (library)
+      await recordSend(this.env, userId, {
+        chainId,
+        messageSeq: library.messageSeq,
+        agent: input.to,
+        state: "queued",
+      });
+    const clearOrigin = async () => {
+      if (library) await dropSend(this.env, userId, chainId);
+      if (origin)
         this.#kv.put(
           BUS_ORIGINS,
           this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
@@ -567,7 +586,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         thread?.threadId,
       );
       if (!result.ok) {
-        clearOrigin();
+        await clearOrigin();
         return { ...result };
       }
       const { replaced, ...receipt } = result;
@@ -578,11 +597,27 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           this.#origins(Date.now()).filter((o) => !ids.has(o.chainId)),
         );
       }
+      if (library)
+        await settleSend(this.env, userId, chainId, {
+          agent: receipt.to,
+          state: receipt.state,
+        });
       return receipt;
     } catch (error) {
-      clearOrigin();
+      await clearOrigin();
       throw error;
     }
+  }
+
+  /** #5948: runs a Library turn in an alarm, past the request's lifetime. */
+  async startLibraryTurn(userId: string, runId: string) {
+    if (!this.#isMember(userId)) return;
+    await this.schedule(0, "runLibraryTurn", { userId, runId });
+  }
+
+  /** Alarm callback. */
+  async runLibraryTurn({ userId, runId }: { userId: string; runId: string }) {
+    if (this.#isMember(userId)) await runLibraryTurn(this.env, userId, runId);
   }
 
   async receiveBusMessage(
@@ -631,6 +666,20 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       BUS_ORIGINS,
       origins.filter((o) => o !== origin),
     );
+
+    // #5948: the Library conversation shows the agent's own words. No model
+    // runs, and only the member's own unanswered send can take the reply.
+    if ("library" in origin) {
+      if (!(await libraryThreadOn(this.env, auth.user))) return "unavailable";
+      const filed = await takeReply(
+        this.env,
+        userId,
+        origin.chainId,
+        message.from,
+        { id: newId(), body: message.text },
+      );
+      return filed ? "accepted" : "uncorrelated";
+    }
 
     // Return once credit reservation succeeds, without waiting for inference.
     return new Promise<BusAdmission>((resolve) => {

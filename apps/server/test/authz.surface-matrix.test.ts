@@ -613,6 +613,25 @@ const SUPPORT_ACCESS_ON = {
   HOSTED: "1",
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},admin.support_access=true`,
 };
+/**
+ * With ai.library_thread off these answer 404 to everyone (#5948;
+ * library-thread.5948.test.ts proves who may call them when on, hosted and
+ * self-hosted).
+ */
+const LIBRARY_THREAD_OFF = true;
+const LIBRARY_THREAD_OFF_ROUTES = new Set([
+  "GET /api/v1/assistant/thread",
+  "DELETE /api/v1/assistant/thread",
+  "POST /api/v1/assistant/thread/messages",
+  "POST /api/v1/assistant/thread/stop",
+  "POST /api/v1/assistant/thread/promote",
+  "DELETE /api/v1/assistant/thread/draft",
+  "POST /api/v1/assistant/thread/read",
+]);
+const LIBRARY_THREAD_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},ai.library_thread=true,agents.hosted_ai=true`,
+};
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -841,6 +860,7 @@ const switchedOff = (route: string) => {
   if (CAPTURE_MEETINGS_OFF && CAPTURE_MEETINGS_OFF_ROUTES.has(route))
     return true;
   if (SUPPORT_ACCESS_OFF && SUPPORT_ACCESS_OFF_ROUTES.has(route)) return true;
+  if (LIBRARY_THREAD_OFF && LIBRARY_THREAD_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };
@@ -1686,9 +1706,11 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
           ? await fetchAndWait(worker as never, req, CAPTURE_URL_ON)
           : CAPTURE_MEETINGS_OFF_ROUTES.has(route)
             ? await fetchAndWait(worker as never, req, CAPTURE_MEETINGS_ON)
-            : SUPPORT_ACCESS_OFF_ROUTES.has(route)
-              ? await fetchAndWait(worker as never, req, SUPPORT_ACCESS_ON)
-              : await io.fetch?.(req);
+            : LIBRARY_THREAD_OFF_ROUTES.has(route)
+              ? await fetchAndWait(worker as never, req, LIBRARY_THREAD_ON)
+              : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                ? await fetchAndWait(worker as never, req, SUPPORT_ACCESS_ON)
+                : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

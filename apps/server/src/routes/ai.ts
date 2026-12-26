@@ -4,6 +4,9 @@ import {
   IdSchema,
   LibraryAskInputSchema,
   LibraryCreateInputSchema,
+  LibraryThreadPromoteSchema,
+  LibraryThreadReadSchema,
+  LibraryThreadSendSchema,
   R,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -13,6 +16,15 @@ import {
   libraryAvailability,
   runLibraryAsk,
 } from "../ai/library.js";
+import {
+  discardLibraryDraft,
+  eraseLibraryThread,
+  markLibraryRead,
+  promoteLibraryThread,
+  readLibraryThread,
+  sendLibraryMessage,
+  stopLibraryTurn,
+} from "../ai/library-thread.js";
 import { interactiveSession } from "../auth/authz.js";
 import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
@@ -81,6 +93,53 @@ function mountLibraryAssistant(app: AppType): void {
   });
 }
 
+/** #5948: the lasting Library conversation. It is the member's own: a signed-in session only. */
+function mountLibraryThread(app: AppType): void {
+  const owner = (c: Context<AppEnv>) => {
+    const who = memberOf(c);
+    if (!interactiveSession(c))
+      throw new ApiError("forbidden", "Sign in to use your conversation.");
+    return who;
+  };
+  app.get(R.assistantThread, async (c) => {
+    const before = Number(c.req.query("before"));
+    return c.json(
+      await readLibraryThread({
+        ...owner(c),
+        ...(Number.isSafeInteger(before) && before > 0 ? { before } : {}),
+      }),
+    );
+  });
+  app.delete(R.assistantThread, async (c) =>
+    c.json(await eraseLibraryThread(owner(c))),
+  );
+  app.post(R.assistantThreadMessages, async (c) => {
+    const who = owner(c);
+    const input = await cappedJson(c, LibraryThreadSendSchema, ASK_BODY_MAX);
+    return c.json(await sendLibraryMessage({ ...who, input }), 202);
+  });
+  app.post(R.assistantThreadStop, async (c) =>
+    c.json(await stopLibraryTurn(owner(c))),
+  );
+  app.post(R.assistantThreadPromote, async (c) => {
+    const who = owner(c);
+    const input = await cappedJson(
+      c,
+      LibraryThreadPromoteSchema,
+      JSON_BODY_MAX,
+    );
+    return c.json(await promoteLibraryThread({ ...who, input }), 201);
+  });
+  app.delete(R.assistantThreadDraft, async (c) =>
+    c.json(await discardLibraryDraft(owner(c))),
+  );
+  app.post(R.assistantThreadRead, async (c) => {
+    const who = owner(c);
+    const { seq } = await cappedJson(c, LibraryThreadReadSchema, JSON_BODY_MAX);
+    return c.json(await markLibraryRead(who, seq));
+  });
+}
+
 /**
  * Hosted built-in agent REST endpoints (#5211), both fail-closed behind
  * Quonfig `agents.hosted_ai` in ROUTE_POLICY (404 when off).
@@ -89,6 +148,7 @@ export function mountAi(app: AppType): void {
   mountAssistantGithub(app);
   mountAiByok(app);
   mountLibraryAssistant(app);
+  mountLibraryThread(app);
   // "Draft with AI": creates a v1 artifact/doc from a user prompt.
   app.post(R.aiDraft, async (c) => {
     const user = c.var.user;

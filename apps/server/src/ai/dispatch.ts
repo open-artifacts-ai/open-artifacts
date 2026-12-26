@@ -44,6 +44,7 @@ import { requireSpaces } from "../services/spaces.js";
 import { type BusPeerMessage, busCaller } from "./bus.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
+import { privateThreadContext } from "./library-thread.js";
 import {
   type HostedAiStatusUpdate,
   runHostedAiTurn,
@@ -92,6 +93,17 @@ function deriveDraftTitle(prompt: string): string {
   const cleaned = firstLine.replace(/^#+\s*/, "").trim();
   if (!cleaned) return "Untitled Draft";
   return cleaned.length <= 80 ? cleaned : `${cleaned.slice(0, 77).trim()}...`;
+}
+
+// #5948: a page shared while the turn ran gets none of what the private
+// conversation informed.
+async function replyFor(
+  library: { stillPrivate: () => Promise<boolean> } | null,
+  reply: string,
+) {
+  return !library || (await library.stillPrivate())
+    ? reply
+    : "Who can see this page changed while I was answering. Ask again.";
 }
 
 // Read exactly the active thread through the agent view. A later comment can
@@ -293,13 +305,19 @@ export async function runHostedAiAsk(args: {
     model: input.model,
     prompt: input.prompt,
   });
+  // #5948: only the member's own typed request, on a page only they read.
+  const library =
+    args.interactive === true
+      ? await privateThreadContext(env, user, artifact.id)
+      : null;
   const turn = await runHostedAiTurn({
     env,
     user,
     caller,
     prompt: input.prompt,
     model: input.model,
-    untrustedContext: context.untrusted,
+    untrustedContext: context.untrusted || !!library,
+    ...(library ? { privateThread: library } : {}),
     entryPoint: "doc_ask",
     exec,
     artifactId: artifact.id,
@@ -318,6 +336,7 @@ export async function runHostedAiAsk(args: {
       `- Target page format: ${artifact.format}`,
       `- Active comment thread ID: ${threadId}`,
       ...context.lines,
+      ...(library?.lines ?? []),
       "Read the selection in context. Suggest edits to existing prose with suggest:true. Draft directly in an empty Doc.",
     ],
     onStatus: (status) => broadcastAiStatus(env, proof, status),
@@ -328,6 +347,8 @@ export async function runHostedAiAsk(args: {
     (c) => c.artifactId === artifact.id && c.threadId === threadId,
   );
   let replyCommentId = postedInThread?.commentId;
+  // Checked once, right before anything is posted or returned.
+  const replyText = await replyFor(library, turn.reply);
   if (!replyCommentId) {
     const agentAttr = hostedAiAgentAttr(turn.model);
     const agentWho: CommentWho = {
@@ -345,7 +366,7 @@ export async function runHostedAiAsk(args: {
       threadId,
       agentWho,
       agentViewer,
-      clipCommentBody(turn.reply),
+      clipCommentBody(replyText),
       {},
       { moderator, after },
     );
@@ -355,7 +376,7 @@ export async function runHostedAiAsk(args: {
   return {
     threadId,
     ...(replyCommentId ? { commentId: replyCommentId } : {}),
-    reply: turn.reply,
+    reply: replyText,
     model: turn.model,
     attribution: turn.attribution,
     steps: turn.steps,
@@ -541,12 +562,17 @@ export async function executeHostedAiCommentReplyJob(args: {
       },
       prompt,
     });
+    // #5948: only when the trigger is the member's own typed comment.
+    const library = triggerId
+      ? await privateThreadContext(env, user, artifactId)
+      : null;
     const turn = await runHostedAiTurn({
       env,
       user,
       caller,
       prompt,
-      untrustedContext: context.untrusted,
+      untrustedContext: context.untrusted || !!library,
+      ...(library ? { privateThread: library } : {}),
       entryPoint: "comment_mention",
       postedComments,
       imagePage: proof.artifact.format === "image",
@@ -560,11 +586,12 @@ export async function executeHostedAiCommentReplyJob(args: {
         `- Mentioned in comment thread ${threadId} on page ${artifactId} (format: ${proof.artifact.format}).`,
         `- Page title: ${wrapUntrustedContent("page_title", proof.artifact.title)}`,
         ...context.lines,
+        ...(library?.lines ?? []),
       ],
       onStatus:
         args.onStatus ?? ((status) => broadcastAiStatus(env, proof, status)),
     });
-    replyText = turn.reply;
+    replyText = await replyFor(library, turn.reply);
     model = turn.model;
   } catch (err) {
     if (

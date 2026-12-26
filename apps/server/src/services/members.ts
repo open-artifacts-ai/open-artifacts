@@ -1286,6 +1286,11 @@ const ERASE_WIPES = [
   `delete from connector_handoffs where user_id = ?1`,
   `delete from ai_turn_admissions where user_id = ?1`,
   `delete from assistant_prefs where user_id = ?1`,
+  // #5948: their Library conversation, summary, drafts and reply addresses
+  // (whatever the flag says now).
+  `delete from assistant_thread_sends where user_id = ?1`,
+  `delete from assistant_thread_messages where user_id = ?1`,
+  `delete from assistant_threads where user_id = ?1`,
   `delete from github_repo_access where user_id = ?1`,
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.

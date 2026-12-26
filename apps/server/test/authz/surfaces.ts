@@ -4237,6 +4237,34 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
+  // #5948: 404 here, as ai.library_thread is off (LIBRARY_THREAD_OFF_ROUTES).
+  "DELETE /api/v1/assistant/thread": {
+    real: { req: () => ({ path: "" }), allow: ok(200) },
+  },
+  "POST /api/v1/assistant/thread/messages": {
+    real: {
+      req: () => ({ path: "", body: { prompt: "probe" } }),
+      allow: either(ok(202), code("ai_unavailable")),
+    },
+  },
+  "POST /api/v1/assistant/thread/stop": {
+    real: { req: () => ({ path: "", body: {} }), allow: ok(200) },
+  },
+  "POST /api/v1/assistant/thread/promote": {
+    real: {
+      req: () => ({
+        path: "",
+        body: { draftId: SOME_ID, audience: "private" },
+      }),
+      allow: ok(201),
+    },
+  },
+  "DELETE /api/v1/assistant/thread/draft": {
+    real: { req: () => ({ path: "" }), allow: ok(200) },
+  },
+  "POST /api/v1/assistant/thread/read": {
+    real: { req: () => ({ path: "", body: { seq: 1 } }), allow: ok(200) },
+  },
   // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access.
   "POST /api/v1/me/support-access": {
     real: {
@@ -4607,6 +4635,14 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/ai/library", org("mcp.connect")],
   ["GET /api/v1/ai/library/audience", org("mcp.connect"), [200]],
   ["POST /api/v1/ai/library/create", org("artifact.create")],
+  // #5948: flag-gated; a browser session only.
+  ["GET /api/v1/assistant/thread", org("mcp.connect"), [200]],
+  ["DELETE /api/v1/assistant/thread", org("mcp.connect")],
+  ["POST /api/v1/assistant/thread/messages", org("mcp.connect")],
+  ["POST /api/v1/assistant/thread/stop", org("mcp.connect")],
+  ["POST /api/v1/assistant/thread/promote", org("artifact.create")],
+  ["DELETE /api/v1/assistant/thread/draft", org("mcp.connect")],
+  ["POST /api/v1/assistant/thread/read", org("mcp.connect")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

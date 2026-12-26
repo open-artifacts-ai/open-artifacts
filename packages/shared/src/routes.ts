@@ -901,6 +901,13 @@ export const R = {
   aiLibraryAudience: "/api/v1/ai/library/audience",
   /** POST LibraryCreateInput -> 201 {id} (#5425): save a preview. Repeating it returns the same page. */
   aiLibraryCreate: "/api/v1/ai/library/create",
+  /** #5948: the lasting Library conversation (404 while `ai.library_thread` is off). */
+  assistantThread: "/api/v1/assistant/thread",
+  assistantThreadMessages: "/api/v1/assistant/thread/messages",
+  assistantThreadStop: "/api/v1/assistant/thread/stop",
+  assistantThreadPromote: "/api/v1/assistant/thread/promote",
+  assistantThreadDraft: "/api/v1/assistant/thread/draft",
+  assistantThreadRead: "/api/v1/assistant/thread/read",
   /** POST HostedAiAskInput -> 200 HostedAiAskResult (#5211): invoke the hosted built-in agent on an artifact or Live Doc (gated behind agents.hosted_ai). */
   artifactAiAsk: (id: string) => `${A}/${seg(id)}/ai/ask`,
 } as const;
