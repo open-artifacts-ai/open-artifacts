@@ -360,7 +360,7 @@ jobs:
           title="Open Artifacts Desktop (Rune) ${RELEASE_VERSION}"
           notes="$(printf '%s\n\n%s\n%s' \
             "Open Artifacts Desktop (Rune) unsigned preview release ${RELEASE_TAG} built from commit ${TARGET_SHA}." \
-            "Signing: unsigned preview builds — verify SHA256SUMS.txt before installing (on macOS, clear quarantine with: xattr -dr com.apple.quarantine \"Open Artifacts.app\")." \
+            "Signing: unsigned preview builds. Verify SHA256SUMS.txt before installing (on macOS, clear quarantine with: xattr -dr com.apple.quarantine \"Open Artifacts.app\")." \
             "Note: Rune pre-releases are separate from Electron v*-desktop releases; live in-app auto-update is not yet wired to v*-rune releases.")"
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
