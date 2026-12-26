@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   artifactPermissions,
   type Hosted,
@@ -26,6 +27,7 @@ import {
   useFolderDnd,
 } from "../folders/FolderDndContext";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
+import { useStickySelectionSlot } from "../layout/stickyTopBar";
 import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "../viewer/CopyDialog";
 import { ArtifactCard } from "./ArtifactCard";
@@ -257,6 +259,8 @@ export function LibraryItems({
     });
   }, [manageableIds]);
   const picked = selected ? manageable.filter((a) => selected.has(a.id)) : [];
+  // #4812: with the sticky top bar, the selection actions live in it.
+  const selectionSlot = useStickySelectionSlot(controlled && Boolean(selected));
   const authed = me.status === "authed";
   const draggedIds = useMemo(
     () => new Set(dnd.dragging?.items.map((i) => i.id) ?? []),
@@ -639,120 +643,34 @@ export function LibraryItems({
       renderItems(items)
     );
 
-  return (
-    <>
-      {(controlled ? Boolean(selected) : manageable.length > 0) &&
-        (selected ? (
-          controlled ? (
-            selectionVariant === "library" ? (
-              <fieldset
-                aria-label="Selection actions"
-                className="libv2-lib-sel-bar"
-                data-library-selection-bar=""
-              >
-                <span
-                  aria-live="polite"
-                  className="font-semibold whitespace-nowrap text-foreground"
-                >
-                  {picked.length} selected
-                </span>
-                <div className="libv2-lib-sel-actions">
-                  <button
-                    type="button"
-                    className="libv2-btn libv2-btn-xs"
-                    disabled={!canMoveBatch(picked) || archive.isPending}
-                    onClick={() => setMovingMany(picked)}
-                  >
-                    Move
-                  </button>
-                  <button
-                    type="button"
-                    className="libv2-btn libv2-btn-xs"
-                    disabled={!picked.length || archive.isPending}
-                    onClick={() =>
-                      archive.mutate(picked, {
-                        onSuccess: (failed) =>
-                          setSelection(
-                            failed.length
-                              ? new Map(failed.map((a) => [a.id, a]))
-                              : null,
-                          ),
-                      })
-                    }
-                  >
-                    Archive
-                  </button>
-                  <button
-                    type="button"
-                    className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
-                    disabled={!picked.length || archive.isPending}
-                    onClick={() => setTargets(picked)}
-                  >
-                    Delete
-                  </button>
-                  <button
-                    type="button"
-                    className="libv2-btn libv2-btn-ghost libv2-btn-xs libv2-mob-hide"
-                    onClick={() => setSelection(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </fieldset>
-            ) : (
-              <fieldset
-                aria-label="Selection actions"
-                className="libv2-folder-sel-bar"
-              >
-                <span
-                  aria-live="polite"
-                  className="font-semibold text-foreground"
-                >
-                  {picked.length} selected
-                </span>
-                <button
-                  type="button"
-                  className="libv2-btn libv2-btn-xs"
-                  disabled={!picked.length || archive.isPending}
-                  onClick={() =>
-                    archive.mutate(picked, {
-                      onSuccess: (failed) =>
-                        setSelection(
-                          failed.length
-                            ? new Map(failed.map((a) => [a.id, a]))
-                            : null,
-                        ),
-                    })
-                  }
-                >
-                  Archive
-                </button>
-                <button
-                  type="button"
-                  className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
-                  disabled={!picked.length || archive.isPending}
-                  onClick={() => setTargets(picked)}
-                >
-                  Delete
-                </button>
-                <button
-                  type="button"
-                  className="libv2-btn libv2-btn-ghost libv2-btn-xs ml-auto"
-                  onClick={() => setSelection(null)}
-                >
-                  Cancel
-                </button>
-              </fieldset>
-            )
-          ) : (
-            <fieldset
-              aria-label="Selection actions"
-              className="z-10 flex items-center gap-2 rounded-md border bg-card p-2 max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))]"
+  const selectionBar =
+    (controlled ? Boolean(selected) : manageable.length > 0) &&
+    (selected ? (
+      controlled ? (
+        selectionVariant === "library" ? (
+          <fieldset
+            aria-label="Selection actions"
+            className="libv2-lib-sel-bar"
+            data-library-selection-bar=""
+          >
+            <span
+              aria-live="polite"
+              className="font-semibold whitespace-nowrap text-foreground"
             >
-              <span aria-live="polite">{picked.length} selected</span>
-              <Button
-                size="sm"
-                variant="outline"
+              {picked.length} selected
+            </span>
+            <div className="libv2-lib-sel-actions">
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs"
+                disabled={!canMoveBatch(picked) || archive.isPending}
+                onClick={() => setMovingMany(picked)}
+              >
+                Move
+              </button>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs"
                 disabled={!picked.length || archive.isPending}
                 onClick={() =>
                   archive.mutate(picked, {
@@ -766,37 +684,119 @@ export function LibraryItems({
                 }
               >
                 Archive
-              </Button>
-              <Button
-                variant="destructive"
-                size="sm"
+              </button>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
                 disabled={!picked.length || archive.isPending}
                 onClick={() => setTargets(picked)}
               >
                 Delete
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
+              </button>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-ghost libv2-btn-xs libv2-mob-hide"
                 onClick={() => setSelection(null)}
               >
                 Cancel
-              </Button>
-            </fieldset>
-          )
-        ) : !controlled ? (
-          <Button
-            className="self-end"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              anchor.current = null;
-              setSelection(new Map());
-            }}
+              </button>
+            </div>
+          </fieldset>
+        ) : (
+          <fieldset
+            aria-label="Selection actions"
+            className="libv2-folder-sel-bar"
           >
-            Select
+            <span aria-live="polite" className="font-semibold text-foreground">
+              {picked.length} selected
+            </span>
+            <button
+              type="button"
+              className="libv2-btn libv2-btn-xs"
+              disabled={!picked.length || archive.isPending}
+              onClick={() =>
+                archive.mutate(picked, {
+                  onSuccess: (failed) =>
+                    setSelection(
+                      failed.length
+                        ? new Map(failed.map((a) => [a.id, a]))
+                        : null,
+                    ),
+                })
+              }
+            >
+              Archive
+            </button>
+            <button
+              type="button"
+              className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
+              disabled={!picked.length || archive.isPending}
+              onClick={() => setTargets(picked)}
+            >
+              Delete
+            </button>
+            <button
+              type="button"
+              className="libv2-btn libv2-btn-ghost libv2-btn-xs ml-auto"
+              onClick={() => setSelection(null)}
+            >
+              Cancel
+            </button>
+          </fieldset>
+        )
+      ) : (
+        <fieldset
+          aria-label="Selection actions"
+          className="z-10 flex items-center gap-2 rounded-md border bg-card p-2 max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))]"
+        >
+          <span aria-live="polite">{picked.length} selected</span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!picked.length || archive.isPending}
+            onClick={() =>
+              archive.mutate(picked, {
+                onSuccess: (failed) =>
+                  setSelection(
+                    failed.length
+                      ? new Map(failed.map((a) => [a.id, a]))
+                      : null,
+                  ),
+              })
+            }
+          >
+            Archive
           </Button>
-        ) : null)}
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={!picked.length || archive.isPending}
+            onClick={() => setTargets(picked)}
+          >
+            Delete
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setSelection(null)}>
+            Cancel
+          </Button>
+        </fieldset>
+      )
+    ) : !controlled ? (
+      <Button
+        className="self-end"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          anchor.current = null;
+          setSelection(new Map());
+        }}
+      >
+        Select
+      </Button>
+    ) : null);
+
+  return (
+    <>
+      {selectionSlot ? createPortal(selectionBar, selectionSlot) : selectionBar}
       {items.length > 0 &&
         (heading && !n ? (
           <div className="flex flex-col gap-[var(--oa-space-2)]">

@@ -121,6 +121,11 @@ import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
 import { useShellHeaderRecovery } from "./shellHeader";
 import { useNavigationShortcuts } from "./shortcuts";
+import {
+  StickySlots,
+  StickyTopBarProvider,
+  useStickyTopBarShell,
+} from "./stickyTopBar";
 import { Toaster, toast } from "./toast";
 import { UpdateBanner } from "./UpdateBanner";
 import { UpdateChip, UpdateDot } from "./UpdateChip";
@@ -360,6 +365,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mobileCreateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const headerRef = useRef<HTMLElement>(null);
+  const sticky = useStickyTopBarShell(headerRef);
   const recoverShellHeader = useShellHeaderRecovery(headerRef);
   const prevMobileCreateOpen = useRef(mobileCreateOpen);
   const prevOpenMobile = useRef(openMobile);
@@ -434,7 +440,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   }, []);
 
   return (
-    <>
+    <StickyTopBarProvider value={sticky.context}>
       <ContentScrollReset path={path} />
       <a
         href="#oa-main"
@@ -465,10 +471,17 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       <div className="oa-shell relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
         <header
           ref={headerRef}
+          data-sticky={sticky.enabled ? sticky.mode : undefined}
           className="oa-shell-header sticky top-0 z-[5] flex flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]"
         >
           <MenuTrigger me={me} hasDeparted={hasDeparted} />
-          <TopBar me={me} />
+          {sticky.enabled && (
+            <StickySlots
+              setSlot={sticky.setSlot}
+              setSelectionSlot={sticky.setSelectionSlot}
+            />
+          )}
+          <TopBar me={me} sticky={sticky} />
         </header>
         {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
         from 768px, where it scrolls: an absolute .sr-only inside sits in
@@ -551,7 +564,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
           )}
         </>
       )}
-    </>
+    </StickyTopBarProvider>
   );
 }
 
@@ -1128,16 +1141,37 @@ function Sidebar({
   );
 }
 
-function TopBar({ me }: { me: Me | null }) {
+function TopBar({
+  me,
+  sticky,
+}: {
+  me: Me | null;
+  sticky: ReturnType<typeof useStickyTopBarShell>;
+}) {
   const signOut = useSignOut();
   if (!me) return null;
   return (
     <>
-      <SearchBox />
+      {sticky.enabled ? (
+        // #4812: stays mounted, so the box keeps its text and scope.
+        <div
+          className="oa-sticky-search"
+          style={
+            sticky.mode === "bar" || sticky.mode === "selecting"
+              ? { display: "none" }
+              : undefined
+          }
+          {...sticky.searchProps}
+        >
+          <SearchBox />
+        </div>
+      ) : (
+        <SearchBox />
+      )}
       <div
         style={{
           marginLeft: "auto",
-          display: "flex",
+          display: sticky.mode === "selecting" ? "none" : "flex",
           gap: 8,
           alignItems: "center",
         }}

@@ -52,6 +52,7 @@ describe("runtime flag registry (#3947)", () => {
       "viewer.permission_requests",
       "app.command_palette",
       "dashboard.auto_reload",
+      "dashboard.sticky_top_bar",
       "billing.referral_invites",
       "billing.grandfathered_pricing",
       "folders.project_links",
