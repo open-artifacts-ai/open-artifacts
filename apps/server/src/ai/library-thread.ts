@@ -28,7 +28,7 @@ import {
   type RequestCaller,
 } from "../page-reads/index.js";
 import { getSummary } from "../services/artifacts.js";
-import { busOn } from "../services/bus.js";
+import { assistantSendStates, busOn } from "../services/bus.js";
 import { docsCreationEnabled } from "../services/docs-available.js";
 import * as db from "../services/library-thread.js";
 import { search } from "../services/search.js";
@@ -250,6 +250,8 @@ function saveTitleOf(prompt: string | null | undefined): string {
   return line.length <= 80 ? line : `${line.slice(0, 77).trim()}...`;
 }
 
+const TERMINAL_SEND_STATES = new Set(["delivered", "refused", "expired"]);
+
 export async function readLibraryThread(
   who: Who & { before?: number },
 ): Promise<LibraryThread> {
@@ -264,6 +266,56 @@ export async function readLibraryThread(
   ]);
   const hasEarlier = found.length > PAGE_SIZE;
   const rows = hasEarlier ? found.slice(1) : found;
+  const loadedSeqs = new Set(rows.map((r) => r.seq));
+  const now = Date.now();
+  // Prioritize newest unresolved sends first; assistantSendStates reconciles
+  // every chunk of 50 so older rows can never starve newer sends (#6024).
+  const unresolvedRows = sent
+    .filter(
+      (s) =>
+        s.answered_at === null &&
+        !TERMINAL_SEND_STATES.has(s.state) &&
+        (loadedSeqs.has(s.message_seq) || now - s.created_at < 60 * 60_000),
+    )
+    .sort(
+      (a, b) => b.created_at - a.created_at || b.message_seq - a.message_seq,
+    );
+  const unresolvedSet = new Set(unresolvedRows.map((s) => s.chain_id));
+  const liveResult =
+    unresolvedRows.length > 0
+      ? await assistantSendStates(
+          env,
+          user.id,
+          unresolvedRows.map((s) => ({ chainId: s.chain_id, agent: s.agent })),
+        )
+      : null;
+  const effectiveState = new Map<string, string>();
+  const persistTerminal: Promise<void>[] = [];
+  for (const s of sent) {
+    let resolved: string;
+    if (s.answered_at !== null) {
+      resolved = "delivered";
+    } else if (unresolvedSet.has(s.chain_id) && liveResult !== null) {
+      if (liveResult.kind === "offline") {
+        // Member has zero active non-revoked machines: accurately offline.
+        resolved = "queued";
+      } else {
+        const verified = liveResult.states[s.chain_id];
+        // Never fall back to an unverified stale "queued" away claim when a
+        // hub read failed, timed out, or omitted the send.
+        resolved = verified ?? (s.state === "queued" ? "pending" : s.state);
+      }
+    } else {
+      resolved = s.state;
+    }
+    effectiveState.set(s.chain_id, resolved);
+    if (TERMINAL_SEND_STATES.has(resolved) && resolved !== s.state) {
+      persistTerminal.push(
+        db.updateSendState(env, user.id, s.chain_id, resolved).catch(() => {}),
+      );
+    }
+  }
+  if (persistTerminal.length > 0) await Promise.all(persistTerminal);
   const parsed = rows.map((r) => ({ row: r, meta: db.metaOf(r) }));
   const bySeq = new Map(rows.map((r) => [r.seq, r]));
   // Fetch correlated prompts outside the loaded window so saveTitle, searchTerm, and
@@ -291,7 +343,10 @@ export async function readLibraryThread(
   for (const { row: r, meta } of parsed) {
     const to = sent
       .filter((s) => s.message_seq === r.seq)
-      .map((s) => ({ name: s.agent, state: s.state }));
+      .map((s) => ({
+        name: s.agent,
+        state: effectiveState.get(s.chain_id) ?? s.state,
+      }));
     const saveable = Boolean(meta.pageId && docs);
     const asked =
       typeof meta.replyTo === "number" ? bySeq.get(meta.replyTo) : undefined;
@@ -367,7 +422,11 @@ export async function readLibraryThread(
         )
       : [],
     pending: sent
-      .filter((s) => !s.answered_at && Date.now() - s.created_at < 60 * 60_000)
+      .filter((s) => {
+        if (s.answered_at || now - s.created_at >= 60 * 60_000) return false;
+        const st = effectiveState.get(s.chain_id) ?? s.state;
+        return st !== "refused" && st !== "expired";
+      })
       .map((s) => ({
         agent: s.agent,
         sentAt: new Date(s.created_at).toISOString(),

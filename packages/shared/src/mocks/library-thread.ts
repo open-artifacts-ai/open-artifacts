@@ -181,7 +181,7 @@ export function libraryThreadMock(
     sent: () => {
       history();
       const q = ask(askDesign, {
-        sentTo: [{ name: "Design", state: "pending" }],
+        sentTo: [{ name: "Design", state: "queued" }],
       });
       say("Sent to Design. Their reply will show here.", { replyTo: q.seq });
       pending = [{ agent: "Design", sentAt: at(1) }];
