@@ -1277,3 +1277,180 @@ describe("Settings Erase row (#5948)", () => {
     },
   );
 });
+
+describe("LibraryThreadAssistant failed-send scroll (#5999)", () => {
+  const tallThread = (): LibraryThread => ({
+    status: "answered",
+    entries: Array.from({ length: 12 }, (_, idx) => {
+      const seq = idx + 1;
+      const isUser = seq % 2 === 1;
+      return {
+        id: `tallEntry${String(seq).padStart(7, "0")}`,
+        seq,
+        role: isUser ? ("user" as const) : ("assistant" as const),
+        body: isUser
+          ? `Question ${Math.ceil(seq / 2)}`
+          : `Answer ${Math.ceil(seq / 2)}`,
+        ...(isUser ? { status: "answered" as const } : { replyTo: seq - 1 }),
+        createdAt: nowIso(),
+      };
+    }),
+    hasEarlier: false,
+    summarized: false,
+    draft: null,
+    steps: [],
+    pending: [],
+    unread: false,
+    empty: false,
+  });
+
+  it.each([
+    ["self-hosted", false],
+    ["hosted", true],
+  ] as const)(
+    "scrolls the failed Retry row into view when a send fails after typing a new message, and preserves manual scroll-up (%s)",
+    async (_label, hosted) => {
+      const firstGate = deferred();
+      const retryGate = deferred();
+      let posts = 0;
+      server.use(
+        http.get("*/api/v1/assistant/thread", () =>
+          HttpResponse.json(tallThread()),
+        ),
+        http.post("*/api/v1/assistant/thread/messages", async () => {
+          posts += 1;
+          await (posts === 1 ? firstGate.promise : retryGate.promise);
+          return new HttpResponse(null, { status: 503 });
+        }),
+      );
+
+      renderPanel({ hosted, threadFlag: true });
+      const panel = within(screen.getByRole("dialog"));
+      await panel.findByText("Answer 6");
+
+      const trail = document.querySelector(".oa-lib-trail") as HTMLDivElement;
+      expect(trail).toBeTruthy();
+      let height = 1200;
+      Object.defineProperty(trail, "scrollHeight", {
+        configurable: true,
+        get: () => height,
+      });
+
+      const scrolledRows: HTMLElement[] = [];
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = function (
+        this: HTMLElement,
+        arg?: boolean | ScrollIntoViewOptions,
+      ) {
+        if (
+          this.classList.contains("oa-lib-result") &&
+          typeof arg === "object" &&
+          arg?.block === "nearest"
+        ) {
+          scrolledRows.push(this);
+        }
+      };
+
+      try {
+        const input = panel.getByLabelText(
+          "Message @Assistant",
+        ) as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "First question" } });
+        fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+        await waitFor(() => expect(posts).toBe(1));
+
+        // User types a new message while first send is in flight, and failure grows trail height.
+        fireEvent.change(input, { target: { value: "Second draft" } });
+        trail.scrollTop = 700;
+        height = 1280;
+
+        firstGate.resolve();
+        const alert = await panel.findByRole("alert");
+        expect(alert.textContent).toContain("Couldn’t send");
+        expect(trail.scrollTop).toBe(1280);
+        expect(scrolledRows).toContain(alert);
+
+        // Manual scroll-up stays put while reading earlier messages and editing the composer.
+        trail.scrollTop = 40;
+        fireEvent.change(input, { target: { value: "Edited second draft" } });
+        expect(trail.scrollTop).toBe(40);
+
+        // Clicking Retry and failing again (even if scrolled up in the meantime) scrolls the new row into view.
+        fireEvent.click(panel.getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(posts).toBe(2));
+        trail.scrollTop = 0;
+        height = 1320;
+        retryGate.resolve();
+        const retryAlert = await panel.findByRole("alert");
+        expect(trail.scrollTop).toBe(1320);
+        expect(scrolledRows[scrolledRows.length - 1]).toBe(retryAlert);
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    },
+  );
+
+  it("scrolls an earlier failed outgoing row into view via scrollIntoView when another outgoing message sits below it", async () => {
+    const firstGate = deferred();
+    const secondGate = deferred();
+    let posts = 0;
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(tallThread()),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", async () => {
+        posts += 1;
+        await (posts === 1 ? firstGate.promise : secondGate.promise);
+        return new HttpResponse(null, { status: 503 });
+      }),
+    );
+
+    renderPanel({ threadFlag: true });
+    const panel = within(screen.getByRole("dialog"));
+    await panel.findByText("Answer 6");
+
+    const trail = document.querySelector(".oa-lib-trail") as HTMLDivElement;
+    Object.defineProperty(trail, "scrollHeight", {
+      configurable: true,
+      get: () => 1500,
+    });
+
+    const scrolledRows: HTMLElement[] = [];
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (
+      this: HTMLElement,
+      arg?: boolean | ScrollIntoViewOptions,
+    ) {
+      if (
+        this.classList.contains("oa-lib-result") &&
+        typeof arg === "object" &&
+        arg?.block === "nearest"
+      ) {
+        scrolledRows.push(this);
+      }
+    };
+
+    try {
+      const input = panel.getByLabelText("Message @Assistant");
+      fireEvent.change(input, { target: { value: "First in-flight" } });
+      fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+      await waitFor(() => expect(posts).toBe(1));
+
+      fireEvent.change(input, { target: { value: "Second in-flight" } });
+      fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+      await waitFor(() => expect(posts).toBe(2));
+
+      // Keep composer non-empty so first failure renders its inline Retry row above Second in-flight.
+      fireEvent.change(input, { target: { value: "Third draft" } });
+      trail.scrollTop = 900;
+      firstGate.resolve();
+      const alert = await panel.findByRole("alert");
+      expect(scrolledRows).toContain(alert);
+      // Because Second in-flight sits below the failed row, we do not blindly scroll past it to 1500.
+      expect(trail.scrollTop).toBe(900);
+    } finally {
+      secondGate.resolve();
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+});

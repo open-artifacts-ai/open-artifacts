@@ -819,3 +819,211 @@ test("selecting a page in Library shows a removable page chip and sends context.
     context: { pageIds: payloads[0]?.context?.pageIds },
   });
 });
+
+// #5999: failed send scrolls the "Couldn’t send" row (Retry + Dismiss) fully into view,
+// at 1280px and 390px, in light & dark, self-hosted & hosted, including tall conversations.
+async function expectRowFullyInTrailAndViewport(
+  panel: ReturnType<Page["locator"]>,
+) {
+  const alertRow = panel
+    .locator(".oa-lib-trail .oa-lib-result[role='alert']")
+    .last();
+  const retryBtn = alertRow.getByRole("button", { name: "Retry" });
+  const dismissBtn = alertRow.getByRole("button", { name: "Dismiss" });
+  await expect(alertRow).toBeVisible();
+  await expect(alertRow).toContainText("Couldn’t send");
+  await expect(alertRow).toBeInViewport({ ratio: 1 });
+  await expect(retryBtn).toBeInViewport({ ratio: 1 });
+  await expect(dismissBtn).toBeInViewport({ ratio: 1 });
+
+  const geom = await panel.evaluate((el) => {
+    const trail = el.querySelector(".oa-lib-trail");
+    const rows = el.querySelectorAll(
+      ".oa-lib-trail .oa-lib-result[role='alert']",
+    );
+    const row = rows[rows.length - 1];
+    if (!trail || !row) return null;
+    const tRect = trail.getBoundingClientRect();
+    const rRect = row.getBoundingClientRect();
+    const retry = Array.from(row.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Retry",
+    );
+    const retryRect = retry?.getBoundingClientRect();
+    return {
+      trailScrollable: trail.scrollHeight > trail.clientHeight,
+      rowTopOk: rRect.top >= tRect.top - 0.5,
+      rowBottomOk: rRect.bottom <= tRect.bottom + 0.5,
+      rowRightOk: rRect.right <= tRect.right + 0.5,
+      retryTopOk: retryRect ? retryRect.top >= tRect.top - 0.5 : false,
+      retryBottomOk: retryRect ? retryRect.bottom <= tRect.bottom + 0.5 : false,
+      hiddenPx: Math.max(0, rRect.bottom - tRect.bottom),
+    };
+  });
+  expect(geom).not.toBeNull();
+  expect(geom?.trailScrollable).toBe(true);
+  expect(geom?.rowTopOk).toBe(true);
+  expect(geom?.rowBottomOk).toBe(true);
+  expect(geom?.rowRightOk).toBe(true);
+  expect(geom?.retryTopOk).toBe(true);
+  expect(geom?.retryBottomOk).toBe(true);
+}
+
+for (const [install, q] of INSTALLS) {
+  for (const [label, viewport] of [
+    ["desktop-1280", { width: 1280, height: 800 }],
+    ["mobile-390", { width: 390, height: 844 }],
+  ] as const) {
+    for (const scheme of ["light", "dark"] as const) {
+      test(`failed send scrolls Retry row fully into view in tall thread (${install}, ${label}, ${scheme})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.addInitScript(() => {
+          const orig = window.fetch.bind(window);
+          const now = Date.now();
+          const entries = Array.from({ length: 16 }, (_, idx) => {
+            const seq = idx + 1;
+            const isUser = seq % 2 === 1;
+            const turn = Math.ceil(seq / 2);
+            return {
+              id: `tallEntry${String(seq).padStart(7, "0")}`,
+              seq,
+              role: isUser ? "user" : "assistant",
+              body: isUser
+                ? `Launch question ${turn}: what changed in milestone ${turn}?`
+                : `Milestone ${turn} wrapped on schedule. Sign-in latency dropped, docs shipped, and the review notes are linked in Launch.`,
+              ...(isUser
+                ? { status: "answered" }
+                : { replyTo: seq - 1, saveable: seq === 16 }),
+              createdAt: new Date(now - (20 - seq) * 60_000).toISOString(),
+            };
+          });
+          const resolvers: Array<() => void> = [];
+          let postCount = 0;
+          const w = window as unknown as {
+            __postCount5999: () => number;
+            __releaseNext5999: () => void;
+          };
+          w.__postCount5999 = () => postCount;
+          w.__releaseNext5999 = () => {
+            const next = resolvers.shift();
+            if (next) next();
+          };
+          window.fetch = async (input, init) => {
+            const url =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.href
+                  : input.url;
+            const method = (
+              init?.method ?? (input instanceof Request ? input.method : "GET")
+            ).toUpperCase();
+            if (
+              url.includes("/api/v1/assistant/thread") &&
+              !url.includes("/thread/") &&
+              method === "GET"
+            ) {
+              return new Response(
+                JSON.stringify({
+                  status: "answered",
+                  entries,
+                  hasEarlier: false,
+                  summarized: false,
+                  draft: null,
+                  steps: [],
+                  pending: [],
+                  unread: false,
+                  empty: false,
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                },
+              );
+            }
+            if (
+              url.includes("/api/v1/assistant/thread/messages") &&
+              method === "POST"
+            ) {
+              postCount += 1;
+              await new Promise<void>((resolve) => {
+                resolvers.push(resolve);
+              });
+              return new Response(null, { status: 503 });
+            }
+            return orig(input, init);
+          };
+        });
+
+        await openPanel(page, `/?${FLAG_ON}${q}`);
+        const panel = dialog(page);
+        await expect(
+          panel.getByText("Milestone 8 wrapped on schedule.", { exact: false }),
+        ).toBeVisible();
+
+        const trail = panel.locator(".oa-lib-trail");
+        const isTall = await trail.evaluate(
+          (el) => el.scrollHeight > el.clientHeight + 100,
+        );
+        expect(isTall).toBe(true);
+
+        // 1. At the bottom of a tall conversation: send, type a follow-up, let first send fail.
+        const input = panel.getByLabel("Message @Assistant");
+        await input.fill("Compare launch notes for Q4");
+        await panel.getByRole("button", { name: /^Send/ }).click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as { __postCount5999: () => number }
+              ).__postCount5999(),
+            ),
+          )
+          .toBe(1);
+        await input.fill("Draft a summary for Monday");
+
+        await page.evaluate(() =>
+          (
+            window as unknown as { __releaseNext5999: () => void }
+          ).__releaseNext5999(),
+        );
+        await expectRowFullyInTrailAndViewport(panel);
+        await expect(input).toHaveValue("Draft a summary for Monday");
+
+        // 2. Manual scroll-up stays put while reading older messages and editing composer.
+        await trail.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        await input.fill("Draft a shorter summary for Monday");
+        const stayedAtTop = await trail.evaluate((el) => el.scrollTop);
+        expect(stayedAtTop).toBe(0);
+
+        // 3. Clicking Retry while scrolled up (scroll back to Retry, click, scroll up, fail again)
+        // reliably brings the new failed row back into view.
+        const retryBtn = panel.getByRole("button", { name: "Retry" });
+        await retryBtn.scrollIntoViewIfNeeded();
+        await retryBtn.click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as { __postCount5999: () => number }
+              ).__postCount5999(),
+            ),
+          )
+          .toBe(2);
+        await trail.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        await page.evaluate(() =>
+          (
+            window as unknown as { __releaseNext5999: () => void }
+          ).__releaseNext5999(),
+        );
+        await expectRowFullyInTrailAndViewport(panel);
+      });
+    }
+  }
+}

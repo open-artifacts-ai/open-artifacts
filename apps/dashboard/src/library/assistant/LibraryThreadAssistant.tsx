@@ -231,6 +231,7 @@ export function LibraryThreadAssistant({
   const [discarding, setDiscarding] = useState(false);
   const [creating, setCreating] = useState<LibraryDraftFormat | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [failedNotice, setFailedNotice] = useState<number | null>(null);
   const [retained, setRetained] = useState<LibraryThreadEntry[]>([]);
   const [noEarlier, setNoEarlier] = useState(false);
   const [answer, setAnswer] = useState<Extract<
@@ -391,6 +392,7 @@ export function LibraryThreadAssistant({
         setOutgoing((o) =>
           o.map((m) => (m.key === key ? { ...m, failed: message } : m)),
         );
+        setFailedNotice(key);
       }
     } finally {
       spent();
@@ -559,12 +561,15 @@ export function LibraryThreadAssistant({
   };
 
   const trail = useRef<HTMLDivElement>(null);
+  const failedRows = useRef(new Map<number, HTMLDivElement>());
   const redraftActs = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
   const keyboard = useKeyboardRoom(open, trail, prompt);
   const newest = thread?.entries.at(-1)?.seq;
+  const newestStatus = thread?.entries.at(-1)?.status;
+  const newestOutgoing = outgoing.at(-1)?.key;
   // The portal mounts the trail a commit after `open`.
   const [trailShown, setTrailShown] = useState(false);
   const setTrail = useCallback((el: HTMLDivElement | null) => {
@@ -580,14 +585,29 @@ export function LibraryThreadAssistant({
     trailShown,
     who.audience,
     newest,
+    newestStatus,
     thread?.status,
     thread?.steps.length,
     thread?.draft?.revision,
     outgoing.length,
+    newestOutgoing,
     answer,
     picked,
     failure,
   ]);
+  // #5999: marking an outgoing message failed does not change outgoing.length;
+  // scroll its alert row (with Retry and Dismiss) cleanly into view once.
+  useLayoutEffect(() => {
+    if (failedNotice === null) return;
+    const el = trail.current;
+    const row = failedRows.current.get(failedNotice);
+    if (row) {
+      if (el && el.lastElementChild === row) el.scrollTop = el.scrollHeight;
+      row.scrollIntoView?.({ block: "nearest" });
+    } else if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [failedNotice]);
 
   // Opening the panel reads the conversation. The dot goes at once.
   const unread = !!thread?.unread;
@@ -1259,7 +1279,14 @@ export function LibraryThreadAssistant({
                   </div>
                 )}
                 {m.failed && (
-                  <div className="oa-lib-result" role="alert">
+                  <div
+                    className="oa-lib-result"
+                    role="alert"
+                    ref={(el) => {
+                      if (el) failedRows.current.set(m.key, el);
+                      else failedRows.current.delete(m.key);
+                    }}
+                  >
                     <CircleAlert aria-hidden="true" />
                     <span>{m.failed}</span>
                     <button
