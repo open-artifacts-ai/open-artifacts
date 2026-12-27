@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.684.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.684.1...v0.684.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **ai,library:** route outbound [@mentions](https://github.com/mentions) of named agents from Library composer ([#6043](https://github.com/open-artifacts-ai/open-artifacts/issues/6043)) ([#6044](https://github.com/open-artifacts-ai/open-artifacts/issues/6044)) ([e2df849](https://github.com/open-artifacts-ai/open-artifacts/commit/e2df8497ec7a0514ae02765ee011770c8271632d))
+
 ## [0.684.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.684.0...v0.684.1) (2026-12-27)
 
 
