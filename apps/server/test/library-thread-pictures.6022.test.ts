@@ -910,6 +910,142 @@ describe.each([
           .first<{ n: number }>()
       )?.n,
     ).toBe(0);
+
+    // (e) ABA race during drainDeleting (thread DELETE + member erase):
+    // Pause erase AFTER FILES.delete(key) succeeds and BEFORE drainDeleting's SQL DELETE;
+    // run late FILES.put whose compensating FILES.delete fails transiently (inserting a replacement
+    // 'deleting' tombstone with a newer claim_token); resume older drainDeleting -> replacement
+    // tombstone MUST survive (left === 1), erase returns 409 erase_in_progress, and sweepLibraryPictures
+    // deletes both the R2 object and tombstone row.
+    for (const eraseKind of ["thread", "member"] as const) {
+      const target = await person();
+      const abaReserved = await json<CommentPictureReserved>(
+        await call(e, target, R.assistantThreadPictures, "POST", {
+          type: "image/png",
+          bytes: bytes.length,
+        }),
+        201,
+      );
+      const abaKey =
+        (
+          await env.DB.prepare(
+            "select r2_key from assistant_thread_pictures where id = ?",
+          )
+            .bind(abaReserved.pictureId)
+            .first<{ r2_key: string }>()
+        )?.r2_key ?? "";
+      expect(abaKey).not.toBe("");
+
+      let putEntered!: () => void;
+      const putAtR2 = new Promise<void>((r) => {
+        putEntered = r;
+      });
+      let resumePut!: () => void;
+      const putGate = new Promise<void>((r) => {
+        resumePut = r;
+      });
+
+      let compensateFailed = false;
+      const latePutFiles = {
+        get: env.FILES.get.bind(env.FILES),
+        put: async (
+          key: string,
+          value: Parameters<R2Bucket["put"]>[1],
+          options?: Parameters<R2Bucket["put"]>[2],
+        ) => {
+          if (key === abaKey) {
+            putEntered();
+            await putGate;
+          }
+          return env.FILES.put(key, value, options);
+        },
+        delete: async (keys: string | string[]) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          if (list.includes(abaKey) && !compensateFailed) {
+            compensateFailed = true;
+            throw new Error("transient compensating R2 delete failure");
+          }
+          return env.FILES.delete(keys);
+        },
+      } as unknown as R2Bucket;
+
+      // Start late PUT and pause it right before env.FILES.put (after auth + uploading transition)
+      const latePutPromise = putSigned(
+        envWith(captureModel().AI, ON, { FILES: latePutFiles }),
+        target,
+        abaReserved.url,
+        bytes,
+      );
+      await putAtR2;
+
+      if (eraseKind === "member") {
+        expect(
+          (await call(e, owner, R.member(target.userId), "DELETE")).ok,
+        ).toBe(true);
+      }
+
+      // Wrap erase's FILES.delete so right AFTER FILES.delete(abaKey) succeeds (and BEFORE
+      // drainDeleting runs its SQL DELETE), we resume latePutPromise and wait for it to finish
+      // writing to R2 and inserting the replacement 'deleting' tombstone.
+      let abaInjected = false;
+      const abaEraseFiles = {
+        get: env.FILES.get.bind(env.FILES),
+        put: env.FILES.put.bind(env.FILES),
+        delete: async (keys: string | string[]) => {
+          const out = await env.FILES.delete(keys);
+          const list = Array.isArray(keys) ? keys : [keys];
+          if (list.includes(abaKey) && !abaInjected) {
+            abaInjected = true;
+            resumePut();
+            const lateRes = await latePutPromise;
+            expect(lateRes.status).toBe(404);
+          }
+          return out;
+        },
+      } as unknown as R2Bucket;
+
+      const abaEraseEnv = envWith(captureModel().AI, ON, {
+        FILES: abaEraseFiles,
+      });
+      const abaEraseRes =
+        eraseKind === "thread"
+          ? await call(abaEraseEnv, target, R.assistantThread, "DELETE")
+          : await call(
+              abaEraseEnv,
+              owner,
+              R.memberErase(target.userId),
+              "POST",
+              {},
+            );
+      expect(abaInjected).toBe(true);
+      expect(compensateFailed).toBe(true);
+      expect(abaEraseRes.status).toBe(409);
+      const abaErr = (await abaEraseRes.json()) as {
+        error: { code: string };
+      };
+      expect(abaErr.error.code).toBe("erase_in_progress");
+
+      // Replacement tombstone survived older drainDeleting (left === 1) and R2 bytes are still tracked
+      const leftAfterAba = await env.DB.prepare(
+        "select count(*) as n from assistant_thread_pictures where id = ? and status = 'deleting'",
+      )
+        .bind(abaReserved.pictureId)
+        .first<{ n: number }>();
+      expect(leftAfterAba?.n).toBe(1);
+      expect(await env.FILES.get(abaKey)).not.toBeNull();
+
+      // Sweep cleans up both the replacement R2 object and tombstone row
+      expect(await sweepLibraryPictures(e, Date.now())).toBeGreaterThanOrEqual(
+        1,
+      );
+      expect(await env.FILES.get(abaKey)).toBeNull();
+      const leftAfterSweep = await env.DB.prepare(
+        "select count(*) as n from assistant_thread_pictures where id = ?",
+      )
+        .bind(abaReserved.pictureId)
+        .first<{ n: number }>();
+      expect(leftAfterSweep?.n).toBe(0);
+    }
   });
 
   it("cron sweep never destroys an accepted or actively claimed aged attachment (Blocker #2)", async () => {

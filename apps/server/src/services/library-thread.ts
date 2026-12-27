@@ -1,6 +1,7 @@
 // #5948: the rows of the lasting Library conversation. Every statement is
 // scoped by user_id, and every write a running turn makes is guarded by its
 // run id, so Stop and Erase leave nothing for a late turn to write into.
+import { newId } from "@oa/shared";
 import type { Env } from "../env.js";
 
 /** A run with no result after this long is over (the object was lost). */
@@ -380,17 +381,18 @@ export async function expireStaleRun(env: Env, userId: string) {
 }
 
 export async function eraseThread(env: Env, userId: string) {
-  // Atomically drop thread rows/links and tombstone pictures to 'deleting'.
+  // Atomically drop thread rows/links and tombstone pictures to 'deleting' with a fresh token.
   // Never delete assistant_thread_pictures rows here before R2 deletion succeeds.
+  const token = `del:${newId()}`;
   await env.DB.batch([
     env.DB.prepare(
       "delete from assistant_thread_message_pictures where user_id = ?",
     ).bind(userId),
     env.DB.prepare(
       `update assistant_thread_pictures
-          set status = 'deleting', entry_id = null, claim_token = null, claimed_at = null
-        where user_id = ? and status <> 'deleting'`,
-    ).bind(userId),
+          set status = 'deleting', entry_id = null, claim_token = ?2, claimed_at = null
+        where user_id = ?1 and status <> 'deleting'`,
+    ).bind(userId, token),
     env.DB.prepare("delete from assistant_thread_sends where user_id = ?").bind(
       userId,
     ),

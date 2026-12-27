@@ -260,13 +260,14 @@ export async function putLibraryPicture(
     try {
       await env.FILES.delete(row.r2_key);
     } catch {
-      // Persist a durable 'deleting' tombstone so sweepLibraryPictures retries the R2 delete.
+      // Persist a durable 'deleting' tombstone with a fresh generation token so an older
+      // in-flight drainDeleting cannot ABA-delete this replacement tombstone.
       // users(id) is retained even after eraseMember (scrubbed, not deleted), so the FK holds.
       await stmt(
         env.DB,
         `insert or replace into assistant_thread_pictures
            (id, user_id, type, r2_key, bytes, w, h, expected_sha256, alt, status, claim_token, claimed_at, entry_id, position, created_at, received_at)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, null, null, 'deleting', null, null, null, 0, ?8, 0)`,
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, null, null, 'deleting', ?8, null, null, 0, ?9, 0)`,
       )
         .bind(
           row.id,
@@ -276,6 +277,7 @@ export async function putLibraryPicture(
           storedMeta.bytes,
           storedMeta.w,
           storedMeta.h,
+          `del:${newId()}`,
           now,
         )
         .run();
@@ -514,48 +516,47 @@ async function drainDeleting(
     const { results } = userId
       ? await stmt(
           env.DB,
-          `select id, r2_key from assistant_thread_pictures
+          `select id, r2_key, claim_token from assistant_thread_pictures
             where user_id = ?1 and status = 'deleting'
             order by rowid limit ?2`,
         )
           .bind(userId, DRAIN_BATCH_SIZE)
-          .all<{ id: string; r2_key: string }>()
+          .all<{ id: string; r2_key: string; claim_token: string | null }>()
       : await stmt(
           env.DB,
-          `select id, r2_key from assistant_thread_pictures
+          `select id, r2_key, claim_token from assistant_thread_pictures
             where status = 'deleting'
             order by rowid limit ?1`,
         )
           .bind(DRAIN_BATCH_SIZE)
-          .all<{ id: string; r2_key: string }>();
+          .all<{ id: string; r2_key: string; claim_token: string | null }>();
     if (results.length === 0) break;
     const outcomes = await Promise.allSettled(
       results.map(async (r) => {
         await env.FILES.delete(r.r2_key);
-        return r.id;
+        return { id: r.id, claim_token: r.claim_token };
       }),
     );
-    const succeededIds: string[] = [];
+    const succeeded: { id: string; claim_token: string | null }[] = [];
     for (const o of outcomes) {
-      if (o.status === "fulfilled") succeededIds.push(o.value);
+      if (o.status === "fulfilled") succeeded.push(o.value);
     }
-    if (succeededIds.length > 0) {
-      await stmt(
-        env.DB,
-        `delete from assistant_thread_pictures
-          where status = 'deleting'
-            and id in (select value from json_each(?1))`,
-      )
-        .bind(JSON.stringify(succeededIds))
-        .run();
-      deleted += succeededIds.length;
+    let removed = 0;
+    if (succeeded.length > 0) {
+      const out = await env.DB.batch(
+        succeeded.map((r) =>
+          stmt(
+            env.DB,
+            `delete from assistant_thread_pictures
+              where id = ?1 and status = 'deleting' and claim_token is ?2`,
+          ).bind(r.id, r.claim_token),
+        ),
+      );
+      removed = out.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
+      deleted += removed;
     }
-    // Stop looping if any delete failed in this batch (avoid hot-looping on a failing R2 object).
-    if (
-      succeededIds.length < results.length ||
-      results.length < DRAIN_BATCH_SIZE
-    )
-      break;
+    // Stop looping if any delete failed or a newer tombstone replaced a row mid-drain.
+    if (removed < results.length || results.length < DRAIN_BATCH_SIZE) break;
   }
   const left = userId
     ? await stmt(
@@ -581,6 +582,7 @@ export async function deleteLibraryThreadPictures(
   env: Env,
   userId: string,
 ): Promise<{ deleted: number; remaining: number }> {
+  const token = `del:${newId()}`;
   await env.DB.batch([
     stmt(
       env.DB,
@@ -589,9 +591,9 @@ export async function deleteLibraryThreadPictures(
     stmt(
       env.DB,
       `update assistant_thread_pictures
-          set status = 'deleting', entry_id = null, claim_token = null, claimed_at = null
+          set status = 'deleting', entry_id = null, claim_token = ?2, claimed_at = null
         where user_id = ?1 and status <> 'deleting'`,
-    ).bind(userId),
+    ).bind(userId, token),
   ]);
   return drainDeleting(env, userId);
 }
@@ -605,14 +607,15 @@ export async function sweepLibraryPictures(
   env: Env,
   now: number,
 ): Promise<number> {
+  const token = `del:${newId()}`;
   await stmt(
     env.DB,
     `update assistant_thread_pictures
-        set status = 'deleting', entry_id = null, claim_token = null, claimed_at = null
+        set status = 'deleting', entry_id = null, claim_token = ?3, claimed_at = null
       where (status in ('pending', 'uploading', 'received') and created_at <= ?1)
          or (status = 'claiming' and coalesce(claimed_at, created_at) <= ?2)`,
   )
-    .bind(now - COMMENT_PICTURE_PENDING_TTL_MS, now - CLAIM_STALE_MS)
+    .bind(now - COMMENT_PICTURE_PENDING_TTL_MS, now - CLAIM_STALE_MS, token)
     .run();
   const { deleted } = await drainDeleting(env);
   return deleted;
