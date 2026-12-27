@@ -490,6 +490,7 @@ export async function codeEligibility(
   env: Env,
   cfg: AuthConfig,
   rawEmail: string,
+  opts?: { readOnly?: boolean },
 ): Promise<CodeEligibility> {
   const email = normalizeEmail(rawEmail);
   if (!email) return { kind: "none", why: "bad_address" };
@@ -505,7 +506,7 @@ export async function codeEligibility(
   // The owner's switch (#2590): off ends share-made guests' logins by code too.
   if (
     rule.kind === "guest" &&
-    (await outsiderLoginOff(env, rule.userId, email))
+    (await outsiderLoginOff(env, rule.userId, email, opts))
   )
     return { kind: "none", why: "outsider_off" };
   return rule;
@@ -1115,6 +1116,7 @@ export async function admitGatewayIdentity(
   ident: GatewayIdentity,
   user: { id: string },
   now = Date.now(),
+  opts?: { readOnly?: boolean },
 ): Promise<GatewayAdmit> {
   const refuse = (word: string): GatewayAdmit => ({
     ok: false,
@@ -1147,7 +1149,7 @@ export async function admitGatewayIdentity(
         return refuse("needs_code");
     }
   } else {
-    const code = await codeEligibility(env, cfg, ident.email);
+    const code = await codeEligibility(env, cfg, ident.email, opts);
     if (code.kind === "none") return refuse(code.why);
   }
   if (inviteLapsed(row, now)) return refuse("invite_expired");

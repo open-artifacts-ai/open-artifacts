@@ -27,7 +27,13 @@ import {
 } from "./mcp/analytics.js";
 import { desktopProofKey, rejectedSetup } from "./mcp/desktop-connection.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
-import { isGatewayCall, serveGatewayMcp } from "./mcp/gateway-entry.js";
+import {
+  GATEWAY_ADMIT_CHECK_PATH,
+  isGatewayCall,
+  isGatewayPreflightCall,
+  serveGatewayMcp,
+  serveGatewayPreflight,
+} from "./mcp/gateway-entry.js";
 import {
   createMemoryServer,
   loadPerUserAlwaysOn,
@@ -474,8 +480,36 @@ async function serve(
       : url.pathname === MEMORY_MCP_PATH
         ? MEMORY_MCP_PATH
         : null;
-  // The MCP gateway's verified identity (cloud #849 Slice 3): /mcp only, hosted
-  // only, props only (mcp/gateway-entry.ts). Before the PAT and machine checks.
+  // The MCP gateway's verified identity (cloud #849 Slice 3, #869): /mcp and
+  // POST /_gateway/admit-check only, hosted only, props only (mcp/gateway-entry.ts).
+  // Before the PAT and machine checks.
+  if (isGatewayPreflightCall(env, req.method, url.pathname))
+    return withSecurityHeaders(
+      await serveGatewayPreflight(req, env),
+      appHostOpts(env, req.method, url.pathname),
+    );
+  // Any other request under /_gateway/* (public/untrusted, self-hosted, or
+  // non-POST) stops here with a fixed no-store 404 before OAuth dispatch or D1
+  // so it can never hit oauthEnv/syncMarkers or ASSETS.
+  if (
+    url.pathname === GATEWAY_ADMIT_CHECK_PATH ||
+    url.pathname === "/_gateway" ||
+    url.pathname.startsWith("/_gateway/")
+  )
+    return withSecurityHeaders(
+      req.method === "HEAD"
+        ? new Response(null, {
+            status: 404,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+            },
+          })
+        : errorJson(404, "not_found", "Not found", undefined, {
+            "cache-control": "no-store",
+          }),
+      appHostOpts(env, req.method, url.pathname),
+    );
   if (isGatewayCall(env, url.pathname))
     return withSecurityHeaders(
       await serveGatewayMcp(req, env, ctx),

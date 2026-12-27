@@ -24,6 +24,7 @@ import { withCred } from "../auth/cred.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
+import { logError } from "../log.js";
 import { type AgentAttr, lateVersion } from "../services/agent-usage.js";
 import { mcpTrackingOn } from "../services/analytics.js";
 import { reportLink } from "../services/bus.js";
@@ -42,6 +43,9 @@ import { mcpSession, sessionResponse } from "./session.js";
 
 /** The one props version this install understands (D8). */
 export const GATEWAY_PROPS_VERSION = 1;
+
+/** Internal gateway-only admission preflight path (cloud #869). Never public. */
+export const GATEWAY_ADMIT_CHECK_PATH = "/_gateway/admit-check";
 
 const GatewayPropsSchema = z
   .strictObject({
@@ -62,6 +66,30 @@ const GatewayPropsSchema = z
 
 export type GatewayProps = z.infer<typeof GatewayPropsSchema>;
 
+/**
+ * Props for read-only workspace-picker preflight (cloud #869): runs before a
+ * grant or gateway user exists, so it carries mode: "preflight" and neither
+ * grantId nor userId. Strict mode discrimination prevents preflight props from
+ * ever being accepted on /mcp.
+ */
+export const GatewayPreflightPropsSchema = z
+  .strictObject({
+    v: z.literal(GATEWAY_PROPS_VERSION),
+    mode: z.literal("preflight"),
+    workspaceId: z.string().regex(/^hosted:[A-Za-z0-9_-]{1,64}$/),
+    email: z.string().max(254),
+    issuedAt: z.number().int().positive().optional(),
+    method: z.enum(["google", "email"]),
+    sub: z.string().min(1).max(255).nullable(),
+    hd: z.string().min(1).max(255).nullable(),
+  })
+  .refine((p) => normalizeEmail(p.email) === p.email, "email not normalized")
+  // sub is set if and only if the method is google; email has no hd.
+  .refine((p) => (p.method === "google") === (p.sub !== null), "sub")
+  .refine((p) => p.method === "google" || p.hd === null, "hd");
+
+export type GatewayPreflightProps = z.infer<typeof GatewayPreflightPropsSchema>;
+
 /** A grant's last_seen_at moves at most this often. */
 const GRANT_TOUCH_MS = 60_000;
 
@@ -71,11 +99,100 @@ const refused = (reason: string): Response =>
     { status: 401, headers: { "cache-control": "no-store" } },
   );
 
+const preflightJson = (
+  body: { ok: true } | { ok: false; reason: string },
+): Response =>
+  Response.json(body, {
+    status: 200,
+    headers: { "cache-control": "no-store" },
+  });
+
 /** Whether this call carries the gateway's props and is one this install honours. */
 export function isGatewayCall(env: Env, path: string): boolean {
   return (
     path === MCP_PATH && env.HOSTED === "1" && mcpGatewayProp() !== undefined
   );
+}
+
+/**
+ * Whether this call is a trusted read-only gateway admission preflight
+ * (cloud #869): POST /_gateway/admit-check, hosted only, with ctx.props.mcpGateway.
+ */
+export function isGatewayPreflightCall(
+  env: Env,
+  method: string,
+  path: string,
+): boolean {
+  return (
+    method === "POST" &&
+    path === GATEWAY_ADMIT_CHECK_PATH &&
+    env.HOSTED === "1" &&
+    mcpGatewayProp() !== undefined
+  );
+}
+
+/**
+ * Read-only admission & connect-eligibility preflight for the MCP gateway's
+ * workspace picker (cloud #869). Runs the same install admission and
+ * canConnect rules as serveGatewayMcpUnguarded, without ever writing to D1
+ * (no gateway_grants insert/touch, no last_seen_at update, no user/identity
+ * creation, no settings/audit writes).
+ *
+ * Intentionally does NOT reject on a past gateway_revoked:<userId> cutoff or
+ * stale_grant: preflight runs before consent approval, and any grant minted
+ * after the picker will carry a fresh issuedAt newer than prior revocations.
+ */
+export async function serveGatewayPreflight(
+  req: Request,
+  env: Env,
+): Promise<Response> {
+  // 1. One credential only: props alone. A LOGIN prop never comes with them.
+  if (req.headers.has("authorization"))
+    return Response.json(
+      { error: "ambiguous_credentials" },
+      { status: 400, headers: { "cache-control": "no-store" } },
+    );
+  if (loginPropPresent()) return refused("bad_props");
+  // 2. Billing must be enforced as on the dispatch path; without the gate
+  // billingActive is false and plan suspension caps would fail open.
+  if (billingGate() === null)
+    return Response.json(
+      { error: "gateway_gates_missing" },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  // 3. Strict v1 preflight parse + workspace binding check.
+  const parsed = GatewayPreflightPropsSchema.safeParse(mcpGatewayProp());
+  if (!parsed.success) return refused("bad_props");
+  const p = parsed.data;
+  const installId = env.INSTALL_ID?.trim();
+  if (installId && p.workspaceId !== `hosted:${installId}`)
+    return refused("bad_props");
+  try {
+    // 4. The person, by address (NOCASE), through the install's own user read.
+    const found = await stmt(env.DB, USER_BY_EMAIL)
+      .bind(p.email)
+      .first<{ id: string; createdAt: number }>();
+    const row = found ? await getUserWithEpoch(env, found.id) : null;
+    if (!found || !row)
+      return preflightJson({ ok: false, reason: "not_member" });
+    // 5. Admission parity with this install's own login (strictly read-only).
+    const admit = await admitGatewayIdentity(
+      env,
+      authConfig(env),
+      { method: p.method, email: p.email, sub: p.sub, hd: p.hd },
+      row.user,
+      undefined,
+      { readOnly: true },
+    );
+    if (!admit.ok) return preflightJson({ ok: false, reason: admit.reason });
+    // 6. Members only, never a capped/restricted/billing-suspended caller.
+    if (!canConnect(row.user))
+      return preflightJson({ ok: false, reason: "cannot_connect" });
+    return preflightJson({ ok: true });
+  } catch (e) {
+    logError("gateway_preflight_failed", e);
+    return preflightJson({ ok: false, reason: "unavailable" });
+  }
 }
 
 const USER_BY_EMAIL =
