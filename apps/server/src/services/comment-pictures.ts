@@ -692,8 +692,12 @@ export async function sweepPictures(env: Env, now: number): Promise<number> {
 
   // Workers Free nightly budget: execute at most one follow-up D1 write so
   // total nightly queries stay strictly <= 50 even when every slot has work.
+  // When both comment and Library queues have work, alternate by UTC day parity
+  // so neither queue can starve the other.
   const isFree = workerPlanOf(env) === "free";
-  if (isFree && (deletingRows.length > 0 || hasExpired)) {
+  const preferLibrary =
+    comments.length === 0 || Math.floor(now / 86_400_000) % 2 === 0;
+  if (isFree && library.length > 0 && preferLibrary) {
     return sweepLibraryPictures(env, now, {
       deletingRows,
       hasExpired,
@@ -712,11 +716,10 @@ export async function sweepPictures(env: Env, now: number): Promise<number> {
       .run();
     swept += comments.length;
   }
+  // Paid runs the full Library sweep without partial hints so >=100 deleting
+  // rows can never hide expired unattached rows beyond the UNION ALL limit.
   if (!isFree && library.length > 0) {
-    swept += await sweepLibraryPictures(env, now, {
-      deletingRows,
-      hasExpired,
-    });
+    swept += await sweepLibraryPictures(env, now);
   }
   return swept;
 }
