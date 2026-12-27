@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.686.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.685.0...v0.686.0) (2026-12-27)
+
+
+### Features
+
+* **mcp:** per-user listing & revocation of gateway_grants + clientName propagation ([#6048](https://github.com/open-artifacts-ai/open-artifacts/issues/6048)) ([b3bed35](https://github.com/open-artifacts-ai/open-artifacts/commit/b3bed35be7863decad46025194d9ea36a8ce7c59))
+* **server:** add narrow OPTOUT gate and verify SHARING parity on MCP gateway (cloud [#869](https://github.com/open-artifacts-ai/open-artifacts/issues/869)) ([#6047](https://github.com/open-artifacts-ai/open-artifacts/issues/6047)) ([821eba8](https://github.com/open-artifacts-ai/open-artifacts/commit/821eba86b754118d53458ae750c23021de10910e))
+
 ## [0.685.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.684.2...v0.685.0) (2026-12-27)
 
 
