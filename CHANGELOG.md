@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.684.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.683.0...v0.684.0) (2026-12-27)
+
+
+### Features
+
+* **dashboard:** sticky morphing top bar for remaining screens & desktop shell ([#4812](https://github.com/open-artifacts-ai/open-artifacts/issues/4812) Slice 2) ([#6039](https://github.com/open-artifacts-ai/open-artifacts/issues/6039)) ([1cec464](https://github.com/open-artifacts-ai/open-artifacts/commit/1cec464f1169d0936bf1ac5e12a4b79dfaf06ae2))
+
 ## [0.683.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.682.3...v0.683.0) (2026-12-27)
 
 
