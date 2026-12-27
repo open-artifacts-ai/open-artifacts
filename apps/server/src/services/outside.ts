@@ -28,7 +28,10 @@ export const outsideDefault = (plan: EffectivePlan | null): boolean =>
  * enforcement read this same value. An unreadable plan writes nothing (on
  * for now) so a billing outage can't fix a wrong default.
  */
-export async function outsideSharingOn(env: Env): Promise<boolean> {
+export async function outsideSharingOn(
+  env: Env,
+  opts?: { readOnly?: boolean },
+): Promise<boolean> {
   const read = () =>
     stmt(env.DB, "select value from settings where key = ?1")
       .bind(OUTSIDE_SHARING_KEY)
@@ -49,6 +52,7 @@ export async function outsideSharingOn(env: Env): Promise<boolean> {
     (await stmt(env.DB, anyOutsideGrantRaw("?1"))
       .bind(JSON.stringify(authConfig(env).domains))
       .first()) !== null;
+  if (opts?.readOnly) return on;
   await env.DB.batch([
     audit(
       env,
@@ -90,6 +94,7 @@ export async function outsiderLoginOff(
   env: Env,
   userId: string | null,
   email: string,
+  opts?: { readOnly?: boolean },
 ): Promise<boolean> {
   if (!outsideAddress(env, email)) return false;
   if (
@@ -97,5 +102,5 @@ export async function outsiderLoginOff(
     !(await stmt(env.DB, SHARE_GUEST).bind(userId).first())
   )
     return false;
-  return !(await outsideSharingOn(env));
+  return !(await outsideSharingOn(env, opts));
 }

@@ -145,7 +145,7 @@ export const loginGate = (): BrokerGate | null =>
 
 /**
  * This invocation's raw ctx.props.mcpGateway, or undefined. Honoured only by
- * mcp/gateway-entry.ts (HOSTED=1, /mcp), after a strict parse.
+ * mcp/gateway-entry.ts (HOSTED=1, /mcp and POST /_gateway/admit-check), after a strict parse.
  */
 export const mcpGatewayProp = (): unknown => invocation.getStore()?.mcpGateway;
 

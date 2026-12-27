@@ -27,7 +27,12 @@ import {
 } from "./mcp/analytics.js";
 import { desktopProofKey, rejectedSetup } from "./mcp/desktop-connection.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
-import { isGatewayCall, serveGatewayMcp } from "./mcp/gateway-entry.js";
+import {
+  isGatewayCall,
+  isGatewayPreflightCall,
+  serveGatewayMcp,
+  serveGatewayPreflight,
+} from "./mcp/gateway-entry.js";
 import {
   createMemoryServer,
   loadPerUserAlwaysOn,
@@ -474,8 +479,14 @@ async function serve(
       : url.pathname === MEMORY_MCP_PATH
         ? MEMORY_MCP_PATH
         : null;
-  // The MCP gateway's verified identity (cloud #849 Slice 3): /mcp only, hosted
-  // only, props only (mcp/gateway-entry.ts). Before the PAT and machine checks.
+  // The MCP gateway's verified identity (cloud #849 Slice 3, #869): /mcp and
+  // POST /_gateway/admit-check only, hosted only, props only (mcp/gateway-entry.ts).
+  // Before the PAT and machine checks.
+  if (isGatewayPreflightCall(env, req.method, url.pathname))
+    return withSecurityHeaders(
+      await serveGatewayPreflight(req, env),
+      appHostOpts(env, req.method, url.pathname),
+    );
   if (isGatewayCall(env, url.pathname))
     return withSecurityHeaders(
       await serveGatewayMcp(req, env, ctx),

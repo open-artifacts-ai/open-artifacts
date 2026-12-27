@@ -35,6 +35,8 @@ const READS: Record<string, string> = {
     "fail closed: the platform migration prop is honored only on hosted installs. Self-hosted workers reject it.",
   "mcp/gateway-entry.ts: isGatewayCall":
     "tightens (#849 Slice 3): the MCP gateway's verified identity (ctx.props.mcpGateway) is honoured only on a hosted install, at /mcp; self-host ignores the props",
+  "mcp/gateway-entry.ts: isGatewayPreflightCall":
+    "tightens (cloud #869): the MCP gateway's read-only admission preflight (POST /_gateway/admit-check) is honoured only on a hosted install with trusted ctx.props.mcpGateway; self-host ignores the props",
   "content/xshare.ts: authorizeHost":
     "fail closed: remote frames require a hosted install and a distinct, valid content origin",
   "services/xshare-transport.ts: sharingEnabled":
