@@ -6,13 +6,38 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { publicFromPkcs8, verifyRequest } from "@oa/auth-core";
+import {
+  NOTES_PATH,
+  parseSharing,
+  type ShareNote,
+} from "@oa/auth-core/sharing";
+import {
+  OPTOUT_CHECK_PATH,
+  OPTOUT_MINT_PATH,
+  OptoutBodySchema,
+} from "@oa/provisioning-contract/optouts";
 import { newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
+import {
+  loginGate,
+  loginPropPresent,
+  optoutGate,
+  withBrokerProps,
+} from "../src/auth/broker-transport.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { ApiError } from "../src/http/errors.js";
 import worker from "../src/index.js";
 import { revokeAllGrants } from "../src/mcp/oauth-api.js";
-import { direct, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
+import { optoutHash } from "../src/services/hosted-optout.js";
+import { loginEditable } from "../src/services/login.js";
+import { changeLoginDomains } from "../src/services/login-change.js";
+import { memberIndexReady } from "../src/services/member-index.js";
+import { OUTSIDE_SHARING_KEY } from "../src/services/outside.js";
+import { noteReferralStep } from "../src/services/referral-qualify.js";
+import { getUser } from "../src/services/users.js";
+import { direct, mailer, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
 import { cachePlan, fakeBilling } from "./billing-helpers.js";
 import { MCP_URL, MEMORY_URL } from "./mcp-helpers.js";
 
@@ -492,10 +517,10 @@ describe("gateway entry: where the props apply", () => {
 });
 
 describe("gateway entry: tools/list parity with a token call", () => {
-  // Tools that reach the platform's LoginGate. The gateway never passes LOGIN,
-  // so these fail closed through it: share_artifact still saves a share but
-  // sends no outside email while the hosted opt-out list is on (services/shares.ts).
-  const LOGIN_DEPENDENT_TOOLS = ["share_artifact"];
+  // share_artifact reaches the platform's narrow OPTOUT gate (ctx.props.OPTOUT)
+  // when present on gateway calls, and fails closed without OPTOUT/LOGIN (saving
+  // the share row while sending no outside email while OPTOUT_PLATFORM=on).
+  const OPTOUT_DEPENDENT_TOOLS = ["share_artifact"];
 
   // The PAT call stands in for the dispatch path: the OAuth path and a PAT
   // build the same server (createServer) from the same user and gates, and an
@@ -515,6 +540,563 @@ describe("gateway entry: tools/list parity with a token call", () => {
         .map((t) => t.name)
         .sort();
     expect(names(viaGw)).toEqual(names(viaPat));
-    for (const t of LOGIN_DEPENDENT_TOOLS) expect(names(viaGw)).toContain(t);
+    for (const t of OPTOUT_DEPENDENT_TOOLS) expect(names(viaGw)).toContain(t);
+  });
+});
+
+describe("gateway entry: share_artifact with narrow OPTOUT and SHARING gates (cloud #869)", () => {
+  const OPTOUT_PAGE = "https://signup.example.test/unsubscribe";
+  const OPTOUT_TOKEN = `${"U".repeat(31)}.${"m".repeat(43)}`;
+
+  async function withOutsideSharingOn<T>(f: () => Promise<T>): Promise<T> {
+    const prev = await env.DB.prepare(
+      "select value from settings where key = ?",
+    )
+      .bind(OUTSIDE_SHARING_KEY)
+      .first<{ value: string }>();
+    await env.DB.prepare(
+      "insert into settings (key, value) values (?1, 'true') on conflict (key) do update set value = 'true'",
+    )
+      .bind(OUTSIDE_SHARING_KEY)
+      .run();
+    try {
+      return await f();
+    } finally {
+      if (prev) {
+        await env.DB.prepare("update settings set value = ?1 where key = ?2")
+          .bind(prev.value, OUTSIDE_SHARING_KEY)
+          .run();
+      } else {
+        await env.DB.prepare("delete from settings where key = ?1")
+          .bind(OUTSIDE_SHARING_KEY)
+          .run();
+      }
+    }
+  }
+
+  async function publishViaGateway(
+    gw: GwProps,
+    e: Env,
+    url = MCP_URL,
+    extraProps: Record<string, unknown> = {},
+  ): Promise<string> {
+    const res = await call(
+      rpc(
+        {
+          method: "tools/call",
+          params: {
+            name: "publish_artifact",
+            arguments: {
+              title: "Gateway Share Doc",
+              format: "markdown",
+              content: "# shared via gateway",
+            },
+          },
+        },
+        {},
+        url,
+      ),
+      withBilling(gw, extraProps),
+      e,
+    );
+    expect(res.status).toBe(200);
+    const out = res.json() as {
+      result?: { structuredContent?: { id?: string }; isError?: boolean };
+    };
+    expect(out.result?.isError).not.toBe(true);
+    const id = out.result?.structuredContent?.id;
+    expect(id).toBeTruthy();
+    return id as string;
+  }
+
+  function fakeOptoutGate(optedOut: boolean) {
+    const seen: {
+      path: string;
+      text: string;
+      body: unknown;
+      kid: string;
+      sig: string;
+    }[] = [];
+    const gate = {
+      async fetch(req: Request): Promise<Response> {
+        const path = new URL(req.url).pathname;
+        const text = await req.text();
+        const body = JSON.parse(text);
+        seen.push({
+          path,
+          text,
+          body,
+          kid: req.headers.get("x-oa-kid") ?? "",
+          sig: req.headers.get("x-oa-sig") ?? "",
+        });
+        if (path === OPTOUT_CHECK_PATH) return Response.json({ optedOut });
+        if (path === OPTOUT_MINT_PATH)
+          return Response.json({ token: OPTOUT_TOKEN });
+        return Response.json(
+          { error: "not_found" },
+          { status: 404, headers: { "x-oa-gate": "1" } },
+        );
+      },
+    };
+    return { gate, seen };
+  }
+
+  it("checks/mints via narrow OPTOUT prop (no LOGIN) and sends outside share email when not opted out", async () => {
+    await withOutsideSharingOn(async () => {
+      const m = mailer();
+      const e: Env = {
+        ...G,
+        ...m.env,
+        OPTOUT_PLATFORM: "on",
+        OPTOUT_HASH_KEY: "gw-optout-hash-key",
+        OPTOUT_UNSUBSCRIBE_URL: OPTOUT_PAGE,
+      };
+      const u = await member();
+      const gw = propsFor(u.email);
+      const optout = fakeOptoutGate(false);
+      const id = await publishViaGateway(gw, e, MCP_URL, {
+        OPTOUT: optout.gate,
+      });
+      const to = uniq("out-ok", "gmail.com");
+
+      const res = await call(
+        rpc({
+          method: "tools/call",
+          params: {
+            name: "share_artifact",
+            arguments: { id, email: to, role: "viewer" },
+          },
+        }),
+        withBilling(gw, { OPTOUT: optout.gate }),
+        e,
+      );
+      expect(res.status).toBe(200);
+      const sc = (
+        res.json() as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: { emailed: boolean; email: string };
+          };
+        }
+      ).result;
+      expect(sc?.isError).not.toBe(true);
+      expect(sc?.structuredContent).toMatchObject({
+        email: to,
+        emailed: true,
+      });
+      expect(optout.seen.map((s) => s.path)).toEqual([
+        OPTOUT_CHECK_PATH,
+        OPTOUT_MINT_PATH,
+      ]);
+      const h1 = await optoutHash(e, to);
+      const pub = await publicFromPkcs8(TEST_BROKER_KEY);
+      for (const s of optout.seen) {
+        expect(OptoutBodySchema.parse(s.body)).toMatchObject({ h1 });
+        expect(s.text).not.toContain(to);
+        expect(await verifyRequest(pub, s.path, s.kid, s.text, s.sig)).toBe(
+          true,
+        );
+      }
+      const mail = m.sent.find((x) => x.to === to);
+      expect(mail).toBeDefined();
+      expect(mail?.headers?.["List-Unsubscribe"]).toBe(
+        `<${OPTOUT_PAGE}?t=${OPTOUT_TOKEN}>`,
+      );
+      const row = await env.DB.prepare(
+        "select email from shares where artifact_id = ? and email = ?",
+      )
+        .bind(id, to)
+        .first<{ email: string }>();
+      expect(row?.email).toBe(to);
+    });
+  });
+
+  it("suppresses outside share email via narrow OPTOUT prop when opted out (no mint, share row saved)", async () => {
+    await withOutsideSharingOn(async () => {
+      const m = mailer();
+      const e: Env = {
+        ...G,
+        ...m.env,
+        OPTOUT_PLATFORM: "on",
+        OPTOUT_HASH_KEY: "gw-optout-hash-key",
+        OPTOUT_UNSUBSCRIBE_URL: OPTOUT_PAGE,
+      };
+      const u = await member();
+      const gw = propsFor(u.email);
+      const optout = fakeOptoutGate(true);
+      const id = await publishViaGateway(gw, e, MCP_URL, {
+        OPTOUT: optout.gate,
+      });
+      const to = uniq("out-sup", "gmail.com");
+
+      const res = await call(
+        rpc({
+          method: "tools/call",
+          params: {
+            name: "share_artifact",
+            arguments: { id, email: to, role: "viewer" },
+          },
+        }),
+        withBilling(gw, { OPTOUT: optout.gate }),
+        e,
+      );
+      expect(res.status).toBe(200);
+      const sc = (
+        res.json() as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: {
+              emailed: boolean;
+              notEmailed?: string;
+              email: string;
+            };
+          };
+        }
+      ).result;
+      expect(sc?.isError).not.toBe(true);
+      expect(sc?.structuredContent).toMatchObject({
+        email: to,
+        emailed: false,
+        notEmailed: "skipped",
+      });
+      expect(optout.seen.map((s) => s.path)).toEqual([OPTOUT_CHECK_PATH]);
+      expect(m.sent.some((x) => x.to === to)).toBe(false);
+      const row = await env.DB.prepare(
+        "select email from shares where artifact_id = ? and email = ?",
+      )
+        .bind(id, to)
+        .first<{ email: string }>();
+      expect(row?.email).toBe(to);
+    });
+  });
+
+  it("fails closed without OPTOUT and without LOGIN (emailed: false, notEmailed: skipped, share row saved)", async () => {
+    await withOutsideSharingOn(async () => {
+      const m = mailer();
+      const e: Env = {
+        ...G,
+        ...m.env,
+        OPTOUT_PLATFORM: "on",
+        OPTOUT_HASH_KEY: "gw-optout-hash-key",
+        OPTOUT_UNSUBSCRIBE_URL: OPTOUT_PAGE,
+      };
+      const u = await member();
+      const gw = propsFor(u.email);
+      const id = await publishViaGateway(gw, e);
+      const to = uniq("out-nogate", "gmail.com");
+
+      const res = await call(
+        rpc({
+          method: "tools/call",
+          params: {
+            name: "share_artifact",
+            arguments: { id, email: to, role: "viewer" },
+          },
+        }),
+        withBilling(gw),
+        e,
+      );
+      expect(res.status).toBe(200);
+      const sc = (
+        res.json() as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: {
+              emailed: boolean;
+              notEmailed?: string;
+              email: string;
+            };
+          };
+        }
+      ).result;
+      expect(sc?.isError).not.toBe(true);
+      expect(sc?.structuredContent).toMatchObject({
+        email: to,
+        emailed: false,
+        notEmailed: "skipped",
+      });
+      expect(m.sent.some((x) => x.to === to)).toBe(false);
+      const row = await env.DB.prepare(
+        "select email from shares where artifact_id = ? and email = ?",
+      )
+        .bind(id, to)
+        .first<{ email: string }>();
+      expect(row?.email).toBe(to);
+    });
+  });
+
+  it("OPTOUT prop NEVER grants loginGate, loginEditable, changeLoginDomains, member-index, or referral-qualify", async () => {
+    const owner = await member({ role: "owner" });
+    const ownerRow = await getUser(G, owner.id);
+    if (!ownerRow) throw new Error("missing owner");
+    const optout = fakeOptoutGate(false);
+    const e: Env = {
+      ...G,
+      MEMBER_HASH_KEY: "gw-member-hash-key",
+    };
+
+    // Even if LOGIN_EDITABLE were somehow passed without LOGIN, OPTOUT never satisfies loginGate().
+    await withBrokerProps(
+      {
+        props: {
+          mcpGateway: propsFor(owner.email),
+          BILLING: billing.gate,
+          OPTOUT: optout.gate,
+          LOGIN_EDITABLE: true,
+        },
+      },
+      async () => {
+        expect(optoutGate()).toBe(optout.gate);
+        expect(loginGate()).toBeNull();
+        expect(loginPropPresent()).toBe(false);
+        expect(loginEditable(e)).toBe(false);
+        expect(memberIndexReady(e)).toBe(false);
+        await expect(
+          changeLoginDomains(e, ownerRow, "a.com", {
+            domains: ["a.com"],
+            autoJoin: false,
+          }),
+        ).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof ApiError && err.code === "apply_pending",
+        );
+        const pending: Promise<unknown>[] = [];
+        noteReferralStep(e, owner.id, "published_artifact", {
+          waitUntil: (p) => void pending.push(p),
+        });
+        await Promise.allSettled(pending);
+      },
+    );
+    expect(optout.seen).toEqual([]);
+
+    // Passing LOGIN alongside OPTOUT on gateway is still refused with 401 bad_props.
+    const bad = await call(
+      toolsList,
+      withBilling(propsFor(owner.email), {
+        OPTOUT: optout.gate,
+        LOGIN: { fetch: async () => new Response("x") },
+      }),
+    );
+    expect(bad.status).toBe(401);
+    expect(reasonOf(bad)).toEqual({
+      error: "gateway_identity_refused",
+      reason: "bad_props",
+    });
+  });
+
+  it("SHARING prop parity: cross-instance share enqueues and delivers over gateway without LOGIN, and degrades safely when absent", async () => {
+    await withOutsideSharingOn(async () => {
+      const m = mailer();
+      const xshareEnv: Env = {
+        ...G,
+        ...m.env,
+        APP_HOST: "team.example.com",
+        CONTENT_HOST: "content.example.com",
+        ENVIRONMENT: "production",
+        FLAG_OVERRIDES: "sharing.cross_instance=true",
+      };
+      const gwUrl = "https://team.example.com/mcp";
+      const u = await member();
+      const gw = propsFor(u.email);
+
+      // 1. With SHARING present (and LOGIN absent): enqueues xshare_out & delivers signed ShareNote.
+      const delivered: { path: string; note: ShareNote }[] = [];
+      const sharingGateStub = {
+        async fetch(req: Request): Promise<Response> {
+          const path = new URL(req.url).pathname;
+          const parsed = parseSharing(await req.text());
+          if (parsed?.type === "ShareNote") {
+            delivered.push({ path, note: parsed });
+            return new Response(null, { status: 202 });
+          }
+          return new Response("unexpected", { status: 400 });
+        },
+      };
+      const idWith = await publishViaGateway(gw, xshareEnv, gwUrl, {
+        SHARING: sharingGateStub,
+      });
+      const toWith = uniq("xshare-on", "other.example.net");
+      const resWith = await call(
+        rpc(
+          {
+            method: "tools/call",
+            params: {
+              name: "share_artifact",
+              arguments: { id: idWith, email: toWith, role: "commenter" },
+            },
+          },
+          {},
+          gwUrl,
+        ),
+        withBilling(gw, { SHARING: sharingGateStub }),
+        xshareEnv,
+      );
+      expect(resWith.status).toBe(200);
+      expect(
+        (resWith.json() as { result?: { isError?: boolean } }).result?.isError,
+      ).not.toBe(true);
+      const outRow = await env.DB.prepare(
+        "select artifact, recipient, event from xshare_out where artifact = ? and recipient = ?",
+      )
+        .bind(idWith, toWith)
+        .first<{ artifact: string; recipient: string; event: string }>();
+      expect(outRow).toEqual({
+        artifact: idWith,
+        recipient: toWith,
+        event: "grant",
+      });
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]?.path).toBe(NOTES_PATH);
+      expect(delivered[0]?.note).toMatchObject({
+        type: "ShareNote",
+        iss: "https://team.example.com",
+        aud: toWith,
+        artifact: idWith,
+        sender: u.email,
+        event: "grant",
+        role: "commenter",
+      });
+
+      // 2. Without SHARING (and LOGIN absent): safely degrades with zero errors and no xshare_out row.
+      const idWithout = await publishViaGateway(gw, xshareEnv, gwUrl);
+      const toWithout = uniq("xshare-off", "other.example.net");
+      const resWithout = await call(
+        rpc(
+          {
+            method: "tools/call",
+            params: {
+              name: "share_artifact",
+              arguments: { id: idWithout, email: toWithout, role: "viewer" },
+            },
+          },
+          {},
+          gwUrl,
+        ),
+        withBilling(gw),
+        xshareEnv,
+      );
+      expect(resWithout.status).toBe(200);
+      expect(
+        (resWithout.json() as { result?: { isError?: boolean } }).result
+          ?.isError,
+      ).not.toBe(true);
+      expect(
+        await env.DB.prepare(
+          "select 1 from xshare_out where artifact = ? and recipient = ?",
+        )
+          .bind(idWithout, toWithout)
+          .first(),
+      ).toBeNull();
+      expect(
+        await env.DB.prepare(
+          "select email from shares where artifact_id = ? and email = ?",
+        )
+          .bind(idWithout, toWithout)
+          .first<{ email: string }>(),
+      ).toEqual({ email: toWithout });
+    });
+  });
+
+  it("regression: inspect_instance_config (section: sharing) works over gateway and propose_instance_change stays fail-closed", async () => {
+    const owner = await member({ role: "owner" });
+    const gw = propsFor(owner.email);
+    const optout = fakeOptoutGate(false);
+    const cfgEnv: Env = {
+      ...G,
+      FLAG_OVERRIDES: "mcp.instance_config=true,asks.system=true",
+    };
+
+    // inspect_instance_config(section: "sharing") works over gateway with OPTOUT (no LOGIN).
+    const inspectRes = await call(
+      rpc({
+        method: "tools/call",
+        params: {
+          name: "inspect_instance_config",
+          arguments: { section: "sharing" },
+        },
+      }),
+      withBilling(gw, { OPTOUT: optout.gate }),
+      cfgEnv,
+    );
+    expect(inspectRes.status).toBe(200);
+    const inspectOut = (
+      inspectRes.json() as {
+        result?: {
+          isError?: boolean;
+          structuredContent?: {
+            section: string;
+            data: Record<string, unknown>;
+            patchableKeys: string[];
+          };
+        };
+      }
+    ).result;
+    expect(inspectOut?.isError).not.toBe(true);
+    expect(inspectOut?.structuredContent).toMatchObject({
+      section: "sharing",
+      data: {
+        allowedDomains: ["a.com"],
+        autoJoin: false,
+      },
+    });
+    expect(inspectOut?.structuredContent?.patchableKeys).toContain(
+      "outsideSharing",
+    );
+
+    // propose_instance_change for login domains NEVER applies directly over gateway (requires passkey confirmation + browser LOGIN/LOGIN_EDITABLE).
+    const proposeRes = await call(
+      rpc({
+        method: "tools/call",
+        params: {
+          name: "propose_instance_change",
+          arguments: {
+            section: "sharing",
+            operation: "sharing.update_login_domains",
+            patch: { allowedDomains: ["a.com", "b.com"] },
+            reason: "Gateway regression check",
+            requestId: `req_gw_${newId()}`,
+          },
+        },
+      }),
+      withBilling(gw, { OPTOUT: optout.gate }),
+      cfgEnv,
+    );
+    expect(proposeRes.status).toBe(200);
+    const proposeOut = (
+      proposeRes.json() as {
+        result?: {
+          isError?: boolean;
+          structuredContent?: {
+            status: string;
+            confirm?: string;
+          };
+        };
+      }
+    ).result;
+    expect(proposeOut?.isError).not.toBe(true);
+    expect(proposeOut?.structuredContent).toMatchObject({
+      status: "confirmation_required",
+      confirm: "passkey",
+    });
+    // OPTOUT gate was never called for login domain changes.
+    expect(optout.seen).toEqual([]);
+    // Applying the login domain change under gateway props still fails closed (apply_pending).
+    const ownerRow = await getUser(cfgEnv, owner.id);
+    if (!ownerRow) throw new Error("missing owner");
+    await withBrokerProps(
+      { props: withBilling(gw, { OPTOUT: optout.gate }) },
+      async () => {
+        await expect(
+          changeLoginDomains(cfgEnv, ownerRow, "a.com", {
+            domains: ["a.com"],
+            autoJoin: false,
+          }),
+        ).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof ApiError && err.code === "apply_pending",
+        );
+      },
+    );
+    expect(optout.seen).toEqual([]);
   });
 });

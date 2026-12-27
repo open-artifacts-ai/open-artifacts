@@ -11,7 +11,12 @@ import {
 import { R, ShareResultSchema } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
-import { withBrokerProps } from "../src/auth/broker-transport.js";
+import {
+  loginGate,
+  loginPropPresent,
+  optoutGate,
+  withBrokerProps,
+} from "../src/auth/broker-transport.js";
 import { addressHash } from "../src/email/share-optout.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
@@ -23,6 +28,9 @@ import {
   optoutPlatform,
   optoutTimeout,
 } from "../src/services/hosted-optout.js";
+import { loginEditable } from "../src/services/login.js";
+import { loginGateCall } from "../src/services/login-gate.js";
+import { memberIndexReady } from "../src/services/member-index.js";
 import { OUTSIDE_EMAILS_PER_MEMBER_PER_DAY } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { direct, mailer, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
@@ -514,6 +522,96 @@ describe("the transport: the LoginGate", () => {
     ]);
     expect(m.sent.find((x) => x.to === to)?.headers?.["List-Unsubscribe"]).toBe(
       `<${PAGE}?t=${TOKEN(3)}>`,
+    );
+  });
+
+  it("uses narrow ctx.props.OPTOUT without LOGIN, prefers OPTOUT over LOGIN, and never grants loginGate/loginEditable/memberIndex", async () => {
+    const optout = gateWith((path) =>
+      path === OPTOUT_CHECK_PATH
+        ? Response.json({ optedOut: false })
+        : Response.json({ token: TOKEN(9) }),
+    );
+    const login = gateWith(() => Response.json({ optedOut: true }));
+    const eWithMember = { ...e, MEMBER_HASH_KEY: "member-hash-key" } as Env;
+
+    // OPTOUT alone works for check + mint without LOGIN.
+    await withBrokerProps(
+      { props: { OPTOUT: optout.gate, LOGIN_EDITABLE: true } },
+      async () => {
+        expect(optoutGate()).toBe(optout.gate);
+        expect(loginGate()).toBeNull();
+        expect(loginPropPresent()).toBe(false);
+        expect(loginEditable(eWithMember)).toBe(false);
+        expect(memberIndexReady(eWithMember)).toBe(false);
+        await expect(
+          loginGateCall(eWithMember, "/login-domains"),
+        ).rejects.toMatchObject({ why: "no_gate" });
+        expect(await gateOptoutPlatform.check(eWithMember, H1)).toBe(false);
+        expect(await gateOptoutPlatform.mint(eWithMember, H1)).toBe(TOKEN(9));
+      },
+    );
+    expect(optout.seen.map((s) => s.path)).toEqual([
+      OPTOUT_CHECK_PATH,
+      OPTOUT_MINT_PATH,
+    ]);
+    const pub = await publicFromPkcs8(TEST_BROKER_KEY);
+    for (const s of optout.seen) {
+      expect(OptoutBodySchema.parse(s.body)).toMatchObject({ h1: H1 });
+      expect(await verifyRequest(pub, s.path, s.kid, s.text, s.sig)).toBe(true);
+    }
+
+    // When both OPTOUT and LOGIN are present, OPTOUT takes precedence.
+    optout.seen.length = 0;
+    await withBrokerProps(
+      { props: { OPTOUT: optout.gate, LOGIN: login.gate } },
+      async () => {
+        expect(await gateOptoutPlatform.check(eWithMember, H1)).toBe(false);
+      },
+    );
+    expect(optout.seen.map((s) => s.path)).toEqual([OPTOUT_CHECK_PATH]);
+    expect(login.seen).toEqual([]);
+
+    // Malformed OPTOUT fails closed with no_gate.
+    await withBrokerProps(
+      { props: { OPTOUT: { fetch: "nope" } } },
+      async () => {
+        expect(optoutGate()).toBeNull();
+        await expect(gateOptoutPlatform.check(e, H1)).rejects.toMatchObject({
+          why: "no_gate",
+        });
+      },
+    );
+
+    // Throwing OPTOUT getter or throwing .fetch getter fails closed to null without escaping withBrokerProps.
+    const throwingProp: Record<string, unknown> = {};
+    Object.defineProperty(throwingProp, "OPTOUT", {
+      enumerable: true,
+      get() {
+        throw new Error("getter exploded");
+      },
+    });
+    await withBrokerProps({ props: throwingProp }, async () => {
+      expect(optoutGate()).toBeNull();
+      await expect(gateOptoutPlatform.check(e, H1)).rejects.toMatchObject({
+        why: "no_gate",
+      });
+    });
+
+    const throwingFetchGate: Record<string, unknown> = {};
+    Object.defineProperty(throwingFetchGate, "fetch", {
+      enumerable: true,
+      get() {
+        throw new Error("fetch getter exploded");
+      },
+    });
+    await withBrokerProps(
+      { props: { OPTOUT: throwingFetchGate } },
+      async () => {
+        expect(optoutGate()).toBeNull();
+        await expect(gateOptoutPlatform.check(e, H1)).rejects.toMatchObject({
+          why: "no_gate",
+        });
+      },
     );
   });
 });

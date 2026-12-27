@@ -43,6 +43,9 @@ export const LOGIN_EDITABLE_PROPS = "LOGIN_EDITABLE";
 /** The ctx.props key carrying the login gate (platform LoginGate: login-domain changes and the opt-out list, #2652). */
 export const LOGIN_PROPS = "LOGIN";
 
+/** The ctx.props key carrying the narrow opt-out gate (only /optouts/check and /optouts/mint; cloud #869). */
+export const OPTOUT_PROPS = "OPTOUT";
+
 /** The ctx.props key carrying the MCP gateway's verified identity (cloud #849 Slice 3). */
 export const MCP_GATEWAY_PROPS = "mcpGateway";
 
@@ -50,7 +53,7 @@ export const MCP_GATEWAY_PROPS = "mcpGateway";
 export const ADMIN_OBSERVABILITY_PROPS = "ADMIN_OBSERVABILITY";
 
 type Gates = Partial<
-  Record<BrokerName | "billing" | "login" | "sharing", BrokerGate>
+  Record<BrokerName | "billing" | "login" | "optout" | "sharing", BrokerGate>
 > & {
   loginEditable?: boolean;
   sharingProof?: unknown;
@@ -65,10 +68,26 @@ type Gates = Partial<
 
 const invocation = new AsyncLocalStorage<Gates>();
 
-const isGate = (v: unknown): v is BrokerGate =>
-  !!v &&
-  (typeof v === "object" || typeof v === "function") &&
-  typeof (v as { fetch?: unknown }).fetch === "function";
+const isGate = (v: unknown): v is BrokerGate => {
+  if (!v || (typeof v !== "object" && typeof v !== "function")) return false;
+  try {
+    return typeof (v as { fetch?: unknown }).fetch === "function";
+  } catch {
+    return false;
+  }
+};
+
+function safeGate(
+  props: Record<string, unknown>,
+  key: string,
+): BrokerGate | null {
+  try {
+    const raw = props[key];
+    return isGate(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 function gatesOf(ctx: { props?: unknown } | null | undefined): Gates {
   let props: unknown;
@@ -87,6 +106,8 @@ function gatesOf(ctx: { props?: unknown } | null | undefined): Gates {
   if (isGate(b)) out.billing = b;
   const l = (props as Record<string, unknown>)[LOGIN_PROPS];
   if (isGate(l)) out.login = l;
+  const o = safeGate(props as Record<string, unknown>, OPTOUT_PROPS);
+  if (o) out.optout = o;
   const sharing = (props as Record<string, unknown>).SHARING;
   if (isGate(sharing)) {
     out.sharing = sharing;
@@ -142,6 +163,14 @@ export const billingGate = (): BrokerGate | null =>
  */
 export const loginGate = (): BrokerGate | null =>
   invocation.getStore()?.login ?? null;
+
+/**
+ * This invocation's narrow opt-out gate (ctx.props.OPTOUT), or null. Used
+ * ONLY by services/hosted-optout.ts for /optouts/check and /optouts/mint
+ * (e.g. MCP gateway calls that never carry LOGIN or LOGIN_EDITABLE).
+ */
+export const optoutGate = (): BrokerGate | null =>
+  invocation.getStore()?.optout ?? null;
 
 /**
  * This invocation's raw ctx.props.mcpGateway, or undefined. Honoured only by

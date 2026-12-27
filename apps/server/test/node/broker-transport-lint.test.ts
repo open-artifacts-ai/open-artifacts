@@ -224,6 +224,188 @@ describe("broker transport coverage", () => {
     expect(found.urlReads).toEqual([]);
   });
 
+  it("optoutGate and OPTOUT_PROPS are restricted strictly to broker-transport and hosted-optout (cloud #869)", () => {
+    const BROKER_TRANSPORT_SPEC = /(?:^|\/)broker-transport(?:\.[jt]s)?$/;
+    const OPTOUT_GATE_ALLOWED = new Set([
+      "auth/broker-transport.ts",
+      "services/hosted-optout.ts",
+    ]);
+    const OPTOUT_PROP_ALLOWED = new Set(["auth/broker-transport.ts"]);
+
+    const staticString = (n: ts.Expression): string | null => {
+      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n))
+        return n.text;
+      if (ts.isTemplateExpression(n)) {
+        let out = n.head.text;
+        for (const span of n.templateSpans) {
+          const part = staticString(span.expression);
+          if (part === null) return null;
+          out += part + span.literal.text;
+        }
+        return out;
+      }
+      if (ts.isParenthesizedExpression(n)) return staticString(n.expression);
+      if (
+        ts.isBinaryExpression(n) &&
+        n.operatorToken.kind === ts.SyntaxKind.PlusToken
+      ) {
+        const l = staticString(n.left);
+        const r = staticString(n.right);
+        return l !== null && r !== null ? l + r : null;
+      }
+      return null;
+    };
+
+    const scanOptoutViolations = (rel: string, text: string): string[] => {
+      const violations: string[] = [];
+      const src = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true);
+      const visit = (n: ts.Node) => {
+        // 1. Wildcard or namespace re-export of broker-transport outside broker-transport.ts.
+        if (
+          ts.isExportDeclaration(n) &&
+          (!n.exportClause || ts.isNamespaceExport(n.exportClause)) &&
+          n.moduleSpecifier &&
+          ts.isStringLiteral(n.moduleSpecifier) &&
+          BROKER_TRANSPORT_SPEC.test(n.moduleSpecifier.text) &&
+          rel !== HELPER
+        ) {
+          violations.push(`${rel}: wildcard-reexport`);
+        }
+        // 2. Namespace import (`import * as ns from ".../broker-transport..."`) outside allowlist.
+        if (
+          ts.isImportDeclaration(n) &&
+          ts.isStringLiteral(n.moduleSpecifier) &&
+          BROKER_TRANSPORT_SPEC.test(n.moduleSpecifier.text) &&
+          n.importClause?.namedBindings &&
+          ts.isNamespaceImport(n.importClause.namedBindings) &&
+          !OPTOUT_GATE_ALLOWED.has(rel)
+        ) {
+          violations.push(`${rel}: namespace-import`);
+        }
+        // 3. Dynamic `import(".../broker-transport...")` outside allowlist.
+        if (
+          ts.isCallExpression(n) &&
+          n.expression.kind === ts.SyntaxKind.ImportKeyword &&
+          n.arguments.length > 0 &&
+          !OPTOUT_GATE_ALLOWED.has(rel)
+        ) {
+          const spec = staticString(n.arguments[0] as ts.Expression);
+          if (spec && BROKER_TRANSPORT_SPEC.test(spec))
+            violations.push(`${rel}: dynamic-import`);
+        }
+        // 4. Computed element access (`obj["OPTOUT"]`, `obj[`OPTOUT`]`, `obj["OPT" + "OUT"]`, `ns["optoutGate"]`).
+        if (ts.isElementAccessExpression(n)) {
+          const key = staticString(n.argumentExpression);
+          if (key === "optoutGate" && !OPTOUT_GATE_ALLOWED.has(rel))
+            violations.push(`${rel}: computed-optoutGate`);
+          if (
+            (key === "OPTOUT" || key === "OPTOUT_PROPS") &&
+            !OPTOUT_PROP_ALLOWED.has(rel)
+          )
+            violations.push(`${rel}: computed-${key}`);
+        }
+        // 5. Direct identifiers, string literals, and no-substitution template literals.
+        const name =
+          ts.isIdentifier(n) ||
+          ts.isStringLiteral(n) ||
+          ts.isNoSubstitutionTemplateLiteral(n)
+            ? n.text
+            : null;
+        if (name === "optoutGate" && !OPTOUT_GATE_ALLOWED.has(rel))
+          violations.push(`${rel}: optoutGate`);
+        if (
+          (name === "OPTOUT_PROPS" || name === "OPTOUT") &&
+          !OPTOUT_PROP_ALLOWED.has(rel)
+        )
+          violations.push(`${rel}: ${name}`);
+        ts.forEachChild(n, visit);
+      };
+      visit(src);
+      return [...new Set(violations)].sort();
+    };
+
+    const realViolations: string[] = [];
+    for (const file of files(SRC)) {
+      const rel = relative(SRC, file);
+      realViolations.push(
+        ...scanOptoutViolations(rel, readFileSync(file, "utf8")),
+      );
+    }
+    expect(realViolations).toEqual([]);
+
+    // Negative fixture checks: wildcard re-exports, namespace imports, dynamic imports, and computed bracket accesses are caught.
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'export * from "../auth/broker-transport.js";',
+      ),
+    ).toContain("services/evil.ts: wildcard-reexport");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'export * as bt from "../auth/broker-transport.js";',
+      ),
+    ).toContain("services/evil.ts: wildcard-reexport");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'import * as bt from "../auth/broker-transport.js"; bt.optoutGate();',
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        "services/evil.ts: namespace-import",
+        "services/evil.ts: optoutGate",
+      ]),
+    );
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'import * as bt from "../auth/broker-transport.js"; bt["optoutGate"]();',
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        "services/evil.ts: namespace-import",
+        "services/evil.ts: computed-optoutGate",
+      ]),
+    );
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'const x = (props as Record<string, unknown>)["OPTOUT"];',
+      ),
+    ).toContain("services/evil.ts: computed-OPTOUT");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        "const x = (props as Record<string, unknown>)[`OPTOUT`];",
+      ),
+    ).toContain("services/evil.ts: computed-OPTOUT");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'const x = (props as Record<string, unknown>)["OPT" + "OUT"];',
+      ),
+    ).toContain("services/evil.ts: computed-OPTOUT");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'const m = await import("../auth/broker-transport.js");',
+      ),
+    ).toContain("services/evil.ts: dynamic-import");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'const x = (props as Record<string, unknown>)[`OPT${"OUT"}`];',
+      ),
+    ).toContain("services/evil.ts: computed-OPTOUT");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'const m = await import(`../auth/${"broker-transport"}.js`);',
+      ),
+    ).toContain("services/evil.ts: dynamic-import");
+  });
+
   it("the scan catches every fetch form and a stray binding or URL read", () => {
     const got = scan(join(import.meta.dirname, "fixtures/broker"));
     expect(got.fetches).toEqual([
