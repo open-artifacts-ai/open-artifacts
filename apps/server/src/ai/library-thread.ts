@@ -14,6 +14,7 @@ import {
   type Member,
   newId,
 } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
@@ -32,7 +33,12 @@ import {
   releaseLibraryPictures,
 } from "../page-reads/index.js";
 import { getSummary } from "../services/artifacts.js";
-import { assistantSendStates, busOn, within } from "../services/bus.js";
+import {
+  assistantSendStates,
+  busOn,
+  busView,
+  within,
+} from "../services/bus.js";
 import { docsCreationEnabled } from "../services/docs-available.js";
 import * as db from "../services/library-thread.js";
 import { search } from "../services/search.js";
@@ -51,6 +57,11 @@ import {
   requireEligible,
   signPreview,
 } from "./library.js";
+import {
+  extractLibraryMentionSites,
+  resolveLibraryMentions,
+  resolveRoleNamespaceForDirectTarget,
+} from "./library-mentions.js";
 import type { LibraryDraftBody } from "./library-preview.js";
 import {
   runHostedAiTurn,
@@ -766,7 +777,27 @@ export async function sendLibraryMessage(
   const { env, user, input, exec } = who;
   requireEligible(env, user);
   const id = newId();
-  if (input.to) return sendToAgent(who, id, input.to);
+  if (input.to) return sendToDirectTarget(who, id, input.to);
+  if (!input.retryEntryId && !input.format && input.prompt.length > 0) {
+    const sites = extractLibraryMentionSites(input.prompt);
+    if (sites.length > 0) {
+      if ((input.pictures?.length ?? 0) > 0) {
+        throw new ApiError(
+          "bad_request",
+          "Pictures can only be sent to @Assistant. Remove attached pictures to message an agent directly.",
+        );
+      }
+      if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user)) {
+        throw new ApiError(
+          "conflict",
+          "Agent messaging isn't available here right now.",
+        );
+      }
+      const view = await busView(env, user.id, { away: true, roles: true });
+      const targets = resolveLibraryMentions(sites, view);
+      return sendToAgents(who, id, targets);
+    }
+  }
   const availability = await libraryAvailability(who);
   if (!availability.available)
     throw new ApiError("ai_unavailable", "Hosted AI is currently unavailable.");
@@ -862,16 +893,37 @@ export async function sendLibraryMessage(
   return { id, status: claimed === seq ? "delivered" : "queued" };
 }
 
-async function sendToAgent(
-  { env, user, input }: Who & { input: LibraryThreadSend },
+async function sendToDirectTarget(
+  who: Who & { input: LibraryThreadSend },
   id: string,
   to: NonNullable<LibraryThreadSend["to"]>,
 ): Promise<{ id: string; status: "sent" }> {
+  const { env, user } = who;
+  if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user)) {
+    throw new ApiError("conflict", `@${to.name} can't be reached right now.`);
+  }
+  const resolved = to.namespace
+    ? to
+    : resolveRoleNamespaceForDirectTarget(
+        to,
+        await busView(env, user.id, { away: false, roles: true }),
+      );
+  return sendToAgents(who, id, [resolved]);
+}
+
+async function sendToAgents(
+  { env, user, input }: Who & { input: LibraryThreadSend },
+  id: string,
+  targets: readonly { name: string; namespace?: string }[],
+): Promise<{ id: string; status: "sent" }> {
   const unavailable = new ApiError(
     "conflict",
-    "That agent can’t be reached right now.",
+    targets.length === 1
+      ? `@${targets[0].name} can't be reached right now.`
+      : "Those agents can't be reached right now.",
   );
-  if (!env.ASSISTANT_AGENT || !busOn(env)) throw unavailable;
+  if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user))
+    throw unavailable;
   await db.ensureThread(env, user.id);
   const seq = await db.appendEntry(env, user.id, {
     id,
@@ -879,19 +931,44 @@ async function sendToAgent(
     body: input.prompt,
     status: "sent",
   });
-  let sent = false;
+  let sentCount = 0;
+  let lastError: string | undefined;
   try {
-    const result = await assistant(env, user.id).sendBusMessage(
-      user.id,
-      { to: to.name, to_namespace: to.namespace, text: input.prompt },
-      undefined,
-      { messageSeq: seq },
-    );
-    sent = !!result?.ok;
+    const stub = assistant(env, user.id);
+    for (const target of targets) {
+      const result = await stub.sendBusMessage(
+        user.id,
+        {
+          to: target.name,
+          ...(target.namespace ? { to_namespace: target.namespace } : {}),
+          text: input.prompt,
+        },
+        undefined,
+        { messageSeq: seq },
+      );
+      if (result?.ok) sentCount += 1;
+      else if (result && !result.ok) lastError = result.error;
+    }
   } finally {
-    if (!sent) await db.dropEntry(env, user.id, id);
+    if (sentCount === 0) await db.dropEntry(env, user.id, id);
   }
-  if (!sent) throw unavailable;
+  if (sentCount === 0) {
+    if (lastError === "mailbox_full") {
+      throw new ApiError(
+        "conflict",
+        targets.length === 1
+          ? `@${targets[0].name}'s inbox is full right now. Try again later.`
+          : "Agent inbox is full right now. Try again later.",
+      );
+    }
+    if (lastError === "rate_limited") {
+      throw new ApiError(
+        "rate_limited",
+        "Too many agent messages right now. Try again in a moment.",
+      );
+    }
+    throw unavailable;
+  }
   return { id, status: "sent" };
 }
 
