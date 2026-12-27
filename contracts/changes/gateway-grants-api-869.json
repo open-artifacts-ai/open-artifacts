@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (gateway-grants-api.869.test.ts, gateway-entry.849.test.ts, migration-0149.test.ts) cover the additive nullable client_name column on gateway_grants, backward-compatible GatewayPropsSchema clientName validation/persistence/backfill, per-user GET/PATCH/DELETE /api/v1/oauth-clients for gateway grants alongside KV OAuth grants in both self-hosted and HOSTED=1 modes, cutoff exclusion, capped caller revocation, cross-user isolation, and pruneGrantUsage scoping.",
+  "changes": ["add migrations 0149_gateway_grants_client_name.sql"]
+}

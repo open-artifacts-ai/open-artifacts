@@ -339,7 +339,8 @@
     "0145_library_local_vectors.sql": "additive-reviewed",
     "0146_assistant_library_threads.sql": "additive-reviewed",
     "0147_chrome_extension_prefs.sql": "additive-reviewed",
-    "0148_assistant_thread_pictures.sql": "additive-reviewed"
+    "0148_assistant_thread_pictures.sql": "additive-reviewed",
+    "0149_gateway_grants_client_name.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",

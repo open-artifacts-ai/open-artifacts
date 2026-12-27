@@ -2041,14 +2041,18 @@ export type ApprovedFrom = z.infer<typeof ApprovedFromSchema>;
 export const RedirectKindSchema = z.enum(["computer", "hosted"]);
 export type RedirectKind = z.infer<typeof RedirectKindSchema>;
 
+/** Where a listed MCP connection grant lives (cloud#869). */
+export const OAuthClientSourceSchema = z.enum(["oauth", "gateway"]);
+export type OAuthClientSource = z.infer<typeof OAuthClientSourceSchema>;
+
 /**
- * A connected MCP client (one OAuth grant of the caller). Every field after
- * createdAt is optional: grants approved before identity cards carry no
- * approval fields, and the usage fields are absent until first use.
+ * A connected MCP client (one OAuth grant or MCP gateway grant of the caller).
+ * Every field after createdAt is optional: grants approved before identity cards
+ * carry no approval fields, and the usage fields are absent until first use.
  */
 export const OAuthClientSchema = z.object({
   grantId: z.string(),
-  /** Self-reported by the client at registration. */
+  /** Self-reported by the client at registration (or propagated from MCP gateway). */
   clientName: z.string(),
   createdAt: z.string(),
   /** The owner's label (absent: none set). */
@@ -2067,6 +2071,8 @@ export const OAuthClientSchema = z.object({
   githubReads: z.boolean().optional(),
   /** #3846: MCP endpoint resource this grant is bound to ("/mcp" or "/memory/mcp"). */
   resource: z.string().optional(),
+  /** cloud#869: "gateway" for hosted MCP gateway grants; absent (or "oauth") for OAuth KV grants. */
+  source: OAuthClientSourceSchema.optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
 

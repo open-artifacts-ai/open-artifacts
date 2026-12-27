@@ -225,6 +225,125 @@ export const gatewayCutoffKey = (userId: string): string =>
 const GATEWAY_CUTOFF_WRITE = `insert into settings (key, value) values (?1, ?2)
   on conflict (key) do update set value = max(cast(value as integer), cast(excluded.value as integer))`;
 
+export type GatewayGrantRow = {
+  grantId: string;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  clientName: string | null;
+};
+
+/** Runtime page size for keyset pagination over active gateway_grants; tests may override and restore in finally. */
+export const gatewayGrantListBounds = {
+  pageSize: 500,
+};
+
+const LIST_ACTIVE_GATEWAY_GRANTS_FIRST = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
+    g.last_seen_at as lastSeenAt, g.client_name as clientName
+  from gateway_grants g
+  left join settings s on s.key = ?2
+  where g.user_id = ?1
+    and g.revoked_at is null
+    and (s.value is null or g.first_seen_at > cast(s.value as integer))
+  order by g.last_seen_at desc, g.grant_id asc
+  limit ?3`;
+
+const LIST_ACTIVE_GATEWAY_GRANTS_NEXT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
+    g.last_seen_at as lastSeenAt, g.client_name as clientName
+  from gateway_grants g
+  left join settings s on s.key = ?2
+  where g.user_id = ?1
+    and g.revoked_at is null
+    and (s.value is null or g.first_seen_at > cast(s.value as integer))
+    and (g.last_seen_at < ?3 or (g.last_seen_at = ?3 and g.grant_id > ?4))
+  order by g.last_seen_at desc, g.grant_id asc
+  limit ?5`;
+
+const LOOKUP_ACTIVE_GATEWAY_GRANT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
+    g.last_seen_at as lastSeenAt, g.client_name as clientName
+  from gateway_grants g
+  left join settings s on s.key = ?3
+  where g.grant_id = ?1
+    and g.user_id = ?2
+    and g.revoked_at is null
+    and (s.value is null or g.first_seen_at > cast(s.value as integer))`;
+
+const REVOKE_ONE_GATEWAY_GRANT = `update gateway_grants
+  set revoked_at = ?1
+  where grant_id = ?2
+    and user_id = ?3
+    and revoked_at is null
+    and (
+      not exists (select 1 from settings where key = ?4)
+      or first_seen_at > (select cast(value as integer) from settings where key = ?4)
+    )`;
+
+/**
+ * Every active MCP gateway grant for `userId` (cloud#869): rows with `revoked_at is null`
+ * and strictly newer than any `gateway_revoked:<userId>` cutoff, keyset-paginated by
+ * `(last_seen_at DESC, grant_id ASC)` so large sets are never silently truncated.
+ */
+export async function listActiveGatewayGrants(
+  env: Env,
+  userId: string,
+): Promise<GatewayGrantRow[]> {
+  const pageSize = Math.max(1, gatewayGrantListBounds.pageSize);
+  const cutoffKey = gatewayCutoffKey(userId);
+  const out: GatewayGrantRow[] = [];
+  let cursor: { lastSeenAt: number; grantId: string } | null = null;
+  for (;;) {
+    const res: D1Result<GatewayGrantRow> = cursor
+      ? await stmt(env.DB, LIST_ACTIVE_GATEWAY_GRANTS_NEXT)
+          .bind(userId, cutoffKey, cursor.lastSeenAt, cursor.grantId, pageSize)
+          .all<GatewayGrantRow>()
+      : await stmt(env.DB, LIST_ACTIVE_GATEWAY_GRANTS_FIRST)
+          .bind(userId, cutoffKey, pageSize)
+          .all<GatewayGrantRow>();
+    const { results } = res;
+    out.push(...results);
+    if (results.length < pageSize) return out;
+    const last = results[results.length - 1];
+    if (!last) return out;
+    cursor = { lastSeenAt: last.lastSeenAt, grantId: last.grantId };
+  }
+}
+
+/** One active gateway grant belonging to `userId` (respecting cutoff), or null. */
+export async function lookupActiveGatewayGrant(
+  env: Env,
+  userId: string,
+  grantId: string,
+): Promise<GatewayGrantRow | null> {
+  return (
+    (await stmt(env.DB, LOOKUP_ACTIVE_GATEWAY_GRANT)
+      .bind(grantId, userId, gatewayCutoffKey(userId))
+      .first<GatewayGrantRow>()) ?? null
+  );
+}
+
+/**
+ * Atomically revokes a single gateway grant for `userId` without advancing the
+ * user-wide `gateway_revoked:<userId>` cutoff (so sibling gateway grants stay active).
+ * Returns true if a live row was revoked (`meta.changes > 0`).
+ */
+export async function revokeGatewayGrant(
+  env: Env,
+  userId: string,
+  grantId: string,
+  extra: D1PreparedStatement[] = [],
+): Promise<boolean> {
+  const now = Date.now();
+  const [res] = await env.DB.batch([
+    stmt(env.DB, REVOKE_ONE_GATEWAY_GRANT).bind(
+      now,
+      grantId,
+      userId,
+      gatewayCutoffKey(userId),
+    ),
+    ...extra,
+  ]);
+  return (res?.meta?.changes ?? 0) > 0;
+}
+
 /** Runtime batch bounds for `revokeAllGrants`; tests may override and restore in finally. */
 export const revokeGrantBounds = {
   maxPages: MAX_GRANT_PAGES,

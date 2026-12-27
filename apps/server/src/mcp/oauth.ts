@@ -14,6 +14,8 @@ import {
   type Member,
   type OAuthClient,
   OAuthClientPatchSchema,
+  type OAuthClientSource,
+  OAuthClientSourceSchema,
   R,
   type RatePrefix,
   RedirectKindSchema,
@@ -95,10 +97,14 @@ import {
   asIssuerRequest,
   authServer,
   desktopGrantActive,
+  type GatewayGrantRow,
+  listActiveGatewayGrants,
   listAllUserGrants,
+  lookupActiveGatewayGrant,
   lookupUserGrant,
   OAUTH,
   oauthApi,
+  revokeGatewayGrant,
 } from "./oauth-api.js";
 import { isOAuthCopyRequest } from "./oauth-copy.js";
 import {
@@ -1024,18 +1030,53 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
   };
 }
 
+const GATEWAY_DEFAULT_CLIENT_NAME = "MCP gateway";
+
+const gatewayClientNameOf = (name: string | null | undefined): string =>
+  stripNameControls(name ?? "")
+    .replace(/\p{Cc}/gu, "")
+    .trim() || GATEWAY_DEFAULT_CLIENT_NAME;
+
+function parseGrantSourceQuery(
+  c: Context<AppEnv>,
+): OAuthClientSource | undefined {
+  const raw = c.req.query("source");
+  if (raw === undefined) return undefined;
+  const parsed = OAuthClientSourceSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError("bad_request", "Invalid source filter");
+  }
+  return parsed.data;
+}
+
+/** One active gateway_grants row shaped as an OAuthClient card (cloud#869). */
+function toGatewayClient(g: GatewayGrantRow): OAuthClient {
+  return {
+    grantId: g.grantId,
+    clientName: gatewayClientNameOf(g.clientName),
+    createdAt: iso(g.firstSeenAt),
+    lastUsedAt: iso(g.lastSeenAt),
+    versionsPublished: 0,
+    resource: MCP_PATH,
+    source: "gateway",
+  };
+}
+
 /**
- * The caller's grants (KV, every page), each with its usage row (D1),
- * newest first. With `ctx`, and when every page was read, usage rows of
- * grants not listed are deleted in waitUntil (pruneGrantUsage, one
- * statement; rows used within its grace stay, for KV list lag).
+ * The caller's grants (KV, every page), each with its usage row (D1), plus
+ * active MCP gateway grants (D1 `gateway_grants`), newest first. With `ctx`,
+ * and when every KV page was read, usage rows of KV grants not listed are
+ * deleted in waitUntil (pruneGrantUsage, strictly scoped to KV OAuth grant IDs).
  */
 async function listClients(
   env: Env,
   user: Member,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<OAuthClient[]> {
-  const { items, complete } = await listAllUserGrants(env, user.id);
+  const [{ items, complete }, gatewayGrants] = await Promise.all([
+    listAllUserGrants(env, user.id),
+    listActiveGatewayGrants(env, user.id),
+  ]);
   const ids = items.map((g) => g.id);
   const usage = await grantUsage(env, user.id, ids);
   if (ctx && complete)
@@ -1044,9 +1085,14 @@ async function listClients(
         logError("grant_usage_prune_failed", e),
       ),
     );
-  return items
-    .map((g) => toClient(g, usage.get(g.id)))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return [
+    ...items.map((g) => toClient(g, usage.get(g.id))),
+    ...gatewayGrants.map(toGatewayClient),
+  ].sort(
+    (a, b) =>
+      b.createdAt.localeCompare(a.createdAt) ||
+      (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? ""),
+  );
 }
 
 /** The caller's grant named by :grantId (a direct lookup, not a listing), or 404. */
@@ -1063,17 +1109,15 @@ export async function ownGrantClient(
   return toClient(g, usage.get(g.id));
 }
 
-async function ownGrant(
-  c: Context<AppEnv>,
-): Promise<{ user: Member; grant: OAuthClient; isMemory: boolean }> {
-  const user = requireUser(c);
-  const grantId = c.req.param("grantId") ?? "";
-  if (!GRANT_ID.test(grantId)) throw notFound();
-  const g = await lookupUserGrant(c.env, user.id, grantId);
-  if (!g) throw notFound();
-  const usage = await grantUsage(c.env, user.id, [g.id]);
+async function ownKvGrant(
+  env: Env,
+  userId: string,
+  grantId: string,
+): Promise<{ grant: OAuthClient; isMemory: boolean } | null> {
+  const g = await lookupUserGrant(env, userId, grantId);
+  if (!g) return null;
+  const usage = await grantUsage(env, userId, [g.id]);
   return {
-    user,
     grant: toClient(g, usage.get(g.id)),
     isMemory: resourceEndpointPath(g.resource) === MEMORY_MCP_PATH,
   };
@@ -1090,9 +1134,35 @@ export function mountOAuth(app: AppType): void {
 
   // Not for a capped caller (404): DELETE stays open so they can revoke.
   app.patch(`${R.oauthClients}/:grantId`, async (c) => {
-    const u = requireUser(c);
-    if (!canConnect(u)) throw notFound();
-    const { user, grant, isMemory } = await ownGrant(c);
+    const user = requireUser(c);
+    if (!canConnect(user)) throw notFound();
+    const grantId = c.req.param("grantId") ?? "";
+    if (!GRANT_ID.test(grantId)) throw notFound();
+    const source = parseGrantSourceQuery(c);
+    if (source === "gateway") {
+      const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
+      if (gw) {
+        throw new ApiError(
+          "bad_request",
+          "Gateway connections cannot be edited",
+        );
+      }
+      throw notFound();
+    }
+    const own = await ownKvGrant(c.env, user.id, grantId);
+    if (!own) {
+      if (source !== "oauth") {
+        const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
+        if (gw) {
+          throw new ApiError(
+            "bad_request",
+            "Gateway connections cannot be edited",
+          );
+        }
+      }
+      throw notFound();
+    }
+    const { grant, isMemory } = own;
     const patch = await jsonBody(c, OAuthClientPatchSchema);
     if (patch.githubReads !== undefined) {
       if (isMemory) {
@@ -1154,21 +1224,52 @@ export function mountOAuth(app: AppType): void {
   });
 
   app.delete(`${R.oauthClients}/:grantId`, async (c) => {
-    const { user, grant } = await ownGrant(c);
-    await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
-    await dropGrantUsage(c.env, grant.grantId, user.id, [
+    const user = requireUser(c);
+    const grantId = c.req.param("grantId") ?? "";
+    if (!GRANT_ID.test(grantId)) throw notFound();
+    const source = parseGrantSourceQuery(c);
+    if (source !== "gateway") {
+      const own = await ownKvGrant(c.env, user.id, grantId);
+      if (own) {
+        const { grant } = own;
+        await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
+        await dropGrantUsage(c.env, grant.grantId, user.id, [
+          audit(
+            c.env,
+            "agent.revoke",
+            { type: "agent_grant", id: grant.grantId },
+            userActor(user.id),
+            { detail: { clientName: auditText(grant.clientName) } },
+          ),
+        ]);
+        // #1403: the pending bus role proposals this grant made lapse with it.
+        await expireBusRoleProposalsOf(c.env, user.id, {
+          kind: "grant",
+          id: grant.grantId,
+        });
+        return c.body(null, 204);
+      }
+      if (source === "oauth") throw notFound();
+    }
+    const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
+    if (!gw) throw notFound();
+    const clientName = gatewayClientNameOf(gw.clientName);
+    const revoked = await revokeGatewayGrant(c.env, user.id, gw.grantId, [
       audit(
         c.env,
         "agent.revoke",
-        { type: "agent_grant", id: grant.grantId },
+        { type: "agent_grant", id: gw.grantId },
         userActor(user.id),
-        { detail: { clientName: auditText(grant.clientName) } },
+        {
+          detail: { clientName: auditText(clientName), source: "gateway" },
+          when: { sql: "changes() > 0", args: [] },
+        },
       ),
     ]);
-    // #1403: the pending bus role proposals this grant made lapse with it.
+    if (!revoked) throw notFound();
     await expireBusRoleProposalsOf(c.env, user.id, {
-      kind: "grant",
-      id: grant.grantId,
+      kind: "gateway",
+      id: gw.grantId,
     });
     return c.body(null, 204);
   });

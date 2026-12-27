@@ -11,7 +11,7 @@
 // Honoured only at /mcp (never /memory/mcp), only under HOSTED=1, and only
 // with no Authorization header and no LOGIN prop (the gateway sends neither).
 import { normalizeEmail } from "@oa/auth-core";
-import { DESKTOP_APP_FLAG, MCP_PATH } from "@oa/shared";
+import { DESKTOP_APP_FLAG, MCP_PATH, stripNameControls } from "@oa/shared";
 import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -43,6 +43,16 @@ import { mcpSession, sessionResponse } from "./session.js";
 
 /** The one props version this install understands (D8). */
 export const GATEWAY_PROPS_VERSION = 1;
+/** Max display-character length of a gateway-propagated client name (cloud#869). */
+export const GATEWAY_CLIENT_NAME_MAX = 120;
+/** Default display name for a gateway grant when clientName is absent. */
+export const GATEWAY_DEFAULT_CLIENT_NAME = "MCP gateway";
+
+/** Strip bidi/invisible controls and all Unicode Cc controls (including C1 U+0080-U+009F). */
+const stripGatewayClientName = (s: string): string =>
+  stripNameControls(s)
+    .replace(/\p{Cc}/gu, "")
+    .trim();
 
 /** Internal gateway-only admission preflight path (cloud #869). Never public. */
 export const GATEWAY_ADMIT_CHECK_PATH = "/_gateway/admit-check";
@@ -58,6 +68,17 @@ const GatewayPropsSchema = z
     method: z.enum(["google", "email"]),
     sub: z.string().min(1).max(255).nullable(),
     hd: z.string().min(1).max(255).nullable(),
+    clientName: z
+      .string()
+      .max(GATEWAY_CLIENT_NAME_MAX * 2)
+      .transform(stripGatewayClientName)
+      .pipe(
+        z
+          .string()
+          .min(1)
+          .refine((s) => [...s].length <= GATEWAY_CLIENT_NAME_MAX),
+      )
+      .optional(),
   })
   .refine((p) => normalizeEmail(p.email) === p.email, "email not normalized")
   // sub is set if and only if the method is google; email has no hd.
@@ -198,11 +219,21 @@ export async function serveGatewayPreflight(
 const USER_BY_EMAIL =
   "select id, created_at as createdAt from users where email = ?1 limit 1";
 const GRANT_ROW =
-  "select user_id as userId, revoked_at as revokedAt, last_seen_at as lastSeenAt from gateway_grants where grant_id = ?1";
-const GRANT_INSERT =
-  "insert or ignore into gateway_grants (grant_id, user_id, first_seen_at, last_seen_at) values (?1, ?2, ?3, ?3)";
-const GRANT_TOUCH =
-  "update gateway_grants set last_seen_at = ?2 where grant_id = ?1 and last_seen_at < ?3";
+  "select user_id as userId, revoked_at as revokedAt, last_seen_at as lastSeenAt, client_name as clientName from gateway_grants where grant_id = ?1";
+const CUTOFF_ROW = "select value from settings where key = ?1";
+const GRANT_INSERT = `insert or ignore into gateway_grants (grant_id, user_id, first_seen_at, last_seen_at, client_name)
+  select ?1, ?2,
+    max(?3, coalesce((select cast(value as integer) + 1 from settings where key = ?4), ?3)),
+    max(?3, coalesce((select cast(value as integer) + 1 from settings where key = ?4), ?3)),
+    ?5
+  where ?6 > coalesce((select cast(value as integer) from settings where key = ?4), -1)`;
+const GRANT_TOUCH = `update gateway_grants
+  set last_seen_at = case when last_seen_at < ?4 then ?3 else last_seen_at end,
+      client_name = coalesce(?5, client_name)
+  where grant_id = ?1 and user_id = ?2
+    and (last_seen_at < ?4 or (?5 is not null and (client_name is null or client_name != ?5)))`;
+const GRANT_REVOKE_STALE =
+  "update gateway_grants set revoked_at = ?1 where grant_id = ?2 and user_id = ?3 and revoked_at is null";
 
 export function serveGatewayMcp(
   req: Request,
@@ -261,27 +292,68 @@ async function serveGatewayMcpUnguarded(
     (statusChangedAt !== null && p.issuedAt <= statusChangedAt)
   )
     return refused("stale_grant");
-  // 6b. A revocation of all this person's grants reaches a grant this install
-  // has never seen too: nothing minted at or before it is honoured.
-  const cutoff = await stmt(env.DB, "select value from settings where key = ?1")
-    .bind(gatewayCutoffKey(user.id))
-    .first<{ value: string }>();
-  if (cutoff && p.issuedAt <= Number(cutoff.value)) return refused("revoked");
-  // 7. The grant is bound to the first person it called as, and can be revoked.
+  // 6b & 7. Atomically insert on first use ONLY when p.issuedAt is strictly
+  // newer than any live gateway_revoked:<userId> cutoff, then read both the
+  // bound grant row and the current cutoff in the same D1 batch transaction
+  // so an intervening revokeAllGrants can never leave a stale row listed active.
   const now = Date.now();
-  await stmt(env.DB, GRANT_INSERT).bind(p.grantId, user.id, now).run();
-  const grant = await stmt(env.DB, GRANT_ROW)
-    .bind(p.grantId)
-    .first<{ userId: string; revokedAt: number | null; lastSeenAt: number }>();
+  const cutoffKey = gatewayCutoffKey(user.id);
+  const [, grantRes, cutoffRes] = await env.DB.batch([
+    stmt(env.DB, GRANT_INSERT).bind(
+      p.grantId,
+      user.id,
+      now,
+      cutoffKey,
+      p.clientName ?? null,
+      p.issuedAt,
+    ),
+    stmt(env.DB, GRANT_ROW).bind(p.grantId),
+    stmt(env.DB, CUTOFF_ROW).bind(cutoffKey),
+  ]);
+  const cutoffRow = (cutoffRes?.results?.[0] ?? null) as {
+    value: string;
+  } | null;
+  const cutoffMs = cutoffRow ? Number(cutoffRow.value) : null;
+  const grant = (grantRes?.results?.[0] ?? null) as {
+    userId: string;
+    revokedAt: number | null;
+    lastSeenAt: number;
+    clientName: string | null;
+  } | null;
+  if (
+    cutoffMs !== null &&
+    Number.isFinite(cutoffMs) &&
+    p.issuedAt <= cutoffMs
+  ) {
+    if (grant && grant.userId === user.id && grant.revokedAt === null) {
+      await stmt(env.DB, GRANT_REVOKE_STALE)
+        .bind(Math.max(cutoffMs, Date.now()), p.grantId, user.id)
+        .run();
+    }
+    return refused("revoked");
+  }
   if (!grant || grant.userId !== user.id) return refused("stale_grant");
   if (grant.revokedAt !== null) return refused("revoked");
   // 8. Members only, never a capped caller.
   if (!canConnect(user)) return refused("cannot_connect");
   // 9. The same pipeline as a machine token.
-  if (now - grant.lastSeenAt >= GRANT_TOUCH_MS)
+  const seenAt =
+    cutoffMs !== null && Number.isFinite(cutoffMs)
+      ? Math.max(now, cutoffMs + 1)
+      : now;
+  const shouldTouch = seenAt - grant.lastSeenAt >= GRANT_TOUCH_MS;
+  const shouldSetName =
+    p.clientName !== undefined && grant.clientName !== p.clientName;
+  if (shouldTouch || shouldSetName)
     ctx.waitUntil(
       stmt(env.DB, GRANT_TOUCH)
-        .bind(p.grantId, now, now - GRANT_TOUCH_MS + 1)
+        .bind(
+          p.grantId,
+          user.id,
+          seenAt,
+          seenAt - GRANT_TOUCH_MS + 1,
+          p.clientName ?? null,
+        )
         .run()
         .then(() => undefined)
         .catch(() => undefined),
@@ -293,8 +365,12 @@ async function serveGatewayMcpUnguarded(
   const verdict = await reportLink(env, user.id, `gateway:${p.grantId}`, link);
   const forgedOrInvalidProof =
     link.proofAttempted === true && link.identity === undefined;
+  const effectiveClientName =
+    p.clientName ??
+    (stripGatewayClientName(grant.clientName ?? "") ||
+      GATEWAY_DEFAULT_CLIENT_NAME);
   const agent: AgentAttr = {
-    name: "MCP gateway",
+    name: effectiveClientName,
     version: null,
     ...(link.late ? { [lateVersion]: link.late } : {}),
     ...(link.identity ? { identity: link.identity } : {}),

@@ -91,7 +91,7 @@ import { insertSystemAsks } from "../db/system-asks.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
-import { lookupUserGrant } from "../mcp/oauth-api.js";
+import { lookupActiveGatewayGrant, lookupUserGrant } from "../mcp/oauth-api.js";
 import { MEMORY_WRITE_TOOLS, WRITE_TOOLS } from "../mcp/write-tools.js";
 import { b64urlEncode, sha256Hex } from "../util/crypto.js";
 import { VERSION } from "../version.gen.js";
@@ -3092,16 +3092,23 @@ async function auditExpired(
  * a hub that can't be reached is logged, and the proposals still lapse at
  * their TTL. No hub (no machine ever connected) holds none.
  */
+/** Credential that proposed a bus role change (#1403, cloud#869). */
+export type ProposalVia = Via | { kind: "gateway"; id: string };
+
+/** Storage key for a bus role proposal credential (`t:<id>`, `g:<id>`, `m:<id>`, or `gw:<id>`). */
+export const proposalViaKey = (v: ProposalVia): string =>
+  v.kind === "gateway" ? `gw:${v.id}` : viaKey(v);
+
 export async function expireBusRoleProposalsOf(
   env: Env,
   userId: string,
-  via: Via,
+  via: ProposalVia,
 ): Promise<void> {
   try {
     if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return;
     const hub = busHub(env, userId);
     if (!hub) return;
-    await expireCredential(env, userId, hub, viaKey(via));
+    await expireCredential(env, userId, hub, proposalViaKey(via));
   } catch (e) {
     logError("bus_credential_expire_failed", e);
   }
@@ -3144,7 +3151,7 @@ async function auditReachExpired(
   );
 }
 
-/** Whether the credential (`t:<id>` PAT or `g:<id>` OAuth grant) of member `userId` is gone or revoked. */
+/** Whether the credential (`t:<id>` PAT, `g:<id>` OAuth grant, or `gw:<id>` gateway grant) of member `userId` is gone or revoked. */
 async function credentialGone(
   env: Env,
   userId: string,
@@ -3152,6 +3159,11 @@ async function credentialGone(
 ): Promise<boolean> {
   if (credential.startsWith("a:"))
     return !(await activeRoleSource(env, userId, credential));
+  if (credential.startsWith("gw:"))
+    return (
+      (await lookupActiveGatewayGrant(env, userId, credential.slice(3))) ===
+      null
+    );
   const id = credential.slice(2);
   if (credential.startsWith("t:")) {
     const row = await stmt(
@@ -3230,8 +3242,8 @@ export async function proposeBusRole(
   env: Env,
   userId: string,
   input: BusRoleProposeInput,
-  /** The PAT or OAuth grant the request authenticated with (#1403): revoking it expires the proposal. */
-  via?: Via,
+  /** The PAT, OAuth grant, or gateway grant the request authenticated with (#1403, cloud#869): revoking it expires the proposal. */
+  via?: ProposalVia,
   assistant?: { page: string; epoch: number; committed(): void },
 ): Promise<{ proposal: BusRoleProposal; confirmUrl: string }> {
   if (input.action === "set" && input.agent === undefined)
@@ -3257,7 +3269,7 @@ export async function proposeBusRole(
         namespace: input.namespace,
         name: input.name,
         agent: input.agent ?? null,
-        credential: key ?? (via ? viaKey(via) : null),
+        credential: key ?? (via ? proposalViaKey(via) : null),
       },
       await sha256Hex(secret),
     ),

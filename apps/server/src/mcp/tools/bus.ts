@@ -4,6 +4,7 @@ import { ApiError } from "../../http/errors.js";
 import { logError } from "../../log.js";
 import {
   busOn,
+  type ProposalVia,
   proposeBusRole,
   ROLE_PROPOSAL_TTL_MIN,
 } from "../../services/bus.js";
@@ -38,8 +39,12 @@ export function registerBusTools(server: McpServer, t: ToolEnv): void {
             changed: false,
           });
         }
-        const via = t.agentNow()?.via;
-        // No PAT or grant id to attach: a revoke can't end this proposal.
+        const via: ProposalVia | undefined =
+          t.agentNow()?.via ??
+          (t.credential?.kind === "gateway_grant"
+            ? { kind: "gateway", id: t.credential.grantId }
+            : undefined);
+        // No PAT, OAuth grant, or gateway grant id to attach: a revoke can't end this proposal.
         if (!via) logError("bus_role_propose_no_credential");
         const { proposal: p, confirmUrl } = await proposeBusRole(
           t.env,
