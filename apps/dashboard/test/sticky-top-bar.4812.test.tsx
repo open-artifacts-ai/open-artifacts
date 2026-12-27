@@ -760,6 +760,70 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     );
   });
 
+  it("cancels queued focus restoration if the user interacts outside before the next animation frame", async () => {
+    const queued: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      queued.push(cb);
+      return queued.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      if (id > 0 && id <= queued.length) queued[id - 1] = () => {};
+    });
+    viewport(1280);
+    setup({ hosted });
+    mount("/?format=markdown&audience=only_me");
+    await screen.findByRole("heading", { name: "Library" });
+    scrollTo(400);
+
+    const firstRm = inBar().getByRole("button", {
+      name: "Remove Format: Markdown",
+    });
+    firstRm.focus();
+    fireEvent.click(firstRm);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        inBar().getByRole("button", { name: "Remove Visibility: Only me" }),
+      ),
+    );
+
+    // Simulate clicking outside onto non-focusable background (focus returns to body)
+    // BEFORE the queued restoration rAF runs: rAF must NOT steal focus back to Filter.
+    act(() => {
+      fireEvent.pointerDown(document.body);
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+    act(() => {
+      for (const cb of queued) cb(0);
+    });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("keeps focus inside the filter popover when clicking Clear all", async () => {
+    viewport(1280);
+    setup({ hosted });
+    mount("/?format=markdown&audience=only_me");
+    await screen.findByRole("heading", { name: "Library" });
+    scrollTo(400);
+
+    fireEvent.click(inBar().getByRole("button", { name: /Filter/ }));
+    const popover = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        "[data-library-filter-popover]",
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const clearAll = within(popover).getByRole("button", { name: "Clear all" });
+    clearAll.focus();
+    fireEvent.click(clearAll);
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).not.toBe(clearAll);
+    });
+    expect(popover.contains(document.activeElement)).toBe(true);
+  });
+
   it("drops the parent crumb when inline filter chips crowd a deep folder at 1280px and 1101px", async () => {
     vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
       function (this: HTMLElement) {

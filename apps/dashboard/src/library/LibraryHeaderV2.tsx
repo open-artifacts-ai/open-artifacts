@@ -20,7 +20,7 @@ import {
   TabsTrigger,
 } from "@oa/ui/shadcn";
 import { FolderCheck } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
 import { useStickyMode } from "../layout/stickyTopBar";
@@ -404,37 +404,86 @@ export function useStickyChipFocus(chipsKey: string) {
   const stickyMode = useStickyMode();
   const pendingRef = useRef<StickyChipFocusTarget | null>(null);
   const stickyFocusedRef = useRef<HTMLButtonElement | null>(null);
+  const genRef = useRef(0);
+  const rafRef = useRef(0);
+  const restoringRef = useRef(false);
+
+  const cancelPendingFocus = useCallback(() => {
+    genRef.current += 1;
+    pendingRef.current = null;
+    stickyFocusedRef.current = null;
+    if (rafRef.current && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
+  }, []);
 
   useEffect(() => {
-    const clearStickyOwned = (e: Event) => {
+    const onPointerDown = (e: Event) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest(".oa-bar-chip-rm, [data-sticky-clear-chips]")
+      ) {
+        return;
+      }
+      cancelPendingFocus();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.key === "Enter" || e.key === " ") &&
+        e.target instanceof Element &&
+        e.target.closest(".oa-bar-chip-rm, [data-sticky-clear-chips]")
+      ) {
+        return;
+      }
+      cancelPendingFocus();
+    };
+    const onFocusIn = (e: Event) => {
+      if (restoringRef.current) return;
       if (
         stickyFocusedRef.current &&
         e.target instanceof Node &&
-        !stickyFocusedRef.current.contains(e.target)
+        stickyFocusedRef.current.contains(e.target)
       ) {
-        stickyFocusedRef.current = null;
+        return;
       }
+      cancelPendingFocus();
     };
-    document.addEventListener("pointerdown", clearStickyOwned, true);
-    document.addEventListener("focusin", clearStickyOwned, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
     return () => {
-      document.removeEventListener("pointerdown", clearStickyOwned, true);
-      document.removeEventListener("focusin", clearStickyOwned, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+      cancelPendingFocus();
     };
-  }, []);
+  }, [cancelPendingFocus]);
 
   useEffect(() => {
     const target = pendingRef.current;
     if (!target || target.fromKey === chipsKey) return;
     pendingRef.current = null;
+    const gen = genRef.current;
+
+    const focusWithGuard = (el: HTMLButtonElement | null) => {
+      if (!el) return;
+      restoringRef.current = true;
+      try {
+        el.focus({ preventScroll: true });
+      } finally {
+        restoringRef.current = false;
+      }
+    };
 
     const apply = () => {
+      if (genRef.current !== gen) return;
       if (target.kind === "chip") {
         const chipRm = findVisibleFocusable(
           `[data-sticky-chip="${target.key}"] .oa-bar-chip-rm`,
         );
         if (chipRm) {
-          chipRm.focus({ preventScroll: true });
+          focusWithGuard(chipRm);
           stickyFocusedRef.current = chipRm.closest(
             ".oa-sticky-slot, .oa-sticky-subbar",
           )
@@ -443,28 +492,37 @@ export function useStickyChipFocus(chipsKey: string) {
           return;
         }
       }
-      const trigger = focusVisibleFilterTrigger();
+      const trigger =
+        findVisibleFocusable(
+          '[data-sticky="bar"] .oa-sticky-slot [data-library-filter-trigger]',
+        ) ?? findVisibleFocusable("[data-library-filter-trigger]");
+      focusWithGuard(trigger);
       stickyFocusedRef.current = trigger?.closest(".oa-sticky-slot")
         ? trigger
         : null;
     };
 
     apply();
-    const raf =
-      typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => {
-            const active = document.activeElement as HTMLElement | null;
-            if (
-              !active ||
-              active === document.body ||
-              !isVisibleFocusable(active)
-            ) {
-              apply();
-            }
-          })
-        : 0;
+    if (typeof requestAnimationFrame === "function") {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = 0;
+        if (genRef.current !== gen) return;
+        const active = document.activeElement as HTMLElement | null;
+        if (
+          !active ||
+          active === document.body ||
+          !isVisibleFocusable(active)
+        ) {
+          apply();
+        }
+      });
+    }
     return () => {
-      if (raf) cancelAnimationFrame(raf);
+      if (rafRef.current && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
     };
   }, [chipsKey]);
 
@@ -478,11 +536,21 @@ export function useStickyChipFocus(chipsKey: string) {
       !isVisibleFocusable(active)
     ) {
       stickyFocusedRef.current = null;
-      focusVisibleFilterTrigger();
+      restoringRef.current = true;
+      try {
+        focusVisibleFilterTrigger();
+      } finally {
+        restoringRef.current = false;
+      }
     }
   }, [stickyMode]);
 
   return (target: StickyChipFocusTarget) => {
+    if (rafRef.current && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
+    genRef.current += 1;
     pendingRef.current = target;
   };
 }
@@ -598,6 +666,22 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
 
   const activeSummary = activeChips.map((c) => c.label).join(", ");
 
+  const handlePopoverClearAll = (button: HTMLButtonElement) => {
+    const host = button.closest<HTMLElement>("[data-library-filter-popover]");
+    setAgentQuery("");
+    p.onClearAll();
+    // Clear all becomes disabled once activeCount drops to 0; keep focus inside
+    // the open popover/sheet instead of letting the browser drop it to BODY.
+    const next = host?.querySelector<HTMLElement>(
+      "button:not(:disabled):not(.libv2-pop-clear):not(.libv2-pop-active-pill-rm), input:not(:disabled)",
+    );
+    if (next && isVisibleFocusable(next)) {
+      next.focus({ preventScroll: true });
+    } else {
+      focusVisibleFilterTrigger();
+    }
+  };
+
   const filterPanelBody = (mobile: boolean) => (
     <>
       {mobile && (
@@ -611,10 +695,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
               type="button"
               className="libv2-pop-clear"
               disabled={activeCount === 0}
-              onClick={() => {
-                setAgentQuery("");
-                p.onClearAll();
-              }}
+              onClick={(e) => handlePopoverClearAll(e.currentTarget)}
             >
               Clear all
             </button>
@@ -632,10 +713,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
             className="libv2-pop-clear"
             disabled={activeCount === 0}
             data-clear-all=""
-            onClick={() => {
-              setAgentQuery("");
-              p.onClearAll();
-            }}
+            onClick={(e) => handlePopoverClearAll(e.currentTarget)}
           >
             Clear all
           </button>
