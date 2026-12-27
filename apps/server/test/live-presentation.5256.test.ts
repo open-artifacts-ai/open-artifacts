@@ -12,17 +12,21 @@ import {
   R,
   SLIDES_MANIFEST_PATH,
   type SlidesManifest,
+  VIEWER_PRESENCE_FLAG,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import type { FlagSnapshot } from "../src/flags/evaluator.js";
+import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import { appOrigin } from "../src/http/errors.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import {
   LIVE_PRESENT_STATE_KEY,
   LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS,
 } from "../src/runtime/live-presentation.js";
+import { VIEWER_TAG } from "../src/runtime/viewer-presence.js";
 import { publish } from "../src/services/artifacts.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
@@ -1195,5 +1199,121 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     });
 
     vSock.ws.close(1000);
+  });
+
+  it("refreshes expired viewer_presence cache on non-agent Slides /events without blocking live presentation frames", async () => {
+    const id = await publishDeck("team");
+    const sdkKey = `qf_sk_slides_fresh_${newId()}`;
+    const quonfigEnv: Env = {
+      ...(FLAG_ON_ENV as object),
+      QUONFIG_SDK_KEY: sdkKey,
+      QUONFIG_ENV: "production",
+    } as Env;
+
+    const snap = (viewerPresence: boolean): FlagSnapshot => ({
+      configs: [
+        {
+          key: VIEWER_PRESENCE_FLAG,
+          type: "feature_flag",
+          valueType: "bool",
+          default: {
+            rules: [
+              {
+                criteria: [],
+                value: { type: "bool", value: viewerPresence },
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    let nowMs = Date.now();
+    let viewerPresenceOn = true;
+    let quonfigFetches = 0;
+    const origFetch = globalThis.fetch;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (
+        url.startsWith("https://primary.quonfig.com/") ||
+        url.startsWith("https://secondary.quonfig.com/")
+      ) {
+        quonfigFetches++;
+        return Promise.resolve(
+          new Response(JSON.stringify(snap(viewerPresenceOn)), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }
+      return origFetch(input, init);
+    });
+    resetFlagsMemoryCache();
+
+    let firstSock: Sock | undefined;
+    let freshSock: Sock | undefined;
+    try {
+      // Seed Quonfig cache with artifacts.viewer_presence = true on a non-agent Slides /events socket.
+      firstSock = await openEvents(quonfigEnv, id, viewer);
+      const firstHello = await firstSock.next();
+      expect(firstHello.type).toBe("hello");
+      if (firstHello.type === "hello") {
+        expect(firstHello.you).toBeTruthy();
+      }
+      expect(quonfigFetches).toBe(1);
+      firstSock.ws.close(1000);
+      await runtimeStub(quonfigEnv, id).closeActor(
+        `u:${viewer.userId}`,
+        "done",
+      );
+
+      // Advance past the 30s Quonfig TTL and flip artifacts.viewer_presence OFF upstream.
+      nowMs += 31_000;
+      viewerPresenceOn = false;
+
+      const startRes = await postPresent(quonfigEnv, id, owner.cookie, {
+        action: "start",
+        index: 1,
+        step: 0,
+        blank: false,
+      });
+      expect(startRes.status).toBe(200);
+
+      // Opening a non-agent Slides /events socket MUST refresh (allowStale: false) and refuse
+      // stale viewer-presence roster admission, while still delivering live_presentation frames.
+      freshSock = await openEvents(quonfigEnv, id, stranger);
+      const freshHello = await freshSock.next();
+      expect(freshHello.type).toBe("hello");
+      if (freshHello.type === "hello") {
+        expect(freshHello.you).toBeUndefined();
+      }
+      expect(quonfigFetches).toBe(2);
+
+      const lpFrame = await freshSock.next();
+      expect(lpFrame).toMatchObject({
+        type: "live_presentation",
+        presentation: {
+          active: true,
+          index: 1,
+          viewerCount: 1,
+        },
+      });
+      expect(
+        freshSock.frames.filter((f) => f.type === "presence"),
+      ).toHaveLength(0);
+
+      const vpSocketCount = await inDo(
+        doStub(quonfigEnv, id),
+        async (_instance, state) => state.getWebSockets(VIEWER_TAG).length,
+      );
+      expect(vpSocketCount).toBe(0);
+    } finally {
+      firstSock?.ws.close(1000);
+      freshSock?.ws.close(1000);
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      resetFlagsMemoryCache();
+    }
   });
 });
