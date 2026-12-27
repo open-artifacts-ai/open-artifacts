@@ -14,6 +14,8 @@ import {
   type Member,
   type OAuthClient,
   OAuthClientPatchSchema,
+  type OAuthClientSource,
+  OAuthClientSourceSchema,
   R,
   type RatePrefix,
   RedirectKindSchema,
@@ -1031,7 +1033,21 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
 const GATEWAY_DEFAULT_CLIENT_NAME = "MCP gateway";
 
 const gatewayClientNameOf = (name: string | null | undefined): string =>
-  stripNameControls(name ?? "").trim() || GATEWAY_DEFAULT_CLIENT_NAME;
+  stripNameControls(name ?? "")
+    .replace(/\p{Cc}/gu, "")
+    .trim() || GATEWAY_DEFAULT_CLIENT_NAME;
+
+function parseGrantSourceQuery(
+  c: Context<AppEnv>,
+): OAuthClientSource | undefined {
+  const raw = c.req.query("source");
+  if (raw === undefined) return undefined;
+  const parsed = OAuthClientSourceSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError("bad_request", "Invalid source filter");
+  }
+  return parsed.data;
+}
 
 /** One active gateway_grants row shaped as an OAuthClient card (cloud#869). */
 function toGatewayClient(g: GatewayGrantRow): OAuthClient {
@@ -1122,14 +1138,27 @@ export function mountOAuth(app: AppType): void {
     if (!canConnect(user)) throw notFound();
     const grantId = c.req.param("grantId") ?? "";
     if (!GRANT_ID.test(grantId)) throw notFound();
-    const own = await ownKvGrant(c.env, user.id, grantId);
-    if (!own) {
+    const source = parseGrantSourceQuery(c);
+    if (source === "gateway") {
       const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
       if (gw) {
         throw new ApiError(
           "bad_request",
           "Gateway connections cannot be edited",
         );
+      }
+      throw notFound();
+    }
+    const own = await ownKvGrant(c.env, user.id, grantId);
+    if (!own) {
+      if (source !== "oauth") {
+        const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
+        if (gw) {
+          throw new ApiError(
+            "bad_request",
+            "Gateway connections cannot be edited",
+          );
+        }
       }
       throw notFound();
     }
@@ -1198,25 +1227,29 @@ export function mountOAuth(app: AppType): void {
     const user = requireUser(c);
     const grantId = c.req.param("grantId") ?? "";
     if (!GRANT_ID.test(grantId)) throw notFound();
-    const own = await ownKvGrant(c.env, user.id, grantId);
-    if (own) {
-      const { grant } = own;
-      await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
-      await dropGrantUsage(c.env, grant.grantId, user.id, [
-        audit(
-          c.env,
-          "agent.revoke",
-          { type: "agent_grant", id: grant.grantId },
-          userActor(user.id),
-          { detail: { clientName: auditText(grant.clientName) } },
-        ),
-      ]);
-      // #1403: the pending bus role proposals this grant made lapse with it.
-      await expireBusRoleProposalsOf(c.env, user.id, {
-        kind: "grant",
-        id: grant.grantId,
-      });
-      return c.body(null, 204);
+    const source = parseGrantSourceQuery(c);
+    if (source !== "gateway") {
+      const own = await ownKvGrant(c.env, user.id, grantId);
+      if (own) {
+        const { grant } = own;
+        await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
+        await dropGrantUsage(c.env, grant.grantId, user.id, [
+          audit(
+            c.env,
+            "agent.revoke",
+            { type: "agent_grant", id: grant.grantId },
+            userActor(user.id),
+            { detail: { clientName: auditText(grant.clientName) } },
+          ),
+        ]);
+        // #1403: the pending bus role proposals this grant made lapse with it.
+        await expireBusRoleProposalsOf(c.env, user.id, {
+          kind: "grant",
+          id: grant.grantId,
+        });
+        return c.body(null, 204);
+      }
+      if (source === "oauth") throw notFound();
     }
     const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
     if (!gw) throw notFound();
@@ -1235,7 +1268,7 @@ export function mountOAuth(app: AppType): void {
     ]);
     if (!revoked) throw notFound();
     await expireBusRoleProposalsOf(c.env, user.id, {
-      kind: "grant",
+      kind: "gateway",
       id: gw.grantId,
     });
     return c.body(null, 204);

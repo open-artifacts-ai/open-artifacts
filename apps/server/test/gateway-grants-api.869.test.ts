@@ -5,7 +5,9 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { BUS_CAPS } from "@oa/bus-protocol";
 import {
+  type BusRoles,
   MCP_PATH,
   newId,
   type OAuthClient,
@@ -18,9 +20,15 @@ import { sessionCookieName, signSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import worker from "../src/index.js";
 import { ownGrantClient } from "../src/mcp/oauth.js";
-import { gatewayCutoffKey, revokeAllGrants } from "../src/mcp/oauth-api.js";
+import {
+  gatewayCutoffKey,
+  gatewayGrantListBounds,
+  listActiveGatewayGrants,
+  revokeAllGrants,
+} from "../src/mcp/oauth-api.js";
 import { direct, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
 import { cachePlan, fakeBilling } from "./billing-helpers.js";
+import { daemon, machine, ns, waitFor } from "./bus/helpers.js";
 import { MCP_URL, oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -568,6 +576,173 @@ describe.each([
       .first<{ revoked_at: number | null }>();
     expect(gwStillThere).toEqual({ revoked_at: null });
   });
+
+  it("source-qualified ?source=gateway and ?source=oauth disambiguate same-ID KV and gateway grants", async () => {
+    const email = uniq("gw-collide", "a.com");
+    const { member } = await oauthToken(email, "KV Same ID");
+    const cookie = await cookieFor(modeEnv, member.userId);
+    const initial = (await (
+      await callApi(modeEnv, R.oauthClients, cookie)
+    ).json()) as OAuthClient[];
+    const sharedId = initial[0]?.grantId ?? "";
+    expect(sharedId).toBeTruthy();
+
+    // Seed a gateway_grants row with the exact same grant_id for the same user.
+    await seedGatewayRow({
+      grantId: sharedId,
+      userId: member.userId,
+      firstSeenAt: 1_700_700_000_000,
+      clientName: "Gateway Same ID",
+    });
+
+    // Invalid source query fails closed with 400.
+    expect(
+      (
+        await callApi(
+          modeEnv,
+          `${R.oauthClient(sharedId)}?source=bogus`,
+          cookie,
+          { method: "DELETE" },
+        )
+      ).status,
+    ).toBe(400);
+
+    // PATCH ?source=gateway targets ONLY gateway (400) and does not edit KV.
+    expect(
+      (
+        await callApi(
+          modeEnv,
+          `${R.oauthClient(sharedId)}?source=gateway`,
+          cookie,
+          { method: "PATCH", body: { label: "Should Not Hit KV" } },
+        )
+      ).status,
+    ).toBe(400);
+
+    // PATCH ?source=oauth targets ONLY KV (200).
+    const patchedKv = await callApi(
+      modeEnv,
+      `${R.oauthClient(sharedId)}?source=oauth`,
+      cookie,
+      { method: "PATCH", body: { label: "KV Label" } },
+    );
+    expect(patchedKv.status).toBe(200);
+    expect(((await patchedKv.json()) as OAuthClient).label).toBe("KV Label");
+
+    // DELETE ?source=gateway revokes ONLY the gateway row; KV stays live.
+    expect(
+      (
+        await callApi(
+          modeEnv,
+          `${R.oauthClient(sharedId)}?source=gateway`,
+          cookie,
+          { method: "DELETE" },
+        )
+      ).status,
+    ).toBe(204);
+
+    // Repeating DELETE ?source=gateway returns 404 (never falls through to KV).
+    expect(
+      (
+        await callApi(
+          modeEnv,
+          `${R.oauthClient(sharedId)}?source=gateway`,
+          cookie,
+          { method: "DELETE" },
+        )
+      ).status,
+    ).toBe(404);
+
+    // KV grant is still listed with its label; gateway grant is gone.
+    const remaining = (await (
+      await callApi(modeEnv, R.oauthClients, cookie)
+    ).json()) as OAuthClient[];
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]).toMatchObject({
+      grantId: sharedId,
+      clientName: "KV Same ID",
+      label: "KV Label",
+    });
+    expect(remaining[0]?.source).toBeUndefined();
+
+    // DELETE ?source=oauth revokes the KV grant.
+    expect(
+      (
+        await callApi(
+          modeEnv,
+          `${R.oauthClient(sharedId)}?source=oauth`,
+          cookie,
+          { method: "DELETE" },
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (await (
+        await callApi(modeEnv, R.oauthClients, cookie)
+      ).json()) as OAuthClient[],
+    ).toEqual([]);
+  });
+});
+
+describe("gateway_grants keyset pagination", () => {
+  it("pages all active gateway_grants across ties and beyond 500 without truncation", async () => {
+    const u = await seedMember();
+    const cookie = await cookieFor(HOSTED_ENV, u.id);
+
+    // 1. Small page size with tied last_seen_at values across page boundaries.
+    const smallIds: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const id = `gw_pg_${String(i).padStart(2, "0")}_${newId().slice(0, 6)}`;
+      smallIds.push(id);
+      await seedGatewayRow({
+        grantId: id,
+        userId: u.id,
+        firstSeenAt: 1_700_800_000_000 + i,
+        lastSeenAt: 1_700_800_000_000 + Math.floor(i / 3) * 1_000,
+        clientName: `Client ${i}`,
+      });
+    }
+    const prevPageSize = gatewayGrantListBounds.pageSize;
+    gatewayGrantListBounds.pageSize = 3;
+    try {
+      const paged = await listActiveGatewayGrants(HOSTED_ENV, u.id);
+      expect(paged.map((r) => r.grantId).sort()).toEqual(smallIds.sort());
+      expect(new Set(paged.map((r) => r.grantId)).size).toBe(10);
+    } finally {
+      gatewayGrantListBounds.pageSize = prevPageSize;
+    }
+
+    // 2. >500 active grants with default pageSize (500): none silently truncated.
+    const bulkUser = await seedMember();
+    const bulkCookie = await cookieFor(HOSTED_ENV, bulkUser.id);
+    const total = 505;
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < total; i++) {
+      stmts.push(
+        env.DB.prepare(
+          `insert into gateway_grants (grant_id, user_id, first_seen_at, last_seen_at, revoked_at, client_name)
+           values (?, ?, ?, ?, null, ?)`,
+        ).bind(
+          `gw_bulk_${String(i).padStart(4, "0")}_${newId().slice(0, 4)}`,
+          bulkUser.id,
+          1_700_900_000_000 + i,
+          1_700_900_000_000 + Math.floor(i / 5),
+          `Bulk ${i}`,
+        ),
+      );
+      if (stmts.length === 100) {
+        await env.DB.batch(stmts.splice(0, stmts.length));
+      }
+    }
+    if (stmts.length > 0) await env.DB.batch(stmts);
+
+    const listed = (await (
+      await callApi(HOSTED_ENV, R.oauthClients, bulkCookie)
+    ).json()) as OAuthClient[];
+    expect(listed).toHaveLength(total);
+    expect(new Set(listed.map((c) => c.grantId)).size).toBe(total);
+    expect(cookie).toBeTruthy();
+  });
 });
 
 describe("gateway /mcp live integration: single-grant revoke & clientName propagation (HOSTED=1)", () => {
@@ -683,8 +858,17 @@ describe("gateway /mcp live integration: single-grant revoke & clientName propag
       .first<{ agent_name: string }>();
     expect(ver?.agent_name).toBe("Antigravity");
 
-    // 5. Reject blank, control-only, oversized, and non-string clientName cleanly with 401 bad_props.
-    for (const bad of ["", "   ", "\u200b\u0007", "a".repeat(121), null, 42]) {
+    // 5. Reject blank, C0/C1/bidi control-only, oversized, and non-string clientName cleanly with 401 bad_props.
+    for (const bad of [
+      "",
+      "   ",
+      "\u200b\u0007",
+      "\u0081",
+      "\u0080\u009f",
+      "a".repeat(121),
+      null,
+      42,
+    ]) {
       const r = await callGatewayMcp({
         ...propsFor(u.email),
         clientName: bad,
@@ -695,6 +879,16 @@ describe("gateway /mcp live integration: single-grant revoke & clientName propag
         reason: "bad_props",
       });
     }
+
+    // 6. C1 control characters embedded in a valid clientName are stripped cleanly.
+    const c1Props = propsFor(u.email, { clientName: "Claude\u0081Code" });
+    expect((await callGatewayMcp(c1Props)).status).toBe(200);
+    const c1Row = await env.DB.prepare(
+      "select client_name from gateway_grants where grant_id = ?",
+    )
+      .bind(c1Props.grantId)
+      .first<{ client_name: string | null }>();
+    expect(c1Row?.client_name).toBe("ClaudeCode");
   });
 
   it("grant admitted after revokeAllGrants appears active in GET /api/v1/oauth-clients even in the same millisecond", async () => {
@@ -719,5 +913,211 @@ describe("gateway /mcp live integration: single-grant revoke & clientName propag
     ).json()) as OAuthClient[];
     expect(list.map((c) => c.grantId)).toEqual([afterGrant.grantId]);
     expect(list[0]?.clientName).toBe("After All Revoke");
+  });
+
+  it("atomic GRANT_INSERT cutoff check prevents stale/raced first-use grants from being listed active", async () => {
+    const u = await seedMember();
+    const cookie = await cookieFor(HOSTED_ENV, u.id);
+
+    // 1. Stale grant minted before revokeAllGrants never inserts a gateway_grants row.
+    const staleProps = propsFor(u.email, {
+      issuedAt: Date.now() - 5_000,
+      clientName: "Stale Client",
+    });
+    await revokeAllGrants(HOSTED_ENV, u.id);
+    const staleRes = await callGatewayMcp(staleProps);
+    expect(staleRes.status).toBe(401);
+    expect(JSON.parse(staleRes.text)).toEqual({
+      error: "gateway_identity_refused",
+      reason: "revoked",
+    });
+    expect(
+      await env.DB.prepare(
+        "select grant_id from gateway_grants where grant_id = ?",
+      )
+        .bind(staleProps.grantId)
+        .first(),
+    ).toBeNull();
+    expect(
+      (await (
+        await callApi(HOSTED_ENV, R.oauthClients, cookie)
+      ).json()) as OAuthClient[],
+    ).toEqual([]);
+
+    // 2. Intervening revokeAllGrants racing during GRANT_INSERT (simulated via BEFORE INSERT trigger):
+    // returns 401 revoked and never shows up as active in GET /api/v1/oauth-clients.
+    const racedUser = await seedMember();
+    const racedCookie = await cookieFor(HOSTED_ENV, racedUser.id);
+    const racedProps = propsFor(racedUser.email, {
+      issuedAt: Date.now() - 1_000,
+      clientName: "Raced Client",
+    });
+    const trigName = `trg_race_cutoff_${newId().slice(0, 8)}`;
+    await env.DB.prepare(
+      `create trigger ${trigName} before insert on gateway_grants
+       when new.grant_id = '${racedProps.grantId}'
+       begin
+         insert or replace into settings (key, value)
+         values ('gateway_revoked:' || new.user_id, cast(new.first_seen_at + 10000 as text));
+       end`,
+    ).run();
+    try {
+      const racedRes = await callGatewayMcp(racedProps);
+      expect(racedRes.status).toBe(401);
+      expect(JSON.parse(racedRes.text)).toEqual({
+        error: "gateway_identity_refused",
+        reason: "revoked",
+      });
+      const listed = (await (
+        await callApi(HOSTED_ENV, R.oauthClients, racedCookie)
+      ).json()) as OAuthClient[];
+      expect(listed).toEqual([]);
+    } finally {
+      await env.DB.prepare(`drop trigger if exists ${trigName}`).run();
+    }
+  });
+
+  it("bus role proposals created via gateway grant expire on single-grant DELETE and on revokeAllGrants without touching agent_grants", async () => {
+    const busHostedEnv: Env = { ...HOSTED_ENV, FEATURES: "bus" };
+    const u = await seedMember();
+    const cookie = await cookieFor(busHostedEnv, u.id);
+    const mach = await machine("GatewayMac", u.id);
+    const d = await daemon(mach.token);
+    try {
+      d.send({
+        v: 1,
+        id: "h",
+        type: "hello",
+        machine_label: "GatewayMac",
+        client_version: "0.0.0",
+        caps: [BUS_CAPS.roles],
+      });
+      await waitFor(d, "hello_ok");
+      const n = ns("gw869");
+      d.send({
+        v: 1,
+        id: "u1",
+        type: "agent_up",
+        agent_ref: "r1",
+        kind: "opencode",
+        proposed_name: "gw-agent",
+        namespace: n,
+        global: false,
+      });
+      const up = await waitFor(d, "agent_ok");
+      const agentName = up.bus_name;
+
+      const p1 = propsFor(u.email, { clientName: "Gateway One" });
+      const p2 = propsFor(u.email, { clientName: "Gateway Two" });
+
+      // Propose a bus role through gateway grant p1 and another through p2.
+      const r1 = await callGatewayMcp(
+        p1,
+        {
+          method: "tools/call",
+          params: {
+            name: "bus_role_propose",
+            arguments: {
+              action: "set",
+              namespace: n,
+              name: "gw-lead-1",
+              agent: agentName,
+            },
+          },
+        },
+        busHostedEnv,
+      );
+      expect(r1.status).toBe(200);
+      const res1 = r1.json() as {
+        result?: {
+          isError?: boolean;
+          structuredContent?: { proposal?: { id: string } };
+        };
+      };
+      expect(res1.result?.isError).not.toBe(true);
+      const prop1Id = res1.result?.structuredContent?.proposal?.id;
+      expect(prop1Id).toBeTruthy();
+
+      const r2 = await callGatewayMcp(
+        p2,
+        {
+          method: "tools/call",
+          params: {
+            name: "bus_role_propose",
+            arguments: {
+              action: "set",
+              namespace: n,
+              name: "gw-lead-2",
+              agent: agentName,
+            },
+          },
+        },
+        busHostedEnv,
+      );
+      expect(r2.status).toBe(200);
+      const res2 = r2.json() as {
+        result?: {
+          isError?: boolean;
+          structuredContent?: { proposal?: { id: string } };
+        };
+      };
+      expect(res2.result?.isError).not.toBe(true);
+      const prop2Id = res2.result?.structuredContent?.proposal?.id;
+      expect(prop2Id).toBeTruthy();
+
+      // Neither gateway grant wrote to KV agent_grants.
+      expect(
+        await env.DB.prepare(
+          "select count(*) n from agent_grants where grant_id in (?, ?)",
+        )
+          .bind(p1.grantId, p2.grantId)
+          .first<{ n: number }>(),
+      ).toEqual({ n: 0 });
+
+      // Single-grant DELETE expires ONLY p1's proposal; p2's remains pending.
+      const del1 = await callApi(
+        busHostedEnv,
+        R.oauthClient(p1.grantId),
+        cookie,
+        { method: "DELETE" },
+      );
+      expect(del1.status).toBe(204);
+
+      const rolesAfter1 = (await (
+        await callApi(busHostedEnv, R.busRoles, cookie)
+      ).json()) as BusRoles;
+      expect(rolesAfter1.proposals?.find((p) => p.id === prop1Id)?.status).toBe(
+        "expired",
+      );
+      expect(rolesAfter1.proposals?.find((p) => p.id === prop2Id)?.status).toBe(
+        "pending",
+      );
+
+      const expAudits1 = await env.DB.prepare(
+        "select detail from audit_events where action = 'bus.role.expired' and target_id = ?",
+      )
+        .bind(u.id)
+        .all<{ detail: string }>();
+      expect(
+        expAudits1.results.some((row) => {
+          const d = JSON.parse(row.detail) as {
+            proposalId?: string;
+            why?: string;
+          };
+          return d.proposalId === prop1Id && d.why === "credential_revoked";
+        }),
+      ).toBe(true);
+
+      // Bulk revokeAllGrants expires p2's proposal on the next sweep (R.busRoles).
+      await revokeAllGrants(busHostedEnv, u.id);
+      const rolesAfterAll = (await (
+        await callApi(busHostedEnv, R.busRoles, cookie)
+      ).json()) as BusRoles;
+      expect(
+        rolesAfterAll.proposals?.find((p) => p.id === prop2Id)?.status,
+      ).toBe("expired");
+    } finally {
+      d.close();
+    }
   });
 });

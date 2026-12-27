@@ -232,15 +232,31 @@ export type GatewayGrantRow = {
   clientName: string | null;
 };
 
-const LIST_ACTIVE_GATEWAY_GRANTS = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
+/** Runtime page size for keyset pagination over active gateway_grants; tests may override and restore in finally. */
+export const gatewayGrantListBounds = {
+  pageSize: 500,
+};
+
+const LIST_ACTIVE_GATEWAY_GRANTS_FIRST = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
     g.last_seen_at as lastSeenAt, g.client_name as clientName
   from gateway_grants g
   left join settings s on s.key = ?2
   where g.user_id = ?1
     and g.revoked_at is null
     and (s.value is null or g.first_seen_at > cast(s.value as integer))
-  order by g.last_seen_at desc
-  limit 500`;
+  order by g.last_seen_at desc, g.grant_id asc
+  limit ?3`;
+
+const LIST_ACTIVE_GATEWAY_GRANTS_NEXT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
+    g.last_seen_at as lastSeenAt, g.client_name as clientName
+  from gateway_grants g
+  left join settings s on s.key = ?2
+  where g.user_id = ?1
+    and g.revoked_at is null
+    and (s.value is null or g.first_seen_at > cast(s.value as integer))
+    and (g.last_seen_at < ?3 or (g.last_seen_at = ?3 and g.grant_id > ?4))
+  order by g.last_seen_at desc, g.grant_id asc
+  limit ?5`;
 
 const LOOKUP_ACTIVE_GATEWAY_GRANT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
     g.last_seen_at as lastSeenAt, g.client_name as clientName
@@ -262,17 +278,33 @@ const REVOKE_ONE_GATEWAY_GRANT = `update gateway_grants
     )`;
 
 /**
- * Active MCP gateway grants for `userId` (cloud#869): rows with `revoked_at is null`
- * and strictly newer than any `gateway_revoked:<userId>` cutoff, most recently used first.
+ * Every active MCP gateway grant for `userId` (cloud#869): rows with `revoked_at is null`
+ * and strictly newer than any `gateway_revoked:<userId>` cutoff, keyset-paginated by
+ * `(last_seen_at DESC, grant_id ASC)` so large sets are never silently truncated.
  */
 export async function listActiveGatewayGrants(
   env: Env,
   userId: string,
 ): Promise<GatewayGrantRow[]> {
-  const { results } = await stmt(env.DB, LIST_ACTIVE_GATEWAY_GRANTS)
-    .bind(userId, gatewayCutoffKey(userId))
-    .all<GatewayGrantRow>();
-  return results;
+  const pageSize = Math.max(1, gatewayGrantListBounds.pageSize);
+  const cutoffKey = gatewayCutoffKey(userId);
+  const out: GatewayGrantRow[] = [];
+  let cursor: { lastSeenAt: number; grantId: string } | null = null;
+  for (;;) {
+    const res: D1Result<GatewayGrantRow> = cursor
+      ? await stmt(env.DB, LIST_ACTIVE_GATEWAY_GRANTS_NEXT)
+          .bind(userId, cutoffKey, cursor.lastSeenAt, cursor.grantId, pageSize)
+          .all<GatewayGrantRow>()
+      : await stmt(env.DB, LIST_ACTIVE_GATEWAY_GRANTS_FIRST)
+          .bind(userId, cutoffKey, pageSize)
+          .all<GatewayGrantRow>();
+    const { results } = res;
+    out.push(...results);
+    if (results.length < pageSize) return out;
+    const last = results[results.length - 1];
+    if (!last) return out;
+    cursor = { lastSeenAt: last.lastSeenAt, grantId: last.grantId };
+  }
 }
 
 /** One active gateway grant belonging to `userId` (respecting cutoff), or null. */
