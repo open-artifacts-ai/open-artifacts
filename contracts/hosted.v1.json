@@ -2951,7 +2951,13 @@
       "signedIn": true
     },
     "PUT /api/v1/assistant/thread/pictures/:pictureId": {
-      "auth": "signed"
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
     },
     "PUT /api/v1/bus/links": {
       "action": "mcp.connect",

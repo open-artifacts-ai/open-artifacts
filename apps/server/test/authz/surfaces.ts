@@ -4283,6 +4283,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  "PUT /api/v1/assistant/thread/pictures/:pictureId": {
+    real: {
+      req: () => ({
+        path: `/api/v1/assistant/thread/pictures/${SOME_ID}`,
+      }),
+      allow: ok(200),
+    },
+  },
   "GET /api/v1/assistant/thread/pictures/:pictureId": {
     real: {
       req: () => ({ path: `/api/v1/assistant/thread/pictures/${SOME_ID}` }),
@@ -4671,6 +4679,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/assistant/thread/read", org("mcp.connect")],
   // #6022: private pictures for Library @Assistant; flag-gated, browser session only.
   ["POST /api/v1/assistant/thread/pictures", org("mcp.connect")],
+  ["PUT /api/v1/assistant/thread/pictures/:pictureId", org("mcp.connect")],
   [
     "GET /api/v1/assistant/thread/pictures/:pictureId",
     org("mcp.connect"),
@@ -4942,7 +4951,6 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "PUT /api/v1/uploads/:uploadId",
   "GET /api/v1/artifacts/:id/pdf/download",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
-  "PUT /api/v1/assistant/thread/pictures/:pictureId",
   "GET /oauth/authorize",
   "POST /oauth/authorize",
   // #2619: signed HMAC webhook (no session, verified before parsing).

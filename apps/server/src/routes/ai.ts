@@ -174,10 +174,15 @@ function mountLibraryThread(app: AppType): void {
       throw new ApiError("forbidden", "Log in as a member to add pictures");
     return c.json(await reserveLibraryPicture(who.env, who.user, input), 201);
   });
-  // Authorized by its reservation signature alone (app.ts exempts session & CSRF).
+  // Authenticated interactive owner session + scoped reservation signature.
   app.put(`${R.assistantThreadPictures}/:pictureId`, async (c) => {
+    const who = owner(c);
+    requireEligible(who.env, who.user);
+    if (isGuestRole(who.user.role))
+      throw new ApiError("forbidden", "Log in as a member to add pictures");
     const pic = await putLibraryPicture(
-      c.env,
+      who.env,
+      who.user,
       c.req.param("pictureId") ?? "",
       c.req.query("exp") ?? "",
       c.req.query("sig") ?? "",

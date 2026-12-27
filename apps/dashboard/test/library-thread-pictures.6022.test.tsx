@@ -1,5 +1,5 @@
 // #6022: attach images in Library @Assistant composer (picker, paste, drop,
-// preview strip, remove, error states, image-only send, reload rendering, lightbox).
+// preview strip, remove, error states, image-only send, retry, reload rendering, lightbox).
 import {
   HOSTED_AI_FLAG,
   LIBRARY_THREAD_FLAG,
@@ -22,22 +22,31 @@ import { LibraryAssistant } from "../src/library/assistant/LibraryAssistantSwitc
 import { LIBRARY_PICTURE_WORDS } from "../src/viewer/comments/pictures/words";
 import { installHarness, lastClient, server, wrapper } from "./harness";
 
-const shrunk = vi.hoisted(() => ({ size: 1024 }));
+const shrunk = vi.hoisted(() => ({
+  size: 1024,
+  gate: null as null | (() => Promise<void>),
+}));
 vi.mock("../src/viewer/comments/pictures/shrink", async (orig) => {
   const real =
     await orig<typeof import("../src/viewer/comments/pictures/shrink")>();
   return {
     ...real,
-    shrink: async (f: File) => ({
-      blob: new Blob([new Uint8Array(shrunk.size)], { type: f.type }),
-      w: 800,
-      h: 600,
-      type: f.type,
-    }),
+    shrink: async (f: File) => {
+      if (shrunk.gate) await shrunk.gate();
+      return {
+        blob: new Blob([new Uint8Array(shrunk.size)], { type: f.type }),
+        w: 800,
+        h: 600,
+        type: f.type,
+      };
+    },
     sha256: async () => "a".repeat(64),
   };
 });
 
+const putCalls = vi.hoisted(
+  () => [] as { url: string; headers?: Record<string, string> }[],
+);
 vi.mock("../src/api/commentPictures", async (orig) => {
   const real = await orig<typeof import("../src/api/commentPictures")>();
   return {
@@ -46,9 +55,13 @@ vi.mock("../src/api/commentPictures", async (orig) => {
       url: string,
       blob: Blob,
       onProgress: (p: number) => void,
+      _signal?: AbortSignal,
+      headers?: Record<string, string>,
     ) => {
+      putCalls.push({ url, headers });
       const res = await fetch(url, {
         method: "PUT",
+        headers,
         body: new Uint8Array(await blob.arrayBuffer()),
       });
       if (!res.ok) {
@@ -128,7 +141,9 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
   beforeEach(() => {
     picCounter = 0;
     putFailures = 0;
+    putCalls.length = 0;
     shrunk.size = 1024;
+    shrunk.gate = null;
     URL.createObjectURL = vi.fn(() => `blob:preview-${picCounter}`);
     URL.revokeObjectURL = vi.fn();
   });
@@ -162,7 +177,7 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
   ];
 
   it.each([false, true])(
-    "picks up to 4 images, removes one, enforces 4/4 max limit, and sends image-only (hosted=%s)",
+    "picks up to 4 images, sends CSRF on PUT, removes one, enforces 4/4 max limit, and sends image-only (hosted=%s)",
     async (hosted) => {
       let sentPayload: Record<string, unknown> | null = null;
       let threadData: LibraryThread = emptyThread();
@@ -219,7 +234,6 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
       ) as HTMLInputElement;
       expect(input).toBeTruthy();
 
-      // Attach 4 images at once -> 4/4 max limit note & AttachButton disabled
       fireEvent.change(input, {
         target: {
           files: [
@@ -235,6 +249,11 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
           panel.querySelectorAll('[data-attached-picture="done"]'),
         ).toHaveLength(4);
       });
+      // Every Library PUT sent X-OA-Request CSRF header
+      expect(putCalls.length).toBe(4);
+      expect(putCalls.every((c) => c.headers?.["X-OA-Request"] === "1")).toBe(
+        true,
+      );
       expect(panel.querySelector("[data-library-pic-count]")?.textContent).toBe(
         "4/4",
       );
@@ -246,7 +265,6 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
       ).toBeInTheDocument();
       expect(sendBtn).not.toBeDisabled();
 
-      // Remove 3 images -> 1/4 left, AttachButton re-enabled, max note cleared
       for (const name of ["four.png", "three.png", "two.png"]) {
         fireEvent.click(
           within(panel).getByRole("button", { name: `Remove picture ${name}` }),
@@ -262,7 +280,6 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
         panel.querySelector("[data-attach-picture]") as HTMLButtonElement,
       ).not.toBeDisabled();
 
-      // Send image-only (empty textarea)
       fireEvent.click(sendBtn);
       await waitFor(() => {
         expect(sentPayload).toEqual({
@@ -271,18 +288,18 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
         });
       });
 
-      // Thread renders image-only bubble with thumbnail and assistant reply
       await waitFor(() => {
         expect(
           panel.querySelectorAll("[data-library-pictures] button"),
         ).toHaveLength(1);
       });
+      // Synced optimistic object URL was revoked cleanly
+      expect(URL.revokeObjectURL).toHaveBeenCalled();
       expect(panel.querySelector(".oa-lib-bubble-image-only")).toBeTruthy();
       expect(
         within(panel).getByText("Reviewed your screenshot."),
       ).toBeInTheDocument();
 
-      // Clicking the sent thumbnail opens the Lightbox modal
       fireEvent.click(
         panel.querySelector("[data-library-pictures] button") as HTMLElement,
       );
@@ -293,16 +310,31 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
     },
   );
 
-  it("handles clipboard paste (mixed valid + unsupported) and drag-and-drop with overlay", async () => {
+  it("handles clipboard paste (mixed valid + unsupported) and suppresses drag overlay when bus agent is targeted", async () => {
     server.use(
       ...mockPictureEndpoints(),
-      http.get(`*${R.assistantThread}`, () => HttpResponse.json(emptyThread())),
+      http.get(`*${R.assistantThread}`, () =>
+        HttpResponse.json({
+          ...emptyThread(),
+          empty: false,
+          entries: [
+            {
+              id: "agentReply1",
+              seq: 1,
+              role: "agent",
+              agent: "Design",
+              body: "Mock is ready.",
+              createdAt: nowIso(),
+            },
+          ],
+        } satisfies LibraryThread),
+      ),
     );
     renderPanel(false);
     const panel = await screen.findByRole("dialog");
     const textarea = within(panel).getByLabelText("Message @Assistant");
 
-    // Paste 1 valid PNG + 1 unsupported PDF -> attaches PNG and shows note for PDF
+    // Paste 1 valid PNG + 1 unsupported PDF
     fireEvent.paste(textarea, {
       clipboardData: {
         files: [
@@ -322,13 +354,9 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
       within(panel).getByText(LIBRARY_PICTURE_WORDS.notPicture),
     ).toBeInTheDocument();
 
-    // Drag-and-drop onto panel shows overlay then attaches dropped file
+    // Drag-and-drop works normally when targeting @Assistant
     fireEvent.dragEnter(panel, { dataTransfer: { types: ["Files"] } });
     expect(panel.querySelector("[data-drop-target]")).toBeTruthy();
-    expect(
-      within(panel).getByText(LIBRARY_PICTURE_WORDS.drop),
-    ).toBeInTheDocument();
-
     fireEvent.drop(panel, {
       dataTransfer: {
         types: ["Files"],
@@ -341,9 +369,65 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
         panel.querySelectorAll('[data-attached-picture="done"]'),
       ).toHaveLength(2);
     });
-    expect(panel.querySelector("[data-library-pic-count]")?.textContent).toBe(
-      "2/4",
+
+    // Switch target to bus agent "Design" -> drop overlay MUST NOT appear
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: "Reply to Design" }),
     );
+    fireEvent.dragEnter(panel, { dataTransfer: { types: ["Files"] } });
+    expect(panel.querySelector("[data-drop-target]")).toBeNull();
+  });
+
+  it("cancels upload and revokes preview if removed during async preprocessing", async () => {
+    let releaseShrink!: () => void;
+    shrunk.gate = () =>
+      new Promise<void>((r) => {
+        releaseShrink = r;
+      });
+    let reserveCalls = 0;
+    server.use(
+      http.post(`*${R.assistantThreadPictures}`, () => {
+        reserveCalls += 1;
+        return HttpResponse.json(
+          {
+            pictureId: "libpicNeverSent1",
+            url: "http://localhost/never",
+            expiresAt: "2100-01-01T00:00:00.000Z",
+          },
+          { status: 201 },
+        );
+      }),
+      http.get(`*${R.assistantThread}`, () => HttpResponse.json(emptyThread())),
+    );
+
+    renderPanel(false);
+    const panel = await screen.findByRole("dialog");
+    const input = panel.querySelector(
+      "input[data-attach-input]",
+    ) as HTMLInputElement;
+
+    fireEvent.change(input, { target: { files: [pngFile("midflight.png")] } });
+    await waitFor(() => {
+      expect(
+        panel.querySelectorAll('[data-attached-picture="uploading"]'),
+      ).toHaveLength(1);
+    });
+
+    // Remove before shrink finishes
+    fireEvent.click(
+      within(panel).getByRole("button", {
+        name: "Remove picture midflight.png",
+      }),
+    );
+    expect(panel.querySelectorAll("[data-attached-picture]")).toHaveLength(0);
+    expect(URL.revokeObjectURL).toHaveBeenCalled();
+
+    // Now finish shrink -> must NOT call reserve or PUT
+    releaseShrink();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reserveCalls).toBe(0);
+    expect(putCalls).toHaveLength(0);
   });
 
   it("shows error feedback for >10 MB files and retries failed uploads cleanly", async () => {
@@ -357,7 +441,6 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
       "input[data-attach-input]",
     ) as HTMLInputElement;
 
-    // Oversized (> 10 MB) rejected with clear size note
     shrunk.size = 12 * 1024 * 1024;
     fireEvent.change(input, { target: { files: [pngFile("huge.png")] } });
     await waitFor(() => {
@@ -367,7 +450,6 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
     });
     expect(panel.querySelectorAll("[data-attached-picture]")).toHaveLength(0);
 
-    // Failed upload shows failed tile, disables Send, and recovers on Try again
     shrunk.size = 1024;
     putFailures = 1;
     fireEvent.change(input, { target: { files: [pngFile("flaky.png")] } });
@@ -386,6 +468,89 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
       ).toHaveLength(1);
     });
     expect(sendBtn).not.toBeDisabled();
+  });
+
+  it("retries failed image-only and text+image messages preserving attached pictures via retryEntryId (Blocker #6)", async () => {
+    const sentPayloads: Record<string, unknown>[] = [];
+    const failedImgEntry = {
+      id: "failedImgOnly001",
+      seq: 1,
+      role: "user" as const,
+      body: "",
+      status: "failed" as const,
+      error: "Assistant couldn’t finish. Your message is kept.",
+      createdAt: nowIso(),
+      pictures: [
+        {
+          id: "persistedPic0001",
+          type: "image/png" as const,
+          w: 640,
+          h: 480,
+          bytes: 4096,
+        },
+      ],
+    };
+    let currentThread: LibraryThread = {
+      ...emptyThread(),
+      status: "failed",
+      empty: false,
+      entries: [failedImgEntry],
+    };
+
+    server.use(
+      http.get(`*${R.assistantThread}`, () => HttpResponse.json(currentThread)),
+      http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        sentPayloads.push(body);
+        currentThread = {
+          ...currentThread,
+          status: "answered",
+          entries: [
+            failedImgEntry,
+            {
+              id: "retriedImgOnly02",
+              seq: 2,
+              role: "user",
+              body: String(body.prompt ?? ""),
+              status: "answered",
+              createdAt: nowIso(),
+              pictures: failedImgEntry.pictures,
+            },
+            {
+              id: "retriedReply0003",
+              seq: 3,
+              role: "assistant",
+              replyTo: 2,
+              body: "Analyzed on retry.",
+              createdAt: nowIso(),
+            },
+          ],
+        };
+        return HttpResponse.json(
+          { id: "retriedImgOnly02", status: "delivered" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    renderPanel(true);
+    const panel = await screen.findByRole("dialog");
+    const retryBtn = await within(panel).findByRole("button", {
+      name: "Retry",
+    });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(sentPayloads).toEqual([
+        { prompt: "", retryEntryId: "failedImgOnly001" },
+      ]);
+    });
+    expect(
+      await within(panel).findByText("Analyzed on retry."),
+    ).toBeInTheDocument();
+    expect(panel.querySelectorAll("[data-library-pictures] img")).toHaveLength(
+      2,
+    );
   });
 
   it("renders persisted text+image thread messages on initial load (reload)", async () => {

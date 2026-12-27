@@ -217,6 +217,8 @@ export const LibraryThreadSendSchema = z
       .array(CommentPictureRefSchema)
       .max(COMMENT_PICTURES_MAX)
       .optional(),
+    /** #6022: retry an owned user entry, preserving its attached pictures. */
+    retryEntryId: IdSchema.optional(),
     /** What the member is looking at. Each id is re-authorized by the server. */
     context: z
       .strictObject({
@@ -233,8 +235,15 @@ export const LibraryThreadSendSchema = z
       .optional(),
   })
   .refine(
-    (v) => v.prompt.length > 0 || (v.pictures?.length ?? 0) > 0,
+    (v) =>
+      v.prompt.length > 0 ||
+      (v.pictures?.length ?? 0) > 0 ||
+      v.retryEntryId !== undefined,
     "Add a message or at least one picture.",
+  )
+  .refine(
+    (v) => !v.retryEntryId || (!v.to && !v.pictures?.length),
+    "retryEntryId cannot be combined with pictures or to.",
   )
   .refine(
     (v) => !v.to || (!v.pictures?.length && v.prompt.length > 0),

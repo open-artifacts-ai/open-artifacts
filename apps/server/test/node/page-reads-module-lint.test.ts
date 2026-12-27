@@ -433,7 +433,6 @@ const API = [
   "unlinkSupersedesDecision",
   "untagArtifactEntity",
   // #6022 Library @Assistant thread pictures
-  "bindLibraryPictures",
   "claimLibraryPictures",
   "deleteLibraryThreadPictures",
   "getLibraryPicture",

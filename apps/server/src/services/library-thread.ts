@@ -106,6 +106,116 @@ export async function appendEntry(
   return row?.seq ?? 0;
 }
 
+/**
+ * Atomically inserts a user message AND binds its claimed pictures in one D1 batch.
+ * The HAVING guard guarantees an empty image-only message is never persisted if any
+ * picture lost its claim hold concurrently.
+ */
+export async function appendEntryWithPictures(
+  env: Env,
+  userId: string,
+  entry: {
+    id: string;
+    body: string;
+    status: EntryStatus;
+    meta?: EntryMeta;
+  },
+  claimToken: string,
+  expectedCount: number,
+) {
+  const now = Date.now();
+  const [inserted, , bound] = await env.DB.batch([
+    env.DB.prepare(
+      `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
+       select ?1, coalesce(max(seq), 0) + 1, ?2, 'user', ?3, ?4, ?5, ?6
+         from assistant_thread_messages where user_id = ?1
+       having (select count(*) from assistant_thread_pictures
+                where user_id = ?1 and status = 'claiming' and claim_token = ?7) = ?8
+       returning seq`,
+    ).bind(
+      userId,
+      entry.id,
+      entry.body,
+      entry.status,
+      entry.meta ? JSON.stringify(entry.meta) : null,
+      now,
+      claimToken,
+      expectedCount,
+    ),
+    env.DB.prepare(
+      `insert into assistant_thread_message_pictures (user_id, entry_id, picture_id, position)
+       select user_id, ?2, id, position
+         from assistant_thread_pictures
+        where user_id = ?1 and status = 'claiming' and claim_token = ?3
+          and exists (select 1 from assistant_thread_messages where user_id = ?1 and id = ?2)`,
+    ).bind(userId, entry.id, claimToken),
+    env.DB.prepare(
+      `update assistant_thread_pictures
+          set status = 'attached', entry_id = ?2, claim_token = null, claimed_at = null
+        where user_id = ?1 and status = 'claiming' and claim_token = ?3
+          and exists (select 1 from assistant_thread_messages where user_id = ?1 and id = ?2)`,
+    ).bind(userId, entry.id, claimToken),
+  ]);
+  const seq = (inserted.results[0] as { seq?: number } | undefined)?.seq ?? 0;
+  if (!seq || bound.meta.changes !== expectedCount) return 0;
+  return seq;
+}
+
+/**
+ * Atomically inserts a retried user message and links the owned attached picture IDs
+ * from the source entry in a single D1 batch (verifying every picture is still attached).
+ */
+export async function appendEntryWithRetryPictures(
+  env: Env,
+  userId: string,
+  entry: {
+    id: string;
+    body: string;
+    status: EntryStatus;
+    meta?: EntryMeta;
+  },
+  sourceEntryId: string,
+  expectedCount: number,
+) {
+  const now = Date.now();
+  const [inserted, linked] = await env.DB.batch([
+    env.DB.prepare(
+      `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
+       select ?1, coalesce(max(seq), 0) + 1, ?2, 'user', ?3, ?4, ?5, ?6
+         from assistant_thread_messages where user_id = ?1
+       having (select count(*)
+                 from assistant_thread_message_pictures mp
+                 join assistant_thread_pictures p
+                   on p.id = mp.picture_id and p.user_id = mp.user_id
+                where mp.user_id = ?1 and mp.entry_id = ?7
+                  and p.status = 'attached' and p.received_at > 0) = ?8
+       returning seq`,
+    ).bind(
+      userId,
+      entry.id,
+      entry.body,
+      entry.status,
+      entry.meta ? JSON.stringify(entry.meta) : null,
+      now,
+      sourceEntryId,
+      expectedCount,
+    ),
+    env.DB.prepare(
+      `insert into assistant_thread_message_pictures (user_id, entry_id, picture_id, position)
+       select mp.user_id, ?2, mp.picture_id, mp.position
+         from assistant_thread_message_pictures mp
+         join assistant_thread_pictures p
+           on p.id = mp.picture_id and p.user_id = mp.user_id
+        where mp.user_id = ?1 and mp.entry_id = ?3
+          and p.status = 'attached' and p.received_at > 0
+          and exists (select 1 from assistant_thread_messages where user_id = ?1 and id = ?2)`,
+    ).bind(userId, entry.id, sourceEntryId),
+  ]);
+  const seq = (inserted.results[0] as { seq?: number } | undefined)?.seq ?? 0;
+  if (!seq || linked.meta.changes !== expectedCount) return 0;
+  return seq;
+}
+
 export async function entryById(env: Env, userId: string, id: string) {
   return env.DB.prepare(
     "select * from assistant_thread_messages where user_id = ? and id = ?",
@@ -270,14 +380,27 @@ export async function expireStaleRun(env: Env, userId: string) {
 }
 
 export async function eraseThread(env: Env, userId: string) {
-  await env.DB.batch(
-    [
-      "delete from assistant_thread_pictures where user_id = ?",
-      "delete from assistant_thread_sends where user_id = ?",
+  // Atomically drop thread rows/links and tombstone pictures to 'deleting'.
+  // Never delete assistant_thread_pictures rows here before R2 deletion succeeds.
+  await env.DB.batch([
+    env.DB.prepare(
+      "delete from assistant_thread_message_pictures where user_id = ?",
+    ).bind(userId),
+    env.DB.prepare(
+      `update assistant_thread_pictures
+          set status = 'deleting', entry_id = null, claim_token = null, claimed_at = null
+        where user_id = ? and status <> 'deleting'`,
+    ).bind(userId),
+    env.DB.prepare("delete from assistant_thread_sends where user_id = ?").bind(
+      userId,
+    ),
+    env.DB.prepare(
       "delete from assistant_thread_messages where user_id = ?",
-      "delete from assistant_threads where user_id = ?",
-    ].map((q) => env.DB.prepare(q).bind(userId)),
-  );
+    ).bind(userId),
+    env.DB.prepare("delete from assistant_threads where user_id = ?").bind(
+      userId,
+    ),
+  ]);
 }
 
 export async function setSummary(

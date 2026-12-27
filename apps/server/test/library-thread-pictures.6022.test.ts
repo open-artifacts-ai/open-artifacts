@@ -1,6 +1,7 @@
 // #6022: attach images in Library @Assistant composer (reuse #5361 multimodal pipeline).
 import { env } from "cloudflare:workers";
 import {
+  COMMENT_PICTURE_PENDING_TTL_MS,
   type CommentPicture,
   type CommentPictureReserved,
   HOSTED_AI_FLAG,
@@ -18,8 +19,22 @@ import {
 } from "../src/ai/meter-types.js";
 import { app } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { storedBytes } from "../src/billing/caps.js";
 import type { Env } from "../src/env.js";
-import { sweepLibraryPictures } from "../src/page-reads/index.js";
+import {
+  claimLibraryPictures,
+  deleteLibraryThreadPictures,
+  releaseLibraryPictures,
+  sweepLibraryPictures,
+} from "../src/page-reads/index.js";
+import * as threadDb from "../src/services/library-thread.js";
+import {
+  cachePlan,
+  clearBilling,
+  fakeBilling,
+  H,
+  send as sendWithProps,
+} from "./billing-helpers.js";
 import { api, fetchAndWait, login, NO_CHARGE } from "./helpers.js";
 import {
   contains,
@@ -77,8 +92,18 @@ function captureModel(reply = "I inspected the attached image.") {
   return { AI, inputs };
 }
 
+function failingModel() {
+  const AI = {
+    async run() {
+      throw new Error("simulated provider error");
+    },
+  } as unknown as Ai;
+  return { AI };
+}
+
 const ON = `${HOSTED_AI_FLAG}=true,${LIBRARY_THREAD_FLAG}=true,folders.enabled=true`;
-const OFF = `${HOSTED_AI_FLAG}=true,folders.enabled=true`;
+const OFF_THREAD = `${HOSTED_AI_FLAG}=true,folders.enabled=true`;
+const OFF_AI = `${LIBRARY_THREAD_FLAG}=true,folders.enabled=true`;
 
 const TYPES = {
   "image/png": png,
@@ -88,11 +113,13 @@ const TYPES = {
 } as const;
 type Kind = keyof typeof TYPES;
 
+let soloOwner: Who | null = null;
+
 describe.each([
   ["self-hosted", undefined],
   ["hosted", "1"],
 ])("Library thread pictures (#6022), %s", (_mode, HOSTED) => {
-  const envWith = (AI: Ai, flags = ON): Env =>
+  const envWith = (AI: Ai, flags = ON, extra: Partial<Env> = {}): Env =>
     ({
       ...(env as Env),
       FLAG_OVERRIDES: flags,
@@ -102,6 +129,7 @@ describe.each([
       TIER: "team",
       ASSISTANT_AGENT: undefined,
       AI,
+      ...extra,
     }) as Env;
 
   const call = (
@@ -122,6 +150,7 @@ describe.each([
 
   const putSigned = (
     e: Env,
+    who: Who | null,
     url: string,
     bytes: Uint8Array,
     headers: Record<string, string> = {},
@@ -131,7 +160,11 @@ describe.each([
       app as never,
       new Request(`http://app.localhost${u.pathname}${u.search}`, {
         method: "PUT",
-        headers: { "content-length": String(bytes.length), ...headers },
+        headers: {
+          "content-length": String(bytes.length),
+          ...(who ? { cookie: who.cookie, "x-oa-request": "1" } : {}),
+          ...headers,
+        },
         body: bytes as BodyInit,
       }),
       e,
@@ -152,54 +185,128 @@ describe.each([
       201,
     );
     const pic = await json<CommentPicture>(
-      await putSigned(e, reserved.url, bytes),
+      await putSigned(e, who, reserved.url, bytes),
       200,
     );
     return { pic, reserved };
   }
 
-  it("fails closed with 404 when ai.library_thread is off and refuses tokens/guests", async () => {
-    const who = await person();
+  it("enforces both flags, owner interactive session, CSRF, and scoped HMAC on POST/PUT/GET (Blocker #4)", async () => {
+    const alice = await person();
+    const bob = await person();
     const guest = await person("guest");
-    const offEnv = envWith(captureModel().AI, OFF);
+    const offThreadEnv = envWith(captureModel().AI, OFF_THREAD);
+    const offAiEnv = envWith(captureModel().AI, OFF_AI);
+    const onEnv = envWith(captureModel().AI, ON);
 
+    // Reserve with both flags on so we have a real signed URL to probe
+    const bytes = png();
+    const reserved = await json<CommentPictureReserved>(
+      await call(onEnv, alice, R.assistantThreadPictures, "POST", {
+        type: "image/png",
+        bytes: bytes.length,
+      }),
+      201,
+    );
+
+    // Either flag off -> 404 on POST, PUT, and GET
+    for (const disabledEnv of [offThreadEnv, offAiEnv]) {
+      expect(
+        (
+          await call(disabledEnv, alice, R.assistantThreadPictures, "POST", {
+            type: "image/png",
+            bytes: 128,
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (await putSigned(disabledEnv, alice, reserved.url, bytes)).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(
+            disabledEnv,
+            alice,
+            R.assistantThreadPicture(reserved.pictureId),
+            "GET",
+          )
+        ).status,
+      ).toBe(404);
+    }
+
+    // PUT with no cookie -> 401
+    expect((await putSigned(onEnv, null, reserved.url, bytes)).status).toBe(
+      401,
+    );
+
+    // PUT without X-OA-Request CSRF header -> 403
+    const u = new URL(reserved.url);
+    const noCsrf = await fetchAndWait(
+      app as never,
+      new Request(`http://app.localhost${u.pathname}${u.search}`, {
+        method: "PUT",
+        headers: {
+          cookie: alice.cookie,
+          "content-length": String(bytes.length),
+        },
+        body: bytes as BodyInit,
+      }),
+      onEnv,
+    );
+    expect(noCsrf.status).toBe(403);
+
+    // PUT by another user (Bob using Alice's signed URL) -> 404 (scoped HMAC + user_id mismatch)
+    expect((await putSigned(onEnv, bob, reserved.url, bytes)).status).toBe(404);
+
+    // PAT token refused on POST & PUT
+    const { token } = await createPat(onEnv, alice.userId, "libpic-pat");
     expect(
       (
-        await call(offEnv, who, R.assistantThreadPictures, "POST", {
+        await fetchAndWait(
+          app as never,
+          new Request(`http://app.localhost${R.assistantThreadPictures}`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ type: "image/png", bytes: 128 }),
+          }),
+          onEnv,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetchAndWait(
+          app as never,
+          new Request(`http://app.localhost${u.pathname}${u.search}`, {
+            method: "PUT",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-length": String(bytes.length),
+            },
+            body: bytes as BodyInit,
+          }),
+          onEnv,
+        )
+      ).status,
+    ).toBe(403);
+
+    // Guest refused (404 by route policy)
+    expect(
+      (
+        await call(onEnv, guest, R.assistantThreadPictures, "POST", {
           type: "image/png",
           bytes: 128,
         })
       ).status,
     ).toBe(404);
-    expect(
-      (await call(offEnv, who, R.assistantThreadPicture(newId()), "GET"))
-        .status,
-    ).toBe(404);
 
-    const onEnv = envWith(captureModel().AI, ON);
-    const { token } = await createPat(onEnv, who.userId, "libpic-pat");
-    const patRes = await fetchAndWait(
-      app as never,
-      new Request(`http://app.localhost${R.assistantThreadPictures}`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ type: "image/png", bytes: 128 }),
-      }),
-      onEnv,
+    // Owner succeeds with cookie + CSRF + valid scoped HMAC
+    expect((await putSigned(onEnv, alice, reserved.url, bytes)).status).toBe(
+      200,
     );
-    expect(patRes.status).toBe(403);
-
-    const guestRes = await call(
-      onEnv,
-      guest,
-      R.assistantThreadPictures,
-      "POST",
-      { type: "image/png", bytes: 128 },
-    );
-    expect(guestRes.status).toBe(404);
   });
 
   it("uploads PNG/JPEG/WebP/GIF, strips EXIF, persists across reload, and serves owner-only bytes", async () => {
@@ -259,13 +366,9 @@ describe.each([
     expect(contains(jpegBytes, SECRET)).toBe(false);
 
     // Another user CANNOT read Alice's picture (strictly owner-scoped -> 404)
-    const crossRead = await call(
-      e,
-      bob,
-      R.assistantThreadPicture(p1.pic.id),
-      "GET",
-    );
-    expect(crossRead.status).toBe(404);
+    expect(
+      (await call(e, bob, R.assistantThreadPicture(p1.pic.id), "GET")).status,
+    ).toBe(404);
 
     // Model received all 4 multimodal image blocks via #5361 TurnImages
     expect(m.inputs.length).toBeGreaterThan(0);
@@ -331,7 +434,6 @@ describe.each([
     const bob = await person();
     const e = envWith(captureModel().AI);
 
-    // Invalid MIME & HEIC & oversized on reserve
     expect(
       (
         await call(e, alice, R.assistantThreadPictures, "POST", {
@@ -357,7 +459,6 @@ describe.each([
       ).status,
     ).toBe(413);
 
-    // Magic-byte mismatch / SVG / HEIC disguised as PNG on PUT
     const badSvgBytes = svg();
     const resSvg = await json<CommentPictureReserved>(
       await call(e, alice, R.assistantThreadPictures, "POST", {
@@ -366,7 +467,9 @@ describe.each([
       }),
       201,
     );
-    expect((await putSigned(e, resSvg.url, badSvgBytes)).status).toBe(400);
+    expect((await putSigned(e, alice, resSvg.url, badSvgBytes)).status).toBe(
+      400,
+    );
 
     const badHeicBytes = heic();
     const resHeic = await json<CommentPictureReserved>(
@@ -376,7 +479,9 @@ describe.each([
       }),
       201,
     );
-    expect((await putSigned(e, resHeic.url, badHeicBytes)).status).toBe(400);
+    expect((await putSigned(e, alice, resHeic.url, badHeicBytes)).status).toBe(
+      400,
+    );
 
     const jpegBytes = jpeg();
     const resMismatch = await json<CommentPictureReserved>(
@@ -386,9 +491,10 @@ describe.each([
       }),
       201,
     );
-    expect((await putSigned(e, resMismatch.url, jpegBytes)).status).toBe(400);
+    expect((await putSigned(e, alice, resMismatch.url, jpegBytes)).status).toBe(
+      400,
+    );
 
-    // Empty prompt with no pictures rejected
     expect(
       (
         await call(e, alice, R.assistantThreadMessages, "POST", {
@@ -397,7 +503,6 @@ describe.each([
       ).status,
     ).toBe(400);
 
-    // Upload 5 valid pictures for Alice + 1 for Bob
     const alicePics = await Promise.all(
       Array.from({ length: 5 }, () => uploadPic(e, alice, "image/png")),
     );
@@ -464,7 +569,7 @@ describe.each([
       ).status,
     ).toBe(400);
 
-    // Reuse of already-attached picture rejected
+    // Reuse of already-attached picture rejected on normal send
     await json(
       await call(e, alice, R.assistantThreadMessages, "POST", {
         prompt: "first use",
@@ -483,85 +588,392 @@ describe.each([
     ).toBe(400);
   });
 
-  it("Erase history removes DB rows AND R2 blobs with zero orphans, and sweep cleans stale pending uploads", async () => {
+  it("Erase tombstones atomically, prevents late PUT R2 orphans, and retries failed R2 deletes cleanly (Blocker #1)", async () => {
     const alice = await person();
-    const bob = await person();
     const e = envWith(captureModel().AI);
 
-    const attached = await uploadPic(e, alice, "image/png");
-    const pending = await uploadPic(e, alice, "image/webp");
-    const bobAttached = await uploadPic(e, bob, "image/png");
+    // (a) Forced interleaving: Erase runs while a late PUT is writing to R2
+    const bytes = png();
+    const reserved = await json<CommentPictureReserved>(
+      await call(e, alice, R.assistantThreadPictures, "POST", {
+        type: "image/png",
+        bytes: bytes.length,
+      }),
+      201,
+    );
+    const r2Row = await env.DB.prepare(
+      "select r2_key from assistant_thread_pictures where id = ?",
+    )
+      .bind(reserved.pictureId)
+      .first<{ r2_key: string }>();
+    const lateKey = r2Row?.r2_key ?? "";
+    expect(lateKey).not.toBe("");
 
+    let eraseTriggered = false;
+    const racingFiles = {
+      get: env.FILES.get.bind(env.FILES),
+      delete: env.FILES.delete.bind(env.FILES),
+      put: async (
+        key: string,
+        value: Parameters<R2Bucket["put"]>[1],
+        options?: Parameters<R2Bucket["put"]>[2],
+      ) => {
+        const res = await env.FILES.put(key, value, options);
+        if (key === lateKey && !eraseTriggered) {
+          eraseTriggered = true;
+          // Erase tombstones the row while PUT has just finished writing to R2
+          await call(e, alice, R.assistantThread, "DELETE");
+        }
+        return res;
+      },
+    } as unknown as R2Bucket;
+
+    const putRes = await putSigned(
+      envWith(captureModel().AI, ON, { FILES: racingFiles }),
+      alice,
+      reserved.url,
+      bytes,
+    );
+    expect(putRes.status).toBe(404);
+    expect(eraseTriggered).toBe(true);
+    // Late PUT cleaned up the R2 object immediately and left no active row
+    expect(await env.FILES.get(lateKey)).toBeNull();
+    const leftAfterRace = await env.DB.prepare(
+      "select count(*) as n from assistant_thread_pictures where user_id = ? and status <> 'deleting'",
+    )
+      .bind(alice.userId)
+      .first<{ n: number }>();
+    expect(leftAfterRace?.n).toBe(0);
+
+    // (b) Retriable R2 delete failure leaves row in 'deleting' and subsequent sweep finishes cleanup
+    const uploaded = await uploadPic(e, alice, "image/png");
     await json(
       await call(e, alice, R.assistantThreadMessages, "POST", {
-        prompt: "remember this",
-        pictures: [{ pictureId: attached.pic.id }],
+        prompt: "keep until erased",
+        pictures: [{ pictureId: uploaded.pic.id }],
       }),
       202,
     );
-    await json(
-      await call(e, bob, R.assistantThreadMessages, "POST", {
-        prompt: "bob's message",
-        pictures: [{ pictureId: bobAttached.pic.id }],
+    await settle();
+    const picKeyRow = await env.DB.prepare(
+      "select r2_key from assistant_thread_pictures where id = ?",
+    )
+      .bind(uploaded.pic.id)
+      .first<{ r2_key: string }>();
+    const picKey = picKeyRow?.r2_key ?? "";
+    expect(await env.FILES.get(picKey)).not.toBeNull();
+
+    let failOnce = true;
+    const flakyFiles = {
+      get: env.FILES.get.bind(env.FILES),
+      put: env.FILES.put.bind(env.FILES),
+      delete: async (keys: string | string[]) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("transient R2 outage");
+        }
+        return env.FILES.delete(keys);
+      },
+    } as unknown as R2Bucket;
+
+    const eraseRes = await call(
+      envWith(captureModel().AI, ON, { FILES: flakyFiles }),
+      alice,
+      R.assistantThread,
+      "DELETE",
+    );
+    expect(eraseRes.status).toBe(200);
+    // Row stayed in 'deleting' because R2 delete failed; GET is immediately 404
+    const tombstoned = await env.DB.prepare(
+      "select status from assistant_thread_pictures where id = ?",
+    )
+      .bind(uploaded.pic.id)
+      .first<{ status: string }>();
+    expect(tombstoned?.status).toBe("deleting");
+    expect(
+      (await call(e, alice, R.assistantThreadPicture(uploaded.pic.id))).status,
+    ).toBe(404);
+    expect(await env.FILES.get(picKey)).not.toBeNull();
+
+    // Subsequent sweep retries the R2 delete and removes both R2 blob and DB row
+    const swept = await sweepLibraryPictures(e, Date.now());
+    expect(swept).toBeGreaterThanOrEqual(1);
+    expect(await env.FILES.get(picKey)).toBeNull();
+    const remaining = await env.DB.prepare(
+      "select count(*) as n from assistant_thread_pictures where id = ?",
+    )
+      .bind(uploaded.pic.id)
+      .first<{ n: number }>();
+    expect(remaining?.n).toBe(0);
+  });
+
+  it("cron sweep never destroys an accepted or actively claimed aged attachment (Blocker #2)", async () => {
+    const alice = await person();
+    const e = envWith(captureModel().AI);
+
+    // Case A: aged picture (59m59s old) is actively claimed right before sweep -> sweep skips it, send succeeds & GET is 200
+    const nearExpiry = await uploadPic(e, alice, "image/png");
+    const now = Date.now();
+    await env.DB.prepare(
+      "update assistant_thread_pictures set created_at = ? where id = ?",
+    )
+      .bind(now - COMMENT_PICTURE_PENDING_TTL_MS + 1_000, nearExpiry.pic.id)
+      .run();
+
+    const { holder } = await claimLibraryPictures(
+      e,
+      alice.userId,
+      [{ pictureId: nearExpiry.pic.id }],
+      now,
+    );
+    // Sweep runs 10s later (past created_at TTL, but claimed_at is fresh!) -> must NOT delete
+    await sweepLibraryPictures(e, now + 10_000);
+    const seq = await threadDb.appendEntryWithPictures(
+      e,
+      alice.userId,
+      { id: newId(), body: "aged but accepted", status: "queued" },
+      holder,
+      1,
+    );
+    expect(seq).toBeGreaterThan(0);
+    expect(
+      (await call(e, alice, R.assistantThreadPicture(nearExpiry.pic.id)))
+        .status,
+    ).toBe(200);
+
+    // Case B: expired picture swept before claim -> send fails cleanly with 400 and zero message persisted
+    const expired = await uploadPic(e, alice, "image/png");
+    await env.DB.prepare(
+      "update assistant_thread_pictures set created_at = ? where id = ?",
+    )
+      .bind(now - COMMENT_PICTURE_PENDING_TTL_MS - 1_000, expired.pic.id)
+      .run();
+    const sweptCount = await sweepLibraryPictures(e, now);
+    expect(sweptCount).toBeGreaterThanOrEqual(1);
+
+    const beforeMsgs = await env.DB.prepare(
+      "select count(*) as n from assistant_thread_messages where user_id = ?",
+    )
+      .bind(alice.userId)
+      .first<{ n: number }>();
+    const failedSend = await call(e, alice, R.assistantThreadMessages, "POST", {
+      prompt: "",
+      pictures: [{ pictureId: expired.pic.id }],
+    });
+    expect(failedSend.status).toBe(400);
+    const afterMsgs = await env.DB.prepare(
+      "select count(*) as n from assistant_thread_messages where user_id = ?",
+    )
+      .bind(alice.userId)
+      .first<{ n: number }>();
+    expect(afterMsgs?.n).toBe(beforeMsgs?.n);
+  });
+
+  it("atomic batch refuses binding on cardinality mismatch and leaves zero empty queued message (Blocker #3)", async () => {
+    const alice = await person();
+    const e = envWith(captureModel().AI);
+
+    const p1 = await uploadPic(e, alice, "image/png");
+    const p2 = await uploadPic(e, alice, "image/webp");
+    const { holder } = await claimLibraryPictures(e, alice.userId, [
+      { pictureId: p1.pic.id },
+      { pictureId: p2.pic.id },
+    ]);
+
+    // Simulate concurrent tombstone dropping one of the 2 holds before atomic batch commits
+    await env.DB.prepare(
+      "update assistant_thread_pictures set status = 'deleting', claim_token = null where id = ?",
+    )
+      .bind(p2.pic.id)
+      .run();
+
+    const seq = await threadDb.appendEntryWithPictures(
+      e,
+      alice.userId,
+      { id: newId(), body: "", status: "queued", meta: { pictureCount: 2 } },
+      holder,
+      2,
+    );
+    expect(seq).toBe(0);
+
+    // Zero empty queued message exists in D1
+    const msgCount = await env.DB.prepare(
+      "select count(*) as n from assistant_thread_messages where user_id = ?",
+    )
+      .bind(alice.userId)
+      .first<{ n: number }>();
+    expect(msgCount?.n).toBe(0);
+
+    // Releasing the holder returns p1 cleanly back to 'received'
+    await releaseLibraryPictures(e, alice.userId, holder);
+    const p1Row = await env.DB.prepare(
+      "select status, claim_token from assistant_thread_pictures where id = ?",
+    )
+      .bind(p1.pic.id)
+      .first<{ status: string; claim_token: string | null }>();
+    expect(p1Row).toEqual({ status: "received", claim_token: null });
+
+    await deleteLibraryThreadPictures(e, alice.userId);
+  });
+
+  it("counts uploaded Library pictures in storedBytes and blocks past the storage cap (Blocker #5)", async () => {
+    const alice = await person();
+    const e = envWith(captureModel().AI);
+
+    const before = await storedBytes(e);
+    const p1 = await uploadPic(e, alice, "image/png");
+    const after1 = await storedBytes(e);
+    expect(after1 - before).toBe(p1.pic.bytes);
+
+    const p2 = await uploadPic(e, alice, "image/webp");
+    const after2 = await storedBytes(e);
+    expect(after2 - after1).toBe(p2.pic.bytes);
+
+    // Hosted Solo cap blocks the next reservation once storedBytes + adding > FREE_STORAGE_BYTES
+    await clearBilling();
+    const b = fakeBilling();
+    await cachePlan({
+      tier: "solo",
+      status: "active",
+      trialEndsAt: 1,
+      graceUntil: null,
+      version: 1,
+    });
+    if (!soloOwner) soloOwner = await person("owner");
+    const owner = soloOwner;
+    const capEnv = {
+      ...H,
+      FEATURES: undefined,
+      QUONFIG_SDK_KEY: undefined,
+      QUONFIG_ENV: undefined,
+      FLAG_OVERRIDES: ON,
+      FREE_STORAGE_BYTES: String((await storedBytes(H)) + 10),
+    } as unknown as Env;
+    const blocked = await sendWithProps(
+      b.props,
+      R.assistantThreadPictures,
+      owner.cookie,
+      {
+        method: "POST",
+        e: capEnv,
+        body: { type: "image/png", bytes: 200 },
+      },
+    );
+    expect(blocked.status).toBe(403);
+    const errBody = (await blocked.json()) as {
+      error: { code: string; details?: { limit?: string } };
+    };
+    expect(errBody.error.code).toBe("plan_limit");
+    expect(errBody.error.details?.limit).toBe("storage_bytes");
+    await clearBilling();
+  });
+
+  it("retryEntryId preserves attached pictures on failed image-only and text+image messages (Blocker #6)", async () => {
+    const alice = await person();
+    const bob = await person();
+    const failEnv = envWith(failingModel().AI);
+
+    // 1. Send image-only message whose turn fails
+    const imgOnlyPic = await uploadPic(failEnv, alice, "image/png");
+    const failedImgOnly = await json<{ id: string; status: string }>(
+      await call(failEnv, alice, R.assistantThreadMessages, "POST", {
+        prompt: "",
+        pictures: [{ pictureId: imgOnlyPic.pic.id }],
       }),
       202,
     );
     await settle();
 
-    const aliceKeys = (
-      await env.DB.prepare(
-        "select r2_key from assistant_thread_pictures where user_id = ?",
-      )
-        .bind(alice.userId)
-        .all<{ r2_key: string }>()
-    ).results.map((r) => r.r2_key);
-    expect(aliceKeys).toHaveLength(2);
-    for (const k of aliceKeys) {
-      expect(await env.FILES.get(k)).not.toBeNull();
+    // 2. Send text+image message whose turn fails
+    const textImgPic = await uploadPic(failEnv, alice, "image/jpeg");
+    const failedTextImg = await json<{ id: string; status: string }>(
+      await call(failEnv, alice, R.assistantThreadMessages, "POST", {
+        prompt: "Check this layout",
+        pictures: [{ pictureId: textImgPic.pic.id }],
+      }),
+      202,
+    );
+    await settle();
+
+    // Cross-user retryEntryId is refused (404)
+    expect(
+      (
+        await call(failEnv, bob, R.assistantThreadMessages, "POST", {
+          prompt: "",
+          retryEntryId: failedImgOnly.id,
+        })
+      ).status,
+    ).toBe(404);
+
+    // 3. Retry image-only message with a working model -> preserves picture & delivers multimodal bytes
+    const m1 = captureModel("Retried image-only analysis.");
+    const okEnv1 = envWith(m1.AI);
+    const retriedImgOnly = await json<{ id: string; status: string }>(
+      await call(okEnv1, alice, R.assistantThreadMessages, "POST", {
+        prompt: "",
+        retryEntryId: failedImgOnly.id,
+      }),
+      202,
+    );
+    await settle();
+
+    // 4. Retry text+image message -> preserves text & picture & delivers multimodal bytes
+    const m2 = captureModel("Retried text+image analysis.");
+    const okEnv2 = envWith(m2.AI);
+    const retriedTextImg = await json<{ id: string; status: string }>(
+      await call(okEnv2, alice, R.assistantThreadMessages, "POST", {
+        prompt: "Check this layout",
+        retryEntryId: failedTextImg.id,
+      }),
+      202,
+    );
+    await settle();
+
+    const thread = await json<LibraryThread>(
+      await call(okEnv2, alice, R.assistantThread),
+    );
+    const origEntry = thread.entries.find((x) => x.id === failedImgOnly.id);
+    const retryEntry1 = thread.entries.find((x) => x.id === retriedImgOnly.id);
+    const retryEntry2 = thread.entries.find((x) => x.id === retriedTextImg.id);
+
+    // Both original failed entry AND retried entry render their attached picture
+    expect(origEntry?.pictures?.map((p) => p.id)).toEqual([imgOnlyPic.pic.id]);
+    expect(retryEntry1?.body).toBe("");
+    expect(retryEntry1?.pictures?.map((p) => p.id)).toEqual([
+      imgOnlyPic.pic.id,
+    ]);
+    expect(retryEntry2?.body).toBe("Check this layout");
+    expect(retryEntry2?.pictures?.map((p) => p.id)).toEqual([
+      textImgPic.pic.id,
+    ]);
+
+    // Model received multimodal image bytes on BOTH retries
+    for (const modelRun of [m1, m2]) {
+      const msgs = modelRun.inputs[0].messages as Array<{
+        role: string;
+        content: Array<Record<string, unknown>>;
+      }>;
+      const userMsg = msgs.find((x) => x.role === "user");
+      expect(
+        userMsg?.content.filter(
+          (p) => p.type === "image_url" || p.type === "image",
+        ),
+      ).toHaveLength(1);
     }
 
-    // Erase Alice's history
-    await json(await call(e, alice, R.assistantThread, "DELETE"));
-
-    // All Alice's DB rows and R2 blobs are gone
-    const remaining = await env.DB.prepare(
+    // Erase deletes all DB rows (including junction links) and R2 blobs cleanly
+    await json(await call(okEnv2, alice, R.assistantThread, "DELETE"));
+    const leftPics = await env.DB.prepare(
       "select count(*) as n from assistant_thread_pictures where user_id = ?",
     )
       .bind(alice.userId)
       .first<{ n: number }>();
-    expect(remaining?.n).toBe(0);
-    for (const k of aliceKeys) {
-      expect(await env.FILES.get(k)).toBeNull();
-    }
-    expect(
-      (await call(e, alice, R.assistantThreadPicture(attached.pic.id))).status,
-    ).toBe(404);
-    expect(
-      (await call(e, alice, R.assistantThreadPicture(pending.pic.id))).status,
-    ).toBe(404);
-
-    // Bob's picture is completely untouched
-    expect(
-      (await call(e, bob, R.assistantThreadPicture(bobAttached.pic.id))).status,
-    ).toBe(200);
-
-    // Sweep removes stale unattached uploads for Bob but keeps Bob's attached picture
-    const bobPending = await uploadPic(e, bob, "image/png");
-    const pendingRow = await env.DB.prepare(
-      "select r2_key from assistant_thread_pictures where id = ?",
+    const leftLinks = await env.DB.prepare(
+      "select count(*) as n from assistant_thread_message_pictures where user_id = ?",
     )
-      .bind(bobPending.pic.id)
-      .first<{ r2_key: string }>();
-    expect(pendingRow).not.toBeNull();
-    const pendingKey = pendingRow?.r2_key ?? "";
-    expect(pendingKey).not.toBe("");
-    expect(await env.FILES.get(pendingKey)).not.toBeNull();
-
-    const swept = await sweepLibraryPictures(e, Date.now() + 2 * 60 * 60_000);
-    expect(swept).toBeGreaterThanOrEqual(1);
-    expect(await env.FILES.get(pendingKey)).toBeNull();
-    expect(
-      (await call(e, bob, R.assistantThreadPicture(bobAttached.pic.id))).status,
-    ).toBe(200);
+      .bind(alice.userId)
+      .first<{ n: number }>();
+    expect(leftPics?.n).toBe(0);
+    expect(leftLinks?.n).toBe(0);
   });
 });

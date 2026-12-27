@@ -93,6 +93,13 @@ import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
 import "./libraryAssistant.css";
 import "./libraryThread.css";
 
+type OptimisticPicture = {
+  id: string;
+  src: string;
+  alt?: string;
+  isObjectUrl?: boolean;
+};
+
 /** A message on its way, stopped locally, or one that failed before the server showed it. */
 type Outgoing = {
   key: number;
@@ -100,7 +107,7 @@ type Outgoing = {
   to?: string;
   extra?: Partial<LibraryThreadSend>;
   /** Optimistic local preview thumbnails while the send is in flight or failed locally. */
-  pictures?: { id: string; src: string; alt?: string }[];
+  pictures?: OptimisticPicture[];
   /** Highest server seq known when this send started (for matching GET-before-202 & abort reconciliation). */
   baseMaxSeq: number;
   /** Server entry id once POST /messages returned 202 (held until reflected in thread.entries). */
@@ -112,15 +119,28 @@ type Outgoing = {
   failed?: string;
 };
 
+const LIBRARY_PUT_HEADERS = { "X-OA-Request": "1" } as const;
+
+function revokeOutgoingPictures(items: readonly Outgoing[]) {
+  for (const item of items) {
+    for (const p of item.pictures ?? []) {
+      if (p.isObjectUrl) URL.revokeObjectURL(p.src);
+    }
+  }
+}
+
 /** Match an outgoing item against a newly arrived server user entry (seq > baseMaxSeq). */
 function matchesServerEntry(
-  m: Pick<Outgoing, "text" | "to" | "baseMaxSeq" | "extra">,
+  m: Pick<Outgoing, "text" | "to" | "baseMaxSeq" | "extra" | "pictures">,
   e: LibraryThreadEntry,
 ): boolean {
   if (e.role !== "user" || e.seq <= m.baseMaxSeq || e.body !== m.text) {
     return false;
   }
-  const expectedPicIds = m.extra?.pictures?.map((p) => p.pictureId) ?? [];
+  const expectedPicIds =
+    m.extra?.pictures?.map((p) => p.pictureId) ??
+    m.pictures?.map((p) => p.id) ??
+    [];
   const actualPicIds = e.pictures?.map((p) => p.id) ?? [];
   if (
     expectedPicIds.length !== actualPicIds.length ||
@@ -305,10 +325,13 @@ export function LibraryThreadAssistant({
   const pics = usePictureAttachments(
     requestLibraryPictureUpload,
     LIBRARY_PICTURE_WORDS,
+    LIBRARY_PUT_HEADERS,
   );
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
+  const outgoingRef = useRef<Outgoing[]>([]);
+  outgoingRef.current = outgoing;
   const [stopping, setStopping] = useState(false);
   const [retryInFlight, setRetryInFlight] = useState(false);
   const [autoStoppingCount, setAutoStoppingCount] = useState(0);
@@ -426,9 +449,18 @@ export function LibraryThreadAssistant({
       }
       sendControllers.current.clear();
       sendAbortReasons.current.clear();
+      revokeOutgoingPictures(outgoingRef.current);
     },
     [],
   );
+
+  // Never leave a drag overlay visible when switching to a bus agent target.
+  useEffect(() => {
+    if (agentTo) {
+      dragDepth.current = 0;
+      setDragging(false);
+    }
+  }, [agentTo]);
 
   // Keep seen rows across 50-row window shifts, and reset cleanly on erase or gap.
   // Never wipe active/unsynced outgoing sends if an intermediate stale GET returns empty.
@@ -496,7 +528,7 @@ export function LibraryThreadAssistant({
       fromComposer?: boolean;
       retryKey?: number;
       isRetry?: boolean;
-      optimisticPictures?: { id: string; src: string; alt?: string }[];
+      optimisticPictures?: OptimisticPicture[];
     } = {},
   ): Promise<void> => {
     const prompt = text.trim();
@@ -510,7 +542,11 @@ export function LibraryThreadAssistant({
       if (!pics.ready) return;
       if (to && pics.items.length > 0) return;
       if (!prompt && pics.refs.length === 0) return;
-    } else if (!prompt && !(pictureRefs && pictureRefs.length > 0)) {
+    } else if (
+      !prompt &&
+      !(pictureRefs && pictureRefs.length > 0) &&
+      !extra?.retryEntryId
+    ) {
       return;
     }
     if (blocked) return;
@@ -528,7 +564,14 @@ export function LibraryThreadAssistant({
       );
       optimisticPictures = attachedItems.flatMap((x) =>
         x.status === "done" && x.pictureId
-          ? [{ id: x.pictureId, src: x.preview, alt: x.name }]
+          ? [
+              {
+                id: x.pictureId,
+                src: x.preview,
+                alt: x.name,
+                isObjectUrl: true,
+              },
+            ]
           : [],
       );
     }
@@ -620,7 +663,10 @@ export function LibraryThreadAssistant({
             ?.entries.some((e) => e.id === sent.id) ??
             false);
         if (alreadyVisible) {
-          setOutgoing((o) => o.filter((m) => m.key !== key));
+          setOutgoing((o) => {
+            revokeOutgoingPictures(o.filter((m) => m.key === key));
+            return o.filter((m) => m.key !== key);
+          });
         } else {
           setOutgoing((o) =>
             o.map((m) =>
@@ -633,14 +679,20 @@ export function LibraryThreadAssistant({
       }
       await refresh();
       if (!sent?.id) {
-        setOutgoing((o) => o.filter((m) => m.key !== key));
+        setOutgoing((o) => {
+          revokeOutgoingPictures(o.filter((m) => m.key === key));
+          return o.filter((m) => m.key !== key);
+        });
       } else {
         const freshHasId =
           qc
             .getQueryData<LibraryThread>(libraryThreadQk)
             ?.entries.some((e) => e.id === sent.id) ?? false;
         if (freshHasId) {
-          setOutgoing((o) => o.filter((m) => m.key !== key));
+          setOutgoing((o) => {
+            revokeOutgoingPictures(o.filter((m) => m.key === key));
+            return o.filter((m) => m.key !== key);
+          });
         }
       }
     } catch (err) {
@@ -665,12 +717,21 @@ export function LibraryThreadAssistant({
         void runTrackedAutoStop((freshEntries) => {
           const matched = freshEntries.find((e) =>
             matchesServerEntry(
-              { text: prompt, to, baseMaxSeq, extra: storedExtra },
+              {
+                text: prompt,
+                to,
+                baseMaxSeq,
+                extra: storedExtra,
+                pictures: optimisticPictures,
+              },
               e,
             ),
           );
           if (matched) {
-            setOutgoing((o) => o.filter((m) => m.key !== key));
+            setOutgoing((o) => {
+              revokeOutgoingPictures(o.filter((m) => m.key === key));
+              return o.filter((m) => m.key !== key);
+            });
             if (matched.status !== "answered" && matched.status !== "failed") {
               setHandledStallIds((prev) => {
                 const next = new Set(prev);
@@ -691,7 +752,10 @@ export function LibraryThreadAssistant({
         return;
       }
       if (refusedHere(err)) {
-        setOutgoing((o) => o.filter((m) => m.key !== key));
+        setOutgoing((o) => {
+          revokeOutgoingPictures(o.filter((m) => m.key === key));
+          return o.filter((m) => m.key !== key);
+        });
         return;
       }
       const fallback = "Couldn’t send. Your message is still here.";
@@ -1023,8 +1087,10 @@ export function LibraryThreadAssistant({
     if (!syncedKey || !pendingServerIdsKey) return;
     const ids = new Set(syncedKey.split("\0"));
     setOutgoing((prev) => {
-      const next = prev.filter((m) => !m.serverId || !ids.has(m.serverId));
-      return next.length === prev.length ? prev : next;
+      const removed = prev.filter((m) => m.serverId && ids.has(m.serverId));
+      if (removed.length === 0) return prev;
+      revokeOutgoingPictures(removed);
+      return prev.filter((m) => !m.serverId || !ids.has(m.serverId));
     });
   }, [syncedKey, pendingServerIdsKey]);
 
@@ -1692,7 +1758,25 @@ export function LibraryThreadAssistant({
       alt: p.alt,
     }));
     const imageOnly = entryPics.length > 0 && !e.body.trim();
-    const canRetryServerEntry = e.body.trim().length > 0;
+    const retryServerEntry = (target: LibraryThreadEntry) => {
+      const retryPics: OptimisticPicture[] | undefined = target.pictures?.length
+        ? target.pictures.map((p) => ({
+            id: p.id,
+            src: libraryPictureUrl(p.id),
+            alt: p.alt,
+          }))
+        : undefined;
+      void send(
+        target.body,
+        {
+          ...(sentContext.current.has(target.id)
+            ? { context: sentContext.current.get(target.id) }
+            : {}),
+          ...(target.pictures?.length ? { retryEntryId: target.id } : {}),
+        },
+        { isRetry: true, optimisticPictures: retryPics },
+      );
+    };
     return (
       <>
         <div
@@ -1770,25 +1854,17 @@ export function LibraryThreadAssistant({
             <span>
               This is taking longer than expected. Your message is kept.
             </span>
-            {canRetryServerEntry && (
-              <button
-                type="button"
-                className="oa-lib-btn oa-lib-push"
-                disabled={busy || retryInFlight || stopping || isAutoStopping}
-                onClick={() => {
-                  setStalledEntryId(null);
-                  void send(
-                    e.body,
-                    sentContext.current.has(e.id)
-                      ? { context: sentContext.current.get(e.id) }
-                      : undefined,
-                    { isRetry: true },
-                  );
-                }}
-              >
-                Retry
-              </button>
-            )}
+            <button
+              type="button"
+              className="oa-lib-btn oa-lib-push"
+              disabled={busy || retryInFlight || stopping || isAutoStopping}
+              onClick={() => {
+                setStalledEntryId(null);
+                retryServerEntry(e);
+              }}
+            >
+              Retry
+            </button>
           </div>
         )}
         {!sentShownOnReply &&
@@ -1809,24 +1885,14 @@ export function LibraryThreadAssistant({
           <div className="oa-lib-stopped">
             <Square aria-hidden="true" />
             <span>Stopped. Nothing was saved.</span>
-            {canRetryServerEntry && (
-              <button
-                type="button"
-                className="oa-lib-btn oa-lib-push"
-                disabled={busy || retryInFlight || stopping || isAutoStopping}
-                onClick={() =>
-                  void send(
-                    e.body,
-                    sentContext.current.has(e.id)
-                      ? { context: sentContext.current.get(e.id) }
-                      : undefined,
-                    { isRetry: true },
-                  )
-                }
-              >
-                Try again
-              </button>
-            )}
+            <button
+              type="button"
+              className="oa-lib-btn oa-lib-push"
+              disabled={busy || retryInFlight || stopping || isAutoStopping}
+              onClick={() => retryServerEntry(e)}
+            >
+              Try again
+            </button>
           </div>
         )}
         {e.status === "failed" && (
@@ -1835,20 +1901,12 @@ export function LibraryThreadAssistant({
             <span>
               {e.error ?? "Assistant couldn’t finish. Your message is kept."}
             </span>
-            {isLast && canRetryServerEntry && (
+            {isLast && (
               <button
                 type="button"
                 className="oa-lib-btn oa-lib-push"
                 disabled={busy || retryInFlight || stopping || isAutoStopping}
-                onClick={() =>
-                  void send(
-                    e.body,
-                    sentContext.current.has(e.id)
-                      ? { context: sentContext.current.get(e.id) }
-                      : undefined,
-                    { isRetry: true },
-                  )
-                }
+                onClick={() => retryServerEntry(e)}
               >
                 Retry
               </button>
@@ -1925,13 +1983,13 @@ export function LibraryThreadAssistant({
           data-keyboard={keyboard || undefined}
           aria-describedby={undefined}
           onDragEnter={(e) => {
-            if (!hasFiles(e.dataTransfer)) return;
+            if (agentTo || loadFailed || !hasFiles(e.dataTransfer)) return;
             e.preventDefault();
             dragDepth.current += 1;
             setDragging(true);
           }}
           onDragOver={(e) => {
-            if (!hasFiles(e.dataTransfer)) return;
+            if (agentTo || loadFailed || !hasFiles(e.dataTransfer)) return;
             e.preventDefault();
           }}
           onDragLeave={() => {
@@ -2184,7 +2242,12 @@ export function LibraryThreadAssistant({
                           type="button"
                           className="oa-lib-btn"
                           onClick={() =>
-                            setOutgoing((o) => o.filter((x) => x.key !== m.key))
+                            setOutgoing((o) => {
+                              revokeOutgoingPictures(
+                                o.filter((x) => x.key === m.key),
+                              );
+                              return o.filter((x) => x.key !== m.key);
+                            })
                           }
                         >
                           Dismiss
@@ -2226,12 +2289,29 @@ export function LibraryThreadAssistant({
                     onClick={() => {
                       setFallbackStalled(false);
                       if (lastAsked) {
+                        const retryPics: OptimisticPicture[] | undefined =
+                          lastAsked.pictures?.length
+                            ? lastAsked.pictures.map((p) => ({
+                                id: p.id,
+                                src: libraryPictureUrl(p.id),
+                                alt: p.alt,
+                              }))
+                            : undefined;
                         void send(
                           lastAsked.body,
-                          sentContext.current.has(lastAsked.id)
-                            ? { context: sentContext.current.get(lastAsked.id) }
-                            : undefined,
-                          { isRetry: true },
+                          {
+                            ...(sentContext.current.has(lastAsked.id)
+                              ? {
+                                  context: sentContext.current.get(
+                                    lastAsked.id,
+                                  ),
+                                }
+                              : {}),
+                            ...(lastAsked.pictures?.length
+                              ? { retryEntryId: lastAsked.id }
+                              : {}),
+                          },
+                          { isRetry: true, optimisticPictures: retryPics },
                         );
                       } else {
                         void query.refetch();

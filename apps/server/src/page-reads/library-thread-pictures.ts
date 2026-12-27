@@ -1,6 +1,7 @@
 // #6022: private pictures attached to Library @Assistant thread messages.
 // Reuses the #2508/#3007 validation, EXIF stripping, downscaling and R2 storage
-// pattern, strictly scoped to one member (user_id) with zero cross-user access.
+// pattern, strictly scoped to one member (user_id) with atomic state transitions
+// so Erase, member erasure, cron sweep, and send binding can never race or orphan R2 blobs.
 import {
   COMMENT_PICTURE_HEIC_MESSAGE,
   COMMENT_PICTURE_MAX_BYTES,
@@ -40,6 +41,10 @@ const digestHex = async (b: Uint8Array): Promise<string> =>
 const MAX_SIDE = 16_384;
 const MAX_PIXELS = 50_000_000;
 const PUT_TTL_SEC = 600;
+/** Stale claim holds older than this (measured by claimed_at, not created_at) are reclaimed by sweep. */
+const CLAIM_STALE_MS = 5 * 60_000;
+const DRAIN_BATCH_SIZE = 100;
+const DRAIN_MAX_BATCHES = 50;
 const MB = COMMENT_PICTURE_MAX_BYTES / 1024 / 1024;
 const notFound = () => new ApiError("not_found", "Not found");
 
@@ -51,14 +56,19 @@ const HEIC_TYPES = new Set([
 ]);
 
 const signingKey = (env: Env) => contentKey(env, "oa:upload");
-/** Distinct prefix so a comment-picture or artifact-upload signature can never verify here. */
-const payload = (id: string, exp: number) => `lpic:${id}:${exp}`;
+const tenantScope = (env: Env) =>
+  `${appOrigin(env)}|${env.INSTALL_ID?.trim() ?? ""}`;
+/** Scoped to tenant/host + owner + pictureId + exp so no other user or install can replay a signed PUT. */
+const payload = (env: Env, userId: string, id: string, exp: number) =>
+  `lpic:${tenantScope(env)}:${userId}:${id}:${exp}`;
 
 export const signLibraryPicture = async (
   env: Env,
+  userId: string,
   id: string,
   exp: number,
-): Promise<string> => hmacSign(await signingKey(env), payload(id, exp));
+): Promise<string> =>
+  hmacSign(await signingKey(env), payload(env, userId, id, exp));
 
 type Row = {
   id: string;
@@ -70,7 +80,16 @@ type Row = {
   h: number;
   expected_sha256: string | null;
   alt: string | null;
-  message_id: string | null;
+  status:
+    | "pending"
+    | "uploading"
+    | "received"
+    | "claiming"
+    | "attached"
+    | "deleting";
+  claim_token: string | null;
+  claimed_at: number | null;
+  entry_id: string | null;
   position: number;
   created_at: number;
   received_at: number | null;
@@ -113,7 +132,8 @@ export async function reserveLibraryPicture(
   await signingKey(env);
   const pending = await stmt(
     env.DB,
-    `select count(*) as n from assistant_thread_pictures where user_id = ?1 and message_id is null and created_at > ?2`,
+    `select count(*) as n from assistant_thread_pictures
+      where user_id = ?1 and status in ('pending', 'uploading', 'received') and created_at > ?2`,
   )
     .bind(user.id, now - COMMENT_PICTURE_PENDING_TTL_MS)
     .first<{ n: number }>();
@@ -138,8 +158,9 @@ export async function reserveLibraryPicture(
   const id = newId();
   await stmt(
     env.DB,
-    `insert into assistant_thread_pictures (id, user_id, type, r2_key, bytes, expected_sha256, created_at)
-     values (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+    `insert into assistant_thread_pictures
+       (id, user_id, type, r2_key, bytes, expected_sha256, status, created_at)
+     values (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)`,
   )
     .bind(
       id,
@@ -152,7 +173,7 @@ export async function reserveLibraryPicture(
     )
     .run();
   const exp = Math.floor(now / 1000) + PUT_TTL_SEC;
-  const sig = await signLibraryPicture(env, id, exp);
+  const sig = await signLibraryPicture(env, user.id, id, exp);
   return {
     pictureId: id,
     url: `${appOrigin(env)}${R.assistantThreadPicture(id)}?exp=${exp}&sig=${sig}`,
@@ -161,11 +182,14 @@ export async function reserveLibraryPicture(
 }
 
 /**
- * PUT R.assistantThreadPicture(pictureId)?exp=&sig=: stores checked, metadata-free
- * bytes in R2 (downscaled once if past #3007 store limits).
+ * PUT R.assistantThreadPicture(pictureId)?exp=&sig=: authenticated owner session
+ * plus scoped HMAC signature. Stores checked, metadata-free bytes in R2
+ * (downscaled once if past #3007 store limits) and conditionally commits in D1 so
+ * a concurrent Erase or sweep can never leave an orphan in R2.
  */
 export async function putLibraryPicture(
   env: Env,
+  user: Member,
   pictureId: string,
   exp: string,
   sig: string,
@@ -177,19 +201,19 @@ export async function putLibraryPicture(
   if (
     !(await hmacVerify(
       await signingKey(env),
-      payload(pictureId, Number(exp)),
+      payload(env, user.id, pictureId, Number(exp)),
       sig,
     ))
   )
     throw notFound();
   const row = await stmt(
     env.DB,
-    `select * from assistant_thread_pictures where id = ?1`,
+    `select * from assistant_thread_pictures where id = ?1 and user_id = ?2`,
   )
-    .bind(pictureId)
+    .bind(pictureId, user.id)
     .first<Row>();
-  if (!row) throw notFound();
-  if (row.received_at !== null)
+  if (!row || row.status === "deleting") throw notFound();
+  if (row.status !== "pending" || row.received_at !== null)
     throw new ApiError("conflict", "This picture was already uploaded.");
   const len = req.headers.get("content-length");
   if (!req.body || len === null || Number(len) !== row.bytes)
@@ -200,19 +224,32 @@ export async function putLibraryPicture(
     );
   const claim = await stmt(
     env.DB,
-    `update assistant_thread_pictures set received_at = -1 where id = ?1 and received_at is null`,
+    `update assistant_thread_pictures
+        set status = 'uploading', received_at = -1
+      where id = ?1 and user_id = ?2 and status = 'pending' and received_at is null`,
   )
-    .bind(pictureId)
+    .bind(pictureId, user.id)
     .run();
-  if (!claim.meta.changes)
+  if (!claim.meta.changes) {
+    const latest = await stmt(
+      env.DB,
+      `select status from assistant_thread_pictures where id = ?1 and user_id = ?2`,
+    )
+      .bind(pictureId, user.id)
+      .first<{ status: Row["status"] }>();
+    if (!latest || latest.status === "deleting") throw notFound();
     throw new ApiError("conflict", "This picture was already uploaded.");
+  }
   const release = () =>
     stmt(
       env.DB,
-      `update assistant_thread_pictures set received_at = null where id = ?1 and received_at = -1`,
+      `update assistant_thread_pictures
+          set status = 'pending', received_at = null
+        where id = ?1 and user_id = ?2 and status = 'uploading' and received_at = -1`,
     )
-      .bind(pictureId)
+      .bind(pictureId, user.id)
       .run();
+  let wroteR2 = false;
   try {
     const raw = new Uint8Array(await req.arrayBuffer());
     if (raw.length !== row.bytes)
@@ -252,9 +289,12 @@ export async function putLibraryPicture(
     await env.FILES.put(row.r2_key, stored.bytes, {
       httpMetadata: { contentType: stored.type },
     });
+    wroteR2 = true;
     const done = await stmt(
       env.DB,
-      `update assistant_thread_pictures set bytes = ?2, w = ?3, h = ?4, type = ?6, received_at = ?5 where id = ?1 and received_at = -1`,
+      `update assistant_thread_pictures
+          set bytes = ?2, w = ?3, h = ?4, type = ?6, received_at = ?5, status = 'received'
+        where id = ?1 and user_id = ?7 and status = 'uploading' and received_at = -1`,
     )
       .bind(
         pictureId,
@@ -263,11 +303,14 @@ export async function putLibraryPicture(
         stored.h,
         now,
         stored.type,
+        user.id,
       )
       .run();
     if (!done.meta.changes) {
+      // Concurrent erase/sweep tombstoned or removed this reservation: remove the R2 object immediately.
       await env.FILES.delete(row.r2_key).catch(() => {});
-      throw new ApiError("conflict", "This picture was already uploaded.");
+      wroteR2 = false;
+      throw notFound();
     }
     return asPicture({
       ...row,
@@ -277,28 +320,31 @@ export async function putLibraryPicture(
       h: stored.h,
     });
   } catch (e) {
-    await env.FILES.delete(row.r2_key).catch(() => {});
+    if (wroteR2) await env.FILES.delete(row.r2_key).catch(() => {});
     await release();
     throw e;
   }
 }
 
-const releaseHolder = (env: Env, holder: string) =>
+const releaseHolder = (env: Env, userId: string, holder: string) =>
   stmt(
     env.DB,
-    "update assistant_thread_pictures set message_id = null, position = 0 where message_id = ?1",
+    `update assistant_thread_pictures
+        set status = 'received', claim_token = null, claimed_at = null, position = 0
+      where user_id = ?1 and status = 'claiming' and claim_token = ?2`,
   )
-    .bind(holder)
+    .bind(userId, holder)
     .run();
 
 /**
- * Claims up to 4 uploaded, unattached pictures strictly owned by `userId`.
- * Fails closed on cross-user IDs, duplicates, unuploaded IDs, or already-used IDs.
+ * Claims up to 4 uploaded, unattached, non-expired pictures strictly owned by `userId`.
+ * Wrapped in try/catch so any mid-claim error releases every hold cleanly.
  */
 export async function claimLibraryPictures(
   env: Env,
   userId: string,
   refs: readonly CommentPictureRef[],
+  now = Date.now(),
 ): Promise<{ holder: string }> {
   const ids = new Set(refs.map((r) => r.pictureId));
   const bad = () =>
@@ -310,64 +356,65 @@ export async function claimLibraryPictures(
   if (ids.size !== refs.length || refs.length > COMMENT_PICTURES_MAX)
     throw bad();
   const holder = `hold:${newId()}`;
-  for (let i = 0; i < refs.length; i++) {
-    const r = refs[i];
-    if (!r || !isId(r.pictureId)) {
-      await releaseHolder(env, holder);
-      throw bad();
+  const cutoff = now - COMMENT_PICTURE_PENDING_TTL_MS;
+  try {
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i];
+      if (!r || !isId(r.pictureId)) throw bad();
+      const alt = cleanAlt(r.alt) ?? null;
+      const res = await stmt(
+        env.DB,
+        `update assistant_thread_pictures
+            set status = 'claiming', claim_token = ?1, claimed_at = ?2, alt = ?3, position = ?4
+          where id = ?5 and user_id = ?6 and status = 'received'
+            and received_at > 0 and created_at > ?7`,
+      )
+        .bind(holder, now, alt, i, r.pictureId, userId, cutoff)
+        .run();
+      if (!res.meta.changes) throw bad();
     }
-    const alt = cleanAlt(r.alt) ?? null;
-    const res = await stmt(
-      env.DB,
-      `update assistant_thread_pictures set message_id = ?1, alt = ?2, position = ?3
-        where id = ?4 and user_id = ?5 and message_id is null and received_at > 0`,
-    )
-      .bind(holder, alt, i, r.pictureId, userId)
-      .run();
-    if (!res.meta.changes) {
-      await releaseHolder(env, holder);
-      throw bad();
-    }
+    return { holder };
+  } catch (err) {
+    await releaseHolder(env, userId, holder).catch(() => {});
+    throw err;
   }
-  return { holder };
 }
 
-export const releaseLibraryPictures = (env: Env, holder: string) =>
-  releaseHolder(env, holder).then(() => undefined);
-
-export async function bindLibraryPictures(
+export const releaseLibraryPictures = (
   env: Env,
+  userId: string,
   holder: string,
-  messageId: string,
-): Promise<void> {
-  await stmt(
-    env.DB,
-    "update assistant_thread_pictures set message_id = ?1 where message_id = ?2",
-  )
-    .bind(messageId, holder)
-    .run();
-}
+) => releaseHolder(env, userId, holder).then(() => undefined);
 
-/** Pictures attached to `messageIds` for `userId`, in attachment order. */
+/** Pictures attached to `entryIds` for `userId`, in attachment order. */
 export async function libraryPicturesOf(
   env: Env,
   userId: string,
-  messageIds: readonly string[],
+  entryIds: readonly string[],
 ): Promise<Map<string, CommentPicture[]>> {
   const out = new Map<string, CommentPicture[]>();
-  if (messageIds.length === 0) return out;
+  if (entryIds.length === 0) return out;
   const { results } = await stmt(
     env.DB,
-    `select * from assistant_thread_pictures
-      where user_id = ?1 and received_at > 0
-        and message_id in (select value from json_each(?2))
-      order by position, rowid`,
+    `select mp.entry_id as link_entry_id, p.id, p.type, p.w, p.h, p.bytes, p.alt
+       from assistant_thread_message_pictures mp
+       join assistant_thread_pictures p
+         on p.id = mp.picture_id and p.user_id = mp.user_id
+      where mp.user_id = ?1 and p.status = 'attached' and p.received_at > 0
+        and mp.entry_id in (select value from json_each(?2))
+      order by mp.position, p.rowid`,
   )
-    .bind(userId, JSON.stringify(messageIds))
-    .all<Row>();
+    .bind(userId, JSON.stringify(entryIds))
+    .all<
+      Pick<Row, "id" | "type" | "w" | "h" | "bytes" | "alt"> & {
+        link_entry_id: string;
+      }
+    >();
   for (const r of results) {
-    if (!r.message_id) continue;
-    out.set(r.message_id, [...(out.get(r.message_id) ?? []), asPicture(r)]);
+    out.set(r.link_entry_id, [
+      ...(out.get(r.link_entry_id) ?? []),
+      asPicture(r),
+    ]);
   }
   return out;
 }
@@ -382,7 +429,9 @@ export async function getLibraryPicture(
   const row = await stmt(
     env.DB,
     `select * from assistant_thread_pictures
-      where id = ?1 and user_id = ?2 and received_at > 0`,
+      where id = ?1 and user_id = ?2
+        and status in ('received', 'claiming', 'attached')
+        and received_at > 0`,
   )
     .bind(pictureId, userId)
     .first<Row>();
@@ -407,59 +456,127 @@ export async function libraryPictureStillOwned(
   const hit = await stmt(
     env.DB,
     `select 1 as hit from assistant_thread_pictures
-      where id = ?1 and user_id = ?2 and received_at > 0`,
+      where id = ?1 and user_id = ?2 and status = 'attached' and received_at > 0`,
   )
     .bind(pictureId, userId)
     .first();
   if (!hit) throw notFound();
 }
 
-/** Deletes all Library thread pictures (R2 blobs + DB rows) for `userId`. */
+/**
+ * Deletes R2 objects for rows in `status = 'deleting'` and removes each DB row
+ * ONLY AFTER its R2 delete succeeds. Any transient R2 failure leaves the row in
+ * `status = 'deleting'` for subsequent erase or cron sweep retry.
+ */
+async function drainDeleting(
+  env: Env,
+  userId?: string,
+): Promise<{ deleted: number; remaining: number }> {
+  let deleted = 0;
+  for (let batch = 0; batch < DRAIN_MAX_BATCHES; batch++) {
+    const { results } = userId
+      ? await stmt(
+          env.DB,
+          `select id, r2_key from assistant_thread_pictures
+            where user_id = ?1 and status = 'deleting'
+            order by rowid limit ?2`,
+        )
+          .bind(userId, DRAIN_BATCH_SIZE)
+          .all<{ id: string; r2_key: string }>()
+      : await stmt(
+          env.DB,
+          `select id, r2_key from assistant_thread_pictures
+            where status = 'deleting'
+            order by rowid limit ?1`,
+        )
+          .bind(DRAIN_BATCH_SIZE)
+          .all<{ id: string; r2_key: string }>();
+    if (results.length === 0) break;
+    const outcomes = await Promise.allSettled(
+      results.map(async (r) => {
+        await env.FILES.delete(r.r2_key);
+        return r.id;
+      }),
+    );
+    const succeededIds: string[] = [];
+    for (const o of outcomes) {
+      if (o.status === "fulfilled") succeededIds.push(o.value);
+    }
+    if (succeededIds.length > 0) {
+      await stmt(
+        env.DB,
+        `delete from assistant_thread_pictures
+          where status = 'deleting'
+            and id in (select value from json_each(?1))`,
+      )
+        .bind(JSON.stringify(succeededIds))
+        .run();
+      deleted += succeededIds.length;
+    }
+    // Stop looping if any delete failed in this batch (avoid hot-looping on a failing R2 object).
+    if (
+      succeededIds.length < results.length ||
+      results.length < DRAIN_BATCH_SIZE
+    )
+      break;
+  }
+  const left = userId
+    ? await stmt(
+        env.DB,
+        `select count(*) as n from assistant_thread_pictures
+          where user_id = ?1 and status = 'deleting'`,
+      )
+        .bind(userId)
+        .first<{ n: number }>()
+    : await stmt(
+        env.DB,
+        `select count(*) as n from assistant_thread_pictures
+          where status = 'deleting'`,
+      ).first<{ n: number }>();
+  return { deleted, remaining: left?.n ?? 0 };
+}
+
+/**
+ * Atomically tombstones every Library thread picture for `userId` in D1, then
+ * deletes R2 blobs and deletes each DB row only after its R2 delete succeeds.
+ */
 export async function deleteLibraryThreadPictures(
   env: Env,
   userId: string,
-): Promise<number> {
-  let deleted = 0;
-  for (;;) {
-    const { results } = await stmt(
+): Promise<{ deleted: number; remaining: number }> {
+  await env.DB.batch([
+    stmt(
       env.DB,
-      `select id, r2_key from assistant_thread_pictures where user_id = ?1 limit 500`,
-    )
-      .bind(userId)
-      .all<{ id: string; r2_key: string }>();
-    if (results.length === 0) break;
-    await env.FILES.delete(results.map((r) => r.r2_key));
-    await stmt(
+      `delete from assistant_thread_message_pictures where user_id = ?1`,
+    ).bind(userId),
+    stmt(
       env.DB,
-      `delete from assistant_thread_pictures where id in (select value from json_each(?1))`,
-    )
-      .bind(JSON.stringify(results.map((r) => r.id)))
-      .run();
-    deleted += results.length;
-    if (results.length < 500) break;
-  }
-  return deleted;
+      `update assistant_thread_pictures
+          set status = 'deleting', entry_id = null, claim_token = null, claimed_at = null
+        where user_id = ?1 and status <> 'deleting'`,
+    ).bind(userId),
+  ]);
+  return drainDeleting(env, userId);
 }
 
-/** Daily sweep: unattached reservations/uploads and stuck holds older than 1 hour. */
+/**
+ * Daily sweep: atomically transitions ONLY expired unattached rows and stale
+ * claim holds (measured by claimed_at, separate from created_at) to `'deleting'`,
+ * then drains `'deleting'` rows from R2 + D1 in bounded batches.
+ */
 export async function sweepLibraryPictures(
   env: Env,
   now: number,
 ): Promise<number> {
-  const { results } = await stmt(
-    env.DB,
-    `select id, r2_key from assistant_thread_pictures
-      where (message_id is null or message_id like 'hold:%') and created_at < ?1 limit 500`,
-  )
-    .bind(now - COMMENT_PICTURE_PENDING_TTL_MS)
-    .all<{ id: string; r2_key: string }>();
-  if (results.length === 0) return 0;
-  await env.FILES.delete(results.map((r) => r.r2_key));
   await stmt(
     env.DB,
-    `delete from assistant_thread_pictures where id in (select value from json_each(?1))`,
+    `update assistant_thread_pictures
+        set status = 'deleting', entry_id = null, claim_token = null, claimed_at = null
+      where (status in ('pending', 'uploading', 'received') and created_at <= ?1)
+         or (status = 'claiming' and coalesce(claimed_at, created_at) <= ?2)`,
   )
-    .bind(JSON.stringify(results.map((r) => r.id)))
+    .bind(now - COMMENT_PICTURE_PENDING_TTL_MS, now - CLAIM_STALE_MS)
     .run();
-  return results.length;
+  const { deleted } = await drainDeleting(env);
+  return deleted;
 }

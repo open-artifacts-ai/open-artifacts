@@ -26,6 +26,7 @@ export type Attached = {
   status: "uploading" | "done" | "failed";
   progress: number;
   pictureId?: string;
+  file?: File;
   blob?: Blob;
   w?: number;
   h?: number;
@@ -47,18 +48,27 @@ export function usePictureAttachments(
     meta: CommentPictureReserve,
   ) => Promise<CommentPictureReserved>,
   words: AttachmentWords = PICTURE_WORDS,
+  putHeaders?: Record<string, string>,
 ) {
   const [items, setItems] = useState<Attached[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const live = useRef(new Map<string, AbortController>());
+  const activeKeys = useRef(new Set<string>());
+  const itemsRef = useRef<Attached[]>([]);
+  itemsRef.current = items;
+  const mounted = useRef(true);
   const count = useRef(0);
   count.current = items.length;
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       for (const c of live.current.values()) c.abort();
-    },
-    [],
-  );
+      live.current.clear();
+      activeKeys.current.clear();
+      for (const x of itemsRef.current) URL.revokeObjectURL(x.preview);
+    };
+  }, []);
   const patch = useCallback(
     (key: string, p: Partial<Attached>) =>
       setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x))),
@@ -67,6 +77,7 @@ export function usePictureAttachments(
 
   /** Takes a picture back out and says why. */
   const refuse = useCallback((key: string, note: string) => {
+    activeKeys.current.delete(key);
     setItems((xs) => {
       const gone = xs.find((x) => x.key === key);
       if (gone) URL.revokeObjectURL(gone.preview);
@@ -77,26 +88,51 @@ export function usePictureAttachments(
 
   const upload = useCallback(
     async (key: string, blob: Blob, name = "Picture") => {
+      if (!mounted.current || !activeKeys.current.has(key)) return;
       const ctl = new AbortController();
       live.current.set(key, ctl);
       patch(key, { status: "uploading", progress: 0 });
       try {
         // The server reads w and h from the file itself.
+        const hash = await sha256(blob);
+        if (
+          !mounted.current ||
+          !activeKeys.current.has(key) ||
+          ctl.signal.aborted
+        )
+          return;
         const meta = {
           type: blob.type,
           bytes: blob.size,
-          sha256: await sha256(blob),
+          sha256: hash,
         };
         const up = await uploadRequest(meta);
+        if (
+          !mounted.current ||
+          !activeKeys.current.has(key) ||
+          ctl.signal.aborted
+        )
+          return;
         await putBytes(
           up.url,
           blob,
-          (p) => patch(key, { progress: p }),
+          (p) => {
+            if (mounted.current && activeKeys.current.has(key)) {
+              patch(key, { progress: p });
+            }
+          },
           ctl.signal,
+          putHeaders,
         );
+        if (!mounted.current || !activeKeys.current.has(key)) return;
         patch(key, { status: "done", progress: 1, pictureId: up.pictureId });
       } catch (e) {
-        if ((e as { name?: string }).name === "AbortError") return;
+        if (
+          !mounted.current ||
+          !activeKeys.current.has(key) ||
+          (e as { name?: string }).name === "AbortError"
+        )
+          return;
         // too_large (10 MB, or "dimensions"): the same words as the size check.
         const err = e as {
           code?: string;
@@ -118,7 +154,41 @@ export function usePictureAttachments(
         live.current.delete(key);
       }
     },
-    [uploadRequest, patch, refuse, words],
+    [uploadRequest, patch, refuse, words, putHeaders],
+  );
+
+  const processAndUpload = useCallback(
+    async (key: string, f: File, initialPreview: string) => {
+      let s: Awaited<ReturnType<typeof shrink>>;
+      try {
+        let file = f;
+        if (isHeic(f)) {
+          const jpeg = await decodePictureHeic(f);
+          if (!mounted.current || !activeKeys.current.has(key)) return;
+          if (!jpeg) {
+            refuse(key, words.heic);
+            return;
+          }
+          file = jpeg;
+          const nextPreview = URL.createObjectURL(file);
+          URL.revokeObjectURL(initialPreview);
+          patch(key, { preview: nextPreview });
+        }
+        s = await shrink(file);
+        if (!mounted.current || !activeKeys.current.has(key)) return;
+      } catch {
+        if (!mounted.current || !activeKeys.current.has(key)) return;
+        refuse(key, words.notPicture);
+        return;
+      }
+      if (s.blob.size > PICTURE_BYTES_MAX) {
+        refuse(key, words.tooBig(f.name || "Picture", megabytes(s.blob.size)));
+        return;
+      }
+      patch(key, { blob: s.blob, w: s.w, h: s.h });
+      await upload(key, s.blob, f.name || "Picture");
+    },
+    [patch, refuse, upload, words],
   );
 
   const add = useCallback(
@@ -142,47 +212,28 @@ export function usePictureAttachments(
         // Shown at once from the file; replaced by the downscaled copy when
         // the picture is past the limits (#3007).
         const preview = URL.createObjectURL(f);
+        activeKeys.current.add(key);
         count.current++;
         setItems((xs) => [
           ...xs,
-          { key, name: f.name, preview, status: "uploading", progress: 0 },
+          {
+            key,
+            name: f.name,
+            preview,
+            status: "uploading",
+            progress: 0,
+            file: f,
+          },
         ]);
-        void (async () => {
-          let s: Awaited<ReturnType<typeof shrink>>;
-          try {
-            let file = f;
-            if (isHeic(f)) {
-              const jpeg = await decodePictureHeic(f);
-              if (!jpeg) {
-                refuse(key, words.heic);
-                return;
-              }
-              file = jpeg;
-              URL.revokeObjectURL(preview);
-              patch(key, { preview: URL.createObjectURL(file) });
-            }
-            s = await shrink(file);
-          } catch {
-            patch(key, { status: "failed" });
-            return;
-          }
-          if (s.blob.size > PICTURE_BYTES_MAX) {
-            refuse(
-              key,
-              words.tooBig(f.name || "Picture", megabytes(s.blob.size)),
-            );
-            return;
-          }
-          patch(key, { blob: s.blob, w: s.w, h: s.h });
-          await upload(key, s.blob, f.name || "Picture");
-        })();
+        void processAndUpload(key, f, preview);
       }
       setNotes(next);
     },
-    [upload, patch, refuse, words],
+    [processAndUpload, words],
   );
 
   const remove = (key: string) => {
+    activeKeys.current.delete(key);
     live.current.get(key)?.abort();
     setItems((xs) => {
       const gone = xs.find((x) => x.key === key);
@@ -192,17 +243,24 @@ export function usePictureAttachments(
     setNotes([]);
   };
   const retry = () => {
-    for (const x of items)
-      if (x.status === "failed" && x.blob) void upload(x.key, x.blob, x.name);
+    for (const x of items) {
+      if (x.status !== "failed") continue;
+      if (x.blob) void upload(x.key, x.blob, x.name);
+      else if (x.file) void processAndUpload(x.key, x.file, x.preview);
+    }
   };
   /** After a post: the box starts empty. Returns what was attached, to restore on failure. */
   const take = () => {
     const was = items;
+    for (const x of was) activeKeys.current.delete(x.key);
     setItems([]);
     setNotes([]);
     return was;
   };
-  const restore = (was: Attached[]) => setItems(was);
+  const restore = (was: Attached[]) => {
+    for (const x of was) activeKeys.current.add(x.key);
+    setItems(was);
+  };
   const uploading = items.filter((x) => x.status === "uploading").length;
   const failed = items.filter((x) => x.status === "failed").length;
   const refs: PictureRef[] = items.flatMap((x) =>
@@ -412,7 +470,7 @@ export function AttachButton({
         data-attach-picture=""
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:border-[var(--oa-border-strong)] hover:bg-[var(--oa-surface-2)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 max-[601px]:before:absolute max-[601px]:before:-inset-[7px] max-[601px]:relative"
+        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[601px]:before:absolute max-[601px]:before:-inset-[7px] max-[601px]:relative"
       >
         <svg
           viewBox="0 0 24 24"

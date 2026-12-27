@@ -359,18 +359,25 @@ export function libraryThreadMock(
         prompt = "",
         to,
         pictures,
+        retryEntryId,
       } = (await request.json()) as {
         prompt?: string;
         to?: { name: string };
         pictures?: CommentPictureRef[];
+        retryEntryId?: string;
       };
-      const attached = pictures?.flatMap((r) => {
-        const stored = mockPictures.get(r.pictureId);
-        return stored ? [stored.pic] : [];
-      });
+      const source = retryEntryId
+        ? entries.find((x) => x.id === retryEntryId && x.role === "user")
+        : undefined;
+      const attached = retryEntryId
+        ? source?.pictures
+        : pictures?.flatMap((r) => {
+            const stored = mockPictures.get(r.pictureId);
+            return stored ? [stored.pic] : [];
+          });
       const e = add({
         role: "user",
-        body: prompt,
+        body: prompt || source?.body || "",
         status: to ? "sent" : "queued",
         ...(to ? { sentTo: [{ name: to.name, state: "delivered" }] } : {}),
         ...(attached?.length ? { pictures: attached } : {}),

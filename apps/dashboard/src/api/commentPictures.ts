@@ -71,12 +71,16 @@ export function putBytes(
   blob: Blob,
   onProgress: (p: number) => void,
   signal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open("PUT", url);
     observeUpload(x);
     x.setRequestHeader("Content-Type", blob.type);
+    if (headers) {
+      for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+    }
     x.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded / e.total);
     };

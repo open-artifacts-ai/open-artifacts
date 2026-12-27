@@ -772,7 +772,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
   },
   "PUT /api/v1/assistant/thread/pictures/:pictureId": {
-    signed: "library thread picture reservation signature",
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
   },
   "GET /api/v1/assistant/thread/pictures/:pictureId": {
     org: "mcp.connect",
@@ -1424,6 +1425,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "DELETE /api/v1/assistant/thread/draft",
   "POST /api/v1/assistant/thread/read",
   "POST /api/v1/assistant/thread/pictures",
+  "PUT /api/v1/assistant/thread/pictures/:pictureId",
   "GET /api/v1/assistant/thread/pictures/:pictureId",
   "GET /api/v1/ai/github-reads",
   "PATCH /api/v1/ai/github-reads",

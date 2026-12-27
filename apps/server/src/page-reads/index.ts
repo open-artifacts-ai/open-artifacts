@@ -565,7 +565,6 @@ export {
   resolveMeetingFolder,
 } from "./meeting-capture.js";
 export {
-  bindLibraryPictures,
   claimLibraryPictures,
   deleteLibraryThreadPictures,
   getLibraryPicture,

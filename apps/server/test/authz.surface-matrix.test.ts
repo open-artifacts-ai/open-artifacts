@@ -641,6 +641,7 @@ const LIBRARY_THREAD_OFF_ROUTES = new Set([
   "DELETE /api/v1/assistant/thread/draft",
   "POST /api/v1/assistant/thread/read",
   "POST /api/v1/assistant/thread/pictures",
+  "PUT /api/v1/assistant/thread/pictures/:pictureId",
   "GET /api/v1/assistant/thread/pictures/:pictureId",
 ]);
 const LIBRARY_THREAD_ON = {
@@ -1659,7 +1660,6 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
   const SIGNED = [
     "PUT /api/v1/uploads/:uploadId",
     "PUT /api/v1/artifacts/:id/pictures/:pictureId",
-    "PUT /api/v1/assistant/thread/pictures/:pictureId",
   ];
   const routes = Object.keys(ROUTE_POLICY).filter(
     (k) => WRITE.test(k) && !SIGNED.includes(k),

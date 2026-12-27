@@ -54,6 +54,7 @@ export const SHAPE = {
   assistant_thread_messages: 50_000,
   assistant_thread_sends: 5_000,
   assistant_thread_pictures: 5_000,
+  assistant_thread_message_pictures: 5_000,
   connector_handoffs: 500,
   ask_follows: 10_000,
   share_notice_agents: 5_000,
@@ -174,6 +175,13 @@ export interface Ctx {
   signatureRequests: string[];
   /** Signature party ids already written (signature_events may point at them). */
   signatureParties: { id: string; requestId: string }[];
+  /** Attached Library thread pictures already written (assistant_thread_message_pictures points at them). */
+  assistantThreadPictures: {
+    id: string;
+    userId: string;
+    entryId: string;
+    position: number;
+  }[];
 }
 
 export interface Rule {
@@ -2384,7 +2392,17 @@ export const RULES: Record<string, Rule> = {
       const u = c.users[i % c.users.length];
       if (!u) return null;
       const id = c.id("lp");
-      const attached = c.rand() < 0.95;
+      const attached = i === 0 || c.rand() < 0.95;
+      const entryId = attached ? `m${i}` : null;
+      const position = i % 4;
+      if (entryId) {
+        c.assistantThreadPictures.push({
+          id,
+          userId: u.id,
+          entryId,
+          position,
+        });
+      }
       return {
         id,
         user_id: u.id,
@@ -2395,10 +2413,30 @@ export const RULES: Record<string, Rule> = {
         h: 100 + c.int(1_568),
         expected_sha256: null,
         alt: null,
-        message_id: attached ? `m${i}` : null,
-        position: i % 4,
+        status: attached ? "attached" : "received",
+        claim_token: null,
+        claimed_at: null,
+        entry_id: entryId,
+        position,
         created_at: c.time(),
         received_at: c.time(),
+      };
+    },
+  },
+  assistant_thread_message_pictures: {
+    rows: (c) =>
+      Math.min(
+        c.count("assistant_thread_message_pictures"),
+        c.assistantThreadPictures.length,
+      ),
+    row(i, c) {
+      const p = c.assistantThreadPictures[i];
+      if (!p) return null;
+      return {
+        user_id: p.userId,
+        entry_id: p.entryId,
+        picture_id: p.id,
+        position: p.position,
       };
     },
   },
@@ -2669,6 +2707,7 @@ function context(scale: number, nativeDesign: boolean): Ctx {
     tokens: [],
     signatureRequests: [],
     signatureParties: [],
+    assistantThreadPictures: [],
   };
 }
 

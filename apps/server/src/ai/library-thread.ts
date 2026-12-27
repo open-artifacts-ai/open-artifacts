@@ -20,7 +20,6 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
   authorizePage,
-  bindLibraryPictures,
   claimLibraryPictures,
   deleteLibraryThreadPictures,
   folderTarget,
@@ -484,29 +483,87 @@ export async function sendLibraryMessage(
       path: "format",
     });
   await db.ensureThread(env, user.id);
+  if (input.retryEntryId) {
+    const source = await db.entryById(env, user.id, input.retryEntryId);
+    if (!source || source.author !== "user")
+      throw new ApiError("not_found", "That message is no longer available.");
+    const sourcePics =
+      (await libraryPicturesOf(env, user.id, [source.id])).get(source.id) ?? [];
+    const prompt = input.prompt.length > 0 ? input.prompt : source.body;
+    if (!prompt && sourcePics.length === 0)
+      throw new ApiError(
+        "bad_request",
+        "Add a message or at least one picture.",
+      );
+    const meta: db.EntryMeta = {
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.format ? { format: input.format } : {}),
+      ...(input.context ? { context: input.context } : {}),
+      ...(sourcePics.length > 0 ? { pictureCount: sourcePics.length } : {}),
+    };
+    const seq =
+      sourcePics.length > 0
+        ? await db.appendEntryWithRetryPictures(
+            env,
+            user.id,
+            { id, body: prompt, status: "queued", meta },
+            source.id,
+            sourcePics.length,
+          )
+        : await db.appendEntry(env, user.id, {
+            id,
+            author: "user",
+            body: prompt,
+            status: "queued",
+            meta,
+          });
+    if (!seq)
+      throw new ApiError(
+        "conflict",
+        "One or more pictures from that message are no longer available.",
+      );
+    const claimed = await runNext(env, user.id, exec);
+    return { id, status: claimed === seq ? "delivered" : "queued" };
+  }
   const pictureRefs = input.pictures ?? [];
-  const claimedPics =
-    pictureRefs.length > 0
-      ? await claimLibraryPictures(env, user.id, pictureRefs)
-      : null;
+  const meta: db.EntryMeta = {
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.format ? { format: input.format } : {}),
+    ...(input.context ? { context: input.context } : {}),
+    ...(pictureRefs.length > 0 ? { pictureCount: pictureRefs.length } : {}),
+  };
   let seq: number;
-  try {
+  if (pictureRefs.length > 0) {
+    const claimedPics = await claimLibraryPictures(env, user.id, pictureRefs);
+    try {
+      seq = await db.appendEntryWithPictures(
+        env,
+        user.id,
+        { id, body: input.prompt, status: "queued", meta },
+        claimedPics.holder,
+        pictureRefs.length,
+      );
+      if (!seq) {
+        throw new ApiError(
+          "bad_request",
+          "A picture isn't yours, isn't uploaded, or was already used.",
+          { reason: "picture" },
+        );
+      }
+    } catch (err) {
+      await releaseLibraryPictures(env, user.id, claimedPics.holder).catch(
+        () => {},
+      );
+      throw err;
+    }
+  } else {
     seq = await db.appendEntry(env, user.id, {
       id,
       author: "user",
       body: input.prompt,
       status: "queued",
-      meta: {
-        ...(input.model ? { model: input.model } : {}),
-        ...(input.format ? { format: input.format } : {}),
-        ...(input.context ? { context: input.context } : {}),
-        ...(pictureRefs.length > 0 ? { pictureCount: pictureRefs.length } : {}),
-      },
+      meta,
     });
-    if (claimedPics) await bindLibraryPictures(env, claimedPics.holder, id);
-  } catch (err) {
-    if (claimedPics) await releaseLibraryPictures(env, claimedPics.holder);
-    throw err;
   }
   const claimed = await runNext(env, user.id, exec);
   return { id, status: claimed === seq ? "delivered" : "queued" };
@@ -551,8 +608,9 @@ export async function stopLibraryTurn({ env, user }: Who) {
 }
 
 export async function eraseLibraryThread({ env, user }: Who) {
-  await deleteLibraryThreadPictures(env, user.id);
+  // Tombstone pictures & drop thread rows atomically first, then drain R2 + DB rows.
   await db.eraseThread(env, user.id);
+  await deleteLibraryThreadPictures(env, user.id);
   return { ok: true as const };
 }
 

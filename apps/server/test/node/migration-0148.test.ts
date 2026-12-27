@@ -29,9 +29,13 @@ it("adds the empty assistant_thread_pictures table and changes no row (#6022)", 
     apply(target);
 
     expect(db.prepare("select * from users").all()).toEqual(before);
-    expect(
-      db.prepare("select count(*) as n from assistant_thread_pictures").get(),
-    ).toEqual({ n: 0 });
+    for (const table of [
+      "assistant_thread_pictures",
+      "assistant_thread_message_pictures",
+    ])
+      expect(db.prepare(`select count(*) as n from ${table}`).get()).toEqual({
+        n: 0,
+      });
   } finally {
     closeDb(db);
   }
