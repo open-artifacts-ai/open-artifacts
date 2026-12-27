@@ -623,6 +623,8 @@ export async function markRead(env: Env, userId: string, seq: number) {
     .run();
 }
 
+const D1_IN_CHUNK = 90;
+
 export async function existingEntryIds(
   env: Env,
   userId: string,
@@ -630,13 +632,18 @@ export async function existingEntryIds(
 ): Promise<Set<string>> {
   const unique = [...new Set(ids)].filter(Boolean);
   if (unique.length === 0) return new Set();
-  const placeholders = unique.map(() => "?").join(", ");
-  const { results } = await env.DB.prepare(
-    `select id from assistant_thread_messages where user_id = ? and id in (${placeholders})`,
-  )
-    .bind(userId, ...unique)
-    .all<{ id: string }>();
-  return new Set(results.map((r) => r.id));
+  const out = new Set<string>();
+  for (let i = 0; i < unique.length; i += D1_IN_CHUNK) {
+    const chunk = unique.slice(i, i + D1_IN_CHUNK);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const { results } = await env.DB.prepare(
+      `select id from assistant_thread_messages where user_id = ? and id in (${placeholders})`,
+    )
+      .bind(userId, ...chunk)
+      .all<{ id: string }>();
+    for (const r of results) out.add(r.id);
+  }
+  return out;
 }
 
 export async function setMeta(

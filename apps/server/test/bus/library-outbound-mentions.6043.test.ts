@@ -1111,6 +1111,53 @@ describe.each([
       ]);
     });
 
+    it("chunks existingEntryIds cleanly past D1's 100 bind-parameter limit when pruning 150 stale DO KV ledger entries (R5)", async () => {
+      const s = await setupScene(hosted);
+
+      const liveRes = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product live entry",
+      });
+      expect(liveRes.status).toBe(202);
+      const dProd = await waitFor(s.d, "deliver");
+      await s.ackAndFence(s.d, dProd.msg_id, "prod-ref");
+
+      const before = await s.thread();
+      const liveId = before.entries[0]?.id ?? "";
+      expect(liveId).toBeTruthy();
+
+      // Seed 150 stale ledger records alongside the live entry in DO KV.
+      const staleIds = Array.from({ length: 150 }, () => newId());
+      await runInDurableObject(s.a, (_instance, state) => {
+        const cur =
+          (state.storage.kv.get("bus:library_sends") as unknown[]) ?? [];
+        const stale = staleIds.map((entryId, i) => ({
+          chainId: newId(),
+          entryId,
+          messageSeq: i + 10,
+          name: "StaleAgent",
+          namespace: "project",
+          state: "delivered",
+          at: Date.now() - 10_000,
+        }));
+        state.storage.kv.put("bus:library_sends", [...stale, ...cur]);
+      });
+
+      // Direct existingEntryIds check across 151 IDs (150 stale + 1 live).
+      const alive = await libraryThreadDb.existingEntryIds(e, s.userId, [
+        ...staleIds,
+        liveId,
+      ]);
+      expect([...alive]).toEqual([liveId]);
+
+      // GET /thread MUST succeed without D1_ERROR and purge all 150 stale KV rows while keeping liveId.
+      const after = await s.thread();
+      expect(after.entries).toHaveLength(1);
+      expect(after.entries[0]?.id).toBe(liveId);
+      const ledgerAfter = await s.a.librarySendLedger(s.userId);
+      expect(ledgerAfter).toHaveLength(1);
+      expect(ledgerAfter[0]?.entryId).toBe(liveId);
+    });
+
     it("preserves both same-name namespaces and failed target after total DO KV ledger eviction (R3 Blocker B)", async () => {
       const s = await setupScene(hosted);
 
