@@ -1,10 +1,10 @@
-// #4812 Slice 1 (DoR A5ZTAxjtCUSB6zHg v5, "One bar that changes on scroll").
-// Behind dashboard.sticky_top_bar; off, the Library and folder chrome is
-// today's.
+// #4812 Slice 1 (DoR A5ZTAxjtCUSB6zHg v5) + Slice 2 (DoR 1PGhwMPwMxXAaP1u v2).
+// Behind dashboard.sticky_top_bar; off, every surface keeps today's chrome.
 import { R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import {
   act,
+  cleanup,
   fireEvent,
   screen,
   waitFor,
@@ -17,14 +17,28 @@ import { installHarness, mount, server } from "./harness";
 installHarness();
 
 const FOLDER = "FldQ4Launch00001";
+const SEALED_MEMORY_ID = "FldMemorySealed1";
 
-function setup({ on = true, hosted = false } = {}) {
+function setup({
+  on = true,
+  hosted = false,
+  flags: extraFlags = {},
+  seedMemory = false,
+  seedAgents = false,
+}: {
+  on?: boolean;
+  hosted?: boolean;
+  flags?: Record<string, boolean>;
+  seedMemory?: boolean;
+  seedAgents?: boolean;
+} = {}) {
   const base = createHandlers({
     hosted,
+    bus: seedAgents,
     seedFolders: true,
-    flags: { "dashboard.sticky_top_bar": on },
+    flags: { "dashboard.sticky_top_bar": on, ...extraFlags },
   });
-  server.use(
+  const handlers = [
     http.get(`*${R.folder(FOLDER)}`, async ({ request }) => {
       const res = await getResponse(base, request);
       if (!res) return undefined;
@@ -46,8 +60,154 @@ function setup({ on = true, hosted = false } = {}) {
         ],
       });
     }),
-    ...base,
-  );
+  ];
+  if (seedMemory) {
+    handlers.push(
+      http.get(`*${R.folders}`, async ({ request }) => {
+        const res = await getResponse(base, request);
+        if (!res) return undefined;
+        const body = (await res.json()) as {
+          items: Record<string, unknown>[];
+          nextCursor: string | null;
+        };
+        return HttpResponse.json({
+          ...body,
+          items: [
+            ...body.items,
+            {
+              id: SEALED_MEMORY_ID,
+              name: "Memory",
+              parentId: null,
+              kind: "sealed",
+              depth: 0,
+              spaceId: "usr_demo",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-26T00:00:00.000Z",
+              deletedAt: null,
+            },
+          ],
+        });
+      }),
+      http.get(`*${R.folder(SEALED_MEMORY_ID)}`, () =>
+        HttpResponse.json({
+          id: SEALED_MEMORY_ID,
+          name: "Memory",
+          parentId: null,
+          kind: "sealed",
+          depth: 0,
+          access: "owner",
+          spaceId: "usr_demo",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-26T00:00:00.000Z",
+          deletedAt: null,
+          breadcrumb: [
+            { id: SEALED_MEMORY_ID, name: "Memory", parentId: null },
+          ],
+          can: {
+            rename: false,
+            move: false,
+            share: false,
+            trash: false,
+            createFolder: false,
+            createPage: false,
+          },
+          memory: {
+            scope: "global",
+            alwaysOnCount: 4,
+            alwaysOnChars: 7420,
+            alwaysOnOtherChars: 0,
+            alwaysOnLimit: 12000,
+            itemCount: 7,
+            itemLimit: 500,
+            bytes: 14840,
+            bytesLimit: 524288,
+          },
+        }),
+      ),
+      http.get(`*${R.folderChildren(SEALED_MEMORY_ID)}`, () =>
+        HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+      ),
+    );
+  }
+  if (seedAgents) {
+    const now = new Date().toISOString();
+    handlers.push(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: [
+            {
+              id: "ag_1",
+              name: "Design reviewer",
+              role: "Design reviewer",
+              namespace: "open-artifacts-ai/open-artifacts",
+              machineId: "m_1",
+              machineLabel: "Leo-Workstation",
+              kind: "claude-code",
+              product: "Claude Code",
+              state: "live",
+              running: true,
+              since: null,
+              global: false,
+              linked: true,
+              startedAt: now,
+              updatedAt: now,
+            },
+            {
+              id: "ag_2",
+              name: "Build assistant",
+              role: "Build assistant",
+              namespace: "open-artifacts-ai/open-artifacts",
+              machineId: "m_1",
+              machineLabel: "Leo-Workstation",
+              kind: "claude-code",
+              product: "Claude Code",
+              state: "live",
+              running: true,
+              since: null,
+              global: false,
+              linked: true,
+              startedAt: now,
+              updatedAt: now,
+            },
+            {
+              id: "ag_3",
+              name: "Release watcher",
+              role: "Release watcher",
+              namespace: "open-artifacts-ai/open-artifacts",
+              machineId: "m_2",
+              machineLabel: "Build-Server-01",
+              kind: "claude-code",
+              product: "Claude Code",
+              state: "away",
+              running: false,
+              since: now,
+              global: false,
+              linked: true,
+              startedAt: now,
+              updatedAt: now,
+            },
+          ],
+        }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [], proposals: [] }),
+      ),
+      http.get(`*${R.busMachines}`, () =>
+        HttpResponse.json({
+          machines: [
+            {
+              id: "m_1",
+              label: "Leo-Workstation",
+              revokedAt: null,
+              busVersion: "0.1.0",
+            },
+          ],
+        }),
+      ),
+    );
+  }
+  server.use(...handlers, ...base);
 }
 
 const header = () => {
@@ -56,9 +216,15 @@ const header = () => {
   return el;
 };
 const bar = () => document.querySelector<HTMLElement>(".oa-sticky-slot");
+const subbar = () => document.querySelector<HTMLElement>(".oa-sticky-subbar");
 const inBar = () => {
   const el = bar();
   if (!el) throw new Error("no sticky slot");
+  return within(el);
+};
+const inSubbar = () => {
+  const el = subbar();
+  if (!el) throw new Error("no sticky subbar");
   return within(el);
 };
 /** The desktop scroller is #oa-main; the phone page scrolls the window. */
@@ -99,23 +265,38 @@ const folderReady = () =>
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   delete (window as { oaDesktop?: unknown }).oaDesktop;
 });
 
 describe.each([false, true])("flag off · hosted=%s", (hosted) => {
-  it.each(["/", `/f/${FOLDER}`])("leaves %s chrome alone", async (path) => {
-    setup({ on: false, hosted });
-    mount(path);
-    await screen.findByRole("searchbox");
+  it.each(["/", `/f/${FOLDER}`, "/inbox", "/archived", "/trash", "/agents"])(
+    "leaves %s chrome alone",
+    async (path) => {
+      setup({ on: false, hosted, seedAgents: path === "/agents" });
+      mount(path);
+      await screen.findByRole("searchbox");
+      scrollTo(600);
+      expect(bar()).toBeNull();
+      expect(subbar()).toBeNull();
+      expect(document.querySelector(".oa-sticky-search")).toBeNull();
+      expect(header().hasAttribute("data-sticky")).toBe(false);
+      // The search box is still the header's own child, as today.
+      expect(
+        header().querySelector("[data-library-search]")?.parentElement
+          ?.parentElement,
+      ).toBe(header());
+    },
+  );
+
+  it("leaves Memory and Desktop chrome alone when flag is off", async () => {
+    (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
+    setup({ on: false, hosted, seedMemory: true });
+    mount("/memory");
+    await screen.findByRole("heading", { name: "Memory" });
     scrollTo(600);
     expect(bar()).toBeNull();
-    expect(document.querySelector(".oa-sticky-search")).toBeNull();
     expect(header().hasAttribute("data-sticky")).toBe(false);
-    // The search box is still the header's own child, as today.
-    expect(
-      header().querySelector("[data-library-search]")?.parentElement
-        ?.parentElement,
-    ).toBe(header());
   });
 });
 
@@ -253,6 +434,65 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     );
   });
 
+  it("shows inline filter chips on desktop and removes them without scrolling up", async () => {
+    viewport(1280);
+    setup({ hosted });
+    const router = mount("/?format=markdown&audience=only_me");
+    await screen.findByRole("heading", { name: "Library" });
+    scrollTo(400);
+    expect(bar()?.querySelector('[data-sticky-chips="inline"]')).not.toBeNull();
+    expect(subbar()?.childElementCount).toBe(0);
+    expect(inBar().getByText("Format: Markdown")).toBeVisible();
+    expect(inBar().getByText("Visibility: Only me")).toBeVisible();
+    fireEvent.click(
+      inBar().getByRole("button", { name: "Remove Format: Markdown" }),
+    );
+    await waitFor(() =>
+      expect(router.state.location.search).not.toHaveProperty("format"),
+    );
+    expect(inBar().queryByText("Format: Markdown")).toBeNull();
+    expect(inBar().getByText("Visibility: Only me")).toBeVisible();
+  });
+
+  it("shows a scrollable chip strip with Clear on mobile (390px) and clears all", async () => {
+    viewport(390);
+    setup({ hosted });
+    const router = mount("/?format=markdown&audience=only_me");
+    await screen.findByRole("heading", { name: "Library" });
+    scrollTo(400);
+    expect(bar()?.querySelector('[data-sticky-chips="inline"]')).toBeNull();
+    expect(
+      subbar()?.querySelector('[data-sticky-chips="strip"]'),
+    ).not.toBeNull();
+    expect(subbar()?.getAttribute("data-sticky-subbar")).toBe("bar");
+    expect(inSubbar().getByText("Format: Markdown")).toBeVisible();
+    expect(inSubbar().getByText("Visibility: Only me")).toBeVisible();
+    fireEvent.click(inSubbar().getByRole("button", { name: "Clear" }));
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty("format");
+      expect(router.state.location.search).not.toHaveProperty("audience");
+    });
+    expect(subbar()?.childElementCount).toBe(0);
+  });
+
+  it("shows inline filter chips on desktop folder and chip strip on mobile folder", async () => {
+    viewport(1280);
+    setup({ hosted });
+    mount(`/f/${FOLDER}?format=doc`);
+    await folderReady();
+    scrollTo(400);
+    expect(inBar().getByText("Format: Doc")).toBeVisible();
+    expect(subbar()?.childElementCount).toBe(0);
+
+    cleanup();
+    viewport(390);
+    mount(`/f/${FOLDER}?format=doc`);
+    await folderReady();
+    scrollTo(400);
+    expect(inSubbar().getByText("Format: Doc")).toBeVisible();
+    expect(inSubbar().getByRole("button", { name: "Clear" })).toBeVisible();
+  });
+
   it("truncates a deep folder to the parent and the folder", async () => {
     setup({ hosted });
     mount(`/f/${FOLDER}`);
@@ -312,27 +552,191 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     for (const name of ["Select", /^Sort:/, "List view"])
       expect(inBar().queryByRole("button", { name })).toBeNull();
   });
+
+  it("morphs Inbox on scroll with group toggle + sort on desktop and sort only on mobile", async () => {
+    viewport(1280);
+    setup({ hosted });
+    const router = mount("/inbox");
+    await screen.findByRole("heading", { name: "Inbox" });
+    scrollTo(400);
+    expect(header().getAttribute("data-sticky")).toBe("bar");
+    expect(inBar().getByText("Inbox")).toBeVisible();
+    expect(bar()?.querySelector("[data-sticky-inbox-pill]")).not.toBeNull();
+    expect(inBar().getByRole("button", { name: "Search" })).toBeInTheDocument();
+    const grp = inBar().getByRole("group", { name: "Group by" });
+    expect(within(grp).getByRole("button", { name: "Date" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(within(grp).getByRole("button", { name: "Page" }));
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ group: "page" }),
+    );
+    expect(inBar().getByRole("button", { name: /^Sort:/ })).toBeInTheDocument();
+
+    cleanup();
+    viewport(390);
+    mount("/inbox");
+    await screen.findByRole("heading", { name: "Inbox" });
+    scrollTo(400);
+    expect(inBar().getByText("Inbox")).toBeVisible();
+    expect(inBar().queryByRole("group", { name: "Group by" })).toBeNull();
+    expect(inBar().getByRole("button", { name: /^Sort:/ })).toHaveTextContent(
+      "Newest",
+    );
+  });
+
+  it("morphs Archived on scroll with count pill and hosted-only space filter", async () => {
+    viewport(1280);
+    setup({ hosted });
+    mount("/archived");
+    await screen.findByRole("heading", { name: "Archived" });
+    scrollTo(400);
+    expect(header().getAttribute("data-sticky")).toBe("bar");
+    expect(inBar().getByText("Archived")).toBeVisible();
+    await waitFor(() =>
+      expect(
+        bar()?.querySelector("[data-sticky-archived-count]"),
+      ).not.toBeNull(),
+    );
+    expect(inBar().getByRole("button", { name: "Search" })).toBeInTheDocument();
+    const spaceBtn = bar()?.querySelector("[data-sticky-archived-space]");
+    if (hosted) {
+      expect(spaceBtn).not.toBeNull();
+      expect(spaceBtn).toHaveTextContent("All spaces");
+    } else {
+      expect(spaceBtn).toBeNull();
+    }
+  });
+
+  it("morphs Trash on scroll with 30-day retention pill on desktop and folder filter when spaces are on", async () => {
+    viewport(1280);
+    setup({ hosted });
+    mount("/trash");
+    await screen.findByRole("heading", { name: "Trash" });
+    scrollTo(400);
+    expect(header().getAttribute("data-sticky")).toBe("bar");
+    expect(inBar().getByText("Trash")).toBeVisible();
+    expect(inBar().getByText("30-day retention")).toBeVisible();
+    expect(inBar().getByRole("button", { name: "Search" })).toBeInTheDocument();
+    const folderBtn = bar()?.querySelector("[data-sticky-trash-folder]");
+    if (hosted) {
+      expect(folderBtn).not.toBeNull();
+      expect(folderBtn).toHaveTextContent("All folders");
+    } else {
+      expect(folderBtn).toBeNull();
+    }
+
+    cleanup();
+    viewport(390);
+    mount("/trash");
+    await screen.findByRole("heading", { name: "Trash" });
+    scrollTo(400);
+    expect(inBar().getByText("Trash")).toBeVisible();
+    expect(inBar().queryByText("30-day retention")).toBeNull();
+    const mobFolderBtn = bar()?.querySelector("[data-sticky-trash-folder]");
+    if (hosted) {
+      expect(mobFolderBtn).toHaveTextContent("Folders");
+    }
+  });
+
+  it("morphs Agents on scroll with live pill and desktop All | Live status toggle", async () => {
+    viewport(1280);
+    setup({ hosted, seedAgents: true });
+    mount("/agents");
+    await screen.findByRole("heading", { name: "Agents" });
+    await screen.findByText("Design reviewer");
+    scrollTo(400);
+    expect(header().getAttribute("data-sticky")).toBe("bar");
+    expect(inBar().getByText("Agents")).toBeVisible();
+    expect(inBar().getByText("2 live")).toBeVisible();
+    const statusGroup = inBar().getByRole("group", { name: "Status filter" });
+    fireEvent.click(within(statusGroup).getByRole("button", { name: "Live" }));
+    expect(
+      within(statusGroup).getByRole("button", { name: "Live" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    cleanup();
+    viewport(390);
+    mount("/agents");
+    await screen.findByRole("heading", { name: "Agents" });
+    await screen.findByText("Design reviewer");
+    scrollTo(400);
+    expect(inBar().getByText("2 live")).toBeVisible();
+    expect(inBar().queryByRole("group", { name: "Status filter" })).toBeNull();
+  });
+
+  it("morphs consolidated AgentsTabs view on scroll when agents.consolidated_view is on", async () => {
+    viewport(1280);
+    setup({
+      hosted,
+      seedAgents: true,
+      flags: { "agents.consolidated_view": true },
+    });
+    mount("/agents");
+    await screen.findByRole("heading", { name: "Agents" });
+    await screen.findByText("Design reviewer");
+    scrollTo(400);
+    expect(header().getAttribute("data-sticky")).toBe("bar");
+    expect(inBar().getByText("Agents")).toBeVisible();
+    expect(inBar().getByText("2 live")).toBeVisible();
+    const statusGroup = inBar().getByRole("group", { name: "Status filter" });
+    fireEvent.click(within(statusGroup).getByRole("button", { name: "Live" }));
+    await waitFor(() =>
+      expect(
+        within(statusGroup).getByRole("button", { name: "Live" }),
+      ).toHaveAttribute("aria-pressed", "true"),
+    );
+  });
+
+  it("morphs Memory on scroll with lock, Sealed pill on desktop, and compact budget meter before Search", async () => {
+    viewport(1280);
+    setup({ hosted, seedMemory: true });
+    mount("/memory");
+    await screen.findByRole("heading", { name: "Memory" });
+    scrollTo(400);
+    expect(header().getAttribute("data-sticky")).toBe("bar");
+    expect(inBar().getByText("Memory")).toBeVisible();
+    expect(inBar().getByText("Sealed")).toBeVisible();
+    const budget = bar()?.querySelector("[data-sticky-memory-budget]");
+    expect(budget).not.toBeNull();
+    expect(budget).toHaveTextContent("7.4k / 12k");
+    // Budget sits immediately before the Search icon button in DOM order.
+    expect(budget?.parentElement?.nextElementSibling).toBe(
+      inBar().getByRole("button", { name: "Search" }),
+    );
+
+    cleanup();
+    viewport(390);
+    mount("/memory");
+    await screen.findByRole("heading", { name: "Memory" });
+    scrollTo(400);
+    expect(inBar().getByText("Memory")).toBeVisible();
+    expect(inBar().queryByText("Sealed")).toBeNull();
+    expect(
+      bar()?.querySelector("[data-sticky-memory-budget]"),
+    ).toHaveTextContent("62%");
+  });
+
+  it("enables sticky morphing bar cleanly inside the desktop app with no duplicate navigation", async () => {
+    (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
+    viewport(1280);
+    setup({ hosted });
+    mount("/");
+    await ready();
+    scrollTo(400);
+    expect(header().getAttribute("data-sticky")).toBe("bar");
+    expect(inBar().getByText("Library")).toBeVisible();
+    expect(inBar().queryByRole("button", { name: "Back" })).toBeNull();
+    expect(inBar().queryByRole("button", { name: "Forward" })).toBeNull();
+  });
 });
 
-it("keeps today's header inside the desktop app", async () => {
-  (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
+it("keeps today's header on settings routes that do not opt in", async () => {
   setup();
-  mount("/");
+  mount("/settings/profile");
   await screen.findByRole("searchbox");
   scrollTo(600);
-  expect(bar()).toBeNull();
+  await waitFor(() => expect(header().getAttribute("data-sticky")).toBe("top"));
+  expect(bar()?.childElementCount).toBe(0);
 });
-
-it.each(["/archived", "/trash", "/inbox"])(
-  "keeps today's header on %s",
-  async (path) => {
-    setup();
-    mount(path);
-    await screen.findByRole("searchbox");
-    scrollTo(600);
-    await waitFor(() =>
-      expect(header().getAttribute("data-sticky")).toBe("top"),
-    );
-    expect(bar()?.childElementCount).toBe(0);
-  },
-);

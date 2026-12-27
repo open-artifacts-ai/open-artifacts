@@ -52,8 +52,10 @@ import { LibraryAssistant } from "../library/assistant/LibraryAssistantSwitch";
 import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
 import {
+  getActiveLibraryChips,
   LibraryToolbarV2,
   type LibraryToolbarV2Props,
+  StickyFilterChips,
 } from "../library/LibraryHeaderV2";
 import { LibraryItems } from "../library/LibraryItems";
 import {
@@ -954,6 +956,20 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       <StickyTopBar
         title={barTitle}
+        inline={(compact) =>
+          !compact ? (
+            <StickyFilterChips chips={getActiveLibraryChips(toolbar)} />
+          ) : null
+        }
+        subbar={(compact) =>
+          compact ? (
+            <StickyFilterChips
+              chips={getActiveLibraryChips(toolbar)}
+              strip
+              onClearAll={clearAllFilters}
+            />
+          ) : null
+        }
         controls={(compact) => (
           <>
             <LibraryToolbarV2 {...toolbar} bar={compact ? "compact" : "full"} />

@@ -18,6 +18,12 @@ import {
   MCP_INSTANCE_CONFIG_FLAG,
   parseInboxQuery,
 } from "@oa/shared";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -74,6 +80,7 @@ import {
   waitText,
 } from "../foryou/model";
 import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import {
@@ -4948,6 +4955,110 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             </div>
           </nav>
         )}
+
+      <StickyTopBar
+        title={(compact) => {
+          const isAll = searchScope === "all";
+          const isNeeds = !isAll && state.scope === "needs_you";
+          const scopeLabel = isAll
+            ? "All Inbox"
+            : isNeeds
+              ? "Needs you"
+              : "Updates";
+          const count = isAll
+            ? data?.total
+            : viewCountFor(isNeeds ? "needs_you" : "updates");
+          const pillText = compact
+            ? count !== undefined
+              ? String(count)
+              : null
+            : count !== undefined
+              ? `${scopeLabel} · ${count}`
+              : scopeLabel;
+          return (
+            <span className="oa-sticky-title-group">
+              <span className="oa-sticky-title">Inbox</span>
+              {pillText && (
+                <span
+                  className={`oa-status-pill${isNeeds ? " accent" : ""}`}
+                  data-sticky-inbox-pill=""
+                >
+                  {pillText}
+                </span>
+              )}
+            </span>
+          );
+        }}
+        controls={(compact) => {
+          const sortMenu = (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={`libv2-btn${state.sort !== "newest" ? " libv2-btn-accent-soft" : ""}`}
+                  data-sticky-inbox-sort=""
+                  aria-label={`Sort: ${sortLabel(state.sort)}`}
+                >
+                  <span>
+                    {compact
+                      ? sortShortLabel(state.sort)
+                      : `Sort: ${sortShortLabel(state.sort)}`}
+                  </span>
+                  <span aria-hidden="true" className="text-[10px] opacity-75">
+                    ▾
+                  </span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {SORT_OPTIONS.map((opt) => (
+                  <DropdownMenuItem
+                    key={opt.value}
+                    data-sticky-inbox-sort-option={opt.value}
+                    onSelect={() => handleSortChange(opt.value)}
+                  >
+                    <span className="flex w-full items-center justify-between gap-4">
+                      <span>{opt.label}</span>
+                      {state.sort === opt.value && (
+                        <span aria-hidden="true">✓</span>
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          );
+          if (compact) return sortMenu;
+          return (
+            <>
+              {/* biome-ignore lint/a11y/useSemanticElements: segmented toggle button group */}
+              <div
+                className="libv2-seg"
+                role="group"
+                aria-label="Group by"
+                data-sticky-inbox-group=""
+              >
+                <button
+                  type="button"
+                  className="libv2-seg-btn"
+                  aria-pressed={state.group === "date"}
+                  onClick={() => handleGroupChange("date")}
+                >
+                  Date
+                </button>
+                <button
+                  type="button"
+                  className="libv2-seg-btn"
+                  aria-pressed={state.group === "page"}
+                  onClick={() => handleGroupChange("page")}
+                >
+                  Page
+                </button>
+              </div>
+              {sortMenu}
+            </>
+          );
+        }}
+      />
     </div>
   );
 }

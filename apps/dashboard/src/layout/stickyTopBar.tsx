@@ -1,9 +1,10 @@
-// #4812 Slice 1 (DoR A5ZTAxjtCUSB6zHg v5): the shell's one top bar. At the top
-// of a page it is today's header; once scrolled it takes the page name and
-// controls, and search shrinks to a button. A page opts in by rendering
-// <StickyTopBar>; every other route keeps today's header. With
-// dashboard.sticky_top_bar off (or inside the desktop app) there is no context
-// and nothing here renders.
+// #4812 Slice 1 (DoR A5ZTAxjtCUSB6zHg v5) + Slice 2 (DoR 1PGhwMPwMxXAaP1u v2):
+// the shell's one top bar. At the top of a page it is today's header; once
+// scrolled it takes the page name and controls, and search shrinks to a button.
+// A page opts in by rendering <StickyTopBar>; every other route keeps today's
+// header. With dashboard.sticky_top_bar off there is no context and nothing
+// here renders. Inside the desktop app (window.oaDesktop.isDesktop), the bar
+// runs flush below the 40px Desktop Titlebar with no duplicate navigation.
 import {
   createContext,
   type FocusEvent,
@@ -41,6 +42,7 @@ export type StickyMode = "top" | "bar" | "search" | "selecting";
 type Ctx = {
   slot: HTMLElement | null;
   selectionSlot: HTMLElement | null;
+  subbarSlot: HTMLElement | null;
   /** A page on screen has opted in. */
   hasPage: boolean;
   setPage: (on: boolean) => void;
@@ -101,11 +103,10 @@ const searchButton = (header: HTMLElement | null) =>
 
 /** The shell's half: which state the header is in, and where pages draw. */
 export function useStickyTopBarShell(headerRef: RefObject<HTMLElement | null>) {
-  const flag = useFlag("dashboard.sticky_top_bar");
-  // The desktop app's title bar has no design yet (#4812).
-  const enabled = flag && !window.oaDesktop?.isDesktop;
+  const enabled = useFlag("dashboard.sticky_top_bar");
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [selectionSlot, setSelectionSlot] = useState<HTMLElement | null>(null);
+  const [subbarSlot, setSubbarSlot] = useState<HTMLElement | null>(null);
   const [hasPage, setPage] = useState(false);
   const [scrolled, setScrolledState] = useState(false);
   const [selecting, setSelecting] = useState(false);
@@ -204,13 +205,14 @@ export function useStickyTopBarShell(headerRef: RefObject<HTMLElement | null>) {
     () => ({
       slot,
       selectionSlot,
+      subbarSlot,
       hasPage,
       setPage,
       setScrolled,
       setSelecting,
       openSearch,
     }),
-    [slot, selectionSlot, hasPage, setScrolled, openSearch],
+    [slot, selectionSlot, subbarSlot, hasPage, setScrolled, openSearch],
   );
 
   const searchProps = {
@@ -240,6 +242,7 @@ export function useStickyTopBarShell(headerRef: RefObject<HTMLElement | null>) {
     searchProps,
     setSlot,
     setSelectionSlot,
+    setSubbarSlot,
   };
 }
 
@@ -265,10 +268,34 @@ export function StickySlots({
   );
 }
 
+/** Secondary sticky slot directly below the 48px header (e.g. mobile chip strip). */
+export function StickySubbarSlot({
+  setSubbarSlot,
+  mode,
+}: {
+  setSubbarSlot: (el: HTMLElement | null) => void;
+  mode: StickyMode;
+}) {
+  return (
+    <div
+      ref={setSubbarSlot}
+      className="oa-sticky-subbar"
+      data-sticky-subbar={mode}
+    />
+  );
+}
+
 type BarProps = {
   /** The page name, or the folder path. `compact` is the phone set. */
   title: (compact: boolean) => ReactNode;
-  controls: (compact: boolean) => ReactNode;
+  /** Optional inline content right after the title (e.g. desktop filter chips). */
+  inline?: (compact: boolean) => ReactNode;
+  /** Optional right-aligned element immediately before the search button (e.g. Memory budget). */
+  beforeSearch?: (compact: boolean) => ReactNode;
+  /** Optional controls after the search button. */
+  controls?: (compact: boolean) => ReactNode;
+  /** Optional secondary bar pinned directly beneath the 48px scrolled bar (e.g. mobile chip strip). */
+  subbar?: (compact: boolean) => ReactNode;
 };
 
 /** A page's half: opts it in and draws its name and controls when scrolled. */
@@ -277,7 +304,14 @@ export function StickyTopBar(props: BarProps) {
   return ctx ? <ScrolledBar ctx={ctx} {...props} /> : null;
 }
 
-function ScrolledBar({ ctx, title, controls }: BarProps & { ctx: Ctx }) {
+function ScrolledBar({
+  ctx,
+  title,
+  inline,
+  beforeSearch,
+  controls,
+  subbar,
+}: BarProps & { ctx: Ctx }) {
   const compact = useIsPhoneViewport(COMPACT_MAX);
   const phone = useIsPhoneViewport();
   const [scrolled, setScrolled] = useState(false);
@@ -313,30 +347,43 @@ function ScrolledBar({ ctx, title, controls }: BarProps & { ctx: Ctx }) {
   }, [phone, report]);
 
   if (!scrolled || !ctx.slot) return null;
-  return createPortal(
+  const beforeSearchContent = beforeSearch?.(compact);
+  const subbarContent = subbar?.(compact);
+  return (
     <>
-      {title(compact)}
-      <button
-        type="button"
-        className="libv2-btn libv2-btn-icon oa-sticky-search-btn"
-        aria-label="Search"
-        onClick={ctx.openSearch}
-      >
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          aria-hidden="true"
-        >
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-3.5-3.5" />
-        </svg>
-      </button>
-      {controls(compact)}
-    </>,
-    ctx.slot,
+      {createPortal(
+        <>
+          {title(compact)}
+          {inline?.(compact)}
+          {beforeSearchContent && (
+            <div className="oa-sticky-before-search">{beforeSearchContent}</div>
+          )}
+          <button
+            type="button"
+            className="libv2-btn libv2-btn-icon oa-sticky-search-btn"
+            aria-label="Search"
+            onClick={ctx.openSearch}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </button>
+          {controls?.(compact)}
+        </>,
+        ctx.slot,
+      )}
+      {subbarContent && ctx.subbarSlot
+        ? createPortal(subbarContent, ctx.subbarSlot)
+        : null}
+    </>
   );
 }
 

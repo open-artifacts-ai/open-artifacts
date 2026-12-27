@@ -1,6 +1,18 @@
-import { Button } from "@oa/ui/shadcn";
-import { artifactPermissions, useHosted } from "../auth/permissions";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@oa/ui/shadcn";
+import { useState } from "react";
+import {
+  artifactPermissions,
+  sharedRoots,
+  useHosted,
+} from "../auth/permissions";
 import { useMe } from "../auth/useMe";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
 import { H1, LIST, PAGE } from "./ui";
@@ -13,7 +25,26 @@ export function Archived() {
   const me = useMe();
   const meId = me.status === "authed" ? me.me.user.id : undefined;
   const hosted = useHosted();
-  const query = useLibraryQuery({ scope: "all", archived: true });
+  const { personalSpaceId } = hosted;
+  const sharedSpaces = sharedRoots(hosted).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const spacesOn = sharedSpaces.length + Number(Boolean(personalSpaceId)) > 1;
+  const [spaceFilter, setSpaceFilter] = useState<string | undefined>(undefined);
+  const activeSpace = spacesOn ? spaceFilter : undefined;
+  const spaceOptions: { value: string | undefined; label: string }[] = [
+    { value: undefined, label: "All spaces" },
+    ...(personalSpaceId ? [{ value: personalSpaceId, label: "Personal" }] : []),
+    ...sharedSpaces.map((s) => ({ value: s.id, label: s.name })),
+  ];
+  const activeSpaceLabel = activeSpace
+    ? (spaceOptions.find((o) => o.value === activeSpace)?.label ?? "Space")
+    : undefined;
+  const query = useLibraryQuery({
+    scope: "all",
+    archived: true,
+    space: activeSpace,
+  });
   const items = uniqueItems(query.data?.pages);
   const sentinel = useSentinel(query);
   const restore = useArchive(false);
@@ -58,6 +89,56 @@ export function Archived() {
         ))}
       </div>
       <div ref={sentinel} className="h-px" />
+      <StickyTopBar
+        title={() => (
+          <span className="oa-sticky-title-group">
+            <span className="oa-sticky-title">Archived</span>
+            {query.isSuccess && (
+              <span className="oa-status-pill" data-sticky-archived-count="">
+                {items.length}
+                {query.hasNextPage ? "+" : ""}
+              </span>
+            )}
+          </span>
+        )}
+        controls={(compact) =>
+          spacesOn ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={`libv2-btn${activeSpace ? " libv2-btn-accent-soft" : ""}`}
+                  data-sticky-archived-space=""
+                  aria-label={activeSpaceLabel ?? "All spaces"}
+                >
+                  <span>
+                    {activeSpaceLabel ?? (compact ? "Space" : "All spaces")}
+                  </span>
+                  <span aria-hidden="true" className="text-[10px] opacity-75">
+                    ▾
+                  </span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {spaceOptions.map((o) => (
+                  <DropdownMenuItem
+                    key={o.value ?? "__all"}
+                    data-sticky-archived-space-option={o.value ?? "__all"}
+                    onSelect={() => setSpaceFilter(o.value)}
+                  >
+                    <span className="flex w-full items-center justify-between gap-4">
+                      <span>{o.label}</span>
+                      {activeSpace === o.value && (
+                        <span aria-hidden="true">✓</span>
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null
+        }
+      />
     </section>
   );
 }

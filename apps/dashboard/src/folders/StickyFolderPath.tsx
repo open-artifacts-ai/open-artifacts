@@ -41,8 +41,11 @@ export function StickyFolderPath({
   useLayoutEffect(() => {
     const el = nav.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
-    ro.observe(el);
+    // Observe the containing bar slot so toggling `tight` never changes the
+    // observed width and causes oscillation when inline chips share the row.
+    const host = el.parentElement ?? el;
+    const ro = new ResizeObserver(() => setWidth(host.clientWidth));
+    ro.observe(host);
     return () => ro.disconnect();
   }, []);
 

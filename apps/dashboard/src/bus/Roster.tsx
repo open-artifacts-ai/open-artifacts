@@ -24,6 +24,7 @@ import {
 } from "../api/queries";
 import { LoadError } from "../layout/LoadError";
 import { Notice } from "../layout/Notice";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { muted } from "../settings/ui";
 import { agentLocation, appName } from "./AgentApp";
 import { AgentPanel } from "./AgentPanel";
@@ -266,31 +267,105 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
     el.focus?.({ preventScroll: true });
   }, [stacked, closed, picked]);
 
+  const scope = parseScope(raw);
+  const agentsLive = agents.isSuccess && agents.data.live;
+  const scopedLiveCount = agentsLive
+    ? rowsOf(agents.data.agents).filter(
+        (r) =>
+          !r.unnamed && inScope(r.agent, scope) && r.agent.state === "live",
+      ).length
+    : null;
+  const hasAgents = agentsLive && agents.data.agents.length > 0;
+  const stickyBar = (
+    <StickyTopBar
+      title={() => (
+        <span className="oa-sticky-title-group">
+          <span className="oa-sticky-title">Agents</span>
+          {scopedLiveCount !== null && (
+            <span
+              className={`oa-status-pill${scopedLiveCount > 0 ? " live" : ""}`}
+              data-sticky-agents-live=""
+            >
+              {scopedLiveCount > 0 && (
+                <span className="dot" aria-hidden="true" />
+              )}
+              {scopedLiveCount} live
+            </span>
+          )}
+        </span>
+      )}
+      controls={(compact) =>
+        !compact && hasAgents ? (
+          // biome-ignore lint/a11y/useSemanticElements: segmented toggle button group
+          <div
+            className="libv2-seg"
+            role="group"
+            aria-label="Status filter"
+            data-sticky-agents-filter=""
+          >
+            <button
+              type="button"
+              className="libv2-seg-btn"
+              aria-pressed={chip.kind === "all"}
+              onClick={() => setChip({ kind: "all" })}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              className="libv2-seg-btn"
+              aria-pressed={chip.kind === "live"}
+              onClick={() => setChip({ kind: "live" })}
+            >
+              Live
+            </button>
+          </div>
+        ) : null
+      }
+    />
+  );
+
   if (agents.isPending || roles.isPending)
-    return <p className={`m-0 ${muted}`}>Loading…</p>;
+    return (
+      <>
+        {stickyBar}
+        <p className={`m-0 ${muted}`}>Loading…</p>
+      </>
+    );
   if (agents.isError)
     return (
-      <LoadError
-        title="Couldn't load your agents."
-        error={agents.error}
-        busy={agents.isFetching}
-        onRetry={() => void agents.refetch()}
-      />
+      <>
+        {stickyBar}
+        <LoadError
+          title="Couldn't load your agents."
+          error={agents.error}
+          busy={agents.isFetching}
+          onRetry={() => void agents.refetch()}
+        />
+      </>
     );
   if (roles.isError)
     return (
-      <LoadError
-        title="Couldn't load held names."
-        error={roles.error}
-        busy={roles.isFetching}
-        onRetry={() => void roles.refetch()}
-      />
+      <>
+        {stickyBar}
+        <LoadError
+          title="Couldn't load held names."
+          error={roles.error}
+          busy={roles.isFetching}
+          onRetry={() => void roles.refetch()}
+        />
+      </>
     );
 
   const list = agents.data.agents;
-  if (!agents.data.live) return <Notice tone="warning">{LIVE_DOWN}</Notice>;
+  if (!agents.data.live)
+    return (
+      <>
+        {stickyBar}
+        <Notice tone="warning">{LIVE_DOWN}</Notice>
+      </>
+    );
 
-  const scope = parseScope(raw);
   const all = [...new Set(list.map((a) => a.namespace))];
   const rows = rowsOf(list);
   const away = roles.data.roles.filter(
@@ -303,7 +378,12 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
     const noMachine =
       machines.data !== undefined &&
       !machines.data.machines.some((m) => m.revokedAt === null);
-    return <EmptyList noMachine={noMachine} />;
+    return (
+      <>
+        {stickyBar}
+        <EmptyList noMachine={noMachine} />
+      </>
+    );
   }
 
   const view = listView(rows, chip, q, (r) => inScope(r.agent, scope));
@@ -417,6 +497,7 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
         </section>
       )}
       {confirmation}
+      {stickyBar}
     </div>
   );
 }

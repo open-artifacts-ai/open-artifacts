@@ -72,11 +72,13 @@ import { InviteStrip } from "./InviteStrip";
 import { LibraryIcon } from "./icons";
 import { LibraryCreationCluster } from "./LibraryCreationCluster";
 import {
+  getActiveLibraryChips,
   LibraryEmptyMatchV2,
   LibraryErrorV2,
   LibraryOrganizedEmpty,
   LibraryToolbarV2,
   type LibraryToolbarV2Props,
+  StickyFilterChips,
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
@@ -856,6 +858,7 @@ export function Library({ scope }: { scope: Scope }) {
   const barTitle = sharedRoot
     ? space.name
     : (spaceName ?? (guest ? GUEST.home : "Library"));
+  const activeFilterChips = getActiveLibraryChips(toolbar);
 
   return (
     <section className={PAGE}>
@@ -959,6 +962,18 @@ export function Library({ scope }: { scope: Scope }) {
               {barTitle}
             </span>
           )}
+          inline={(compact) =>
+            !compact ? <StickyFilterChips chips={activeFilterChips} /> : null
+          }
+          subbar={(compact) =>
+            compact ? (
+              <StickyFilterChips
+                chips={activeFilterChips}
+                strip
+                onClearAll={clearAllFilters}
+              />
+            ) : null
+          }
           controls={(compact) => (
             <>
               <LibraryToolbarV2

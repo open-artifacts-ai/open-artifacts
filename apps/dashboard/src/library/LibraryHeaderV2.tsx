@@ -279,37 +279,33 @@ export type LibraryToolbarV2Props = {
   bar?: "full" | "compact";
 };
 
-type ActiveChip = {
+export type ActiveChip = {
   key: "format" | "audience" | "agent" | "asks";
   label: string;
   remove: () => void;
 };
 
-export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
-  const designOn = useFlag("design.enabled");
-  const isPhone = useIsPhoneViewport();
-  const [filterOpen, setFilterOpen] = useState(false);
-  const [agentQuery, setAgentQuery] = useState("");
-
-  const formats = useMemo(
-    () => FORMAT_OPTIONS.filter((f) => f.value !== "design" || designOn),
-    [designOn],
-  );
-  const visOptions = useMemo(
-    () => VISIBILITY_OPTIONS.filter((v) => v.value !== "team" || p.multiMember),
-    [p.multiMember],
-  );
-  const visibleAgents = useMemo(
-    () => filterAgentCatalog(p.agentCatalog, agentQuery),
-    [p.agentCatalog, agentQuery],
-  );
-
+/** Active filter chips shared by the Filter popover and the #4812 scrolled bar. */
+export function getActiveLibraryChips(
+  p: Pick<
+    LibraryToolbarV2Props,
+    | "format"
+    | "audience"
+    | "via"
+    | "agent"
+    | "asks"
+    | "agentCatalog"
+    | "onFormat"
+    | "onAudience"
+    | "onAgent"
+    | "onAsks"
+  >,
+): ActiveChip[] {
   const selectedAgentEntry = p.agent
     ? p.agentCatalog.find(
         (a) => a.filterValue.toLowerCase() === p.agent?.toLowerCase(),
       )
     : undefined;
-
   const activeChips: ActiveChip[] = [];
   if (p.format) {
     activeChips.push({
@@ -345,6 +341,89 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       remove: () => p.onAsks(undefined),
     });
   }
+  return activeChips;
+}
+
+/**
+ * #4812 Slice 2 (DoR 1PGhwMPwMxXAaP1u v2, Leo's pick `approve_strip`):
+ * Active filter chips while scrolled: inline chips on desktop (`strip=false`),
+ * horizontal scrollable chip strip with Clear on mobile/compact (`strip=true`).
+ */
+export function StickyFilterChips({
+  chips,
+  strip = false,
+  onClearAll,
+}: {
+  chips: readonly ActiveChip[];
+  strip?: boolean;
+  onClearAll?: () => void;
+}) {
+  if (chips.length === 0) return null;
+  const items = chips.map((chip) => (
+    <span key={chip.key} className="oa-bar-chip" data-sticky-chip={chip.key}>
+      <span className="oa-bar-chip-lbl">{chip.label}</span>
+      <button
+        type="button"
+        className="oa-bar-chip-rm"
+        aria-label={`Remove ${chip.label}`}
+        onClick={chip.remove}
+      >
+        ×
+      </button>
+    </span>
+  ));
+  if (strip) {
+    return (
+      <section
+        className="oa-mob-chip-strip"
+        aria-label="Active filters"
+        data-sticky-chips="strip"
+      >
+        {items}
+        {onClearAll && (
+          <button
+            type="button"
+            className="oa-clear-link"
+            data-sticky-clear-chips=""
+            onClick={onClearAll}
+          >
+            Clear
+          </button>
+        )}
+      </section>
+    );
+  }
+  return (
+    <section
+      className="oa-sticky-chips"
+      aria-label="Active filters"
+      data-sticky-chips="inline"
+    >
+      {items}
+    </section>
+  );
+}
+
+export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
+  const designOn = useFlag("design.enabled");
+  const isPhone = useIsPhoneViewport();
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [agentQuery, setAgentQuery] = useState("");
+
+  const formats = useMemo(
+    () => FORMAT_OPTIONS.filter((f) => f.value !== "design" || designOn),
+    [designOn],
+  );
+  const visOptions = useMemo(
+    () => VISIBILITY_OPTIONS.filter((v) => v.value !== "team" || p.multiMember),
+    [p.multiMember],
+  );
+  const visibleAgents = useMemo(
+    () => filterAgentCatalog(p.agentCatalog, agentQuery),
+    [p.agentCatalog, agentQuery],
+  );
+
+  const activeChips = getActiveLibraryChips(p);
 
   const activeCount = activeChips.length;
   const sortLabel =

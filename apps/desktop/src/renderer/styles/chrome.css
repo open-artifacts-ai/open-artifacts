@@ -134,7 +134,9 @@ summary:focus-visible {
 
 .oa-titlebar button,
 .oa-titlebar a,
-.oa-titlebar input {
+.oa-titlebar input,
+.oa-titlebar .oa-tab,
+.oa-titlebar .oa-pill {
   -webkit-app-region: no-drag;
 }
 

@@ -5,6 +5,10 @@ import { viewerPath } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import {
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Select,
   SelectContent,
   SelectItem,
@@ -25,6 +29,7 @@ import { useRestoreFolder } from "../api/folders";
 import { useRestoreDeleted, useTrash } from "../api/queries";
 import { sharedRoots, useHosted } from "../auth/permissions";
 import { LoadError } from "../layout/LoadError";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { TrashIcon } from "../library/icons";
@@ -424,6 +429,65 @@ export function Trash() {
         </ul>
       )}
       <div ref={sentinel} className="h-px" />
+      <StickyTopBar
+        title={(compact) => (
+          <span className="oa-sticky-title-group">
+            <span className="oa-sticky-title">Trash</span>
+            {!compact && (
+              <span className="oa-status-pill" data-sticky-trash-retention="">
+                30-day retention
+              </span>
+            )}
+          </span>
+        )}
+        controls={(compact) => {
+          if (!spacesOn) return null;
+          const activeLabel = spaceId
+            ? (options.find((o) => o.value === spaceId)?.label ??
+              "This shared folder")
+            : compact
+              ? "Folders"
+              : "All folders";
+          return (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={`libv2-btn${spaceId ? " libv2-btn-accent-soft" : ""}`}
+                  data-sticky-trash-folder=""
+                  aria-label={spaceId ? activeLabel : "All folders"}
+                >
+                  <span>{activeLabel}</span>
+                  <span aria-hidden="true" className="text-[10px] opacity-75">
+                    ▾
+                  </span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {options.map((o) => (
+                  <DropdownMenuItem
+                    key={o.value}
+                    data-sticky-trash-folder-option={o.value}
+                    onSelect={() =>
+                      void navigate({
+                        to: "/trash",
+                        search: o.value === ALL ? {} : { spaceId: o.value },
+                      } as never)
+                    }
+                  >
+                    <span className="flex w-full items-center justify-between gap-4">
+                      <span>{o.label}</span>
+                      {(spaceId ?? ALL) === o.value && (
+                        <span aria-hidden="true">✓</span>
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          );
+        }}
+      />
     </section>
   );
 }
