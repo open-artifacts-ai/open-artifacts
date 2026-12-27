@@ -203,11 +203,12 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #1291: an agent's self-reported bus status (working, idle...), a column
   // of the BusHub's own agents table, never a member's status.
   "bus/status.ts:set": "a bus agent's self-reported status, not access",
-  // #5948 / #6022: the status of a message or private picture in the member's own Library conversation.
+  // #5948, #6022, #6029: the status of a message or private picture in the member's own Library conversation.
   "services/library-thread.ts:claimRun": "a message's status, not access",
   "services/library-thread.ts:startRun": "a message's status, not access",
   "services/library-thread.ts:finishRun": "a message's status, not access",
   "services/library-thread.ts:stopRun": "a message's status, not access",
+  "services/library-thread.ts:expireStaleRun": "a message's status, not access",
   "services/library-thread.ts:appendEntryWithPictures":
     "a picture's lifecycle status in the member's own Library thread, not access",
   "services/library-thread.ts:eraseThread":

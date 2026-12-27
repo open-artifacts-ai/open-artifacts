@@ -32,6 +32,14 @@ import {
 import { busOn, within } from "../services/bus.js";
 import { getAssistantPrefs } from "../services/instance-config-apply.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
+import {
+  abortErrorOf,
+  createStepSignal,
+  isTurnAbortError,
+  raceWithSignal,
+  TurnCancelledError,
+  TurnTimeoutError,
+} from "./abort.js";
 import { proposeAccess } from "./access.js";
 import { isAccessName } from "./access-target.js";
 import { endTurn, type TurnAdmission } from "./admission.js";
@@ -272,6 +280,12 @@ export type HostedAiTurnOptions = {
   /** True once the member pressed Stop: no further step or tool runs. */
   cancelled?: () => Promise<boolean>;
   onToolStep?: (name: string, args: Record<string, unknown>) => Promise<void>;
+  /** #6029: abort signal for cancelling or timing out in-flight model/tool calls. */
+  signal?: AbortSignal;
+  /** #6029: per-call wall-clock timeout in ms for model and tool calls. */
+  stepTimeoutMs?: number;
+  /** #6029: optional library run ID for aborting in-flight DO step RPCs on Stop. */
+  runId?: string;
 };
 
 const PAGE_WRITES = new Set(["add_comment", "edit_doc", "publish_artifact"]);
@@ -545,9 +559,15 @@ export async function runHostedAiTurn(
 
   const peer = entryPoint === "bus_peer";
   const flags = canConnect(user)
-    ? await runtimeFlags(env, user, exec, { allowStale: false })
+    ? await raceWithSignal(
+        runtimeFlags(env, user, exec, { allowStale: false }),
+        opts.signal,
+      )
     : null;
-  const byokRoute = await resolveByokRoute(env, flags, now());
+  const byokRoute = await raceWithSignal(
+    resolveByokRoute(env, flags, now()),
+    opts.signal,
+  );
   const oaAvailable = Boolean(env.AI && typeof env.AI.run === "function");
   if (!byokRoute && !oaAvailable) {
     throw new ApiError(
@@ -570,10 +590,13 @@ export async function runHostedAiTurn(
     !peer && flags?.[HOSTED_AI_FLAG] && flags[MCP_INSTANCE_CONFIG_FLAG],
   );
   const prefs = configOn
-    ? await getAssistantPrefs(env, user.id).catch((e: unknown) => {
-        logWarn("hosted_ai_prefs_load_failed", e);
-        return null;
-      })
+    ? await raceWithSignal(
+        getAssistantPrefs(env, user.id).catch((e: unknown) => {
+          logWarn("hosted_ai_prefs_load_failed", e);
+          return null;
+        }),
+        opts.signal,
+      )
     : null;
   let activeByok: ByokRoute | null = byokRoute;
   let fallbackReason: "rate_limited" | "provider_error" | "timeout" | null =
@@ -605,9 +628,12 @@ export async function runHostedAiTurn(
   if (!opts.skipRateLimit) {
     const minute = new Date(now()).toISOString().slice(0, 16);
     if (
-      (await takeAll(env, [
-        [`prefs:ai:${user.id}`, HOSTED_AI_TURNS_PER_MIN, minute],
-      ])) !== -1
+      (await raceWithSignal(
+        takeAll(env, [
+          [`prefs:ai:${user.id}`, HOSTED_AI_TURNS_PER_MIN, minute],
+        ]),
+        opts.signal,
+      )) !== -1
     ) {
       throw new ApiError(
         "rate_limited",
@@ -634,11 +660,24 @@ export async function runHostedAiTurn(
   let originalReserve = 0;
 
   if (activeByok) {
-    byokAdmission = await admitByokTurn(env, {
+    let admittedConsumed = false;
+    const admitPromise = admitByokTurn(env, {
       userId: user.id,
       now: now(),
       ttlMs: admissionTtlMs,
     });
+    if (opts.signal) {
+      admitPromise.then(
+        (adm) => {
+          if (!admittedConsumed && opts.signal?.aborted && adm) {
+            void endTurn(env, adm.id, now()).catch(() => {});
+          }
+        },
+        () => {},
+      );
+    }
+    byokAdmission = await raceWithSignal(admitPromise, opts.signal);
+    admittedConsumed = true;
   } else if (hosted) {
     meter =
       opts.meter !== undefined
@@ -650,7 +689,9 @@ export async function runHostedAiTurn(
         "Hosted AI credit metering is not configured on this instance.",
       );
     }
-    const reserved = await meter.reserveTurn({
+    const activeMeter = meter;
+    let reserveConsumed = false;
+    const reservePromise = activeMeter.reserveTurn({
       userId: user.id,
       model,
       turnId,
@@ -659,6 +700,33 @@ export async function runHostedAiTurn(
       ttlMs: admissionTtlMs,
       ...(artifactId ? { artifactId } : {}),
     });
+    if (opts.signal) {
+      reservePromise.then(
+        (res) => {
+          if (
+            !reserveConsumed &&
+            opts.signal?.aborted &&
+            res.allowed &&
+            res.reservationId
+          ) {
+            void activeMeter
+              .releaseTurn({
+                reservationId: res.reservationId,
+                userId: user.id,
+                turnId,
+                reason:
+                  opts.signal.reason instanceof TurnTimeoutError
+                    ? "timeout_empty_reply"
+                    : "cancelled_empty_reply",
+              })
+              .catch(() => {});
+          }
+        },
+        () => {},
+      );
+    }
+    const reserved = await raceWithSignal(reservePromise, opts.signal);
+    reserveConsumed = true;
     if (!reserved.allowed) {
       throw new ApiError(
         reserved.reason === "insufficient_credits"
@@ -691,7 +759,25 @@ export async function runHostedAiTurn(
         model,
         active,
       };
-      await Promise.all([onStatus?.(update), agent?.report(update)]);
+      const work = Promise.all([
+        onStatus?.(update),
+        agent?.report(update),
+      ]).catch(() => {});
+      if (opts.signal) {
+        if (phase === "error" || phase === "done" || opts.signal.aborted) {
+          if (opts.signal.aborted) {
+            await within(work, 1_000);
+          } else {
+            await raceWithSignal(within(work, 1_000), opts.signal).catch(
+              () => {},
+            );
+          }
+        } else {
+          await raceWithSignal(work, opts.signal);
+        }
+      } else {
+        await work;
+      }
     } catch {
       // Status indicator is best-effort.
     }
@@ -768,13 +854,58 @@ export async function runHostedAiTurn(
     });
   };
 
-  const endByokAdmission = async () => {
+  const CLEANUP_TIMEOUT_MS = 2_000;
+
+  // Bounds a live in-turn accounting call strictly against `opts.signal` (never
+  // a silent short timeout that could return `completed` before settlement is
+  // confirmed or start a fallback reservation before BYOK `endTurn` finishes).
+  const boundLiveWait = <T>(p: Promise<T>): Promise<T> => {
+    if (!opts.signal) return p;
+    return raceWithSignal(p, opts.signal);
+  };
+
+  // Bounds a catch/finally cleanup call: when `opts.signal` is already aborted,
+  // gives cleanup a short `CLEANUP_TIMEOUT_MS` grace window via `within`; when
+  // `opts.signal` is still live (e.g. normal return entering `finally`), races
+  // against both `opts.signal` and `CLEANUP_TIMEOUT_MS` (#6029).
+  const boundCleanupWait = async <T>(
+    p: Promise<T>,
+    optsCleanup?: { onError?: (e: unknown) => void; forceBound?: boolean },
+  ): Promise<T | null> => {
+    const safe = p.catch((e) => {
+      optsCleanup?.onError?.(e);
+      return null;
+    });
+    if (!opts.signal) {
+      return optsCleanup?.forceBound ? within(safe, CLEANUP_TIMEOUT_MS) : safe;
+    }
+    if (opts.signal.aborted) {
+      return within(safe, CLEANUP_TIMEOUT_MS);
+    }
+    try {
+      return await raceWithSignal(
+        within(safe, CLEANUP_TIMEOUT_MS),
+        opts.signal,
+      );
+    } catch {
+      return null;
+    }
+  };
+
+  const endByokAdmission = async (mode: "live" | "cleanup" = "cleanup") => {
     if (!byokAdmission) return;
+    // Clear synchronously before awaiting endTurn so an abort interrupting this
+    // call never dispatches a duplicate endTurn in finally (#6029).
     const id = byokAdmission.id;
     byokAdmission = null;
-    await endTurn(env, id, now()).catch((e) =>
+    const work = endTurn(env, id, now()).catch((e) =>
       logWarn("byok_turn_end_failed", e),
     );
+    if (mode === "live") {
+      await boundLiveWait(work);
+    } else {
+      await boundCleanupWait(work);
+    }
   };
 
   const switchToOaFallback = async (
@@ -798,8 +929,9 @@ export async function runHostedAiTurn(
     const prevByok = activeByok;
     // Release the BYOK slot before reserving the OA slot so one turn never
     // consumes two concurrency/rate-limit slots.
-    await endByokAdmission();
-    const reserved = await fallbackMeter.reserveTurn({
+    await endByokAdmission("live");
+    let fallbackReserveConsumed = false;
+    const fallbackReservePromise = fallbackMeter.reserveTurn({
       userId: user.id,
       model: HOSTED_AI_DEFAULT_MODEL,
       turnId,
@@ -808,6 +940,33 @@ export async function runHostedAiTurn(
       ttlMs: admissionTtlMs,
       ...(artifactId ? { artifactId } : {}),
     });
+    if (opts.signal) {
+      fallbackReservePromise.then(
+        (res) => {
+          if (
+            !fallbackReserveConsumed &&
+            opts.signal?.aborted &&
+            res.allowed &&
+            res.reservationId
+          ) {
+            void fallbackMeter
+              .releaseTurn({
+                reservationId: res.reservationId,
+                userId: user.id,
+                turnId,
+                reason:
+                  opts.signal.reason instanceof TurnTimeoutError
+                    ? "timeout_empty_reply"
+                    : "cancelled_empty_reply",
+              })
+              .catch(() => {});
+          }
+        },
+        () => {},
+      );
+    }
+    const reserved = await raceWithSignal(fallbackReservePromise, opts.signal);
+    fallbackReserveConsumed = true;
     if (!reserved.allowed) {
       throw new ApiError(
         reserved.reason === "insufficient_credits"
@@ -843,13 +1002,60 @@ export async function runHostedAiTurn(
     return true;
   };
 
+  let startedAt = now();
+  const throwIfAborted = () => {
+    if (opts.signal?.aborted) throw abortErrorOf(opts.signal);
+  };
+  const effectiveStepTimeoutMs = (): number | undefined => {
+    const remaining = Math.max(1, wallClockBudgetMs - (now() - startedAt));
+    if (opts.stepTimeoutMs !== undefined) {
+      return Math.min(opts.stepTimeoutMs, remaining);
+    }
+    if (opts.signal) return remaining;
+    return undefined;
+  };
+  const runBounded = async <T>(
+    fn: (signal: AbortSignal | undefined) => Promise<T>,
+  ): Promise<T> => {
+    throwIfAborted();
+    const timeoutMs = effectiveStepTimeoutMs();
+    if (!opts.signal && timeoutMs === undefined) return await fn(undefined);
+    const { signal, cleanup } = createStepSignal(opts.signal, timeoutMs);
+    try {
+      return await raceWithSignal(fn(signal), signal);
+    } finally {
+      cleanup();
+    }
+  };
+
   const invokeOaStep = async (
     input: WorkersAiChatInput,
   ): Promise<WorkersAiChatResult> => {
-    const oaInput = { ...input, model };
-    if (!agent) return invokeWorkersAiChat(env, oaInput);
-    const result: StepOutcome | null = await agent.step(oaInput);
+    const timeoutMs = effectiveStepTimeoutMs();
+    const oaInput: WorkersAiChatInput = {
+      ...input,
+      model,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(opts.runId ? { runId: opts.runId } : {}),
+    };
+    if (!agent) {
+      return await runBounded((signal) =>
+        invokeWorkersAiChat(env, oaInput, signal),
+      );
+    }
+    const result: StepOutcome | null = await runBounded(() =>
+      agent.step(oaInput),
+    );
     if (!result || ("ok" in result && result.ok === false)) {
+      throwIfAborted();
+      if (
+        result &&
+        "error" in result &&
+        result.error.kind === "timeout" &&
+        timeoutMs !== undefined
+      ) {
+        throw new TurnTimeoutError();
+      }
       throw new ApiError(
         "ai_unavailable",
         result && "error" in result
@@ -863,20 +1069,27 @@ export async function runHostedAiTurn(
   const invoke = async (
     input: WorkersAiChatInput,
   ): Promise<WorkersAiChatResult> => {
-    if (!activeByok) return invokeOaStep(input);
+    throwIfAborted();
+    if (!activeByok) return await invokeOaStep(input);
+    const timeoutMs = effectiveStepTimeoutMs();
     const byokInput: WorkersAiChatInput = {
       ...input,
       model: activeByok.model,
       byok: activeByok,
       userId: user.id,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(opts.runId ? { runId: opts.runId } : {}),
     };
     let result: StepOutcome | null;
     if (agent) {
-      result = await agent.step(byokInput);
+      result = await runBounded(() => agent.step(byokInput));
     } else {
       try {
-        result = await generateStep(env, byokInput);
+        result = await runBounded((signal) =>
+          generateStep(env, byokInput, signal),
+        );
       } catch (err) {
+        if (err instanceof TurnCancelledError) throw err;
         const mapped = unwrapByokError(err);
         if (!mapped) throw err;
         result = {
@@ -891,6 +1104,7 @@ export async function runHostedAiTurn(
       }
     }
     if (!result || ("ok" in result && result.ok === false)) {
+      throwIfAborted();
       const failure: StepFailure["error"] =
         result && "error" in result
           ? result.error
@@ -901,17 +1115,43 @@ export async function runHostedAiTurn(
               canFallback: true,
             };
       if (await switchToOaFallback(failure)) {
-        return invokeOaStep(input);
+        return await invokeOaStep(input);
       }
       throw byokErrorToApiError(failure);
     }
     return result;
   };
 
-  const settle = async (reason: HostedAiStoppedReason): Promise<void> => {
-    if (!meter || !reservationId) return;
+  const release = async (
+    reason: string,
+    bound: <T>(p: Promise<T>) => Promise<T | null> = (p) => p,
+  ): Promise<void> => {
+    if (!meter || !reservationId || settled) return;
+    // Mark settled synchronously before awaiting releaseTurn so an abort/timeout
+    // interrupting this in-flight call never triggers a duplicate release/settle
+    // in catch/finally (#6029).
+    settled = true;
+    const releasePromise = meter.releaseTurn({
+      reservationId,
+      userId: user.id,
+      turnId,
+      reason,
+    });
+    releasePromise.catch(() => {});
+    await bound(releasePromise);
+  };
+
+  const settle = async (
+    reason: HostedAiStoppedReason,
+    bound: <T>(p: Promise<T>) => Promise<T | null> = (p) => p,
+  ): Promise<void> => {
+    if (!meter || !reservationId || settled) return;
+    // Mark settled synchronously before awaiting settleTurn so an abort/timeout
+    // interrupting this in-flight call never triggers a duplicate settle/release
+    // in catch/finally (#6029).
+    settled = true;
     const feature = entryPoint === "memory_distill" ? "memory" : "assistant";
-    settlement = await meter.settleTurn({
+    const settlePromise = meter.settleTurn({
       reservationId,
       userId: user.id,
       model,
@@ -935,16 +1175,20 @@ export async function runHostedAiTurn(
           : {}),
       },
     });
-    settled = true;
-    if (settlement.shortfallMicroUsd > 0)
-      logWarn("hosted_ai_turn_shortfall", undefined, {
-        turnId,
-        model,
-        steps,
-        stoppedReason: reason,
-        chargedMicroUsd: settlement.chargedMicroUsd,
-        shortfallMicroUsd: settlement.shortfallMicroUsd,
-      });
+    settlePromise.catch(() => {});
+    const res = await bound(settlePromise);
+    if (res) {
+      settlement = res;
+      if (settlement.shortfallMicroUsd > 0)
+        logWarn("hosted_ai_turn_shortfall", undefined, {
+          turnId,
+          model,
+          steps,
+          stoppedReason: reason,
+          chargedMicroUsd: settlement.chargedMicroUsd,
+          shortfallMicroUsd: settlement.shortfallMicroUsd,
+        });
+    }
   };
 
   /** Funded credit for the usage `ahead`. The hold is an estimate made at
@@ -960,14 +1204,18 @@ export async function runHostedAiTurn(
     );
     if (costMicroUsd < originalReserve) return null;
     try {
-      const funded = await meter.fundedMicroUsd({
-        reservationId,
-        userId: user.id,
-      });
+      const funded = await raceWithSignal(
+        meter.fundedMicroUsd({
+          reservationId,
+          userId: user.id,
+        }),
+        opts.signal,
+      );
       return funded !== null && costMicroUsd >= funded
         ? "credit_exhausted"
         : null;
     } catch (err) {
+      if (isTurnAbortError(err)) throw err;
       // Never keep spending against a balance we cannot read.
       logWarn("hosted_ai_funding_check_failed", err);
       return "unavailable";
@@ -994,9 +1242,19 @@ export async function runHostedAiTurn(
       : serializeToolResult(outcome);
   };
 
-  const startedAt = now();
+  startedAt = now();
+  let busRef: { attempts: number; sent: number; replace?: boolean } | undefined;
+  const hasCommittedMutation = () =>
+    !!busRef?.sent ||
+    trace.some((entry) => entry.action === "write") ||
+    effects.postedComments.length > 0 ||
+    effects.published.length > 0 ||
+    effects.editedDocs.length > 0 ||
+    (effects.workspaceWrites ?? 0) > 0 ||
+    effects.savedMemories > 0;
 
   try {
+    throwIfAborted();
     await emitStatus("thinking", "Thinking...", true);
 
     // Load invoking user's L0 always-on private memory rules by default (auto_private_memory).
@@ -1004,12 +1262,16 @@ export async function runHostedAiTurn(
     let alwaysOnRules: Array<{ title: string; body: string }> = [];
     if (!peer && canConnect(user)) {
       try {
-        const loaded = await loadAlwaysOnForInstructions(env, user.id, exec);
+        const loaded = await raceWithSignal(
+          loadAlwaysOnForInstructions(env, user.id, exec),
+          opts.signal,
+        );
         alwaysOnRules = loaded.map((item) => ({
           title: item.title,
           body: item.body,
         }));
       } catch (e) {
+        if (isTurnAbortError(e)) throw e;
         logWarn("hosted_ai_always_on_load_failed", e);
       }
     }
@@ -1017,7 +1279,9 @@ export async function runHostedAiTurn(
     // Draft creation cannot use a remote result for a write in this turn.
     const draft = entryPoint === "draft" ? opts.draftTarget : undefined;
     const servers =
-      agent && entryPoint !== "draft" ? await agent.servers() : [];
+      agent && entryPoint !== "draft"
+        ? await runBounded(() => agent.servers())
+        : [];
     // Persistent Library turns can receive replies. Neither Library mode
     // mutates pages or uses replace_key.
     const library = entryPoint === "library";
@@ -1045,6 +1309,7 @@ export async function runHostedAiTurn(
             ),
           }
         : undefined;
+    busRef = bus;
     const images = new TurnImages(
       model,
       activeByok ? byokModelLimits(activeByok).vision : undefined,
@@ -1060,7 +1325,12 @@ export async function runHostedAiTurn(
       effects,
       images,
       bus,
-      libraryThread: opts.libraryThread,
+      libraryThread: opts.libraryThread
+        ? {
+            ...opts.libraryThread,
+            ...(opts.runId ? { runId: opts.runId } : {}),
+          }
+        : undefined,
     };
     toolCtx = ctx;
     if (
@@ -1068,10 +1338,13 @@ export async function runHostedAiTurn(
       !opts.privateThread &&
       (entryPoint === "doc_ask" || entryPoint === "comment_mention")
     ) {
-      ctx.mention = await resolveRequestedMention(ctx, {
-        triggerId: opts.triggerId,
-        prompt,
-      }).catch(() => undefined);
+      ctx.mention = await raceWithSignal(
+        resolveRequestedMention(ctx, {
+          triggerId: opts.triggerId,
+          prompt,
+        }).catch(() => undefined),
+        opts.signal,
+      );
     }
     if (ctx.mention) ctx.bus = undefined;
     if (
@@ -1082,8 +1355,10 @@ export async function runHostedAiTurn(
       searchEnabled(flags)
     ) {
       ctx.githubGrant =
-        (await assistantGithubRevision(env, user, flags).catch(() => null)) ??
-        undefined;
+        (await raceWithSignal(
+          assistantGithubRevision(env, user, flags).catch(() => null),
+          opts.signal,
+        )) ?? undefined;
     }
     const catalog =
       entryPoint !== "draft" &&
@@ -1099,11 +1374,14 @@ export async function runHostedAiTurn(
     );
     const notes = peer
       ? []
-      : await collectTurnImages(
-          ctx,
-          opts.imagePage === true,
-          prompt,
-          opts.triggerId,
+      : await raceWithSignal(
+          collectTurnImages(
+            ctx,
+            opts.imagePage === true,
+            prompt,
+            opts.triggerId,
+          ),
+          opts.signal,
         );
     const messages: AiMessage[] = [
       {
@@ -1265,6 +1543,7 @@ export async function runHostedAiTurn(
     };
     /** One last reply without tools, or "" when none can be had safely. */
     const finish = async (): Promise<string> => {
+      if (opts.signal?.aborted) return "";
       const msLeft = () => wallClockBudgetMs - (now() - startedAt);
       if (msLeft() < FINAL_SYNTHESIS_MIN_MS) return "";
       const lim = currentLimits();
@@ -1323,6 +1602,7 @@ export async function runHostedAiTurn(
             ? ""
             : res.content.trim();
         } catch (err) {
+          if (isTurnAbortError(err)) throw err;
           logWarn("hosted_ai_final_synthesis_failed", err);
           return "";
         }
@@ -1352,7 +1632,11 @@ export async function runHostedAiTurn(
 
     let cancelled = false;
     while (steps < maxSteps) {
-      if (await opts.cancelled?.()) {
+      throwIfAborted();
+      if (
+        opts.cancelled &&
+        (await raceWithSignal(opts.cancelled(), opts.signal))
+      ) {
         cancelled = true;
         break;
       }
@@ -1494,10 +1778,12 @@ export async function runHostedAiTurn(
         const own = scratch && tc.name === READ_SCRATCH;
         const route =
           catalog && !own
-            ? await routeTool(ctx, catalog, agent, tc).catch(() => ({
-                kind: "reply" as const,
-                content: "Tool unavailable.",
-              }))
+            ? await runBounded(() =>
+                routeTool(ctx, catalog, agent, tc).catch(() => ({
+                  kind: "reply" as const,
+                  content: "Tool unavailable.",
+                })),
+              )
             : null;
         const action =
           route?.kind === "local"
@@ -1513,332 +1799,397 @@ export async function runHostedAiTurn(
                 }
               : tc;
         // Stop pressed while the model was thinking: run nothing more.
-        if (await opts.cancelled?.()) {
+        throwIfAborted();
+        if (
+          opts.cancelled &&
+          (await raceWithSignal(opts.cancelled(), opts.signal))
+        ) {
           cancelled = true;
           hitCap = true;
           break;
         }
         const st = statusForTool(action.name);
         await emitStatus(st.phase, st.label, true);
-        await opts.onToolStep?.(action.name, action.arguments);
-
-        let content: string;
-        // Enforce the draft tool set even if a model invents a call. A
-        // successful create ends the turn before any further side effects.
-        if (own) {
-          content = serializeToolResult(await scratch.read(tc.arguments));
-        } else if (
-          opts.privateThread &&
-          !isLocalRead(action.name) &&
-          !(
-            staysOnPage(action.name, action.arguments, artifactId) &&
-            (await opts.privateThread.stillPrivate())
-          )
-        ) {
-          content =
-            "Unavailable here: only changes to this private page are allowed.";
-        } else if (route?.kind === "reply") {
-          content = route.content;
-        } else if (
-          library &&
-          !isLocalRead(action.name) &&
-          !isLibraryBusTool(action.name) &&
-          action.name !== LIST &&
-          action.name !== CALL
-        ) {
-          const preview =
-            action.name === PREVIEW
-              ? parsePreview(action.arguments, opts.previewFormats ?? ["doc"])
-              : null;
-          if (preview) {
-            effects.preview = preview;
-            finalReply = "Here is a preview.";
-            hasSubstantiveReply = true;
-            stoppedReason = "completed";
-            hitCap = true;
-            break;
-          }
-          content =
-            action.name === PREVIEW
-              ? previewHint
-              : "Nothing can be changed from the Library. Use preview_page to show a new page.";
-        } else if (draft && !isLocalRead(action.name)) {
-          const body = z
-            .strictObject({
-              content: z.string().refine((value) => value.trim().length > 0),
-            })
-            .safeParse(action.arguments);
-          if (action.name !== "publish_artifact" || !body.success) {
-            content =
-              "Drafts accept only publish_artifact with a nonempty content field.";
-          } else {
-            const result = await executeHostedAiTool(ctx, action.name, {
-              ...draft,
-              content: body.data.content,
-            });
-            if (result.ok) {
-              finalReply = "Created the draft.";
-              hasSubstantiveReply = true;
-              stoppedReason = "completed";
-              hitCap = true;
-              break;
-            }
-            content = await deliver(action.name, result);
-          }
-        } else if (action.name === LIST || action.name === CALL) {
-          const parsed = z
-            .object({
-              connector: z.string().min(1),
-              tool: z.string().optional(),
-              args: z.record(z.string(), z.unknown()).optional(),
-            })
-            .safeParse(action.arguments);
-          if (
-            !agent ||
-            (!remote.tools.length && route?.kind !== "external") ||
-            !(await runtimeFlags(env, user, exec, { allowStale: false }))[
-              AI_CONNECTORS_FLAG
-            ]
-          ) {
-            content = "Connectors are disabled.";
-          } else if (
-            !parsed.success ||
-            (action.name === CALL && (!parsed.data.tool || !parsed.data.args))
-          ) {
-            content = "Invalid connector arguments.";
-          } else {
-            const { connector, tool, args } = parsed.data;
-            const invokeArgs = (allowBrokerRefresh: boolean) =>
-              action.name === CALL
-                ? {
-                    tool: tool ?? "",
-                    args: args ?? {},
-                    afterRead,
-                    allowBrokerRefresh,
-                    ...(library ? { readOnly: true } : {}),
-                    ...(route?.kind === "external"
-                      ? { revision: route.revision }
-                      : {}),
-                    thread:
-                      artifactId && threadId
-                        ? { artifactId, threadId }
-                        : undefined,
-                  }
-                : undefined;
-            let result = await agent.invoke(
-              connector,
-              invokeArgs(true),
-              scratch?.lend(),
-            );
-            if (result.brokerRefresh) {
-              const { connectorId, presetId } = result.brokerRefresh;
-              if (
-                await refreshBrokerConnectorTokens(
-                  env,
-                  user.id,
-                  connectorId,
-                  presetId,
-                )
-              ) {
-                result = await agent.invoke(
-                  connector,
-                  invokeArgs(false),
-                  scratch?.lend(),
-                );
-              } else {
-                await agent.manage({
-                  op: "mark_needs_reconnect",
-                  id: connectorId,
-                });
-              }
-            }
-            if (result.approval) {
-              await postConnectorApproval(ctx, result.approval);
-              finalReply = "Waiting for your decision.";
-              hitCap = true;
-              break;
-            }
-            if (result.trace) trace.push(result.trace);
-            if (result.prompt) connectorPrompt = result.prompt;
-            content =
-              result.content ?? result.error ?? "Connector unavailable.";
-            // Discovery returns schemas. Only a tool call returns remote data.
-            if (action.name === CALL && result.content) afterRead = true;
-          }
-        } else if (isInstanceConfigTool(action.name)) {
-          content = await deliver(
-            action.name,
-            await executeInstanceConfigTool(
-              ctx,
-              action.name,
-              action.arguments,
-              {
-                afterRead: afterRead || configTaint,
-                search: !!catalog,
-              },
-            ),
-          );
-          if (readsOthersConfig(action.name, action.arguments))
-            configTaint = true;
-        } else if (route?.kind === "local" && usesMcpRead(action.name)) {
-          const outcome = await executeMcpRead(
-            ctx,
-            action.name,
-            action.arguments,
-          );
-          if (outcome.ok && action.name.startsWith("github_")) afterRead = true;
-          content = await deliver(action.name, outcome);
-        } else if (
-          afterRead &&
-          !isLocalRead(action.name) &&
-          !(
-            action.name === "edit_doc" &&
-            artifactId &&
-            action.arguments.id === artifactId
-          )
-        ) {
-          content = "A new user request is required before making changes.";
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "restore_version" || action.name === "design_undo")
-        ) {
-          content = await deliver(
-            action.name,
-            action.name === "restore_version"
-              ? await proposeRestore(ctx, action.arguments)
-              : await proposeDesignUndo(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "forget_memory") {
-          content = await deliver(
-            action.name,
-            await proposeForget(ctx, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === STAGE_MEMORY_PROPOSALS_TOOL
-        ) {
-          content = await deliver(
-            action.name,
-            await executeMemoryStage(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "save_memory") {
-          content = await deliver(
-            action.name,
-            await executeMemorySave(ctx, action.arguments),
-          );
-        } else if (action.name === "publish_artifact") {
-          const outcome =
-            route?.kind === "local"
-              ? await executePublish(ctx, action.arguments)
-              : await executeHostedAiTool(ctx, action.name, action.arguments);
-          if (
-            action.arguments.format === "slides" &&
-            !outcome.ok &&
-            outcome.output.error === "bad_request"
-          )
-            rejectedDecks++;
-          content = await deliver(action.name, outcome);
-        } else if (route?.kind === "local" && isAccessName(action.name)) {
-          content = await deliver(
-            action.name,
-            await proposeAccess(ctx, action.name, action.arguments),
-          );
-        } else if (route?.kind === "local" && isTrashOperation(action.name)) {
-          content = await deliver(
-            action.name,
-            await proposeTrash(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "request_signatures" ||
-            action.name === "withdraw_signature_request")
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeSignature(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "attach_artifact" ||
-            action.name === "detach_artifact")
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeAttachment(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          (action.name === "withdraw_ask" || action.name === "remove_ask_slot")
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeAskChange(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === "artifact_data_delete"
-        ) {
-          content = await deliver(
-            action.name,
-            await proposeRecordRemoval(ctx, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === "artifact_data_set"
-        ) {
-          content = await deliver(
-            action.name,
-            await createRecord(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "design_create") {
-          content = await deliver(
-            action.name,
-            await executeDesignCreate(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "edit_doc") {
-          content = await deliver(
-            action.name,
-            await executeDocEdit(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "add_comment") {
-          content = await deliver(
-            action.name,
-            await executeAddComment(ctx, action.arguments, opts.triggerId),
-          );
-        } else if (route?.kind === "local" && isCommentTool(action.name)) {
-          content = await deliver(
-            action.name,
-            await executeCommentTool(ctx, action.name, action.arguments),
-          );
-        } else if (
-          route?.kind === "local" &&
-          action.name === "bus_role_propose"
-        ) {
-          content = await deliver(
-            action.name,
-            await requestBusRole(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && isMove(action.name)) {
-          content = await deliver(
-            action.name,
-            await previewMove(ctx, action.name, action.arguments),
-          );
-        } else if (route?.kind === "local" && action.name === "set_status") {
-          content = await deliver(
-            action.name,
-            await executeBusStatus(ctx, action.arguments),
-          );
-        } else if (route?.kind === "local" && isBusRead(action.name)) {
-          content = await deliver(
-            action.name,
-            await executeBusRead(ctx, action.name, action.arguments),
-          );
-        } else {
-          content = await deliver(
-            action.name,
-            await executeHostedAiTool(ctx, action.name, action.arguments),
+        if (opts.onToolStep) {
+          await raceWithSignal(
+            opts.onToolStep(action.name, action.arguments),
+            opts.signal,
           );
         }
+
+        const toolOutcome = await runBounded<
+          { kind: "break" } | { kind: "content"; content: string }
+        >(async (toolSignal) => {
+          const prevSignal = ctx.signal;
+          ctx.signal = toolSignal;
+          try {
+            let content: string;
+            // Enforce the draft tool set even if a model invents a call. A
+            // successful create ends the turn before any further side effects.
+            if (own) {
+              content = serializeToolResult(await scratch.read(tc.arguments));
+            } else if (
+              opts.privateThread &&
+              !isLocalRead(action.name) &&
+              !(
+                staysOnPage(action.name, action.arguments, artifactId) &&
+                (await opts.privateThread.stillPrivate())
+              )
+            ) {
+              content =
+                "Unavailable here: only changes to this private page are allowed.";
+            } else if (route?.kind === "reply") {
+              content = route.content;
+            } else if (
+              library &&
+              !isLocalRead(action.name) &&
+              !isLibraryBusTool(action.name) &&
+              action.name !== LIST &&
+              action.name !== CALL
+            ) {
+              const preview =
+                action.name === PREVIEW
+                  ? parsePreview(
+                      action.arguments,
+                      opts.previewFormats ?? ["doc"],
+                    )
+                  : null;
+              if (preview) {
+                effects.preview = preview;
+                finalReply = "Here is a preview.";
+                hasSubstantiveReply = true;
+                stoppedReason = "completed";
+                hitCap = true;
+                return { kind: "break" };
+              }
+              content =
+                action.name === PREVIEW
+                  ? previewHint
+                  : "Nothing can be changed from the Library. Use preview_page to show a new page.";
+            } else if (draft && !isLocalRead(action.name)) {
+              const body = z
+                .strictObject({
+                  content: z
+                    .string()
+                    .refine((value) => value.trim().length > 0),
+                })
+                .safeParse(action.arguments);
+              if (action.name !== "publish_artifact" || !body.success) {
+                content =
+                  "Drafts accept only publish_artifact with a nonempty content field.";
+              } else {
+                const result = await executeHostedAiTool(ctx, action.name, {
+                  ...draft,
+                  content: body.data.content,
+                });
+                if (result.ok) {
+                  finalReply = "Created the draft.";
+                  hasSubstantiveReply = true;
+                  stoppedReason = "completed";
+                  hitCap = true;
+                  return { kind: "break" };
+                }
+                content = await deliver(action.name, result);
+              }
+            } else if (action.name === LIST || action.name === CALL) {
+              const parsed = z
+                .object({
+                  connector: z.string().min(1),
+                  tool: z.string().optional(),
+                  args: z.record(z.string(), z.unknown()).optional(),
+                })
+                .safeParse(action.arguments);
+              const connectorsFlags = agent
+                ? await raceWithSignal(
+                    runtimeFlags(env, user, exec, { allowStale: false }),
+                    toolSignal,
+                  )
+                : null;
+              if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+              if (
+                !agent ||
+                (!remote.tools.length && route?.kind !== "external") ||
+                !connectorsFlags?.[AI_CONNECTORS_FLAG]
+              ) {
+                content = "Connectors are disabled.";
+              } else if (
+                !parsed.success ||
+                (action.name === CALL &&
+                  (!parsed.data.tool || !parsed.data.args))
+              ) {
+                content = "Invalid connector arguments.";
+              } else {
+                if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                const { connector, tool, args } = parsed.data;
+                const invokeArgs = (allowBrokerRefresh: boolean) =>
+                  action.name === CALL
+                    ? {
+                        tool: tool ?? "",
+                        args: args ?? {},
+                        afterRead,
+                        allowBrokerRefresh,
+                        ...(library ? { readOnly: true } : {}),
+                        ...(route?.kind === "external"
+                          ? { revision: route.revision }
+                          : {}),
+                        thread:
+                          artifactId && threadId
+                            ? { artifactId, threadId }
+                            : undefined,
+                      }
+                    : undefined;
+                let result = await agent.invoke(
+                  connector,
+                  invokeArgs(true),
+                  scratch?.lend(),
+                );
+                if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                if (result.brokerRefresh) {
+                  const { connectorId, presetId } = result.brokerRefresh;
+                  if (
+                    await refreshBrokerConnectorTokens(
+                      env,
+                      user.id,
+                      connectorId,
+                      presetId,
+                      toolSignal,
+                    )
+                  ) {
+                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                    result = await agent.invoke(
+                      connector,
+                      invokeArgs(false),
+                      scratch?.lend(),
+                    );
+                  } else {
+                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                    await agent.manage({
+                      op: "mark_needs_reconnect",
+                      id: connectorId,
+                    });
+                  }
+                }
+                if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                if (result.approval) {
+                  await postConnectorApproval(ctx, result.approval);
+                  finalReply = "Waiting for your decision.";
+                  hitCap = true;
+                  return { kind: "break" };
+                }
+                if (result.trace) trace.push(result.trace);
+                if (result.prompt) connectorPrompt = result.prompt;
+                content =
+                  result.content ?? result.error ?? "Connector unavailable.";
+                // Discovery returns schemas. Only a tool call returns remote data.
+                if (action.name === CALL && result.content) afterRead = true;
+              }
+            } else if (isInstanceConfigTool(action.name)) {
+              content = await deliver(
+                action.name,
+                await executeInstanceConfigTool(
+                  ctx,
+                  action.name,
+                  action.arguments,
+                  {
+                    afterRead: afterRead || configTaint,
+                    search: !!catalog,
+                  },
+                ),
+              );
+              if (readsOthersConfig(action.name, action.arguments))
+                configTaint = true;
+            } else if (route?.kind === "local" && usesMcpRead(action.name)) {
+              const outcome = await executeMcpRead(
+                ctx,
+                action.name,
+                action.arguments,
+              );
+              if (outcome.ok && action.name.startsWith("github_"))
+                afterRead = true;
+              content = await deliver(action.name, outcome);
+            } else if (
+              afterRead &&
+              !isLocalRead(action.name) &&
+              !(
+                action.name === "edit_doc" &&
+                artifactId &&
+                action.arguments.id === artifactId
+              )
+            ) {
+              content = "A new user request is required before making changes.";
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "restore_version" ||
+                action.name === "design_undo")
+            ) {
+              content = await deliver(
+                action.name,
+                action.name === "restore_version"
+                  ? await proposeRestore(ctx, action.arguments)
+                  : await proposeDesignUndo(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "forget_memory"
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeForget(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === STAGE_MEMORY_PROPOSALS_TOOL
+            ) {
+              content = await deliver(
+                action.name,
+                await executeMemoryStage(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "save_memory"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeMemorySave(ctx, action.arguments),
+              );
+            } else if (action.name === "publish_artifact") {
+              const outcome =
+                route?.kind === "local"
+                  ? await executePublish(ctx, action.arguments)
+                  : await executeHostedAiTool(
+                      ctx,
+                      action.name,
+                      action.arguments,
+                    );
+              if (
+                action.arguments.format === "slides" &&
+                !outcome.ok &&
+                outcome.output.error === "bad_request"
+              )
+                rejectedDecks++;
+              content = await deliver(action.name, outcome);
+            } else if (route?.kind === "local" && isAccessName(action.name)) {
+              content = await deliver(
+                action.name,
+                await proposeAccess(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              isTrashOperation(action.name)
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeTrash(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "request_signatures" ||
+                action.name === "withdraw_signature_request")
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeSignature(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "attach_artifact" ||
+                action.name === "detach_artifact")
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeAttachment(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              (action.name === "withdraw_ask" ||
+                action.name === "remove_ask_slot")
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeAskChange(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "artifact_data_delete"
+            ) {
+              content = await deliver(
+                action.name,
+                await proposeRecordRemoval(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "artifact_data_set"
+            ) {
+              content = await deliver(
+                action.name,
+                await createRecord(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "design_create"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeDesignCreate(ctx, action.arguments),
+              );
+            } else if (route?.kind === "local" && action.name === "edit_doc") {
+              content = await deliver(
+                action.name,
+                await executeDocEdit(ctx, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "add_comment"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeAddComment(ctx, action.arguments, opts.triggerId),
+              );
+            } else if (route?.kind === "local" && isCommentTool(action.name)) {
+              content = await deliver(
+                action.name,
+                await executeCommentTool(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "bus_role_propose"
+            ) {
+              content = await deliver(
+                action.name,
+                await requestBusRole(ctx, action.arguments),
+              );
+            } else if (route?.kind === "local" && isMove(action.name)) {
+              content = await deliver(
+                action.name,
+                await previewMove(ctx, action.name, action.arguments),
+              );
+            } else if (
+              route?.kind === "local" &&
+              action.name === "set_status"
+            ) {
+              content = await deliver(
+                action.name,
+                await executeBusStatus(ctx, action.arguments),
+              );
+            } else if (route?.kind === "local" && isBusRead(action.name)) {
+              content = await deliver(
+                action.name,
+                await executeBusRead(ctx, action.name, action.arguments),
+              );
+            } else {
+              content = await deliver(
+                action.name,
+                await executeHostedAiTool(ctx, action.name, action.arguments),
+              );
+            }
+            return { kind: "content", content };
+          } finally {
+            ctx.signal = prevSignal;
+          }
+        });
+        throwIfAborted();
+        if (toolOutcome.kind === "break") break;
+        const content = toolOutcome.content;
         if (
           !isInstanceConfigTool(action.name) &&
           (isLocalRead(action.name) ||
@@ -1913,36 +2264,19 @@ export async function runHostedAiTurn(
     }
 
     if (meter && reservationId) {
-      const hasCommittedMutation =
-        !!bus?.sent ||
-        trace.some((entry) => entry.action === "write") ||
-        effects.postedComments.length > 0 ||
-        effects.published.length > 0 ||
-        effects.editedDocs.length > 0 ||
-        (effects.workspaceWrites ?? 0) > 0 ||
-        effects.savedMemories > 0;
       if (
-        stoppedReason === "timeout" &&
+        (stoppedReason === "timeout" || cancelled) &&
         !hasSubstantiveReply &&
-        !hasCommittedMutation
+        !hasCommittedMutation()
       ) {
-        await meter.releaseTurn({
-          reservationId,
-          userId: user.id,
-          turnId,
-          reason: "timeout_empty_reply",
-        });
-        settled = true;
+        await release(
+          cancelled ? "cancelled_empty_reply" : "timeout_empty_reply",
+          boundLiveWait,
+        );
       } else if (!oaModelInvoked) {
-        await meter.releaseTurn({
-          reservationId,
-          userId: user.id,
-          turnId,
-          reason: "not_started",
-        });
-        settled = true;
+        await release("not_started", boundLiveWait);
       } else {
-        await settle(stoppedReason);
+        await settle(stoppedReason, boundLiveWait);
       }
     }
 
@@ -1964,39 +2298,44 @@ export async function runHostedAiTurn(
       canConnect(user)
     ) {
       try {
-        const flags = await runtimeFlags(env, user, exec, {
-          allowStale: false,
-        });
+        const flags = await raceWithSignal(
+          runtimeFlags(env, user, exec, {
+            allowStale: false,
+          }),
+          opts.signal,
+        );
         if (
           flags[HOSTED_AI_FLAG] &&
           flags[AI_ASK_RESUME_FLAG] &&
           (isModel(model) || activeByok !== null)
         ) {
-          const proof = await authorizePage(
-            env,
-            caller,
-            artifactId,
-            "comments.write",
+          const proof = await raceWithSignal(
+            authorizePage(env, caller, artifactId, "comments.write"),
+            opts.signal,
           );
           const cost = accountTurn(oaLedger.reported, oaRates()).costMicroUsd;
-          await pauseHostedAi(
-            env,
-            proof,
-            {
-              threadId,
-              userId: user.id,
-              commentId: pending.commentId,
-              requestId: "",
-              model,
-              expiresAt: startedAt + wallClockBudgetMs,
-              tokensLeft: workLeft(),
-              microUsdLeft:
-                hosted && cost > 0 ? Math.max(0, originalReserve - cost) : 0,
-            },
-            prompt,
+          await raceWithSignal(
+            pauseHostedAi(
+              env,
+              proof,
+              {
+                threadId,
+                userId: user.id,
+                commentId: pending.commentId,
+                requestId: "",
+                model,
+                expiresAt: startedAt + wallClockBudgetMs,
+                tokensLeft: workLeft(),
+                microUsdLeft:
+                  hosted && cost > 0 ? Math.max(0, originalReserve - cost) : 0,
+              },
+              prompt,
+            ),
+            opts.signal,
           );
         }
-      } catch {
+      } catch (e) {
+        if (isTurnAbortError(e)) throw e;
         logWarn("assistant_pause_unavailable", "queue");
       }
     }
@@ -2026,18 +2365,34 @@ export async function runHostedAiTurn(
     };
   } catch (err) {
     await emitStatus("error", "Stopped", false);
-    logByokUsage("unavailable");
+    const abortReason =
+      err instanceof TurnTimeoutError ? "timeout" : "unavailable";
+    logByokUsage(abortReason);
+    const boundCatchMeter = <T>(p: Promise<T>) =>
+      boundCleanupWait(p, {
+        onError: (e) => logWarn("hosted_ai_meter_cleanup_failed", e),
+        forceBound: isTurnAbortError(err),
+      });
     if (meter && reservationId && !settled) {
       try {
-        if (oaModelInvoked) {
-          await settle("unavailable");
+        if (
+          isTurnAbortError(err) &&
+          !hasSubstantiveReply &&
+          !hasCommittedMutation()
+        ) {
+          await release(
+            err instanceof TurnTimeoutError
+              ? "timeout_empty_reply"
+              : "cancelled_empty_reply",
+            boundCatchMeter,
+          );
+        } else if (oaModelInvoked) {
+          await settle(abortReason, boundCatchMeter);
         } else {
-          await meter.releaseTurn({
-            reservationId,
-            userId: user.id,
-            turnId,
-            reason: err instanceof Error ? err.message : "error",
-          });
+          await release(
+            err instanceof Error ? err.message : "error",
+            boundCatchMeter,
+          );
         }
       } catch (meterErr) {
         logWarn("hosted_ai_meter_cleanup_failed", meterErr);
@@ -2045,7 +2400,9 @@ export async function runHostedAiTurn(
     }
     throw err;
   } finally {
-    await endByokAdmission();
-    await scratch?.end();
+    await endByokAdmission("cleanup");
+    if (scratch) {
+      await boundCleanupWait(scratch.end());
+    }
   }
 }

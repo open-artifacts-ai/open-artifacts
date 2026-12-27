@@ -38,7 +38,9 @@ export async function refreshBrokerConnectorTokens(
   userId: string,
   connectorId: string,
   presetId: StaticOAuthConnectorPreset,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+  if (signal?.aborted) return false;
   const cfg = connectorOAuthConfig(env, presetId);
   if (cfg.kind !== "broker") return false;
   const stub = assistant(env, userId);
@@ -46,6 +48,7 @@ export async function refreshBrokerConnectorTokens(
     op: "broker_refresh_token",
     id: connectorId,
   });
+  if (signal?.aborted) return false;
   if (stored.error || !stored.data || !("token" in stored.data)) return false;
   const refreshToken = stored.data.token?.refreshToken;
   if (!refreshToken) return false;
@@ -53,14 +56,19 @@ export async function refreshBrokerConnectorTokens(
     const req = await brokerConnectorRefreshRequest(cfg, presetId, {
       refreshToken,
     });
-    const res = await brokerFetch(env, "auth", req);
+    if (signal?.aborted) return false;
+    const res = await brokerFetch(
+      env,
+      "auth",
+      signal ? new Request(req, { signal }) : req,
+    );
     let tokens: OAuthTokens | null = null;
     if (res.ok) {
       tokens = parseOAuthTokens(await res.json().catch(() => null));
     } else {
       await res.body?.cancel();
     }
-    if (!tokens) return false;
+    if (!tokens || signal?.aborted) return false;
     const saved = await stub.manage({
       op: "save_broker_tokens",
       id: connectorId,

@@ -4291,12 +4291,6 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
-  "GET /api/v1/assistant/thread/pictures/:pictureId": {
-    real: {
-      req: () => ({ path: `/api/v1/assistant/thread/pictures/${SOME_ID}` }),
-      allow: ok(200),
-    },
-  },
   // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access.
   "POST /api/v1/me/support-access": {
     real: {

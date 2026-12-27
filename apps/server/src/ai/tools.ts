@@ -71,6 +71,7 @@ import {
   type TextSlice,
   wantsSlice,
 } from "../services/text-window.js";
+import { abortErrorOf, isTurnAbortError } from "./abort.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
@@ -170,7 +171,9 @@ export type HostedAiToolContext = {
   effects: HostedAiToolSideEffects;
   bus?: { attempts: number; sent: number; replace?: boolean };
   /** #5948/#6022: set on a Library conversation turn: replies come back to it and attached pictures feed TurnImages. */
-  libraryThread?: { messageSeq: number; messageId?: string };
+  libraryThread?: { messageSeq: number; messageId?: string; runId?: string };
+  /** #6029: abort signal for cancelling or timing out in-flight tool work. */
+  signal?: AbortSignal;
 };
 
 export type HostedAiToolOutcome = {
@@ -896,6 +899,7 @@ export async function executeHostedAiTool(
         )
           return unavailable;
         try {
+          if (ctx.signal?.aborted) throw abortErrorOf(ctx.signal);
           const agent = assistant(ctx.env, ctx.user.id);
           if (!input) {
             const roster = await agent.listBusAgents(ctx.user.id, artifactId);
@@ -932,7 +936,8 @@ export async function executeHostedAiTool(
                   }
                 : { ...receipt },
           };
-        } catch {
+        } catch (err) {
+          if (isTurnAbortError(err)) throw err;
           return unavailable;
         }
       }

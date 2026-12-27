@@ -558,19 +558,14 @@ async function drainDeleting(
     // Stop looping if any delete failed or a newer tombstone replaced a row mid-drain.
     if (removed < results.length || results.length < DRAIN_BATCH_SIZE) break;
   }
-  const left = userId
-    ? await stmt(
-        env.DB,
-        `select count(*) as n from assistant_thread_pictures
-          where user_id = ?1 and status = 'deleting'`,
-      )
-        .bind(userId)
-        .first<{ n: number }>()
-    : await stmt(
-        env.DB,
-        `select count(*) as n from assistant_thread_pictures
-          where status = 'deleting'`,
-      ).first<{ n: number }>();
+  if (!userId) return { deleted, remaining: 0 };
+  const left = await stmt(
+    env.DB,
+    `select count(*) as n from assistant_thread_pictures
+      where user_id = ?1 and status = 'deleting'`,
+  )
+    .bind(userId)
+    .first<{ n: number }>();
   return { deleted, remaining: left?.n ?? 0 };
 }
 
@@ -608,15 +603,20 @@ export async function sweepLibraryPictures(
   now: number,
 ): Promise<number> {
   const token = `del:${newId()}`;
-  await stmt(
+  const marked = await stmt(
     env.DB,
     `update assistant_thread_pictures
-        set status = 'deleting', entry_id = null, claim_token = ?3, claimed_at = null
-      where (status in ('pending', 'uploading', 'received') and created_at <= ?1)
+        set status = 'deleting',
+            entry_id = null,
+            claim_token = case when status = 'deleting' then claim_token else ?3 end,
+            claimed_at = null
+      where status = 'deleting'
+         or (status in ('pending', 'uploading', 'received') and created_at <= ?1)
          or (status = 'claiming' and coalesce(claimed_at, created_at) <= ?2)`,
   )
     .bind(now - COMMENT_PICTURE_PENDING_TTL_MS, now - CLAIM_STALE_MS, token)
     .run();
+  if (!marked.meta.changes) return 0;
   const { deleted } = await drainDeleting(env);
   return deleted;
 }

@@ -30,6 +30,7 @@ import type { Env } from "../env.js";
 import { readCappedRequest } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
+import { sweepLibraryPictures } from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { type PictureRead, readPicture } from "./picture-image.js";
@@ -651,22 +652,43 @@ export const deleteCommentPictures = (
     ? deleteWhere(env, "thread_id", threadId)
     : deleteWhere(env, "comment_id", commentId);
 
-/** The daily sweep: reservations and uploads no comment used for an hour, and rows stuck under a "hold:" claim that long (and their bytes). */
+/** The daily sweep: reservations and uploads no comment used for an hour, rows stuck under a "hold:" claim, and expired/deleting Library pictures (#6022). Single D1 query when idle. */
 export async function sweepPictures(env: Env, now: number): Promise<number> {
+  const ttlCutoff = now - COMMENT_PICTURE_PENDING_TTL_MS;
+  const claimCutoff = now - 5 * 60 * 1000;
   const { results } = await stmt(
     env.DB,
-    `select id, r2_key from comment_pictures
-      where (comment_id is null or comment_id like 'hold:%') and created_at < ?1 limit 500`,
+    `select 'comment' as src, id, r2_key from (
+       select id, r2_key from comment_pictures
+        where (comment_id is null or comment_id like 'hold:%') and created_at < ?1
+        limit 500
+     )
+     union all
+     select 'library' as src, id, r2_key from (
+       select id, r2_key from assistant_thread_pictures
+        where status = 'deleting'
+           or (status in ('pending', 'uploading', 'received') and created_at <= ?1)
+           or (status = 'claiming' and coalesce(claimed_at, created_at) <= ?2)
+        limit 1
+     )`,
   )
-    .bind(now - COMMENT_PICTURE_PENDING_TTL_MS)
-    .all<{ id: string; r2_key: string }>();
+    .bind(ttlCutoff, claimCutoff)
+    .all<{ src: "comment" | "library"; id: string; r2_key: string }>();
   if (results.length === 0) return 0;
-  await env.FILES.delete(results.map((r) => r.r2_key));
-  await stmt(
-    env.DB,
-    `delete from comment_pictures where id in (select value from json_each(?1))`,
-  )
-    .bind(JSON.stringify(results.map((r) => r.id)))
-    .run();
-  return results.length;
+  const comments = results.filter((r) => r.src === "comment");
+  let swept = 0;
+  if (comments.length > 0) {
+    await env.FILES.delete(comments.map((r) => r.r2_key));
+    await stmt(
+      env.DB,
+      `delete from comment_pictures where id in (select value from json_each(?1))`,
+    )
+      .bind(JSON.stringify(comments.map((r) => r.id)))
+      .run();
+    swept += comments.length;
+  }
+  if (results.some((r) => r.src === "library")) {
+    swept += await sweepLibraryPictures(env, now);
+  }
+  return swept;
 }

@@ -29,7 +29,7 @@ import {
 } from "../ai/library-thread.js";
 import { interactiveSession } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
-import { cappedJson, JSON_BODY_MAX, jsonBody } from "../http/body.js";
+import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
@@ -169,7 +169,11 @@ function mountLibraryThread(app: AppType): void {
   app.post(R.assistantThreadPictures, async (c) => {
     const who = owner(c);
     requireEligible(who.env, who.user);
-    const input = await jsonBody(c, CommentPictureReserveSchema);
+    const input = await cappedJson(
+      c,
+      CommentPictureReserveSchema,
+      JSON_BODY_MAX,
+    );
     if (isGuestRole(who.user.role))
       throw new ApiError("forbidden", "Log in as a member to add pictures");
     return c.json(await reserveLibraryPicture(who.env, who.user, input), 201);
