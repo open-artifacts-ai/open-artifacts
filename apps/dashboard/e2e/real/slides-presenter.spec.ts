@@ -185,16 +185,22 @@ test("editor presents from a second window with private notes and live console",
       url: string;
       [key: string]: unknown;
     };
-    refreshes++;
+    const probe = refreshes + 1;
     await route.fulfill({
       response,
-      json: { ...payload, url: `${payload.url}&refreshProbe=${refreshes}` },
+      json: { ...payload, url: `${payload.url}&refreshProbe=${probe}` },
     });
+    refreshes = probe;
   });
   await presenter.clock.install();
   await presenter.clock.fastForward(541_000);
+  const refreshed = presenter.waitForResponse(
+    (res) => res.url().includes("/content-url") && res.ok(),
+  );
   await presenter.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await refreshed;
   await expect.poll(() => refreshes, { timeout: 5_000 }).toBeGreaterThan(0);
+  await presenter.clock.runFor(50);
   await expect
     .poll(() =>
       presenter
@@ -470,20 +476,26 @@ test.describe("desktop presenter console", () => {
           url: string;
           [key: string]: unknown;
         };
-        refreshes++;
+        const probe = refreshes + 1;
         await route.fulfill({
           response,
           json: {
             ...payload,
-            url: `${payload.url}&refreshProbe=${refreshes}`,
+            url: `${payload.url}&refreshProbe=${probe}`,
           },
         });
+        refreshes = probe;
       },
     );
     await presenter.clock.install();
     await presenter.clock.fastForward(541_000);
+    const refreshed = presenter.waitForResponse(
+      (res) => res.url().includes("/content-url") && res.ok(),
+    );
     await presenter.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await refreshed;
     await expect.poll(() => refreshes, { timeout: 5_000 }).toBeGreaterThan(0);
+    await presenter.clock.runFor(50);
     await expect
       .poll(() =>
         presenter
