@@ -49,7 +49,12 @@ export type EntryMeta = {
   model?: string;
   context?: { folderId?: string; pageIds?: string[] };
   agent?: string;
-  sentTo?: { name: string; state: string }[];
+  sentTo?: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[];
   made?: { id: string; title: string; audience: string; place?: string };
   replyTo?: number;
   drafted?: boolean;
@@ -706,6 +711,20 @@ export async function recordSend(
       Date.now(),
     )
     .run();
+}
+
+export async function hasSendsForSeq(
+  env: Env,
+  userId: string,
+  messageSeq: number,
+): Promise<boolean> {
+  return (
+    (await env.DB.prepare(
+      "select 1 as hit from assistant_thread_sends where user_id = ? and message_seq = ? limit 1",
+    )
+      .bind(userId, messageSeq)
+      .first()) !== null
+  );
 }
 
 export async function sends(env: Env, userId: string) {

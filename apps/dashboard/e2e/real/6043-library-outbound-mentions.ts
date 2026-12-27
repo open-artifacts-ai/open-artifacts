@@ -322,7 +322,7 @@ test("Library composer outbound @mention routing, WhoIsNotified, MentionMirror, 
       await page.keyboard.press("Escape");
       await expect(liveMenu).toBeHidden();
 
-      // Send @Product directly without input.to; never falsely "away".
+      // Send @Product directly with exact checked target list; never falsely "away".
       await panel.getByRole("button", { name: /^Send/ }).click();
       await expect(
         panel.getByText("@Product are the launch notes final?"),
@@ -330,6 +330,7 @@ test("Library composer outbound @mention routing, WhoIsNotified, MentionMirror, 
       expect(lastMentionPayload).toEqual(
         expect.objectContaining({
           prompt: "@Product are the launch notes final?",
+          targets: [{ name: "Product", namespace: "project" }],
         }),
       );
       expect(lastMentionPayload).not.toHaveProperty("to");

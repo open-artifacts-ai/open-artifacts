@@ -1,5 +1,7 @@
-// #6043: client-side Library composer roster & recipient state for reusing the
-// comments interface MentionMirror and WhoIsNotified components verbatim.
+// #6043: Library composer recipient & @mention pool matching server routing
+// precedence (roles first, role-wins-on-collision, explicitly named live agents
+// second, never auto-named handles) using the ONE shared tokenizer & filter
+// from @oa/shared so preview and server routing never diverge.
 import {
   type ArtifactAgent,
   type BusAgent,
@@ -7,36 +9,15 @@ import {
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
+  isAutoNamedLibraryAgent,
+  type LibraryThreadTarget,
+  scanLibraryMentions,
 } from "@oa/shared";
-import { mentionedKeys } from "../../viewer/comments/asks";
 import type { NotifyRecipient } from "../../viewer/comments/notifyMenu";
-
-const KIND_DEFAULT_NAMES: Readonly<Record<string, string>> = {
-  antigravity: "agy",
-  cyberstrike: "opencode",
-};
-
-/** Mirrors server-side auto-named / fallback handle exclusion for client pills. */
-function isAutoNamed(a: Pick<BusAgent, "name" | "kind" | "unnamed">): boolean {
-  if (a.unnamed === true) return true;
-  const lname = a.name.toLowerCase();
-  const kind = a.kind.toLowerCase();
-  const mapped = KIND_DEFAULT_NAMES[kind];
-  return (
-    lname === kind ||
-    lname.startsWith(`${kind}-`) ||
-    (mapped !== undefined &&
-      (lname === mapped || lname.startsWith(`${mapped}-`))) ||
-    /^agent(-\d+)*$/.test(lname) ||
-    (kind === "claude-code" && /^claude-\d+$/.test(lname)) ||
-    ((kind === "pi" || kind === "omp") && /^(pi|omp)(-\d+)*$/.test(lname))
-  );
-}
 
 export type LibraryRosterEntry = ArtifactAgent & {
   namespace?: string;
   isRole?: boolean;
-  /** True only when genuinely away/queued (never falsely away for live, #6024). */
   away?: boolean;
 };
 
@@ -67,8 +48,8 @@ export const LIBRARY_ASSISTANT_RECIPIENT: NotifyRecipient = {
 };
 
 /**
- * Builds the Library mention pool for MentionMirror + WhoIsNotified using the
- * exact server precedence rules:
+ * Builds the Library mention pool for LibraryMentionMirror + WhoIsNotified using
+ * the exact server precedence rules:
  * 1. Built-in @Assistant
  * 2. Unique explicit roles (!autoName, !vacant), Role wins on collision
  * 3. Unique explicitly named live agents (never auto-named/unnamed handles)
@@ -117,7 +98,7 @@ export function buildLibraryMentionPool(
   const eligibleLive = (agents ?? []).filter(
     (a) =>
       a.state === "live" &&
-      !isAutoNamed(a) &&
+      !isAutoNamedLibraryAgent(a) &&
       a.handedOver !== true &&
       a.pendingRole === undefined &&
       a.privateSessionName !== true &&
@@ -149,6 +130,46 @@ export function buildLibraryMentionPool(
   return out;
 }
 
+export type LibraryMentionSpan = {
+  start: number;
+  end: number;
+  key?: string;
+  dashed?: boolean;
+};
+
+/**
+ * Splits `text` into matched and unmatched mention spans using the ONE shared
+ * `@oa/shared` tokenizer (`scanLibraryMentions`) so LibraryMentionMirror,
+ * WhoIsNotified, atomic backspace, and server routing agree 1:1.
+ */
+export function libraryMentionSpans(
+  text: string,
+  pool: readonly LibraryRosterEntry[],
+): {
+  matched: { start: number; end: number; key: string }[];
+  unmatched: { start: number; end: number; name: string }[];
+} {
+  const byLname = new Map(pool.map((e) => [e.name.toLowerCase(), e]));
+  const multiWordCandidates = pool
+    .map((e) => e.name)
+    .filter((n) => n.includes(" "));
+  const tokens = scanLibraryMentions(text, {
+    multiWordCandidates,
+    includeAssistant: true,
+  });
+  const matched: { start: number; end: number; key: string }[] = [];
+  const unmatched: { start: number; end: number; name: string }[] = [];
+  for (const tok of tokens) {
+    const hit = byLname.get(tok.name.toLowerCase());
+    if (hit) {
+      matched.push({ start: tok.start, end: tok.end, key: hit.key });
+    } else {
+      unmatched.push({ start: tok.start, end: tok.end, name: tok.name });
+    }
+  }
+  return { matched, unmatched };
+}
+
 function entryToRecipient(
   entry: LibraryRosterEntry,
   reason: "mentioned" | "replying to",
@@ -171,6 +192,13 @@ function entryToRecipient(
   };
 }
 
+function entryToTarget(entry: LibraryRosterEntry): LibraryThreadTarget {
+  return {
+    name: entry.name,
+    ...(entry.namespace ? { namespace: entry.namespace } : {}),
+  };
+}
+
 export type LibraryComposerRecipients = {
   /** Rows rendered in WhoIsNotified dropdown & trigger. */
   recipients: NotifyRecipient[];
@@ -182,8 +210,12 @@ export type LibraryComposerRecipients = {
   noRecipient: boolean;
   /** True when the message targets at least one peer agent (disables pictures). */
   targetingPeer: boolean;
-  /** Explicit `to` override to send when Reply-to is active or a subset of mentions is ticked. */
-  explicitTo?: { name: string; namespace?: string };
+  /** Explicit `to` for Reply-to-only sends (no text @mentions) preserving #5948 wire shape. */
+  explicitTo?: LibraryThreadTarget;
+  /** Explicit checked target list for @mention / combined sends (never re-expanded on server). */
+  explicitTargets?: LibraryThreadTarget[];
+  /** Matched mention spans in `q` for atomic backspace. */
+  matchedSpans: { start: number; end: number; key: string }[];
 };
 
 /**
@@ -198,18 +230,17 @@ export function resolveComposerRecipients({
   excluded,
 }: {
   q: string;
-  agentTo: string | null;
+  agentTo: LibraryThreadTarget | null;
   pool: readonly LibraryRosterEntry[];
   excluded: ReadonlySet<string>;
 }): LibraryComposerRecipients {
   const byKey = new Map(pool.map((e) => [e.key, e]));
-  const matchedKeys = mentionedKeys(q, pool).filter(
-    (k) => k !== HOSTED_AI_AGENT_KEY,
-  );
+  const { matched: matchedSpans } = libraryMentionSpans(q, pool);
   const matchedPeers: LibraryRosterEntry[] = [];
   const seenKeys = new Set<string>();
-  for (const key of matchedKeys) {
-    const entry = byKey.get(key);
+  for (const span of matchedSpans) {
+    if (span.key === HOSTED_AI_AGENT_KEY) continue;
+    const entry = byKey.get(span.key);
     if (entry && !seenKeys.has(entry.key)) {
       seenKeys.add(entry.key);
       matchedPeers.push(entry);
@@ -217,16 +248,26 @@ export function resolveComposerRecipients({
   }
 
   // Resolve "Reply to <Agent>" entry (matching live roster entry when available so
-  // its linked animal face and presence dot match comments 1:1).
+  // its namespace, linked animal face, and presence dot match comments 1:1).
   let replyEntry: LibraryRosterEntry | null = null;
   if (agentTo) {
-    const lname = agentTo.toLowerCase();
-    const rosterMatch = pool.find(
-      (e) => e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
-    );
+    const lname = agentTo.name.toLowerCase();
+    const rosterMatch =
+      (agentTo.namespace
+        ? pool.find(
+            (e) =>
+              e.key !== HOSTED_AI_AGENT_KEY &&
+              e.name.toLowerCase() === lname &&
+              e.namespace === agentTo.namespace,
+          )
+        : undefined) ??
+      pool.find(
+        (e) => e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
+      );
     replyEntry = rosterMatch ?? {
-      key: `reply:${lname}`,
-      name: agentTo,
+      key: `reply:${agentTo.namespace ?? ""}\0${lname}`,
+      name: agentTo.name,
+      ...(agentTo.namespace ? { namespace: agentTo.namespace } : {}),
       online: true,
       state: "online",
       away: false,
@@ -256,6 +297,7 @@ export function resolveComposerRecipients({
       activePeers: [],
       noRecipient: assistantExcluded,
       targetingPeer: false,
+      matchedSpans,
     };
   }
 
@@ -275,23 +317,19 @@ export function resolveComposerRecipients({
   const noRecipient = activePeers.length === 0;
   const targetingPeer = activePeers.length > 0;
 
-  // Determine whether POST /messages should carry explicit `to`:
-  // - If all mentioned peers are active and no separate reply-to-only target is active,
-  //   omit `to` so server-side @mention routing handles single/multi-mention directly.
-  // - If Reply-to (`agentTo`) is the active target (no text @mentions), or the user
-  //   unticked one of multiple @mentions leaving a single active peer, pass `to`.
-  let explicitTo: { name: string; namespace?: string } | undefined;
-  if (activePeers.length === 1) {
-    const only = activePeers[0];
-    const allMatchedActive =
-      matchedPeers.length === 1 &&
-      matchedPeers[0]?.key === only.key &&
-      (!replyEntry || replyEntry.key === only.key);
-    if (!allMatchedActive) {
-      explicitTo = {
-        name: only.name,
-        ...(only.namespace ? { namespace: only.namespace } : {}),
-      };
+  // Always send the exact checked recipients from WhoIsNotified so unticking
+  // any recipient genuinely excludes them on the server and Reply-to + @mention
+  // delivers to EVERY checked peer:
+  // - Reply-to alone (no text @mentions): use `to` (preserves #5948 wire shape).
+  // - Any text @mentions (1 or more checked peers, with or without Reply-to):
+  //   use `targets` with the exact checked peers (preserving namespace).
+  let explicitTo: LibraryThreadTarget | undefined;
+  let explicitTargets: LibraryThreadTarget[] | undefined;
+  if (activePeers.length > 0) {
+    if (replyEntry && matchedPeers.length === 0 && activePeers.length === 1) {
+      explicitTo = entryToTarget(activePeers[0]);
+    } else {
+      explicitTargets = activePeers.map(entryToTarget);
     }
   }
 
@@ -302,5 +340,7 @@ export function resolveComposerRecipients({
     noRecipient,
     targetingPeer,
     ...(explicitTo ? { explicitTo } : {}),
+    ...(explicitTargets ? { explicitTargets } : {}),
+    matchedSpans,
   };
 }

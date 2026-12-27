@@ -654,6 +654,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       await clearOrigin();
       return null;
     }
+    let hubAccepted = false;
     try {
       const result = await hub.assistantSendMessage(
         userId,
@@ -666,22 +667,46 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         await clearOrigin();
         return { ...result };
       }
+      hubAccepted = true;
       const { replaced, ...receipt } = result;
-      if (replaced?.length) {
-        const ids = new Set(replaced);
-        this.#kv.put(
-          BUS_ORIGINS,
-          this.#origins(Date.now()).filter((o) => !ids.has(o.chainId)),
+      try {
+        if (replaced?.length) {
+          const ids = new Set(replaced);
+          this.#kv.put(
+            BUS_ORIGINS,
+            this.#origins(Date.now()).filter((o) => !ids.has(o.chainId)),
+          );
+        }
+        if (library)
+          await settleSend(this.env, userId, chainId, {
+            agent: receipt.to,
+            state: receipt.state,
+          });
+      } catch (err) {
+        // Hub already accepted delivery: NEVER clearOrigin or drop the send row,
+        // so reply correlation and live hub reconciliation remain intact.
+        logWarn(
+          "assistant_bus_send_post_accept_error",
+          err instanceof Error ? err.name : "unknown",
         );
+        return { ...receipt, settled: false as const };
       }
-      if (library)
-        await settleSend(this.env, userId, chainId, {
-          agent: receipt.to,
-          state: receipt.state,
-        });
       return receipt;
     } catch (error) {
-      await clearOrigin();
+      if (!hubAccepted) {
+        // Transport/RPC error before receiving a response: delivery may have
+        // been accepted by the hub, so preserve BUS_ORIGINS and the pending
+        // send row and report an uncertain outcome rather than pretending unsent.
+        logWarn(
+          "assistant_bus_send_rpc_uncertain",
+          error instanceof Error ? error.name : "unknown",
+        );
+        return {
+          ok: false as const,
+          error: "uncertain" as const,
+          uncertain: true as const,
+        };
+      }
       throw error;
     }
   }

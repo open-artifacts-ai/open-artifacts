@@ -7,7 +7,9 @@ import { type CommentPictureReserved, type LibraryThread, R } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-stub.js";
 import { app } from "../../src/app.js";
+import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
+import * as libraryThreadDb from "../../src/services/library-thread.js";
 import { api } from "../helpers.js";
 import { png } from "../picture-fixtures.js";
 import {
@@ -565,6 +567,222 @@ describe.each([
         prompt: "@Product hello",
       });
       expect(restricted.status).toBe(404);
+    });
+
+    it("honors explicit targets (excluding unticked peers) and still rejects unknown body @mentions + auto-named direct to + peer retryEntryId", async () => {
+      const s = await setupScene(hosted);
+
+      // Add Design & Manager roles alongside Product plus an auto-named agent.
+      s.d.send(namedUp("up-des", "des-ref", "DesSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      s.d.send(namedUp("up-mgr", "mgr-ref", "MgrSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      s.d.send(
+        namedUp(
+          "up-auto",
+          "auto-ref",
+          "agy-2",
+          "project",
+          "antigravity",
+          false,
+        ),
+      );
+      await waitFor(s.d, "agent_ok");
+
+      const snap = await s.hub.snapshot();
+      const desId = snap.agents.find((x) => x.name === "DesSession")?.id ?? "";
+      const mgrId = snap.agents.find((x) => x.name === "MgrSession")?.id ?? "";
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+      expect((await s.hub.putRole("project", "Manager", mgrId)).ok).toBe(true);
+
+      // 1. Typing @Product @Design @Manager with Design unticked -> ONLY Product & Manager receive.
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product @Design @Manager check release",
+        targets: [
+          { name: "Product", namespace: "project" },
+          { name: "Manager", namespace: "project" },
+        ],
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      const sentBody = (await res.json()) as {
+        id: string;
+        status: string;
+        sentTo?: { name: string; state: string }[];
+      };
+      expect(sentBody.sentTo?.map((x) => x.name).sort()).toEqual([
+        "Manager",
+        "Product",
+      ]);
+      const d1 = await waitFor(s.d, "deliver");
+      const d2 = await waitFor(s.d, "deliver");
+      expect(new Set([d1.to_ref, d2.to_ref])).toEqual(
+        new Set(["prod-ref", "mgr-ref"]),
+      );
+      // Fence the daemon to confirm Design never received anything.
+      await fence(s.d);
+      const allDelivers = framesSeen(s.d).filter((f) => f.type === "deliver");
+      expect(allDelivers.some((f) => f.to_ref === "des-ref")).toBe(false);
+
+      // 2. Explicit targets + unknown @Typo in body still fails closed with 409.
+      const badTypo = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product @Typo check release",
+        targets: [{ name: "Product", namespace: "project" }],
+      });
+      expect(badTypo.status).toBe(409);
+
+      // 3. Direct `to` with an auto-named handle is rejected EVEN when namespace is supplied.
+      const badDirect = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "Ping auto handle",
+        to: { name: "agy-2", namespace: "project" },
+      });
+      expect(badDirect.status).toBe(409);
+
+      // 4. retryEntryId targeting a peer-agent entry is refused (400) and never routed to @Assistant.
+      const badRetry = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "",
+        retryEntryId: sentBody.id,
+      });
+      expect(badRetry.status).toBe(400);
+    });
+
+    it("surfaces truthful partial failure, preserves entry, and retries ONLY the failed target without double-sending", async () => {
+      const s = await setupScene(hosted);
+      s.d.send(namedUp("up-des", "des-ref", "DesSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      const desId =
+        (await s.hub.snapshot()).agents.find((x) => x.name === "DesSession")
+          ?.id ?? "";
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+
+      // Make Design fail with mailbox_full while Product succeeds.
+      const orig = BusHub.prototype.assistantSendMessage;
+      let failDesignOnce = true;
+      vi.spyOn(BusHub.prototype, "assistantSendMessage").mockImplementation(
+        async function (this: BusHub, ...args) {
+          const input = args[1] as { to: string };
+          if (input.to === "Design" && failDesignOnce) {
+            failDesignOnce = false;
+            return { ok: false as const, error: "mailbox_full" };
+          }
+          return orig.apply(this, args);
+        },
+      );
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product @Design please review",
+        targets: [
+          { name: "Product", namespace: "project" },
+          { name: "Design", namespace: "project" },
+        ],
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      const body = (await res.json()) as {
+        id: string;
+        sentTo?: { name: string; state: string; error?: string }[];
+      };
+      expect(body.sentTo).toEqual([
+        expect.objectContaining({ name: "Product", state: "pending" }),
+        expect.objectContaining({
+          name: "Design",
+          state: "failed",
+          error: expect.stringContaining("inbox is full"),
+        }),
+      ]);
+
+      const dProd = await waitFor(s.d, "deliver");
+      expect(dProd.to_ref).toBe("prod-ref");
+      await s.ackAndFence(s.d, dProd.msg_id, "prod-ref");
+
+      // Thread persists BOTH delivered Product and failed Design truthfully.
+      const thread = await s.thread();
+      const entry = thread.entries.find((x) => x.id === body.id);
+      expect(entry?.sentTo).toEqual([
+        expect.objectContaining({ name: "Product", state: "delivered" }),
+        expect.objectContaining({
+          name: "Design",
+          state: "failed",
+          namespace: "project",
+        }),
+      ]);
+
+      // Retrying ONLY Design delivers to Design and NEVER double-sends to Product.
+      const retryRes = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product @Design please review",
+        targets: [{ name: "Design", namespace: "project" }],
+      });
+      expect(retryRes.status, await retryRes.clone().text()).toBe(202);
+      const dDes = await waitFor(s.d, "deliver");
+      expect(dDes.to_ref).toBe("des-ref");
+      await fence(s.d);
+      const prodDeliverCount = framesSeen(s.d).filter(
+        (f) => f.type === "deliver" && f.to_ref === "prod-ref",
+      ).length;
+      expect(prodDeliverCount).toBe(1);
+    });
+
+    it("preserves entry, origin correlation, and inbound reply when post-accept settleSend throws", async () => {
+      const s = await setupScene(hosted);
+
+      vi.spyOn(libraryThreadDb, "settleSend").mockRejectedValueOnce(
+        new Error("d1_transient_error"),
+      );
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product post-accept durability test",
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      const delivered = await waitFor(s.d, "deliver");
+      expect(delivered.to_ref).toBe("prod-ref");
+
+      // Entry MUST NOT have been dropped, and inbound reply MUST still correlate!
+      expect(await s.replyFrom(s.d, "prod-ref", "Correlation survived!")).toBe(
+        "delivered",
+      );
+      const thread = await s.thread();
+      expect(thread.entries.map((x) => x.body)).toEqual([
+        "@Product post-accept durability test",
+        "Correlation survived!",
+      ]);
+    });
+
+    it("continues to remaining targets and records uncertain state without dropping entry when one target RPC throws", async () => {
+      const s = await setupScene(hosted);
+      s.d.send(namedUp("up-des", "des-ref", "DesSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      const desId =
+        (await s.hub.snapshot()).agents.find((x) => x.name === "DesSession")
+          ?.id ?? "";
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+
+      const orig = BusHub.prototype.assistantSendMessage;
+      vi.spyOn(BusHub.prototype, "assistantSendMessage").mockImplementation(
+        async function (this: BusHub, ...args) {
+          const input = args[1] as { to: string };
+          if (input.to === "Product") {
+            throw new Error("rpc_timeout_after_accept");
+          }
+          return orig.apply(this, args);
+        },
+      );
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product @Design rpc resilience check",
+        targets: [
+          { name: "Product", namespace: "project" },
+          { name: "Design", namespace: "project" },
+        ],
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      const dDes = await waitFor(s.d, "deliver");
+      expect(dDes.to_ref).toBe("des-ref");
+      await s.ackAndFence(s.d, dDes.msg_id, "des-ref");
+
+      const thread = await s.thread();
+      expect(thread.entries).toHaveLength(1);
+      expect(thread.entries[0]?.sentTo).toEqual([
+        expect.objectContaining({ name: "Product", state: "uncertain" }),
+        expect.objectContaining({ name: "Design", state: "delivered" }),
+      ]);
     });
   },
 );

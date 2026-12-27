@@ -50,10 +50,13 @@ async function scene() {
   const d = await daemon((await machine("Laptop", m.userId)).token);
   d.send({
     ...hello(),
-    caps: [BUS_CAPS.ids, BUS_CAPS.links, BUS_CAPS.roles],
+    caps: [BUS_CAPS.ids, BUS_CAPS.links, BUS_CAPS.roles, BUS_CAPS.nameChosen],
   } as ClientFrame);
   await waitFor(d, "hello_ok");
-  d.send(up("up", "peer", "Design", "project"));
+  d.send({
+    ...up("up", "peer", "Design", "project"),
+    name_chosen: true,
+  } as ClientFrame);
   await waitFor(d, "agent_ok");
   const env = { ...e, ...overrides } as Env;
   const call = (

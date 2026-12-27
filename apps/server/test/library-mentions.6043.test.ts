@@ -1,12 +1,17 @@
-// #6043: unit tests for Library composer outbound @mention parsing & resolution.
-import type { BusAgent, BusRole } from "@oa/shared";
+// #6043: unit tests for shared Library composer @mention parsing & resolution
+// (covering Blockers 1 & 2 from Codex R1 review).
+import {
+  type BusAgent,
+  type BusRole,
+  isAutoNamedLibraryAgent,
+} from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import {
   extractLibraryMentionSites,
   isAutoNamedBusAgent,
   isEligibleNamedLiveAgent,
+  resolveExplicitLibraryTargets,
   resolveLibraryMentions,
-  resolveRoleNamespaceForDirectTarget,
 } from "../src/ai/library-mentions.js";
 import { ApiError } from "../src/http/errors.js";
 
@@ -44,38 +49,49 @@ function makeAgent(overrides: Partial<BusAgent> & { name: string }): BusAgent {
 }
 
 describe("extractLibraryMentionSites (#6043)", () => {
-  it("extracts explicit @mentions with punctuation and delimiters", () => {
+  it("extracts explicit @mentions with punctuation, parens, quotes, CJK punctuation, and Unicode names", () => {
     expect(
-      extractLibraryMentionSites("@Product check this").map((s) =>
-        s.kind === "quoted" ? s.name : s.token,
-      ),
+      extractLibraryMentionSites("@Product check this").map((s) => s.name),
     ).toEqual(["Product"]);
     expect(
       extractLibraryMentionSites("Hey @product, (@Design) and @Manager!").map(
-        (s) => (s.kind === "quoted" ? s.name : s.token),
+        (s) => s.name,
       ),
     ).toEqual(["product", "Design", "Manager"]);
     expect(
-      extractLibraryMentionSites("Ping @Runtime. Also @v1.2.").map((s) =>
-        s.kind === "quoted" ? s.name : s.token,
+      extractLibraryMentionSites("Ping @Runtime. Also @v1.2.").map(
+        (s) => s.name,
       ),
     ).toEqual(["Runtime", "v1.2"]);
+    expect(
+      extractLibraryMentionSites("Ask '@Product' or \"@Design\" now").map(
+        (s) => s.name,
+      ),
+    ).toEqual(["Product", "Design"]);
+    expect(
+      extractLibraryMentionSites(
+        "确认 @Product，以及 @Design。谢谢 @Café 和 @日本語！",
+      ).map((s) => s.name),
+    ).toEqual(["Product", "Design", "Café", "日本語"]);
   });
 
   it("extracts quoted multi-word mentions", () => {
     expect(
-      extractLibraryMentionSites('@"OA Design" check the spacing').map((s) =>
-        s.kind === "quoted" ? s.name : s.token,
+      extractLibraryMentionSites('@"OA Design" check the spacing').map(
+        (s) => s.name,
       ),
     ).toEqual(["OA Design"]);
     expect(
-      extractLibraryMentionSites("Ask @'Release Lead' about 0.684").map((s) =>
-        s.kind === "quoted" ? s.name : s.token,
+      extractLibraryMentionSites("Ask @'Release Lead' about 0.684").map(
+        (s) => s.name,
       ),
     ).toEqual(["Release Lead"]);
+    expect(
+      extractLibraryMentionSites('(@"Design") please check').map((s) => s.name),
+    ).toEqual(["Design"]);
   });
 
-  it("ignores emails, @Assistant, npm scoped packages, and code spans/blocks", () => {
+  it("ignores emails, @Assistant, npm scoped packages, tilde/unclosed fences, and multi-backtick inline code", () => {
     expect(
       extractLibraryMentionSites(
         "Email me@example.com or a.b+c@sub.domain.co.uk about logo@2x.png",
@@ -94,7 +110,20 @@ describe("extractLibraryMentionSites (#6043)", () => {
     ).toEqual([]);
     expect(
       extractLibraryMentionSites(
-        "Use `@Product` inline or:\n```\n@Design\n@Manager\n```",
+        "Use `@Product` or ``@Design with `backtick` `` inline or:\n```\n@Design\n@Manager\n```",
+      ),
+    ).toEqual([]);
+    expect(
+      extractLibraryMentionSites("Tilde fence:\n~~~\n@Product\n@Design\n~~~\n"),
+    ).toEqual([]);
+    expect(
+      extractLibraryMentionSites(
+        "Unclosed backtick fence:\n```ts\n@Product\n@Design",
+      ),
+    ).toEqual([]);
+    expect(
+      extractLibraryMentionSites(
+        "Unclosed tilde fence:\n~~~\n@Product\n@Design",
       ),
     ).toEqual([]);
     expect(extractLibraryMentionSites("Ignore @@Product and @-bad")).toEqual(
@@ -102,43 +131,35 @@ describe("extractLibraryMentionSites (#6043)", () => {
     );
   });
 
-  it("extracts real @mentions alongside emails and @Assistant", () => {
+  it("extracts real @mentions alongside emails, code fences, and @Assistant", () => {
     expect(
       extractLibraryMentionSites(
-        "Hey @Assistant, forward leo@example.com to @Product please",
-      ).map((s) => (s.kind === "quoted" ? s.name : s.token)),
+        "Hey @Assistant, forward leo@example.com (`@Design`) to @Product please",
+      ).map((s) => s.name),
     ).toEqual(["Product"]);
   });
 });
 
-describe("isAutoNamedBusAgent / isEligibleNamedLiveAgent (#6043)", () => {
-  it("flags unnamed and harness-default handles as auto-named", () => {
-    expect(
-      isAutoNamedBusAgent(
-        makeAgent({ name: "Design", kind: "opencode", unnamed: true }),
-      ),
-    ).toBe(true);
-    expect(
-      isAutoNamedBusAgent(makeAgent({ name: "agy-2", kind: "antigravity" })),
-    ).toBe(true);
-    expect(
-      isAutoNamedBusAgent(makeAgent({ name: "agy-7", kind: "antigravity" })),
-    ).toBe(true);
-    expect(
-      isAutoNamedBusAgent(makeAgent({ name: "agent", kind: "opencode" })),
-    ).toBe(true);
-    expect(
-      isAutoNamedBusAgent(makeAgent({ name: "agent-2", kind: "claude-code" })),
-    ).toBe(true);
-    expect(isAutoNamedBusAgent(makeAgent({ name: "pi-2", kind: "pi" }))).toBe(
-      true,
+describe("isAutoNamedBusAgent / isAutoNamedLibraryAgent parity (#6043)", () => {
+  it("flags unnamed and harness-default handles identically on server and shared client filter", () => {
+    const cases: Pick<BusAgent, "name" | "kind" | "unnamed">[] = [
+      { name: "Design", kind: "opencode", unnamed: true },
+      { name: "agy-2", kind: "antigravity" },
+      { name: "agy-7", kind: "antigravity" },
+      { name: "agent", kind: "opencode" },
+      { name: "agent-2", kind: "claude-code" },
+      { name: "pi-2", kind: "pi" },
+      { name: "codex-3", kind: "codex" },
+      { name: "claude-1", kind: "claude-code" },
+      { name: "claude-2", kind: "opencode" },
+    ];
+    for (const c of cases) {
+      expect(isAutoNamedBusAgent(c), c.name).toBe(true);
+      expect(isAutoNamedLibraryAgent(c), c.name).toBe(true);
+    }
+    expect(isAutoNamedLibraryAgent({ name: "SpecWriter", kind: "pi" })).toBe(
+      false,
     );
-    expect(
-      isAutoNamedBusAgent(makeAgent({ name: "codex-3", kind: "codex" })),
-    ).toBe(true);
-    expect(
-      isAutoNamedBusAgent(makeAgent({ name: "claude-1", kind: "claude-code" })),
-    ).toBe(true);
   });
 
   it("accepts explicitly named live agents and rejects offline/hidden/auto-named ones", () => {
@@ -178,7 +199,7 @@ describe("isAutoNamedBusAgent / isEligibleNamedLiveAgent (#6043)", () => {
   });
 });
 
-describe("resolveLibraryMentions (#6043)", () => {
+describe("resolveLibraryMentions & resolveExplicitLibraryTargets (#6043)", () => {
   it("resolves explicit roles case-insensitively and enforces Role-wins-on-collision", () => {
     const view = {
       live: true,
@@ -395,19 +416,90 @@ describe("resolveLibraryMentions (#6043)", () => {
     ).toThrow(/up to 5 agents/);
   });
 
-  it("enriches direct Reply-to target with unique explicit role namespace", () => {
+  it("resolveExplicitLibraryTargets respects exclusions, rejects unknown body mentions, and enforces strict eligibility even with namespace", () => {
     const view = {
       live: true,
-      roles: [makeRole({ name: "Runtime", namespace: "ns-role" })],
+      roles: [
+        makeRole({ name: "Product", namespace: "ns-a", agentId: "prod-1" }),
+        makeRole({ name: "Design", namespace: "ns-a", agentId: "des-1" }),
+        makeRole({ name: "Manager", namespace: "ns-a", agentId: "mgr-1" }),
+        makeRole({
+          name: "VacantRole",
+          namespace: "ns-a",
+          agentId: null,
+          holderName: null,
+          vacant: true,
+        }),
+      ],
+      agents: [
+        makeAgent({
+          id: "auto-claude",
+          name: "claude-2",
+          kind: "claude-code",
+          namespace: "ns-a",
+        }),
+        makeAgent({
+          id: "handed-1",
+          name: "OldWorker",
+          namespace: "ns-a",
+          handedOver: true,
+        }),
+      ],
     };
+
+    // Unticking Design from "@Product @Design @Manager" routes ONLY to Product + Manager.
     expect(
-      resolveRoleNamespaceForDirectTarget({ name: "runtime" }, view),
-    ).toEqual({ name: "Runtime", namespace: "ns-role" });
-    expect(
-      resolveRoleNamespaceForDirectTarget(
-        { name: "Runtime", namespace: "ns-explicit" },
+      resolveExplicitLibraryTargets(
+        [
+          { name: "Product", namespace: "ns-a" },
+          { name: "Manager", namespace: "ns-a" },
+        ],
+        view,
+        "@Product @Design @Manager check release",
+      ),
+    ).toEqual([
+      { kind: "role", name: "Product", namespace: "ns-a", agentId: "prod-1" },
+      { kind: "role", name: "Manager", namespace: "ns-a", agentId: "mgr-1" },
+    ]);
+
+    // Unknown @Typo in the body still fails closed even when explicit targets are supplied.
+    expect(() =>
+      resolveExplicitLibraryTargets(
+        [{ name: "Product", namespace: "ns-a" }],
+        view,
+        "@Product @Typo check release",
+      ),
+    ).toThrow(/No agent or role named @Typo/);
+
+    // Auto-named handle rejected EVEN when namespace is explicitly provided.
+    expect(() =>
+      resolveExplicitLibraryTargets(
+        [{ name: "claude-2", namespace: "ns-a" }],
         view,
       ),
-    ).toEqual({ name: "Runtime", namespace: "ns-explicit" });
+    ).toThrow(/isn't a named agent or role/);
+
+    // Vacant role and handed-over agent rejected EVEN with namespace.
+    expect(() =>
+      resolveExplicitLibraryTargets(
+        [{ name: "VacantRole", namespace: "ns-a" }],
+        view,
+      ),
+    ).toThrow(/no active agent/);
+    expect(() =>
+      resolveExplicitLibraryTargets(
+        [{ name: "OldWorker", namespace: "ns-a" }],
+        view,
+      ),
+    ).toThrow(/No agent or role named @OldWorker/);
+
+    // Hub outage fails closed (no raw fallback).
+    expect(() =>
+      resolveExplicitLibraryTargets([{ name: "Product", namespace: "ns-a" }], {
+        live: false,
+        roles: [],
+        agents: [],
+      }),
+    ).toThrow(/Couldn't reach your agents right now/);
   });
 });

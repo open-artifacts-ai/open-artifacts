@@ -9,6 +9,8 @@ import {
   type LibraryThread,
   type LibraryThreadEntry,
   type LibraryThreadSend,
+  type LibraryThreadTarget,
+  libraryAtomicBackspace,
   viewerPath,
 } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
@@ -78,9 +80,7 @@ import { useBusAgents, useBusRoles } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { canUseBus } from "../../bus/access";
-import { atomicBackspace } from "../../viewer/comments/asks";
 import { Markdown } from "../../viewer/comments/Markdown";
-import { MentionMirror } from "../../viewer/comments/MentionMirror";
 import { WhoIsNotified } from "../../viewer/comments/notifyMenu";
 import {
   AttachButton,
@@ -104,6 +104,7 @@ import {
   useKeyboardRoom,
 } from "./LibraryAssistant";
 import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
+import { LibraryMentionMirror } from "./LibraryMentionMirror";
 import {
   buildLibraryMentionPool,
   resolveComposerRecipients,
@@ -122,7 +123,8 @@ type OptimisticPicture = {
 type Outgoing = {
   key: number;
   text: string;
-  to?: string;
+  to?: LibraryThreadTarget;
+  targets?: LibraryThreadTarget[];
   extra?: Partial<LibraryThreadSend>;
   /** Optimistic local preview thumbnails while the send is in flight or failed locally. */
   pictures?: OptimisticPicture[];
@@ -149,7 +151,10 @@ function revokeOutgoingPictures(items: readonly Outgoing[]) {
 
 /** Match an outgoing item against a newly arrived server user entry (seq > baseMaxSeq). */
 function matchesServerEntry(
-  m: Pick<Outgoing, "text" | "to" | "baseMaxSeq" | "extra" | "pictures">,
+  m: Pick<
+    Outgoing,
+    "text" | "to" | "targets" | "baseMaxSeq" | "extra" | "pictures"
+  >,
   e: LibraryThreadEntry,
 ): boolean {
   if (e.role !== "user" || e.seq <= m.baseMaxSeq || e.body !== m.text) {
@@ -167,7 +172,14 @@ function matchesServerEntry(
     return false;
   }
   if (m.to) {
-    return !!e.sentTo?.some((s) => s.name === m.to);
+    return !!e.sentTo?.some(
+      (s) => s.name.toLowerCase() === m.to?.name.toLowerCase(),
+    );
+  }
+  if (m.targets?.length) {
+    return m.targets.some((t) =>
+      e.sentTo?.some((s) => s.name.toLowerCase() === t.name.toLowerCase()),
+    );
   }
   return true;
 }
@@ -418,7 +430,7 @@ function LibraryThreadAssistantInner({
   const activePages = (selectedPages ?? [])
     .filter((p) => !dismissedPageIds.includes(p.id))
     .slice(0, 5);
-  const [agentTo, setAgentTo] = useState<string | null>(null);
+  const [agentTo, setAgentTo] = useState<LibraryThreadTarget | null>(null);
   const [excludedRecipients, setExcludedRecipients] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -473,10 +485,16 @@ function LibraryThreadAssistantInner({
   const stalledRowRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef({
     q: "",
-    agentTo: null as string | null,
+    agentTo: null as LibraryThreadTarget | null,
+    excludedCount: 0,
     picCount: 0,
   });
-  composerRef.current = { q, agentTo, picCount: pics.items.length };
+  composerRef.current = {
+    q,
+    agentTo,
+    excludedCount: excludedRecipients.size,
+    picCount: pics.items.length,
+  };
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -546,7 +564,12 @@ function LibraryThreadAssistantInner({
     stopPromiseRef.current = null;
     allEntriesRef.current = [];
     hadRetainedRef.current = false;
-    composerRef.current = { q: "", agentTo: null, picCount: 0 };
+    composerRef.current = {
+      q: "",
+      agentTo: null,
+      excludedCount: 0,
+      picCount: 0,
+    };
     setQ("");
     setAgentTo(null);
     setExcludedRecipients(new Set());
@@ -705,12 +728,23 @@ function LibraryThreadAssistantInner({
       optimisticPictures?: OptimisticPicture[];
     } = {},
   ): Promise<void> => {
+    const rawDraft = text;
     const prompt = text.trim();
     const fromComposer = opts.fromComposer ?? false;
+    const prevAgentTo = fromComposer ? agentTo : null;
+    const prevExcluded = fromComposer
+      ? new Set(excludedRecipients)
+      : new Set<string>();
     const resolvedTo =
-      extra?.to ?? (fromComposer ? composerRecipients.explicitTo : undefined);
-    const to = resolvedTo?.name;
-    const toNamespace = resolvedTo?.namespace;
+      extra?.to ??
+      (fromComposer && !extra?.targets?.length
+        ? composerRecipients.explicitTo
+        : undefined);
+    const resolvedTargets =
+      extra?.targets ??
+      (fromComposer && !resolvedTo
+        ? composerRecipients.explicitTargets
+        : undefined);
     let attachedItems: Attached[] = [];
     let pictureRefs = extra?.pictures;
     let optimisticPictures = opts.optimisticPictures;
@@ -793,7 +827,8 @@ function LibraryThreadAssistantInner({
       {
         key,
         text: prompt,
-        to,
+        ...(resolvedTo ? { to: resolvedTo } : {}),
+        ...(resolvedTargets?.length ? { targets: resolvedTargets } : {}),
         extra: storedExtra,
         ...(optimisticPictures?.length ? { pictures: optimisticPictures } : {}),
         baseMaxSeq,
@@ -803,7 +838,12 @@ function LibraryThreadAssistantInner({
       setQ("");
       setAgentTo(null);
       setExcludedRecipients(new Set());
-      composerRef.current = { q: "", agentTo: null, picCount: 0 };
+      composerRef.current = {
+        q: "",
+        agentTo: null,
+        excludedCount: 0,
+        picCount: 0,
+      };
     }
     setAnswer(null);
     setPicked(null);
@@ -831,14 +871,8 @@ function LibraryThreadAssistantInner({
           prompt,
           ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
           ...(context ? { context } : { context: undefined }),
-          ...(to
-            ? {
-                to: {
-                  name: to,
-                  ...(toNamespace ? { namespace: toNamespace } : {}),
-                },
-              }
-            : {}),
+          ...(resolvedTo ? { to: resolvedTo } : {}),
+          ...(resolvedTargets?.length ? { targets: resolvedTargets } : {}),
         },
         controller.signal,
       );
@@ -912,7 +946,10 @@ function LibraryThreadAssistantInner({
               matchesServerEntry(
                 {
                   text: prompt,
-                  to,
+                  ...(resolvedTo ? { to: resolvedTo } : {}),
+                  ...(resolvedTargets?.length
+                    ? { targets: resolvedTargets }
+                    : {}),
                   baseMaxSeq,
                   extra: storedExtra,
                   pictures: optimisticPictures,
@@ -976,14 +1013,17 @@ function LibraryThreadAssistantInner({
         fromComposer &&
         !composerRef.current.q &&
         !composerRef.current.agentTo &&
+        composerRef.current.excludedCount === 0 &&
         composerRef.current.picCount === 0;
       if (untouched) {
-        setQ(prompt);
-        setAgentTo(to ?? null);
+        setQ(rawDraft);
+        setAgentTo(prevAgentTo);
+        setExcludedRecipients(prevExcluded);
         if (attachedItems.length > 0) pics.restore(attachedItems);
         composerRef.current = {
-          q: prompt,
-          agentTo: to ?? null,
+          q: rawDraft,
+          agentTo: prevAgentTo,
+          excludedCount: prevExcluded.size,
           picCount: attachedItems.length,
         };
         setOutgoing((o) => o.filter((m) => m.key !== key));
@@ -1903,7 +1943,19 @@ function LibraryThreadAssistantInner({
               type="button"
               className="oa-lib-btn"
               onClick={() => {
-                setAgentTo(e.agent ?? null);
+                if (!e.agent) {
+                  setAgentTo(null);
+                } else {
+                  const match = mentionPool.find(
+                    (p) =>
+                      p.key !== HOSTED_AI_AGENT_KEY &&
+                      p.name.toLowerCase() === e.agent?.toLowerCase(),
+                  );
+                  setAgentTo({
+                    name: match?.name ?? e.agent,
+                    ...(match?.namespace ? { namespace: match.namespace } : {}),
+                  });
+                }
                 setExcludedRecipients(new Set());
                 prompt.current?.focus({ preventScroll: true });
               }}
@@ -2162,14 +2214,60 @@ function LibraryThreadAssistantInner({
         {!sentShownOnReply &&
           e.sentTo?.map((s) =>
             s.state === "delivered" ? (
-              <div className="oa-lib-receipt" key={s.name}>
+              <div
+                className="oa-lib-receipt"
+                key={`${s.namespace ?? ""}:${s.name}`}
+              >
                 <Check aria-hidden="true" />
                 <span>Delivered to {s.name}</span>
               </div>
             ) : s.state === "queued" || s.state === "away" ? (
-              <div className="oa-lib-away" key={s.name}>
+              <div
+                className="oa-lib-away"
+                key={`${s.namespace ?? ""}:${s.name}`}
+              >
                 <Clock aria-hidden="true" />
                 <span>{s.name} is away. They get it when they are back.</span>
+              </div>
+            ) : s.state === "uncertain" ? (
+              <div
+                className="oa-lib-away"
+                key={`${s.namespace ?? ""}:${s.name}`}
+              >
+                <CircleAlert aria-hidden="true" />
+                <span>
+                  {s.error ?? `Couldn't confirm delivery to @${s.name}.`}
+                </span>
+              </div>
+            ) : s.state === "failed" ? (
+              <div
+                className="oa-lib-result"
+                role="alert"
+                key={`${s.namespace ?? ""}:${s.name}`}
+              >
+                <CircleAlert aria-hidden="true" />
+                <span>{s.error ?? `Couldn't send to @${s.name}.`}</span>
+                <button
+                  type="button"
+                  className="oa-lib-btn oa-lib-push"
+                  disabled={retryInFlight || stopping || isAutoStopping}
+                  onClick={() =>
+                    void send(
+                      e.body,
+                      {
+                        targets: [
+                          {
+                            name: s.name,
+                            ...(s.namespace ? { namespace: s.namespace } : {}),
+                          },
+                        ],
+                      },
+                      { isRetry: true },
+                    )
+                  }
+                >
+                  Retry {s.name}
+                </button>
               </div>
             ) : null,
           )}
@@ -2219,7 +2317,9 @@ function LibraryThreadAssistantInner({
 
   const pillState = busy ? "working" : liveThread?.unread ? "new reply" : null;
 
-  const firstActiveOutgoingKey = activeOutgoing.find((m) => !m.to)?.key;
+  const firstActiveOutgoingKey = activeOutgoing.find(
+    (m) => !m.to && !m.targets?.length,
+  )?.key;
   const hasRunningServerTurn =
     !!running &&
     stalledEntryId !== running.id &&
@@ -2412,10 +2512,14 @@ function LibraryThreadAssistantInner({
               {visibleOutgoing.map((m) => {
                 const isLocallyStopped =
                   !!m.stopped || (stopping && !!m.serverId && !m.failed);
+                const peerNames = m.to
+                  ? [m.to.name]
+                  : (m.targets?.map((t) => t.name) ?? []);
+                const peerLabel = peerNames.join(", ");
                 const isPending = !m.failed && !isLocallyStopped;
                 const isLeadWorking =
                   isPending &&
-                  !m.to &&
+                  peerNames.length === 0 &&
                   m.serverStatus !== "queued" &&
                   !hasRunningServerTurn &&
                   m.key === firstActiveOutgoingKey;
@@ -2444,17 +2548,17 @@ function LibraryThreadAssistantInner({
                         )
                       ) : null}
                     </div>
-                    {m.to && (
+                    {peerLabel && (
                       <div className="oa-lib-receipt">
                         <Bot aria-hidden="true" />
-                        <span>To {m.to}</span>
+                        <span>To {peerLabel}</span>
                       </div>
                     )}
-                    {isPending && m.to && (
+                    {isPending && peerLabel && (
                       <ul className="oa-lib-steps" role="status">
                         <li className="now">
                           <i className="oa-lib-spin" />
-                          <span>Sending to {m.to}…</span>
+                          <span>Sending to {peerLabel}…</span>
                         </li>
                       </ul>
                     )}
@@ -2474,7 +2578,7 @@ function LibraryThreadAssistantInner({
                         </ul>
                       </>
                     )}
-                    {isPending && !m.to && !isLeadWorking && (
+                    {isPending && peerNames.length === 0 && !isLeadWorking && (
                       <div className="oa-lib-receipt" role="status">
                         {m.serverStatus === "queued" ? (
                           <>
@@ -2508,7 +2612,10 @@ function LibraryThreadAssistantInner({
                               m.text,
                               {
                                 ...m.extra,
-                                ...(m.to ? { to: { name: m.to } } : {}),
+                                ...(m.to ? { to: m.to } : {}),
+                                ...(m.targets?.length
+                                  ? { targets: m.targets }
+                                  : {}),
                               },
                               {
                                 retryKey: m.key,
@@ -2547,7 +2654,10 @@ function LibraryThreadAssistantInner({
                               m.text,
                               {
                                 ...m.extra,
-                                ...(m.to ? { to: { name: m.to } } : {}),
+                                ...(m.to ? { to: m.to } : {}),
+                                ...(m.targets?.length
+                                  ? { targets: m.targets }
+                                  : {}),
                               },
                               {
                                 retryKey: m.key,
@@ -2794,11 +2904,11 @@ function LibraryThreadAssistantInner({
                       mentionPool.length > 0
                     ) {
                       const t = e.currentTarget;
-                      const cut = atomicBackspace(
+                      const cut = libraryAtomicBackspace(
                         t.value,
                         t.selectionStart,
                         t.selectionEnd,
-                        mentionPool,
+                        composerRecipients.matchedSpans,
                       );
                       if (cut) t.setSelectionRange(cut.start, cut.end);
                     }
@@ -2809,7 +2919,11 @@ function LibraryThreadAssistantInner({
                   }}
                 />
                 {mentionPool.length > 0 && (
-                  <MentionMirror field={prompt} text={q} agents={mentionPool} />
+                  <LibraryMentionMirror
+                    field={prompt}
+                    text={q}
+                    pool={mentionPool}
+                  />
                 )}
               </div>
               <footer>

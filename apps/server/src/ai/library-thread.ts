@@ -59,8 +59,9 @@ import {
 } from "./library.js";
 import {
   extractLibraryMentionSites,
+  type ResolvedLibraryTarget,
+  resolveExplicitLibraryTargets,
   resolveLibraryMentions,
-  resolveRoleNamespaceForDirectTarget,
 } from "./library-mentions.js";
 import type { LibraryDraftBody } from "./library-preview.js";
 import {
@@ -598,7 +599,10 @@ export async function readLibraryThread(
   for (const p of missingRows) {
     bySeq.set(p.seq, p);
   }
-  const sentBySeq = new Map<number, { name: string; state: string }[]>();
+  const sentBySeq = new Map<
+    number,
+    { name: string; state: string; namespace?: string; error?: string }[]
+  >();
   for (const s of sent) {
     const list = sentBySeq.get(s.message_seq);
     const item = {
@@ -620,7 +624,37 @@ export async function readLibraryThread(
   const [out, liveSteps] = await Promise.all([
     Promise.all(
       parsed.map(async ({ row: r, meta }): Promise<LibraryThreadEntry> => {
-        const to = sentBySeq.get(r.seq);
+        const metaSent = meta.sentTo ?? [];
+        const ledgerTo = (sentBySeq.get(r.seq) ?? []).map((l) => {
+          if (l.state !== "pending") return l;
+          const uncertain = metaSent.find(
+            (m) =>
+              m.state === "uncertain" &&
+              m.name.toLowerCase() === l.name.toLowerCase(),
+          );
+          return uncertain
+            ? {
+                ...l,
+                state: "uncertain",
+                ...(uncertain.namespace
+                  ? { namespace: uncertain.namespace }
+                  : {}),
+                ...(uncertain.error ? { error: uncertain.error } : {}),
+              }
+            : l;
+        });
+        const metaExtraTo = metaSent.filter(
+          (m) =>
+            m.state === "failed" ||
+            (m.state === "uncertain" &&
+              !ledgerTo.some(
+                (l) => l.name.toLowerCase() === m.name.toLowerCase(),
+              )),
+        );
+        const to =
+          ledgerTo.length > 0 || metaExtraTo.length > 0
+            ? [...ledgerTo, ...metaExtraTo]
+            : undefined;
         const saveable = Boolean(meta.pageId && docs);
         const asked =
           typeof meta.replyTo === "number"
@@ -773,11 +807,23 @@ export async function runNext(
 /** Accepts a message: it is stored before anything else can fail. */
 export async function sendLibraryMessage(
   who: Who & { input: LibraryThreadSend },
-): Promise<{ id: string; status: "delivered" | "queued" | "sent" }> {
+): Promise<{
+  id: string;
+  status: "delivered" | "queued" | "sent";
+  sentTo?: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[];
+}> {
   const { env, user, input, exec } = who;
   requireEligible(env, user);
   const id = newId();
-  if (input.to) return sendToDirectTarget(who, id, input.to);
+  if (input.to) return sendToExplicitTargets(who, id, [input.to]);
+  if (input.targets?.length) {
+    return sendToExplicitTargets(who, id, input.targets, input.prompt);
+  }
   if (!input.retryEntryId && !input.format && input.prompt.length > 0) {
     const sites = extractLibraryMentionSites(input.prompt);
     if (sites.length > 0) {
@@ -811,6 +857,15 @@ export async function sendLibraryMessage(
     const source = await db.entryById(env, user.id, input.retryEntryId);
     if (!source || source.author !== "user")
       throw new ApiError("not_found", "That message is no longer available.");
+    if (
+      source.status === "sent" ||
+      (await db.hasSendsForSeq(env, user.id, source.seq))
+    ) {
+      throw new ApiError(
+        "bad_request",
+        "Retry peer agent messages directly instead of resending to @Assistant.",
+      );
+    }
     const sourcePics =
       (await libraryPicturesOf(env, user.id, [source.id])).get(source.id) ?? [];
     const prompt = input.prompt.length > 0 ? input.prompt : source.body;
@@ -893,29 +948,59 @@ export async function sendLibraryMessage(
   return { id, status: claimed === seq ? "delivered" : "queued" };
 }
 
-async function sendToDirectTarget(
+function describeBusSendError(name: string, code: string | undefined): string {
+  if (code === "mailbox_full") return `@${name}'s inbox is full right now.`;
+  if (code === "rate_limited") return "Too many agent messages right now.";
+  return `@${name} couldn't be reached right now.`;
+}
+
+async function sendToExplicitTargets(
   who: Who & { input: LibraryThreadSend },
   id: string,
-  to: NonNullable<LibraryThreadSend["to"]>,
-): Promise<{ id: string; status: "sent" }> {
+  requested: readonly NonNullable<LibraryThreadSend["to"]>[],
+  promptForUnknownCheck?: string,
+): Promise<{
+  id: string;
+  status: "sent";
+  sentTo: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[];
+}> {
   const { env, user } = who;
   if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user)) {
-    throw new ApiError("conflict", `@${to.name} can't be reached right now.`);
+    throw new ApiError(
+      "conflict",
+      requested.length === 1
+        ? `@${requested[0].name} can't be reached right now.`
+        : "Agent messaging isn't available here right now.",
+    );
   }
-  const resolved = to.namespace
-    ? to
-    : resolveRoleNamespaceForDirectTarget(
-        to,
-        await busView(env, user.id, { away: false, roles: true }),
-      );
-  return sendToAgents(who, id, [resolved]);
+  const view = await busView(env, user.id, { away: true, roles: true });
+  const targets = resolveExplicitLibraryTargets(
+    requested,
+    view,
+    promptForUnknownCheck,
+  );
+  return sendToAgents(who, id, targets);
 }
 
 async function sendToAgents(
   { env, user, input }: Who & { input: LibraryThreadSend },
   id: string,
-  targets: readonly { name: string; namespace?: string }[],
-): Promise<{ id: string; status: "sent" }> {
+  targets: readonly ResolvedLibraryTarget[],
+): Promise<{
+  id: string;
+  status: "sent";
+  sentTo: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[];
+}> {
   const unavailable = new ApiError(
     "conflict",
     targets.length === 1
@@ -931,11 +1016,19 @@ async function sendToAgents(
     body: input.prompt,
     status: "sent",
   });
-  let sentCount = 0;
+  let deliveredCount = 0;
+  let uncertainCount = 0;
   let lastError: string | undefined;
-  try {
-    const stub = assistant(env, user.id);
-    for (const target of targets) {
+  const outcomes: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[] = [];
+
+  const stub = assistant(env, user.id);
+  for (const target of targets) {
+    try {
       const result = await stub.sendBusMessage(
         user.id,
         {
@@ -946,13 +1039,51 @@ async function sendToAgents(
         undefined,
         { messageSeq: seq },
       );
-      if (result?.ok) sentCount += 1;
-      else if (result && !result.ok) lastError = result.error;
+      if (result?.ok) {
+        deliveredCount += 1;
+        outcomes.push({
+          name: result.to,
+          state: result.state,
+          namespace: target.namespace,
+        });
+      } else if (result && "uncertain" in result && result.uncertain) {
+        uncertainCount += 1;
+        outcomes.push({
+          name: target.name,
+          state: "uncertain",
+          namespace: target.namespace,
+          error: `Couldn't confirm delivery to @${target.name}.`,
+        });
+      } else {
+        const code = result && !result.ok ? result.error : undefined;
+        lastError = code ?? lastError;
+        outcomes.push({
+          name: target.name,
+          state: "failed",
+          namespace: target.namespace,
+          error: describeBusSendError(target.name, code),
+        });
+      }
+    } catch (err) {
+      // RPC threw before a confirmed refusal: delivery state is uncertain,
+      // so never abort remaining targets and never drop the persisted entry.
+      logWarn(
+        "library_thread_agent_send_uncertain",
+        err instanceof Error ? err.name : "unknown",
+      );
+      uncertainCount += 1;
+      outcomes.push({
+        name: target.name,
+        state: "uncertain",
+        namespace: target.namespace,
+        error: `Couldn't confirm delivery to @${target.name}.`,
+      });
     }
-  } finally {
-    if (sentCount === 0) await db.dropEntry(env, user.id, id);
   }
-  if (sentCount === 0) {
+
+  // Only drop the entry when EVERY target had a confirmed pre-delivery refusal.
+  if (deliveredCount === 0 && uncertainCount === 0) {
+    await db.dropEntry(env, user.id, id);
     if (lastError === "mailbox_full") {
       throw new ApiError(
         "conflict",
@@ -969,7 +1100,21 @@ async function sendToAgents(
     }
     throw unavailable;
   }
-  return { id, status: "sent" };
+
+  const extraOutcomes = outcomes.filter(
+    (o) => o.state === "failed" || o.state === "uncertain",
+  );
+  if (extraOutcomes.length > 0) {
+    await db
+      .setMeta(env, user.id, seq, { sentTo: extraOutcomes })
+      .catch((err) =>
+        logWarn(
+          "library_thread_agent_meta_save_failed",
+          err instanceof Error ? err.name : "unknown",
+        ),
+      );
+  }
+  return { id, status: "sent", sentTo: outcomes };
 }
 
 export async function stopLibraryTurn({ env, user }: Who) {
