@@ -13,7 +13,6 @@ import {
   LIVE_ASK_SEEN_MAX,
   MENTIONS_MAX,
   MentionCandidatesBodySchema,
-  MOBILE_NATIVE_ACTIONS_FLAG,
   MOBILE_NATIVE_COMMENTS_FLAG,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
@@ -145,7 +144,7 @@ async function mobileKey(c: Context<AppEnv>) {
   if (!c.var.user || !interactiveSession(c))
     throw new ApiError("not_found", "Not found");
   const flags = await runtimeFlags(c.env, c.var.user, execCtx(c));
-  if (!flags[MOBILE_NATIVE_ACTIONS_FLAG] || !flags[MOBILE_NATIVE_COMMENTS_FLAG])
+  if (!flags[MOBILE_NATIVE_COMMENTS_FLAG])
     throw new ApiError("not_found", "Not found");
   if (!z.uuid().safeParse(id).success)
     throw new ApiError("bad_request", "Invalid request ID");

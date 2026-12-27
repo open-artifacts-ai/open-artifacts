@@ -6,13 +6,10 @@ import {
   type LivePresentationState,
   newId,
 } from "@oa/shared";
-import type { FlagUser } from "../flags/index.js";
-import type { LivePresentFlagMeta, SocketMeta } from "./viewer-presence.js";
+import type { SocketMeta } from "./viewer-presence.js";
 
-/** Internal upgrade header set by routes when `slides.live_present` is on for this caller (#5256). */
+/** Internal upgrade header set by routes on non-embed native Slides `/events` sockets (#5256). */
 export const EVENTS_LIVE_PRESENT_HEADER = "X-OA-Live-Present";
-/** Internal upgrade header carrying minimal flag-evaluation context (no email local-part PII). */
-export const EVENTS_LIVE_PRESENT_USER_HEADER = "X-OA-Live-Present-User";
 /** Hibernation tag placed on `/events` sockets eligible for `live_presentation` frames. */
 export const EVENTS_LIVE_PRESENT_TAG = "~ev:lp";
 /** KV key holding persisted live presentation state (survives DO hibernation). */
@@ -24,47 +21,11 @@ const LIVE_PRESENT_VC_DIRTY_KEY = "lp:vcDirty";
 /** Coalescing window for viewerCount-only broadcasts during connect/disconnect bursts. */
 export const LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS = 1_000;
 
-const VALID_ROLES = new Set(["owner", "admin", "member", "guest"]);
-
-/** Parses the trusted internal `X-OA-Live-Present-User` header (never stores full email). */
-export function parseLivePresentFlagMeta(
-  raw: string | null,
-): LivePresentFlagMeta | null {
-  if (!raw || raw.length > 512) return null;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (typeof parsed !== "object" || parsed === null) return null;
-    const { id, role, emailDomain } = parsed as Record<string, unknown>;
-    if (typeof id !== "string" || !id || id.length > 128) return null;
-    if (typeof role !== "string" || !VALID_ROLES.has(role)) return null;
-    if (typeof emailDomain !== "string" || emailDomain.length > 253)
-      return null;
-    return {
-      id,
-      role: role as LivePresentFlagMeta["role"],
-      emailDomain: emailDomain.toLowerCase(),
-    };
-  } catch {
-    return null;
-  }
-}
-
-/** Converts minimal flag-evaluation metadata into `FlagUser` without personal email local-parts. */
-function toFlagUser(meta: LivePresentFlagMeta): FlagUser {
-  return {
-    id: meta.id,
-    role: meta.role,
-    email: meta.emailDomain ? `@${meta.emailDomain}` : "",
-  };
-}
-
 /** Durable state stored inside ArtifactRuntime KV (`viewerCount` is always computed live). */
 export interface StoredLivePresentation {
   sessionId: string;
   presenterUserId: string;
   presenterName: string;
-  presenterRole?: LivePresentFlagMeta["role"];
-  presenterEmailDomain?: string;
   version: number;
   index: number;
   step: number;
@@ -76,8 +37,6 @@ export interface StoredLivePresentation {
 export interface LivePresenter {
   userId: string;
   name: string;
-  role?: LivePresentFlagMeta["role"];
-  emailDomain?: string;
 }
 
 export type LivePresentationActionResult =
@@ -88,16 +47,6 @@ export interface LivePresentationDeps {
   ctx: DurableObjectState;
   now: () => number;
   armAt: (due: number) => Promise<void>;
-  /** Revalidates `slides.live_present` for the given flag user context (fail closed). */
-  isEnabled: (user?: FlagUser) => Promise<boolean>;
-}
-
-function presenterFlagUserOf(stored: StoredLivePresentation): FlagUser {
-  return toFlagUser({
-    id: stored.presenterUserId,
-    role: stored.presenterRole ?? "member",
-    emailDomain: stored.presenterEmailDomain ?? "",
-  });
 }
 
 function toWireState(
@@ -135,11 +84,8 @@ function encodeFrame(presentation: LivePresentationState): string {
  * - Persists active session state in `ctx.storage.kv` so it survives DO hibernation.
  * - Counts and broadcasts ONLY to admitted live-presentation `/events` sockets
  *   (`EVENTS_LIVE_PRESENT_TAG` AND `meta.lp === true`, set strictly after async
- *   revocation checks pass) so revoked/unadmitted or flag-off sockets never leak
- *   or skew `viewerCount`.
- * - Revalidates `slides.live_present` with the relevant user context (`meta.lpUser`
- *   on connect, presenter flag user on disconnect/alarm) so user-targeted rollouts
- *   work and disabling the flag suppresses broadcasts and storage mutations.
+ *   revocation checks pass) so revoked/unadmitted sockets never leak or skew
+ *   `viewerCount`.
  * - Re-arms the idle expiry deadline whenever serving or updating an active session.
  * - Projects `presenterUserId` only to named viewers (`meta.named === true`) and
  *   authenticated presenter responses, omitting it for anonymous/public viewers.
@@ -159,14 +105,6 @@ export class LivePresentationRoom {
 
   private stored(): StoredLivePresentation | null {
     return this.kv.get<StoredLivePresentation>(LIVE_PRESENT_STATE_KEY) ?? null;
-  }
-
-  private async checkEnabled(user?: FlagUser): Promise<boolean> {
-    try {
-      return (await this.deps.isEnabled(user)) === true;
-    } catch {
-      return false;
-    }
   }
 
   private metaOf(ws: WebSocket): SocketMeta | null {
@@ -216,31 +154,6 @@ export class LivePresentationRoom {
       if (meta.lpVc !== count) return true;
     }
     return false;
-  }
-
-  /** Revalidates each admitted viewer socket and detaches any whose flag turned off. */
-  private async revalidateAdmittedSockets(
-    exclude?: WebSocket | ReadonlySet<WebSocket>,
-  ): Promise<void> {
-    const excluded =
-      exclude instanceof Set ? exclude : exclude ? new Set([exclude]) : null;
-    const cache = new Map<string, boolean>();
-    for (const ws of this.deps.ctx.getWebSockets(EVENTS_LIVE_PRESENT_TAG)) {
-      if (excluded?.has(ws)) continue;
-      if (ws.readyState !== WebSocket.OPEN) continue;
-      const meta = this.metaOf(ws);
-      if (meta?.lp !== true) continue;
-      const flagUser = meta.lpUser ? toFlagUser(meta.lpUser) : undefined;
-      const key = flagUser
-        ? `${flagUser.id}\0${flagUser.role}\0${flagUser.email}`
-        : "";
-      let allowed = cache.get(key);
-      if (allowed === undefined) {
-        allowed = await this.checkEnabled(flagUser);
-        cache.set(key, allowed);
-      }
-      if (!allowed) this.detach(ws);
-    }
   }
 
   /** Computes the live count of admitted live-presentation `/events` sockets. */
@@ -382,8 +295,8 @@ export class LivePresentationRoom {
 
   /**
    * Handles `start`, `sync`, `heartbeat`, and `end` from an authorized editor.
-   * Caller (`page-reads/live-presentation.ts`) enforces `slides.live_present`
-   * with `allowStale: false`, `can.edit`, and Slides format check first.
+   * Caller (`page-reads/live-presentation.ts`) enforces `can.edit` and the
+   * Slides format check first.
    */
   async handleAction(
     action: LivePresentationAction,
@@ -395,10 +308,6 @@ export class LivePresentationRoom {
       Array.from(presenter.name.trim())
         .slice(0, LIVE_PRESENTATION_LIMITS.maxPresenterNameChars)
         .join("") || "Presenter";
-    const presenterMeta = {
-      presenterRole: presenter.role ?? "member",
-      presenterEmailDomain: (presenter.emailDomain ?? "").toLowerCase(),
-    };
 
     if (action.action === "end") {
       if (!current) return { ok: true, presentation: null };
@@ -432,53 +341,9 @@ export class LivePresentationRoom {
             "Another presenter controls this session. Reload or force end to stop it.",
         };
       }
-      await this.revalidateAdmittedSockets();
-      const latest = this.readActive(this.deps.now());
-      if (!latest) return { ok: true, presentation: null };
-      if (
-        action.sessionId !== undefined &&
-        action.sessionId !== latest.sessionId
-      ) {
-        return {
-          ok: false,
-          code: "conflict",
-          message:
-            "Live presentation session changed. Reload before ending it.",
-        };
-      }
-      if (
-        action.expectedVersion !== undefined &&
-        action.expectedVersion !== latest.version
-      ) {
-        return {
-          ok: false,
-          code: "conflict",
-          message:
-            "Live presentation state is out of date. Reload before ending it.",
-        };
-      }
-      if (!action.force && latest.presenterUserId !== presenter.userId) {
-        return {
-          ok: false,
-          code: "conflict",
-          message:
-            "Another presenter controls this session. Reload or force end to stop it.",
-        };
-      }
-      if (
-        latest.sessionId !== current.sessionId ||
-        latest.version !== current.version ||
-        latest.presenterUserId !== current.presenterUserId
-      ) {
-        return {
-          ok: false,
-          code: "conflict",
-          message: "Live presentation state changed. Reload before ending it.",
-        };
-      }
       return {
         ok: true,
-        presentation: this.endStored(latest, this.deps.now()),
+        presentation: this.endStored(current, now),
       };
     }
 
@@ -490,7 +355,6 @@ export class LivePresentationRoom {
             sessionId: current.sessionId,
             presenterUserId: presenter.userId,
             presenterName,
-            ...presenterMeta,
             version: current.version + 1,
             index: action.index,
             step: action.step,
@@ -502,7 +366,6 @@ export class LivePresentationRoom {
             sessionId: newId(),
             presenterUserId: presenter.userId,
             presenterName,
-            ...presenterMeta,
             version: 1,
             index: action.index,
             step: action.step,
@@ -512,7 +375,6 @@ export class LivePresentationRoom {
           };
       this.kv.put(LIVE_PRESENT_STATE_KEY, next);
       await this.deps.armAt(now + LIVE_PRESENTATION_IDLE_MS);
-      await this.revalidateAdmittedSockets();
       const latest = this.stored();
       if (
         !latest ||
@@ -569,48 +431,12 @@ export class LivePresentationRoom {
     }
 
     if (action.action === "heartbeat") {
-      await this.revalidateAdmittedSockets();
-      const latest = this.readActive(this.deps.now());
-      if (!latest) {
-        return {
-          ok: false,
-          code: "conflict",
-          message:
-            "No active live presentation session. Start a session first.",
-        };
-      }
-      if (latest.sessionId !== action.sessionId) {
-        return {
-          ok: false,
-          code: "conflict",
-          message:
-            "Live presentation session changed. Reload or start presenting again.",
-        };
-      }
-      if (latest.version !== action.expectedVersion) {
-        return {
-          ok: false,
-          code: "conflict",
-          message:
-            "Live presentation state is out of date. Sync and try again.",
-        };
-      }
-      if (latest.presenterUserId !== presenter.userId) {
-        return {
-          ok: false,
-          code: "conflict",
-          message:
-            "Another presenter controls this session. Start presenting to take over.",
-        };
-      }
-      const updatedAt = this.deps.now();
       const next: StoredLivePresentation = {
-        ...latest,
-        ...presenterMeta,
-        updatedAt,
+        ...current,
+        updatedAt: now,
       };
       this.kv.put(LIVE_PRESENT_STATE_KEY, next);
-      await this.deps.armAt(updatedAt + LIVE_PRESENTATION_IDLE_MS);
+      await this.deps.armAt(now + LIVE_PRESENTATION_IDLE_MS);
       return {
         ok: true,
         presentation: toWireState(next, true, this.viewerCount(), true),
@@ -621,7 +447,6 @@ export class LivePresentationRoom {
       sessionId: current.sessionId,
       presenterUserId: presenter.userId,
       presenterName,
-      ...presenterMeta,
       version: current.version + 1,
       index: action.index,
       step: action.step,
@@ -631,7 +456,6 @@ export class LivePresentationRoom {
     };
     this.kv.put(LIVE_PRESENT_STATE_KEY, next);
     await this.deps.armAt(now + LIVE_PRESENTATION_IDLE_MS);
-    await this.revalidateAdmittedSockets();
     const latest = this.stored();
     if (
       !latest ||
@@ -654,36 +478,15 @@ export class LivePresentationRoom {
   }
 
   /**
-   * Sends the active snapshot to a newly admitted `/events` socket (only when
-   * both the viewer AND active presenter are flag-enabled), re-arms the idle
-   * expiry alarm if needed, and coalesces `viewerCount` updates to other
-   * admitted sockets after revalidating their eligibility.
+   * Sends the active snapshot to a newly admitted `/events` socket, re-arms the
+   * idle expiry alarm if needed, and coalesces `viewerCount` updates to other
+   * admitted sockets.
    */
   async onConnect(ws: WebSocket): Promise<void> {
-    const lpUser = this.metaOf(ws)?.lpUser;
-    const flagUser = lpUser ? toFlagUser(lpUser) : undefined;
-    if (!(await this.checkEnabled(flagUser))) return;
     if (!this.admit(ws)) return;
-    const initial = this.stored();
-    if (!initial) return;
-    // Never serve an active snapshot whose presenter is flag-disabled (it cannot auto-expire).
-    if (!(await this.checkEnabled(presenterFlagUserOf(initial)))) {
-      this.detach(ws);
-      return;
-    }
-    await this.revalidateAdmittedSockets(ws);
     const now = this.deps.now();
     const active = this.readActive(now, ws);
     if (!active) return;
-    if (
-      active.sessionId !== initial.sessionId ||
-      active.presenterUserId !== initial.presenterUserId
-    ) {
-      if (!(await this.checkEnabled(presenterFlagUserOf(active)))) {
-        this.detach(ws);
-        return;
-      }
-    }
     // Re-arm expiry in case an earlier alarm was dropped, then confirm the socket
     // is still open and admitted before sending the snapshot.
     await this.deps.armAt(active.updatedAt + LIVE_PRESENTATION_IDLE_MS);
@@ -723,10 +526,6 @@ export class LivePresentationRoom {
     } else {
       for (const ws of closed) this.detach(ws);
     }
-    const s = this.stored();
-    if (!s) return;
-    if (!(await this.checkEnabled(presenterFlagUserOf(s)))) return;
-    await this.revalidateAdmittedSockets(closed);
     const now = this.deps.now();
     const active = this.readActive(now, closed);
     if (!active) return;
@@ -737,87 +536,27 @@ export class LivePresentationRoom {
 
   /** Handles the DO's multiplexed alarm; returns next due time or Infinity. */
   async onAlarm(now: number): Promise<number> {
-    const checked = new Map<string, boolean>();
-    const isSessionEnabled = async (
-      s: StoredLivePresentation,
-    ): Promise<boolean> => {
-      const key = `${s.presenterUserId}\0${s.presenterRole ?? "member"}\0${s.presenterEmailDomain ?? ""}`;
-      const known = checked.get(key);
-      if (known !== undefined) return known;
-      const enabled = await this.checkEnabled(presenterFlagUserOf(s));
-      checked.set(key, enabled);
-      return enabled;
-    };
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const initial = this.stored();
-      if (!initial) return Number.POSITIVE_INFINITY;
-      const enabled = await isSessionEnabled(initial);
-      const s = this.stored();
-      if (!s) return Number.POSITIVE_INFINITY;
-      // Re-evaluate if another presenter started or took over while checkEnabled awaited.
-      if (
-        s.sessionId !== initial.sessionId ||
-        s.presenterUserId !== initial.presenterUserId ||
-        s.presenterRole !== initial.presenterRole ||
-        s.presenterEmailDomain !== initial.presenterEmailDomain
-      ) {
-        continue;
-      }
-      const expiresAt = s.updatedAt + LIVE_PRESENTATION_IDLE_MS;
-      if (now >= expiresAt) {
-        if (enabled) {
-          await this.revalidateAdmittedSockets();
-          const latest = this.stored();
-          if (
-            !latest ||
-            latest.sessionId !== s.sessionId ||
-            latest.updatedAt !== s.updatedAt
-          ) {
-            continue;
-          }
-          this.endStored(latest, now);
+    const s = this.stored();
+    if (!s) return Number.POSITIVE_INFINITY;
+    const expiresAt = s.updatedAt + LIVE_PRESENTATION_IDLE_MS;
+    if (now >= expiresAt) {
+      this.endStored(s, now);
+      return Number.POSITIVE_INFINITY;
+    }
+    if (this.kv.get<boolean>(LIVE_PRESENT_VC_DIRTY_KEY)) {
+      const sentAt = this.kv.get<number>(LIVE_PRESENT_VC_SENT_AT_KEY) ?? 0;
+      const flushAt = sentAt + LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
+      if (now >= flushAt) {
+        const count = this.viewerCount();
+        if (this.hasStaleViewerCount(count)) {
+          this.broadcast(s, true, count, now, undefined, true, true);
         } else {
-          // Presenter flag is disabled: quietly delete expired KV with zero broadcast.
-          this.kv.delete(LIVE_PRESENT_STATE_KEY);
-          this.clearViewerCountMeta();
+          this.kv.delete(LIVE_PRESENT_VC_DIRTY_KEY);
         }
-        return Number.POSITIVE_INFINITY;
-      }
-      if (!enabled) {
-        // Keep the expiry alarm armed so expired KV state never persists indefinitely.
         return expiresAt;
       }
-      if (this.kv.get<boolean>(LIVE_PRESENT_VC_DIRTY_KEY)) {
-        const sentAt = this.kv.get<number>(LIVE_PRESENT_VC_SENT_AT_KEY) ?? 0;
-        const flushAt = sentAt + LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
-        if (now >= flushAt) {
-          await this.revalidateAdmittedSockets();
-          const latest = this.stored();
-          if (!latest) return Number.POSITIVE_INFINITY;
-          if (
-            latest.sessionId !== s.sessionId ||
-            latest.presenterUserId !== s.presenterUserId
-          ) {
-            continue;
-          }
-          const latestExpiresAt = latest.updatedAt + LIVE_PRESENTATION_IDLE_MS;
-          if (now >= latestExpiresAt) {
-            this.endStored(latest, now);
-            return Number.POSITIVE_INFINITY;
-          }
-          const count = this.viewerCount();
-          if (this.hasStaleViewerCount(count)) {
-            this.broadcast(latest, true, count, now, undefined, true, true);
-          } else {
-            this.kv.delete(LIVE_PRESENT_VC_DIRTY_KEY);
-          }
-          return latestExpiresAt;
-        }
-        return Math.min(expiresAt, flushAt);
-      }
-      return expiresAt;
+      return Math.min(expiresAt, flushAt);
     }
-    return this.nextAlarmAt();
+    return expiresAt;
   }
 }

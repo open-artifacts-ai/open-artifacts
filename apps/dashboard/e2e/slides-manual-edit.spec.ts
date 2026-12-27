@@ -105,7 +105,7 @@ async function wireSlidesMock(
     persistAcrossReload?: boolean;
     /** #4232 Slice 3: serve comment threads (and take posts / status changes) in-page. */
     threads?: unknown[];
-    access?: "owner" | "commenter";
+    access?: "owner" | "commenter" | "viewer";
   },
 ) {
   const initialHtml = opts.html ?? SAMPLE_DECK_HTML;
@@ -188,7 +188,8 @@ async function wireSlidesMock(
         }
       };
       const commentThreads = threads as Array<Record<string, unknown>> | null;
-      const canEdit = access !== "commenter";
+      const canEdit = access === "owner";
+      const canComment = access !== "viewer";
       let meId = "u1";
       const realFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
@@ -226,7 +227,11 @@ async function wireSlidesMock(
               format: "slides",
               currentVersion,
               comments: true,
-              ...(canEdit ? {} : { access: "viewer", shareRole: "commenter" }),
+              ...(canEdit
+                ? {}
+                : access === "viewer"
+                  ? { access: "viewer" }
+                  : { access: "viewer", shareRole: "commenter" }),
               can: {
                 edit: canEdit,
                 delete: canEdit,
@@ -234,7 +239,7 @@ async function wireSlidesMock(
                 setVisibility: canEdit,
                 transfer: canEdit,
                 move: canEdit,
-                comment: true,
+                comment: canComment,
                 dataWrite: canEdit,
               },
             }),
@@ -454,6 +459,7 @@ async function openDeck(page: Page, hosted: boolean, count: number) {
   );
   await wireSlidesMock(page, {
     manualEdit: false,
+    access: "viewer",
     manifest: {
       ...SAMPLE_MANIFEST,
       slides: [...SAMPLE_MANIFEST.slides, ...extra],
@@ -547,8 +553,9 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     await wireSlidesMock(page, { manualEdit: false });
     await page.goto(`/a/${DECK_ID}`);
 
+    await expect(page.getByRole("button", { name: "Go live" })).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Read slide text" }),
+      page.getByRole("button", { name: "Present", exact: true }),
     ).toBeVisible();
     await expect(page.locator("[data-doc-mode]")).toHaveCount(0);
     await expect(page.locator("[data-slides-filmstrip]")).toHaveCount(0);
@@ -560,6 +567,7 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
 
   test("flag ON at 1280px: mode pill, filmstrip, notes drawer, clean Reading Mode with zero blank gap and zero overflow", async ({
     page,
+    context,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await wireSlidesMock(page, { manualEdit: true, theme: "light" });
@@ -639,23 +647,50 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     );
     expect(overflow1280).toBeLessThanOrEqual(0);
 
-    // Enter Reading Mode: hide edit dock & filmstrip, and verify NO blank gap above slide text!
-    await page.getByRole("button", { name: "Read slide text" }).click();
-    const reader = page.locator("section.oa-slide-reader");
-    await expect(reader).toBeVisible();
-    await expect(page.locator("[data-slides-floating-bar]")).toHaveCount(0);
-    await expect(page.locator("[data-slides-filmstrip]")).toHaveCount(0);
+    // Enter Reading Mode on an isolated commenter page (which exposes Read slide
+    // text alongside the filmstrip & bottom dock): assert both controls exist
+    // first, then confirm they hide in Reading Mode with NO blank gap above text.
+    const commenterPage = await context.newPage();
+    try {
+      await commenterPage.setViewportSize({ width: 1280, height: 800 });
+      await wireSlidesMock(commenterPage, {
+        manualEdit: true,
+        theme: "light",
+        access: "commenter",
+      });
+      await commenterPage.goto(`/a/${DECK_ID}`);
+      await expect(
+        commenterPage.locator("[data-slides-filmstrip]"),
+      ).toBeVisible();
+      await expect(
+        commenterPage.locator("[data-slides-floating-bar]"),
+      ).toBeVisible();
 
-    const stageCol = page.locator(".oa-slides-stage-col");
-    await expect(stageCol).toBeVisible();
-    const stageColBox = await stageCol.boundingBox();
-    const readerBox = await reader.boundingBox();
-    expect(stageColBox).not.toBeNull();
-    expect(readerBox).not.toBeNull();
-    // Reader starts cleanly right at the top of the stage column (no blank gap!).
-    expect(
-      Math.abs((readerBox?.y ?? 999) - (stageColBox?.y ?? 0)),
-    ).toBeLessThan(4);
+      await commenterPage
+        .getByRole("button", { name: "Read slide text" })
+        .click();
+      const reader = commenterPage.locator("section.oa-slide-reader");
+      await expect(reader).toBeVisible();
+      await expect(
+        commenterPage.locator("[data-slides-floating-bar]"),
+      ).toHaveCount(0);
+      await expect(
+        commenterPage.locator("[data-slides-filmstrip]"),
+      ).toHaveCount(0);
+
+      const stageCol = commenterPage.locator(".oa-slides-stage-col");
+      await expect(stageCol).toBeVisible();
+      const stageColBox = await stageCol.boundingBox();
+      const readerBox = await reader.boundingBox();
+      expect(stageColBox).not.toBeNull();
+      expect(readerBox).not.toBeNull();
+      // Reader starts cleanly right at the top of the stage column (no blank gap!).
+      expect(
+        Math.abs((readerBox?.y ?? 999) - (stageColBox?.y ?? 0)),
+      ).toBeLessThan(4);
+    } finally {
+      await commenterPage.close();
+    }
   });
 
   for (const theme of ["light", "dark"] as const) {
@@ -668,14 +703,14 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
 
       const dock = page.locator("[data-slides-bottom-dock]");
       const controls = page.locator("nav.oa-slide-controls");
-      const readBtn = page.getByRole("button", { name: "Read slide text" });
+      const liveBtn = page.getByRole("button", { name: "Go live" });
       const prevBtn = page.getByRole("button", { name: "Previous" });
       const nextBtn = page.getByRole("button", { name: "Next" });
       const presentBtn = page.getByRole("button", { name: "Present" });
 
       await expect(dock).toBeVisible();
       await expect(controls).toBeVisible();
-      await expect(readBtn).toBeVisible();
+      await expect(liveBtn).toBeVisible();
       await expect(prevBtn).toBeVisible();
       await expect(nextBtn).toBeVisible();
       await expect(presentBtn).toBeVisible();

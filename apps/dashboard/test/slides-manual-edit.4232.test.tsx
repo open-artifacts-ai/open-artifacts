@@ -12,6 +12,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -87,7 +88,6 @@ const SAMPLE_MANIFEST: SlidesManifest = {
 };
 
 function setupSlidesMock(opts: {
-  livePresent?: boolean;
   manualEdit?: boolean;
   access?: "owner" | "editor" | "commenter" | "viewer";
   role?: "owner" | "admin" | "member" | "guest";
@@ -165,7 +165,6 @@ function setupSlidesMock(opts: {
         user: { ...fixtures.me.user, role },
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "slides.live_present": opts.livePresent ?? false,
           [SLIDES_MANUAL_EDIT_FLAG]: manualEdit,
         },
       }),
@@ -1147,7 +1146,9 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     );
     await waitFor(() =>
       expect(
-        within(presenterMount.container).getByText("SPEAKER NOTES"),
+        within(presenterMount.container).getByText(
+          "Speaker notes (editor only)",
+        ),
       ).toBeVisible(),
     );
     act(() => {
@@ -1343,9 +1344,9 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     });
     mount(`/a/${SLIDE_DECK_ID}/v/1`);
 
-    const readBtn = await screen.findByRole(
+    await screen.findByRole(
       "button",
-      { name: "Read slide text" },
+      { name: "Go live" },
       { timeout: FIRST_LOAD_MS },
     );
     // No edit chrome on historical /v/1
@@ -1355,7 +1356,20 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     expect(mock.requestedVersions.html).toEqual([]);
     expect(mock.requestedVersions.notes).toEqual([]);
 
-    // Reading Mode MUST show v1's manifest, NEVER v2's!
+    // Viewer Reading Mode MUST show v1's manifest, NEVER v2's!
+    cleanup();
+    setupSlidesMock({
+      access: "viewer",
+      currentVersion: 2,
+      initialManifest: v2Manifest,
+      manifestsByVersion: { 1: v1Manifest, 2: v2Manifest },
+    });
+    mount(`/a/${SLIDE_DECK_ID}/v/1`);
+    const readBtn = await screen.findByRole(
+      "button",
+      { name: "Read slide text" },
+      { timeout: FIRST_LOAD_MS },
+    );
     fireEvent.click(readBtn);
     expect(await screen.findByText("Historical V1 Slide")).toBeVisible();
     expect(screen.getByText("V1 historical slide copy")).toBeVisible();
@@ -1705,10 +1719,10 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
 
     const scoped = within(presenterMount.container);
     await waitFor(() =>
-      expect(scoped.getByText("SPEAKER NOTES")).toBeVisible(),
+      expect(scoped.getByText("Speaker notes (editor only)")).toBeVisible(),
     );
 
-    expect(scoped.queryByText("End of deck")).not.toBeInTheDocument();
+    expect(scoped.queryByText("End of presentation")).not.toBeInTheDocument();
     // Audience connects at v1 (3 slides)
     act(() => {
       audience.send({
@@ -1720,16 +1734,12 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     });
 
     expect(await scoped.findByText("V1 presenter note")).toBeVisible();
-    expect(scoped.getByText("1 / 3")).toBeVisible();
+    expect(scoped.getByText(/Slide 1 \/ 3/)).toBeVisible();
     const curPreview = scoped.getByTitle(
       "Current slide preview",
     ) as HTMLIFrameElement;
-    const nextPreview = scoped.getByTitle(
-      "Next slide preview",
-    ) as HTMLIFrameElement;
     await waitFor(() => {
       expect(curPreview.src).toContain("/v1/__view");
-      expect(nextPreview.src).toContain("/v1/__view");
     });
 
     // Audience autosaves v1 -> v2 (4 slides) and broadcasts version bump + new state!
@@ -1749,21 +1759,13 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       const latestCur = scoped.getByTitle(
         "Current slide preview",
       ) as HTMLIFrameElement;
-      const latestNext = scoped.getByTitle(
-        "Next slide preview",
-      ) as HTMLIFrameElement;
       expect(latestCur.src).toContain("/v2/__view");
-      expect(latestNext.src).toContain("/v2/__view");
     });
     expect(await scoped.findByText("Version 2 New Slide")).toBeVisible();
-    expect(scoped.getByText("3 / 4")).toBeVisible();
+    expect(scoped.getByText(/Slide 3 \/ 4/)).toBeVisible();
     expect(
       scoped.queryByText(/slide information does not match its player/i),
     ).toBeNull();
-    expect(scoped.getByRole("link", { name: "Open deck" })).toHaveAttribute(
-      "href",
-      expect.stringContaining("/v/2"),
-    );
 
     // Navigate back to slide 0 on v2 and confirm v2's speaker note loaded cleanly
     act(() => {
@@ -2016,19 +2018,13 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     const curPreview = (await scoped.findByTitle(
       "Current slide preview",
     )) as HTMLIFrameElement;
-    const nextPreview = (await scoped.findByTitle(
-      "Next slide preview",
-    )) as HTMLIFrameElement;
     await waitFor(() => {
       expect(curPreview.src).toContain("/v2/__view");
-      expect(nextPreview.src).toContain("/v2/__view");
     });
 
     const { frameLoad } = await import("../src/viewer/frame");
     const curNonceBefore = frameLoad(curPreview)?.nonce;
-    const nextNonceBefore = frameLoad(nextPreview)?.nonce;
     expect(curNonceBefore).toBeTruthy();
-    expect(nextNonceBefore).toBeTruthy();
 
     const manifestV2Before = mock.requestedVersions.manifest.filter(
       (v) => v === 2,
@@ -2065,7 +2061,6 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       mock.requestedVersions.contentUrl.filter((v) => v === 2).length,
     ).toBe(contentUrlV2Before);
     expect(frameLoad(curPreview)?.nonce).toBe(curNonceBefore);
-    expect(frameLoad(nextPreview)?.nonce).toBe(nextNonceBefore);
 
     audience.close();
     presenterMount.unmount();
@@ -2208,24 +2203,16 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     const curPreview1 = (await scoped.findByTitle(
       "Current slide preview",
     )) as HTMLIFrameElement;
-    const nextPreview1 = (await scoped.findByTitle(
-      "Next slide preview",
-    )) as HTMLIFrameElement;
     await waitFor(() => {
       expect(curPreview1.src).toContain("/v2/__view?sig=");
-      expect(nextPreview1.src).toContain("/v2/__view?sig=");
     });
     const signedUrlAfterSave1 = stripHash(curPreview1.src);
     expect(signedUrlAfterSave1).not.toContain("rev=");
-    expect(stripHash(nextPreview1.src)).toBe(signedUrlAfterSave1);
 
     const { frameLoad } = await import("../src/viewer/frame");
     const curLoad1 = frameLoad(curPreview1);
-    const nextLoad1 = frameLoad(nextPreview1);
     const curNonceAfterSave1 = curLoad1?.nonce;
-    const nextNonceAfterSave1 = nextLoad1?.nonce;
     expect(curNonceAfterSave1).toBeTruthy();
-    expect(nextNonceAfterSave1).toBeTruthy();
     // Freeze the signed URL in useContentUrl via PreviewFrame's onReady -> content.onLoad()
     act(() => {
       fireEvent.load(curPreview1);
@@ -2269,28 +2256,21 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     });
 
     // Presenter MUST mint a fresh signed URL from useContentUrl (never reusing the earlier/expired URL or appending ?rev=),
-    // and refresh manifest, notes, and preview iframes ONCE for the coalesced save!
+    // and refresh manifest, notes, and preview iframe ONCE for the coalesced save!
     expect(
       await scoped.findByText("V2 reorder #2 coalesced note"),
     ).toBeVisible();
     expect(await scoped.findByText("HSL Trap")).toBeVisible();
     let curPreview2!: HTMLIFrameElement;
-    let nextPreview2!: HTMLIFrameElement;
     await waitFor(() => {
       curPreview2 = scoped.getByTitle(
         "Current slide preview",
       ) as HTMLIFrameElement;
-      nextPreview2 = scoped.getByTitle(
-        "Next slide preview",
-      ) as HTMLIFrameElement;
       expect(curPreview2.src).toContain("/v2/__view?sig=");
       expect(stripHash(curPreview2.src)).not.toBe(signedUrlAfterSave1);
-      expect(stripHash(nextPreview2.src)).toBe(stripHash(curPreview2.src));
     });
     expect(curPreview2.src).not.toContain("rev=");
-    expect(nextPreview2.src).not.toContain("rev=");
     expect(curPreview2).not.toBe(curPreview1);
-    expect(nextPreview2).not.toBe(nextPreview1);
     expect(mock.requestedVersions.manifest.filter((v) => v === 2).length).toBe(
       manifestV2AfterSave1 + 1,
     );
@@ -2301,11 +2281,8 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       mock.requestedVersions.contentUrl.filter((v) => v === 2).length,
     ).toBe(contentUrlV2AfterSave1 + 1);
     const curNonceAfterSave2 = frameLoad(curPreview2)?.nonce;
-    const nextNonceAfterSave2 = frameLoad(nextPreview2)?.nonce;
     expect(curNonceAfterSave2).toBeTruthy();
-    expect(nextNonceAfterSave2).toBeTruthy();
     expect(curNonceAfterSave2).not.toBe(curNonceAfterSave1);
-    expect(nextNonceAfterSave2).not.toBe(nextNonceAfterSave1);
 
     // Record counters after coalesced save #2 settled
     const manifestV2AfterSave2 = mock.requestedVersions.manifest.filter(
@@ -2343,7 +2320,6 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       mock.requestedVersions.contentUrl.filter((v) => v === 2).length,
     ).toBe(contentUrlV2AfterSave2);
     expect(frameLoad(curPreview2)?.nonce).toBe(curNonceAfterSave2);
-    expect(frameLoad(nextPreview2)?.nonce).toBe(nextNonceAfterSave2);
 
     audience.close();
     presenterMount.unmount();
@@ -2489,13 +2465,9 @@ async function reportFirstSlide(selector: string) {
 }
 
 describe("Live presentation gates (#5256)", () => {
-  it.each([
-    ["owner", false],
-    ["viewer", true],
-    ["owner", true],
-  ] as const)("checks %s with rollout %s", async (access, livePresent) => {
-    setupSlidesMock({ access, livePresent, manualEdit: false });
-    mount(`/a/${SLIDE_DECK_ID}${livePresent ? "" : "?live=1"}`);
+  it.each(["viewer", "owner"] as const)("checks %s", async (access) => {
+    setupSlidesMock({ access, manualEdit: false });
+    mount(`/a/${SLIDE_DECK_ID}`);
     await screen.findAllByRole(
       "heading",
       { name: "The Invisible Architecture of Color" },
@@ -2504,9 +2476,7 @@ describe("Live presentation gates (#5256)", () => {
     await reportFirstSlide("iframe.oa-vframe");
     fireEvent.click(await screen.findByRole("button", { name: "Present" }));
     await screen.findByText("Exit presentation");
-    expect(!!screen.queryByText(/Go live/)).toBe(
-      livePresent && access === "owner",
-    );
+    expect(!!screen.queryByText(/Go live/)).toBe(access === "owner");
     expect(document.querySelector(".live-banner,.live-stage")).toBeNull();
   });
 });
@@ -2526,7 +2496,7 @@ describe("Live session lifecycle (#5272)", () => {
     startedAt: 10,
   };
   it("keeps the editor workspace out of an owner's live audience tab", async () => {
-    setupSlidesMock({ livePresent: true, access: "owner", manualEdit: true });
+    setupSlidesMock({ access: "owner", manualEdit: true });
     mount(`/a/${SLIDE_DECK_ID}?live=1`);
     await screen.findByTitle("Live slides", {}, { timeout: FIRST_LOAD_MS });
     expect(
@@ -2536,7 +2506,7 @@ describe("Live session lifecycle (#5272)", () => {
     ).toBeNull();
   });
   it("keeps the controller and heartbeat after Escape and stops on End live", async () => {
-    setupSlidesMock({ livePresent: true, access: "owner", manualEdit: false });
+    setupSlidesMock({ access: "owner", manualEdit: false });
     mount(`/a/${SLIDE_DECK_ID}`);
     await screen.findAllByRole(
       "heading",
@@ -2578,8 +2548,37 @@ describe("Live session lifecycle (#5272)", () => {
     expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ action: "end" });
     expect(screen.queryByLabelText("End live")).toBeNull();
   });
+  it("dismisses the open Live menu on Safari/WebKit native fullscreenchange without leaving presentation", async () => {
+    setupSlidesMock({ access: "owner", manualEdit: false });
+    mount(`/a/${SLIDE_DECK_ID}`);
+    await screen.findAllByRole(
+      "heading",
+      { name: "The Invisible Architecture of Color" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await reportFirstSlide("iframe.oa-vframe");
+    fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+    vi.spyOn(api, "send").mockResolvedValue({ presentation: initial });
+    const start = await screen.findByText(/Go live/);
+    await act(async () => {
+      fireEvent.click(start);
+    });
+    const session = screen.getByLabelText("Live · 3 watching");
+    fireEvent.click(session);
+    expect(session).toHaveAttribute("aria-expanded", "true");
+    // Simulate Safari/WebKit exiting native fullscreen on Escape without firing DOM keydown.
+    await act(async () => {
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    expect(session).toHaveAttribute("aria-expanded", "false");
+    expect(session).toHaveFocus();
+    expect(document.querySelector("[data-presenting]")).toBeTruthy();
+    // Next Escape (with menu already closed) exits presentation cleanly.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.querySelector("[data-presenting]")).toBeNull();
+  });
   it("receives counts, takeover and end through the console's own events socket", async () => {
-    setupSlidesMock({ livePresent: true, access: "owner" });
+    setupSlidesMock({ access: "owner" });
     const closed = vi.fn();
     const link = ws.link(`*/api/v1/artifacts/${SLIDE_DECK_ID}/events`);
     server.use(

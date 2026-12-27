@@ -18,9 +18,8 @@ public struct StudioFeatures: Equatable, Sendable {
   public init(flags: [String: Bool]? = nil) {
     nativeTriage = flags?["mobile.native_triage"] == true
     inboxSearch = nativeTriage && flags?["inbox.search_v2"] == true
-    let actions = flags?["mobile.native_actions"] == true
-    readerActions = actions && flags?["mobile.native_comments"] == true
-    libraryActions = actions && nativeTriage
+    readerActions = flags?["mobile.native_comments"] == true
+    libraryActions = nativeTriage
     inboxSkeleton = libraryActions && inboxSearch
     folders = flags?["folders.enabled"] == true
     pins = readerActions && flags?["library.pins"] == true

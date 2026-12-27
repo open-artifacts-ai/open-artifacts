@@ -3,7 +3,7 @@ import { R } from "@oa/shared";
 import { APP, expect, loginAs, test, uniq } from "./fixtures";
 import { publishSlides } from "./publishSlides";
 
-test("editor presents from a second window with private notes and visual next preview", async ({
+test("editor presents from a second window with private notes and live console", async ({
   page,
   member,
   browser,
@@ -34,106 +34,145 @@ test("editor presents from a second window with private notes and visual next pr
     presenter.getByText("Open with the audience question."),
   ).toBeVisible();
   await expect(page.locator(".oa-slide-controls")).toBeHidden();
-  if (process.env.OA_SLIDES_STAGE_SHOT)
-    await page.screenshot({
-      path: process.env.OA_SLIDES_STAGE_SHOT,
-      animations: "disabled",
-    });
   await expect(
     presenter
       .frameLocator('iframe[title="Current slide preview"]')
       .locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
   ).toBeVisible();
-  await expect(
-    presenter
-      .frameLocator('iframe[title="Next slide preview"]')
-      .locator('.os-page:not([hidden]) [data-slide-id="opportunity"]'),
-  ).toBeVisible();
-  if (process.env.OA_SLIDES_PRESENTER_SHOT)
-    await presenter.screenshot({
-      path: process.env.OA_SLIDES_PRESENTER_SHOT,
-      animations: "disabled",
-    });
+  await expect(presenter.locator(".pr-next strong")).toHaveText(
+    "Great work starts with clear focus.",
+  );
+  await expect(presenter.locator(".sc-pos")).toContainText("Slide 1 / 4");
 
-  async function checkFlow(label: string) {
-    const geometry = await presenter
-      .locator(".oa-presenter")
-      .evaluate((root) => {
-        const box = (selector: string) => {
-          const r = root.querySelector(selector)?.getBoundingClientRect();
-          if (!r) throw new Error(selector);
-          return { top: r.top + scrollY, bottom: r.bottom + scrollY };
-        };
-        return {
-          notes: box(".oa-presenter-notes"),
-          jump: box(".oa-presenter-jump"),
-          controls: box(".oa-presenter-controls"),
-          width: document.documentElement.scrollWidth,
-          scrollHeight: document.documentElement.scrollHeight,
-          viewport: innerHeight,
-          bottom: root.getBoundingClientRect().bottom + scrollY,
-        };
-      });
-    expect(geometry.notes.bottom).toBeLessThanOrEqual(geometry.jump.top);
-    expect(geometry.jump.bottom).toBeLessThanOrEqual(geometry.controls.top);
-    expect(geometry.controls.bottom).toBeLessThanOrEqual(geometry.bottom);
-    expect(geometry.width).toBeLessThanOrEqual(
-      presenter.viewportSize()?.width ?? 0,
-    );
-    if (presenter.viewportSize()?.width === 390)
-      expect(geometry.scrollHeight).toBeGreaterThan(geometry.viewport);
-    const input = presenter.getByLabel("JUMP");
-    await input.scrollIntoViewIfNeeded();
-    expect(
-      await input.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        return (
-          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
-          el
-        );
-      }),
-    ).toBe(true);
-    await input.click();
-    await expect(input).toBeFocused();
-    await presenter.locator(".oa-presenter-head").scrollIntoViewIfNeeded();
+  async function checkLiveFlow(label: string) {
+    const width = presenter.viewportSize()?.width ?? 0;
+    if (width <= 640) {
+      const geometry = await presenter
+        .locator(".phone-remote")
+        .evaluate((root) => {
+          const box = (selector: string) => {
+            const r = root.querySelector(selector)?.getBoundingClientRect();
+            if (!r) throw new Error(selector);
+            return { top: r.top, bottom: r.bottom };
+          };
+          return {
+            head: box(".pr-head"),
+            preview: box(".pr-preview"),
+            next: box(".pr-next"),
+            notes: box(".pr-notes"),
+            scrollWidth: document.documentElement.scrollWidth,
+          };
+        });
+      expect(geometry.head.bottom).toBeLessThanOrEqual(geometry.preview.top);
+      expect(geometry.preview.bottom).toBeLessThanOrEqual(geometry.next.top);
+      expect(geometry.next.bottom).toBeLessThanOrEqual(geometry.notes.top);
+      expect(geometry.scrollWidth).toBeLessThanOrEqual(width);
+      const blankBtn = presenter.getByRole("button", { name: "Blank" });
+      await expect(blankBtn).toBeVisible();
+      expect(
+        await blankBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
+            el
+          );
+        }),
+      ).toBe(true);
+    } else {
+      const geometry = await presenter
+        .locator(".pc-console")
+        .evaluate((root) => {
+          const box = (selector: string) => {
+            const r = root.querySelector(selector)?.getBoundingClientRect();
+            if (!r) throw new Error(selector);
+            return { top: r.top, bottom: r.bottom };
+          };
+          return {
+            head: box(".pc-head"),
+            grid: box(".pc-grid"),
+            next: box(".pr-next"),
+            notes: box(".pr-notes"),
+            scrollWidth: document.documentElement.scrollWidth,
+          };
+        });
+      expect(geometry.head.bottom).toBeLessThanOrEqual(geometry.grid.top);
+      expect(geometry.next.bottom).toBeLessThanOrEqual(geometry.notes.top);
+      expect(geometry.scrollWidth).toBeLessThanOrEqual(width);
+    }
     await presenter.screenshot({
       path: testInfo.outputPath(`${label}.png`),
       fullPage: true,
       animations: "disabled",
     });
   }
+
+  const liveCurFrame = presenter.frameLocator(
+    'iframe[title="Current slide preview"]',
+  );
+  const liveNextBtn = presenter.getByRole("button", { name: "Next →" });
+  const livePrevBtn = presenter.getByRole("button", { name: "← Prev" });
+  const liveMeta = presenter.locator(".pr-meta strong");
+  const livePathSteps = liveCurFrame.locator(
+    '.os-page:not([hidden]) [data-slide-id="path"] [data-osd-step]',
+  );
+  const liveRevealedSteps = liveCurFrame.locator(
+    '.os-page:not([hidden]) [data-slide-id="path"] [data-osd-step="revealed"]',
+  );
+
   for (const theme of ["light", "dark"]) {
-    await presenter.evaluate((theme) => {
-      document.documentElement.dataset.theme = theme;
+    await presenter.evaluate((t) => {
+      document.documentElement.dataset.theme = t;
     }, theme);
     await presenter.setViewportSize({ width: 390, height: 844 });
-    for (const [slide, notes, id] of [
-      ["1", "short", "cover"],
-      ["3", "empty", "path"],
-      ["4", "long", "closing"],
-    ]) {
-      await presenter.getByLabel("JUMP").fill(slide);
-      await presenter.getByRole("button", { name: "Go", exact: true }).click();
-      await expect(
-        presenter.locator(".oa-presenter-head span").last(),
-      ).toHaveText(`${slide} / 4`);
-      await expect(
-        presenter
-          .frameLocator('iframe[title="Current slide preview"]')
-          .locator(`.os-page:not([hidden]) [data-slide-id="${id}"]`),
-      ).toBeVisible();
-      await checkFlow(`presenter-390-${theme}-${notes}`);
-    }
-  }
-  await presenter.getByLabel("JUMP").fill("1");
-  await presenter.getByRole("button", { name: "Go", exact: true }).click();
-  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
-    "1 / 4",
-  );
-  await presenter.setViewportSize({ width: 1280, height: 720 });
-  await checkFlow("presenter-desktop");
+    await expect(presenter.locator(".phone-remote")).toBeVisible();
+    await expect(liveMeta).toHaveText("1 / 4");
+    await expect(
+      liveCurFrame.locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
+    ).toBeVisible();
+    await checkLiveFlow(`presenter-live-390-${theme}-short`);
 
-  // A refreshed signed URL must not reload either already-playing preview.
+    // Advance Slide 1 -> Slide 2 -> Slide 3 (empty notes).
+    await liveNextBtn.click();
+    await expect(liveMeta).toHaveText("2 / 4");
+    await liveNextBtn.click();
+    await expect(liveMeta).toHaveText("3 / 4");
+    await expect(livePathSteps).toHaveCount(2);
+    await expect(liveRevealedSteps).toHaveCount(0);
+    await checkLiveFlow(`presenter-live-390-${theme}-empty`);
+
+    // Reveal both build steps on Slide 3, then advance to Slide 4 (long notes).
+    for (const s of [1, 2]) {
+      await liveNextBtn.click();
+      await expect(liveRevealedSteps).toHaveCount(s);
+    }
+    await liveNextBtn.click();
+    await expect(liveMeta).toHaveText("4 / 4");
+    await expect(
+      liveCurFrame.locator('.os-page:not([hidden]) [data-slide-id="closing"]'),
+    ).toBeVisible();
+    await checkLiveFlow(`presenter-live-390-${theme}-long`);
+
+    // Return cleanly to Slide 1 / 4 (stepping back through Slide 3's 2 steps).
+    await livePrevBtn.click();
+    await expect(liveMeta).toHaveText("3 / 4");
+    await expect(liveRevealedSteps).toHaveCount(2);
+    for (const s of [1, 0]) {
+      await livePrevBtn.click();
+      await expect(liveRevealedSteps).toHaveCount(s);
+    }
+    await livePrevBtn.click();
+    await expect(liveMeta).toHaveText("2 / 4");
+    await livePrevBtn.click();
+    await expect(liveMeta).toHaveText("1 / 4");
+    await expect(
+      liveCurFrame.locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
+    ).toBeVisible();
+  }
+  await presenter.setViewportSize({ width: 1280, height: 720 });
+  await expect(presenter.locator(".pc-console")).toBeVisible();
+  await checkLiveFlow("presenter-live-desktop");
+
+  // A refreshed signed URL must not reload the already-playing preview iframe.
   const previewSources = await presenter
     .locator(".oa-presenter-preview iframe")
     .evaluateAll((frames) =>
@@ -146,16 +185,22 @@ test("editor presents from a second window with private notes and visual next pr
       url: string;
       [key: string]: unknown;
     };
-    refreshes++;
+    const probe = refreshes + 1;
     await route.fulfill({
       response,
-      json: { ...payload, url: `${payload.url}&refreshProbe=${refreshes}` },
+      json: { ...payload, url: `${payload.url}&refreshProbe=${probe}` },
     });
+    refreshes = probe;
   });
   await presenter.clock.install();
   await presenter.clock.fastForward(541_000);
+  const refreshed = presenter.waitForResponse(
+    (res) => res.url().includes("/content-url") && res.ok(),
+  );
   await presenter.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await refreshed;
   await expect.poll(() => refreshes, { timeout: 5_000 }).toBeGreaterThan(0);
+  await presenter.clock.runFor(50);
   await expect
     .poll(() =>
       presenter
@@ -166,44 +211,22 @@ test("editor presents from a second window with private notes and visual next pr
     )
     .toEqual(previewSources);
 
-  await presenter.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
-    "2 / 4",
-  );
+  // Keyboard navigation and blanking sync from LiveConsole to the paired stage.
+  await presenter.keyboard.press("ArrowRight");
+  await expect(presenter.locator(".sc-pos")).toContainText("Slide 2 / 4");
   await expect(
     presenter.getByText("Pause on the alignment metric."),
   ).toBeVisible();
-  await presenter.getByLabel("JUMP").fill("4");
-  await presenter.getByRole("button", { name: "Go", exact: true }).click();
-  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
-    "4 / 4",
-  );
-  // The next preview stays mounted at the end, so returning after URL expiry
-  // uses its already-loaded document rather than an expired signed URL.
-  const nextPreview = presenter.locator('iframe[title="Next slide preview"]');
-  await expect(nextPreview).toHaveCount(1);
-  await expect(nextPreview).toBeHidden();
-  await presenter.getByRole("button", { name: "Previous" }).click();
-  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
-    "3 / 4",
-  );
-  await expect(nextPreview).toBeVisible();
-  await expect(nextPreview).toHaveAttribute("src", previewSources[1]);
   await expect(
-    presenter
-      .frameLocator('iframe[title="Next slide preview"]')
-      .locator('.os-page:not([hidden]) [data-slide-id="closing"]'),
+    liveCurFrame.locator(
+      '.os-page:not([hidden]) [data-slide-id="opportunity"]',
+    ),
   ).toBeVisible();
-
-  await presenter.getByRole("button", { name: "Black" }).click();
+  await presenter.keyboard.press("b");
   await expect(
     page.locator('.oa-slide-blank[data-color="black"]'),
   ).toBeVisible();
-  await presenter.getByRole("button", { name: "White" }).click();
-  await expect(
-    page.locator('.oa-slide-blank[data-color="white"]'),
-  ).toBeVisible();
-  await presenter.getByRole("button", { name: "Reset" }).click();
+  await presenter.keyboard.press("b");
   await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
 
   const viewerEmail = `slides-viewer-${uniq()}@x.com`;
@@ -228,7 +251,8 @@ test("editor presents from a second window with private notes and visual next pr
   ).toHaveCount(0);
   await viewerContext.close();
 
-  await presenter.getByRole("button", { name: "Black" }).click();
+  // Closing presenter restores stage controls & clears blanking; reopening reconnects.
+  await presenter.keyboard.press("b");
   await expect(
     page.locator('.oa-slide-blank[data-color="black"]'),
   ).toBeVisible();
@@ -243,54 +267,18 @@ test("editor presents from a second window with private notes and visual next pr
   await expect(
     reopenedPresenter.getByRole("main", { name: "Presenter view" }),
   ).toBeVisible();
-  await page.bringToFront();
-  // The audience iframe owns focus while the presenter window is connected.
-  await page
-    .frameLocator("iframe.oa-vframe")
-    .locator('[data-slide-id="path"]')
-    .click();
-  await page.keyboard.press("Escape");
-  // Native fullscreen may consume the first Escape before the page sees it.
-  if (await page.getByRole("button", { name: "Exit presentation" }).isVisible())
-    await page.keyboard.press("Escape");
+  await reopenedPresenter.keyboard.press("b");
   await expect(
-    reopenedPresenter.getByText("Audience window disconnected."),
+    page.locator('.oa-slide-blank[data-color="black"]'),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Present", exact: true }),
-  ).toBeFocused();
-  for (const theme of ["light", "dark"]) {
-    await reopenedPresenter.setViewportSize({ width: 390, height: 844 });
-    await reopenedPresenter.evaluate((theme) => {
-      document.documentElement.dataset.theme = theme;
-    }, theme);
-    const jump = reopenedPresenter.getByLabel("JUMP");
-    await jump.scrollIntoViewIfNeeded();
-    expect(
-      await jump.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        return (
-          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
-          el
-        );
-      }),
-    ).toBe(true);
-    await reopenedPresenter
-      .locator(".oa-presenter-head")
-      .scrollIntoViewIfNeeded();
-    await reopenedPresenter.screenshot({
-      path: testInfo.outputPath(`presenter-390-${theme}-disconnected.png`),
-      fullPage: true,
-      animations: "disabled",
-    });
-  }
   await reopenedPresenter.close();
+  await expect(page.locator(".oa-slide-controls")).toBeVisible();
+  await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
 
   // A refused popup must not leave an error behind after native fullscreen exit.
   await page.evaluate(() => {
     window.open = () => null;
   });
-  await page.getByRole("button", { name: "Present", exact: true }).click();
   await page.getByRole("button", { name: "Presenter view" }).click();
   await expect(
     page.getByText("Allow pop-ups to open Presenter view."),
@@ -303,4 +291,329 @@ test("editor presents from a second window with private notes and visual next pr
   await expect(
     page.getByText("Allow pop-ups to open Presenter view."),
   ).toHaveCount(0);
+});
+
+test.describe("desktop presenter console", () => {
+  test.use({
+    userAgent:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) OpenArtifacts/1.0.0 Chrome/134.0.0.0 Electron/35.0.0 Safari/537.36",
+  });
+
+  test("desktop editor presents with visual next preview, signed-URL refresh, reset, narrow layout, and reconnect/disconnect state", async ({
+    page,
+    member,
+  }, testInfo) => {
+    const deck = await publishSlides(member);
+    await page.goto(`/a/${deck.id}`);
+    await page.getByRole("button", { name: "Present", exact: true }).click();
+    // Start a live session on stage so stage blanking ("b") can be exercised
+    // and verified cleared by desktop Presenter's Reset control.
+    await page.getByRole("button", { name: "Go live" }).click();
+    await expect(
+      page.getByRole("button", { name: /Live · .* watching/ }),
+    ).toBeVisible();
+    const newWindow = page.context().waitForEvent("page");
+    await page.getByRole("button", { name: "Presenter view" }).click();
+    const presenter = await newWindow;
+    await expect(
+      presenter.getByRole("main", { name: "Presenter view" }),
+    ).toBeVisible();
+    await expect(
+      presenter.getByText("Open with the audience question."),
+    ).toBeVisible();
+    await expect(page.locator(".oa-slide-controls")).toBeHidden();
+    if (process.env.OA_SLIDES_STAGE_SHOT)
+      await page.screenshot({
+        path: process.env.OA_SLIDES_STAGE_SHOT,
+        animations: "disabled",
+      });
+    const curFrame = presenter.frameLocator(
+      'iframe[title="Current slide preview"]',
+    );
+    await expect(
+      curFrame.locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
+    ).toBeVisible();
+    await expect(
+      presenter
+        .frameLocator('iframe[title="Next slide preview"]')
+        .locator('.os-page:not([hidden]) [data-slide-id="opportunity"]'),
+    ).toBeVisible();
+    if (process.env.OA_SLIDES_PRESENTER_SHOT)
+      await presenter.screenshot({
+        path: process.env.OA_SLIDES_PRESENTER_SHOT,
+        animations: "disabled",
+      });
+
+    async function checkDesktopFlow(label: string) {
+      const width = presenter.viewportSize()?.width ?? 0;
+      const geometry = await presenter
+        .locator(".oa-presenter")
+        .evaluate((root) => {
+          const box = (selector: string) => {
+            const r = root.querySelector(selector)?.getBoundingClientRect();
+            if (!r) throw new Error(selector);
+            return { top: r.top + scrollY, bottom: r.bottom + scrollY };
+          };
+          return {
+            toolbar: box(".desktop-presenter-toolbar"),
+            current: box(".oa-presenter-current"),
+            upNext: box('.oa-presenter-side > section[aria-label="Up next"]'),
+            notes: box(".oa-presenter-notes"),
+            width: document.documentElement.scrollWidth,
+            bottom: root.getBoundingClientRect().bottom + scrollY,
+          };
+        });
+      expect(geometry.toolbar.bottom).toBeLessThanOrEqual(geometry.current.top);
+      if (width <= 720)
+        expect(geometry.current.bottom).toBeLessThanOrEqual(
+          geometry.upNext.top,
+        );
+      expect(geometry.upNext.bottom).toBeLessThanOrEqual(geometry.notes.top);
+      expect(geometry.notes.bottom).toBeLessThanOrEqual(geometry.bottom);
+      expect(geometry.width).toBeLessThanOrEqual(width);
+      const resetBtn = presenter.getByRole("button", { name: "Reset" });
+      await resetBtn.scrollIntoViewIfNeeded();
+      expect(
+        await resetBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
+            el
+          );
+        }),
+      ).toBe(true);
+      await presenter
+        .locator(".desktop-presenter-toolbar")
+        .scrollIntoViewIfNeeded();
+      await presenter.screenshot({
+        path: testInfo.outputPath(`${label}.png`),
+        fullPage: true,
+        animations: "disabled",
+      });
+    }
+
+    const nextBtn = presenter.getByRole("button", { name: "Next →" });
+    const prevBtn = presenter.getByRole("button", { name: "← Prev" });
+    const pos = presenter.locator(".desktop-presenter-toolbar span").first();
+    const timer = presenter.locator(".desktop-presenter-toolbar time");
+
+    const advanceToSlide3WithSteps = async () => {
+      await expect(pos).toHaveText("Slide 2 / 4");
+      await nextBtn.click();
+      await expect(pos).toHaveText("Slide 3 / 4");
+      await expect(
+        curFrame.locator(
+          '.os-page:not([hidden]) [data-slide-id="path"] [data-osd-step]',
+        ),
+      ).toHaveCount(2);
+      const revealed = curFrame.locator(
+        '.os-page:not([hidden]) [data-slide-id="path"] [data-osd-step="revealed"]',
+      );
+      await expect(revealed).toHaveCount(0);
+      for (const s of [1, 2]) {
+        await nextBtn.click();
+        await expect(revealed).toHaveCount(s);
+      }
+    };
+
+    // Narrow-layout checks across light & dark themes and short/empty/long notes.
+    for (const theme of ["light", "dark"]) {
+      await presenter.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await presenter.setViewportSize({ width: 390, height: 844 });
+      await expect(pos).toHaveText("Slide 1 / 4");
+      await expect(
+        curFrame.locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
+      ).toBeVisible();
+      await checkDesktopFlow(`presenter-desktop-390-${theme}-short`);
+
+      await nextBtn.click();
+      await advanceToSlide3WithSteps();
+      await checkDesktopFlow(`presenter-desktop-390-${theme}-empty`);
+
+      await nextBtn.click();
+      await expect(pos).toHaveText("Slide 4 / 4");
+      await expect(
+        curFrame.locator('.os-page:not([hidden]) [data-slide-id="closing"]'),
+      ).toBeVisible();
+      await checkDesktopFlow(`presenter-desktop-390-${theme}-long`);
+
+      // Return cleanly to Slide 1 / 4 (stepping back through Slide 3's 2 steps).
+      const revealed = curFrame.locator(
+        '.os-page:not([hidden]) [data-slide-id="path"] [data-osd-step="revealed"]',
+      );
+      await prevBtn.click();
+      await expect(pos).toHaveText("Slide 3 / 4");
+      await expect(revealed).toHaveCount(2);
+      for (const s of [1, 0]) {
+        await prevBtn.click();
+        await expect(revealed).toHaveCount(s);
+      }
+      await prevBtn.click();
+      await expect(pos).toHaveText("Slide 2 / 4");
+      await prevBtn.click();
+      await expect(pos).toHaveText("Slide 1 / 4");
+      await expect(
+        curFrame.locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
+      ).toBeVisible();
+    }
+    await presenter.setViewportSize({ width: 1280, height: 720 });
+    await checkDesktopFlow("presenter-desktop");
+
+    // A refreshed signed URL must not reload either already-playing preview.
+    const previewSources = await presenter
+      .locator(".oa-presenter-preview iframe")
+      .evaluateAll((frames) =>
+        frames.map((frame) => (frame as HTMLIFrameElement).src),
+      );
+    let refreshes = 0;
+    await presenter.route(
+      "**/api/v1/artifacts/*/content-url*",
+      async (route) => {
+        const response = await route.fetch();
+        const payload = (await response.json()) as {
+          url: string;
+          [key: string]: unknown;
+        };
+        const probe = refreshes + 1;
+        await route.fulfill({
+          response,
+          json: {
+            ...payload,
+            url: `${payload.url}&refreshProbe=${probe}`,
+          },
+        });
+        refreshes = probe;
+      },
+    );
+    await presenter.clock.install();
+    await presenter.clock.fastForward(541_000);
+    const refreshed = presenter.waitForResponse(
+      (res) => res.url().includes("/content-url") && res.ok(),
+    );
+    await presenter.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await refreshed;
+    await expect.poll(() => refreshes, { timeout: 5_000 }).toBeGreaterThan(0);
+    await presenter.clock.runFor(50);
+    await expect
+      .poll(() =>
+        presenter
+          .locator(".oa-presenter-preview iframe")
+          .evaluateAll((frames) =>
+            frames.map((frame) => (frame as HTMLIFrameElement).src),
+          ),
+      )
+      .toEqual(previewSources);
+
+    // Navigate through Slide 2 -> Slide 3 (both build steps) -> Slide 4.
+    await nextBtn.click();
+    await expect(pos).toHaveText("Slide 2 / 4");
+    await expect(
+      presenter.getByText("Pause on the alignment metric."),
+    ).toBeVisible();
+    await advanceToSlide3WithSteps();
+    await nextBtn.click();
+    await expect(pos).toHaveText("Slide 4 / 4");
+    // The next preview stays mounted at the end, so returning after URL expiry
+    // uses its already-loaded document rather than an expired signed URL.
+    const nextPreview = presenter.locator('iframe[title="Next slide preview"]');
+    await expect(nextPreview).toHaveCount(1);
+    await expect(nextPreview).toBeHidden();
+    await prevBtn.click();
+    await expect(pos).toHaveText("Slide 3 / 4");
+    await expect(nextPreview).toBeVisible();
+    await expect(nextPreview).toHaveAttribute("src", previewSources[1]);
+    await expect(
+      presenter
+        .frameLocator('iframe[title="Next slide preview"]')
+        .locator('.os-page:not([hidden]) [data-slide-id="closing"]'),
+    ).toBeVisible();
+
+    // Pause freezes elapsed timer; Reset resets both timer ("00:00") and stage blanking.
+    await expect(timer).not.toHaveText("00:00");
+    await presenter.getByRole("button", { name: "Pause" }).click();
+    await expect(
+      presenter.getByRole("button", { name: "Resume" }),
+    ).toBeVisible();
+    const pausedTime = await timer.textContent();
+    await presenter.clock.fastForward(5_000);
+    await expect(timer).toHaveText(pausedTime ?? "");
+
+    await page.bringToFront();
+    await page.keyboard.press("b");
+    await expect(
+      page.locator('.oa-slide-blank[data-color="black"]'),
+    ).toBeVisible();
+    await presenter.bringToFront();
+    await presenter.getByRole("button", { name: "Reset" }).click();
+    await expect(timer).toHaveText("00:00");
+    await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
+
+    // Closing desktop presenter restores stage controls; reopening reconnects,
+    // and exiting the audience stage shows "Audience window disconnected.".
+    await page.bringToFront();
+    await page.keyboard.press("b");
+    await expect(
+      page.locator('.oa-slide-blank[data-color="black"]'),
+    ).toBeVisible();
+    await presenter.close();
+    await expect(page.locator(".oa-slide-controls")).toBeVisible();
+    await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
+
+    const reopenedWindow = page.context().waitForEvent("page");
+    await page.getByRole("button", { name: "Presenter view" }).click();
+    const reopenedPresenter = await reopenedWindow;
+    await expect(page.locator(".oa-slide-controls")).toBeHidden();
+    await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
+    await expect(
+      reopenedPresenter.getByRole("main", { name: "Presenter view" }),
+    ).toBeVisible();
+
+    await page.bringToFront();
+    await page
+      .frameLocator("iframe.oa-vframe")
+      .locator('[data-slide-id="path"]')
+      .click();
+    await page.keyboard.press("Escape");
+    // Native fullscreen may consume the first Escape before the page sees it.
+    if (
+      await page.getByRole("button", { name: "Exit presentation" }).isVisible()
+    )
+      await page.keyboard.press("Escape");
+    await expect(
+      reopenedPresenter.getByText("Audience window disconnected."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Present", exact: true }),
+    ).toBeFocused();
+    for (const theme of ["light", "dark"]) {
+      await reopenedPresenter.setViewportSize({ width: 390, height: 844 });
+      await reopenedPresenter.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      const reset = reopenedPresenter.getByRole("button", { name: "Reset" });
+      await reset.scrollIntoViewIfNeeded();
+      expect(
+        await reset.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
+            el
+          );
+        }),
+      ).toBe(true);
+      await reopenedPresenter
+        .locator(".desktop-presenter-toolbar")
+        .scrollIntoViewIfNeeded();
+      await reopenedPresenter.screenshot({
+        path: testInfo.outputPath(
+          `presenter-desktop-390-${theme}-disconnected.png`,
+        ),
+        fullPage: true,
+        animations: "disabled",
+      });
+    }
+    await reopenedPresenter.close();
+  });
 });

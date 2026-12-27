@@ -10,7 +10,7 @@ final class ActionFixture: HTTPTransport {
   let address = try! WorkspaceAddress(raw: "https://studio.example.com")
   let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   lazy var storage = ReaderStorage(directory: directory)
-  let flags = ["mobile.native_actions": true, "mobile.native_comments": true, "mobile.native_triage": true,
+  let flags = ["mobile.native_comments": true, "mobile.native_triage": true,
                "inbox.search_v2": true, "library.pins": true,
                "folders.enabled": true, "artifacts.relink_agent": true]
   var me: [String: Any] {
@@ -79,18 +79,17 @@ struct ReaderActionsTests {
 
   @Test func gateCombinations() async throws {
     let client = try await fx.client()
-    for bits in 0..<16 {
-      let m3 = bits & 1 != 0, m1 = bits & 2 != 0, m2 = bits & 4 != 0, search = bits & 8 != 0
+    for bits in 0..<8 {
+      let m1 = bits & 1 != 0, m2 = bits & 2 != 0, search = bits & 4 != 0
       var flags = fx.flags
-      flags["mobile.native_actions"] = m3
       flags["mobile.native_comments"] = m1
       flags["mobile.native_triage"] = m2
       flags["inbox.search_v2"] = search
       let features = StudioFeatures(flags: flags)
-      #expect(features.readerActions == (m3 && m1))
-      #expect(features.libraryActions == (m3 && m2))
-      #expect(features.inboxSkeleton == (m3 && m2 && search))
-      #expect(features.pins == (m3 && m1))
+      #expect(features.readerActions == m1)
+      #expect(features.libraryActions == m2)
+      #expect(features.inboxSkeleton == (m2 && search))
+      #expect(features.pins == m1)
       #expect(features.pdfExport == features.readerActions)
       #expect(features.relink == features.readerActions)
       let actions = ReaderActions(client: client, features: features, id: "a")

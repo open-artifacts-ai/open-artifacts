@@ -20,7 +20,6 @@ import {
   type RateKey,
   RUNTIME_PARAMS,
   type RuntimeMethod,
-  SLIDES_LIVE_PRESENT_FLAG,
   StorageKeyNameSchema,
   VIEWER_PRESENCE_FLAG,
   type Visibility,
@@ -94,10 +93,7 @@ import {
   runtimeCall,
   runtimeStub,
 } from "./do.js";
-import {
-  EVENTS_LIVE_PRESENT_HEADER,
-  EVENTS_LIVE_PRESENT_USER_HEADER,
-} from "./live-presentation.js";
+import { EVENTS_LIVE_PRESENT_HEADER } from "./live-presentation.js";
 import {
   EVENTS_PING_HEADER,
   VIEWER_PRESENCE_HEADER,
@@ -722,17 +718,11 @@ export function mountRuntime(app: AppType): void {
     )
       presence[EVENTS_AGENT_HEADER] = "1";
     if (
-      flags?.[SLIDES_LIVE_PRESENT_FLAG] &&
+      !isEmbedRequest(c.req.raw) &&
       r.artifact.slides === 1 &&
       r.artifact.doc !== 1
     ) {
       presence[EVENTS_LIVE_PRESENT_HEADER] = "1";
-      const fu = flagUserOf(who);
-      presence[EVENTS_LIVE_PRESENT_USER_HEADER] = JSON.stringify({
-        id: fu.id,
-        role: fu.role,
-        emailDomain: fu.email.split("@")[1]?.toLowerCase() ?? "",
-      });
     }
     if (flags?.[VIEWER_PRESENCE_FLAG] && c.var.impersonation === null) {
       let identity = actor;
@@ -782,8 +772,8 @@ export function mountRuntime(app: AppType): void {
     });
   });
 
-  // #5256: real-time Live Presentation control behind Quonfig
-  // `slides.live_present` (owner/editor only; viewers, guests, and anonymous rejected).
+  // #5256: real-time Live Presentation control (owner/editor only; viewers,
+  // guests, and anonymous rejected).
   app.post(PRESENTATION, async (c) => {
     const artifactId = c.req.param("id") ?? "";
     if (!isId(artifactId)) throw new ApiError("not_found", "Not found");
@@ -794,7 +784,6 @@ export function mountRuntime(app: AppType): void {
       who,
       artifactId,
       () => cappedJson(c, LivePresentationActionSchema, MAX_PRESENTATION_BODY),
-      execCtx(c),
     );
     return c.json({ presentation });
   });

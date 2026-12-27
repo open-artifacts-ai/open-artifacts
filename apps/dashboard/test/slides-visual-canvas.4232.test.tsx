@@ -10,6 +10,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { QueryClient } from "@tanstack/react-query";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -621,7 +622,7 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
 
     await screen.findByRole(
       "button",
-      { name: "Read slide text" },
+      { name: "Go live" },
       { timeout: FIRST_LOAD_MS },
     );
     expect(document.querySelector("[data-slides-visual-canvas]")).toBeNull();
@@ -679,21 +680,6 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     );
     expect(document.querySelector("[data-slides-canvas-tools]")).not.toBeNull();
 
-    // Enter Reading mode -> visual canvas and tools disappear
-    fireEvent.click(screen.getByRole("button", { name: "Read slide text" }));
-    await waitFor(() =>
-      expect(document.querySelector("[data-slides-visual-canvas]")).toBeNull(),
-    );
-    expect(document.querySelector("[data-slides-canvas-tools]")).toBeNull();
-
-    // Back to slides -> visual canvas restores
-    fireEvent.click(screen.getByRole("button", { name: "Back to slides" }));
-    await waitFor(() =>
-      expect(
-        document.querySelector("[data-slides-visual-canvas]"),
-      ).not.toBeNull(),
-    );
-
     // Switch mode pill to Viewing -> visual canvas and tools disappear completely
     const viewer = document.querySelector(".oa-viewer");
     expect(viewer).not.toHaveAttribute("data-reload-guard");
@@ -707,6 +693,32 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     );
     expect(document.querySelector("[data-slides-canvas-tools]")).toBeNull();
     expect(viewer).not.toHaveAttribute("data-reload-guard");
+
+    // Commenter Reading mode -> Suggesting visual canvas and tools disappear and restore
+    cleanup();
+    setupSlidesCanvasMock({ manualEdit: true, access: "commenter" });
+    mount(`/a/${SLIDE_DECK_ID}`);
+    await waitFor(
+      () =>
+        expect(
+          document.querySelector("[data-slides-visual-canvas]"),
+        ).not.toBeNull(),
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-slides-canvas-tools]")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Read slide text" }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-slides-visual-canvas]")).toBeNull(),
+    );
+    expect(document.querySelector("[data-slides-canvas-tools]")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to slides" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-slides-visual-canvas]"),
+      ).not.toBeNull(),
+    );
   });
 
   it("lets an untouched deck in Editing reload, and holds it for each unsaved edit (#5685)", async () => {

@@ -1,8 +1,4 @@
-import {
-  type LivePresentationAction,
-  type LivePresentationState,
-  SLIDES_LIVE_PRESENT_FLAG,
-} from "@oa/shared";
+import type { LivePresentationAction, LivePresentationState } from "@oa/shared";
 import {
   accessCtx,
   accessLevel,
@@ -11,17 +7,13 @@ import {
 } from "../auth/authz.js";
 import { can, isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
-import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import { publicName } from "../services/agent-display.js";
 
-type Ctx = Pick<ExecutionContext, "waitUntil">;
-
 /**
  * Authorizes and applies a Live Presentation control action (#5256).
  *
- * - Fails closed with 404 when `slides.live_present` is off.
  * - Rejects anonymous callers with 401 and non-members with 404 (no oracle).
  * - Requires `can.edit` (`publish` policy action; owner, manager, or editor).
  * - Rejects non-Slides artifacts with 400 `unsupported_format`.
@@ -33,14 +25,7 @@ export async function applyLivePresentationAction(
   who: Caller,
   artifactId: string,
   parseAction: () => Promise<LivePresentationAction>,
-  ctx?: Ctx,
 ): Promise<LivePresentationState | null> {
-  const flags = await runtimeFlags(env, flagUserOf(who), ctx, {
-    allowStale: false,
-  });
-  if (flags[SLIDES_LIVE_PRESENT_FLAG] !== true) {
-    throw new ApiError("not_found", "Not found");
-  }
   if (who.kind !== "user") {
     throw new ApiError("unauthorized", "Login required");
   }
@@ -64,13 +49,10 @@ export async function applyLivePresentationAction(
   }
   const action = await parseAction();
   const presenterName = publicName(who.user) ?? "Presenter";
-  const emailDomain = who.user.email.split("@")[1]?.toLowerCase() ?? "";
   const res = await runtimeCall(() =>
     runtimeStub(env, artifactId).livePresentationAction(action, {
       userId: who.user.id,
       name: presenterName,
-      role: who.user.role,
-      emailDomain,
     }),
   );
   if (!res.ok) {

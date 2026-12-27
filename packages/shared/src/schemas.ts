@@ -2599,7 +2599,7 @@ export const ArtifactEventSchema = z.discriminatedUnion("type", [
     model: z.string().optional(),
     active: z.boolean(),
   }),
-  /** #5256: live presentation state snapshot / update (behind slides.live_present). */
+  /** #5256: live presentation state snapshot / update. */
   z.strictObject({
     type: z.literal("live_presentation"),
     presentation: LivePresentationStateSchema,

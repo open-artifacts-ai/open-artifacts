@@ -1,0 +1,9 @@
+{
+  "compatibility": "compatible",
+  "tests": "slides.live_present (#5334) and mobile.native_actions (#5307) soaked globally ON in prod since 2026-12-20; retiring keeps both always ON and preserves /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Covered by shared, server (live-presentation.5256, mobile-actions, flags, json-shapes.snapshot, node lints), dashboard (slides-manual-edit.4232, slides-visual-canvas.4232, fullscreen-chip, mobile-button-height-guardrail), and iOS tests.",
+  "changes": [
+    "change routes POST /api/v1/artifacts/:id/presentation",
+    "remove runtimeFlags mobile.native_actions",
+    "remove runtimeFlags slides.live_present"
+  ]
+}

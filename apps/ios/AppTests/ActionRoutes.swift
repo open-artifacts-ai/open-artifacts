@@ -36,7 +36,7 @@ final class ActionRoutes: HTTPTransport {
     let instance: Object = ["name": "Acme", "defaultVisibility": "private", "appUrl": origin,
                             "mcpUrl": origin + "/mcp", "emailEnabled": true, "plan": "team"]
     return ["user": ["id": user, "email": "maya@example.com", "name": "Maya Chen", "role": "member"], "instance": instance,
-            "flags": ["mobile.native_actions": true, "mobile.native_comments": true, "mobile.native_triage": true,
+            "flags": ["mobile.native_comments": true, "mobile.native_triage": true,
                       "inbox.search_v2": true, "folders.enabled": true, "library.pins": true, "slides.enabled": true,
                       "design.enabled": true, "artifacts.relink_agent": true],
             "inbox": ["needsYou": 2, "unreadUpdates": 2]]

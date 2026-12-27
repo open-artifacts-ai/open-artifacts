@@ -72,19 +72,12 @@ type Seat = {
   hash?: number;
 };
 
-export type LivePresentFlagMeta = {
-  id: string;
-  role: "owner" | "admin" | "member" | "guest";
-  emailDomain: string;
-};
-
 export type SocketMeta = {
   t: number;
   named?: boolean;
   creditMember?: string;
   lp?: true;
   lpVc?: number;
-  lpUser?: LivePresentFlagMeta;
   p?: Seat;
 };
 type Joined = { ws: WebSocket; meta: SocketMeta; p: Seat };

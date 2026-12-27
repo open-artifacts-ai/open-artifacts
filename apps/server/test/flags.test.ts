@@ -115,7 +115,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "design.enabled": false,
       "design.html_artboards": false,
       "slides.manual_edit": false,
-      "slides.live_present": false,
       "comments.permalinks": false,
       "comments.freehand_drawings": false,
       "agents.consolidated_view": true,
@@ -141,7 +140,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "mobile.apns_push": false,
       "mobile.native_comments": false,
       "mobile.native_triage": false,
-      "mobile.native_actions": false,
       "viewer.permission_requests": false,
       "app.command_palette": false,
       "dashboard.auto_reload": false,
@@ -714,13 +712,14 @@ describe("GET /api/v1/me flags payload", () => {
     expect(raw.flags["slides.enabled"]).toBe(true);
     expect(raw.flags["artifacts.inline_edit"]).toBe(true);
     expect(raw.flags["comments.reaction_cards"]).toBe(true);
+    expect(raw.flags["slides.live_present"]).toBe(true);
+    expect(raw.flags["mobile.native_actions"]).toBe(true);
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
       "design.enabled": false,
       "design.html_artboards": false,
       "slides.manual_edit": false,
-      "slides.live_present": false,
       "comments.permalinks": false,
       "comments.freehand_drawings": false,
       "agents.consolidated_view": true,
@@ -746,7 +745,6 @@ describe("GET /api/v1/me flags payload", () => {
       "mobile.apns_push": false,
       "mobile.native_comments": false,
       "mobile.native_triage": false,
-      "mobile.native_actions": false,
       "viewer.permission_requests": false,
       "app.command_palette": false,
       "dashboard.auto_reload": false,

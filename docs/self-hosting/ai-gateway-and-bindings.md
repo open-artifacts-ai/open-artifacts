@@ -37,18 +37,17 @@ Do not put provider API keys in `wrangler.jsonc`. Unified Billing routes third-p
 - In `apps/server/src/ai/workers-ai.ts`, `invokeWorkersAiChat` passes `{ gateway: { id: gatewayId } }` when `AI_GATEWAY_ID` is set.
 - Configure Zero Data Retention, payload logging disablement, and retention rules directly in the Cloudflare dashboard under **AI → AI Gateway → \<your gateway\> → Settings** (for example, turn off **Log requests/responses** if your compliance policy requires no stored prompts).
 
-### Runtime feature flags for built-in AI and slides
+### Runtime feature flags for built-in AI
 
 Self-hosted installs without Quonfig evaluate compiled defaults plus `FLAG_OVERRIDES` (a comma-separated Worker var preserved across `oa:setup --upgrade`):
 
 - `agents.hosted_ai`: enables built-in `@Assistant` mention turns.
 - `ai.connectors`: enables personal MCP connectors and the `ASSISTANT_AGENT` Durable Object UI.
-- `slides.live_present`: enables real-time `?live=1` Live Presentation controls and WebSocket sync.
 
 Example:
 
 ```sh
-pnpm oa:setup --upgrade --var FLAG_OVERRIDES=agents.hosted_ai,ai.connectors,slides.live_present
+pnpm oa:setup --upgrade --var FLAG_OVERRIDES=agents.hosted_ai,ai.connectors
 ```
 
 ## Optional bindings
