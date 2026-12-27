@@ -144,9 +144,31 @@ type BusOrigin = Thread & { chainId: string; peer: string; at: number };
 type BusStart = { sender: string; at: number };
 const BUS_ORIGINS = "bus:origins";
 const BUS_STARTS = "bus:starts";
+const LIBRARY_SEND_LEDGER = "bus:library_sends";
+const MAX_LIBRARY_SEND_LEDGER = 200;
 const SELF_NAME_KEY = "assistant:name";
 const LIBRARY_RUN_PREFIX = "library:run:";
 const LIBRARY_WATCHDOG_PREFIX = "library:watchdog:";
+
+export type LibrarySendLedgerRecord = {
+  chainId: string;
+  entryId?: string;
+  messageSeq: number;
+  name: string;
+  namespace: string;
+  state: "pending" | "delivered" | "queued" | "failed" | "uncertain";
+  error?: string;
+  at: number;
+};
+
+function describeBusFailure(name: string, code: string | undefined): string {
+  if (code === "mailbox_full") return `@${name}'s inbox is full right now.`;
+  if (code === "rate_limited") return "Too many agent messages right now.";
+  if (code === "target_changed") {
+    return `@${name} changed while sending. Check your agents and try again.`;
+  }
+  return `@${name} couldn't be reached right now.`;
+}
 
 type Pending = Thread & {
   call: Invocation;
@@ -610,12 +632,64 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     return !(await runIsCurrent(this.env, userId, runId));
   }
 
+  #readLibraryLedger(): LibrarySendLedgerRecord[] {
+    return this.#kv.get<LibrarySendLedgerRecord[]>(LIBRARY_SEND_LEDGER) ?? [];
+  }
+
+  #upsertLibraryLedger(record: LibrarySendLedgerRecord) {
+    const cur = this.#readLibraryLedger();
+    const idx = cur.findIndex((r) => r.chainId === record.chainId);
+    const next =
+      idx >= 0
+        ? cur.map((r, i) => (i === idx ? record : r))
+        : [...cur, record].slice(-MAX_LIBRARY_SEND_LEDGER);
+    this.#kv.put(LIBRARY_SEND_LEDGER, next);
+  }
+
+  async librarySendLedger(userId: string): Promise<LibrarySendLedgerRecord[]> {
+    if (!this.#isMember(userId)) return [];
+    return this.#readLibraryLedger();
+  }
+
+  async clearLibrarySends(
+    userId: string,
+    filter?: number | { entryIds?: string[]; chainIds?: string[] },
+  ): Promise<boolean> {
+    if (!this.#isMember(userId)) return false;
+    if (filter === undefined) {
+      this.#kv.delete(LIBRARY_SEND_LEDGER);
+      return true;
+    }
+    if (typeof filter === "number") {
+      const next = this.#readLibraryLedger().filter(
+        (r) => r.messageSeq !== filter,
+      );
+      this.#kv.put(LIBRARY_SEND_LEDGER, next);
+      return true;
+    }
+    const dropEntryIds = new Set(filter.entryIds ?? []);
+    const dropChainIds = new Set(filter.chainIds ?? []);
+    if (dropEntryIds.size === 0 && dropChainIds.size === 0) return true;
+    const next = this.#readLibraryLedger().filter(
+      (r) =>
+        !(r.entryId && dropEntryIds.has(r.entryId)) &&
+        !dropChainIds.has(r.chainId),
+    );
+    this.#kv.put(LIBRARY_SEND_LEDGER, next);
+    return true;
+  }
+
   async sendBusMessage(
     userId: string,
     input: BusSend,
     thread?: Thread,
-    /** #5948, #6029: the Library message (and optional active runId) this send belongs to. */
-    library?: { messageSeq: number; runId?: string },
+    /** #5948, #6029, #6043: the Library entry/message, optional active runId, and expected holder ID. */
+    library?: {
+      entryId?: string;
+      messageSeq: number;
+      runId?: string;
+      expectedAgentId?: string;
+    },
   ): Promise<BusReceipt | null> {
     const hub = this.#memberBus(userId);
     if (!hub || !BusSend.safeParse(input).success) return null;
@@ -642,18 +716,36 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     // The row a reply is filed under exists before the agent can answer.
     // Start in "pending" (in-flight) rather than "queued" so a live send never
     // flashes an away banner before the hub settles its receipt state (#6024).
-    if (library)
+    const nowAt = Date.now();
+    if (library) {
+      this.#upsertLibraryLedger({
+        chainId,
+        ...(library.entryId ? { entryId: library.entryId } : {}),
+        messageSeq: library.messageSeq,
+        name: input.to,
+        namespace: input.to_namespace ?? "",
+        state: "pending",
+        at: nowAt,
+      });
       await recordSend(this.env, userId, {
         chainId,
         messageSeq: library.messageSeq,
         agent: input.to,
         state: "pending",
       });
+    }
     // Recheck after recordSend so a Stop/timeout arriving during D1 write never dispatches to the hub.
     if (await this.#isLibraryRunStopped(userId, library?.runId)) {
       await clearOrigin();
+      if (library) {
+        this.#kv.put(
+          LIBRARY_SEND_LEDGER,
+          this.#readLibraryLedger().filter((r) => r.chainId !== chainId),
+        );
+      }
       return null;
     }
+    let hubAccepted = false;
     try {
       const result = await hub.assistantSendMessage(
         userId,
@@ -661,27 +753,97 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         chainId,
         thread?.artifactId,
         thread?.threadId,
+        library?.expectedAgentId,
       );
       if (!result.ok) {
         await clearOrigin();
-        return { ...result };
+        if (library) {
+          this.#upsertLibraryLedger({
+            chainId,
+            ...(library.entryId ? { entryId: library.entryId } : {}),
+            messageSeq: library.messageSeq,
+            name: input.to,
+            namespace: input.to_namespace ?? "",
+            state: "failed",
+            error: describeBusFailure(input.to, result.error),
+            at: nowAt,
+          });
+        }
+        return { ...result, chainId };
       }
+      hubAccepted = true;
       const { replaced, ...receipt } = result;
-      if (replaced?.length) {
-        const ids = new Set(replaced);
-        this.#kv.put(
-          BUS_ORIGINS,
-          this.#origins(Date.now()).filter((o) => !ids.has(o.chainId)),
-        );
-      }
-      if (library)
-        await settleSend(this.env, userId, chainId, {
-          agent: receipt.to,
-          state: receipt.state,
+      if (library) {
+        this.#upsertLibraryLedger({
+          chainId,
+          ...(library.entryId ? { entryId: library.entryId } : {}),
+          messageSeq: library.messageSeq,
+          name: receipt.to,
+          namespace: receipt.namespace,
+          state:
+            receipt.state === "delivered"
+              ? "delivered"
+              : receipt.state === "queued"
+                ? "queued"
+                : "pending",
+          at: nowAt,
         });
-      return receipt;
+      }
+      try {
+        if (replaced?.length) {
+          const ids = new Set(replaced);
+          this.#kv.put(
+            BUS_ORIGINS,
+            this.#origins(Date.now()).filter((o) => !ids.has(o.chainId)),
+          );
+        }
+        if (library)
+          await settleSend(this.env, userId, chainId, {
+            agent: receipt.to,
+            state: receipt.state,
+          });
+      } catch (err) {
+        // Hub already accepted delivery: NEVER clearOrigin or drop the send row,
+        // so reply correlation and live hub reconciliation remain intact.
+        logWarn(
+          "assistant_bus_send_post_accept_error",
+          err instanceof Error ? err.name : "unknown",
+        );
+        return { ...receipt, settled: false as const, chainId };
+      }
+      return { ...receipt, chainId };
     } catch (error) {
-      await clearOrigin();
+      if (!hubAccepted) {
+        // Preserve #5362 contract for non-library sends: remove only the failed
+        // send's origin and rethrow.
+        if (!library) {
+          await clearOrigin();
+          throw error;
+        }
+        // Library send: transport/RPC error before receiving a response may
+        // have been accepted by the hub, so preserve BUS_ORIGINS and the pending
+        // send row and report an uncertain outcome rather than pretending unsent.
+        this.#upsertLibraryLedger({
+          chainId,
+          ...(library.entryId ? { entryId: library.entryId } : {}),
+          messageSeq: library.messageSeq,
+          name: input.to,
+          namespace: input.to_namespace ?? "",
+          state: "uncertain",
+          error: `Couldn't confirm delivery to @${input.to}.`,
+          at: nowAt,
+        });
+        logWarn(
+          "assistant_bus_send_rpc_uncertain",
+          error instanceof Error ? error.name : "unknown",
+        );
+        return {
+          ok: false as const,
+          error: "uncertain" as const,
+          uncertain: true as const,
+          chainId,
+        };
+      }
       throw error;
     }
   }
@@ -875,8 +1037,24 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         userId,
         origin.chainId,
         message.from,
-        { id: newId(), body: message.text, pageId: newId() },
+        {
+          id: newId(),
+          body: message.text,
+          pageId: newId(),
+          namespace: message.namespace,
+        },
       );
+      if (filed) {
+        const cur = this.#readLibraryLedger();
+        const existing = cur.find((r) => r.chainId === origin.chainId);
+        if (existing) {
+          this.#upsertLibraryLedger({
+            ...existing,
+            state: "delivered",
+            error: undefined,
+          });
+        }
+      }
       return filed ? "accepted" : "uncorrelated";
     }
 

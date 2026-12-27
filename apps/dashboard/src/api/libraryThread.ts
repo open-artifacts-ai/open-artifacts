@@ -7,6 +7,7 @@ import {
   type LibraryThreadPromote,
   LibraryThreadSchema,
   type LibraryThreadSend,
+  LibraryThreadSentToSchema,
   R,
 } from "@oa/shared";
 import {
@@ -226,7 +227,11 @@ export const sendThreadMessage = (
     "POST",
     R.assistantThreadMessages,
     input,
-    z.object({ id: z.string(), status: z.string() }),
+    z.object({
+      id: z.string(),
+      status: z.string(),
+      sentTo: z.array(LibraryThreadSentToSchema).optional(),
+    }),
     signal,
   );
 export const stopThread = () =>

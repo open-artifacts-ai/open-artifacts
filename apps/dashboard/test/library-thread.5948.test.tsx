@@ -456,11 +456,12 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
       "Message @Assistant",
     )) as HTMLTextAreaElement;
 
-    // 1. Click Reply to Design -> targets Design.
+    // 1. Click Reply to Design -> targets Design in WhoIsNotified (#6043).
     fireEvent.click(
       await panel.findByRole("button", { name: "Reply to Design" }),
     );
-    expect(panel.getByText("To Design")).toBeTruthy();
+    const trigger = panel.getByRole("button", { name: "Who is notified" });
+    expect(trigger.querySelector("[data-avatar='agent']")).toBeTruthy();
 
     // 2. Send A to Design (held in flight).
     fireEvent.change(input, { target: { value: "Message A for Design" } });
@@ -470,13 +471,15 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
     // 3. While A is in flight, type unrelated message B in composer.
     fireEvent.change(input, { target: { value: "Message B for Assistant" } });
 
-    // 4. First send A fails -> composer keeps B with NO Design chip; A stays visible with Retry.
+    // 4. First send A fails -> composer keeps B with resting @Assistant recipient; A stays visible with Retry.
     firstGate.resolve();
     const alert = await panel.findByRole("alert");
     expect(alert.textContent).toContain("Couldn’t send");
     expect(input.value).toBe("Message B for Assistant");
     expect(
-      panel.queryByRole("button", { name: "Remove To Design" }),
+      panel
+        .getByRole("button", { name: "Who is notified" })
+        .querySelector("[data-avatar='agent']"),
     ).toBeNull();
     expect(panel.getByText("Message A for Design")).toBeTruthy();
 
@@ -2546,7 +2549,9 @@ describe("LibraryThreadAssistant loading state, cache hydration, and background 
     await waitFor(() => expect(lastClient.isFetching()).toBe(0));
     expect(input.value).toBe("");
     expect(
-      panel.queryByRole("button", { name: "Remove To Design" }),
+      panel
+        .getByRole("button", { name: "Who is notified" })
+        .querySelector("[data-avatar='agent']"),
     ).toBeNull();
     expect(panel.queryByText("Private agent follow-up")).toBeNull();
   });

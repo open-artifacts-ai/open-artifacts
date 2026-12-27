@@ -5576,6 +5576,7 @@ export class BusHub extends DurableObject<Env> {
     chainId: string,
     artifactId?: string,
     threadId?: string,
+    expectedAgentId?: string,
   ) {
     const parsed = BusSend.safeParse(input);
     if (!parsed.success || !isId(chainId))
@@ -5602,6 +5603,9 @@ export class BusHub extends DurableObject<Env> {
     );
     if (!res.ok) return { ok: false as const, error: res.reason };
     if (!res.agent.live) return { ok: false as const, error: "closed" };
+    if (expectedAgentId && res.agent.id !== expectedAgentId) {
+      return { ok: false as const, error: "target_changed" as const };
+    }
     const frame: SendFrame = {
       v: 1,
       type: "send",

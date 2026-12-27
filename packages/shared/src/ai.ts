@@ -207,6 +207,20 @@ export const LibraryThreadStatusSchema = z.enum([
 ]);
 export type LibraryThreadStatus = z.infer<typeof LibraryThreadStatusSchema>;
 
+export const LibraryThreadTargetSchema = z.strictObject({
+  name: z.string().trim().min(1).max(64),
+  namespace: z.string().trim().min(1).max(64).optional(),
+});
+export type LibraryThreadTarget = z.infer<typeof LibraryThreadTargetSchema>;
+
+export const LibraryThreadSentToSchema = z.object({
+  name: z.string(),
+  state: z.string(),
+  namespace: z.string().optional(),
+  error: z.string().optional(),
+});
+export type LibraryThreadSentTo = z.infer<typeof LibraryThreadSentToSchema>;
+
 export const LibraryThreadSendSchema = z
   .strictObject({
     prompt: z.string().trim().max(HOSTED_AI_ASK_PROMPT_MAX).default(""),
@@ -227,12 +241,11 @@ export const LibraryThreadSendSchema = z
       })
       .optional(),
     /** Send this straight to one of the member's agents instead of @Assistant. */
-    to: z
-      .strictObject({
-        name: z.string().trim().min(1).max(64),
-        namespace: z.string().trim().min(1).max(64).optional(),
-      })
-      .optional(),
+    to: LibraryThreadTargetSchema.optional(),
+    /** #6043: explicit checked peer recipients from WhoIsNotified (never expanded from body @mentions). */
+    targets: z.array(LibraryThreadTargetSchema).min(1).max(5).optional(),
+    /** #6043: known peer recipients explicitly unticked in WhoIsNotified. */
+    excluded: z.array(LibraryThreadTargetSchema).max(10).optional(),
   })
   .refine(
     (v) =>
@@ -242,11 +255,26 @@ export const LibraryThreadSendSchema = z
     "Add a message or at least one picture.",
   )
   .refine(
-    (v) => !v.retryEntryId || (!v.to && !v.pictures?.length),
-    "retryEntryId cannot be combined with pictures or to.",
+    (v) =>
+      !v.retryEntryId ||
+      (!v.to &&
+        !v.targets?.length &&
+        !v.excluded?.length &&
+        !v.pictures?.length),
+    "retryEntryId cannot be combined with pictures, to, targets, or excluded.",
   )
   .refine(
-    (v) => !v.to || (!v.pictures?.length && v.prompt.length > 0),
+    (v) => !(v.to && v.targets?.length),
+    "Specify either to or targets, not both.",
+  )
+  .refine(
+    (v) => !(v.format && (v.to || v.targets?.length)),
+    "Format options can only be used with @Assistant.",
+  )
+  .refine(
+    (v) =>
+      (!v.to && !v.targets?.length) ||
+      (!v.pictures?.length && v.prompt.length > 0),
     "Pictures can only be sent to @Assistant.",
   );
 export type LibraryThreadSend = z.infer<typeof LibraryThreadSendSchema>;
@@ -290,8 +318,10 @@ export const LibraryThreadEntrySchema = z.object({
   drafted: z.boolean().optional(),
   /** The agent that wrote an `agent` entry. */
   agent: z.string().optional(),
+  /** The namespace of the agent that wrote an `agent` entry (#6043). */
+  agentNamespace: z.string().optional(),
   /** Agents this message was passed to, with the bus receipt state. */
-  sentTo: z.array(z.object({ name: z.string(), state: z.string() })).optional(),
+  sentTo: z.array(LibraryThreadSentToSchema).optional(),
   /** Live ACL-checked closest page when a search found no direct match. */
   closestPage: z.lazy(() => LibrarySourceSchema).optional(),
   /** One alternative search term when a search found no direct match. */

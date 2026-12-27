@@ -36,6 +36,7 @@ export * from "./inbox-triage.js";
 export * from "./inline-edit.js";
 export * from "./instance-config.js";
 export * from "./knowledge-graph.js";
+export * from "./library-mentions.js";
 export * from "./limits.js";
 export * from "./meeting-capture.js";
 export * from "./memory.js";

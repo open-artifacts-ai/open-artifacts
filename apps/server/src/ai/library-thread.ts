@@ -14,6 +14,7 @@ import {
   type Member,
   newId,
 } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
@@ -32,7 +33,12 @@ import {
   releaseLibraryPictures,
 } from "../page-reads/index.js";
 import { getSummary } from "../services/artifacts.js";
-import { assistantSendStates, busOn, within } from "../services/bus.js";
+import {
+  assistantSendStates,
+  busOn,
+  busView,
+  within,
+} from "../services/bus.js";
 import { docsCreationEnabled } from "../services/docs-available.js";
 import * as db from "../services/library-thread.js";
 import { search } from "../services/search.js";
@@ -42,6 +48,7 @@ import {
   TurnCancelledError,
   TurnTimeoutError,
 } from "./abort.js";
+import type { LibrarySendLedgerRecord } from "./assistant-agent.js";
 import { assistant } from "./assistant-stub.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
@@ -51,6 +58,12 @@ import {
   requireEligible,
   signPreview,
 } from "./library.js";
+import {
+  extractLibraryMentionSites,
+  type ResolvedLibraryTarget,
+  resolveExplicitLibraryTargets,
+  resolveLibraryMentions,
+} from "./library-mentions.js";
 import type { LibraryDraftBody } from "./library-preview.js";
 import {
   runHostedAiTurn,
@@ -576,7 +589,18 @@ export async function readLibraryThread(
     ),
   ];
   const userEntryIds = rows.filter((r) => r.author === "user").map((r) => r.id);
-  const [missingRows, picturesByMessage] = await Promise.all([
+  const [rawLedgerRows, missingRows, picturesByMessage] = await Promise.all([
+    env.ASSISTANT_AGENT &&
+    (sent.length > 0 || rows.some((r) => r.status === "sent"))
+      ? Promise.resolve()
+          .then(() =>
+            within(
+              assistant(env, user.id).librarySendLedger(user.id),
+              DO_RPC_TIMEOUT_MS,
+            ),
+          )
+          .catch(() => null)
+      : Promise.resolve(null),
     missingSeqs.length > 0
       ? db.entriesBySeqs(env, user.id, missingSeqs)
       : Promise.resolve([]),
@@ -587,13 +611,87 @@ export async function readLibraryThread(
   for (const p of missingRows) {
     bySeq.set(p.seq, p);
   }
-  const sentBySeq = new Map<number, { name: string; state: string }[]>();
+  const ledgerRows: LibrarySendLedgerRecord[] = rawLedgerRows ?? [];
+  if (env.ASSISTANT_AGENT && ledgerRows.length > 0) {
+    if (rows.length === 0 && sent.length === 0) {
+      // Recover from a prior clearLibrarySends failure during erase.
+      await within(
+        assistant(env, user.id).clearLibrarySends(user.id),
+        DO_RPC_TIMEOUT_MS,
+      ).catch(() => {});
+    } else {
+      const loadedIds = new Set(rows.map((r) => r.id));
+      const sentChainIds = new Set(sent.map((s) => s.chain_id));
+      const candidateEntryIds = [
+        ...new Set(
+          ledgerRows.flatMap((rec) =>
+            rec.entryId && !loadedIds.has(rec.entryId) ? [rec.entryId] : [],
+          ),
+        ),
+      ];
+      const staleChainIds = ledgerRows
+        .filter(
+          (rec) =>
+            !rec.entryId &&
+            !sentChainIds.has(rec.chainId) &&
+            now - rec.at > 60_000,
+        )
+        .map((rec) => rec.chainId);
+      const aliveIds =
+        candidateEntryIds.length > 0
+          ? await db.existingEntryIds(env, user.id, candidateEntryIds)
+          : new Set<string>();
+      const staleEntryIds = candidateEntryIds.filter(
+        (eid) => !aliveIds.has(eid),
+      );
+      if (staleEntryIds.length > 0 || staleChainIds.length > 0) {
+        await within(
+          assistant(env, user.id).clearLibrarySends(user.id, {
+            ...(staleEntryIds.length > 0 ? { entryIds: staleEntryIds } : {}),
+            ...(staleChainIds.length > 0 ? { chainIds: staleChainIds } : {}),
+          }),
+          DO_RPC_TIMEOUT_MS,
+        ).catch(() => {});
+      }
+    }
+  }
+  const ledgerByChain = new Map<string, LibrarySendLedgerRecord>(
+    ledgerRows.map((r) => [r.chainId, r]),
+  );
+  // Join DO KV ledger records strictly by immutable `entryId` (NEVER `messageSeq` alone)
+  // so stale records from an erased thread can never attach to a fresh entry (#6043).
+  const ledgerByEntryId = new Map<string, LibrarySendLedgerRecord[]>();
+  for (const rec of ledgerRows) {
+    if (!rec.entryId) continue;
+    const list = ledgerByEntryId.get(rec.entryId);
+    if (list) list.push(rec);
+    else ledgerByEntryId.set(rec.entryId, [rec]);
+  }
+  const sentBySeq = new Map<
+    number,
+    {
+      chainId: string;
+      name: string;
+      state: string;
+      namespace?: string;
+      error?: string;
+    }[]
+  >();
   for (const s of sent) {
-    const list = sentBySeq.get(s.message_seq);
+    const rec = ledgerByChain.get(s.chain_id);
+    const baseState = effectiveState.get(s.chain_id) ?? s.state;
+    const state =
+      baseState === "pending" && rec?.state === "uncertain"
+        ? "uncertain"
+        : baseState;
     const item = {
+      chainId: s.chain_id,
       name: s.agent,
-      state: effectiveState.get(s.chain_id) ?? s.state,
+      state,
+      ...(rec?.namespace ? { namespace: rec.namespace } : {}),
+      ...(state === "uncertain" && rec?.error ? { error: rec.error } : {}),
     };
+    const list = sentBySeq.get(s.message_seq);
     if (list) list.push(item);
     else sentBySeq.set(s.message_seq, [item]);
   }
@@ -609,7 +707,73 @@ export async function readLibraryThread(
   const [out, liveSteps] = await Promise.all([
     Promise.all(
       parsed.map(async ({ row: r, meta }): Promise<LibraryThreadEntry> => {
-        const to = sentBySeq.get(r.seq);
+        const metaSent = meta.sentTo ?? [];
+        const metaByChain = new Map(
+          metaSent.flatMap((m) => (m.chainId ? [[m.chainId, m] as const] : [])),
+        );
+        const doLedger = ledgerByEntryId.get(r.id) ?? [];
+        const targetKey = (name: string, ns?: string) =>
+          `${ns ?? ""}\0${name.toLowerCase()}`;
+
+        // 1. Reconcile D1 send rows by exact `chainId` against DO KV ledger & meta.sentTo
+        // so namespace and uncertain state survive even total DO KV eviction (#6043).
+        const d1Raw = sentBySeq.get(r.seq) ?? [];
+        const d1Rows = d1Raw.map((l) => {
+          const metaRec = metaByChain.get(l.chainId);
+          const namespace = l.namespace || metaRec?.namespace || undefined;
+          let state = l.state;
+          let error = l.error;
+          if (state === "pending" && metaRec?.state === "uncertain") {
+            state = "uncertain";
+            error = error ?? metaRec.error;
+          }
+          return {
+            name: l.name,
+            state,
+            ...(namespace ? { namespace } : {}),
+            ...(error ? { error } : {}),
+          };
+        });
+
+        const seenChains = new Set(d1Raw.map((l) => l.chainId));
+        const seenExact = new Set(
+          d1Rows.map((x) => targetKey(x.name, x.namespace)),
+        );
+        const combined = [...d1Rows];
+
+        // 2. Durable DO KV ledger entries scoped strictly to immutable `entryId === r.id`.
+        for (const rec of doLedger) {
+          if (seenChains.has(rec.chainId)) continue;
+          const key = targetKey(rec.name, rec.namespace);
+          if (rec.state !== "failed" && seenExact.has(key)) continue;
+          seenChains.add(rec.chainId);
+          seenExact.add(key);
+          combined.push({
+            name: rec.name,
+            state: rec.state,
+            ...(rec.namespace ? { namespace: rec.namespace } : {}),
+            ...(rec.error ? { error: rec.error } : {}),
+          });
+        }
+
+        // 3. Metadata fallback (never suppresses a scoped failed/uncertain target
+        // against a different-namespace or unscoped D1 row).
+        for (const m of metaSent) {
+          if (m.state !== "failed" && m.state !== "uncertain") continue;
+          if (m.chainId && seenChains.has(m.chainId)) continue;
+          const key = targetKey(m.name, m.namespace);
+          if (seenExact.has(key)) continue;
+          if (m.chainId) seenChains.add(m.chainId);
+          seenExact.add(key);
+          combined.push({
+            name: m.name,
+            state: m.state,
+            ...(m.namespace ? { namespace: m.namespace } : {}),
+            ...(m.error ? { error: m.error } : {}),
+          });
+        }
+
+        const to = combined.length > 0 ? combined : undefined;
         const saveable = Boolean(meta.pageId && docs);
         const asked =
           typeof meta.replyTo === "number"
@@ -652,6 +816,9 @@ export async function readLibraryThread(
           ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
           ...(meta.drafted ? { drafted: true } : {}),
           ...(meta.agent ? { agent: meta.agent } : {}),
+          ...(meta.agentNamespace
+            ? { agentNamespace: meta.agentNamespace }
+            : {}),
           ...(to?.length ? { sentTo: to } : {}),
           ...(closestResolved?.kind === "ok"
             ? {
@@ -762,11 +929,63 @@ export async function runNext(
 /** Accepts a message: it is stored before anything else can fail. */
 export async function sendLibraryMessage(
   who: Who & { input: LibraryThreadSend },
-): Promise<{ id: string; status: "delivered" | "queued" | "sent" }> {
+): Promise<{
+  id: string;
+  status: "delivered" | "queued" | "sent";
+  sentTo?: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[];
+}> {
   const { env, user, input, exec } = who;
   requireEligible(env, user);
   const id = newId();
-  if (input.to) return sendToAgent(who, id, input.to);
+  if (input.to) {
+    return sendToExplicitTargets(
+      who,
+      id,
+      [input.to],
+      input.prompt,
+      input.excluded,
+    );
+  }
+  if (input.targets?.length) {
+    return sendToExplicitTargets(
+      who,
+      id,
+      input.targets,
+      input.prompt,
+      input.excluded,
+    );
+  }
+  if (!input.retryEntryId && input.prompt.length > 0) {
+    const sites = extractLibraryMentionSites(input.prompt);
+    if (sites.length > 0) {
+      if (input.format) {
+        throw new ApiError(
+          "bad_request",
+          "Format options can only be used with @Assistant.",
+        );
+      }
+      if ((input.pictures?.length ?? 0) > 0) {
+        throw new ApiError(
+          "bad_request",
+          "Pictures can only be sent to @Assistant. Remove attached pictures to message an agent directly.",
+        );
+      }
+      if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user)) {
+        throw new ApiError(
+          "conflict",
+          "Agent messaging isn't available here right now.",
+        );
+      }
+      const view = await busView(env, user.id, { away: true, roles: true });
+      const targets = resolveLibraryMentions(sites, view);
+      return sendToAgents(who, id, targets);
+    }
+  }
   const availability = await libraryAvailability(who);
   if (!availability.available)
     throw new ApiError("ai_unavailable", "Hosted AI is currently unavailable.");
@@ -780,9 +999,30 @@ export async function sendLibraryMessage(
     const source = await db.entryById(env, user.id, input.retryEntryId);
     if (!source || source.author !== "user")
       throw new ApiError("not_found", "That message is no longer available.");
+    if (
+      source.status === "sent" ||
+      (await db.hasSendsForSeq(env, user.id, source.seq))
+    ) {
+      throw new ApiError(
+        "bad_request",
+        "Retry peer agent messages directly instead of resending to @Assistant.",
+      );
+    }
+    if (input.prompt.length > 0 && input.prompt.trim() !== source.body.trim()) {
+      throw new ApiError(
+        "bad_request",
+        "Retry must match the original message.",
+      );
+    }
+    if (extractLibraryMentionSites(source.body).length > 0) {
+      throw new ApiError(
+        "bad_request",
+        "Retry peer agent messages directly instead of resending to @Assistant.",
+      );
+    }
     const sourcePics =
       (await libraryPicturesOf(env, user.id, [source.id])).get(source.id) ?? [];
-    const prompt = input.prompt.length > 0 ? input.prompt : source.body;
+    const prompt = source.body;
     if (!prompt && sourcePics.length === 0)
       throw new ApiError(
         "bad_request",
@@ -862,16 +1102,72 @@ export async function sendLibraryMessage(
   return { id, status: claimed === seq ? "delivered" : "queued" };
 }
 
-async function sendToAgent(
+function describeBusSendError(name: string, code: string | undefined): string {
+  if (code === "mailbox_full") return `@${name}'s inbox is full right now.`;
+  if (code === "rate_limited") return "Too many agent messages right now.";
+  if (code === "target_changed") {
+    return `@${name} changed while sending. Check your agents and try again.`;
+  }
+  return `@${name} couldn't be reached right now.`;
+}
+
+async function sendToExplicitTargets(
+  who: Who & { input: LibraryThreadSend },
+  id: string,
+  requested: readonly NonNullable<LibraryThreadSend["to"]>[],
+  promptForUnknownCheck?: string,
+  excluded?: readonly NonNullable<LibraryThreadSend["to"]>[],
+): Promise<{
+  id: string;
+  status: "sent";
+  sentTo: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[];
+}> {
+  const { env, user } = who;
+  if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user)) {
+    throw new ApiError(
+      "conflict",
+      requested.length === 1
+        ? `@${requested[0].name} can't be reached right now.`
+        : "Agent messaging isn't available here right now.",
+    );
+  }
+  const view = await busView(env, user.id, { away: true, roles: true });
+  const targets = resolveExplicitLibraryTargets(
+    requested,
+    view,
+    promptForUnknownCheck,
+    excluded,
+  );
+  return sendToAgents(who, id, targets);
+}
+
+async function sendToAgents(
   { env, user, input }: Who & { input: LibraryThreadSend },
   id: string,
-  to: NonNullable<LibraryThreadSend["to"]>,
-): Promise<{ id: string; status: "sent" }> {
+  targets: readonly ResolvedLibraryTarget[],
+): Promise<{
+  id: string;
+  status: "sent";
+  sentTo: {
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[];
+}> {
   const unavailable = new ApiError(
     "conflict",
-    "That agent can’t be reached right now.",
+    targets.length === 1
+      ? `@${targets[0].name} can't be reached right now.`
+      : "Those agents can't be reached right now.",
   );
-  if (!env.ASSISTANT_AGENT || !busOn(env)) throw unavailable;
+  if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user))
+    throw unavailable;
   await db.ensureThread(env, user.id);
   const seq = await db.appendEntry(env, user.id, {
     id,
@@ -879,20 +1175,125 @@ async function sendToAgent(
     body: input.prompt,
     status: "sent",
   });
-  let sent = false;
-  try {
-    const result = await assistant(env, user.id).sendBusMessage(
-      user.id,
-      { to: to.name, to_namespace: to.namespace, text: input.prompt },
-      undefined,
-      { messageSeq: seq },
-    );
-    sent = !!result?.ok;
-  } finally {
-    if (!sent) await db.dropEntry(env, user.id, id);
+  let deliveredCount = 0;
+  let uncertainCount = 0;
+  let lastError: string | undefined;
+  const outcomes: {
+    chainId?: string;
+    name: string;
+    state: string;
+    namespace?: string;
+    error?: string;
+  }[] = [];
+
+  const stub = assistant(env, user.id);
+  for (const target of targets) {
+    try {
+      const result = await stub.sendBusMessage(
+        user.id,
+        {
+          to: target.name,
+          ...(target.namespace ? { to_namespace: target.namespace } : {}),
+          text: input.prompt,
+        },
+        undefined,
+        {
+          entryId: id,
+          messageSeq: seq,
+          ...(target.agentId ? { expectedAgentId: target.agentId } : {}),
+        },
+      );
+      if (result?.ok) {
+        deliveredCount += 1;
+        outcomes.push({
+          ...(result.chainId ? { chainId: result.chainId } : {}),
+          name: result.to,
+          state: result.state,
+          namespace: result.namespace || target.namespace,
+        });
+      } else if (result && "uncertain" in result && result.uncertain) {
+        uncertainCount += 1;
+        outcomes.push({
+          ...(result.chainId ? { chainId: result.chainId } : {}),
+          name: target.name,
+          state: "uncertain",
+          namespace: target.namespace,
+          error: `Couldn't confirm delivery to @${target.name}.`,
+        });
+      } else {
+        const code = result && !result.ok ? result.error : undefined;
+        lastError = code ?? lastError;
+        outcomes.push({
+          ...(result?.chainId ? { chainId: result.chainId } : {}),
+          name: target.name,
+          state: "failed",
+          namespace: target.namespace,
+          error: describeBusSendError(target.name, code),
+        });
+      }
+    } catch (err) {
+      // RPC threw before a confirmed refusal: delivery state is uncertain,
+      // so never abort remaining targets and never drop the persisted entry.
+      logWarn(
+        "library_thread_agent_send_uncertain",
+        err instanceof Error ? err.name : "unknown",
+      );
+      uncertainCount += 1;
+      outcomes.push({
+        name: target.name,
+        state: "uncertain",
+        namespace: target.namespace,
+        error: `Couldn't confirm delivery to @${target.name}.`,
+      });
+    }
   }
-  if (!sent) throw unavailable;
-  return { id, status: "sent" };
+
+  // Only drop the entry when EVERY target had a confirmed pre-delivery refusal.
+  if (deliveredCount === 0 && uncertainCount === 0) {
+    await db.dropEntry(env, user.id, id);
+    await stub.clearLibrarySends(user.id, seq).catch(() => {});
+    if (lastError === "target_changed") {
+      throw new ApiError(
+        "conflict",
+        targets.length === 1
+          ? `@${targets[0].name} changed while sending. Check your agents and try again.`
+          : "One or more agents changed while sending. Check your agents and try again.",
+      );
+    }
+    if (lastError === "mailbox_full") {
+      throw new ApiError(
+        "conflict",
+        targets.length === 1
+          ? `@${targets[0].name}'s inbox is full right now. Try again later.`
+          : "Agent inbox is full right now. Try again later.",
+      );
+    }
+    if (lastError === "rate_limited") {
+      throw new ApiError(
+        "rate_limited",
+        "Too many agent messages right now. Try again in a moment.",
+      );
+    }
+    throw unavailable;
+  }
+
+  // Persist ALL per-target outcomes (including chainId + namespace) in entry meta
+  // guarded by immutable `id` so a delayed write after erase can never mutate a reused seq.
+  if (outcomes.length > 0) {
+    await db
+      .setMeta(env, user.id, id, { sentTo: outcomes })
+      .catch((err) =>
+        logWarn(
+          "library_thread_agent_meta_save_failed",
+          err instanceof Error ? err.name : "unknown",
+        ),
+      );
+  }
+  return {
+    id,
+    status: "sent",
+    sentTo: outcomes.map(({ chainId: _chainId, ...rest }) => rest),
+  };
 }
 
 export async function stopLibraryTurn({ env, user }: Who) {
@@ -920,12 +1321,20 @@ export async function eraseLibraryThread({ env, user }: Who) {
   const { runId } = await db.eraseThread(env, user.id);
   if (runId) {
     abortLocalTurn(env, user.id, runId, new TurnCancelledError());
-    if (env.ASSISTANT_AGENT) {
-      await within(
-        assistant(env, user.id).stopLibraryTurn(user.id, runId),
+  }
+  if (env.ASSISTANT_AGENT) {
+    await Promise.all([
+      runId
+        ? within(
+            assistant(env, user.id).stopLibraryTurn(user.id, runId),
+            DO_RPC_TIMEOUT_MS,
+          ).catch(() => {})
+        : Promise.resolve(),
+      within(
+        assistant(env, user.id).clearLibrarySends(user.id),
         DO_RPC_TIMEOUT_MS,
-      ).catch(() => {});
-    }
+      ).catch(() => {}),
+    ]);
   }
   const drained = await deleteLibraryThreadPictures(env, user.id);
   if (drained.remaining > 0) {

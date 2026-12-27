@@ -290,6 +290,8 @@
   padding: 0 16px 4px;
 }
 .oa-lib-chips {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -365,6 +367,28 @@
     position: absolute;
     inset: -9px;
   }
+  .oa-lib-compose [data-notify-trigger] {
+    position: relative;
+  }
+  .oa-lib-compose [data-notify-trigger]::after {
+    content: "";
+    position: absolute;
+    inset: -12px -4px;
+  }
+}
+.oa-lib-field-wrap {
+  position: relative;
+  isolation: isolate;
+}
+.oa-lib-compose textarea.oa-lib-has-mirror {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--oa-text);
+}
+.oa-lib-compose textarea.oa-lib-has-mirror::selection {
+  background: var(--oa-accent-soft);
 }
 .oa-lib-thread .oa-lib-compose textarea {
   height: 44px;
@@ -451,7 +475,7 @@
 }
 .oa-lib-thread .oa-lib-compose footer .oa-ai-model-tag {
   min-width: 0;
-  max-width: calc(100% - 140px);
+  max-width: calc(100% - 190px);
 }
 .oa-lib-drop-overlay {
   position: absolute;
