@@ -224,6 +224,40 @@ describe("broker transport coverage", () => {
     expect(found.urlReads).toEqual([]);
   });
 
+  it("optoutGate and OPTOUT_PROPS are restricted strictly to broker-transport and hosted-optout (cloud #869)", () => {
+    const optoutGateFiles: string[] = [];
+    const optoutPropFiles: string[] = [];
+    for (const file of files(SRC)) {
+      const rel = relative(SRC, file);
+      const src = ts.createSourceFile(
+        file,
+        readFileSync(file, "utf8"),
+        ts.ScriptTarget.Latest,
+        true,
+      );
+      const visit = (n: ts.Node) => {
+        const name =
+          ts.isIdentifier(n) ||
+          ts.isStringLiteral(n) ||
+          ts.isNoSubstitutionTemplateLiteral(n)
+            ? n.text
+            : null;
+        if (name === "optoutGate") optoutGateFiles.push(rel);
+        if (name === "OPTOUT_PROPS" || name === "OPTOUT")
+          optoutPropFiles.push(rel);
+        ts.forEachChild(n, visit);
+      };
+      visit(src);
+    }
+    expect([...new Set(optoutGateFiles)].sort()).toEqual([
+      "auth/broker-transport.ts",
+      "services/hosted-optout.ts",
+    ]);
+    expect([...new Set(optoutPropFiles)].sort()).toEqual([
+      "auth/broker-transport.ts",
+    ]);
+  });
+
   it("the scan catches every fetch form and a stray binding or URL read", () => {
     const got = scan(join(import.meta.dirname, "fixtures/broker"));
     expect(got.fetches).toEqual([

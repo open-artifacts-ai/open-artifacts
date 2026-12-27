@@ -9,8 +9,9 @@
 // - the link goes to the platform's public unsubscribe page; the install never
 //   adds to the list itself;
 // - a self-hosted install never calls any of it.
-// It rides the platform's LoginGate (ctx.props.LOGIN). Off until the platform
-// sets OPTOUT_PLATFORM=on on the install, so merging changes nothing on hosted.
+// It rides the platform's narrow OptoutGate (ctx.props.OPTOUT) when present,
+// falling back to LoginGate (ctx.props.LOGIN). Off until the platform sets
+// OPTOUT_PLATFORM=on on the install, so merging changes nothing on hosted.
 import {
   keyId,
   normalizeEmail,
@@ -21,6 +22,7 @@ import {
   GATE_HEADER,
   isStaleStubError,
   loginGate,
+  optoutGate,
 } from "../auth/broker-transport.js";
 import type { Env } from "../env.js";
 import { b64urlEncode } from "../util/crypto.js";
@@ -48,7 +50,7 @@ export interface OptoutPlatform {
 }
 
 async function call(env: Env, path: string, h1: string): Promise<unknown> {
-  const gate = loginGate();
+  const gate = optoutGate() ?? loginGate();
   if (!gate) throw new OptoutUnavailableError("no_gate");
   const key = env.BROKER_SIGNING_KEY?.trim();
   if (!key) throw new OptoutUnavailableError("unconfigured");
@@ -108,7 +110,7 @@ async function call(env: Env, path: string, h1: string): Promise<unknown> {
   }
 }
 
-/** Over the platform's LoginGate. */
+/** Over the platform's narrow OptoutGate (ctx.props.OPTOUT) or LoginGate (ctx.props.LOGIN). */
 export const gateOptoutPlatform: OptoutPlatform = {
   async check(env, h1) {
     const { OPTOUT_CHECK_PATH, OptoutCheckResponseSchema } = await import(
