@@ -11,7 +11,7 @@ import { app } from "../../src/app.js";
 import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
 import * as libraryThreadDb from "../../src/services/library-thread.js";
-import { api } from "../helpers.js";
+import { api, deferred } from "../helpers.js";
 import { png } from "../picture-fixtures.js";
 import {
   daemon,
@@ -1028,9 +1028,84 @@ describe.each([
       const dDes = await waitFor(s.d, "deliver");
       await s.ackAndFence(s.d, dDes.msg_id, "des-ref");
 
-      // GET /thread MUST contain ONLY Design (stale Product ledger row MUST NOT bleed in).
+      // GET /thread MUST contain ONLY Design (stale Product ledger row MUST NOT bleed in)
+      // AND scoped recovery MUST purge the stale Product entry from DO KV ledger itself!
       const t = await s.thread();
       expect(t.entries).toHaveLength(1);
+      expect(t.entries[0]?.sentTo).toEqual([
+        { name: "Design", state: "delivered", namespace: "project" },
+      ]);
+      const ledgerAfter = await s.a.librarySendLedger(s.userId);
+      expect(ledgerAfter.map((r) => r.name)).toEqual(["Design"]);
+      expect(ledgerAfter[0]?.entryId).toBe(t.entries[0]?.id);
+    });
+
+    it("guards setMeta by immutable entry id so a delayed meta write after erase never resurrects old outcomes on reused seq=1 (R4 Blocker A)", async () => {
+      const s = await setupScene(hosted);
+      s.d.send(namedUp("up-des", "des-ref", "DesSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      const desId =
+        (await s.hub.snapshot()).agents.find((x) => x.name === "DesSession")
+          ?.id ?? "";
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+
+      // Pause the first setMeta write while Product fails with mailbox_full and Design succeeds.
+      const origSend = BusHub.prototype.assistantSendMessage;
+      let failProductOnce = true;
+      vi.spyOn(BusHub.prototype, "assistantSendMessage").mockImplementation(
+        async function (this: BusHub, ...args) {
+          const input = args[1] as { to: string };
+          if (input.to === "Product" && failProductOnce) {
+            failProductOnce = false;
+            return { ok: false as const, error: "mailbox_full" };
+          }
+          return origSend.apply(this, args);
+        },
+      );
+
+      const origSetMeta = libraryThreadDb.setMeta;
+      const metaEntered = deferred<void>();
+      const releaseMeta = deferred<void>();
+      let interceptFirst = true;
+      vi.spyOn(libraryThreadDb, "setMeta").mockImplementation(
+        async (...args) => {
+          if (interceptFirst) {
+            interceptFirst = false;
+            metaEntered.resolve();
+            await releaseMeta.promise;
+          }
+          return origSetMeta(...args);
+        },
+      );
+
+      const firstSendPromise = s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product @Design old",
+        targets: [
+          { name: "Product", namespace: "project" },
+          { name: "Design", namespace: "project" },
+        ],
+      });
+      await metaEntered.promise;
+      const dDesOld = await waitFor(s.d, "deliver");
+      await s.ackAndFence(s.d, dDesOld.msg_id, "des-ref");
+
+      // Erase the thread and send a fresh Design-only message (reuses seq=1 with a brand new id).
+      expect((await s.call(R.assistantThread, "DELETE")).status).toBe(200);
+      const fresh = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Design fresh",
+      });
+      expect(fresh.status, await fresh.clone().text()).toBe(202);
+      const dDesFresh = await waitFor(s.d, "deliver");
+      await s.ackAndFence(s.d, dDesFresh.msg_id, "des-ref");
+
+      // Release the delayed old setMeta write — it MUST match 0 rows and NEVER mutate "@Design fresh"!
+      releaseMeta.resolve();
+      const firstRes = await firstSendPromise;
+      expect(firstRes.status).toBe(202);
+
+      const t = await s.thread();
+      expect(t.entries).toHaveLength(1);
+      expect(t.entries[0]?.body).toBe("@Design fresh");
       expect(t.entries[0]?.sentTo).toEqual([
         { name: "Design", state: "delivered", namespace: "project" },
       ]);

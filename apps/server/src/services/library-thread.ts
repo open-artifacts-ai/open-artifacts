@@ -623,16 +623,32 @@ export async function markRead(env: Env, userId: string, seq: number) {
     .run();
 }
 
+export async function existingEntryIds(
+  env: Env,
+  userId: string,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  const unique = [...new Set(ids)].filter(Boolean);
+  if (unique.length === 0) return new Set();
+  const placeholders = unique.map(() => "?").join(", ");
+  const { results } = await env.DB.prepare(
+    `select id from assistant_thread_messages where user_id = ? and id in (${placeholders})`,
+  )
+    .bind(userId, ...unique)
+    .all<{ id: string }>();
+  return new Set(results.map((r) => r.id));
+}
+
 export async function setMeta(
   env: Env,
   userId: string,
-  seq: number,
+  id: string,
   meta: EntryMeta,
 ) {
   await env.DB.prepare(
-    "update assistant_thread_messages set meta_json = ? where user_id = ? and seq = ?",
+    "update assistant_thread_messages set meta_json = ? where user_id = ? and id = ?",
   )
-    .bind(JSON.stringify(meta), userId, seq)
+    .bind(JSON.stringify(meta), userId, id)
     .run();
 }
 

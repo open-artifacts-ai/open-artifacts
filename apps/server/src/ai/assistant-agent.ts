@@ -653,15 +653,27 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
 
   async clearLibrarySends(
     userId: string,
-    messageSeq?: number,
+    filter?: number | { entryIds?: string[]; chainIds?: string[] },
   ): Promise<boolean> {
     if (!this.#isMember(userId)) return false;
-    if (messageSeq === undefined) {
+    if (filter === undefined) {
       this.#kv.delete(LIBRARY_SEND_LEDGER);
       return true;
     }
+    if (typeof filter === "number") {
+      const next = this.#readLibraryLedger().filter(
+        (r) => r.messageSeq !== filter,
+      );
+      this.#kv.put(LIBRARY_SEND_LEDGER, next);
+      return true;
+    }
+    const dropEntryIds = new Set(filter.entryIds ?? []);
+    const dropChainIds = new Set(filter.chainIds ?? []);
+    if (dropEntryIds.size === 0 && dropChainIds.size === 0) return true;
     const next = this.#readLibraryLedger().filter(
-      (r) => r.messageSeq !== messageSeq,
+      (r) =>
+        !(r.entryId && dropEntryIds.has(r.entryId)) &&
+        !dropChainIds.has(r.chainId),
     );
     this.#kv.put(LIBRARY_SEND_LEDGER, next);
     return true;

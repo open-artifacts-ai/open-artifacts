@@ -612,17 +612,48 @@ export async function readLibraryThread(
     bySeq.set(p.seq, p);
   }
   const ledgerRows: LibrarySendLedgerRecord[] = rawLedgerRows ?? [];
-  if (
-    env.ASSISTANT_AGENT &&
-    rows.length === 0 &&
-    sent.length === 0 &&
-    ledgerRows.length > 0
-  ) {
-    // Recover from a prior clearLibrarySends failure during erase.
-    void within(
-      assistant(env, user.id).clearLibrarySends(user.id),
-      DO_RPC_TIMEOUT_MS,
-    ).catch(() => {});
+  if (env.ASSISTANT_AGENT && ledgerRows.length > 0) {
+    if (rows.length === 0 && sent.length === 0) {
+      // Recover from a prior clearLibrarySends failure during erase.
+      await within(
+        assistant(env, user.id).clearLibrarySends(user.id),
+        DO_RPC_TIMEOUT_MS,
+      ).catch(() => {});
+    } else {
+      const loadedIds = new Set(rows.map((r) => r.id));
+      const sentChainIds = new Set(sent.map((s) => s.chain_id));
+      const candidateEntryIds = [
+        ...new Set(
+          ledgerRows.flatMap((rec) =>
+            rec.entryId && !loadedIds.has(rec.entryId) ? [rec.entryId] : [],
+          ),
+        ),
+      ];
+      const staleChainIds = ledgerRows
+        .filter(
+          (rec) =>
+            !rec.entryId &&
+            !sentChainIds.has(rec.chainId) &&
+            now - rec.at > 60_000,
+        )
+        .map((rec) => rec.chainId);
+      const aliveIds =
+        candidateEntryIds.length > 0
+          ? await db.existingEntryIds(env, user.id, candidateEntryIds)
+          : new Set<string>();
+      const staleEntryIds = candidateEntryIds.filter(
+        (eid) => !aliveIds.has(eid),
+      );
+      if (staleEntryIds.length > 0 || staleChainIds.length > 0) {
+        await within(
+          assistant(env, user.id).clearLibrarySends(user.id, {
+            ...(staleEntryIds.length > 0 ? { entryIds: staleEntryIds } : {}),
+            ...(staleChainIds.length > 0 ? { chainIds: staleChainIds } : {}),
+          }),
+          DO_RPC_TIMEOUT_MS,
+        ).catch(() => {});
+      }
+    }
   }
   const ledgerByChain = new Map<string, LibrarySendLedgerRecord>(
     ledgerRows.map((r) => [r.chainId, r]),
@@ -1247,10 +1278,10 @@ async function sendToAgents(
   }
 
   // Persist ALL per-target outcomes (including chainId + namespace) in entry meta
-  // so exact chainId reconciliation & failed same-name namespaces survive DO KV eviction.
+  // guarded by immutable `id` so a delayed write after erase can never mutate a reused seq.
   if (outcomes.length > 0) {
     await db
-      .setMeta(env, user.id, seq, { sentTo: outcomes })
+      .setMeta(env, user.id, id, { sentTo: outcomes })
       .catch((err) =>
         logWarn(
           "library_thread_agent_meta_save_failed",
