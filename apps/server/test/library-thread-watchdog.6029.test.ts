@@ -1983,5 +1983,51 @@ describe.each([
         deadline.cleanup();
       }
     });
+
+    it("advances a stranded queued entry when reading an older cursor page or beyond 50 entries", async () => {
+      const who = await person();
+      const e = envWith(scriptedModel(["Recovered queued reply"]).AI);
+      await db.ensureThread(e, who.userId);
+      // Seed an older answered entry + a stranded queued entry + >50 newer entries
+      // so the queued entry is outside the latest 50 rows AND reading with `before`
+      // does not include it either.
+      await db.appendEntry(e, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Old prompt",
+        status: "answered",
+      });
+      const queuedSeq = await db.appendEntry(e, who.userId, {
+        id: newId(),
+        author: "user",
+        body: "Stranded queued prompt",
+        status: "queued",
+      });
+      for (let i = 0; i < 52; i++) {
+        await db.appendEntry(e, who.userId, {
+          id: newId(),
+          author: "assistant",
+          body: `History note ${i}`,
+        });
+      }
+
+      // Read an older cursor page (`before=2`) while the thread is idle (`run_id IS NULL`):
+      // db.hasQueuedEntry in the parallel read MUST still trigger recovery & advance!
+      const olderPage = await json<LibraryThread>(
+        await call(e, who, `${R.assistantThread}?before=${queuedSeq}`),
+      );
+      expect(olderPage.entries).toHaveLength(1);
+      expect(olderPage.entries[0]?.body).toBe("Old prompt");
+
+      await settle();
+
+      const updatedQueued = await db.entryBySeq(e, who.userId, queuedSeq);
+      expect(updatedQueued?.status).toBe("answered");
+      const latest = await thread(e, who);
+      expect(latest.entries.at(-1)).toMatchObject({
+        role: "assistant",
+        body: "Recovered queued reply",
+      });
+    });
   },
 );

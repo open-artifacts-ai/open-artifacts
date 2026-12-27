@@ -481,17 +481,14 @@ export async function readLibraryThread(
 ): Promise<LibraryThread> {
   const { env, user, exec } = who;
   requireEligible(env, user);
-  let [row, found, sent, docs, latestBefore] = await Promise.all([
+  let [row, found, sent, docs, latestBefore, hasQueued] = await Promise.all([
     db.threadRow(env, user.id),
     db.entries(env, user.id, PAGE_SIZE + 1, who.before),
     db.sends(env, user.id),
     docsCreationEnabled(env, user, who.exec),
     who.before ? db.entries(env, user.id, PAGE_SIZE) : Promise.resolve(null),
+    db.hasQueuedEntry(env, user.id),
   ]);
-  const latestInitial = latestBefore ?? found;
-  const hasQueued = latestInitial.some(
-    (r) => r.author === "user" && r.status === "queued",
-  );
   if (row?.run_id || (row !== null && hasQueued)) {
     const changed = await recoverStaleLibraryRun(env, user.id, exec);
     if (changed) {
