@@ -363,7 +363,7 @@
   .oa-lib-compose [data-attach-picture]::before {
     content: "";
     position: absolute;
-    inset: -8px;
+    inset: -9px;
   }
 }
 .oa-lib-thread .oa-lib-compose textarea {
