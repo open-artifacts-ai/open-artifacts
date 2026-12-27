@@ -140,19 +140,87 @@ export async function libraryThreadOn(env: Env, user: Member) {
   return flags[HOSTED_AI_FLAG] === true && flags[LIBRARY_THREAD_FLAG] === true;
 }
 
-/** Titles only for pages the member can still open, never private memory. */
-async function sourcesFor(who: Who, ids: readonly string[]) {
-  const out: NonNullable<LibraryThreadEntry["sources"]> = [];
-  for (const id of new Set(ids)) {
-    if (out.length === SOURCES_MAX) break;
-    try {
-      const proof = await authorizePage(who.env, who.caller, id, "view");
-      if (proof.sealed) continue;
-      out.push({ id, title: (await getSummary(who.env, proof)).title });
-    } catch (err) {
-      if (!(err instanceof ApiError)) throw err;
-      out.push({ gone: true });
+type ResolvedPage =
+  | { kind: "ok"; id: string; title: string }
+  | { kind: "omitted" }
+  | { kind: "gone" };
+
+type PageResolver = (id: string) => Promise<ResolvedPage>;
+
+const PAGE_RESOLVE_CONCURRENCY = 12;
+
+/** Per-request memoized, concurrency-bounded live ACL + title resolver. */
+function createPageResolver(who: Who): PageResolver {
+  const cache = new Map<string, Promise<ResolvedPage>>();
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const next = () => {
+    active -= 1;
+    const fn = queue.shift();
+    if (fn) fn();
+  };
+  const runLimited = <T>(work: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const start = () => {
+        active += 1;
+        work().then(
+          (val) => {
+            next();
+            resolve(val);
+          },
+          (err) => {
+            next();
+            reject(err);
+          },
+        );
+      };
+      if (active < PAGE_RESOLVE_CONCURRENCY) start();
+      else queue.push(start);
+    });
+
+  return (id: string): Promise<ResolvedPage> => {
+    let pending = cache.get(id);
+    if (!pending) {
+      pending = runLimited(async (): Promise<ResolvedPage> => {
+        try {
+          const proof = await authorizePage(who.env, who.caller, id, "view");
+          if (proof.sealed) return { kind: "omitted" };
+          return {
+            kind: "ok",
+            id,
+            title: (await getSummary(who.env, proof)).title,
+          };
+        } catch (err) {
+          if (!(err instanceof ApiError)) throw err;
+          return { kind: "gone" };
+        }
+      });
+      cache.set(id, pending);
     }
+    return pending;
+  };
+}
+
+/** Titles only for pages the member can still open, never private memory. */
+async function sourcesFor(
+  who: Who,
+  ids: readonly string[],
+  resolvePage: PageResolver = createPageResolver(who),
+) {
+  const unique = [...new Set(ids)];
+  const prefetched = unique.slice(0, SOURCES_MAX).map((id) => resolvePage(id));
+  // Prevent unhandled rejections if an earlier promise throws a non-ApiError.
+  for (const p of prefetched) p.catch(() => {});
+  const out: NonNullable<LibraryThreadEntry["sources"]> = [];
+  for (const id of unique) {
+    if (out.length === SOURCES_MAX) break;
+    const resolved = await resolvePage(id);
+    if (resolved.kind === "omitted") continue;
+    out.push(
+      resolved.kind === "ok"
+        ? { id: resolved.id, title: resolved.title }
+        : { gone: true },
+    );
   }
   return out;
 }
@@ -184,27 +252,24 @@ async function stepLines(
   who: Who,
   steps: readonly db.ThreadStep[],
   prompt?: string | null,
+  resolvePage: PageResolver = createPageResolver(who),
 ) {
-  const out: string[] = [];
-  for (const step of steps) {
-    if (typeof step === "string") {
-      if (SEARCHED_ANY.test(step)) {
-        const m = SEARCHED_QUOTED.exec(step);
-        const safe = m ? verbatimPromptSlice(m[1], prompt, 60) : null;
-        out.push(safe ? `Searched “${safe}”` : "Searched library");
-        continue;
+  return Promise.all(
+    steps.map(async (step) => {
+      if (typeof step === "string") {
+        if (SEARCHED_ANY.test(step)) {
+          const m = SEARCHED_QUOTED.exec(step);
+          const safe = m ? verbatimPromptSlice(m[1], prompt, 60) : null;
+          return safe ? `Searched “${safe}”` : "Searched library";
+        }
+        return step;
       }
-      out.push(step);
-      continue;
-    }
-    const [page] = await sourcesFor(who, [step.read]);
-    out.push(
-      page && "id" in page
+      const page = await resolvePage(step.read);
+      return page.kind === "ok"
         ? `Read ${page.title}`
-        : "Read a page that is no longer available",
-    );
-  }
-  return out;
+        : "Read a page that is no longer available";
+    }),
+  );
 }
 
 const STOP_WORDS = new Set([
@@ -356,6 +421,7 @@ export async function recoverStaleLibraryRun(
     deliveredStaleMs: timeouts.deliveredStaleMs,
   });
   if (expired) recovered = true;
+  let advanced = false;
   if (opts?.advance !== false) {
     const shouldAdvance =
       recovered ||
@@ -363,6 +429,7 @@ export async function recoverStaleLibraryRun(
         row.run_id === null &&
         (await db.hasQueuedEntry(env, userId)));
     if (shouldAdvance) {
+      advanced = true;
       await runNext(env, userId, exec).catch((err) =>
         logWarn(
           "library_thread_advance_after_recovery_failed",
@@ -371,7 +438,7 @@ export async function recoverStaleLibraryRun(
       );
     }
   }
-  return recovered;
+  return recovered || advanced;
 }
 
 /** Settles a run timed out by the DO watchdog alarm and advances any queued message (#6029). */
@@ -414,13 +481,29 @@ export async function readLibraryThread(
 ): Promise<LibraryThread> {
   const { env, user, exec } = who;
   requireEligible(env, user);
-  await recoverStaleLibraryRun(env, user.id, exec);
-  const [row, found, sent, docs] = await Promise.all([
+  let [row, found, sent, docs, latestBefore] = await Promise.all([
     db.threadRow(env, user.id),
     db.entries(env, user.id, PAGE_SIZE + 1, who.before),
     db.sends(env, user.id),
     docsCreationEnabled(env, user, who.exec),
+    who.before ? db.entries(env, user.id, PAGE_SIZE) : Promise.resolve(null),
   ]);
+  const latestInitial = latestBefore ?? found;
+  const hasQueued = latestInitial.some(
+    (r) => r.author === "user" && r.status === "queued",
+  );
+  if (row?.run_id || (row !== null && hasQueued)) {
+    const changed = await recoverStaleLibraryRun(env, user.id, exec);
+    if (changed) {
+      [row, found, latestBefore] = await Promise.all([
+        db.threadRow(env, user.id),
+        db.entries(env, user.id, PAGE_SIZE + 1, who.before),
+        who.before
+          ? db.entries(env, user.id, PAGE_SIZE)
+          : Promise.resolve(null),
+      ]);
+    }
+  }
   const hasEarlier = found.length > PAGE_SIZE;
   const rows = hasEarlier ? found.slice(1) : found;
   const loadedSeqs = new Set(rows.map((r) => r.seq));
@@ -496,65 +579,93 @@ export async function readLibraryThread(
       bySeq.set(p.seq, p);
     }
   }
-  const out: LibraryThreadEntry[] = [];
-  for (const { row: r, meta } of parsed) {
-    const to = sent
-      .filter((s) => s.message_seq === r.seq)
-      .map((s) => ({
-        name: s.agent,
-        state: effectiveState.get(s.chain_id) ?? s.state,
-      }));
-    const saveable = Boolean(meta.pageId && docs);
-    const asked =
-      typeof meta.replyTo === "number" ? bySeq.get(meta.replyTo) : undefined;
-    const prompt = asked?.author === "user" ? asked.body : null;
-    const closestResolved = meta.closestPageId
-      ? (await sourcesFor(who, [meta.closestPageId]))[0]
-      : undefined;
-    const safeSearchTerm = meta.searchTerm
-      ? (verbatimPromptSlice(meta.searchTerm, prompt, 40) ?? undefined)
-      : undefined;
-    out.push({
-      id: r.id,
-      seq: r.seq,
-      role: r.author,
-      body: r.body,
-      createdAt: new Date(r.created_at).toISOString(),
-      ...(r.status ? { status: r.status } : {}),
-      ...(meta.error ? { error: meta.error } : {}),
-      ...(meta.sources?.length
-        ? { sources: await sourcesFor(who, meta.sources) }
-        : {}),
-      ...(meta.steps?.length
-        ? { steps: await stepLines(who, meta.steps, prompt) }
-        : {}),
-      ...(saveable
-        ? {
-            saveable: true,
-            saveTitle: saveTitleOf(prompt),
-          }
-        : {}),
-      ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
-      ...(meta.drafted ? { drafted: true } : {}),
-      ...(meta.agent ? { agent: meta.agent } : {}),
-      ...(to.length ? { sentTo: to } : {}),
-      ...(closestResolved && "id" in closestResolved
-        ? { closestPage: closestResolved }
-        : {}),
-      ...(safeSearchTerm ? { searchTerm: safeSearchTerm } : {}),
-      ...(meta.made
-        ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
-        : {}),
-    });
+  const sentBySeq = new Map<number, { name: string; state: string }[]>();
+  for (const s of sent) {
+    const list = sentBySeq.get(s.message_seq);
+    const item = {
+      name: s.agent,
+      state: effectiveState.get(s.chain_id) ?? s.state,
+    };
+    if (list) list.push(item);
+    else sentBySeq.set(s.message_seq, [item]);
   }
   // Status, unread and empty describe the conversation, not the page asked for.
-  const latest = who.before ? await db.entries(env, user.id, PAGE_SIZE) : rows;
+  const latest = latestBefore ?? rows;
   const last = [...latest]
     .reverse()
     .find((r) => r.author === "user" && r.status);
   const running = row?.run_id
     ? latest.find((r) => r.seq === row.run_seq)
     : undefined;
+  const resolvePage = createPageResolver(who);
+  const [out, liveSteps] = await Promise.all([
+    Promise.all(
+      parsed.map(async ({ row: r, meta }): Promise<LibraryThreadEntry> => {
+        const to = sentBySeq.get(r.seq);
+        const saveable = Boolean(meta.pageId && docs);
+        const asked =
+          typeof meta.replyTo === "number"
+            ? bySeq.get(meta.replyTo)
+            : undefined;
+        const prompt = asked?.author === "user" ? asked.body : null;
+        const [closestResolved, sources, steps] = await Promise.all([
+          meta.closestPageId
+            ? resolvePage(meta.closestPageId)
+            : Promise.resolve(undefined),
+          meta.sources?.length
+            ? sourcesFor(who, meta.sources, resolvePage)
+            : Promise.resolve(undefined),
+          meta.steps?.length
+            ? stepLines(who, meta.steps, prompt, resolvePage)
+            : Promise.resolve(undefined),
+        ]);
+        const safeSearchTerm = meta.searchTerm
+          ? (verbatimPromptSlice(meta.searchTerm, prompt, 40) ?? undefined)
+          : undefined;
+        return {
+          id: r.id,
+          seq: r.seq,
+          role: r.author,
+          body: r.body,
+          createdAt: new Date(r.created_at).toISOString(),
+          ...(r.status ? { status: r.status } : {}),
+          ...(meta.error ? { error: meta.error } : {}),
+          ...(sources ? { sources } : {}),
+          ...(steps ? { steps } : {}),
+          ...(saveable
+            ? {
+                saveable: true,
+                saveTitle: saveTitleOf(prompt),
+              }
+            : {}),
+          ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
+          ...(meta.drafted ? { drafted: true } : {}),
+          ...(meta.agent ? { agent: meta.agent } : {}),
+          ...(to?.length ? { sentTo: to } : {}),
+          ...(closestResolved?.kind === "ok"
+            ? {
+                closestPage: {
+                  id: closestResolved.id,
+                  title: closestResolved.title,
+                },
+              }
+            : {}),
+          ...(safeSearchTerm ? { searchTerm: safeSearchTerm } : {}),
+          ...(meta.made
+            ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
+            : {}),
+        };
+      }),
+    ),
+    row?.steps_json
+      ? stepLines(
+          who,
+          JSON.parse(row.steps_json),
+          running?.author === "user" ? running.body : null,
+          resolvePage,
+        )
+      : Promise.resolve([] as string[]),
+  ]);
   const status: LibraryThreadStatus = row?.run_id
     ? running?.status === "delivered"
       ? "delivered"
@@ -571,13 +682,7 @@ export async function readLibraryThread(
     hasEarlier,
     summarized: !!row?.summary,
     draft: row?.draft_json ? JSON.parse(row.draft_json) : null,
-    steps: row?.steps_json
-      ? await stepLines(
-          who,
-          JSON.parse(row.steps_json),
-          running?.author === "user" ? running.body : null,
-        )
-      : [],
+    steps: liveSteps,
     pending: sent
       .filter((s) => {
         if (s.answered_at || now - s.created_at >= 60 * 60_000) return false;

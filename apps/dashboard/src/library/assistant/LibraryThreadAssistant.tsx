@@ -51,7 +51,9 @@ import {
 import {
   discardThreadDraft,
   earlierThread,
+  isThreadDeniedError,
   libraryThreadQk,
+  libraryThreadScopeQk,
   promoteThread,
   readThreadUpTo,
   sendThreadMessage,
@@ -61,6 +63,11 @@ import {
   threadBusy,
   useLibraryThread,
 } from "../../api/libraryThread";
+import {
+  clearAllLibraryThreadCaches,
+  currentLibraryThreadCacheGeneration,
+  libraryThreadCacheScope,
+} from "../../api/libraryThreadCache";
 import { useTurnCredits } from "../../api/personalCredits";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
@@ -241,17 +248,7 @@ function revealFailedRow(el: HTMLDivElement | null, row: HTMLDivElement) {
   }
 }
 
-export function LibraryThreadAssistant({
-  destination,
-  docs,
-  slides,
-  open,
-  onOpenChange,
-  hidden,
-  selectedPages,
-  sendTimeoutMs = THREAD_SEND_TIMEOUT_MS,
-  stallTimeoutMs = THREAD_STALL_TIMEOUT_MS,
-}: {
+type LibraryThreadAssistantProps = {
   destination: LibraryDestination;
   docs: boolean;
   slides: boolean;
@@ -261,7 +258,26 @@ export function LibraryThreadAssistant({
   selectedPages?: { id: string; title: string }[];
   sendTimeoutMs?: number;
   stallTimeoutMs?: number;
-}) {
+};
+
+export function LibraryThreadAssistant(props: LibraryThreadAssistantProps) {
+  const meState = useMe();
+  const me = meState.status === "authed" ? meState.me : null;
+  const scopeKey = libraryThreadCacheScope(me)?.key ?? "none";
+  return <LibraryThreadAssistantInner key={scopeKey} {...props} />;
+}
+
+function LibraryThreadAssistantInner({
+  destination,
+  docs,
+  slides,
+  open,
+  onOpenChange,
+  hidden,
+  selectedPages,
+  sendTimeoutMs = THREAD_SEND_TIMEOUT_MS,
+  stallTimeoutMs = THREAD_STALL_TIMEOUT_MS,
+}: LibraryThreadAssistantProps) {
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
@@ -275,6 +291,11 @@ export function LibraryThreadAssistant({
   const column = useColumn();
   const credits = useTurnCredits(me, canManageBilling, open && !byok);
   const blocked = !byok && credits.blocked;
+
+  const qc = useQueryClient();
+  const scope = libraryThreadCacheScope(me);
+  const scopeKey = scope?.key ?? null;
+  const scopeQk = libraryThreadScopeQk(scopeKey);
 
   const [q, setQ] = useState("");
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
@@ -293,8 +314,7 @@ export function LibraryThreadAssistant({
   const [retained, setRetained] = useState<LibraryThreadEntry[]>([]);
   const [noEarlier, setNoEarlier] = useState(false);
 
-  const qc = useQueryClient();
-  const cachedThread = qc.getQueryData<LibraryThread>(libraryThreadQk);
+  const cachedThread = qc.getQueryData<LibraryThread>(scopeQk);
   const knownServerIds = new Set<string>([
     ...retained.map((e) => e.id),
     ...(cachedThread?.entries.map((e) => e.id) ?? []),
@@ -307,7 +327,10 @@ export function LibraryThreadAssistant({
       !knownServerIds.has(m.serverId),
   );
   const query = useLibraryThread(true, waitingForServerSync);
-  const thread = query.data;
+  const denied = isThreadDeniedError(query.error);
+  const thread = denied ? undefined : query.data;
+  const isPlaceholder = !denied && query.isPlaceholderData;
+  const liveThread = isPlaceholder ? undefined : thread;
   const isAutoStopping = autoStoppingCount > 0;
   const [answer, setAnswer] = useState<Extract<
     Card,
@@ -348,6 +371,44 @@ export function LibraryThreadAssistant({
   const composerRef = useRef({ q: "", agentTo: null as string | null });
   composerRef.current = { q, agentTo };
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of sendTimers.current.values()) clearTimeout(timer);
+      sendTimers.current.clear();
+      for (const controller of sendControllers.current.values()) {
+        controller.abort();
+      }
+      sendControllers.current.clear();
+      sendAbortReasons.current.clear();
+    };
+  }, []);
+  const deniedRef = useRef(denied);
+  deniedRef.current = denied;
+  const requestEpochRef = useRef(0);
+  const prevScopeKey = useRef(scopeKey);
+  const scopeSwitched = prevScopeKey.current !== scopeKey;
+  const currentScopeRef = useRef(scopeKey);
+  currentScopeRef.current = scopeKey;
+
+  const isSameEpoch = useCallback(
+    (reqScope: string | null, reqEpoch: number) =>
+      mountedRef.current &&
+      currentScopeRef.current === reqScope &&
+      requestEpochRef.current === reqEpoch,
+    [],
+  );
+
+  const isStaleRequest = useCallback(
+    (reqScope: string | null, reqGen: number, reqEpoch: number) =>
+      !isSameEpoch(reqScope, reqEpoch) ||
+      deniedRef.current ||
+      reqGen !== currentLibraryThreadCacheGeneration(),
+    [isSameEpoch],
+  );
+
   const clearSendTracking = useCallback((key: number) => {
     const timer = sendTimers.current.get(key);
     if (timer !== undefined) {
@@ -358,20 +419,74 @@ export function LibraryThreadAssistant({
     sendAbortReasons.current.delete(key);
   }, []);
 
+  const resetPanelState = useCallback(() => {
+    requestEpochRef.current += 1;
+    pendingPrepend.current = null;
+    failedRows.current.clear();
+    sentContext.current.clear();
+    for (const timer of sendTimers.current.values()) clearTimeout(timer);
+    sendTimers.current.clear();
+    for (const controller of sendControllers.current.values()) {
+      controller.abort();
+    }
+    sendControllers.current.clear();
+    sendAbortReasons.current.clear();
+    retryInFlightRef.current = false;
+    stopPromiseRef.current = null;
+    allEntriesRef.current = [];
+    hadRetainedRef.current = false;
+    composerRef.current = { q: "", agentTo: null };
+    setQ("");
+    setAgentTo(null);
+    setDismissedFolder(null);
+    setDismissedPageIds([]);
+    setRetained([]);
+    setNoEarlier(false);
+    setAnswer(null);
+    setAgreed(null);
+    setPicked(null);
+    setOutgoing([]);
+    setStopping(false);
+    setRetryInFlight(false);
+    setAutoStoppingCount(0);
+    setDiscarding(false);
+    setCreating(null);
+    setFailure(null);
+    setFailedNotice(null);
+    setStalledEntryId(null);
+    setHandledStallIds(new Set());
+    setFallbackStalled(false);
+  }, []);
+
   /** Track a best-effort server stop + refresh so Retry / new sends wait for it first. */
   const runTrackedAutoStop = useCallback(
-    (afterRefresh?: (freshEntries: readonly LibraryThreadEntry[]) => void) => {
+    (
+      afterRefresh?: (freshEntries: readonly LibraryThreadEntry[]) => void,
+      guard?: { scope: string | null; gen: number; epoch: number },
+      onRelease?: () => void,
+    ) => {
+      const reqScope = guard ? guard.scope : currentScopeRef.current;
+      const reqGen = guard ? guard.gen : currentLibraryThreadCacheGeneration();
+      const reqEpoch = guard ? guard.epoch : requestEpochRef.current;
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return Promise.resolve();
       const prev = stopPromiseRef.current;
       setAutoStoppingCount((c) => c + 1);
       const task = (async () => {
         if (prev) await prev.catch(() => {});
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         await stopThread().catch(() => {});
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         await qc.invalidateQueries({ queryKey: libraryThreadQk });
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         const latest =
-          qc.getQueryData<LibraryThread>(libraryThreadQk)?.entries ?? [];
+          qc.getQueryData<LibraryThread>(libraryThreadScopeQk(reqScope))
+            ?.entries ?? [];
         afterRefresh?.(latest);
       })().finally(() => {
-        setAutoStoppingCount((c) => Math.max(0, c - 1));
+        if (isSameEpoch(reqScope, reqEpoch)) {
+          setAutoStoppingCount((c) => Math.max(0, c - 1));
+          onRelease?.();
+        }
         if (stopPromiseRef.current === task) {
           stopPromiseRef.current = null;
         }
@@ -379,26 +494,25 @@ export function LibraryThreadAssistant({
       stopPromiseRef.current = task;
       return task;
     },
-    [qc],
+    [qc, isSameEpoch, isStaleRequest],
   );
 
-  useEffect(
-    () => () => {
-      for (const timer of sendTimers.current.values()) clearTimeout(timer);
-      sendTimers.current.clear();
-      for (const controller of sendControllers.current.values()) {
-        controller.abort();
-      }
-      sendControllers.current.clear();
-      sendAbortReasons.current.clear();
-    },
-    [],
-  );
+  useEffect(() => {
+    if (prevScopeKey.current === scopeKey) return;
+    prevScopeKey.current = scopeKey;
+    resetPanelState();
+  }, [scopeKey, resetPanelState]);
+
+  // Immediately clear local state if a 401/403/404 denial arrives.
+  useEffect(() => {
+    if (!denied) return;
+    resetPanelState();
+  }, [denied, resetPanelState]);
 
   // Keep seen rows across 50-row window shifts, and reset cleanly on erase or gap.
   // Never wipe active/unsynced outgoing sends if an intermediate stale GET returns empty.
   useEffect(() => {
-    if (!thread) return;
+    if (!thread || isPlaceholder || denied) return;
     if (thread.empty) {
       if (hadRetainedRef.current) {
         hadRetainedRef.current = false;
@@ -429,7 +543,7 @@ export function LibraryThreadAssistant({
       }
       return merged.entries;
     });
-  }, [thread]);
+  }, [thread, isPlaceholder, denied]);
 
   const refresh = () => qc.invalidateQueries({ queryKey: libraryThreadQk });
   const spent = () => {
@@ -437,7 +551,11 @@ export function LibraryThreadAssistant({
     void qc.invalidateQueries({ queryKey: aiQk.credits });
   };
   const refusedHere = (err: unknown) => {
-    if (err instanceof ApiClientError && [401, 403, 404].includes(err.status)) {
+    if (isThreadDeniedError(err)) {
+      clearAllLibraryThreadCaches();
+      void qc.cancelQueries({ queryKey: libraryThreadQk });
+      qc.removeQueries({ queryKey: libraryThreadQk });
+      resetPanelState();
       onOpenChange(false);
       void forget();
       return true;
@@ -461,6 +579,9 @@ export function LibraryThreadAssistant({
   ): Promise<void> => {
     const prompt = text.trim();
     if (!prompt || blocked) return;
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     if (opts.isRetry) {
       if (retryInFlightRef.current || stopping || stopPromiseRef.current) {
         return;
@@ -527,6 +648,7 @@ export function LibraryThreadAssistant({
       // race and cancel this newly dispatched send on the server.
       if (stopPromiseRef.current) {
         await stopPromiseRef.current;
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         if (controller.signal.aborted) {
           throw new DOMException("Aborted", "AbortError");
         }
@@ -541,12 +663,13 @@ export function LibraryThreadAssistant({
         controller.signal,
       );
       clearSendTracking(key);
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (sent?.id) {
         sentContext.current.set(sent.id, context);
         const alreadyVisible =
           allEntriesRef.current.some((e) => e.id === sent.id) ||
           (qc
-            .getQueryData<LibraryThread>(libraryThreadQk)
+            .getQueryData<LibraryThread>(scopeQk)
             ?.entries.some((e) => e.id === sent.id) ??
             false);
         if (alreadyVisible) {
@@ -562,12 +685,13 @@ export function LibraryThreadAssistant({
         }
       }
       await refresh();
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (!sent?.id) {
         setOutgoing((o) => o.filter((m) => m.key !== key));
       } else {
         const freshHasId =
           qc
-            .getQueryData<LibraryThread>(libraryThreadQk)
+            .getQueryData<LibraryThread>(scopeQk)
             ?.entries.some((e) => e.id === sent.id) ?? false;
         if (freshHasId) {
           setOutgoing((o) => o.filter((m) => m.key !== key));
@@ -576,6 +700,7 @@ export function LibraryThreadAssistant({
     } catch (err) {
       const abortReason = sendAbortReasons.current.get(key);
       clearSendTracking(key);
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (abortReason === "stop") {
         // stop() owns reconciliation of stopped outgoing items.
         setOutgoing((o) =>
@@ -592,26 +717,43 @@ export function LibraryThreadAssistant({
         );
         setFailedNotice(key);
         // Best-effort stop & refresh in case the server actually accepted the timed-out POST.
-        void runTrackedAutoStop((freshEntries) => {
-          const matched = freshEntries.find((e) =>
-            matchesServerEntry({ text: prompt, to, baseMaxSeq }, e),
-          );
-          if (matched) {
-            setOutgoing((o) => o.filter((m) => m.key !== key));
-            if (matched.status !== "answered" && matched.status !== "failed") {
-              setHandledStallIds((prev) => {
-                const next = new Set(prev);
-                next.add(matched.id);
-                return next;
-              });
-              setStalledEntryId(matched.id);
-            }
-          } else {
-            setOutgoing((o) =>
-              o.map((m) => (m.key === key ? { ...m, reconciling: false } : m)),
+        void runTrackedAutoStop(
+          (freshEntries) => {
+            const matched = freshEntries.find((e) =>
+              matchesServerEntry({ text: prompt, to, baseMaxSeq }, e),
             );
-          }
-        });
+            if (matched) {
+              setOutgoing((o) => o.filter((m) => m.key !== key));
+              if (
+                matched.status !== "answered" &&
+                matched.status !== "failed"
+              ) {
+                setHandledStallIds((prev) => {
+                  const next = new Set(prev);
+                  next.add(matched.id);
+                  return next;
+                });
+                setStalledEntryId(matched.id);
+              }
+            } else {
+              setOutgoing((o) =>
+                o.map((m) =>
+                  m.key === key ? { ...m, reconciling: false } : m,
+                ),
+              );
+            }
+          },
+          undefined,
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                m.key === key && m.reconciling
+                  ? { ...m, reconciling: false }
+                  : m,
+              ),
+            );
+          },
+        );
         return;
       }
       if (err instanceof Error && err.name === "AbortError") {
@@ -642,15 +784,18 @@ export function LibraryThreadAssistant({
         setFailedNotice(key);
       }
     } finally {
-      if (opts.isRetry) {
+      if (opts.isRetry && isSameEpoch(reqScope, reqEpoch)) {
         retryInFlightRef.current = false;
         setRetryInFlight(false);
       }
-      spent();
+      if (!isStaleRequest(reqScope, reqGen, reqEpoch)) spent();
     }
   };
 
   const stop = async () => {
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     setFailure(null);
     const hasConfirmedOutgoing = outgoing.some(
       (m) => !!m.serverId && !m.failed && !m.stopped,
@@ -658,7 +803,7 @@ export function LibraryThreadAssistant({
     const unconfirmedAborted = outgoing.filter(
       (m) => !m.serverId && !m.failed && !m.stopped,
     );
-    const hasServerRun = threadBusy(thread) || hasConfirmedOutgoing;
+    const hasServerRun = threadBusy(liveThread) || hasConfirmedOutgoing;
 
     // Abort any in-flight POST /messages immediately so pending sends never wedge.
     for (const [key, controller] of sendControllers.current) {
@@ -682,26 +827,38 @@ export function LibraryThreadAssistant({
           ),
         );
         // Best-effort stop & reconcile in case the server had already accepted the aborted POST.
-        await runTrackedAutoStop((freshEntries) => {
-          const usedEntryIds = new Set<string>();
-          const matchedKeys = new Set<number>();
-          for (const item of unconfirmedAborted) {
-            const hit = freshEntries.find(
-              (e) => !usedEntryIds.has(e.id) && matchesServerEntry(item, e),
-            );
-            if (hit) {
-              usedEntryIds.add(hit.id);
-              matchedKeys.add(item.key);
+        await runTrackedAutoStop(
+          (freshEntries) => {
+            const usedEntryIds = new Set<string>();
+            const matchedKeys = new Set<number>();
+            for (const item of unconfirmedAborted) {
+              const hit = freshEntries.find(
+                (e) => !usedEntryIds.has(e.id) && matchesServerEntry(item, e),
+              );
+              if (hit) {
+                usedEntryIds.add(hit.id);
+                matchedKeys.add(item.key);
+              }
             }
-          }
-          setOutgoing((o) =>
-            o
-              .filter((m) => !matchedKeys.has(m.key))
-              .map((m) =>
-                abortedKeys.has(m.key) ? { ...m, reconciling: false } : m,
+            setOutgoing((o) =>
+              o
+                .filter((m) => !matchedKeys.has(m.key))
+                .map((m) =>
+                  abortedKeys.has(m.key) ? { ...m, reconciling: false } : m,
+                ),
+            );
+          },
+          undefined,
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                abortedKeys.has(m.key) && m.reconciling
+                  ? { ...m, reconciling: false }
+                  : m,
               ),
-          );
-        });
+            );
+          },
+        );
       }
       return;
     }
@@ -722,8 +879,10 @@ export function LibraryThreadAssistant({
     let manualStopTask!: Promise<void>;
     manualStopTask = (async () => {
       if (prevStop) await prevStop.catch(() => {});
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       try {
         await stopThread();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         if (hasConfirmedOutgoing || abortedKeys.size > 0) {
           setOutgoing((o) =>
             o.map((m) =>
@@ -734,9 +893,10 @@ export function LibraryThreadAssistant({
           );
         }
         await refresh();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         if (unconfirmedAborted.length > 0) {
           const freshEntries =
-            qc.getQueryData<LibraryThread>(libraryThreadQk)?.entries ?? [];
+            qc.getQueryData<LibraryThread>(scopeQk)?.entries ?? [];
           const usedEntryIds = new Set<string>();
           const matchedKeys = new Set<number>();
           for (const item of unconfirmedAborted) {
@@ -757,6 +917,7 @@ export function LibraryThreadAssistant({
           );
         }
       } catch (err) {
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         if (abortedKeys.size > 0) {
           setOutgoing((o) =>
             o.map((m) =>
@@ -766,8 +927,8 @@ export function LibraryThreadAssistant({
         }
         fail(err, "Couldn’t stop. It is still running.");
       } finally {
-        setStopping(false);
-        spent();
+        if (isSameEpoch(reqScope, reqEpoch)) setStopping(false);
+        if (!isStaleRequest(reqScope, reqGen, reqEpoch)) spent();
         if (stopPromiseRef.current === manualStopTask) {
           stopPromiseRef.current = null;
         }
@@ -782,14 +943,19 @@ export function LibraryThreadAssistant({
     if (answer) return setAnswer(null);
     const current = thread?.draft;
     if (!current) return;
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     setDiscarding(true);
     try {
       await discardThreadDraft({
         draftId: current.id,
         draftRevision: current.revision,
       });
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       await refresh();
     } catch (err) {
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (
         err instanceof ApiClientError &&
         (err.details as { reason?: unknown } | undefined)?.reason ===
@@ -797,6 +963,7 @@ export function LibraryThreadAssistant({
       ) {
         setAgreed(null);
         await refresh();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         setFailure(
           errorCopy(err, "A newer draft arrived. Review it before discarding."),
         );
@@ -804,7 +971,7 @@ export function LibraryThreadAssistant({
         fail(err, "Couldn’t discard the draft. It is still here.");
       }
     } finally {
-      setDiscarding(false);
+      if (isSameEpoch(reqScope, reqEpoch)) setDiscarding(false);
     }
   };
 
@@ -813,16 +980,17 @@ export function LibraryThreadAssistant({
     folderId: destination.folderId,
   };
   const draft = discarding ? null : (thread?.draft ?? null);
-  const card: Card | null = answer ?? (draft ? { kind: "draft" } : null);
-  const cardId = answer ? answer.entryId : draft?.id;
-  const cardRev = answer ? 0 : (draft?.revision ?? 0);
+  const visibleAnswer = denied || scopeSwitched ? null : answer;
+  const card: Card | null = visibleAnswer ?? (draft ? { kind: "draft" } : null);
+  const cardId = visibleAnswer ? visibleAnswer.entryId : draft?.id;
+  const cardRev = visibleAnswer ? 0 : (draft?.revision ?? 0);
   const who = useLibraryAudience(
     dest,
     open && cardId && !destination.readOnly ? cardId : undefined,
   );
   const agreeKey =
     cardId && who.audience
-      ? `${cardId}:${cardRev}:${answer ? answer.title : ""}:${destination.spaceId ?? ""}:${destination.folderId ?? ""}:${who.audience}`
+      ? `${cardId}:${cardRev}:${visibleAnswer ? visibleAnswer.title : ""}:${destination.spaceId ?? ""}:${destination.folderId ?? ""}:${who.audience}`
       : null;
   const needsAgreement = !!who.audience && who.audience !== "private";
   const checked = agreeKey !== null && agreed === agreeKey;
@@ -832,6 +1000,9 @@ export function LibraryThreadAssistant({
     audience: LibraryAudience,
   ) => {
     if (!cardId) return;
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     const rev = answer ? undefined : draft?.revision;
     setFailure(null);
     setCreating(format);
@@ -843,11 +1014,14 @@ export function LibraryThreadAssistant({
         ...dest,
         audience,
       });
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: ["folders"] });
       await refresh();
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       setAnswer(null);
     } catch (err) {
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       const details =
         err instanceof ApiClientError
           ? (err.details as { reason?: unknown; title?: unknown } | undefined)
@@ -859,6 +1033,7 @@ export function LibraryThreadAssistant({
       } else if (reason === "draft_changed") {
         setAgreed(null);
         await refresh();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         setFailure(
           errorCopy(err, "A newer draft arrived. Review it before creating."),
         );
@@ -870,6 +1045,7 @@ export function LibraryThreadAssistant({
           );
         }
         await refresh();
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
         setFailure(
           errorCopy(err, "The page title changed. Review it before creating."),
         );
@@ -881,15 +1057,19 @@ export function LibraryThreadAssistant({
         setFailure(errorCopy(err, "Couldn’t create the page."));
       }
     } finally {
-      setCreating(null);
+      if (isSameEpoch(reqScope, reqEpoch)) setCreating(null);
     }
   };
 
+  const visibleRetained = denied || scopeSwitched ? [] : retained;
+  const rawOutgoing = denied || scopeSwitched ? [] : outgoing;
   const merged = thread
-    ? thread.empty
-      ? { entries: [] as LibraryThreadEntry[], reset: true }
-      : mergeHistory(retained, thread.entries)
-    : { entries: retained, reset: false };
+    ? isPlaceholder
+      ? { entries: thread.entries, reset: false }
+      : thread.empty
+        ? { entries: [] as LibraryThreadEntry[], reset: true }
+        : mergeHistory(visibleRetained, thread.entries)
+    : { entries: visibleRetained, reset: false };
   const all = inOrder(merged.entries);
   allEntriesRef.current = all;
   const allIds = new Set(all.map((e) => e.id));
@@ -897,7 +1077,7 @@ export function LibraryThreadAssistant({
   // Suppress duplicate bubbles if GET /thread returns a newly committed entry
   // before POST /messages resolves (1-to-1 match against seq > baseMaxSeq).
   const matchedServerIdsForInflight = new Set<string>();
-  const visibleOutgoing = outgoing.filter((m) => {
+  const visibleOutgoing = rawOutgoing.filter((m) => {
     if (m.serverId && allIds.has(m.serverId)) return false;
     if (!m.serverId && !m.failed && (!m.stopped || m.reconciling)) {
       const hit = all.find(
@@ -921,15 +1101,33 @@ export function LibraryThreadAssistant({
     ? stalledEntryId === activeBusyEntry.id ||
       handledStallIds.has(activeBusyEntry.id)
     : fallbackStalled;
-  const serverBusy = threadBusy(thread) && !activeTargetStalled;
+  const serverBusy = threadBusy(liveThread) && !activeTargetStalled;
   const busy = activeOutgoing.length > 0 || (serverBusy && !stopping);
   // Keep Create, Discard, and Format locked through Stop + refresh, and if Stop fails.
   const turnActive = activeOutgoing.length > 0 || serverBusy || stopping;
   const canStop = busy && !stopping;
+  const hasVisibleHistory =
+    all.length > 0 || visibleOutgoing.length > 0 || !!draft;
+  const loadingHistory =
+    !hasVisibleHistory &&
+    (denied
+      ? query.isFetching
+      : !thread
+        ? query.isPending || query.isFetching
+        : !!thread.empty && query.isFetching);
+  const loadFailed = !hasVisibleHistory && query.isError && !query.isFetching;
   const empty =
-    !!thread?.empty && all.length === 0 && visibleOutgoing.length === 0;
-  const hasEarlier = (!noEarlier || merged.reset) && !!thread?.hasEarlier;
-  const loadFailed = query.isError && !thread;
+    !denied &&
+    !isPlaceholder &&
+    !query.isFetching &&
+    !query.isError &&
+    !!thread?.empty &&
+    !hasVisibleHistory;
+  const hasEarlier =
+    !denied &&
+    !isPlaceholder &&
+    (!noEarlier || merged.reset) &&
+    !!thread?.hasEarlier;
 
   // Prune outgoing entries once the server thread reflects their confirmed entry id
   // (also re-runs when serverId is populated after GET already included it).
@@ -1021,10 +1219,15 @@ export function LibraryThreadAssistant({
 
   useEffect(() => {
     if (!progressSignature) return;
+    const timerScope = scopeKey;
+    const timerGen = currentLibraryThreadCacheGeneration();
+    const timerEpoch = requestEpochRef.current;
+    const guard = { scope: timerScope, gen: timerGen, epoch: timerEpoch };
     const timer = setTimeout(() => {
+      if (isStaleRequest(timerScope, timerGen, timerEpoch)) return;
       if (activeServerTargetId === "__fallback__") {
         setFallbackStalled(true);
-        void runTrackedAutoStop();
+        void runTrackedAutoStop(undefined, guard);
         return;
       }
       if (activeServerTargetId) {
@@ -1034,7 +1237,7 @@ export function LibraryThreadAssistant({
           return next;
         });
         setStalledEntryId(activeServerTargetId);
-        void runTrackedAutoStop();
+        void runTrackedAutoStop(undefined, guard);
         return;
       }
       const stalledKeys = confirmedOutgoingKeysRef.current;
@@ -1055,13 +1258,25 @@ export function LibraryThreadAssistant({
           ),
         );
         setFailedNotice(stalledKeys[stalledKeys.length - 1]);
-        void runTrackedAutoStop(() => {
-          setOutgoing((o) =>
-            o.map((m) =>
-              keySet.has(m.key) ? { ...m, reconciling: false } : m,
-            ),
-          );
-        });
+        void runTrackedAutoStop(
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                keySet.has(m.key) ? { ...m, reconciling: false } : m,
+              ),
+            );
+          },
+          guard,
+          () => {
+            setOutgoing((o) =>
+              o.map((m) =>
+                keySet.has(m.key) && m.reconciling
+                  ? { ...m, reconciling: false }
+                  : m,
+              ),
+            );
+          },
+        );
       }
     }, stallTimeoutMs);
     return () => clearTimeout(timer);
@@ -1069,14 +1284,20 @@ export function LibraryThreadAssistant({
     progressSignature,
     activeServerTargetId,
     stallTimeoutMs,
+    scopeKey,
+    isStaleRequest,
     runTrackedAutoStop,
   ]);
 
   const showEarlier = async () => {
     if (all.length === 0) return;
     const before = Math.min(...all.map((e) => e.seq));
+    const reqScope = scopeKey;
+    const reqGen = currentLibraryThreadCacheGeneration();
+    const reqEpoch = requestEpochRef.current;
     try {
       const page = await earlierThread(before);
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       const el = trail.current;
       // Measure right before prepending so any intervening send/failure scroll is preserved.
       if (el) {
@@ -1092,6 +1313,7 @@ export function LibraryThreadAssistant({
       });
       if (!page.hasEarlier) setNoEarlier(true);
     } catch (err) {
+      if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       fail(err, "Couldn’t load earlier messages.");
     }
   };
@@ -1182,14 +1404,15 @@ export function LibraryThreadAssistant({
   }, [stalledEntryId, fallbackStalled]);
 
   // Opening the panel reads the conversation. The dot goes at once.
-  const unread = !!thread?.unread;
+  const unread = !isPlaceholder && !!thread?.unread;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scopeKey tracks scopeQk identity
   useEffect(() => {
     if (!open || !unread || newest === undefined) return;
-    qc.setQueryData<LibraryThread>(libraryThreadQk, (t) =>
+    qc.setQueryData<LibraryThread>(scopeQk, (t) =>
       t ? { ...t, unread: false } : t,
     );
     void readThreadUpTo(newest).catch(() => {});
-  }, [open, unread, newest, qc]);
+  }, [open, unread, newest, qc, scopeKey]);
 
   const fill = (text: string) => {
     setQ(text);
@@ -1272,7 +1495,9 @@ export function LibraryThreadAssistant({
             className="oa-lib-btn oa-lib-push"
             aria-label="Format"
             value={redraftTo ?? format}
-            disabled={destination.readOnly || !!answer || turnActive}
+            disabled={
+              destination.readOnly || !!answer || turnActive || isPlaceholder
+            }
             onChange={(e) => {
               setAgreed(null);
               setPicked(e.target.value as LibraryDraftFormat);
@@ -1367,7 +1592,7 @@ export function LibraryThreadAssistant({
             <button
               type="button"
               className="oa-lib-btn oa-lib-push"
-              disabled={turnActive || discarding || !!creating}
+              disabled={turnActive || discarding || !!creating || isPlaceholder}
               onClick={() => void discard()}
             >
               Discard
@@ -1380,6 +1605,7 @@ export function LibraryThreadAssistant({
                 turnActive ||
                 discarding ||
                 !!creating ||
+                isPlaceholder ||
                 !who.audience ||
                 (needsAgreement && !checked)
               }
@@ -1429,7 +1655,13 @@ export function LibraryThreadAssistant({
 
   const entry = (e: LibraryThreadEntry) => {
     const saveable =
-      docs && e.saveable && e === lastAnswer && !busy && !card && !creating;
+      docs &&
+      !isPlaceholder &&
+      e.saveable &&
+      e === lastAnswer &&
+      !busy &&
+      !card &&
+      !creating;
     if (e.made)
       return (
         <AppLink className="oa-lib-made" href={viewerPath(e.made.id)}>
@@ -1753,7 +1985,7 @@ export function LibraryThreadAssistant({
       ? lastDrafted?.id
       : null;
 
-  const pillState = busy ? "working" : thread?.unread ? "new reply" : null;
+  const pillState = busy ? "working" : liveThread?.unread ? "new reply" : null;
 
   const firstActiveOutgoingKey = activeOutgoing.find((m) => !m.to)?.key;
   const hasRunningServerTurn =
@@ -1843,6 +2075,27 @@ export function LibraryThreadAssistant({
               </Dialog.Close>
             </header>
             <div className="oa-lib-trail" ref={setTrail} aria-live="polite">
+              {loadingHistory && (
+                <div className="oa-lib-loading" role="status" aria-busy="true">
+                  <div className="oa-lib-loading-head">
+                    <i className="oa-lib-spin" aria-hidden="true" />
+                    <span>Loading conversation…</span>
+                  </div>
+                  <div className="oa-lib-skel" aria-hidden="true">
+                    <div className="oa-lib-skel-bubble" />
+                    <div className="oa-lib-skel-lines">
+                      <span
+                        className="oa-lib-skel-line"
+                        style={{ width: "86%" }}
+                      />
+                      <span
+                        className="oa-lib-skel-line"
+                        style={{ width: "68%" }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
               {loadFailed && (
                 <div className="oa-lib-result" role="alert">
                   <CircleAlert aria-hidden="true" />

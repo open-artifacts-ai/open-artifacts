@@ -31,6 +31,7 @@ import {
   useTrashFolder,
 } from "../api/folders";
 import { useLibraryAvailability } from "../api/libraryAssistant";
+import { usePrefetchLibraryThread } from "../api/libraryThread";
 import { useProjectLinks } from "../api/projectLinks";
 import { useBusAgents, useBusRoles } from "../api/queries";
 import { useMyTeammates } from "../api/teammates";
@@ -219,6 +220,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   };
 
   const assistant = useLibraryAvailability();
+  usePrefetchLibraryThread();
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { isMobile } = useSidebar();
   const filePickerRef = useRef<HTMLInputElement>(null);

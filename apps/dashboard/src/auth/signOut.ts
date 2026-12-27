@@ -1,5 +1,6 @@
 import { AUTH } from "@oa/shared";
 import { api } from "../api/client";
+import { clearAllLibraryThreadCaches } from "../api/libraryThreadCache";
 import { forgetThisBrowser } from "../foryou/push";
 import { toast } from "../layout/toast";
 import { clearAllCommentDrafts } from "../viewer/comments/draftStorage";
@@ -39,6 +40,7 @@ export function useSignOut() {
     }
     clearDisplayNameSkips();
     clearAllCommentDrafts();
+    clearAllLibraryThreadCaches();
     void clearAllOfflineDocCaches();
     redirect("/sign-in");
   };
