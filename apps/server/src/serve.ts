@@ -28,6 +28,7 @@ import {
 import { desktopProofKey, rejectedSetup } from "./mcp/desktop-connection.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
 import {
+  GATEWAY_ADMIT_CHECK_PATH,
   isGatewayCall,
   isGatewayPreflightCall,
   serveGatewayMcp,
@@ -485,6 +486,28 @@ async function serve(
   if (isGatewayPreflightCall(env, req.method, url.pathname))
     return withSecurityHeaders(
       await serveGatewayPreflight(req, env),
+      appHostOpts(env, req.method, url.pathname),
+    );
+  // Any other request under /_gateway/* (public/untrusted, self-hosted, or
+  // non-POST) stops here with a fixed no-store 404 before OAuth dispatch or D1
+  // so it can never hit oauthEnv/syncMarkers or ASSETS.
+  if (
+    url.pathname === GATEWAY_ADMIT_CHECK_PATH ||
+    url.pathname === "/_gateway" ||
+    url.pathname.startsWith("/_gateway/")
+  )
+    return withSecurityHeaders(
+      req.method === "HEAD"
+        ? new Response(null, {
+            status: 404,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+            },
+          })
+        : errorJson(404, "not_found", "Not found", undefined, {
+            "cache-control": "no-store",
+          }),
       appHostOpts(env, req.method, url.pathname),
     );
   if (isGatewayCall(env, url.pathname))

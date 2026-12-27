@@ -156,7 +156,7 @@ async function tableCounts() {
 }
 
 describe("gateway preflight: boundary and public invisibility", () => {
-  it("404s public POST and GET requests without trusted ctx.props (hosted and self-hosted, even with ASSETS)", async () => {
+  it("404s public POST, GET, and HEAD requests to /_gateway/* with no-store and 0 D1 writes (hosted, self-hosted, ASSETS, and unbackfilled OAUTH_STORE=d1)", async () => {
     const fakeAssets = {
       fetch: async () =>
         new Response("<html>spa</html>", {
@@ -165,25 +165,69 @@ describe("gateway preflight: boundary and public invisibility", () => {
         }),
     };
     const hostedWithAssets = { ...G, ASSETS: fakeAssets } as unknown as Env;
+    const selfHosted = { ...G, HOSTED: undefined } as unknown as Env;
     const selfHostedWithAssets = {
       ...G,
       HOSTED: undefined,
       ASSETS: fakeAssets,
     } as unknown as Env;
+    const hostedUnbackfilledD1 = {
+      ...G,
+      OAUTH_STORE: "d1",
+      ASSETS: fakeAssets,
+    } as unknown as Env;
+    const selfHostedUnbackfilledD1 = {
+      ...G,
+      HOSTED: undefined,
+      OAUTH_STORE: "d1",
+      ASSETS: fakeAssets,
+    } as unknown as Env;
 
-    for (const e of [G, hostedWithAssets, selfHostedWithAssets]) {
-      const post = await call(postPreflight(), undefined, e);
-      expect(post.status).toBe(404);
-      const get = await call(
-        new Request(PREFLIGHT_URL, { method: "GET" }),
-        undefined,
-        e,
-      );
-      expect(get.status).toBe(404);
+    const settingsCount = async () =>
+      (
+        await env.DB.prepare("select count(*) n from settings").first<{
+          n: number;
+        }>()
+      )?.n ?? 0;
+
+    const beforeCounts = await tableCounts();
+    const beforeSettings = await settingsCount();
+
+    const envs = [
+      G,
+      hostedWithAssets,
+      selfHosted,
+      selfHostedWithAssets,
+      hostedUnbackfilledD1,
+      selfHostedUnbackfilledD1,
+    ];
+    const urls = [PREFLIGHT_URL, `${APP}/_gateway/other`, `${APP}/_gateway`];
+    const methods = ["POST", "GET", "HEAD"] as const;
+
+    for (const e of envs) {
+      for (const url of urls) {
+        for (const method of methods) {
+          const r = await call(new Request(url, { method }), undefined, e);
+          expect(r.status, `${method} ${url}`).toBe(404);
+          expect(r.headers.get("cache-control"), `${method} ${url}`).toBe(
+            "no-store",
+          );
+          if (method === "HEAD") {
+            expect(r.text).toBe("");
+          } else {
+            expect(r.json()).toEqual({
+              error: { code: "not_found", message: "Not found" },
+            });
+          }
+        }
+      }
     }
+
+    expect(await tableCounts()).toEqual(beforeCounts);
+    expect(await settingsCount()).toBe(beforeSettings);
   });
 
-  it("404s self-hosted installs even when ctx.props.mcpGateway is present", async () => {
+  it("404s self-hosted installs with no-store even when ctx.props.mcpGateway is present", async () => {
     const u = await member();
     const r = await call(
       postPreflight(),
@@ -194,15 +238,30 @@ describe("gateway preflight: boundary and public invisibility", () => {
       } as Env,
     );
     expect(r.status).toBe(404);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    expect(r.json()).toEqual({
+      error: { code: "not_found", message: "Not found" },
+    });
   });
 
-  it("404s non-POST methods even with trusted ctx.props.mcpGateway", async () => {
+  it("404s non-POST methods with no-store even with trusted ctx.props.mcpGateway", async () => {
     const u = await member();
-    const r = await call(
+    const get = await call(
       new Request(PREFLIGHT_URL, { method: "GET" }),
       withBilling(preflightProps(u.email)),
     );
-    expect(r.status).toBe(404);
+    expect(get.status).toBe(404);
+    expect(get.headers.get("cache-control")).toBe("no-store");
+    expect(get.json()).toEqual({
+      error: { code: "not_found", message: "Not found" },
+    });
+    const head = await call(
+      new Request(PREFLIGHT_URL, { method: "HEAD" }),
+      withBilling(preflightProps(u.email)),
+    );
+    expect(head.status).toBe(404);
+    expect(head.headers.get("cache-control")).toBe("no-store");
+    expect(head.text).toBe("");
   });
 
   it("rejects preflight props on /mcp so they cannot be used for MCP calls", async () => {
