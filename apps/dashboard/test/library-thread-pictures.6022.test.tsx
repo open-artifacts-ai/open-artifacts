@@ -136,15 +136,18 @@ function renderPanel(hosted = false) {
 
 describe("Library @Assistant composer image attachments (#6022)", () => {
   let picCounter = 0;
+  let urlCounter = 0;
   let putFailures = 0;
 
   beforeEach(() => {
     picCounter = 0;
+    urlCounter = 0;
     putFailures = 0;
     putCalls.length = 0;
     shrunk.size = 1024;
     shrunk.gate = null;
-    URL.createObjectURL = vi.fn(() => `blob:preview-${picCounter}`);
+    sessionStorage.clear();
+    URL.createObjectURL = vi.fn(() => `blob:preview-${++urlCounter}`);
     URL.revokeObjectURL = vi.fn();
   });
 
@@ -471,86 +474,262 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
   });
 
   it("retries failed image-only and text+image messages preserving attached pictures via retryEntryId (Blocker #6)", async () => {
-    const sentPayloads: Record<string, unknown>[] = [];
-    const failedImgEntry = {
-      id: "failedImgOnly001",
-      seq: 1,
-      role: "user" as const,
-      body: "",
-      status: "failed" as const,
-      error: "Assistant couldn’t finish. Your message is kept.",
-      createdAt: nowIso(),
-      pictures: [
-        {
-          id: "persistedPic0001",
-          type: "image/png" as const,
-          w: 640,
-          h: 480,
-          bytes: 4096,
+    const scenarios = [
+      {
+        entry: {
+          id: "failedImgOnly001",
+          seq: 1,
+          role: "user" as const,
+          body: "",
+          status: "failed" as const,
+          error: "Assistant couldn’t finish. Your message is kept.",
+          createdAt: nowIso(),
+          pictures: [
+            {
+              id: "persistedPic0001",
+              type: "image/png" as const,
+              w: 640,
+              h: 480,
+              bytes: 4096,
+            },
+          ],
         },
-      ],
-    };
-    let currentThread: LibraryThread = {
-      ...emptyThread(),
-      status: "failed",
-      empty: false,
-      entries: [failedImgEntry],
-    };
+        replyBody: "Analyzed image-only on retry.",
+      },
+      {
+        entry: {
+          id: "failedTextImg002",
+          seq: 1,
+          role: "user" as const,
+          body: "Check this chart",
+          status: "failed" as const,
+          error: "Assistant couldn’t finish. Your message is kept.",
+          createdAt: nowIso(),
+          pictures: [
+            {
+              id: "persistedPic0002",
+              type: "image/jpeg" as const,
+              w: 800,
+              h: 600,
+              bytes: 8192,
+            },
+          ],
+        },
+        replyBody: "Analyzed text+image on retry.",
+      },
+    ];
+
+    for (const { entry, replyBody } of scenarios) {
+      sessionStorage.clear();
+      lastClient.clear();
+      const sentPayloads: Record<string, unknown>[] = [];
+      let currentThread: LibraryThread = {
+        ...emptyThread(),
+        status: "failed",
+        empty: false,
+        entries: [entry],
+      };
+
+      server.use(
+        http.get(`*${R.assistantThread}`, () =>
+          HttpResponse.json(currentThread),
+        ),
+        http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          sentPayloads.push(body);
+          currentThread = {
+            ...currentThread,
+            status: "answered",
+            entries: [
+              entry,
+              {
+                id: `retried_${entry.id}`,
+                seq: 2,
+                role: "user",
+                body: String(body.prompt ?? ""),
+                status: "answered",
+                createdAt: nowIso(),
+                pictures: entry.pictures,
+              },
+              {
+                id: `reply_${entry.id}`,
+                seq: 3,
+                role: "assistant",
+                replyTo: 2,
+                body: replyBody,
+                createdAt: nowIso(),
+              },
+            ],
+          };
+          return HttpResponse.json(
+            { id: `retried_${entry.id}`, status: "delivered" },
+            { status: 202 },
+          );
+        }),
+      );
+
+      const view = renderPanel(true);
+      const panel = await screen.findByRole("dialog");
+      const retryBtn = await within(panel).findByRole("button", {
+        name: "Retry",
+      });
+      fireEvent.click(retryBtn);
+
+      await waitFor(() => {
+        expect(sentPayloads).toEqual([
+          { prompt: entry.body, retryEntryId: entry.id },
+        ]);
+      });
+      expect(await within(panel).findByText(replyBody)).toBeInTheDocument();
+      expect(
+        panel.querySelectorAll("[data-library-pictures] img"),
+      ).toHaveLength(2);
+      view.unmount();
+    }
+  });
+
+  it("revokes blob preview URLs on Stop reconciliation and on panel reset/denial", async () => {
+    let currentThread: LibraryThread = emptyThread();
+    let releasePost!: () => void;
+    let denyGets = false;
 
     server.use(
-      http.get(`*${R.assistantThread}`, () => HttpResponse.json(currentThread)),
+      ...mockPictureEndpoints(),
+      http.get(`*${R.assistantThread}`, () => {
+        if (denyGets) {
+          return HttpResponse.json(
+            { error: { code: "forbidden", message: "Denied" } },
+            { status: 403 },
+          );
+        }
+        return HttpResponse.json(currentThread);
+      }),
       http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
-        const body = (await request.json()) as Record<string, unknown>;
-        sentPayloads.push(body);
+        const body = (await request.json()) as {
+          prompt: string;
+          pictures?: { pictureId: string }[];
+        };
+        await new Promise<void>((r) => {
+          releasePost = r;
+        });
+        const picId = body.pictures?.[0]?.pictureId ?? "libpic1";
         currentThread = {
-          ...currentThread,
-          status: "answered",
+          ...emptyThread(),
+          status: "stopped",
+          empty: false,
           entries: [
-            failedImgEntry,
             {
-              id: "retriedImgOnly02",
-              seq: 2,
+              id: "matchedAfterStop1",
+              seq: 1,
               role: "user",
-              body: String(body.prompt ?? ""),
-              status: "answered",
+              body: body.prompt,
+              status: "stopped",
               createdAt: nowIso(),
-              pictures: failedImgEntry.pictures,
-            },
-            {
-              id: "retriedReply0003",
-              seq: 3,
-              role: "assistant",
-              replyTo: 2,
-              body: "Analyzed on retry.",
-              createdAt: nowIso(),
+              pictures: [
+                {
+                  id: picId,
+                  type: "image/png",
+                  w: 640,
+                  h: 480,
+                  bytes: 1024,
+                },
+              ],
             },
           ],
         };
         return HttpResponse.json(
-          { id: "retriedImgOnly02", status: "delivered" },
+          { id: "matchedAfterStop1", status: "stopped" },
           { status: 202 },
         );
       }),
+      http.post(`*${R.assistantThreadStop}`, () => {
+        currentThread = {
+          ...emptyThread(),
+          status: "stopped",
+          empty: false,
+          entries: [
+            {
+              id: "matchedAfterStop1",
+              seq: 1,
+              role: "user",
+              body: "Stop mid-flight",
+              status: "stopped",
+              createdAt: nowIso(),
+              pictures: [
+                {
+                  id: "libpic0000000001",
+                  type: "image/png",
+                  w: 640,
+                  h: 480,
+                  bytes: 1024,
+                },
+              ],
+            },
+          ],
+        };
+        return HttpResponse.json({ stopped: true });
+      }),
     );
 
-    renderPanel(true);
+    renderPanel(false);
     const panel = await screen.findByRole("dialog");
-    const retryBtn = await within(panel).findByRole("button", {
-      name: "Retry",
+    const input = panel.querySelector(
+      "input[data-attach-input]",
+    ) as HTMLInputElement;
+
+    // 1. Stop reconciliation revokes outgoing blob preview URL when matched server entry arrives
+    fireEvent.change(input, { target: { files: [pngFile("stop-check.png")] } });
+    await waitFor(() => {
+      expect(
+        panel.querySelectorAll('[data-attached-picture="done"]'),
+      ).toHaveLength(1);
     });
-    fireEvent.click(retryBtn);
+    const firstBlobUrl = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock
+      .results[0]?.value as string;
+    expect(firstBlobUrl).toMatch(/^blob:preview-/);
+
+    const textarea = within(panel).getByRole("textbox");
+    fireEvent.change(textarea, { target: { value: "Stop mid-flight" } });
+    fireEvent.click(within(panel).getByRole("button", { name: /^Send/ }));
+
+    const stopBtn = await within(panel).findByRole("button", { name: "Stop" });
+    fireEvent.click(stopBtn);
 
     await waitFor(() => {
-      expect(sentPayloads).toEqual([
-        { prompt: "", retryEntryId: "failedImgOnly001" },
-      ]);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith(firstBlobUrl);
     });
-    expect(
-      await within(panel).findByText("Analyzed on retry."),
-    ).toBeInTheDocument();
-    expect(panel.querySelectorAll("[data-library-pictures] img")).toHaveLength(
-      2,
+    releasePost?.();
+
+    // 2. Panel reset / 403 denial revokes attached composer blob preview URL
+    fireEvent.change(input, {
+      target: { files: [pngFile("reset-check.png")] },
+    });
+    await waitFor(() => {
+      expect(
+        panel.querySelectorAll('[data-attached-picture="done"]'),
+      ).toHaveLength(1);
+    });
+    const secondBlobUrl = (
+      URL.createObjectURL as ReturnType<typeof vi.fn>
+    ).mock.results.at(-1)?.value as string;
+    expect(secondBlobUrl).toMatch(/^blob:preview-/);
+    expect(secondBlobUrl).not.toBe(firstBlobUrl);
+
+    denyGets = true;
+    // Trigger a send that returns 403 -> refusedHere -> resetPanelState()
+    server.use(
+      http.post(`*${R.assistantThreadMessages}`, () =>
+        HttpResponse.json(
+          { error: { code: "forbidden", message: "Denied" } },
+          { status: 403 },
+        ),
+      ),
     );
+    fireEvent.click(within(panel).getByRole("button", { name: /^Send/ }));
+
+    await waitFor(() => {
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith(secondBlobUrl);
+    });
   });
 
   it("renders persisted text+image thread messages on initial load (reload)", async () => {

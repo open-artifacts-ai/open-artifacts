@@ -1,6 +1,10 @@
 import { R } from "@oa/shared";
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { ApiClientError } from "./client";
+import {
+  clearAllLibraryThreadCaches,
+  LIBRARY_THREAD_QK_PREFIX,
+} from "./libraryThreadCache";
 import { qk } from "./queries";
 
 /** No retries for client errors (4xx) or quota exhaustion; otherwise at most 2. */
@@ -86,6 +90,9 @@ export const reportApiError = (client: QueryClient, error: unknown) => {
     error.code === "break_glass_required"
   )
     return;
+  clearAllLibraryThreadCaches();
+  void client.cancelQueries({ queryKey: LIBRARY_THREAD_QK_PREFIX });
+  client.removeQueries({ queryKey: LIBRARY_THREAD_QK_PREFIX });
   const me = client.getQueryCache().find({ queryKey: qk.me, exact: true });
   if (!me || me.state.error === error) return;
   // The locked-out owner gets a plain 401 from everything but /me.

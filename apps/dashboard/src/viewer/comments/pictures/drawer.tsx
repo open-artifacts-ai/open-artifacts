@@ -261,6 +261,16 @@ export function usePictureAttachments(
     for (const x of was) activeKeys.current.add(x.key);
     setItems(was);
   };
+  const clear = useCallback(() => {
+    for (const ac of live.current.values()) ac.abort();
+    live.current.clear();
+    activeKeys.current.clear();
+    setItems((xs) => {
+      for (const x of xs) URL.revokeObjectURL(x.preview);
+      return [];
+    });
+    setNotes([]);
+  }, []);
   const uploading = items.filter((x) => x.status === "uploading").length;
   const failed = items.filter((x) => x.status === "failed").length;
   const refs: PictureRef[] = items.flatMap((x) =>
@@ -274,6 +284,7 @@ export function usePictureAttachments(
     retry,
     take,
     restore,
+    clear,
     uploading,
     failed,
     refs,

@@ -250,6 +250,37 @@ export async function putLibraryPicture(
       .bind(pictureId, user.id)
       .run();
   let wroteR2 = false;
+  let storedMeta = {
+    type: row.type,
+    bytes: row.bytes,
+    w: row.w,
+    h: row.h,
+  };
+  const compensateR2OrTombstone = async () => {
+    try {
+      await env.FILES.delete(row.r2_key);
+    } catch {
+      // Persist a durable 'deleting' tombstone so sweepLibraryPictures retries the R2 delete.
+      // users(id) is retained even after eraseMember (scrubbed, not deleted), so the FK holds.
+      await stmt(
+        env.DB,
+        `insert or replace into assistant_thread_pictures
+           (id, user_id, type, r2_key, bytes, w, h, expected_sha256, alt, status, claim_token, claimed_at, entry_id, position, created_at, received_at)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, null, null, 'deleting', null, null, null, 0, ?8, 0)`,
+      )
+        .bind(
+          row.id,
+          row.user_id,
+          storedMeta.type,
+          row.r2_key,
+          storedMeta.bytes,
+          storedMeta.w,
+          storedMeta.h,
+          now,
+        )
+        .run();
+    }
+  };
   try {
     const raw = new Uint8Array(await req.arrayBuffer());
     if (raw.length !== row.bytes)
@@ -285,6 +316,12 @@ export async function putLibraryPicture(
         { reason: "dimensions" },
       );
     const stored = await fitForStorage(env, read);
+    storedMeta = {
+      type: stored.type,
+      bytes: stored.bytes.length,
+      w: stored.w,
+      h: stored.h,
+    };
     await requireFreeStorage(env, stored.bytes.length);
     await env.FILES.put(row.r2_key, stored.bytes, {
       httpMetadata: { contentType: stored.type },
@@ -307,9 +344,9 @@ export async function putLibraryPicture(
       )
       .run();
     if (!done.meta.changes) {
-      // Concurrent erase/sweep tombstoned or removed this reservation: remove the R2 object immediately.
-      await env.FILES.delete(row.r2_key).catch(() => {});
+      // Concurrent erase/sweep tombstoned or removed this reservation: delete from R2 or persist a durable tombstone.
       wroteR2 = false;
+      await compensateR2OrTombstone();
       throw notFound();
     }
     return asPicture({
@@ -320,7 +357,7 @@ export async function putLibraryPicture(
       h: stored.h,
     });
   } catch (e) {
-    if (wroteR2) await env.FILES.delete(row.r2_key).catch(() => {});
+    if (wroteR2) await compensateR2OrTombstone().catch(() => {});
     await release();
     throw e;
   }

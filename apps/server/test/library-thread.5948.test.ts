@@ -1094,4 +1094,85 @@ describe.each([
     ).not.toContain(SECRET);
     expect(m.inputs.at(-1)).toContain("only changes to this private page");
   });
+
+  it("resolves repeated sources, steps, sealed, and gone pages cleanly in readLibraryThread (#6023)", async () => {
+    const who = await person("owner");
+    const liveA = await publish(who, { title: "Launch Plan" });
+    const liveB = await publish(who, { title: "Pricing Notes" });
+    const missingId = newId();
+    const sealedFolder = await createSealedFolder(
+      quiet(),
+      who.userId,
+      null,
+      "Sealed",
+    );
+    const sealedPage = await publish(who, { title: "Secret Sealed" });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(sealedFolder.id, sealedPage)
+      .run();
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert or replace into assistant_threads (user_id, updated_at) values (?, ?)",
+      ).bind(who.userId, now),
+      env.DB.prepare(
+        "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, 1, ?, 'user', 'Check launch and pricing', 'answered', null, ?)",
+      ).bind(who.userId, newId(), now),
+      env.DB.prepare(
+        "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, 2, ?, 'assistant', 'Checked both.', null, ?, ?)",
+      ).bind(
+        who.userId,
+        newId(),
+        JSON.stringify({
+          replyTo: 1,
+          sources: [liveA, sealedPage, liveB, missingId, liveA],
+          steps: [
+            "Searched “launch”",
+            { read: liveA },
+            { read: sealedPage },
+            { read: liveB },
+            { read: missingId },
+          ],
+          closestPageId: liveB,
+        }),
+        now + 1,
+      ),
+      env.DB.prepare(
+        "insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at) values (?, 3, ?, 'assistant', 'Still checks liveA.', null, ?, ?)",
+      ).bind(
+        who.userId,
+        newId(),
+        JSON.stringify({
+          replyTo: 1,
+          sources: [liveA],
+          steps: [{ read: liveA }],
+        }),
+        now + 2,
+      ),
+    ]);
+
+    const got = await thread(quiet(), who);
+    expect(got.empty).toBe(false);
+    expect(got.entries).toHaveLength(3);
+    expect(got.entries[1]?.sources).toEqual([
+      { id: liveA, title: "Launch Plan" },
+      { id: liveB, title: "Pricing Notes" },
+      { gone: true },
+    ]);
+    expect(got.entries[1]?.steps).toEqual([
+      "Searched “launch”",
+      "Read Launch Plan",
+      "Read a page that is no longer available",
+      "Read Pricing Notes",
+      "Read a page that is no longer available",
+    ]);
+    expect(got.entries[1]?.closestPage).toEqual({
+      id: liveB,
+      title: "Pricing Notes",
+    });
+    expect(got.entries[2]?.sources).toEqual([
+      { id: liveA, title: "Launch Plan" },
+    ]);
+    expect(got.entries[2]?.steps).toEqual(["Read Launch Plan"]);
+  });
 });

@@ -28,11 +28,12 @@ import {
   sweepLibraryPictures,
 } from "../src/page-reads/index.js";
 import * as threadDb from "../src/services/library-thread.js";
+import { TEST_BROKER_KEY } from "./auth-helpers.js";
 import {
   cachePlan,
   clearBilling,
   fakeBilling,
-  H,
+  INSTALL,
   send as sendWithProps,
 } from "./billing-helpers.js";
 import { api, fetchAndWait, login, NO_CHARGE } from "./helpers.js";
@@ -113,7 +114,7 @@ const TYPES = {
 } as const;
 type Kind = keyof typeof TYPES;
 
-let soloOwner: Who | null = null;
+let sharedOwner: Who | null = null;
 
 describe.each([
   ["self-hosted", undefined],
@@ -147,6 +148,10 @@ describe.each([
 
   const person = (role: "member" | "owner" | "guest" = "member") =>
     login(`libpic-${newId().toLowerCase()}@x.com`, role);
+  const getOwner = async (): Promise<Who> => {
+    if (!sharedOwner) sharedOwner = await person("owner");
+    return sharedOwner;
+  };
 
   const putSigned = (
     e: Env,
@@ -307,6 +312,33 @@ describe.each([
     expect((await putSigned(onEnv, alice, reserved.url, bytes)).status).toBe(
       200,
     );
+
+    // Revoked session after reservation: PUT with original cookie + valid HMAC is refused and writes nothing to R2
+    const doomed = await person();
+    const doomedReserved = await json<CommentPictureReserved>(
+      await call(onEnv, doomed, R.assistantThreadPictures, "POST", {
+        type: "image/png",
+        bytes: bytes.length,
+      }),
+      201,
+    );
+    const doomedKeyRow = await env.DB.prepare(
+      "select r2_key from assistant_thread_pictures where id = ?",
+    )
+      .bind(doomedReserved.pictureId)
+      .first<{ r2_key: string }>();
+    const owner = await getOwner();
+    expect(
+      (await call(onEnv, owner, R.member(doomed.userId), "DELETE")).ok,
+    ).toBe(true);
+    const revokedPut = await putSigned(
+      onEnv,
+      doomed,
+      doomedReserved.url,
+      bytes,
+    );
+    expect([401, 403]).toContain(revokedPut.status);
+    expect(await env.FILES.get(doomedKeyRow?.r2_key ?? "")).toBeNull();
   });
 
   it("uploads PNG/JPEG/WebP/GIF, strips EXIF, persists across reload, and serves owner-only bytes", async () => {
@@ -682,7 +714,9 @@ describe.each([
       R.assistantThread,
       "DELETE",
     );
-    expect(eraseRes.status).toBe(200);
+    expect(eraseRes.status).toBe(409);
+    const eraseErr = (await eraseRes.json()) as { error: { code: string } };
+    expect(eraseErr.error.code).toBe("erase_in_progress");
     // Row stayed in 'deleting' because R2 delete failed; GET is immediately 404
     const tombstoned = await env.DB.prepare(
       "select status from assistant_thread_pictures where id = ?",
@@ -705,6 +739,177 @@ describe.each([
       .bind(uploaded.pic.id)
       .first<{ n: number }>();
     expect(remaining?.n).toBe(0);
+
+    // (c) Thread DELETE drains & deletes D1 row BEFORE late FILES.put AND compensating FILES.delete throws:
+    // PUT persists a durable 'deleting' tombstone so sweepLibraryPictures deletes the R2 object.
+    const lateThreadReserved = await json<CommentPictureReserved>(
+      await call(e, alice, R.assistantThreadPictures, "POST", {
+        type: "image/png",
+        bytes: bytes.length,
+      }),
+      201,
+    );
+    const lateThreadKey =
+      (
+        await env.DB.prepare(
+          "select r2_key from assistant_thread_pictures where id = ?",
+        )
+          .bind(lateThreadReserved.pictureId)
+          .first<{ r2_key: string }>()
+      )?.r2_key ?? "";
+    expect(lateThreadKey).not.toBe("");
+
+    let threadDrained = false;
+    let threadCompensateFailed = false;
+    const postDrainThreadFiles = {
+      get: env.FILES.get.bind(env.FILES),
+      put: async (
+        key: string,
+        value: Parameters<R2Bucket["put"]>[1],
+        options?: Parameters<R2Bucket["put"]>[2],
+      ) => {
+        if (key === lateThreadKey && !threadDrained) {
+          threadDrained = true;
+          // Complete thread DELETE (drains + deletes the D1 row) BEFORE FILES.put writes bytes
+          expect(
+            (await call(e, alice, R.assistantThread, "DELETE")).status,
+          ).toBe(200);
+          const goneRow = await env.DB.prepare(
+            "select count(*) as n from assistant_thread_pictures where id = ?",
+          )
+            .bind(lateThreadReserved.pictureId)
+            .first<{ n: number }>();
+          expect(goneRow?.n).toBe(0);
+        }
+        return env.FILES.put(key, value, options);
+      },
+      delete: async (keys: string | string[]) => {
+        const list = Array.isArray(keys) ? keys : [keys];
+        if (list.includes(lateThreadKey) && !threadCompensateFailed) {
+          threadCompensateFailed = true;
+          throw new Error("transient compensating R2 delete failure");
+        }
+        return env.FILES.delete(keys);
+      },
+    } as unknown as R2Bucket;
+
+    const lateThreadPut = await putSigned(
+      envWith(captureModel().AI, ON, { FILES: postDrainThreadFiles }),
+      alice,
+      lateThreadReserved.url,
+      bytes,
+    );
+    expect(lateThreadPut.status).toBe(404);
+    expect(threadDrained).toBe(true);
+    expect(threadCompensateFailed).toBe(true);
+    // R2 object exists temporarily, tracked by a durable 'deleting' tombstone (received_at = 0)
+    expect(await env.FILES.get(lateThreadKey)).not.toBeNull();
+    const threadTombstone = await env.DB.prepare(
+      "select status, received_at from assistant_thread_pictures where id = ?",
+    )
+      .bind(lateThreadReserved.pictureId)
+      .first<{ status: string; received_at: number }>();
+    expect(threadTombstone).toEqual({ status: "deleting", received_at: 0 });
+    expect(
+      (
+        await call(
+          e,
+          alice,
+          R.assistantThreadPicture(lateThreadReserved.pictureId),
+        )
+      ).status,
+    ).toBe(404);
+    expect(await sweepLibraryPictures(e, Date.now())).toBeGreaterThanOrEqual(1);
+    expect(await env.FILES.get(lateThreadKey)).toBeNull();
+    expect(
+      (
+        await env.DB.prepare(
+          "select count(*) as n from assistant_thread_pictures where id = ?",
+        )
+          .bind(lateThreadReserved.pictureId)
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(0);
+
+    // (d) Member erasure drains & deletes D1 row + scrubs users BEFORE late FILES.put AND compensating FILES.delete throws:
+    // Durable 'deleting' tombstone still persists (users row stays scrubbed) and sweepLibraryPictures removes the R2 object.
+    const departing = await person();
+    const owner = await getOwner();
+    const lateMemberReserved = await json<CommentPictureReserved>(
+      await call(e, departing, R.assistantThreadPictures, "POST", {
+        type: "image/png",
+        bytes: bytes.length,
+      }),
+      201,
+    );
+    const lateMemberKey =
+      (
+        await env.DB.prepare(
+          "select r2_key from assistant_thread_pictures where id = ?",
+        )
+          .bind(lateMemberReserved.pictureId)
+          .first<{ r2_key: string }>()
+      )?.r2_key ?? "";
+    expect(lateMemberKey).not.toBe("");
+
+    let memberErased = false;
+    let memberCompensateFailed = false;
+    const postEraseMemberFiles = {
+      get: env.FILES.get.bind(env.FILES),
+      put: async (
+        key: string,
+        value: Parameters<R2Bucket["put"]>[1],
+        options?: Parameters<R2Bucket["put"]>[2],
+      ) => {
+        if (key === lateMemberKey && !memberErased) {
+          memberErased = true;
+          expect(
+            (await call(e, owner, R.member(departing.userId), "DELETE")).ok,
+          ).toBe(true);
+          expect(
+            (await call(e, owner, R.memberErase(departing.userId), "POST", {}))
+              .ok,
+          ).toBe(true);
+        }
+        return env.FILES.put(key, value, options);
+      },
+      delete: async (keys: string | string[]) => {
+        const list = Array.isArray(keys) ? keys : [keys];
+        if (list.includes(lateMemberKey) && !memberCompensateFailed) {
+          memberCompensateFailed = true;
+          throw new Error("transient compensating R2 delete failure");
+        }
+        return env.FILES.delete(keys);
+      },
+    } as unknown as R2Bucket;
+
+    const lateMemberPut = await putSigned(
+      envWith(captureModel().AI, ON, { FILES: postEraseMemberFiles }),
+      departing,
+      lateMemberReserved.url,
+      bytes,
+    );
+    expect(lateMemberPut.status).toBe(404);
+    expect(memberErased).toBe(true);
+    expect(memberCompensateFailed).toBe(true);
+    expect(await env.FILES.get(lateMemberKey)).not.toBeNull();
+    const memberTombstone = await env.DB.prepare(
+      "select status, received_at from assistant_thread_pictures where id = ?",
+    )
+      .bind(lateMemberReserved.pictureId)
+      .first<{ status: string; received_at: number }>();
+    expect(memberTombstone).toEqual({ status: "deleting", received_at: 0 });
+    expect(await sweepLibraryPictures(e, Date.now())).toBeGreaterThanOrEqual(1);
+    expect(await env.FILES.get(lateMemberKey)).toBeNull();
+    expect(
+      (
+        await env.DB.prepare(
+          "select count(*) as n from assistant_thread_pictures where id = ?",
+        )
+          .bind(lateMemberReserved.pictureId)
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(0);
   });
 
   it("cron sweep never destroys an accepted or actively claimed aged attachment (Blocker #2)", async () => {
@@ -829,7 +1034,24 @@ describe.each([
     const after2 = await storedBytes(e);
     expect(after2 - after1).toBe(p2.pic.bytes);
 
-    // Hosted Solo cap blocks the next reservation once storedBytes + adding > FREE_STORAGE_BYTES
+    // Self-hosted ignores hosted Solo billing caps, while hosted Solo cap blocks once storedBytes + adding > FREE_STORAGE_BYTES
+    const owner = await getOwner();
+    if (!HOSTED) {
+      const selfHostedCapEnv = {
+        ...e,
+        FREE_STORAGE_BYTES: String((await storedBytes(e)) + 10),
+      } as Env;
+      const allowed = await call(
+        selfHostedCapEnv,
+        owner,
+        R.assistantThreadPictures,
+        "POST",
+        { type: "image/png", bytes: 200 },
+      );
+      expect(allowed.status).toBe(201);
+      await deleteLibraryThreadPictures(e, owner.userId);
+    }
+
     await clearBilling();
     const b = fakeBilling();
     await cachePlan({
@@ -839,15 +1061,17 @@ describe.each([
       graceUntil: null,
       version: 1,
     });
-    if (!soloOwner) soloOwner = await person("owner");
-    const owner = soloOwner;
     const capEnv = {
-      ...H,
+      ...e,
+      HOSTED: "1",
+      INSTALL_ID: INSTALL,
+      BROKER_SIGNING_KEY: TEST_BROKER_KEY,
       FEATURES: undefined,
+      TIER: undefined,
       QUONFIG_SDK_KEY: undefined,
       QUONFIG_ENV: undefined,
       FLAG_OVERRIDES: ON,
-      FREE_STORAGE_BYTES: String((await storedBytes(H)) + 10),
+      FREE_STORAGE_BYTES: String((await storedBytes(e)) + 10),
     } as unknown as Env;
     const blocked = await sendWithProps(
       b.props,
