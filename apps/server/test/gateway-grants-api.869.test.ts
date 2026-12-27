@@ -944,36 +944,56 @@ describe("gateway /mcp live integration: single-grant revoke & clientName propag
       ).json()) as OAuthClient[],
     ).toEqual([]);
 
-    // 2. Intervening revokeAllGrants racing during GRANT_INSERT (simulated via BEFORE INSERT trigger):
-    // returns 401 revoked and never shows up as active in GET /api/v1/oauth-clients.
-    const racedUser = await seedMember();
-    const racedCookie = await cookieFor(HOSTED_ENV, racedUser.id);
-    const racedProps = propsFor(racedUser.email, {
-      issuedAt: Date.now() - 1_000,
-      clientName: "Raced Client",
-    });
-    const trigName = `trg_race_cutoff_${newId().slice(0, 8)}`;
-    await env.DB.prepare(
-      `create trigger ${trigName} before insert on gateway_grants
-       when new.grant_id = '${racedProps.grantId}'
-       begin
-         insert or replace into settings (key, value)
-         values ('gateway_revoked:' || new.user_id, cast(new.first_seen_at + 10000 as text));
-       end`,
-    ).run();
-    try {
-      const racedRes = await callGatewayMcp(racedProps);
-      expect(racedRes.status).toBe(401);
-      expect(JSON.parse(racedRes.text)).toEqual({
-        error: "gateway_identity_refused",
-        reason: "revoked",
+    // 2. Intervening revokeAllGrants racing during GRANT_INSERT (simulated via BEFORE INSERT trigger),
+    // including the non-future cutoff case where issuedAt (10_000) <= cutoff (20_000) < first_seen_at (Date.now()):
+    // returns 401 revoked, marks any raced row revoked_at IS NOT NULL, and never lists it active.
+    for (const [label, issuedAt, cutoffExpr] of [
+      [
+        "future cutoff",
+        Date.now() - 1_000,
+        "cast(new.first_seen_at + 10000 as text)",
+      ],
+      [
+        "non-future cutoff (issuedAt <= cutoff < first_seen_at)",
+        10_000,
+        "'20000'",
+      ],
+    ] as const) {
+      const racedUser = await seedMember();
+      const racedCookie = await cookieFor(HOSTED_ENV, racedUser.id);
+      const racedProps = propsFor(racedUser.email, {
+        issuedAt,
+        clientName: `Raced ${label}`,
       });
-      const listed = (await (
-        await callApi(HOSTED_ENV, R.oauthClients, racedCookie)
-      ).json()) as OAuthClient[];
-      expect(listed).toEqual([]);
-    } finally {
-      await env.DB.prepare(`drop trigger if exists ${trigName}`).run();
+      const trigName = `trg_race_cutoff_${newId().slice(0, 8)}`;
+      await env.DB.prepare(
+        `create trigger ${trigName} before insert on gateway_grants
+         when new.grant_id = '${racedProps.grantId}'
+         begin
+           insert or replace into settings (key, value)
+           values ('gateway_revoked:' || new.user_id, ${cutoffExpr});
+         end`,
+      ).run();
+      try {
+        const racedRes = await callGatewayMcp(racedProps);
+        expect(racedRes.status, label).toBe(401);
+        expect(JSON.parse(racedRes.text), label).toEqual({
+          error: "gateway_identity_refused",
+          reason: "revoked",
+        });
+        const row = await env.DB.prepare(
+          "select revoked_at from gateway_grants where grant_id = ?",
+        )
+          .bind(racedProps.grantId)
+          .first<{ revoked_at: number | null }>();
+        if (row) expect(row.revoked_at, label).not.toBeNull();
+        const listed = (await (
+          await callApi(HOSTED_ENV, R.oauthClients, racedCookie)
+        ).json()) as OAuthClient[];
+        expect(listed, label).toEqual([]);
+      } finally {
+        await env.DB.prepare(`drop trigger if exists ${trigName}`).run();
+      }
     }
   });
 

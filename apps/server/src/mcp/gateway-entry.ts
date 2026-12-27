@@ -115,6 +115,8 @@ const GRANT_TOUCH = `update gateway_grants
       client_name = coalesce(?5, client_name)
   where grant_id = ?1 and user_id = ?2
     and (last_seen_at < ?4 or (?5 is not null and (client_name is null or client_name != ?5)))`;
+const GRANT_REVOKE_STALE =
+  "update gateway_grants set revoked_at = ?1 where grant_id = ?2 and user_id = ?3 and revoked_at is null";
 
 export function serveGatewayMcp(
   req: Request,
@@ -195,14 +197,24 @@ async function serveGatewayMcpUnguarded(
     value: string;
   } | null;
   const cutoffMs = cutoffRow ? Number(cutoffRow.value) : null;
-  if (cutoffMs !== null && Number.isFinite(cutoffMs) && p.issuedAt <= cutoffMs)
-    return refused("revoked");
   const grant = (grantRes?.results?.[0] ?? null) as {
     userId: string;
     revokedAt: number | null;
     lastSeenAt: number;
     clientName: string | null;
   } | null;
+  if (
+    cutoffMs !== null &&
+    Number.isFinite(cutoffMs) &&
+    p.issuedAt <= cutoffMs
+  ) {
+    if (grant && grant.userId === user.id && grant.revokedAt === null) {
+      await stmt(env.DB, GRANT_REVOKE_STALE)
+        .bind(Math.max(cutoffMs, Date.now()), p.grantId, user.id)
+        .run();
+    }
+    return refused("revoked");
+  }
   if (!grant || grant.userId !== user.id) return refused("stale_grant");
   if (grant.revokedAt !== null) return refused("revoked");
   // 8. Members only, never a capped caller.
