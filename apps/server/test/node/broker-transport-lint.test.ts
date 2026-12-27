@@ -235,6 +235,15 @@ describe("broker transport coverage", () => {
     const staticString = (n: ts.Expression): string | null => {
       if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n))
         return n.text;
+      if (ts.isTemplateExpression(n)) {
+        let out = n.head.text;
+        for (const span of n.templateSpans) {
+          const part = staticString(span.expression);
+          if (part === null) return null;
+          out += part + span.literal.text;
+        }
+        return out;
+      }
       if (ts.isParenthesizedExpression(n)) return staticString(n.expression);
       if (
         ts.isBinaryExpression(n) &&
@@ -381,6 +390,18 @@ describe("broker transport coverage", () => {
       scanOptoutViolations(
         "services/evil.ts",
         'const m = await import("../auth/broker-transport.js");',
+      ),
+    ).toContain("services/evil.ts: dynamic-import");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'const x = (props as Record<string, unknown>)[`OPT${"OUT"}`];',
+      ),
+    ).toContain("services/evil.ts: computed-OPTOUT");
+    expect(
+      scanOptoutViolations(
+        "services/evil.ts",
+        'const m = await import(`../auth/${"broker-transport"}.js`);',
       ),
     ).toContain("services/evil.ts: dynamic-import");
   });
