@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.682.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.682.2...v0.682.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **ai,library:** enforce server-side turn timeout and guaranteed settlement on stuck ai.library_thread turns ([#6029](https://github.com/open-artifacts-ai/open-artifacts/issues/6029)) ([#6030](https://github.com/open-artifacts-ai/open-artifacts/issues/6030)) ([980faa9](https://github.com/open-artifacts-ai/open-artifacts/commit/980faa961020df7739cdca2d6718e8bacabd746d))
+
 ## [0.682.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.682.1...v0.682.2) (2026-12-27)
 
 
