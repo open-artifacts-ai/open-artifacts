@@ -156,9 +156,10 @@ function samePeerTarget(
   a: { name: string; namespace?: string },
   b: { name: string; namespace?: string },
 ): boolean {
-  if (a.name.toLowerCase() !== b.name.toLowerCase()) return false;
-  if (a.namespace && b.namespace) return a.namespace === b.namespace;
-  return true;
+  return (
+    a.name.toLowerCase() === b.name.toLowerCase() &&
+    (a.namespace ?? "") === (b.namespace ?? "")
+  );
 }
 
 /** Match an outgoing item against a newly arrived server user entry (seq > baseMaxSeq). */

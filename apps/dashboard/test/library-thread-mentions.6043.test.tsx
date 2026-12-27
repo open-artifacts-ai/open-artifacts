@@ -942,4 +942,110 @@ describe("LibraryThreadAssistant WhoIsNotified, LibraryMentionMirror, rollback &
       vi.useRealTimers();
     }
   });
+
+  it("requires exact namespace equality in POST partial-outcome overlay so unscoped D1 rows never suppress scoped failures (R3 Blocker D)", async () => {
+    const roles: BusRole[] = [
+      makeRole({ name: "Product", namespace: "project", agentId: "prod-1" }),
+    ];
+    const agents: BusAgent[] = [
+      makeAgent({ id: "prod-1", name: "Product", namespace: "project" }),
+    ];
+    const payloads: Record<string, unknown>[] = [];
+    let currentThread: LibraryThread = emptyThread();
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(currentThread),
+      ),
+      http.get("*/api/v1/bus/roles", () =>
+        HttpResponse.json({ roles, proposals: [], live: true }),
+      ),
+      http.get("*/api/v1/bus/agents", () =>
+        HttpResponse.json({ agents, live: true, droppedNotices: 0 }),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        payloads.push(body);
+        if (payloads.length === 1) {
+          // GET returns only an unscoped Product row (no namespace), while POST returned
+          // Product (project, delivered) + Product (other, failed).
+          currentThread = {
+            ...emptyThread(),
+            empty: false,
+            entries: [
+              {
+                id: "same-name-1",
+                seq: 1,
+                role: "user",
+                body: "@Product exact namespace overlay",
+                status: "sent",
+                sentTo: [{ name: "Product", state: "delivered" }],
+                createdAt: nowIso(),
+              },
+            ],
+          };
+          return HttpResponse.json(
+            {
+              id: "same-name-1",
+              status: "sent",
+              sentTo: [
+                { name: "Product", state: "delivered", namespace: "project" },
+                {
+                  name: "Product",
+                  state: "failed",
+                  namespace: "other",
+                  error: "@Product's inbox is full right now.",
+                },
+              ],
+            },
+            { status: 202 },
+          );
+        }
+        return HttpResponse.json(
+          { id: "retry-2", status: "sent" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    lastClient.setQueryData(qk.me, makeMe(false));
+    render(
+      <LibraryAssistant
+        destination={libraryDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+      { wrapper },
+    );
+
+    const panel = within(screen.getByRole("dialog"));
+    const input = (await panel.findByLabelText(
+      "Message @Assistant",
+    )) as HTMLTextAreaElement;
+    await waitFor(() =>
+      expect(lastClient.getQueryData(qk.busRoles)).toBeTruthy(),
+    );
+
+    fireEvent.change(input, {
+      target: { value: "@Product exact namespace overlay" },
+    });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+
+    // Scoped failure for Product (other) MUST NOT be suppressed by unscoped GET Product!
+    const retryProduct = await panel.findByRole("button", {
+      name: "Retry Product",
+    });
+    fireEvent.click(retryProduct);
+    await waitFor(() => expect(payloads).toHaveLength(2));
+    expect(payloads[1]).toEqual(
+      expect.objectContaining({
+        prompt: "@Product exact namespace overlay",
+        targets: [{ name: "Product", namespace: "other" }],
+      }),
+    );
+  });
 });

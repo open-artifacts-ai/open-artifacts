@@ -75,7 +75,7 @@ export type BusRoster = {
   roles: { name: string; namespace: string }[];
 };
 export type BusReceipt =
-  | { ok: false; error: string; uncertain?: true }
+  | { ok: false; error: string; uncertain?: true; chainId?: string }
   | {
       ok: true;
       msg_id: string;
@@ -83,6 +83,7 @@ export type BusReceipt =
       namespace: string;
       state: string;
       settled?: false;
+      chainId?: string;
     };
 
 export type BusPeerMessage = {

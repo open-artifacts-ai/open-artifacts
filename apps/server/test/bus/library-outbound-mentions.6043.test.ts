@@ -5,6 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { BUS_CAPS, type ClientFrame, newId } from "@oa/bus-protocol";
 import { type CommentPictureReserved, type LibraryThread, R } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AssistantAgent } from "../../src/ai/assistant-agent.js";
 import { assistant } from "../../src/ai/assistant-stub.js";
 import { app } from "../../src/app.js";
 import { BusHub } from "../../src/bus/hub.js";
@@ -993,6 +994,166 @@ describe.each([
         "Retry must match the original message.",
       );
       expect(s.aiRun).not.toHaveBeenCalled();
+    });
+
+    it("never attaches stale DO KV ledger records from an erased thread to a fresh seq=1 entry (R3 Blocker A)", async () => {
+      const s = await setupScene(hosted);
+      s.d.send(namedUp("up-des", "des-ref", "DesSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      const desId =
+        (await s.hub.snapshot()).agents.find((x) => x.name === "DesSession")
+          ?.id ?? "";
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+
+      // 1. Send to Product (seq = 1) so DO KV ledger stores a record at messageSeq = 1.
+      const first = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product before erase",
+      });
+      expect(first.status).toBe(202);
+      const dProd = await waitFor(s.d, "deliver");
+      await s.ackAndFence(s.d, dProd.msg_id, "prod-ref");
+
+      // 2. Force clearLibrarySends to throw during DELETE (erase), leaving stale seq=1 in DO KV.
+      vi.spyOn(
+        AssistantAgent.prototype,
+        "clearLibrarySends",
+      ).mockRejectedValueOnce(new Error("kv_clear_failed"));
+      expect((await s.call(R.assistantThread, "DELETE")).status).toBe(200);
+
+      // 3. Send a fresh Design-only message (D1 reuses seq = 1, new immutable entryId).
+      const second = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Design after erase",
+      });
+      expect(second.status, await second.clone().text()).toBe(202);
+      const dDes = await waitFor(s.d, "deliver");
+      await s.ackAndFence(s.d, dDes.msg_id, "des-ref");
+
+      // GET /thread MUST contain ONLY Design (stale Product ledger row MUST NOT bleed in).
+      const t = await s.thread();
+      expect(t.entries).toHaveLength(1);
+      expect(t.entries[0]?.sentTo).toEqual([
+        { name: "Design", state: "delivered", namespace: "project" },
+      ]);
+    });
+
+    it("preserves both same-name namespaces and failed target after total DO KV ledger eviction (R3 Blocker B)", async () => {
+      const s = await setupScene(hosted);
+
+      // Add a second Product role in namespace "other".
+      s.d.send(
+        namedUp("up-prod-other", "prod-other-ref", "OtherProd", "other"),
+      );
+      await waitFor(s.d, "agent_ok");
+      const otherProdId =
+        (await s.hub.snapshot()).agents.find((x) => x.name === "OtherProd")
+          ?.id ?? "";
+      expect((await s.hub.putRole("other", "Product", otherProdId)).ok).toBe(
+        true,
+      );
+
+      // Make Product (other) fail with mailbox_full while Product (project) succeeds.
+      const orig = BusHub.prototype.assistantSendMessage;
+      vi.spyOn(BusHub.prototype, "assistantSendMessage").mockImplementation(
+        async function (this: BusHub, ...args) {
+          const input = args[1] as { to: string; to_namespace?: string };
+          if (input.to === "Product" && input.to_namespace === "other") {
+            return { ok: false as const, error: "mailbox_full" };
+          }
+          return orig.apply(this, args);
+        },
+      );
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product cross-project partial check",
+        targets: [
+          { name: "Product", namespace: "project" },
+          { name: "Product", namespace: "other" },
+        ],
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      const dProd = await waitFor(s.d, "deliver");
+      await s.ackAndFence(s.d, dProd.msg_id, "prod-ref");
+
+      // Simulate total 200-item DO KV ledger eviction.
+      await runInDurableObject(s.a, (_instance, state) => {
+        state.storage.kv.delete("bus:library_sends");
+      });
+
+      // GET /thread MUST STILL reconstruct BOTH Product (project, delivered) AND Product (other, failed)!
+      const t = await s.thread();
+      expect(t.entries).toHaveLength(1);
+      expect(t.entries[0]?.sentTo).toEqual([
+        expect.objectContaining({
+          name: "Product",
+          namespace: "project",
+          state: "delivered",
+        }),
+        expect.objectContaining({
+          name: "Product",
+          namespace: "other",
+          state: "failed",
+          error: expect.stringContaining("inbox is full"),
+        }),
+      ]);
+    });
+
+    it("rejects shadowed vacant roles and disconnected role holders in explicit-target body validation unless exactly excluded (R3 Blocker C)", async () => {
+      const s = await setupScene(hosted);
+
+      // (a) Shadowed vacant role: Runtime is vacant in "project-a" while a live named agent
+      // "Runtime" exists in "project-b". Role MUST win -> 409 on Reply-to Product + "@Runtime".
+      expect((await s.hub.putRole("project-a", "Runtime", null)).ok).toBe(true);
+      s.d.send(namedUp("up-rt-shadow", "rt-ref", "Runtime", "project-b"));
+      await waitFor(s.d, "agent_ok");
+
+      const shadowedRes = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Runtime check shadow",
+        to: { name: "Product", namespace: "project" },
+      });
+      expect(shadowedRes.status).toBe(409);
+      const shadowedBody = (await shadowedRes.json()) as {
+        error: { message: string };
+      };
+      expect(shadowedBody.error.message).toContain("@Runtime");
+      expect(shadowedBody.error.message).toContain("no active agent");
+
+      // (b) Disconnected role holder: put Design on a live second machine, disconnect Product's machine.
+      const mach2 = await machine("Laptop-2", s.userId);
+      const d2 = await s.connectDaemon(mach2.token);
+      d2.send(namedUp("up-des-2", "des-ref", "DesSession", "project"));
+      await waitFor(d2, "agent_ok");
+      const desId =
+        (await s.hub.snapshot()).agents.find((x) => x.name === "DesSession")
+          ?.id ?? "";
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+
+      s.d.close();
+      await s.d.closed;
+
+      // Without exclusion -> 409 offline.
+      const unexcluded = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product check while disconnected",
+        to: { name: "Design", namespace: "project" },
+      });
+      expect(unexcluded.status).toBe(409);
+
+      // With wrong-namespace exclusion -> STILL 409 (no cross-namespace wildcard).
+      const wrongNsExcl = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product check while disconnected",
+        to: { name: "Design", namespace: "project" },
+        excluded: [{ name: "Product", namespace: "other" }],
+      });
+      expect(wrongNsExcl.status).toBe(409);
+
+      // With exact (name, namespace) exclusion -> 202 delivered ONLY to Design!
+      const exactExcl = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product check while disconnected",
+        to: { name: "Design", namespace: "project" },
+        excluded: [{ name: "Product", namespace: "project" }],
+      });
+      expect(exactExcl.status, await exactExcl.clone().text()).toBe(202);
+      const dDes = await waitFor(d2, "deliver");
+      expect(dDes.to_ref).toBe("des-ref");
     });
   },
 );

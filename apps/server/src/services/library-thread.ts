@@ -51,6 +51,7 @@ export type EntryMeta = {
   agent?: string;
   agentNamespace?: string;
   sentTo?: {
+    chainId?: string;
     name: string;
     state: string;
     namespace?: string;

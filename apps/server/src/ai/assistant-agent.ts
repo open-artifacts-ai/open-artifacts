@@ -152,6 +152,7 @@ const LIBRARY_WATCHDOG_PREFIX = "library:watchdog:";
 
 export type LibrarySendLedgerRecord = {
   chainId: string;
+  entryId?: string;
   messageSeq: number;
   name: string;
   namespace: string;
@@ -670,8 +671,13 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     userId: string,
     input: BusSend,
     thread?: Thread,
-    /** #5948, #6029, #6043: the Library message, optional active runId, and expected holder ID. */
-    library?: { messageSeq: number; runId?: string; expectedAgentId?: string },
+    /** #5948, #6029, #6043: the Library entry/message, optional active runId, and expected holder ID. */
+    library?: {
+      entryId?: string;
+      messageSeq: number;
+      runId?: string;
+      expectedAgentId?: string;
+    },
   ): Promise<BusReceipt | null> {
     const hub = this.#memberBus(userId);
     if (!hub || !BusSend.safeParse(input).success) return null;
@@ -702,6 +708,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (library) {
       this.#upsertLibraryLedger({
         chainId,
+        ...(library.entryId ? { entryId: library.entryId } : {}),
         messageSeq: library.messageSeq,
         name: input.to,
         namespace: input.to_namespace ?? "",
@@ -741,6 +748,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         if (library) {
           this.#upsertLibraryLedger({
             chainId,
+            ...(library.entryId ? { entryId: library.entryId } : {}),
             messageSeq: library.messageSeq,
             name: input.to,
             namespace: input.to_namespace ?? "",
@@ -749,13 +757,14 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             at: nowAt,
           });
         }
-        return { ...result };
+        return { ...result, chainId };
       }
       hubAccepted = true;
       const { replaced, ...receipt } = result;
       if (library) {
         this.#upsertLibraryLedger({
           chainId,
+          ...(library.entryId ? { entryId: library.entryId } : {}),
           messageSeq: library.messageSeq,
           name: receipt.to,
           namespace: receipt.namespace,
@@ -788,25 +797,30 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           "assistant_bus_send_post_accept_error",
           err instanceof Error ? err.name : "unknown",
         );
-        return { ...receipt, settled: false as const };
+        return { ...receipt, settled: false as const, chainId };
       }
-      return receipt;
+      return { ...receipt, chainId };
     } catch (error) {
       if (!hubAccepted) {
-        // Transport/RPC error before receiving a response: delivery may have
-        // been accepted by the hub, so preserve BUS_ORIGINS and the pending
-        // send row and report an uncertain outcome rather than pretending unsent.
-        if (library) {
-          this.#upsertLibraryLedger({
-            chainId,
-            messageSeq: library.messageSeq,
-            name: input.to,
-            namespace: input.to_namespace ?? "",
-            state: "uncertain",
-            error: `Couldn't confirm delivery to @${input.to}.`,
-            at: nowAt,
-          });
+        // Preserve #5362 contract for non-library sends: remove only the failed
+        // send's origin and rethrow.
+        if (!library) {
+          await clearOrigin();
+          throw error;
         }
+        // Library send: transport/RPC error before receiving a response may
+        // have been accepted by the hub, so preserve BUS_ORIGINS and the pending
+        // send row and report an uncertain outcome rather than pretending unsent.
+        this.#upsertLibraryLedger({
+          chainId,
+          ...(library.entryId ? { entryId: library.entryId } : {}),
+          messageSeq: library.messageSeq,
+          name: input.to,
+          namespace: input.to_namespace ?? "",
+          state: "uncertain",
+          error: `Couldn't confirm delivery to @${input.to}.`,
+          at: nowAt,
+        });
         logWarn(
           "assistant_bus_send_rpc_uncertain",
           error instanceof Error ? error.name : "unknown",
@@ -815,6 +829,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           ok: false as const,
           error: "uncertain" as const,
           uncertain: true as const,
+          chainId,
         };
       }
       throw error;

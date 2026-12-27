@@ -612,14 +612,29 @@ export async function readLibraryThread(
     bySeq.set(p.seq, p);
   }
   const ledgerRows: LibrarySendLedgerRecord[] = rawLedgerRows ?? [];
+  if (
+    env.ASSISTANT_AGENT &&
+    rows.length === 0 &&
+    sent.length === 0 &&
+    ledgerRows.length > 0
+  ) {
+    // Recover from a prior clearLibrarySends failure during erase.
+    void within(
+      assistant(env, user.id).clearLibrarySends(user.id),
+      DO_RPC_TIMEOUT_MS,
+    ).catch(() => {});
+  }
   const ledgerByChain = new Map<string, LibrarySendLedgerRecord>(
     ledgerRows.map((r) => [r.chainId, r]),
   );
-  const ledgerBySeq = new Map<number, LibrarySendLedgerRecord[]>();
+  // Join DO KV ledger records strictly by immutable `entryId` (NEVER `messageSeq` alone)
+  // so stale records from an erased thread can never attach to a fresh entry (#6043).
+  const ledgerByEntryId = new Map<string, LibrarySendLedgerRecord[]>();
   for (const rec of ledgerRows) {
-    const list = ledgerBySeq.get(rec.messageSeq);
+    if (!rec.entryId) continue;
+    const list = ledgerByEntryId.get(rec.entryId);
     if (list) list.push(rec);
-    else ledgerBySeq.set(rec.messageSeq, [rec]);
+    else ledgerByEntryId.set(rec.entryId, [rec]);
   }
   const sentBySeq = new Map<
     number,
@@ -662,60 +677,46 @@ export async function readLibraryThread(
     Promise.all(
       parsed.map(async ({ row: r, meta }): Promise<LibraryThreadEntry> => {
         const metaSent = meta.sentTo ?? [];
-        const doLedger = ledgerBySeq.get(r.seq) ?? [];
+        const metaByChain = new Map(
+          metaSent.flatMap((m) => (m.chainId ? [[m.chainId, m] as const] : [])),
+        );
+        const doLedger = ledgerByEntryId.get(r.id) ?? [];
         const targetKey = (name: string, ns?: string) =>
           `${ns ?? ""}\0${name.toLowerCase()}`;
-        const sameTarget = (
-          a: { name: string; namespace?: string },
-          b: { name: string; namespace?: string },
-        ) =>
-          a.name.toLowerCase() === b.name.toLowerCase() &&
-          (!a.namespace || !b.namespace || a.namespace === b.namespace);
 
-        const d1Rows = (sentBySeq.get(r.seq) ?? []).map((l) => {
-          let next = {
-            name: l.name,
-            state: l.state,
-            ...(l.namespace ? { namespace: l.namespace } : {}),
-            ...(l.error ? { error: l.error } : {}),
-          };
-          if (next.state === "pending") {
-            const uncertain = metaSent.find(
-              (m) => m.state === "uncertain" && sameTarget(m, next),
-            );
-            if (uncertain) {
-              next = {
-                ...next,
-                state: "uncertain",
-                ...(uncertain.namespace
-                  ? { namespace: uncertain.namespace }
-                  : {}),
-                ...(uncertain.error ? { error: uncertain.error } : {}),
-              };
-            }
+        // 1. Reconcile D1 send rows by exact `chainId` against DO KV ledger & meta.sentTo
+        // so namespace and uncertain state survive even total DO KV eviction (#6043).
+        const d1Raw = sentBySeq.get(r.seq) ?? [];
+        const d1Rows = d1Raw.map((l) => {
+          const metaRec = metaByChain.get(l.chainId);
+          const namespace = l.namespace || metaRec?.namespace || undefined;
+          let state = l.state;
+          let error = l.error;
+          if (state === "pending" && metaRec?.state === "uncertain") {
+            state = "uncertain";
+            error = error ?? metaRec.error;
           }
-          return next;
+          return {
+            name: l.name,
+            state,
+            ...(namespace ? { namespace } : {}),
+            ...(error ? { error } : {}),
+          };
         });
 
-        const seenChains = new Set(
-          (sentBySeq.get(r.seq) ?? []).map((l) => l.chainId),
-        );
-        const seenComposite = new Set(
+        const seenChains = new Set(d1Raw.map((l) => l.chainId));
+        const seenExact = new Set(
           d1Rows.map((x) => targetKey(x.name, x.namespace)),
         );
         const combined = [...d1Rows];
 
-        // Durable DO KV ledger entries (failed, uncertain, or D1-unrecorded sends).
+        // 2. Durable DO KV ledger entries scoped strictly to immutable `entryId === r.id`.
         for (const rec of doLedger) {
           if (seenChains.has(rec.chainId)) continue;
           const key = targetKey(rec.name, rec.namespace);
-          if (
-            rec.state !== "failed" &&
-            (seenComposite.has(key) || combined.some((c) => sameTarget(c, rec)))
-          ) {
-            continue;
-          }
-          seenComposite.add(key);
+          if (rec.state !== "failed" && seenExact.has(key)) continue;
+          seenChains.add(rec.chainId);
+          seenExact.add(key);
           combined.push({
             name: rec.name,
             state: rec.state,
@@ -724,17 +725,15 @@ export async function readLibraryThread(
           });
         }
 
-        // Metadata fallback for any failed/uncertain record not yet in combined.
+        // 3. Metadata fallback (never suppresses a scoped failed/uncertain target
+        // against a different-namespace or unscoped D1 row).
         for (const m of metaSent) {
           if (m.state !== "failed" && m.state !== "uncertain") continue;
+          if (m.chainId && seenChains.has(m.chainId)) continue;
           const key = targetKey(m.name, m.namespace);
-          if (
-            seenComposite.has(key) ||
-            combined.some((c) => sameTarget(c, m))
-          ) {
-            continue;
-          }
-          seenComposite.add(key);
+          if (seenExact.has(key)) continue;
+          if (m.chainId) seenChains.add(m.chainId);
+          seenExact.add(key);
           combined.push({
             name: m.name,
             state: m.state,
@@ -1149,6 +1148,7 @@ async function sendToAgents(
   let uncertainCount = 0;
   let lastError: string | undefined;
   const outcomes: {
+    chainId?: string;
     name: string;
     state: string;
     namespace?: string;
@@ -1167,6 +1167,7 @@ async function sendToAgents(
         },
         undefined,
         {
+          entryId: id,
           messageSeq: seq,
           ...(target.agentId ? { expectedAgentId: target.agentId } : {}),
         },
@@ -1174,13 +1175,15 @@ async function sendToAgents(
       if (result?.ok) {
         deliveredCount += 1;
         outcomes.push({
+          ...(result.chainId ? { chainId: result.chainId } : {}),
           name: result.to,
           state: result.state,
-          namespace: target.namespace,
+          namespace: result.namespace || target.namespace,
         });
       } else if (result && "uncertain" in result && result.uncertain) {
         uncertainCount += 1;
         outcomes.push({
+          ...(result.chainId ? { chainId: result.chainId } : {}),
           name: target.name,
           state: "uncertain",
           namespace: target.namespace,
@@ -1190,6 +1193,7 @@ async function sendToAgents(
         const code = result && !result.ok ? result.error : undefined;
         lastError = code ?? lastError;
         outcomes.push({
+          ...(result?.chainId ? { chainId: result.chainId } : {}),
           name: target.name,
           state: "failed",
           namespace: target.namespace,
@@ -1242,12 +1246,11 @@ async function sendToAgents(
     throw unavailable;
   }
 
-  const extraOutcomes = outcomes.filter(
-    (o) => o.state === "failed" || o.state === "uncertain",
-  );
-  if (extraOutcomes.length > 0) {
+  // Persist ALL per-target outcomes (including chainId + namespace) in entry meta
+  // so exact chainId reconciliation & failed same-name namespaces survive DO KV eviction.
+  if (outcomes.length > 0) {
     await db
-      .setMeta(env, user.id, seq, { sentTo: extraOutcomes })
+      .setMeta(env, user.id, seq, { sentTo: outcomes })
       .catch((err) =>
         logWarn(
           "library_thread_agent_meta_save_failed",
@@ -1255,7 +1258,11 @@ async function sendToAgents(
         ),
       );
   }
-  return { id, status: "sent", sentTo: outcomes };
+  return {
+    id,
+    status: "sent",
+    sentTo: outcomes.map(({ chainId: _chainId, ...rest }) => rest),
+  };
 }
 
 export async function stopLibraryTurn({ env, user }: Who) {

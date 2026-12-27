@@ -277,22 +277,28 @@ export function resolveExplicitLibraryTargets(
   const roster = buildLibraryRoster(view);
 
   if (prompt) {
-    const requestedLnames = new Set(requested.map((t) => t.name.toLowerCase()));
-    const excludedLnames = new Set(
-      (excluded ?? []).map((t) => t.name.toLowerCase()),
-    );
-    const liveAddressableNames = new Set([
-      ...roster.explicitRoles
-        .filter((r) => !r.vacant && !r.awayHolder)
-        .map((r) => r.name.toLowerCase()),
-      ...roster.eligibleLiveAgents.map((a) => a.name.toLowerCase()),
-    ]);
-    const awayOrOfflineNames = new Set([
-      ...roster.explicitRoles
-        .filter((r) => r.awayHolder === true)
-        .map((r) => r.name.toLowerCase()),
-      ...roster.offlineNamedAgents.map((a) => a.name.toLowerCase()),
-    ]);
+    const byAgentId = new Map(view.agents.map((a) => [a.id, a]));
+    const isRoleDisconnected = (role: BusRole): boolean => {
+      if (!role.agentId) return false;
+      const holder = byAgentId.get(role.agentId);
+      return holder !== undefined && holder.state !== "live";
+    };
+    const matchesTarget = (
+      list: readonly LibraryThreadTarget[] | undefined,
+      name: string,
+      namespace: string,
+    ): boolean =>
+      (list ?? []).some(
+        (t) =>
+          t.name.toLowerCase() === name.toLowerCase() &&
+          (t.namespace === undefined || t.namespace === namespace),
+      );
+    const matchesExactExcluded = (name: string, namespace: string): boolean =>
+      (excluded ?? []).some(
+        (t) =>
+          t.name.toLowerCase() === name.toLowerCase() &&
+          (t.namespace ?? "") === namespace,
+      );
 
     const sites = extractLibraryMentionSites(
       prompt,
@@ -300,12 +306,84 @@ export function resolveExplicitLibraryTargets(
     );
     for (const site of sites) {
       const lname = site.name.toLowerCase();
-      if (requestedLnames.has(lname)) continue;
-      // Deliberately excluded live addressable peer (unticked in WhoIsNotified): skip.
-      if (liveAddressableNames.has(lname)) continue;
-      // Away/offline peer explicitly unticked in WhoIsNotified: skip.
-      if (awayOrOfflineNames.has(lname) && excludedLnames.has(lname)) continue;
-      // Unknown, auto-named, vacant, or un-excluded offline mention -> fail closed 409.
+
+      // 1. Explicit roles FIRST (Role ALWAYS wins on collision, even if vacant/away/disconnected).
+      const roleMatches = roster.explicitRoles.filter(
+        (r) => r.name.toLowerCase() === lname,
+      );
+      if (roleMatches.length > 1) {
+        // Ambiguous role across namespaces: allow only if explicitly requested with namespace.
+        const coveredByRequest = roleMatches.some((r) =>
+          requested.some(
+            (t) =>
+              t.name.toLowerCase() === lname && t.namespace === r.namespace,
+          ),
+        );
+        if (!coveredByRequest) {
+          throw new ApiError(
+            "conflict",
+            `Multiple roles are named @${roleMatches[0]?.name ?? site.name} across your projects.`,
+          );
+        }
+        continue;
+      }
+      if (roleMatches.length === 1) {
+        const role = roleMatches[0];
+        if (matchesTarget(requested, role.name, role.namespace)) continue;
+        if (role.vacant && !role.awayHolder) {
+          throw new ApiError(
+            "conflict",
+            `@${role.name} has no active agent assigned right now.`,
+          );
+        }
+        if (role.awayHolder || isRoleDisconnected(role)) {
+          if (matchesExactExcluded(role.name, role.namespace)) continue;
+          throw new ApiError(
+            "conflict",
+            `@${role.name} is offline right now and can't receive messages.`,
+          );
+        }
+        // Live connected role intentionally omitted from `requested` (excluded peer).
+        continue;
+      }
+
+      // 2. Non-role agents ONLY when no explicit role holds that name.
+      const liveMatches = roster.eligibleLiveAgents.filter(
+        (a) => a.name.toLowerCase() === lname,
+      );
+      if (liveMatches.length === 1) {
+        continue;
+      }
+      if (liveMatches.length > 1) {
+        const coveredByRequest = liveMatches.some((a) =>
+          requested.some(
+            (t) =>
+              t.name.toLowerCase() === lname && t.namespace === a.namespace,
+          ),
+        );
+        if (!coveredByRequest) {
+          throw new ApiError(
+            "conflict",
+            `Multiple live agents are named @${liveMatches[0]?.name ?? site.name} across your projects.`,
+          );
+        }
+        continue;
+      }
+
+      const offlineMatches = roster.offlineNamedAgents.filter(
+        (a) => a.name.toLowerCase() === lname,
+      );
+      if (
+        offlineMatches.length === 1 &&
+        matchesExactExcluded(
+          offlineMatches[0].name,
+          offlineMatches[0].namespace,
+        )
+      ) {
+        continue;
+      }
+
+      // Unknown, auto-named, or un-excluded offline mention -> fail closed 409.
       resolveSingleTarget(site.name, undefined, roster);
     }
   }
