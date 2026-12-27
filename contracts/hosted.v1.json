@@ -338,7 +338,8 @@
     "0144_backfill_notification_interrupt.sql": "non-additive",
     "0145_library_local_vectors.sql": "additive-reviewed",
     "0146_assistant_library_threads.sql": "additive-reviewed",
-    "0147_chrome_extension_prefs.sql": "additive-reviewed"
+    "0147_chrome_extension_prefs.sql": "additive-reviewed",
+    "0148_assistant_thread_pictures.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -1300,6 +1301,15 @@
       "auth": "artifact"
     },
     "GET /api/v1/assistant/thread": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
+    "GET /api/v1/assistant/thread/pictures/:pictureId": {
       "action": "mcp.connect",
       "auth": "org",
       "interactive": true,
@@ -2303,6 +2313,15 @@
         "ai.library_thread"
       ]
     },
+    "POST /api/v1/assistant/thread/pictures": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
     "POST /api/v1/assistant/thread/promote": {
       "action": "artifact.create",
       "auth": "org",
@@ -2927,6 +2946,15 @@
       "action": "version.text",
       "auth": "artifact",
       "signedIn": true
+    },
+    "PUT /api/v1/assistant/thread/pictures/:pictureId": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
     },
     "PUT /api/v1/bus/links": {
       "action": "mcp.connect",

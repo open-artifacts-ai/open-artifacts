@@ -640,6 +640,9 @@ const LIBRARY_THREAD_OFF_ROUTES = new Set([
   "POST /api/v1/assistant/thread/promote",
   "DELETE /api/v1/assistant/thread/draft",
   "POST /api/v1/assistant/thread/read",
+  "POST /api/v1/assistant/thread/pictures",
+  "PUT /api/v1/assistant/thread/pictures/:pictureId",
+  "GET /api/v1/assistant/thread/pictures/:pictureId",
 ]);
 const LIBRARY_THREAD_ON = {
   ...E,

@@ -26,6 +26,9 @@ import { memoryTargets } from "../mcp/memory-guard.js";
 import { toWireSchema } from "../mcp/wire-schema.js";
 import {
   authorizePage,
+  getLibraryPicture,
+  libraryPictureStillOwned,
+  libraryPicturesOf,
   mintHostedAiJobCaller,
   type RequestCaller,
   readLiveDocText,
@@ -68,6 +71,7 @@ import {
   type TextSlice,
   wantsSlice,
 } from "../services/text-window.js";
+import { abortErrorOf, isTurnAbortError } from "./abort.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
@@ -166,8 +170,10 @@ export type HostedAiToolContext = {
   images: TurnImages;
   effects: HostedAiToolSideEffects;
   bus?: { attempts: number; sent: number; replace?: boolean };
-  /** #5948: set on a Library conversation turn: replies come back to it. */
-  libraryThread?: { messageSeq: number };
+  /** #5948/#6022: set on a Library conversation turn: replies come back to it and attached pictures feed TurnImages. */
+  libraryThread?: { messageSeq: number; messageId?: string; runId?: string };
+  /** #6029: abort signal for cancelling or timing out in-flight tool work. */
+  signal?: AbortSignal;
 };
 
 export type HostedAiToolOutcome = {
@@ -727,7 +733,35 @@ export async function collectTurnImages(
 ) {
   const { artifactId: id, threadId } = ctx;
   const notes: string[] = [];
-  if (!id) return notes;
+  if (!id) {
+    const messageId = ctx.libraryThread?.messageId;
+    if (!messageId) return notes;
+    try {
+      const byMsg = await libraryPicturesOf(ctx.env, ctx.user.id, [messageId]);
+      const pics = byMsg.get(messageId) ?? [];
+      for (const pic of pics.slice(0, MAX_IMAGES)) {
+        const result = await (async () => {
+          const hit = await getLibraryPicture(ctx.env, ctx.user.id, pic.id);
+          return ctx.images.attach(
+            `library picture ${pic.id}`,
+            hit.type,
+            hit.bytes,
+            hit.body,
+            () => libraryPictureStillOwned(ctx.env, ctx.user.id, pic.id),
+          );
+        })().catch(() => ({ reason: "Picture unavailable." }));
+        if ("reason" in result)
+          notes.push(`Library picture skipped. ${result.reason}`);
+      }
+      if (pics.length > MAX_IMAGES)
+        notes.push(
+          "Additional pictures omitted due to the four-image turn limit.",
+        );
+    } catch {
+      notes.push("Library pictures unavailable.");
+    }
+    return notes;
+  }
   let limit = MAX_IMAGES;
   if (imagePage) {
     const result = await executeHostedAiTool(ctx, "get_artifact", { id });
@@ -865,6 +899,7 @@ export async function executeHostedAiTool(
         )
           return unavailable;
         try {
+          if (ctx.signal?.aborted) throw abortErrorOf(ctx.signal);
           const agent = assistant(ctx.env, ctx.user.id);
           if (!input) {
             const roster = await agent.listBusAgents(ctx.user.id, artifactId);
@@ -901,7 +936,8 @@ export async function executeHostedAiTool(
                   }
                 : { ...receipt },
           };
-        } catch {
+        } catch (err) {
+          if (isTurnAbortError(err)) throw err;
           return unavailable;
         }
       }

@@ -1,10 +1,20 @@
 // #5948: the rows of the lasting Library conversation. Every statement is
 // scoped by user_id, and every write a running turn makes is guarded by its
 // run id, so Stop and Erase leave nothing for a late turn to write into.
+import { newId } from "@oa/shared";
 import type { Env } from "../env.js";
 
-/** A run with no result after this long is over (the object was lost). */
-export const RUN_STALE_MS = 10 * 60_000;
+/** A working run with no result after this long is settled as failed (turn budget + grace). */
+export const RUN_STALE_MS = 150_000;
+/** A delivered run that never transitioned to working after this long is settled as failed. */
+export const RUN_DELIVERED_STALE_MS = 30_000;
+
+export const TURN_FAILED_ERROR =
+  "Assistant couldn’t finish. Your message is kept.";
+export const TURN_TIMEOUT_ERROR =
+  "This took too long to finish. Your message is kept.";
+export const TURN_INTERRUPTED_ERROR =
+  "Assistant was interrupted before finishing. Your message is kept.";
 
 export type ThreadRow = {
   run_id: string | null;
@@ -45,6 +55,7 @@ export type EntryMeta = {
   drafted?: boolean;
   closestPageId?: string;
   searchTerm?: string;
+  pictureCount?: number;
 };
 
 export type EntryRow = {
@@ -105,6 +116,116 @@ export async function appendEntry(
   return row?.seq ?? 0;
 }
 
+/**
+ * Atomically inserts a user message AND binds its claimed pictures in one D1 batch.
+ * The HAVING guard guarantees an empty image-only message is never persisted if any
+ * picture lost its claim hold concurrently.
+ */
+export async function appendEntryWithPictures(
+  env: Env,
+  userId: string,
+  entry: {
+    id: string;
+    body: string;
+    status: EntryStatus;
+    meta?: EntryMeta;
+  },
+  claimToken: string,
+  expectedCount: number,
+) {
+  const now = Date.now();
+  const [inserted, , bound] = await env.DB.batch([
+    env.DB.prepare(
+      `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
+       select ?1, coalesce(max(seq), 0) + 1, ?2, 'user', ?3, ?4, ?5, ?6
+         from assistant_thread_messages where user_id = ?1
+       having (select count(*) from assistant_thread_pictures
+                where user_id = ?1 and status = 'claiming' and claim_token = ?7) = ?8
+       returning seq`,
+    ).bind(
+      userId,
+      entry.id,
+      entry.body,
+      entry.status,
+      entry.meta ? JSON.stringify(entry.meta) : null,
+      now,
+      claimToken,
+      expectedCount,
+    ),
+    env.DB.prepare(
+      `insert into assistant_thread_message_pictures (user_id, entry_id, picture_id, position)
+       select user_id, ?2, id, position
+         from assistant_thread_pictures
+        where user_id = ?1 and status = 'claiming' and claim_token = ?3
+          and exists (select 1 from assistant_thread_messages where user_id = ?1 and id = ?2)`,
+    ).bind(userId, entry.id, claimToken),
+    env.DB.prepare(
+      `update assistant_thread_pictures
+          set status = 'attached', entry_id = ?2, claim_token = null, claimed_at = null
+        where user_id = ?1 and status = 'claiming' and claim_token = ?3
+          and exists (select 1 from assistant_thread_messages where user_id = ?1 and id = ?2)`,
+    ).bind(userId, entry.id, claimToken),
+  ]);
+  const seq = (inserted.results[0] as { seq?: number } | undefined)?.seq ?? 0;
+  if (!seq || bound.meta.changes !== expectedCount) return 0;
+  return seq;
+}
+
+/**
+ * Atomically inserts a retried user message and links the owned attached picture IDs
+ * from the source entry in a single D1 batch (verifying every picture is still attached).
+ */
+export async function appendEntryWithRetryPictures(
+  env: Env,
+  userId: string,
+  entry: {
+    id: string;
+    body: string;
+    status: EntryStatus;
+    meta?: EntryMeta;
+  },
+  sourceEntryId: string,
+  expectedCount: number,
+) {
+  const now = Date.now();
+  const [inserted, linked] = await env.DB.batch([
+    env.DB.prepare(
+      `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
+       select ?1, coalesce(max(seq), 0) + 1, ?2, 'user', ?3, ?4, ?5, ?6
+         from assistant_thread_messages where user_id = ?1
+       having (select count(*)
+                 from assistant_thread_message_pictures mp
+                 join assistant_thread_pictures p
+                   on p.id = mp.picture_id and p.user_id = mp.user_id
+                where mp.user_id = ?1 and mp.entry_id = ?7
+                  and p.status = 'attached' and p.received_at > 0) = ?8
+       returning seq`,
+    ).bind(
+      userId,
+      entry.id,
+      entry.body,
+      entry.status,
+      entry.meta ? JSON.stringify(entry.meta) : null,
+      now,
+      sourceEntryId,
+      expectedCount,
+    ),
+    env.DB.prepare(
+      `insert into assistant_thread_message_pictures (user_id, entry_id, picture_id, position)
+       select mp.user_id, ?2, mp.picture_id, mp.position
+         from assistant_thread_message_pictures mp
+         join assistant_thread_pictures p
+           on p.id = mp.picture_id and p.user_id = mp.user_id
+        where mp.user_id = ?1 and mp.entry_id = ?3
+          and p.status = 'attached' and p.received_at > 0
+          and exists (select 1 from assistant_thread_messages where user_id = ?1 and id = ?2)`,
+    ).bind(userId, entry.id, sourceEntryId),
+  ]);
+  const seq = (inserted.results[0] as { seq?: number } | undefined)?.seq ?? 0;
+  if (!seq || linked.meta.changes !== expectedCount) return 0;
+  return seq;
+}
+
 export async function entryById(env: Env, userId: string, id: string) {
   return env.DB.prepare(
     "select * from assistant_thread_messages where user_id = ? and id = ?",
@@ -131,8 +252,12 @@ export async function entries(
 }
 
 /** Takes the oldest queued message, unless a live run already holds the thread. */
-export async function claimRun(env: Env, userId: string, runId: string) {
-  const now = Date.now();
+export async function claimRun(
+  env: Env,
+  userId: string,
+  runId: string,
+  now = Date.now(),
+) {
   const next =
     "(select min(seq) from assistant_thread_messages where user_id = ?1 and status = 'queued')";
   const [claimed] = await env.DB.batch([
@@ -140,8 +265,8 @@ export async function claimRun(env: Env, userId: string, runId: string) {
       `update assistant_threads set run_id = ?2, run_seq = ${next},
          run_started_at = ?3, steps_json = null, updated_at = ?3
        where user_id = ?1 and ${next} is not null
-         and (run_id is null or run_started_at < ?4)`,
-    ).bind(userId, runId, now, now - RUN_STALE_MS),
+         and run_id is null`,
+    ).bind(userId, runId, now),
     env.DB.prepare(
       `update assistant_thread_messages set status = 'delivered'
        where user_id = ?1 and status = 'queued'
@@ -151,16 +276,43 @@ export async function claimRun(env: Env, userId: string, runId: string) {
   return claimed.meta.changes > 0;
 }
 
-/** Moves the run's message from delivered to working, once. */
-export async function startRun(env: Env, userId: string, runId: string) {
-  return env.DB.prepare(
-    `update assistant_thread_messages set status = 'working'
-     where user_id = ?1 and status = 'delivered'
-       and seq = (select run_seq from assistant_threads where user_id = ?1 and run_id = ?2)
-     returning *`,
-  )
-    .bind(userId, runId)
-    .first<EntryRow>();
+/** Moves the run's message from delivered to working, once, refreshing updated_at ONLY on actual transition. */
+export async function startRun(
+  env: Env,
+  userId: string,
+  runId: string,
+  now = Date.now(),
+) {
+  const [, started] = await env.DB.batch([
+    env.DB.prepare(
+      `update assistant_threads set updated_at = ?3
+       where user_id = ?1 and run_id = ?2
+         and exists (
+           select 1 from assistant_thread_messages m
+            where m.user_id = ?1 and m.seq = assistant_threads.run_seq and m.status = 'delivered'
+         )`,
+    ).bind(userId, runId, now),
+    env.DB.prepare(
+      `update assistant_thread_messages set status = 'working'
+       where user_id = ?1 and status = 'delivered'
+         and seq = (select run_seq from assistant_threads where user_id = ?1 and run_id = ?2)
+       returning *`,
+    ).bind(userId, runId),
+  ]);
+  return (started.results?.[0] as EntryRow | undefined) ?? null;
+}
+
+export async function hasQueuedEntry(
+  env: Env,
+  userId: string,
+): Promise<boolean> {
+  return (
+    (await env.DB.prepare(
+      "select 1 as hit from assistant_thread_messages where user_id = ? and status = 'queued' limit 1",
+    )
+      .bind(userId)
+      .first()) !== null
+  );
 }
 
 export async function runIsCurrent(env: Env, userId: string, runId: string) {
@@ -204,8 +356,11 @@ export async function finishRun(
     draftJson?: string;
   },
 ) {
-  const current =
-    "exists (select 1 from assistant_threads t where t.user_id = ?1 and t.run_id = ?2)";
+  const current = `exists (
+    select 1 from assistant_threads t
+      join assistant_thread_messages m on m.user_id = t.user_id and m.seq = t.run_seq
+     where t.user_id = ?1 and t.run_id = ?2 and m.status in ('delivered', 'working')
+  )`;
   const statements = [];
   if (result.reply)
     statements.push(
@@ -222,6 +377,15 @@ export async function finishRun(
         Date.now(),
       ),
     );
+  if (result.draftJson !== undefined)
+    statements.push(
+      env.DB.prepare(
+        `update assistant_threads
+            set draft_json = ?3, updated_at = ?4
+          where user_id = ?1 and run_id = ?2 and ${current}`,
+      ).bind(userId, runId, result.draftJson, Date.now()),
+    );
+  const msgIdx = statements.length;
   statements.push(
     env.DB.prepare(
       `update assistant_thread_messages
@@ -229,22 +393,30 @@ export async function finishRun(
               meta_json = case when ?4 is null then meta_json
                 else json_set(coalesce(meta_json, '{}'), '$.error', ?4) end
         where user_id = ?1
+          and status in ('delivered', 'working')
           and seq = (select run_seq from assistant_threads where user_id = ?1 and run_id = ?2)`,
     ).bind(userId, runId, result.status, result.error ?? null),
     env.DB.prepare(
       `update assistant_threads
-          set draft_json = coalesce(?3, draft_json), run_id = null, run_seq = null,
-              run_started_at = null, steps_json = null, updated_at = ?4
+          set run_id = null, run_seq = null,
+              run_started_at = null, steps_json = null, updated_at = ?3
         where user_id = ?1 and run_id = ?2`,
-    ).bind(userId, runId, result.draftJson ?? null, Date.now()),
+    ).bind(userId, runId, Date.now()),
   );
   const out = await env.DB.batch(statements);
-  return out[out.length - 1].meta.changes > 0;
+  if (result.status === "answered") return out[msgIdx].meta.changes > 0;
+  return out[msgIdx].meta.changes > 0 || out[out.length - 1].meta.changes > 0;
 }
 
-/** Stop: the running message and anything waiting behind it. */
-export async function stopRun(env: Env, userId: string) {
-  const [marked] = await env.DB.batch([
+/** Stop: the running message and anything waiting behind it, returning the exact cleared runId. */
+export async function stopRun(
+  env: Env,
+  userId: string,
+): Promise<{ stopped: boolean; runId: string | null }> {
+  const [prev, marked] = await env.DB.batch([
+    env.DB.prepare(
+      "select run_id from assistant_threads where user_id = ? and run_id is not null",
+    ).bind(userId),
     env.DB.prepare(
       `update assistant_thread_messages set status = 'stopped'
         where user_id = ? and status in ('queued','delivered','working')`,
@@ -255,27 +427,122 @@ export async function stopRun(env: Env, userId: string) {
        where user_id = ?`,
     ).bind(Date.now(), userId),
   ]);
-  return marked.meta.changes > 0;
+  const runId =
+    (prev.results?.[0] as { run_id?: string | null } | undefined)?.run_id ??
+    null;
+  return { stopped: marked.meta.changes > 0, runId };
 }
 
-/** A run that outlived RUN_STALE_MS is reported as failed, not forever busy. */
-export async function expireStaleRun(env: Env, userId: string) {
-  const row = await threadRow(env, userId);
-  if (row?.run_id && (row.run_started_at ?? 0) < Date.now() - RUN_STALE_MS)
-    await finishRun(env, userId, row.run_id, {
-      status: "failed",
-      error: "Assistant couldn’t finish. Your message is kept.",
-    });
-}
-
-export async function eraseThread(env: Env, userId: string) {
-  await env.DB.batch(
-    [
-      "delete from assistant_thread_sends where user_id = ?",
-      "delete from assistant_thread_messages where user_id = ?",
-      "delete from assistant_threads where user_id = ?",
-    ].map((q) => env.DB.prepare(q).bind(userId)),
+/**
+ * Atomically settles any run that outlived its deadline (either stuck in
+ * `delivered` past `deliveredStaleMs` or stuck in `working` past `runStaleMs`)
+ * and any orphaned `delivered`/`working` entry whose thread no longer points to it.
+ * Checks status and age atomically in SQL so a `delivered -> working` transition
+ * never loses its full working allowance.
+ */
+export async function expireStaleRun(
+  env: Env,
+  userId: string,
+  opts?: {
+    now?: number;
+    runStaleMs?: number;
+    deliveredStaleMs?: number;
+    error?: string;
+  },
+): Promise<boolean> {
+  const now = opts?.now ?? Date.now();
+  const runStaleMs = opts?.runStaleMs ?? RUN_STALE_MS;
+  const deliveredStaleMs = opts?.deliveredStaleMs ?? RUN_DELIVERED_STALE_MS;
+  const deliveredCutoff = now - deliveredStaleMs;
+  const workingCutoff = now - runStaleMs;
+  const [preOrphans, clearedRun, expiredMsg] = await env.DB.batch([
+    env.DB.prepare(
+      `update assistant_thread_messages
+          set status = 'failed',
+              meta_json = json_set(coalesce(meta_json, '{}'), '$.error', ?2)
+        where user_id = ?1
+          and status in ('delivered', 'working')
+          and not exists (
+            select 1 from assistant_threads t
+             where t.user_id = ?1 and t.run_id is not null and t.run_seq = assistant_thread_messages.seq
+          )`,
+    ).bind(userId, opts?.error ?? TURN_INTERRUPTED_ERROR),
+    env.DB.prepare(
+      `update assistant_threads
+          set run_id = null, run_seq = null, run_started_at = null,
+              steps_json = null, updated_at = ?4
+        where user_id = ?1 and run_id is not null
+          and (
+            exists (
+              select 1 from assistant_thread_messages m
+               where m.user_id = ?1 and m.seq = assistant_threads.run_seq
+                 and (
+                   (m.status = 'delivered' and coalesce(assistant_threads.updated_at, assistant_threads.run_started_at, 0) <= ?2)
+                   or (m.status = 'working' and coalesce(assistant_threads.updated_at, assistant_threads.run_started_at, 0) <= ?3)
+                 )
+            )
+            or (
+              not exists (
+                select 1 from assistant_thread_messages m
+                 where m.user_id = ?1 and m.seq = assistant_threads.run_seq
+              )
+              and coalesce(assistant_threads.run_started_at, 0) <= ?3
+            )
+          )`,
+    ).bind(userId, deliveredCutoff, workingCutoff, now),
+    env.DB.prepare(
+      `update assistant_thread_messages
+          set status = 'failed',
+              meta_json = json_set(coalesce(meta_json, '{}'), '$.error', ?2)
+        where user_id = ?1
+          and status in ('delivered', 'working')
+          and not exists (
+            select 1 from assistant_threads t
+             where t.user_id = ?1 and t.run_id is not null and t.run_seq = assistant_thread_messages.seq
+          )`,
+    ).bind(userId, opts?.error ?? TURN_TIMEOUT_ERROR),
+  ]);
+  return (
+    preOrphans.meta.changes > 0 ||
+    clearedRun.meta.changes > 0 ||
+    expiredMsg.meta.changes > 0
   );
+}
+
+export async function eraseThread(
+  env: Env,
+  userId: string,
+): Promise<{ runId: string | null }> {
+  // Atomically capture any running runId, drop thread rows/links, and tombstone pictures
+  // to 'deleting' with a fresh generation token. Never delete assistant_thread_pictures
+  // rows here before R2 deletion succeeds.
+  const token = `del:${newId()}`;
+  const [prev] = await env.DB.batch([
+    env.DB.prepare(
+      "select run_id from assistant_threads where user_id = ? and run_id is not null",
+    ).bind(userId),
+    env.DB.prepare(
+      "delete from assistant_thread_message_pictures where user_id = ?",
+    ).bind(userId),
+    env.DB.prepare(
+      `update assistant_thread_pictures
+          set status = 'deleting', entry_id = null, claim_token = ?2, claimed_at = null
+        where user_id = ?1 and status <> 'deleting'`,
+    ).bind(userId, token),
+    env.DB.prepare("delete from assistant_thread_sends where user_id = ?").bind(
+      userId,
+    ),
+    env.DB.prepare(
+      "delete from assistant_thread_messages where user_id = ?",
+    ).bind(userId),
+    env.DB.prepare("delete from assistant_threads where user_id = ?").bind(
+      userId,
+    ),
+  ]);
+  const runId =
+    (prev.results?.[0] as { run_id?: string | null } | undefined)?.run_id ??
+    null;
+  return { runId };
 }
 
 export async function setSummary(

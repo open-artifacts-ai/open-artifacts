@@ -3,6 +3,7 @@
 // promote|erase` refuses that call. A turn finishes on the second read.
 import { type HttpHandler, HttpResponse, http } from "msw";
 import type { LibraryThread, LibraryThreadEntry } from "../ai.js";
+import type { CommentPicture, CommentPictureRef } from "../comments.js";
 import type { RuntimeFlags } from "../flags.js";
 import { R } from "../routes.js";
 
@@ -30,6 +31,11 @@ export function libraryThreadMock(
   let summarized = false;
   let hasEarlier = false;
   let pending: LibraryThread["pending"] = [];
+  let picSeq = 0;
+  const mockPictures = new Map<
+    string,
+    { pic: CommentPicture; bytes: Uint8Array }
+  >();
   /** Reads left before the running turn answers. */
   let running: { reads: number; prompt: string; seq: number } | null = null;
 
@@ -349,21 +355,82 @@ export function libraryThreadMock(
     http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
       if (!on()) return refuse(404, "not_found");
       if (opts.fail === "send") return refuse(503, "ai_unavailable");
-      const { prompt, to } = (await request.json()) as {
-        prompt: string;
+      const {
+        prompt = "",
+        to,
+        pictures,
+        retryEntryId,
+      } = (await request.json()) as {
+        prompt?: string;
         to?: { name: string };
+        pictures?: CommentPictureRef[];
+        retryEntryId?: string;
       };
+      const source = retryEntryId
+        ? entries.find((x) => x.id === retryEntryId && x.role === "user")
+        : undefined;
+      const attached = retryEntryId
+        ? source?.pictures
+        : pictures?.flatMap((r) => {
+            const stored = mockPictures.get(r.pictureId);
+            return stored ? [stored.pic] : [];
+          });
       const e = add({
         role: "user",
-        body: prompt,
+        body: prompt || source?.body || "",
         status: to ? "sent" : "queued",
         ...(to ? { sentTo: [{ name: to.name, state: "delivered" }] } : {}),
+        ...(attached?.length ? { pictures: attached } : {}),
       });
       if (!to && !running) start(e);
       return HttpResponse.json(
         { id: e.id, status: to ? "sent" : "delivered" },
         { status: 202 },
       );
+    }),
+    http.post(`*${R.assistantThreadPictures}`, async ({ request }) => {
+      if (!on()) return refuse(404, "not_found");
+      const { type, bytes } = (await request.json()) as {
+        type: CommentPicture["type"];
+        bytes: number;
+      };
+      picSeq += 1;
+      const pictureId = `mockLibPic${String(picSeq).padStart(6, "0")}`;
+      mockPictures.set(pictureId, {
+        pic: { id: pictureId, type, w: 320, h: 220, bytes },
+        bytes: new Uint8Array(),
+      });
+      const origin = new URL(request.url).origin;
+      return HttpResponse.json(
+        {
+          pictureId,
+          url: `${origin}${R.assistantThreadPicture(pictureId)}?exp=${Math.floor(Date.now() / 1000) + 600}&sig=mocksig`,
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        },
+        { status: 201 },
+      );
+    }),
+    http.put(
+      `*${R.assistantThreadPictures}/:pictureId`,
+      async ({ params, request }) => {
+        const id = String(params.pictureId ?? "");
+        const existing = mockPictures.get(id);
+        if (!existing) return refuse(404, "not_found");
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        existing.bytes = bytes;
+        existing.pic = { ...existing.pic, bytes: bytes.byteLength || 1 };
+        return HttpResponse.json(existing.pic);
+      },
+    ),
+    http.get(`*${R.assistantThreadPictures}/:pictureId`, ({ params }) => {
+      if (!on()) return refuse(404, "not_found");
+      const id = String(params.pictureId ?? "");
+      const existing = mockPictures.get(id);
+      if (!existing) return refuse(404, "not_found");
+      return new HttpResponse(existing.bytes as BodyInit, {
+        status: 200,
+        headers: { "content-type": existing.pic.type },
+      });
     }),
     http.post(`*${R.assistantThreadStop}`, () => {
       if (opts.fail === "stop") return refuse(503, "ai_unavailable");
@@ -467,6 +534,7 @@ export function libraryThreadMock(
       summarized = false;
       hasEarlier = false;
       unread = false;
+      mockPictures.clear();
       return HttpResponse.json({ ok: true });
     }),
     http.post(`*${R.assistantThreadRead}`, () => {

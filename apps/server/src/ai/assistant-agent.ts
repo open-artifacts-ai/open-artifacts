@@ -26,10 +26,12 @@ import { busOn } from "../services/bus.js";
 import {
   dropSend,
   recordSend,
+  runIsCurrent,
   settleSend,
   takeReply,
 } from "../services/library-thread.js";
 import type { SliceArgs } from "../services/text-window.js";
+import { TurnCancelledError, TurnTimeoutError } from "./abort.js";
 import {
   BUS_ACK,
   BUS_ROUTE_TTL,
@@ -62,7 +64,13 @@ import {
   untrusted,
 } from "./connector-tools.js";
 import { runBusPeerTurn, trackHostedAiTask } from "./dispatch.js";
-import { libraryThreadOn, runLibraryTurn } from "./library-thread.js";
+import {
+  libraryThreadOn,
+  libraryTurnWatchdogDelayMs,
+  runLibraryTurn,
+  settleOrphanedLibraryTurn,
+  settleTimedOutLibraryTurn,
+} from "./library-thread.js";
 import type { HostedAiStatusUpdate } from "./loop.js";
 import { generateStep } from "./provider.js";
 import {
@@ -136,6 +144,9 @@ type BusOrigin = Thread & { chainId: string; peer: string; at: number };
 type BusStart = { sender: string; at: number };
 const BUS_ORIGINS = "bus:origins";
 const BUS_STARTS = "bus:starts";
+const SELF_NAME_KEY = "assistant:name";
+const LIBRARY_RUN_PREFIX = "library:run:";
+const LIBRARY_WATCHDOG_PREFIX = "library:watchdog:";
 
 type Pending = Thread & {
   call: Invocation;
@@ -309,6 +320,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     super(ctx, env as Env & Cloudflare.Env);
   }
   #busy = new Set<string>();
+  #libraryRuns = new Map<string, AbortController>();
+  #stepControllers = new Map<string, Set<AbortController>>();
   get #kv() {
     return this.ctx.storage.kv;
   }
@@ -342,9 +355,38 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     }
   }
   async step(input: WorkersAiChatInput): Promise<StepOutcome> {
+    const controller = input.runId ? new AbortController() : undefined;
+    if (input.runId && controller) {
+      let set = this.#stepControllers.get(input.runId);
+      if (!set) {
+        set = new Set();
+        this.#stepControllers.set(input.runId, set);
+      }
+      set.add(controller);
+    }
     try {
-      return await generateStep(this.env, input);
+      return await generateStep(this.env, input, controller?.signal);
     } catch (error) {
+      if (error instanceof TurnCancelledError) {
+        return {
+          ok: false,
+          error: {
+            kind: "timeout",
+            message: "Cancelled.",
+            canFallback: false,
+          },
+        };
+      }
+      if (error instanceof TurnTimeoutError) {
+        return {
+          ok: false,
+          error: {
+            kind: "timeout",
+            message: error.message,
+            canFallback: false,
+          },
+        };
+      }
       const byokErr = unwrapByokError(error);
       if (byokErr) {
         // Log only provider, kind and HTTP status: never raw body, prompt or key.
@@ -381,6 +423,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           canFallback: false,
         },
       };
+    } finally {
+      if (input.runId && controller) {
+        const set = this.#stepControllers.get(input.runId);
+        set?.delete(controller);
+        if (set?.size === 0) this.#stepControllers.delete(input.runId);
+      }
     }
   }
   async report(update: HostedAiStatusUpdate) {
@@ -392,10 +440,21 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       .assistantStatus(update);
   }
 
+  #logicalName() {
+    const live = objectName(this.ctx, this.env);
+    if (live) {
+      if (this.#kv.get<string>(SELF_NAME_KEY) !== live) {
+        this.#kv.put(SELF_NAME_KEY, live);
+      }
+      return live;
+    }
+    return this.#kv.get<string>(SELF_NAME_KEY);
+  }
+
   #isMember(userId: string) {
     return (
       !!userId &&
-      objectName(this.ctx, this.env) === `assistant:${userId}` &&
+      this.#logicalName() === `assistant:${userId}` &&
       !this.#kv.get("connectors:erased")
     );
   }
@@ -541,15 +600,26 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     );
   }
 
+  async #isLibraryRunStopped(
+    userId: string,
+    runId: string | undefined,
+  ): Promise<boolean> {
+    if (!runId) return false;
+    const ctrl = this.#libraryRuns.get(runId);
+    if (ctrl?.signal.aborted) return true;
+    return !(await runIsCurrent(this.env, userId, runId));
+  }
+
   async sendBusMessage(
     userId: string,
     input: BusSend,
     thread?: Thread,
-    /** #5948: the Library message this send belongs to. */
-    library?: { messageSeq: number },
+    /** #5948, #6029: the Library message (and optional active runId) this send belongs to. */
+    library?: { messageSeq: number; runId?: string },
   ): Promise<BusReceipt | null> {
     const hub = this.#memberBus(userId);
     if (!hub || !BusSend.safeParse(input).success) return null;
+    if (await this.#isLibraryRunStopped(userId, library?.runId)) return null;
     // Install correlation before delivery. A fast peer can answer before
     // this RPC returns. Only the hub can supply the matching receipt ID.
     const chainId = newId();
@@ -561,6 +631,14 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         { ...origin, chainId, peer: input.to, at },
       ]);
     }
+    const clearOrigin = async () => {
+      if (library) await dropSend(this.env, userId, chainId);
+      if (origin)
+        this.#kv.put(
+          BUS_ORIGINS,
+          this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
+        );
+    };
     // The row a reply is filed under exists before the agent can answer.
     // Start in "pending" (in-flight) rather than "queued" so a live send never
     // flashes an away banner before the hub settles its receipt state (#6024).
@@ -571,14 +649,11 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         agent: input.to,
         state: "pending",
       });
-    const clearOrigin = async () => {
-      if (library) await dropSend(this.env, userId, chainId);
-      if (origin)
-        this.#kv.put(
-          BUS_ORIGINS,
-          this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
-        );
-    };
+    // Recheck after recordSend so a Stop/timeout arriving during D1 write never dispatches to the hub.
+    if (await this.#isLibraryRunStopped(userId, library?.runId)) {
+      await clearOrigin();
+      return null;
+    }
     try {
       const result = await hub.assistantSendMessage(
         userId,
@@ -611,15 +686,137 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     }
   }
 
-  /** #5948: runs a Library turn in an alarm, past the request's lifetime. */
-  async startLibraryTurn(userId: string, runId: string) {
-    if (!this.#isMember(userId)) return;
-    await this.schedule(0, "runLibraryTurn", { userId, runId });
+  #abortStepControllers(runId: string, reason: Error): boolean {
+    const set = this.#stepControllers.get(runId);
+    if (!set) return false;
+    let aborted = false;
+    for (const ctrl of set) {
+      if (!ctrl.signal.aborted) {
+        ctrl.abort(reason);
+        aborted = true;
+      }
+    }
+    return aborted;
+  }
+
+  async #cancelLibraryWatchdog(runId: string): Promise<void> {
+    const key = `${LIBRARY_WATCHDOG_PREFIX}${runId}`;
+    const scheduleId = this.#kv.get<string>(key);
+    if (!scheduleId) return;
+    this.#kv.delete(key);
+    await this.cancelSchedule(scheduleId).catch(() => {});
+  }
+
+  /** #5948, #6029: runs a Library turn in an alarm with a paired watchdog alarm. */
+  async startLibraryTurn(userId: string, runId: string): Promise<boolean> {
+    if (!this.#isMember(userId)) return false;
+    const watchdogDelaySec = Math.max(
+      1,
+      Math.ceil(libraryTurnWatchdogDelayMs() / 1000),
+    );
+    const watchdog = await this.schedule(
+      watchdogDelaySec,
+      "watchdogLibraryTurn",
+      { userId, runId },
+    );
+    this.#kv.put(`${LIBRARY_WATCHDOG_PREFIX}${runId}`, watchdog.id);
+    try {
+      await this.schedule(0, "runLibraryTurn", { userId, runId });
+      return true;
+    } catch (err) {
+      await this.#cancelLibraryWatchdog(runId);
+      throw err;
+    }
   }
 
   /** Alarm callback. */
   async runLibraryTurn({ userId, runId }: { userId: string; runId: string }) {
-    if (this.#isMember(userId)) await runLibraryTurn(this.env, userId, runId);
+    if (!this.#isMember(userId)) {
+      await settleOrphanedLibraryTurn(this.env, userId, runId);
+      await this.#cancelLibraryWatchdog(runId);
+      return;
+    }
+    if (this.#libraryRuns.has(runId)) return;
+    const markerKey = `${LIBRARY_RUN_PREFIX}${runId}`;
+    const hadMarker = this.#kv.get(markerKey) !== undefined;
+    const controller = new AbortController();
+    this.#libraryRuns.set(runId, controller);
+    if (!hadMarker) {
+      this.#kv.put(markerKey, { startedAt: Date.now() });
+    }
+    let clearMarker = false;
+    try {
+      const outcome = await runLibraryTurn(this.env, userId, runId, {
+        signal: controller.signal,
+      });
+      // Only delete the KV marker & watchdog when the run actually settled or
+      // is no longer current in D1. On alarm redelivery while D1 is still
+      // `working`, keep both intact so recovery stays alive (#6029).
+      clearMarker = outcome !== "redelivered_active";
+    } finally {
+      this.#libraryRuns.delete(runId);
+      if (clearMarker) {
+        this.#kv.delete(markerKey);
+        await this.#cancelLibraryWatchdog(runId);
+      }
+    }
+  }
+
+  /** #6029: watchdog alarm callback guaranteeing settlement if a turn hangs or the DO evicts. */
+  async watchdogLibraryTurn({
+    userId,
+    runId,
+  }: {
+    userId: string;
+    runId: string;
+  }) {
+    const reason = new TurnTimeoutError();
+    const active = this.#libraryRuns.get(runId);
+    if (active && !active.signal.aborted) {
+      active.abort(reason);
+    }
+    this.#abortStepControllers(runId, reason);
+    // Delete KV recovery marker & watchdog ONLY after D1 settlement succeeds
+    // (or confirms loss of ownership). If D1 throws, keep the marker intact so
+    // the next GET /thread or retry can still recover (#6029).
+    await settleTimedOutLibraryTurn(this.env, userId, runId);
+    this.#kv.delete(`${LIBRARY_RUN_PREFIX}${runId}`);
+    this.#kv.delete(`${LIBRARY_WATCHDOG_PREFIX}${runId}`);
+  }
+
+  /** #6029: actively aborts ONLY the exact targeted Library runId on Stop/Erase. */
+  async stopLibraryTurn(userId: string, runId?: string): Promise<boolean> {
+    if (!this.#isMember(userId) || !runId) return false;
+    const reason = new TurnCancelledError();
+    let aborted = false;
+    const ctrl = this.#libraryRuns.get(runId);
+    if (ctrl && !ctrl.signal.aborted) {
+      ctrl.abort(reason);
+      aborted = true;
+    }
+    if (this.#abortStepControllers(runId, reason)) aborted = true;
+    this.#kv.delete(`${LIBRARY_RUN_PREFIX}${runId}`);
+    await this.#cancelLibraryWatchdog(runId);
+    return aborted;
+  }
+
+  /** #6029: read-only check whether a run is live in this isolate or was evicted mid-turn. */
+  async checkLibraryTurn(
+    userId: string,
+    runId: string,
+  ): Promise<"running" | "crashed" | "not_started"> {
+    if (!this.#isMember(userId)) return "crashed";
+    if (this.#libraryRuns.has(runId)) return "running";
+    return this.#kv.get(`${LIBRARY_RUN_PREFIX}${runId}`)
+      ? "crashed"
+      : "not_started";
+  }
+
+  /** #6029: removes recovery marker & watchdog ONLY after D1 terminal settlement succeeds. */
+  async clearLibraryTurnMarker(userId: string, runId: string): Promise<void> {
+    if (!this.#isMember(userId) || this.#libraryRuns.has(runId)) return;
+    this.#kv.delete(`${LIBRARY_RUN_PREFIX}${runId}`);
+    await this.#cancelLibraryWatchdog(runId);
   }
 
   async receiveBusMessage(
@@ -758,12 +955,20 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   // still persist OAuth state. Preserve the tenant routing key and SDK tables.
   async eraseConnectors() {
     if (this.#busy.size) return false;
+    const reason = new TurnCancelledError();
+    for (const ctrl of this.#libraryRuns.values()) {
+      if (!ctrl.signal.aborted) ctrl.abort(reason);
+    }
+    for (const id of this.#stepControllers.keys()) {
+      this.#abortStepControllers(id, reason);
+    }
     this.ctx.storage.transactionSync(() => {
       for (const prefix of [
         "connector:",
         "pending:",
         "bus:",
         "pdf:",
+        "library:",
         "/Open Artifacts/",
       ]) {
         for (const [k] of this.#kv.list({ prefix })) this.#kv.delete(k);

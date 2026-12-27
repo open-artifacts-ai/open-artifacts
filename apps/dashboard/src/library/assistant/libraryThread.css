@@ -357,6 +357,14 @@
     position: absolute;
     inset: -13px;
   }
+  .oa-lib-compose [data-attach-picture] {
+    position: relative;
+  }
+  .oa-lib-compose [data-attach-picture]::before {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
 }
 .oa-lib-thread .oa-lib-compose textarea {
   height: 44px;
@@ -386,4 +394,98 @@
   .oa-lib-chip {
     flex: none;
   }
+}
+
+/* #6022: image attachments in Library @Assistant composer & thread (DoR chc6YYXmLRdwxfjy). */
+.oa-lib-bubble-with-pics {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.oa-lib-bubble-image-only {
+  padding: 7px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+}
+.oa-lib-bubble-text {
+  white-space: pre-wrap;
+}
+.oa-lib-compose.is-drag-active {
+  border-color: var(--oa-accent);
+  border-style: dashed;
+  background: var(--oa-accent-soft);
+}
+.oa-lib-pic-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.oa-lib-pic-notes {
+  margin-bottom: 8px;
+}
+.oa-lib-pic-count {
+  flex: none;
+  font: 500 11.5px / 1 var(--oa-font-mono);
+  color: var(--oa-text-muted);
+}
+.oa-lib-pic-count.is-max {
+  color: var(--oa-text-2);
+}
+/* Scoped strictly to Library composer so artifact comment AttachButton has zero visual drift. */
+/* Match .oa-lib-compose footer .oa-lib-btn (28px) so resting panel height stays 702px (#6003). */
+.oa-lib-compose [data-attach-picture] {
+  width: 28px;
+  height: 28px;
+}
+.oa-lib-compose [data-attach-picture]:hover:not(:disabled) {
+  border-color: var(--oa-border-strong);
+  background: var(--oa-surface-2);
+}
+.oa-lib-compose [data-attach-picture]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.oa-lib-thread .oa-lib-compose footer {
+  flex-wrap: wrap;
+}
+.oa-lib-thread .oa-lib-compose footer .oa-ai-model-tag {
+  min-width: 0;
+  max-width: calc(100% - 140px);
+}
+.oa-lib-drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  border: 2px dashed var(--oa-accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--oa-accent-soft) 92%, transparent);
+  color: var(--oa-accent-fg);
+  text-align: center;
+  pointer-events: none;
+}
+.oa-lib-drop-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid color-mix(in srgb, var(--oa-accent) 40%, transparent);
+  border-radius: 10px;
+  background: var(--oa-surface);
+  box-shadow: var(--oa-shadow-1);
+}
+.oa-lib-drop-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--oa-accent-fg);
+}
+.oa-lib-drop-sub {
+  font-size: 12.5px;
+  color: var(--oa-text-2);
 }
