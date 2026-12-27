@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.685.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.684.2...v0.685.0) (2026-12-27)
+
+
+### Features
+
+* **server:** read-only MCP gateway admission preflight (cloud [#869](https://github.com/open-artifacts-ai/open-artifacts/issues/869)) ([#6046](https://github.com/open-artifacts-ai/open-artifacts/issues/6046)) ([114c97b](https://github.com/open-artifacts-ai/open-artifacts/commit/114c97b56c87108b6ca2828ce98557354156ce5e))
+
 ## [0.684.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.684.1...v0.684.2) (2026-12-27)
 
 
