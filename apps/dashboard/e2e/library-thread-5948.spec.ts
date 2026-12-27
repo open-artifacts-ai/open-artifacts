@@ -194,14 +194,18 @@ for (const [install, q] of INSTALLS) {
       });
       expect(sentOrderOk).toBe(true);
 
-      // Agent reply lets user target the agent with a removable chip.
+      // Agent reply lets user target the agent via WhoIsNotified (#6043).
       await openPanel(page, `/?${FLAG_ON}&thread=agent${q}`);
       await dialog(page)
         .getByRole("button", { name: "Reply to Design" })
         .click();
+      const notifyTrigger = dialog(page).locator("[data-notify-trigger]");
+      await expect(notifyTrigger).toBeVisible();
+      await notifyTrigger.click();
       await expect(
-        dialog(page).getByText("To Design", { exact: true }),
+        page.locator("[data-notify-menu]").getByText("Design"),
       ).toBeVisible();
+      await page.keyboard.press("Escape");
 
       // Send failure rolls back and keeps composer text.
       await openPanel(page, `/?${FLAG_ON}&threadfail=send${q}`);
@@ -390,7 +394,7 @@ test("failed agent reply never redirects newly typed message to that agent", asy
   await expect(panel.getByRole("alert")).toContainText("Couldn’t send");
   await expect(input).toHaveValue("Summarize launch notes");
   await expect(
-    panel.getByRole("button", { name: "Remove To Design" }),
+    panel.locator("[data-notify-trigger] [data-avatar='agent']"),
   ).toHaveCount(0);
 
   await panel.getByRole("button", { name: /^Send/ }).click();

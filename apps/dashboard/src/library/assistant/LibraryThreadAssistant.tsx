@@ -1,6 +1,7 @@
 import {
   AI_BYOK_FLAG,
   HOSTED_AI_AGENT_HANDLE,
+  HOSTED_AI_AGENT_KEY,
   HOSTED_AI_ASK_PROMPT_MAX,
   type LibraryAudience,
   type LibraryDraftFormat,
@@ -34,6 +35,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -72,9 +74,14 @@ import {
   libraryThreadCacheScope,
 } from "../../api/libraryThreadCache";
 import { useTurnCredits } from "../../api/personalCredits";
+import { useBusAgents, useBusRoles } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
+import { canUseBus } from "../../bus/access";
+import { atomicBackspace } from "../../viewer/comments/asks";
 import { Markdown } from "../../viewer/comments/Markdown";
+import { MentionMirror } from "../../viewer/comments/MentionMirror";
+import { WhoIsNotified } from "../../viewer/comments/notifyMenu";
 import {
   AttachButton,
   type Attached,
@@ -97,6 +104,10 @@ import {
   useKeyboardRoom,
 } from "./LibraryAssistant";
 import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
+import {
+  buildLibraryMentionPool,
+  resolveComposerRecipients,
+} from "./libraryRecipients";
 import "./libraryAssistant.css";
 import "./libraryThread.css";
 
@@ -408,6 +419,44 @@ function LibraryThreadAssistantInner({
     .filter((p) => !dismissedPageIds.includes(p.id))
     .slice(0, 5);
   const [agentTo, setAgentTo] = useState<string | null>(null);
+  const [excludedRecipients, setExcludedRecipients] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const canReadBus = open && !denied && canUseBus(me);
+  const busAgentsQ = useBusAgents(canReadBus);
+  const busRolesQ = useBusRoles(canReadBus);
+  const mentionPool = useMemo(
+    () =>
+      buildLibraryMentionPool(busRolesQ.data?.roles, busAgentsQ.data?.agents),
+    [busRolesQ.data?.roles, busAgentsQ.data?.agents],
+  );
+  const composerRecipients = useMemo(
+    () =>
+      resolveComposerRecipients({
+        q,
+        agentTo,
+        pool: mentionPool,
+        excluded: excludedRecipients,
+      }),
+    [q, agentTo, mentionPool, excludedRecipients],
+  );
+  const targetingPeer = composerRecipients.targetingPeer;
+  const toggleRecipient = useCallback(
+    (key: string) => {
+      if (key === HOSTED_AI_AGENT_KEY && agentTo) {
+        setAgentTo(null);
+        setExcludedRecipients(new Set());
+        return;
+      }
+      setExcludedRecipients((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    },
+    [agentTo],
+  );
   const [agreed, setAgreed] = useState<string | null>(null);
   const [picked, setPicked] = useState<LibraryDraftFormat | null>(null);
   const nextKey = useRef(0);
@@ -500,6 +549,7 @@ function LibraryThreadAssistantInner({
     composerRef.current = { q: "", agentTo: null, picCount: 0 };
     setQ("");
     setAgentTo(null);
+    setExcludedRecipients(new Set());
     setDismissedFolder(null);
     setDismissedPageIds([]);
     setRetained([]);
@@ -573,11 +623,11 @@ function LibraryThreadAssistantInner({
 
   // Never leave a drag overlay visible when switching to a bus agent target.
   useEffect(() => {
-    if (agentTo) {
+    if (targetingPeer) {
       dragDepth.current = 0;
       setDragging(false);
     }
-  }, [agentTo]);
+  }, [targetingPeer]);
 
   // Keep seen rows across 50-row window shifts, and reset cleanly on erase or gap.
   // Never wipe active/unsynced outgoing sends if an intermediate stale GET returns empty.
@@ -657,14 +707,17 @@ function LibraryThreadAssistantInner({
   ): Promise<void> => {
     const prompt = text.trim();
     const fromComposer = opts.fromComposer ?? false;
-    const to =
-      extra?.to?.name ?? (fromComposer ? (agentTo ?? undefined) : undefined);
+    const resolvedTo =
+      extra?.to ?? (fromComposer ? composerRecipients.explicitTo : undefined);
+    const to = resolvedTo?.name;
+    const toNamespace = resolvedTo?.namespace;
     let attachedItems: Attached[] = [];
     let pictureRefs = extra?.pictures;
     let optimisticPictures = opts.optimisticPictures;
     if (fromComposer) {
       if (!pics.ready) return;
-      if (to && pics.items.length > 0) return;
+      if (composerRecipients.noRecipient) return;
+      if (targetingPeer && pics.items.length > 0) return;
       if (!prompt && pics.refs.length === 0) return;
     } else if (
       !prompt &&
@@ -749,6 +802,7 @@ function LibraryThreadAssistantInner({
     if (fromComposer) {
       setQ("");
       setAgentTo(null);
+      setExcludedRecipients(new Set());
       composerRef.current = { q: "", agentTo: null, picCount: 0 };
     }
     setAnswer(null);
@@ -777,7 +831,14 @@ function LibraryThreadAssistantInner({
           prompt,
           ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
           ...(context ? { context } : { context: undefined }),
-          ...(to ? { to: { name: to } } : {}),
+          ...(to
+            ? {
+                to: {
+                  name: to,
+                  ...(toNamespace ? { namespace: toNamespace } : {}),
+                },
+              }
+            : {}),
         },
         controller.signal,
       );
@@ -1593,16 +1654,6 @@ function LibraryThreadAssistantInner({
   const lastDrafted = [...all].reverse().find((e) => e.drafted);
 
   const chips = [
-    ...(agentTo
-      ? [
-          {
-            key: "to",
-            icon: <Bot aria-hidden="true" />,
-            text: `To ${agentTo}`,
-            remove: () => setAgentTo(null),
-          },
-        ]
-      : []),
     ...(destination.folderId && !folderOff && !loadFailed
       ? [
           {
@@ -1853,6 +1904,7 @@ function LibraryThreadAssistantInner({
               className="oa-lib-btn"
               onClick={() => {
                 setAgentTo(e.agent ?? null);
+                setExcludedRecipients(new Set());
                 prompt.current?.focus({ preventScroll: true });
               }}
             >
@@ -2223,13 +2275,15 @@ function LibraryThreadAssistantInner({
           data-keyboard={keyboard || undefined}
           aria-describedby={undefined}
           onDragEnter={(e) => {
-            if (agentTo || loadFailed || !hasFiles(e.dataTransfer)) return;
+            if (targetingPeer || loadFailed || !hasFiles(e.dataTransfer))
+              return;
             e.preventDefault();
             dragDepth.current += 1;
             setDragging(true);
           }}
           onDragOver={(e) => {
-            if (agentTo || loadFailed || !hasFiles(e.dataTransfer)) return;
+            if (targetingPeer || loadFailed || !hasFiles(e.dataTransfer))
+              return;
             e.preventDefault();
           }}
           onDragLeave={() => {
@@ -2243,7 +2297,7 @@ function LibraryThreadAssistantInner({
             dragDepth.current = 0;
             setDragging(false);
             const files = filesOf(e.dataTransfer);
-            if (files.length && !agentTo && !loadFailed) {
+            if (files.length && !targetingPeer && !loadFailed) {
               void pics.add(files);
             }
           }}
@@ -2255,10 +2309,16 @@ function LibraryThreadAssistantInner({
             e.preventDefault();
             pill.current?.focus({ preventScroll: true });
           }}
+          onInteractOutside={(e) => {
+            if ((e.target as Element | null)?.closest?.("[data-notify-menu]")) {
+              e.preventDefault();
+            }
+          }}
           onEscapeKeyDown={(e) => {
-            // Escape closes the model menu or picture lightbox first.
+            // Escape closes open popovers, menus, or picture lightbox first.
             if (
               document.querySelector(".oa-lib-panel .oa-ai-mp-menu") ||
+              document.querySelector("[data-notify-menu]") ||
               document.querySelector("[data-lightbox]")
             )
               e.preventDefault();
@@ -2673,7 +2733,7 @@ function LibraryThreadAssistantInner({
               {(pics.notes.length > 0 ||
                 pics.failed > 0 ||
                 pics.items.length >= PICTURES_MAX ||
-                (!!agentTo && pics.items.length > 0)) && (
+                (targetingPeer && pics.items.length > 0)) && (
                 <div className="oa-lib-pic-notes">
                   <PictureNotes
                     d={pics}
@@ -2686,58 +2746,93 @@ function LibraryThreadAssistantInner({
                         : undefined
                     }
                     extraMutedNote={
-                      agentTo && pics.items.length > 0
+                      targetingPeer && pics.items.length > 0
                         ? LIBRARY_PICTURE_WORDS.agentBlocked
                         : undefined
                     }
                   />
                 </div>
               )}
-              <textarea
-                ref={prompt}
-                aria-label="Message @Assistant"
-                placeholder={
-                  busy
-                    ? "Add something while it works…"
-                    : empty && !loadFailed
-                      ? "Ask or create something…"
-                      : "Ask a follow-up…"
-                }
-                disabled={loadFailed}
-                maxLength={HOSTED_AI_ASK_PROMPT_MAX}
-                value={q}
-                onFocus={() => syncViewportVar()}
-                onChange={(e) => {
-                  setQ(e.target.value);
-                  syncViewportVar();
-                }}
-                onPaste={(e) => {
-                  const files = filesOf(e.clipboardData);
-                  if (files.length > 0) {
-                    e.preventDefault();
-                    if (!agentTo && !loadFailed) void pics.add(files);
+              <div className="oa-lib-field-wrap">
+                <textarea
+                  ref={prompt}
+                  aria-label="Message @Assistant"
+                  placeholder={
+                    busy
+                      ? "Add something while it works…"
+                      : empty && !loadFailed
+                        ? "Ask or create something…"
+                        : "Ask a follow-up…"
                   }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
+                  disabled={loadFailed}
+                  maxLength={HOSTED_AI_ASK_PROMPT_MAX}
+                  value={q}
+                  className={
+                    mentionPool.length > 0 ? "oa-lib-has-mirror" : undefined
                   }
-                }}
-              />
+                  onFocus={() => syncViewportVar()}
+                  onChange={(e) => {
+                    setQ(e.target.value);
+                    if (failure) setFailure(null);
+                    syncViewportVar();
+                  }}
+                  onPaste={(e) => {
+                    const files = filesOf(e.clipboardData);
+                    if (files.length > 0) {
+                      e.preventDefault();
+                      if (!targetingPeer && !loadFailed) void pics.add(files);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Backspace" &&
+                      !e.nativeEvent.isComposing &&
+                      !e.shiftKey &&
+                      !e.metaKey &&
+                      !e.ctrlKey &&
+                      !e.altKey &&
+                      mentionPool.length > 0
+                    ) {
+                      const t = e.currentTarget;
+                      const cut = atomicBackspace(
+                        t.value,
+                        t.selectionStart,
+                        t.selectionEnd,
+                        mentionPool,
+                      );
+                      if (cut) t.setSelectionRange(cut.start, cut.end);
+                    }
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                />
+                {mentionPool.length > 0 && (
+                  <MentionMirror field={prompt} text={q} agents={mentionPool} />
+                )}
+              </div>
               <footer>
                 <AttachButton
                   d={pics}
                   disabled={
-                    loadFailed || pics.items.length >= PICTURES_MAX || !!agentTo
+                    loadFailed ||
+                    pics.items.length >= PICTURES_MAX ||
+                    targetingPeer
                   }
                   title={
-                    agentTo
+                    targetingPeer
                       ? LIBRARY_PICTURE_WORDS.agentBlockedTitle
                       : pics.items.length >= PICTURES_MAX
                         ? LIBRARY_PICTURE_WORDS.atMaxTitle
                         : LIBRARY_PICTURE_WORDS.add
                   }
+                />
+                <WhoIsNotified
+                  recipients={composerRecipients.recipients}
+                  excluded={composerRecipients.excluded}
+                  onToggle={toggleRecipient}
+                  disabled={loadFailed}
                 />
                 {pics.items.length > 0 && (
                   <span
@@ -2782,9 +2877,10 @@ function LibraryThreadAssistantInner({
                   type="submit"
                   className={`oa-lib-btn oa-lib-solid${canStop ? "" : " oa-lib-push"}`}
                   disabled={
-                    (!q.trim() && (pics.refs.length === 0 || !!agentTo)) ||
+                    (!q.trim() && (pics.refs.length === 0 || targetingPeer)) ||
                     !pics.ready ||
-                    (!!agentTo && pics.items.length > 0) ||
+                    (targetingPeer && pics.items.length > 0) ||
+                    composerRecipients.noRecipient ||
                     blocked ||
                     loadFailed
                   }
