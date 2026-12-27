@@ -1,4 +1,4 @@
-// #5256 Slice 1: real-time Live Presentation room & API behind `slides.live_present`.
+// #5256 Slice 1: real-time Live Presentation room & API.
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
@@ -10,7 +10,6 @@ import {
   type Member,
   newId,
   R,
-  SLIDES_LIVE_PRESENT_FLAG,
   SLIDES_MANIFEST_PATH,
   type SlidesManifest,
 } from "@oa/shared";
@@ -31,30 +30,15 @@ import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 
-const FLAG_OFF_ENV: Env = {
-  ...(env as object),
-  ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: "slides.live_present=false",
-} as Env;
-
 const FLAG_ON_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `${SLIDES_LIVE_PRESENT_FLAG}=true`,
 } as Env;
 
 const HOSTED_FLAG_ON_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
   HOSTED: "1",
-  FLAG_OVERRIDES: `${SLIDES_LIVE_PRESENT_FLAG}=true`,
-} as Env;
-
-const HOSTED_FLAG_OFF_ENV: Env = {
-  ...(env as object),
-  ENVIRONMENT: "dev",
-  HOSTED: "1",
-  FLAG_OVERRIDES: `${SLIDES_LIVE_PRESENT_FLAG}=false`,
 } as Env;
 
 const BASE_DECK_HTML = `<!doctype html>
@@ -129,16 +113,6 @@ function inDo<R>(
   return runInDurableObject(stub, (instance, state) =>
     fn(instance as ArtifactRuntime, state),
   );
-}
-
-async function setDoFlag(
-  targetEnv: Env,
-  artifactId: string,
-  enabled: boolean,
-): Promise<void> {
-  await inDo(doStub(targetEnv, artifactId), async (instance) => {
-    instance.livePresentFlagCheck = async () => enabled;
-  });
 }
 
 function postPresent(
@@ -303,70 +277,8 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     ownerReadOnlyPat = pat.token;
   });
 
-  it("fails closed with 404 and zero /events frames when slides.live_present is off", async () => {
-    const id = await publishDeck("public");
-
-    const ownerRes = await postPresent(FLAG_OFF_ENV, id, owner.cookie, {
-      action: "start",
-      index: 0,
-    });
-    expect(ownerRes.status).toBe(404);
-
-    const anonRes = await postPresent(FLAG_OFF_ENV, id, null, {
-      action: "start",
-      index: 0,
-    });
-    expect(anonRes.status).toBe(404);
-
-    const roRes = await postPresent(FLAG_OFF_ENV, id, ownerReadOnlyPat, {
-      action: "start",
-      index: 0,
-    });
-    expect(roRes.status).toBe(404);
-
-    const hostedOffRes = await postPresent(
-      HOSTED_FLAG_OFF_ENV,
-      id,
-      owner.cookie,
-      { action: "start", index: 0 },
-    );
-    expect(hostedOffRes.status).toBe(404);
-
-    const storedOff = await runInDurableObject(
-      doStub(FLAG_OFF_ENV, id),
-      async (_instance, state) => state.storage.kv.get(LIVE_PRESENT_STATE_KEY),
-    );
-    expect(storedOff).toBeUndefined();
-
-    const offSock = await openEvents(FLAG_OFF_ENV, id, viewer);
-    expect((await offSock.next()).type).toBe("hello");
-
-    await setDoFlag(FLAG_ON_ENV, id, true);
-    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "start",
-      index: 1,
-      step: 2,
-      blank: false,
-    });
-    expect(startRes.status).toBe(200);
-
-    const lateOffSock = await openEvents(FLAG_OFF_ENV, id, null);
-    expect((await lateOffSock.next()).type).toBe("hello");
-
-    expect(
-      offSock.frames.filter((f) => f.type === "live_presentation"),
-    ).toEqual([]);
-    expect(
-      lateOffSock.frames.filter((f) => f.type === "live_presentation"),
-    ).toEqual([]);
-
-    offSock.ws.close(1000);
-    lateOffSock.ws.close(1000);
-  });
-
   it("enforces can.edit authz, rejects non-slides and invalid payloads, and never leaks presenterNotes", async () => {
     const id = await publishDeck("private");
-    await setDoFlag(FLAG_ON_ENV, id, true);
     const htmlId = await publishHtml();
 
     await putShare(FLAG_ON_ENV, owner.member, id, {
@@ -516,18 +428,19 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     });
   });
 
-  it("projects presenterUserId only to named viewers, aligns viewerCount to admitted flag-on sockets, and coalesces burst updates", async () => {
+  it("projects presenterUserId only to named viewers, aligns viewerCount to admitted sockets, and coalesces burst updates", async () => {
     const id = await publishDeck("public", { db: true });
-    await setDoFlag(FLAG_ON_ENV, id, true);
 
     const t0 = Date.now() + 60_000;
     await inDo(doStub(FLAG_ON_ENV, id), async (instance) => {
       instance.now = () => t0;
     });
 
-    // Flag-off socket MUST be excluded from viewerCount even while connected.
-    const offSock = await openEvents(FLAG_OFF_ENV, id, stranger);
-    expect((await offSock.next()).type).toBe("hello");
+    // Embed socket MUST be excluded from live presentation frames and viewerCount.
+    const embedSock = await openEvents(FLAG_ON_ENV, id, null, {
+      "x-oa-embed": "1",
+    });
+    expect((await embedSock.next()).type).toBe("hello");
 
     const signedInSock = await openEvents(FLAG_ON_ENV, id, viewer);
     expect((await signedInSock.next()).type).toBe("hello");
@@ -666,9 +579,9 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       presentation: { viewerCount: 2 },
     });
 
-    // Flag-off socket never received any live_presentation frame at all.
+    // Embed socket never received any live_presentation frame at all.
     expect(
-      offSock.frames.filter((f) => f.type === "live_presentation"),
+      embedSock.frames.filter((f) => f.type === "live_presentation"),
     ).toEqual([]);
 
     // End broadcasts inactive frame (Bob took over? No, Alice owns it; anonymous omits presenterUserId).
@@ -693,7 +606,7 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       expect(anonEnd.presentation.presenterUserId).toBeUndefined();
     }
 
-    offSock.ws.close(1000);
+    embedSock.ws.close(1000);
     anonSock.ws.close(1000);
     lateSock.ws.close(1000);
     dataSock.close(1000);
@@ -701,7 +614,6 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
 
   it("prevents stale sync/heartbeat/end from reclaiming presenter control or refreshing replacement sessions (409)", async () => {
     const id = await publishDeck("team");
-    await setDoFlag(FLAG_ON_ENV, id, true);
     await putShare(FLAG_ON_ENV, owner.member, id, {
       email: editor.email,
       role: "editor",
@@ -880,55 +792,21 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     audience.ws.close(1000);
   });
 
-  it("suppresses broadcasts and storage mutations when flag turns OFF after sockets are tagged", async () => {
+  it("re-arms expiry when a viewer connects to an active session whose earlier alarm was dropped", async () => {
     const id = await publishDeck("team");
-    await setDoFlag(FLAG_ON_ENV, id, true);
-
     const t0 = Date.now() + 60_000;
     const stub = doStub(FLAG_ON_ENV, id);
     await inDo(stub, async (instance) => {
       instance.now = () => t0;
     });
 
-    const audience = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await audience.next()).type).toBe("hello");
-
     const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
       action: "start",
       index: 0,
     });
     expect(startRes.status).toBe(200);
-    expect((await audience.next()).type).toBe("live_presentation");
-    const countBefore = audience.frames.length;
 
-    // Disable flag while audience socket is already tagged & admitted.
-    await setDoFlag(FLAG_ON_ENV, id, false);
-
-    // Disconnect while flag is off MUST NOT broadcast or mutate storage.
     await inDo(stub, async (instance, state) => {
-      const socks = state.getWebSockets();
-      expect(socks.length).toBeGreaterThanOrEqual(1);
-      await instance.webSocketClose(socks[0] as WebSocket, 1000);
-      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
-    });
-    expect(audience.frames.length).toBe(countBefore);
-
-    // Alarm BEFORE expiry while flag is off MUST keep state and keep expiry alarm armed.
-    await inDo(stub, async (instance, state) => {
-      state.storage.sql.exec("delete from index_job");
-      await state.storage.deleteAlarm();
-      instance.now = () => t0 + 30_000;
-      await instance.alarm();
-      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
-      expect(await state.storage.getAlarm()).toBe(
-        t0 + LIVE_PRESENTATION_IDLE_MS,
-      );
-    });
-    expect(audience.frames.length).toBe(countBefore);
-
-    // Re-enable flag before expiry: reconnecting serves the active snapshot AND re-arms expiry.
-    await inDo(stub, async (instance, state) => {
-      instance.livePresentFlagCheck = async () => true;
       state.storage.sql.exec("delete from index_job");
       await state.storage.deleteAlarm();
       instance.now = () => t0 + 60_000;
@@ -942,24 +820,11 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     expect(rearmed).not.toBeNull();
     expect(rearmed).toBeLessThanOrEqual(t0 + LIVE_PRESENTATION_IDLE_MS);
 
-    // Disable flag again and advance past expiry: alarm MUST clean up KV quietly with ZERO broadcast.
-    const reconnectedCountBefore = reconnected.frames.length;
-    await setDoFlag(FLAG_ON_ENV, id, false);
-    await inDo(stub, async (instance, state) => {
-      instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS + 1;
-      await instance.alarm();
-      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeUndefined();
-    });
-    expect(audience.frames.length).toBe(countBefore);
-    expect(reconnected.frames.length).toBe(reconnectedCountBefore);
-
-    audience.ws.close(1000);
     reconnected.ws.close(1000);
   });
 
   it("ignores unadmitted sockets during async revocation checks (no broadcast, not counted)", async () => {
     const id = await publishDeck("public");
-    await setDoFlag(FLAG_ON_ENV, id, true);
 
     const stub = doStub(FLAG_ON_ENV, id);
     const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
@@ -1001,7 +866,6 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
 
   it("preserves live presentation alarm in syncWords() with 0 sockets and filters Infinity in importMigrationSnapshot()", async () => {
     const id = await publishDeck("team");
-    await setDoFlag(FLAG_ON_ENV, id, true);
 
     const t0 = Date.now() + 60_000;
     const stub = doStub(FLAG_ON_ENV, id);
@@ -1048,7 +912,6 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       .bind(noName.userId)
       .run();
     const id = await publishDeck("team");
-    await setDoFlag(FLAG_ON_ENV, id, true);
     await putShare(FLAG_ON_ENV, owner.member, id, {
       email: noName.email,
       role: "editor",
@@ -1086,54 +949,8 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     lateSock.ws.close(1000);
   });
 
-  it("validates user-targeted flag rollouts using user context instead of anon guest", async () => {
-    const id = await publishDeck("team");
-    const stub = doStub(FLAG_ON_ENV, id);
-    const t0 = Date.now() + 60_000;
-    const seenUsers: (string | undefined)[] = [];
-    await inDo(stub, async (instance) => {
-      instance.now = () => t0;
-      instance.livePresentFlagCheck = async (user) => {
-        seenUsers.push(user?.id);
-        // Enabled strictly for owner and viewer, OFF for anon/guest.
-        return user?.id === owner.userId || user?.id === viewer.userId;
-      };
-    });
-
-    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "start",
-      index: 0,
-    });
-    expect(startRes.status).toBe(200);
-
-    // Viewer is admitted despite anon evaluating to false.
-    const viewerSock = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await viewerSock.next()).type).toBe("hello");
-    const snap = await viewerSock.next();
-    expect(snap).toMatchObject({
-      type: "live_presentation",
-      presentation: { active: true, viewerCount: 1 },
-    });
-    expect(seenUsers).toContain(viewer.userId);
-
-    // Expiry alarm uses presenter context (owner.userId) and auto-expires cleanly.
-    await inDo(stub, async (instance, state) => {
-      instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS;
-      await instance.alarm();
-      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeUndefined();
-    });
-    expect(seenUsers).toContain(owner.userId);
-    expect(await viewerSock.next()).toMatchObject({
-      type: "live_presentation",
-      presentation: { active: false },
-    });
-
-    viewerSock.ws.close(1000);
-  });
-
   it("flushes coalesced viewerCount when A sees 1, B sees 2, then A leaves inside coalesce window", async () => {
     const id = await publishDeck("public");
-    await setDoFlag(FLAG_ON_ENV, id, true);
     const stub = doStub(FLAG_ON_ENV, id);
     const t0 = Date.now() + 60_000;
     await inDo(stub, async (instance) => {
@@ -1186,7 +1003,6 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
 
   it("extends expiry via valid heartbeat without broadcasting and auto-expires after 5 idle minutes", async () => {
     const id = await publishDeck("team");
-    await setDoFlag(FLAG_ON_ENV, id, true);
     const stub = doStub(FLAG_ON_ENV, id);
     const t0 = Date.now() + 60_000;
     await inDo(stub, async (instance) => {
@@ -1274,258 +1090,35 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     audience.ws.close(1000);
   });
 
-  it("re-evaluates current session in onAlarm when Bob takes over during Alice's pending flag check", async () => {
-    const id = await publishDeck("team");
-    await putShare(FLAG_ON_ENV, owner.member, id, {
-      email: editor.email,
-      role: "editor",
-    });
+  it("skips snapshot if socket is detached during onConnect armAt", async () => {
+    const id = await publishDeck("public");
     const stub = doStub(FLAG_ON_ENV, id);
     const t0 = Date.now() + 60_000;
-    const tBob = t0 + 10_000;
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+    });
+
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+    expect(startRes.status).toBe(200);
 
     await inDo(stub, async (instance, state) => {
       state.storage.sql.exec("delete from index_job");
       await state.storage.deleteAlarm();
-      instance.now = () => t0;
-      let interceptAlice = false;
-      let tookOver = false;
-      instance.livePresentFlagCheck = async (user) => {
-        if (interceptAlice && user?.id === owner.userId && !tookOver) {
-          tookOver = true;
-          // Simulate Bob taking over while Alice's alarm flag check is pending.
-          instance.now = () => tBob;
-          const takeover = await instance.livePresentationAction(
-            { action: "start", index: 1, step: 0, blank: false },
-            { userId: editor.userId, name: "Bob Remote", role: "member" },
-          );
-          expect(takeover.ok).toBe(true);
-          return false;
-        }
-        return user?.id === editor.userId || user?.id === owner.userId;
-      };
-      const started = await instance.livePresentationAction(
-        { action: "start", index: 0, step: 0, blank: false },
-        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
-      );
-      expect(started.ok).toBe(true);
-
-      interceptAlice = true;
-      await instance.alarm();
-      expect(tookOver).toBe(true);
-      expect(await state.storage.getAlarm()).toBe(
-        tBob + LIVE_PRESENTATION_IDLE_MS,
-      );
-    });
-  });
-
-  it("detaches viewers removed from targeted rollouts and refuses snapshots when presenter flag is off", async () => {
-    const id = await publishDeck("public");
-    const stub = doStub(FLAG_ON_ENV, id);
-    const t0 = Date.now() + 60_000;
-    const enabledUsers = new Set<string>([
-      owner.userId,
-      viewer.userId,
-      stranger.userId,
-    ]);
-
-    await inDo(stub, async (instance) => {
-      instance.now = () => t0;
-      instance.livePresentFlagCheck = async (user) =>
-        user?.id !== undefined && enabledUsers.has(user.id);
-    });
-
-    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "start",
-      index: 0,
-    });
-    const started = LivePresentationResponseSchema.parse(
-      await startRes.json(),
-    ).presentation;
-    if (!started) throw new Error("expected started");
-
-    const sockViewer = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await sockViewer.next()).type).toBe("hello");
-    expect(await sockViewer.next()).toMatchObject({
-      type: "live_presentation",
-      presentation: { viewerCount: 1 },
-    });
-
-    await inDo(stub, async (instance) => {
-      instance.now = () => t0 + 100;
-    });
-    const sockStranger = await openEvents(FLAG_ON_ENV, id, stranger);
-    expect((await sockStranger.next()).type).toBe("hello");
-    expect(await sockStranger.next()).toMatchObject({
-      type: "live_presentation",
-      presentation: { viewerCount: 2 },
-    });
-
-    // Remove stranger from targeted rollout while owner & viewer stay enabled.
-    enabledUsers.delete(stranger.userId);
-    const strangerBefore = stranger ? sockStranger.frames.length : 0;
-
-    // Flush coalesced update: stranger MUST be detached, excluded from viewerCount, and receive 0 frames.
-    await inDo(stub, async (instance) => {
-      instance.now = () => t0 + LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
-      await instance.alarm();
-    });
-    expect(sockStranger.frames.length).toBe(strangerBefore);
-
-    // Next sync broadcasts viewerCount: 1 to viewer only (never to removed stranger).
-    const syncRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "sync",
-      sessionId: started.sessionId,
-      expectedVersion: started.version,
-      index: 1,
-    });
-    expect(syncRes.status).toBe(200);
-    expect(
-      LivePresentationResponseSchema.parse(await syncRes.json()).presentation
-        ?.viewerCount,
-    ).toBe(1);
-    expect(await sockViewer.next()).toMatchObject({
-      type: "live_presentation",
-      presentation: { index: 1, viewerCount: 1 },
-    });
-    expect(sockStranger.frames.length).toBe(strangerBefore);
-
-    // Disable presenter (owner) while a reconnecting viewer (viewer) remains enabled:
-    // onConnect MUST NOT admit or serve an unexpirable snapshot.
-    enabledUsers.delete(owner.userId);
-    const lateViewer = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await lateViewer.next()).type).toBe("hello");
-    expect(
-      lateViewer.frames.filter((f) => f.type === "live_presentation"),
-    ).toEqual([]);
-
-    sockViewer.ws.close(1000);
-    sockStranger.ws.close(1000);
-    lateViewer.ws.close(1000);
-  });
-
-  it("rejects Alice's end with 409 if Bob takes over during async viewer revalidation", async () => {
-    const id = await publishDeck("team");
-    const stub = doStub(FLAG_ON_ENV, id);
-    const t0 = Date.now() + 60_000;
-    await inDo(stub, async (instance) => {
-      instance.now = () => t0;
-      instance.livePresentFlagCheck = async () => true;
-    });
-
-    const viewerSock = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await viewerSock.next()).type).toBe("hello");
-
-    await inDo(stub, async (instance, state) => {
-      const started = await instance.livePresentationAction(
-        { action: "start", index: 0, step: 0, blank: false },
-        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
-      );
-      expect(started.ok && started.presentation).toBeTruthy();
-      const s1 = started.ok ? started.presentation : null;
-      if (!s1) throw new Error("expected started");
-
-      let tookOver = false;
-      instance.livePresentFlagCheck = async (user) => {
-        if (user?.id === viewer.userId && !tookOver) {
-          tookOver = true;
-          // Bob takes over (same sessionId, version 2) while Alice's `end` revalidates viewers.
-          instance.now = () => t0 + 5_000;
-          const handoff = await instance.livePresentationAction(
-            { action: "start", index: 1, step: 0, blank: false },
-            { userId: editor.userId, name: "Bob Remote", role: "member" },
-          );
-          expect(handoff.ok).toBe(true);
-        }
-        return true;
-      };
-
-      const endRes = await instance.livePresentationAction(
-        { action: "end", sessionId: s1.sessionId },
-        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
-      );
-      expect(tookOver).toBe(true);
-      expect(endRes.ok).toBe(false);
-      if (!endRes.ok) expect(endRes.code).toBe("conflict");
-
-      const stillStored = state.storage.kv.get<{
-        sessionId: string;
-        presenterUserId: string;
-        version: number;
-      }>(LIVE_PRESENT_STATE_KEY);
-      expect(stillStored).toMatchObject({
-        sessionId: s1.sessionId,
-        presenterUserId: editor.userId,
-        version: 2,
-      });
-    });
-
-    viewerSock.ws.close(1000);
-  });
-
-  it("excludes removed viewers from heartbeat response viewerCount and skips snapshot if socket detached during onConnect", async () => {
-    const id = await publishDeck("public");
-    const stub = doStub(FLAG_ON_ENV, id);
-    const t0 = Date.now() + 60_000;
-    const enabled = new Set<string>([
-      owner.userId,
-      viewer.userId,
-      stranger.userId,
-    ]);
-    await inDo(stub, async (instance) => {
-      instance.now = () => t0;
-      instance.livePresentFlagCheck = async (user) =>
-        user?.id !== undefined && enabled.has(user.id);
-    });
-
-    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "start",
-      index: 0,
-    });
-    const started = LivePresentationResponseSchema.parse(
-      await startRes.json(),
-    ).presentation;
-    if (!started) throw new Error("expected started");
-
-    const vSock = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await vSock.next()).type).toBe("hello");
-    expect((await vSock.next()).type).toBe("live_presentation");
-
-    const sSock = await openEvents(FLAG_ON_ENV, id, stranger);
-    expect((await sSock.next()).type).toBe("hello");
-    expect((await sSock.next()).type).toBe("live_presentation");
-
-    // Remove stranger from targeted rollout: heartbeat MUST report viewerCount: 1.
-    enabled.delete(stranger.userId);
-    const hbRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "heartbeat",
-      sessionId: started.sessionId,
-      expectedVersion: started.version,
-    });
-    expect(hbRes.status).toBe(200);
-    expect(
-      LivePresentationResponseSchema.parse(await hbRes.json()).presentation
-        ?.viewerCount,
-    ).toBe(1);
-
-    // If a socket is detached during onConnect's pending await, no snapshot is sent.
-    await inDo(stub, async (instance, state) => {
       const pair = new WebSocketPair();
       state.acceptWebSocket(pair[1], ["~ev", "~ev:u", "~ev:named", "~ev:lp"]);
-      pair[1].serializeAttachment({
-        t: t0,
-        named: true,
-        lpUser: { id: viewer.userId, role: "member", emailDomain: "x.com" },
-      });
+      pair[1].serializeAttachment({ t: t0, named: true });
       const received: string[] = [];
       pair[0].accept();
       pair[0].addEventListener("message", (e) => received.push(String(e.data)));
 
+      const origSetAlarm = state.storage.setAlarm.bind(state.storage);
       let detached = false;
-      instance.livePresentFlagCheck = async (user) => {
-        if (user?.id === owner.userId && !detached) {
+      state.storage.setAlarm = async (at: number | Date) => {
+        if (!detached) {
           detached = true;
-          // Detach the connecting socket while presenter flag check is pending.
           const meta = pair[1].deserializeAttachment() as Record<
             string,
             unknown
@@ -1533,7 +1126,7 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
           const { lp: _lp, ...rest } = meta;
           pair[1].serializeAttachment(rest);
         }
-        return user?.id !== undefined && enabled.has(user.id);
+        return origSetAlarm(at);
       };
 
       const lpRoom = (
@@ -1542,18 +1135,15 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
         }
       ).livePresent();
       await lpRoom.onConnect(pair[1]);
+      state.storage.setAlarm = origSetAlarm;
       expect(detached).toBe(true);
       expect(received).toEqual([]);
       pair[0].close(1000);
     });
-
-    vSock.ws.close(1000);
-    sSock.ws.close(1000);
   });
 
   it("reads heartbeat viewerCount after armAt so disconnects during armAt are excluded", async () => {
     const id = await publishDeck("public");
-    await setDoFlag(FLAG_ON_ENV, id, true);
     const stub = doStub(FLAG_ON_ENV, id);
     const t0 = Date.now() + 60_000;
     await inDo(stub, async (instance) => {
@@ -1596,7 +1186,7 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
           sessionId: started.sessionId,
           expectedVersion: started.version,
         },
-        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
+        { userId: owner.userId, name: "Alice Presenter" },
       );
       state.storage.setAlarm = origSetAlarm;
       expect(detached).toBe(true);

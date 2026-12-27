@@ -28,7 +28,6 @@ for (const width of [1280, 390, 320, 430, 560, 1120])
       await page.emulateMedia({ colorScheme });
       await page.goto(path);
 
-      const enabled = me.flags["slides.live_present"];
       async function checkFooter(state: string) {
         const row = page.locator(".oa-slide-row");
         await expect(row.getByRole("button", { name: "Next" })).toBeEnabled();
@@ -52,10 +51,6 @@ for (const width of [1280, 390, 320, 430, 560, 1120])
           expect(button.face).toBe(28);
           expect(button.hit).toBe(compact ? 44 : 28);
         }
-        if (width === 390 && state === "viewer") {
-          for (const label of ["Read slide text", "Present"])
-            await expect(row.getByText(label, { exact: true })).toBeVisible();
-        }
         await info.attach(state, {
           body: JSON.stringify(sizes),
           contentType: "application/json",
@@ -65,21 +60,11 @@ for (const width of [1280, 390, 320, 430, 560, 1120])
       await expect(
         page.getByRole("button", { name: "Present", exact: true }),
       ).toBeVisible();
-      if (enabled)
-        await expect(
-          page.getByRole("button", { name: "Go live" }),
-        ).toBeEnabled();
-      await checkFooter(enabled ? "enabled" : "viewer");
+      await expect(page.getByRole("button", { name: "Go live" })).toBeEnabled();
+      await checkFooter("enabled");
       await page.getByRole("button", { name: "Present", exact: true }).click();
       await expect(page.locator("[data-presenting]")).toBeVisible();
-      await checkFooter(enabled ? "pre" : "stage");
-      if (!enabled) {
-        await expect(page.getByText(/Go live/)).toHaveCount(0);
-        await page.goto(`${path}?live=1`);
-        await expect(page.locator(".oa-slide-controls")).toBeVisible();
-        await expect(page.locator(".live-stage")).toHaveCount(0);
-        return;
-      }
+      await checkFooter("pre");
 
       await page.getByText(/Go live/).click();
       const session = page.getByRole("button", { name: /Live · .* watching/ });
@@ -240,8 +225,6 @@ test("late editor follows Slide 3 step 1 and the phone tracks control after full
   page,
   member,
 }) => {
-  const me = await (await page.request.get(APP + R.me)).json();
-  test.skip(!me.flags["slides.live_present"], "Requires slides.live_present");
   const deck = await publishSlides(member);
   const path = `/a/${deck.id}`;
   await page.goto(path);

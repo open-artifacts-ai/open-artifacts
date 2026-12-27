@@ -39,7 +39,6 @@ import {
   type PassAskBody,
   PRESENCE_KEY_RE,
   QUERY_TOO_LARGE_MESSAGE,
-  SLIDES_LIVE_PRESENT_FLAG,
   type StorageEntry,
   type StorageKey,
   StorageKeyNameSchema,
@@ -48,7 +47,6 @@ import {
 } from "@oa/shared";
 import { withRetries } from "../db/retry.js";
 import { type Env, objectName } from "../env.js";
-import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { INLINE_EDIT_TAG, InlineEditRoom } from "../inline-edit/room.js";
 import { logError, logWarn, redact } from "../log.js";
@@ -183,12 +181,10 @@ import {
 import {
   EVENTS_LIVE_PRESENT_HEADER,
   EVENTS_LIVE_PRESENT_TAG,
-  EVENTS_LIVE_PRESENT_USER_HEADER,
   LIVE_PRESENT_STATE_KEY,
   type LivePresentationActionResult,
   LivePresentationRoom,
   type LivePresenter,
-  parseLivePresentFlagMeta,
 } from "./live-presentation.js";
 import {
   INDEX_REPORT_MS,
@@ -2091,7 +2087,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
     let creditMember: string | undefined;
     let named: boolean | undefined;
     let livePresent = false;
-    let livePresentUser: ReturnType<typeof parseLivePresentFlagMeta> = null;
     let viewer: ReturnType<typeof parseViewer> = null;
     if (url.pathname === "/events") {
       const v = Number(req.headers.get(EVENTS_VERSION_HEADER));
@@ -2119,9 +2114,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       if (req.headers.get(EVENTS_LIVE_PRESENT_HEADER) === "1") {
         livePresent = true;
-        livePresentUser = parseLivePresentFlagMeta(
-          req.headers.get(EVENTS_LIVE_PRESENT_USER_HEADER),
-        );
         tags.push(EVENTS_LIVE_PRESENT_TAG);
       }
       if (userId && req.headers.get(EVENTS_AGENT_HEADER) === "1")
@@ -2175,7 +2167,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
     pair[1].serializeAttachment({
       t,
       ...(named === undefined ? {} : { named }),
-      ...(livePresentUser ? { lpUser: livePresentUser } : {}),
     } satisfies SocketMeta);
     await this.armAt(t + SOCKET_TTL_MS);
     // Authorized before this artifact's last access change (closeSockets):
@@ -2966,17 +2957,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return this.inlineEditRoomState;
   }
 
-  /** Revalidates `slides.live_present` inside the DO (fail closed); overridable in tests. */
-  livePresentFlagCheck: (user?: FlagUser) => Promise<boolean> = async (
-    user = { id: "anon", role: "guest", email: "" },
-  ) =>
-    (
-      await runtimeFlags(this.env, user, this.ctx, {
-        allowStale: false,
-        only: [SLIDES_LIVE_PRESENT_FLAG],
-      })
-    )[SLIDES_LIVE_PRESENT_FLAG] === true;
-
   private livePresentationRoomState: LivePresentationRoom | null = null;
 
   private livePresent(): LivePresentationRoom {
@@ -2985,7 +2965,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
         ctx: this.ctx,
         now: () => this.now(),
         armAt: (t) => this.armAt(t),
-        isEnabled: (user) => this.livePresentFlagCheck(user),
       });
     }
     return this.livePresentationRoomState;

@@ -13,9 +13,9 @@ import { api, login } from "./helpers.js";
 const app = createApp();
 const on = {
   ...env,
-  FLAG_OVERRIDES: "mobile.native_actions=true,mobile.native_comments=true",
+  FLAG_OVERRIDES: "mobile.native_comments=true",
 };
-const off = { ...env, FLAG_OVERRIDES: "mobile.native_actions=false" };
+const off = { ...env, FLAG_OVERRIDES: "mobile.native_comments=false" };
 let user: Awaited<ReturnType<typeof login>>;
 let page: string;
 const note = { anchor: { kind: "note" }, body: "Response was lost." };
@@ -94,31 +94,17 @@ describe("#4650 iPhone replay", () => {
     const id = crypto.randomUUID();
     const pat = await createPat(env, user.userId, "mobile-test");
     expect((await send(path, note, id, user.cookie, off)).status).toBe(404);
-    expect(
-      (
-        await send(path, note, id, user.cookie, {
-          ...env,
-          FLAG_OVERRIDES:
-            "mobile.native_actions=true,mobile.native_comments=false",
-        })
-      ).status,
-    ).toBe(404);
     expect((await send(path, note, id, pat.token)).status).toBe(404);
     expect((await send(path, note, "bad")).status).toBe(400);
     expect(
       (await api(app, path, user.cookie, { method: "POST", body: note }, off))
         .status,
     ).toBe(201);
-    for (const [flags, enabled] of [
-      [on, true],
-      [off, false],
-    ] as const) {
-      expect(
-        await (await api(app, R.me, user.cookie, {}, flags)).json(),
-      ).toMatchObject({
-        flags: { "mobile.native_actions": enabled },
-      });
-    }
+    expect(
+      await (await api(app, R.me, user.cookie, {}, off)).json(),
+    ).toMatchObject({
+      flags: { "mobile.native_actions": true },
+    });
   });
 
   it("deduplicates racing posts and replies, binding IDs to target and payload", async () => {

@@ -2224,9 +2224,6 @@
     "POST /api/v1/artifacts/:id/presentation": {
       "action": "view",
       "auth": "artifact",
-      "runtimeFlags": [
-        "slides.live_present"
-      ],
       "signedIn": true
     },
     "POST /api/v1/artifacts/:id/signatures": {
@@ -3253,10 +3250,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "mobile.native_actions": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "mobile.native_comments": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -3286,10 +3279,6 @@
       "tier": "internal"
     },
     "sharing.cross_instance": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "slides.live_present": {
       "defaultEnabled": false,
       "tier": "internal"
     },

@@ -10,7 +10,6 @@ import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { api } from "../api/client";
 import { useArtifact, useVersionInfo } from "../api/queries";
-import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -144,7 +143,6 @@ function PresenterContent({
   version: number;
   session: string;
 }) {
-  const livePresent = useFlag("slides.live_present");
   const can = useCan(artifact);
   const me = useMe();
   const [activeVersion, setActiveVersion] = useState(version);
@@ -340,12 +338,7 @@ function PresenterContent({
     });
   const setAudienceBlank = (color: Blank) =>
     channel.current?.send({ type: "blank", color });
-  if (
-    livePresent &&
-    me.me.user.role !== "guest" &&
-    !desktop &&
-    format === "slides"
-  )
+  if (me.me.user.role !== "guest" && !desktop && format === "slides")
     return (
       <LiveConsole
         artifact={artifact}

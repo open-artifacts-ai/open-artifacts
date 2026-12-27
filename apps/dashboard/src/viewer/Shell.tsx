@@ -4792,7 +4792,6 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   const liveQuery = useLocation({
     select: (l) => new URLSearchParams(l.searchStr).get("live") === "1",
   });
-  const livePresent = useFlag("slides.live_present");
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentHost = useRef<AgentController | null>(null);
   const [aiStatuses, setAiStatuses] =
@@ -4963,15 +4962,13 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
       <CheckingSession />
     );
   // Signed-out viewers have no /me. The server sends live frames only
-  // after evaluating the anonymous flag and checking artifact access.
+  // after checking artifact access.
   const presentation =
     !embedded &&
     !embed &&
     !live.gone &&
     data.format === "slides" &&
-    (authed
-      ? livePresent
-      : me.status === "anonymous" && live.presentation?.snapshot)
+    (authed || (me.status === "anonymous" && live.presentation?.snapshot))
       ? live.presentation
       : undefined;
   if (presentation && liveQuery)

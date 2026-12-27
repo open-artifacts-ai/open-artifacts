@@ -19,7 +19,6 @@ import { z } from "zod";
  * `docs.enabled`: Workers Free self-hosted Docs creation plus inline comment/Ask anchors (#2535) and direct agent edit highlights (#2118); hosted and Workers Paid Docs creation remains GA (#4843) and existing docs remain usable.
  * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232).
- * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `comments.freehand_drawings`: freehand drawing comment anchors on images and PDFs (#1468). Off, drawing anchors fail closed (400 invalid_anchor) with zero DB or R2 reads.
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
@@ -141,8 +140,6 @@ export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
 export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
 /** Runtime flag key for manual editing on Slide artifacts (#4232). */
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
-/** Runtime flag key for real-time Live Presentation mode on Slide artifacts (#5256). */
-export const SLIDES_LIVE_PRESENT_FLAG = "slides.live_present" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 /** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*) and the app's feed (GET /api/v1/desktop/feed), #4270. */
@@ -171,8 +168,6 @@ export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
 export const MOBILE_NATIVE_COMMENTS_FLAG = "mobile.native_comments" as const;
 /** #4650 M2: iPhone Inbox triage, Library filters and Agents. */
 export const MOBILE_NATIVE_TRIAGE_FLAG = "mobile.native_triage" as const;
-/** #4650 M3: iPhone Reader actions, in-app capture and offline recovery. */
-export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
 /** Runtime flag key for the interactive page permission prompt and Share dot (#5710). */
 export const VIEWER_PERMISSION_REQUESTS_FLAG =
   "viewer.permission_requests" as const;
@@ -248,7 +243,6 @@ export const RUNTIME_FLAGS = [
   "design.enabled",
   DESIGN_HTML_ARTBOARDS_FLAG,
   SLIDES_MANUAL_EDIT_FLAG,
-  SLIDES_LIVE_PRESENT_FLAG,
   "comments.permalinks",
   COMMENTS_FREEHAND_DRAWINGS_FLAG,
   "agents.consolidated_view",
@@ -274,7 +268,6 @@ export const RUNTIME_FLAGS = [
   MOBILE_APNS_PUSH_FLAG,
   MOBILE_NATIVE_COMMENTS_FLAG,
   MOBILE_NATIVE_TRIAGE_FLAG,
-  MOBILE_NATIVE_ACTIONS_FLAG,
   VIEWER_PERMISSION_REQUESTS_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   DASHBOARD_AUTO_RELOAD_FLAG,
@@ -331,7 +324,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "design.enabled": false,
   [DESIGN_HTML_ARTBOARDS_FLAG]: false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
-  [SLIDES_LIVE_PRESENT_FLAG]: false,
   "comments.permalinks": false,
   [COMMENTS_FREEHAND_DRAWINGS_FLAG]: false,
   "agents.consolidated_view": false,
@@ -357,7 +349,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_APNS_PUSH_FLAG]: false,
   [MOBILE_NATIVE_COMMENTS_FLAG]: false,
   [MOBILE_NATIVE_TRIAGE_FLAG]: false,
-  [MOBILE_NATIVE_ACTIONS_FLAG]: false,
   [VIEWER_PERMISSION_REQUESTS_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [DASHBOARD_AUTO_RELOAD_FLAG]: false,
@@ -402,7 +393,6 @@ export const RuntimeFlagsSchema = z.object({
   "design.enabled": z.boolean().default(false),
   [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
-  [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
   "comments.permalinks": z.boolean().default(false),
   [COMMENTS_FREEHAND_DRAWINGS_FLAG]: z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
@@ -428,7 +418,6 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
   [MOBILE_NATIVE_COMMENTS_FLAG]: z.boolean().default(false),
   [MOBILE_NATIVE_TRIAGE_FLAG]: z.boolean().default(false),
-  [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PERMISSION_REQUESTS_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [DASHBOARD_AUTO_RELOAD_FLAG]: z.boolean().default(false),
@@ -549,7 +538,6 @@ export const RUNTIME_FLAG_CATALOG: {
       "Edit slide text and layout yourself on a visual canvas, with the same controls as Docs.",
     stage: "preview",
   },
-  [SLIDES_LIVE_PRESENT_FLAG]: { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
   [COMMENTS_FREEHAND_DRAWINGS_FLAG]: { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
@@ -592,7 +580,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
   [MOBILE_NATIVE_COMMENTS_FLAG]: { tier: "internal" },
   [MOBILE_NATIVE_TRIAGE_FLAG]: { tier: "internal" },
-  [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PERMISSION_REQUESTS_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [DASHBOARD_AUTO_RELOAD_FLAG]: { tier: "internal" },
@@ -771,4 +758,6 @@ export const LEGACY_GA_WIRE_FLAGS = {
   "analytics.onboarding": true,
   "memory.enabled": true,
   "comments.reaction_cards": true,
+  "slides.live_present": true,
+  "mobile.native_actions": true,
 } as const;

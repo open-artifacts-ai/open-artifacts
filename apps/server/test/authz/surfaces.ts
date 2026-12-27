@@ -784,7 +784,7 @@ export const SURFACES: readonly Surface[] = [
     ),
     fixture: "slides",
   },
-  // #5256: real-time Live Presentation control (gated behind slides.live_present).
+  // #5256: real-time Live Presentation control.
   // Team editors only (guests rejected with 403 forbidden).
   {
     ...rest(

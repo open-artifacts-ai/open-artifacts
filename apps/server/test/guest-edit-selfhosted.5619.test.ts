@@ -30,7 +30,7 @@ const SELF_HOSTED = {
   ...(env as unknown as Env),
   HOSTED: undefined,
   FLAG_OVERRIDES:
-    "docs.enabled=true,artifacts.relink_agent=true,folders.project_links=true,slides.live_present=true",
+    "docs.enabled=true,artifacts.relink_agent=true,folders.project_links=true",
 } as unknown as Env;
 
 const HOSTED = {

@@ -27,7 +27,7 @@ import {
 import { HostedAssistantSettingsCard } from "./ai/HostedAssistantSettingsCard";
 import { hasFeature } from "./api/contract";
 import { useTopFolders } from "./api/folders";
-import { useFlag, useFlagState, useKnownViewerState } from "./api/useFlag";
+import { useFlagState, useKnownViewerState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
@@ -163,13 +163,10 @@ function FullRoute() {
 }
 
 function ReaderVersion({ id, version }: { id: string; version: number }) {
-  const actions = useFlagState("mobile.native_actions");
-  const comments = useFlag("mobile.native_comments");
+  const comments = useFlagState("mobile.native_comments");
   // Don't briefly display the latest page under an earlier version's label.
-  if (actions === null) return null;
-  return (
-    <Shell id={id} chromeless v={actions && comments ? version : undefined} />
-  );
+  if (comments === null) return null;
+  return <Shell id={id} chromeless v={comments ? version : undefined} />;
 }
 
 function PresenterRoute() {

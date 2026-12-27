@@ -124,7 +124,6 @@ type _CheckMethods = AssertExactMethods<
     | "indexer"
     | "heldReconciler"
     | "thumbnailer"
-    | "livePresentFlagCheck"
     | "hostedAiJobRunner"
   >,
   (typeof METHODS)[number]

@@ -108,7 +108,7 @@ export const R = {
   inlineEditWs: (id: string) => `${A}/${seg(id)}/inline-edit/ws`,
   /** POST SlidesEditInput -> 200/201 SlidesEditResult (#4232). Manual editing for native Slides behind `slides.manual_edit` (interactive owner/editor only). */
   slidesEdit: (id: string) => `${A}/${seg(id)}/slides/edit`,
-  /** POST LivePresentationAction -> 200 LivePresentationResponse (#5256). Real-time Live Presentation control behind `slides.live_present` (owner/editor only). */
+  /** POST LivePresentationAction -> 200 LivePresentationResponse (#5256). Real-time Live Presentation control (owner/editor only). */
   presentation: (id: string) => `${A}/${seg(id)}/presentation`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
