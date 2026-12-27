@@ -11,6 +11,12 @@ import {
 import { createGatewayFetch, createWorkersAI } from "workers-ai-provider";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import {
+  createStepSignal,
+  raceWithSignal,
+  TurnCancelledError,
+  TurnTimeoutError,
+} from "./abort.js";
 import { byokModelLimits, loadByokCredentialForRoute } from "./byok.js";
 import {
   ByokTransportError,
@@ -162,6 +168,7 @@ function reportedCacheReads(
 export async function generateStep(
   env: Env,
   input: WorkersAiChatInput,
+  signal?: AbortSignal,
 ): Promise<WorkersAiChatResult> {
   const tools = Object.fromEntries(
     (input.tools ?? []).map(({ function: f }) => [
@@ -194,55 +201,108 @@ export async function generateStep(
       }
     | undefined;
 
-  if (byok) {
-    if (!input.userId) {
-      throw new ByokTransportError("membership_revoked");
+  const bounded =
+    signal || input.timeoutMs !== undefined
+      ? createStepSignal(signal, input.timeoutMs)
+      : null;
+
+  try {
+    if (byok) {
+      if (!input.userId) {
+        throw new ByokTransportError("membership_revoked");
+      }
+      // Decrypt strictly inside the transport right before calling the provider.
+      const cred = await raceWithSignal(
+        loadByokCredentialForRoute(env, byok, input.userId),
+        bounded?.signal,
+      );
+      const limits = byokModelLimits(byok);
+      languageModel = byokModelFor(env, cred, (err) => {
+        byokTransportErr = err;
+      });
+      providerKind = cred.provider;
+      maxOutputTokens =
+        input.maxTokens !== undefined
+          ? Math.min(input.maxTokens, limits.outputTokens)
+          : limits.outputTokens;
+      providerOptions =
+        cred.provider === "openai" && input.sessionAffinity
+          ? { openai: { promptCacheKey: input.sessionAffinity } }
+          : undefined;
+    } else {
+      const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
+      languageModel = modelFor(env, model, input.sessionAffinity);
+      providerKind = isModel(model) ? models[model].provider : "native";
+      providerOptions = {
+        "workers-ai": { reasoning_effort: input.reasoningEffort ?? "high" },
+        ...(input.sessionAffinity
+          ? { openai: { promptCacheKey: input.sessionAffinity } }
+          : {}),
+      };
     }
-    // Decrypt strictly inside the transport right before calling the provider.
-    const cred = await loadByokCredentialForRoute(env, byok, input.userId);
-    const limits = byokModelLimits(byok);
-    languageModel = byokModelFor(env, cred, (err) => {
-      byokTransportErr = err;
-    });
-    providerKind = cred.provider;
-    maxOutputTokens =
-      input.maxTokens !== undefined
-        ? Math.min(input.maxTokens, limits.outputTokens)
-        : limits.outputTokens;
-    providerOptions =
-      cred.provider === "openai" && input.sessionAffinity
-        ? { openai: { promptCacheKey: input.sessionAffinity } }
-        : undefined;
-  } else {
-    const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
-    languageModel = modelFor(env, model, input.sessionAffinity);
-    providerKind = isModel(model) ? models[model].provider : "native";
-    providerOptions = {
-      "workers-ai": { reasoning_effort: input.reasoningEffort ?? "high" },
-      ...(input.sessionAffinity
-        ? { openai: { promptCacheKey: input.sessionAffinity } }
+
+    const run = () =>
+      generateText({
+        model: languageModel,
+        instructions,
+        messages: history.map(message),
+        tools,
+        maxRetries: 0,
+        ...(bounded ? { abortSignal: bounded.signal } : {}),
+        ...(providerOptions ? { providerOptions } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        repairToolCall: async ({ toolCall }) => {
+          const repaired = repairInput(toolCall.input);
+          return repaired ? { ...toolCall, input: repaired } : null;
+        },
+      });
+    const result = await raceWithSignal(run(), bounded?.signal);
+    if (byokTransportErr) throw byokTransportErr;
+    const toolCalls = result.toolCalls.flatMap((c) =>
+      c.invalid ||
+      !Object.hasOwn(tools, c.toolName) ||
+      !c.input ||
+      typeof c.input !== "object" ||
+      Array.isArray(c.input)
+        ? []
+        : [
+            {
+              id: c.toolCallId,
+              name: c.toolName,
+              arguments: c.input as Record<string, unknown>,
+            },
+          ],
+    );
+    const { inputTokens, outputTokens, inputTokenDetails } = result.totalUsage;
+    const usage = {
+      inputTokens,
+      outputTokens,
+      cachedInputTokens: reportedCacheReads(
+        providerKind,
+        inputTokenDetails.cacheReadTokens,
+        result.usage.raw,
+      ),
+    };
+    return {
+      content: result.text,
+      finishReason: result.finishReason,
+      usage: extractTokenUsage(usage),
+      ...cacheEvidence(usage),
+      toolCalls,
+      ...(toolCalls.length !== result.toolCalls.length
+        ? { rejectedToolCall: true as const }
         : {}),
     };
-  }
-
-  const run = () =>
-    generateText({
-      model: languageModel,
-      instructions,
-      messages: history.map(message),
-      tools,
-      maxRetries: 0,
-      ...(providerOptions ? { providerOptions } : {}),
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-      repairToolCall: async ({ toolCall }) => {
-        const repaired = repairInput(toolCall.input);
-        return repaired ? { ...toolCall, input: repaired } : null;
-      },
-    });
-  let result: Awaited<ReturnType<typeof run>>;
-  try {
-    result = await run();
   } catch (err) {
+    if (bounded?.signal.aborted) {
+      if (bounded.signal.reason instanceof TurnCancelledError) {
+        throw bounded.signal.reason;
+      }
+      if (bounded.signal.reason instanceof TurnTimeoutError) {
+        if (byok) throw new ByokTransportError("timeout");
+        throw bounded.signal.reason;
+      }
+    }
     if (byokTransportErr) throw byokTransportErr;
     if (!byok) throw err;
     const mapped = unwrapByokError(err);
@@ -252,41 +312,7 @@ export async function generateStep(
       errorName: err instanceof Error ? err.name : "unknown",
     });
     throw new ByokTransportError("provider_error");
+  } finally {
+    bounded?.cleanup();
   }
-  if (byokTransportErr) throw byokTransportErr;
-  const toolCalls = result.toolCalls.flatMap((c) =>
-    c.invalid ||
-    !Object.hasOwn(tools, c.toolName) ||
-    !c.input ||
-    typeof c.input !== "object" ||
-    Array.isArray(c.input)
-      ? []
-      : [
-          {
-            id: c.toolCallId,
-            name: c.toolName,
-            arguments: c.input as Record<string, unknown>,
-          },
-        ],
-  );
-  const { inputTokens, outputTokens, inputTokenDetails } = result.totalUsage;
-  const usage = {
-    inputTokens,
-    outputTokens,
-    cachedInputTokens: reportedCacheReads(
-      providerKind,
-      inputTokenDetails.cacheReadTokens,
-      result.usage.raw,
-    ),
-  };
-  return {
-    content: result.text,
-    finishReason: result.finishReason,
-    usage: extractTokenUsage(usage),
-    ...cacheEvidence(usage),
-    toolCalls,
-    ...(toolCalls.length !== result.toolCalls.length
-      ? { rejectedToolCall: true as const }
-      : {}),
-  };
 }

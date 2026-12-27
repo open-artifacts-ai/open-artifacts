@@ -7,6 +7,7 @@ import {
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
+import { createStepSignal, isTurnAbortError, raceWithSignal } from "./abort.js";
 import type { ByokErrorKind } from "./byok-endpoint.js";
 
 export type AiRole = "system" | "user" | "assistant" | "tool";
@@ -76,6 +77,10 @@ export type WorkersAiChatInput = {
   byok?: ByokRouteMeta;
   /** Invoking user ID for live membership recheck immediately before a BYOK step. */
   userId?: string;
+  /** Per-call wall-clock timeout in ms (serializable across DO RPC, #6029). */
+  timeoutMs?: number;
+  /** Optional library run ID so an in-flight DO step can be aborted on Stop (#6029). */
+  runId?: string;
 };
 
 export type WorkersAiChatResult = {
@@ -272,6 +277,7 @@ export function parseWorkersAiResponse(raw: unknown): WorkersAiChatResult {
 export async function invokeWorkersAiChat(
   env: Env,
   input: WorkersAiChatInput,
+  signal?: AbortSignal,
 ): Promise<WorkersAiChatResult> {
   const ai = env.AI as unknown as WorkersAiRunner | undefined;
   if (!ai || typeof ai.run !== "function") {
@@ -316,17 +322,25 @@ export async function invokeWorkersAiChat(
             : {}),
         }
       : undefined;
+  const bounded =
+    signal || input.timeoutMs !== undefined
+      ? createStepSignal(signal, input.timeoutMs)
+      : null;
   let raw: unknown;
   try {
-    raw = options
-      ? await ai.run(model, payload, options)
-      : await ai.run(model, payload);
+    const call = options
+      ? ai.run(model, payload, options)
+      : ai.run(model, payload);
+    raw = await raceWithSignal(call, bounded?.signal);
   } catch (err) {
+    if (isTurnAbortError(err)) throw err;
     logError("hosted_ai_run_failed", err, { model });
     throw new ApiError(
       "ai_unavailable",
       "Hosted AI is temporarily unavailable. Please try again.",
     );
+  } finally {
+    bounded?.cleanup();
   }
   return parseWorkersAiResponse(raw);
 }
