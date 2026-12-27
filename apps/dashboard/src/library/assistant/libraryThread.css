@@ -425,6 +425,11 @@
   color: var(--oa-text-2);
 }
 /* Scoped strictly to Library composer so artifact comment AttachButton has zero visual drift. */
+/* Match .oa-lib-compose footer .oa-lib-btn (28px) so resting panel height stays 702px (#6003). */
+.oa-lib-compose [data-attach-picture] {
+  width: 28px;
+  height: 28px;
+}
 .oa-lib-compose [data-attach-picture]:hover:not(:disabled) {
   border-color: var(--oa-border-strong);
   background: var(--oa-surface-2);
