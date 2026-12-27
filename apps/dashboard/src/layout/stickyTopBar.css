@@ -65,8 +65,10 @@
   font-size: var(--oa-text-sm);
   color: var(--muted-foreground);
 }
+/* Yield breadcrumb space before squeezing desktop filter chips. */
 .oa-sticky-path:has(+ .oa-sticky-chips) {
-  flex: 0 1 auto;
+  flex: 0 10 auto;
+  min-width: 72px;
 }
 .oa-sticky-path > span {
   display: inline-flex;
@@ -131,19 +133,30 @@
   gap: 8px;
   flex: none;
 }
+.oa-sticky-content .oa-sticky-btn-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .oa-sticky-content .oa-sticky-before-search + .oa-sticky-search-btn {
   margin-left: 0;
 }
 
-/* Inline filter chips on desktop scrolled Library/Folders (1PGhwMPwMxXAaP1u v2). */
+/* Inline filter chips on desktop scrolled Library/Folders (1PGhwMPwMxXAaP1u v2).
+   Scrolls horizontally when crowded so every remove button stays reachable. */
 .oa-sticky-chips {
   display: flex;
   align-items: center;
   gap: 6px;
   margin-left: 6px;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  scrollbar-width: none;
   flex: 0 1 auto;
+}
+.oa-sticky-chips::-webkit-scrollbar {
+  display: none;
 }
 .oa-bar-chip {
   height: 24px;
@@ -330,7 +343,7 @@
   right: -5px;
 }
 
-/* 30px faces, 44px touch targets (zero visible height inflation, #5589). */
+/* 30px faces, >= 44px touch targets (zero visible height inflation, #5589). */
 @media (pointer: coarse), (max-width: 600px) {
   .oa-sticky-content .libv2-btn:not(.libv2-seg-btn)::after,
   .oa-sticky-selection .libv2-btn::after {
@@ -338,11 +351,19 @@
     position: absolute;
     inset: -7px -4px;
   }
-  .oa-bar-chip-rm::after,
+  .oa-mob-chip-strip {
+    gap: 14px;
+    padding: 10px 12px;
+  }
+  .oa-bar-chip-rm::after {
+    content: "";
+    position: absolute;
+    inset: -14.5px -15px;
+  }
   .oa-clear-link::after {
     content: "";
     position: absolute;
-    inset: -6px -4px;
+    inset: -14px -4px;
   }
 }
 

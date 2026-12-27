@@ -456,8 +456,9 @@ export function Trash() {
                   className={`libv2-btn${spaceId ? " libv2-btn-accent-soft" : ""}`}
                   data-sticky-trash-folder=""
                   aria-label={spaceId ? activeLabel : "All folders"}
+                  title={spaceId ? activeLabel : undefined}
                 >
-                  <span>{activeLabel}</span>
+                  <span className="oa-sticky-btn-label">{activeLabel}</span>
                   <span aria-hidden="true" className="text-[10px] opacity-75">
                     ▾
                   </span>

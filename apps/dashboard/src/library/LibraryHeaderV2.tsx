@@ -20,7 +20,7 @@ import {
   TabsTrigger,
 } from "@oa/ui/shadcn";
 import { FolderCheck } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
 import { PendingBadge } from "../sharing/Shared";
@@ -344,6 +344,15 @@ export function getActiveLibraryChips(
   return activeChips;
 }
 
+function focusStickyFilterTrigger() {
+  const trigger =
+    document.querySelector<HTMLButtonElement>(
+      '[data-sticky="bar"] .oa-sticky-slot [data-library-filter-trigger]',
+    ) ??
+    document.querySelector<HTMLButtonElement>("[data-library-filter-trigger]");
+  trigger?.focus({ preventScroll: true });
+}
+
 /**
  * #4812 Slice 2 (DoR 1PGhwMPwMxXAaP1u v2, Leo's pick `approve_strip`):
  * Active filter chips while scrolled: inline chips on desktop (`strip=false`),
@@ -358,15 +367,62 @@ export function StickyFilterChips({
   strip?: boolean;
   onClearAll?: () => void;
 }) {
+  const hostRef = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<
+    | { kind: "chip"; key: ActiveChip["key"]; fromKey: string }
+    | { kind: "filter"; fromKey: string }
+    | null
+  >(null);
+  const chipsKey = chips.map((c) => c.key).join(",");
+
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (!target || target.fromKey === chipsKey) return;
+    pendingFocus.current = null;
+    if (target.kind === "chip") {
+      const nextBtn = hostRef.current?.querySelector<HTMLButtonElement>(
+        `[data-sticky-chip="${target.key}"] .oa-bar-chip-rm`,
+      );
+      if (nextBtn) {
+        nextBtn.focus({ preventScroll: true });
+        return;
+      }
+    }
+    focusStickyFilterTrigger();
+  }, [chipsKey]);
+
+  useEffect(
+    () => () => {
+      if (!pendingFocus.current) return;
+      pendingFocus.current = null;
+      focusStickyFilterTrigger();
+    },
+    [],
+  );
+
   if (chips.length === 0) return null;
-  const items = chips.map((chip) => (
+  const handleRemove = (index: number, chip: ActiveChip) => {
+    const remaining = chips.filter((_, idx) => idx !== index);
+    if (remaining.length > 0) {
+      const nextChip = remaining[Math.min(index, remaining.length - 1)];
+      pendingFocus.current = {
+        kind: "chip",
+        key: nextChip.key,
+        fromKey: chipsKey,
+      };
+    } else {
+      pendingFocus.current = { kind: "filter", fromKey: chipsKey };
+    }
+    chip.remove();
+  };
+  const items = chips.map((chip, idx) => (
     <span key={chip.key} className="oa-bar-chip" data-sticky-chip={chip.key}>
       <span className="oa-bar-chip-lbl">{chip.label}</span>
       <button
         type="button"
         className="oa-bar-chip-rm"
         aria-label={`Remove ${chip.label}`}
-        onClick={chip.remove}
+        onClick={() => handleRemove(idx, chip)}
       >
         ×
       </button>
@@ -375,6 +431,7 @@ export function StickyFilterChips({
   if (strip) {
     return (
       <section
+        ref={hostRef}
         className="oa-mob-chip-strip"
         aria-label="Active filters"
         data-sticky-chips="strip"
@@ -385,7 +442,10 @@ export function StickyFilterChips({
             type="button"
             className="oa-clear-link"
             data-sticky-clear-chips=""
-            onClick={onClearAll}
+            onClick={() => {
+              pendingFocus.current = { kind: "filter", fromKey: chipsKey };
+              onClearAll();
+            }}
           >
             Clear
           </button>
@@ -395,6 +455,7 @@ export function StickyFilterChips({
   }
   return (
     <section
+      ref={hostRef}
       className="oa-sticky-chips"
       aria-label="Active filters"
       data-sticky-chips="inline"

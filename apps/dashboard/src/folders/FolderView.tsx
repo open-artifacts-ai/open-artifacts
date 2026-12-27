@@ -582,6 +582,8 @@ export function FolderView({ folderId }: { folderId: string }) {
       href: `/f/${encodeURIComponent(c.id)}`,
     })),
   ];
+  const activeFilterChips = getActiveLibraryChips(toolbar);
+  const chipsKey = activeFilterChips.map((c) => c.key).join(",");
   const barTitle = (compact: boolean) =>
     compact ? (
       <span className="oa-sticky-title" title={folder.name}>
@@ -590,6 +592,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     ) : (
       <StickyFolderPath
         path={path}
+        layoutKey={chipsKey}
         link={(c, label, name) => (
           <BreadcrumbDropLink
             href={c.href}
@@ -957,14 +960,12 @@ export function FolderView({ folderId }: { folderId: string }) {
       <StickyTopBar
         title={barTitle}
         inline={(compact) =>
-          !compact ? (
-            <StickyFilterChips chips={getActiveLibraryChips(toolbar)} />
-          ) : null
+          !compact ? <StickyFilterChips chips={activeFilterChips} /> : null
         }
         subbar={(compact) =>
           compact ? (
             <StickyFilterChips
-              chips={getActiveLibraryChips(toolbar)}
+              chips={activeFilterChips}
               strip
               onClearAll={clearAllFilters}
             />

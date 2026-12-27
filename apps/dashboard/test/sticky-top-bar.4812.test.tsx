@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import { getResponse, HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installHarness, mount, server } from "./harness";
+import { arts, installHarness, lastClient, mount, server } from "./harness";
 
 installHarness();
 
@@ -718,6 +718,84 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     ).toHaveTextContent("62%");
   });
 
+  it("moves focus to the next surviving chip and then the Filter trigger when removing chips or clicking Clear", async () => {
+    viewport(1280);
+    setup({ hosted });
+    mount("/?format=markdown&audience=only_me");
+    await screen.findByRole("heading", { name: "Library" });
+    scrollTo(400);
+    const firstRm = inBar().getByRole("button", {
+      name: "Remove Format: Markdown",
+    });
+    firstRm.focus();
+    expect(document.activeElement).toBe(firstRm);
+    fireEvent.click(firstRm);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        inBar().getByRole("button", { name: "Remove Visibility: Only me" }),
+      ),
+    );
+    const secondRm = inBar().getByRole("button", {
+      name: "Remove Visibility: Only me",
+    });
+    fireEvent.click(secondRm);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        inBar().getByRole("button", { name: /Filter/ }),
+      ),
+    );
+
+    cleanup();
+    viewport(390);
+    mount("/?format=markdown&audience=only_me");
+    await screen.findByRole("heading", { name: "Library" });
+    scrollTo(400);
+    const clearBtn = inSubbar().getByRole("button", { name: "Clear" });
+    clearBtn.focus();
+    fireEvent.click(clearBtn);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        inBar().getByRole("button", { name: /Filter/ }),
+      ),
+    );
+  });
+
+  it("drops the parent crumb when inline filter chips crowd a deep folder at 1280px and 1101px", async () => {
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.classList.contains("oa-sticky-chips")) {
+          return document
+            .querySelector(".oa-sticky-path")
+            ?.textContent?.includes("Q4")
+            ? 280
+            : 200;
+        }
+        return 100;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("oa-sticky-chips") ? 200 : 100;
+      },
+    );
+    for (const width of [1280, 1101]) {
+      viewport(width);
+      setup({ hosted });
+      mount(`/f/${FOLDER}?format=markdown&audience=only_me`);
+      await folderReady();
+      scrollTo(400);
+      const nav = inBar().getByRole("navigation", { name: "Folder path" });
+      expect(nav).toHaveTextContent(/^…Customer research$/);
+      expect(
+        inBar().getByRole("button", { name: "Remove Format: Markdown" }),
+      ).toBeInTheDocument();
+      expect(
+        inBar().getByRole("button", { name: "Remove Visibility: Only me" }),
+      ).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
   it("enables sticky morphing bar cleanly inside the desktop app with no duplicate navigation", async () => {
     (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
     viewport(1280);
@@ -730,6 +808,102 @@ describe.each([false, true])("flag on · hosted=%s", (hosted) => {
     expect(inBar().queryByRole("button", { name: "Back" })).toBeNull();
     expect(inBar().queryByRole("button", { name: "Forward" })).toBeNull();
   });
+});
+
+it("keeps Archived space switcher reachable when an empty shared space is selected and resets cleanly on live flag-off", async () => {
+  viewport(1280);
+  let flagOn = true;
+  const base = createHandlers({
+    hosted: true,
+    seedFolders: true,
+    flags: { "dashboard.sticky_top_bar": true },
+  });
+  const archivedItem = {
+    ...arts[0],
+    id: "ArtArchived00001",
+    title: "Archived Q3 notes",
+    archivedAt: "2026-12-20T00:00:00.000Z",
+  };
+  server.use(
+    http.get(`*${R.me}`, async ({ request }) => {
+      const res = await getResponse(base, request);
+      if (!res) return undefined;
+      const body = (await res.json()) as {
+        flags?: Record<string, boolean>;
+        [k: string]: unknown;
+      };
+      return HttpResponse.json({
+        ...body,
+        flags: { ...body.flags, "dashboard.sticky_top_bar": flagOn },
+      });
+    }),
+    http.get(`*${R.artifacts}`, ({ request }) => {
+      const url = new URL(request.url);
+      if (url.searchParams.get("archived") !== "true") return undefined;
+      if (url.searchParams.get("spaceId")) {
+        return HttpResponse.json({ items: [], nextCursor: null });
+      }
+      return HttpResponse.json({ items: [archivedItem], nextCursor: null });
+    }),
+    ...base,
+  );
+
+  mount("/archived");
+  await screen.findByText("Archived Q3 notes");
+  const topSpaceBar = document.querySelector<HTMLElement>(
+    "[data-archived-space-bar]",
+  );
+  expect(topSpaceBar).not.toBeNull();
+
+  // Select an empty shared space via the top-level picker -> empty state
+  // renders and the page cannot scroll, yet the space picker remains visible.
+  const trigger = within(topSpaceBar as HTMLElement).getByRole("combobox", {
+    name: "Space",
+  });
+  fireEvent.click(trigger);
+  const options = await screen.findAllByRole("option");
+  const sharedOption = options.find(
+    (o) =>
+      o.textContent &&
+      o.textContent !== "All spaces" &&
+      o.textContent !== "Personal",
+  );
+  expect(sharedOption).toBeDefined();
+  fireEvent.click(sharedOption as HTMLElement);
+  await screen.findByText("No archived artifacts.");
+  expect(document.querySelector("[data-archived-space-bar]")).not.toBeNull();
+
+  // Switching back to "All spaces" recovers the archived list.
+  fireEvent.click(
+    within(
+      document.querySelector("[data-archived-space-bar]") as HTMLElement,
+    ).getByRole("combobox", { name: "Space" }),
+  );
+  fireEvent.click(await screen.findByRole("option", { name: "All spaces" }));
+  await screen.findByText("Archived Q3 notes");
+
+  // Re-select the empty shared space, then flip dashboard.sticky_top_bar OFF live:
+  // the space filter must reset cleanly so the user is never trapped in an empty view.
+  fireEvent.click(
+    within(
+      document.querySelector("[data-archived-space-bar]") as HTMLElement,
+    ).getByRole("combobox", { name: "Space" }),
+  );
+  const sharedAgain = (await screen.findAllByRole("option")).find(
+    (o) =>
+      o.textContent &&
+      o.textContent !== "All spaces" &&
+      o.textContent !== "Personal",
+  );
+  fireEvent.click(sharedAgain as HTMLElement);
+  await screen.findByText("No archived artifacts.");
+
+  flagOn = false;
+  await act(async () => {
+    await lastClient.invalidateQueries();
+  });
+  await screen.findByText("Archived Q3 notes");
+  expect(document.querySelector("[data-archived-space-bar]")).toBeNull();
 });
 
 it("keeps today's header on settings routes that do not opt in", async () => {

@@ -26,15 +26,18 @@ function cut(path: PathCrumb[], tight: boolean) {
 export function StickyFolderPath({
   path,
   link,
+  layoutKey,
 }: {
   path: PathCrumb[];
   /** Draws an ancestor; `name` is set when `label` is cut to "…". */
   link: (c: PathCrumb, label: string, name?: string) => ReactNode;
+  /** Re-measures truncation when sibling content (such as filter chips) changes. */
+  layoutKey?: string | number;
 }) {
   const nav = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(0);
-  // Decided for one width and path; a change of either tries the parent again.
-  const fit = `${width}|${path.map((c) => c.name).join("/")}`;
+  // Decided for one width, sibling layout and path; a change tries the parent again.
+  const fit = `${width}|${layoutKey ?? ""}|${path.map((c) => c.name).join("/")}`;
   const [tightFor, setTightFor] = useState<string | null>(null);
   const tight = tightFor === fit;
 
@@ -51,7 +54,15 @@ export function StickyFolderPath({
 
   useLayoutEffect(() => {
     const current = nav.current?.querySelector<HTMLElement>("[aria-current]");
-    if (!tight && current && current.scrollWidth > current.clientWidth)
+    const next = nav.current?.nextElementSibling as HTMLElement | null;
+    const chipsClipped = Boolean(
+      next?.classList.contains("oa-sticky-chips") &&
+        next.scrollWidth > next.clientWidth,
+    );
+    if (
+      !tight &&
+      ((current && current.scrollWidth > current.clientWidth) || chipsClipped)
+    )
       setTightFor(fit);
   }, [tight, fit]);
 
