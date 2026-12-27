@@ -363,7 +363,12 @@
   .oa-clear-link::after {
     content: "";
     position: absolute;
-    inset: -14px -4px;
+    left: -4px;
+    right: -4px;
+    top: 50%;
+    height: 44px;
+    min-width: 44px;
+    transform: translateY(-50%);
   }
 }
 

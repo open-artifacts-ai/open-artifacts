@@ -239,6 +239,28 @@ export function stickyTopBarSpec() {
           await expect(filters).toBeHidden();
 
           // Slice 2: active filter chips while scrolled (desktop inline vs mobile strip).
+          const readActiveFocus = () =>
+            page.evaluate(() => {
+              const el = document.activeElement as HTMLElement | null;
+              if (!el)
+                return {
+                  tag: "NONE",
+                  label: "",
+                  visible: false,
+                  isFilter: false,
+                  isChipRm: false,
+                };
+              const r = el.getBoundingClientRect();
+              return {
+                tag: el.tagName,
+                label:
+                  el.getAttribute("aria-label") ?? el.textContent?.trim() ?? "",
+                visible:
+                  r.width > 0 && r.height > 0 && el.offsetParent !== null,
+                isFilter: el.hasAttribute("data-library-filter-trigger"),
+                isChipRm: el.classList.contains("oa-bar-chip-rm"),
+              };
+            });
           await page.goto("/?format=markdown&audience=only_me");
           await expect(cards.first()).toBeVisible();
           await scrollTo(page, 900);
@@ -254,20 +276,50 @@ export function stickyTopBarSpec() {
               (hBox?.y ?? 0) + (hBox?.height ?? 0) - 1,
             );
             await shot("library-chips-scrolled");
-            // Mobile touch-target check: chip remove ::after must reach >= 44×44px.
-            const rmTarget = await strip
-              .getByRole("button", { name: "Remove Format: Markdown" })
-              .evaluate((el) => {
+            // Mobile touch-target check: BOTH chip remove and Clear ::after must reach >= 44×44px.
+            for (const btn of [
+              strip.getByRole("button", { name: "Remove Format: Markdown" }),
+              strip.getByRole("button", { name: "Clear" }),
+            ]) {
+              const target = await btn.evaluate((el) => {
                 const s = getComputedStyle(el, "::after");
                 return {
                   w: Number.parseFloat(s.width),
                   h: Number.parseFloat(s.height),
                 };
               });
-            expect(rmTarget.w).toBeGreaterThanOrEqual(44);
-            expect(rmTarget.h).toBeGreaterThanOrEqual(44);
-            await strip.getByRole("button", { name: "Clear" }).click();
+              expect(target.w).toBeGreaterThanOrEqual(44);
+              expect(target.h).toBeGreaterThanOrEqual(44);
+            }
+            // Keyboard Enter on 1st chip remove -> never drops focus to BODY.
+            const firstRm = strip.getByRole("button", {
+              name: "Remove Format: Markdown",
+            });
+            await firstRm.focus();
+            await page.keyboard.press("Enter");
+            await expect(page).not.toHaveURL(/format=markdown/);
+            await expect(page).toHaveURL(/audience=only_me/);
+            await expect(cards.first()).toBeVisible();
+            await expect
+              .poll(async () => {
+                const f = await readActiveFocus();
+                return f.visible && (f.isChipRm || f.isFilter);
+              })
+              .toBe(true);
+            await scrollTo(page, 900);
+            await expect(strip.getByText("Visibility: Only me")).toBeVisible();
+            // Keyboard Enter on Clear -> focuses a visible Filter trigger (never BODY).
+            const clearBtn = strip.getByRole("button", { name: "Clear" });
+            await clearBtn.focus();
+            await page.keyboard.press("Enter");
             await expect(strip).toHaveCount(0);
+            await expect(cards.first()).toBeVisible();
+            await expect
+              .poll(async () => {
+                const f = await readActiveFocus();
+                return f.visible && f.isFilter;
+              })
+              .toBe(true);
           } else {
             const inline = bar(page).locator('[data-sticky-chips="inline"]');
             await expect(inline).toBeVisible();
@@ -277,15 +329,38 @@ export function stickyTopBarSpec() {
               subbar(page).locator('[data-sticky-chips="strip"]'),
             ).toHaveCount(0);
             await shot("library-chips-scrolled");
-            await inline
-              .getByRole("button", { name: "Remove Format: Markdown" })
-              .click();
+            // Keyboard Enter on 1st chip remove -> focuses surviving chip or visible Filter trigger (never BODY).
+            const firstRm = inline.getByRole("button", {
+              name: "Remove Format: Markdown",
+            });
+            await firstRm.focus();
+            await page.keyboard.press("Enter");
             await expect(page).not.toHaveURL(/format=markdown/);
             await expect(page).toHaveURL(/audience=only_me/);
             await expect(cards.first()).toBeVisible();
+            await expect
+              .poll(async () => {
+                const f = await readActiveFocus();
+                return f.visible && (f.isChipRm || f.isFilter);
+              })
+              .toBe(true);
             await scrollTo(page, 900);
             await expect(inline.getByText("Format: Markdown")).toHaveCount(0);
             await expect(inline.getByText("Visibility: Only me")).toBeVisible();
+            // Keyboard Enter on last chip remove -> focuses visible Filter trigger (never BODY).
+            const lastRm = inline.getByRole("button", {
+              name: "Remove Visibility: Only me",
+            });
+            await lastRm.focus();
+            await page.keyboard.press("Enter");
+            await expect(page).not.toHaveURL(/audience=only_me/);
+            await expect(cards.first()).toBeVisible();
+            await expect
+              .poll(async () => {
+                const f = await readActiveFocus();
+                return f.visible && f.isFilter;
+              })
+              .toBe(true);
           }
 
           await page.goto("/");
@@ -500,6 +575,9 @@ export function stickyTopBarSpec() {
           await page.goto("/memory");
           await expect(
             page.getByRole("heading", { name: "Memory" }),
+          ).toBeVisible();
+          await expect(
+            page.getByText("Workspace rule 1", { exact: true }),
           ).toBeVisible();
           await expect(header(page)).toHaveAttribute("data-sticky", "top");
           await shot("memory-top");

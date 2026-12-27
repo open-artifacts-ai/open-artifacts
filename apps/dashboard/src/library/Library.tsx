@@ -79,6 +79,7 @@ import {
   LibraryToolbarV2,
   type LibraryToolbarV2Props,
   StickyFilterChips,
+  useStickyChipFocus,
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
@@ -859,6 +860,9 @@ export function Library({ scope }: { scope: Scope }) {
     ? space.name
     : (spaceName ?? (guest ? GUEST.home : "Library"));
   const activeFilterChips = getActiveLibraryChips(toolbar);
+  const scheduleChipFocus = useStickyChipFocus(
+    activeFilterChips.map((c) => c.key).join(","),
+  );
 
   return (
     <section className={PAGE}>
@@ -963,7 +967,12 @@ export function Library({ scope }: { scope: Scope }) {
             </span>
           )}
           inline={(compact) =>
-            !compact ? <StickyFilterChips chips={activeFilterChips} /> : null
+            !compact ? (
+              <StickyFilterChips
+                chips={activeFilterChips}
+                onFocusRestore={scheduleChipFocus}
+              />
+            ) : null
           }
           subbar={(compact) =>
             compact ? (
@@ -971,6 +980,7 @@ export function Library({ scope }: { scope: Scope }) {
                 chips={activeFilterChips}
                 strip
                 onClearAll={clearAllFilters}
+                onFocusRestore={scheduleChipFocus}
               />
             ) : null
           }

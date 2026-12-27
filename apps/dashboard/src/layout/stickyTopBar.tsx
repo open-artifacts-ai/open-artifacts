@@ -43,6 +43,7 @@ type Ctx = {
   slot: HTMLElement | null;
   selectionSlot: HTMLElement | null;
   subbarSlot: HTMLElement | null;
+  mode: StickyMode;
   /** A page on screen has opted in. */
   hasPage: boolean;
   setPage: (on: boolean) => void;
@@ -52,6 +53,10 @@ type Ctx = {
 };
 
 const StickyContext = createContext<Ctx | null>(null);
+
+export function useStickyMode(): StickyMode {
+  return useContext(StickyContext)?.mode ?? "top";
+}
 
 const canAnimate = (el: Element) =>
   typeof el.animate === "function" &&
@@ -206,13 +211,14 @@ export function useStickyTopBarShell(headerRef: RefObject<HTMLElement | null>) {
       slot,
       selectionSlot,
       subbarSlot,
+      mode,
       hasPage,
       setPage,
       setScrolled,
       setSelecting,
       openSearch,
     }),
-    [slot, selectionSlot, subbarSlot, hasPage, setScrolled, openSearch],
+    [slot, selectionSlot, subbarSlot, mode, hasPage, setScrolled, openSearch],
   );
 
   const searchProps = {

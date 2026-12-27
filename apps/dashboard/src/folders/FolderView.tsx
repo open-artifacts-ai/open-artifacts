@@ -56,6 +56,7 @@ import {
   LibraryToolbarV2,
   type LibraryToolbarV2Props,
   StickyFilterChips,
+  useStickyChipFocus,
 } from "../library/LibraryHeaderV2";
 import { LibraryItems } from "../library/LibraryItems";
 import {
@@ -238,6 +239,15 @@ export function FolderView({ folderId }: { folderId: string }) {
   const asks: AsksParam | undefined = canFilterAsks
     ? readAsksParam({ asks: s.asks })
     : undefined;
+  const focusChipsKey = [
+    format ? "format" : "",
+    audience ? "audience" : "",
+    agent ? "agent" : "",
+    asks ? "asks" : "",
+  ]
+    .filter(Boolean)
+    .join(",");
+  const scheduleChipFocus = useStickyChipFocus(focusChipsKey);
 
   const childrenQ = useFolderChildren(folderId, {
     enabled: folderQ.isSuccess,
@@ -960,7 +970,12 @@ export function FolderView({ folderId }: { folderId: string }) {
       <StickyTopBar
         title={barTitle}
         inline={(compact) =>
-          !compact ? <StickyFilterChips chips={activeFilterChips} /> : null
+          !compact ? (
+            <StickyFilterChips
+              chips={activeFilterChips}
+              onFocusRestore={scheduleChipFocus}
+            />
+          ) : null
         }
         subbar={(compact) =>
           compact ? (
@@ -968,6 +983,7 @@ export function FolderView({ folderId }: { folderId: string }) {
               chips={activeFilterChips}
               strip
               onClearAll={clearAllFilters}
+              onFocusRestore={scheduleChipFocus}
             />
           ) : null
         }
