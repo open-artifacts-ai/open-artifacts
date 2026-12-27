@@ -357,6 +357,14 @@
     position: absolute;
     inset: -13px;
   }
+  .oa-lib-compose [data-attach-picture] {
+    position: relative;
+  }
+  .oa-lib-compose [data-attach-picture]::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
 }
 .oa-lib-thread .oa-lib-compose textarea {
   height: 44px;
