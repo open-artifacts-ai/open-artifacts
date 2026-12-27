@@ -581,5 +581,37 @@ describe("the transport: the LoginGate", () => {
         });
       },
     );
+
+    // Throwing OPTOUT getter or throwing .fetch getter fails closed to null without escaping withBrokerProps.
+    const throwingProp: Record<string, unknown> = {};
+    Object.defineProperty(throwingProp, "OPTOUT", {
+      enumerable: true,
+      get() {
+        throw new Error("getter exploded");
+      },
+    });
+    await withBrokerProps({ props: throwingProp }, async () => {
+      expect(optoutGate()).toBeNull();
+      await expect(gateOptoutPlatform.check(e, H1)).rejects.toMatchObject({
+        why: "no_gate",
+      });
+    });
+
+    const throwingFetchGate: Record<string, unknown> = {};
+    Object.defineProperty(throwingFetchGate, "fetch", {
+      enumerable: true,
+      get() {
+        throw new Error("fetch getter exploded");
+      },
+    });
+    await withBrokerProps(
+      { props: { OPTOUT: throwingFetchGate } },
+      async () => {
+        expect(optoutGate()).toBeNull();
+        await expect(gateOptoutPlatform.check(e, H1)).rejects.toMatchObject({
+          why: "no_gate",
+        });
+      },
+    );
   });
 });

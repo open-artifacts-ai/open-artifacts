@@ -68,10 +68,26 @@ type Gates = Partial<
 
 const invocation = new AsyncLocalStorage<Gates>();
 
-const isGate = (v: unknown): v is BrokerGate =>
-  !!v &&
-  (typeof v === "object" || typeof v === "function") &&
-  typeof (v as { fetch?: unknown }).fetch === "function";
+const isGate = (v: unknown): v is BrokerGate => {
+  if (!v || (typeof v !== "object" && typeof v !== "function")) return false;
+  try {
+    return typeof (v as { fetch?: unknown }).fetch === "function";
+  } catch {
+    return false;
+  }
+};
+
+function safeGate(
+  props: Record<string, unknown>,
+  key: string,
+): BrokerGate | null {
+  try {
+    const raw = props[key];
+    return isGate(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 function gatesOf(ctx: { props?: unknown } | null | undefined): Gates {
   let props: unknown;
@@ -90,8 +106,8 @@ function gatesOf(ctx: { props?: unknown } | null | undefined): Gates {
   if (isGate(b)) out.billing = b;
   const l = (props as Record<string, unknown>)[LOGIN_PROPS];
   if (isGate(l)) out.login = l;
-  const o = (props as Record<string, unknown>)[OPTOUT_PROPS];
-  if (isGate(o)) out.optout = o;
+  const o = safeGate(props as Record<string, unknown>, OPTOUT_PROPS);
+  if (o) out.optout = o;
   const sharing = (props as Record<string, unknown>).SHARING;
   if (isGate(sharing)) {
     out.sharing = sharing;
