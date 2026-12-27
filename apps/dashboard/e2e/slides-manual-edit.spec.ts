@@ -567,6 +567,7 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
 
   test("flag ON at 1280px: mode pill, filmstrip, notes drawer, clean Reading Mode with zero blank gap and zero overflow", async ({
     page,
+    context,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await wireSlidesMock(page, { manualEdit: true, theme: "light" });
@@ -646,30 +647,50 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     );
     expect(overflow1280).toBeLessThanOrEqual(0);
 
-    // Enter Reading Mode as commenter (which exposes Read slide text alongside edit dock):
-    // hide edit dock & filmstrip, and verify NO blank gap above slide text!
-    await wireSlidesMock(page, {
-      manualEdit: true,
-      theme: "light",
-      access: "commenter",
-    });
-    await page.goto(`/a/${DECK_ID}`);
-    await page.getByRole("button", { name: "Read slide text" }).click();
-    const reader = page.locator("section.oa-slide-reader");
-    await expect(reader).toBeVisible();
-    await expect(page.locator("[data-slides-floating-bar]")).toHaveCount(0);
-    await expect(page.locator("[data-slides-filmstrip]")).toHaveCount(0);
+    // Enter Reading Mode on an isolated commenter page (which exposes Read slide
+    // text alongside the filmstrip & bottom dock): assert both controls exist
+    // first, then confirm they hide in Reading Mode with NO blank gap above text.
+    const commenterPage = await context.newPage();
+    try {
+      await commenterPage.setViewportSize({ width: 1280, height: 800 });
+      await wireSlidesMock(commenterPage, {
+        manualEdit: true,
+        theme: "light",
+        access: "commenter",
+      });
+      await commenterPage.goto(`/a/${DECK_ID}`);
+      await expect(
+        commenterPage.locator("[data-slides-filmstrip]"),
+      ).toBeVisible();
+      await expect(
+        commenterPage.locator("[data-slides-floating-bar]"),
+      ).toBeVisible();
 
-    const stageCol = page.locator(".oa-slides-stage-col");
-    await expect(stageCol).toBeVisible();
-    const stageColBox = await stageCol.boundingBox();
-    const readerBox = await reader.boundingBox();
-    expect(stageColBox).not.toBeNull();
-    expect(readerBox).not.toBeNull();
-    // Reader starts cleanly right at the top of the stage column (no blank gap!).
-    expect(
-      Math.abs((readerBox?.y ?? 999) - (stageColBox?.y ?? 0)),
-    ).toBeLessThan(4);
+      await commenterPage
+        .getByRole("button", { name: "Read slide text" })
+        .click();
+      const reader = commenterPage.locator("section.oa-slide-reader");
+      await expect(reader).toBeVisible();
+      await expect(
+        commenterPage.locator("[data-slides-floating-bar]"),
+      ).toHaveCount(0);
+      await expect(
+        commenterPage.locator("[data-slides-filmstrip]"),
+      ).toHaveCount(0);
+
+      const stageCol = commenterPage.locator(".oa-slides-stage-col");
+      await expect(stageCol).toBeVisible();
+      const stageColBox = await stageCol.boundingBox();
+      const readerBox = await reader.boundingBox();
+      expect(stageColBox).not.toBeNull();
+      expect(readerBox).not.toBeNull();
+      // Reader starts cleanly right at the top of the stage column (no blank gap!).
+      expect(
+        Math.abs((readerBox?.y ?? 999) - (stageColBox?.y ?? 0)),
+      ).toBeLessThan(4);
+    } finally {
+      await commenterPage.close();
+    }
   });
 
   for (const theme of ["light", "dark"] as const) {
