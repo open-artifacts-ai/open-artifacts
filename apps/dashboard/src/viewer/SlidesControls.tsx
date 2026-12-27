@@ -11,6 +11,7 @@ import {
 import {
   type ComponentProps,
   type KeyboardEvent,
+  type MutableRefObject,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -52,6 +53,7 @@ export function SlidesControls({
   onOpenPresenter,
   presenterError,
   live,
+  dismissLiveMenuRef,
   deckOverride,
   locked = false,
 }: {
@@ -64,6 +66,8 @@ export function SlidesControls({
   send: (command: SlideCommand) => void;
   onInteract: () => void;
   live?: Broadcast;
+  /** Lets Shell dismiss an open live menu on Safari/WebKit native fullscreen exit before exiting presentation. */
+  dismissLiveMenuRef?: MutableRefObject<(() => boolean) | null>;
   presenting: boolean;
   onPresent: () => void;
   canPresenter?: boolean;
@@ -168,6 +172,21 @@ export function SlidesControls({
   const position = current
     ? `Slide ${current.index + 1} of ${current.count}${current.steps ? `, step ${current.step} of ${current.steps}` : ""}`
     : "Loading slides…";
+  useEffect(() => {
+    if (!dismissLiveMenuRef) return;
+    dismissLiveMenuRef.current =
+      expanded && live?.mine && broadcasting
+        ? () => {
+            setExpanded(false);
+            session.current?.focus();
+            return true;
+          }
+        : null;
+    return () => {
+      dismissLiveMenuRef.current = null;
+    };
+  }, [dismissLiveMenuRef, expanded, live?.mine, broadcasting]);
+
   useEffect(() => {
     if (!expanded) return;
     if (!live?.mine || !broadcasting) {

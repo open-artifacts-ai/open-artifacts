@@ -2548,6 +2548,35 @@ describe("Live session lifecycle (#5272)", () => {
     expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ action: "end" });
     expect(screen.queryByLabelText("End live")).toBeNull();
   });
+  it("dismisses the open Live menu on Safari/WebKit native fullscreenchange without leaving presentation", async () => {
+    setupSlidesMock({ access: "owner", manualEdit: false });
+    mount(`/a/${SLIDE_DECK_ID}`);
+    await screen.findAllByRole(
+      "heading",
+      { name: "The Invisible Architecture of Color" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await reportFirstSlide("iframe.oa-vframe");
+    fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+    vi.spyOn(api, "send").mockResolvedValue({ presentation: initial });
+    const start = await screen.findByText(/Go live/);
+    await act(async () => {
+      fireEvent.click(start);
+    });
+    const session = screen.getByLabelText("Live · 3 watching");
+    fireEvent.click(session);
+    expect(session).toHaveAttribute("aria-expanded", "true");
+    // Simulate Safari/WebKit exiting native fullscreen on Escape without firing DOM keydown.
+    await act(async () => {
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    expect(session).toHaveAttribute("aria-expanded", "false");
+    expect(session).toHaveFocus();
+    expect(document.querySelector("[data-presenting]")).toBeTruthy();
+    // Next Escape (with menu already closed) exits presentation cleanly.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.querySelector("[data-presenting]")).toBeNull();
+  });
   it("receives counts, takeover and end through the console's own events socket", async () => {
     setupSlidesMock({ access: "owner" });
     const closed = vi.fn();
