@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.683.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.682.3...v0.683.0) (2026-12-27)
+
+
+### Features
+
+* **ai,library:** attach images in Library @Assistant composer ([#6022](https://github.com/open-artifacts-ai/open-artifacts/issues/6022)) ([#6034](https://github.com/open-artifacts-ai/open-artifacts/issues/6034)) ([a628a23](https://github.com/open-artifacts-ai/open-artifacts/commit/a628a23e4e8e48be9d6678449667494a7fc47fc2))
+
 ## [0.682.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.682.2...v0.682.3) (2026-12-27)
 
 
