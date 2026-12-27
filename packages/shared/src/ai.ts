@@ -244,6 +244,8 @@ export const LibraryThreadSendSchema = z
     to: LibraryThreadTargetSchema.optional(),
     /** #6043: explicit checked peer recipients from WhoIsNotified (never expanded from body @mentions). */
     targets: z.array(LibraryThreadTargetSchema).min(1).max(5).optional(),
+    /** #6043: known peer recipients explicitly unticked in WhoIsNotified. */
+    excluded: z.array(LibraryThreadTargetSchema).max(10).optional(),
   })
   .refine(
     (v) =>
@@ -254,12 +256,20 @@ export const LibraryThreadSendSchema = z
   )
   .refine(
     (v) =>
-      !v.retryEntryId || (!v.to && !v.targets?.length && !v.pictures?.length),
-    "retryEntryId cannot be combined with pictures, to, or targets.",
+      !v.retryEntryId ||
+      (!v.to &&
+        !v.targets?.length &&
+        !v.excluded?.length &&
+        !v.pictures?.length),
+    "retryEntryId cannot be combined with pictures, to, targets, or excluded.",
   )
   .refine(
     (v) => !(v.to && v.targets?.length),
     "Specify either to or targets, not both.",
+  )
+  .refine(
+    (v) => !(v.format && (v.to || v.targets?.length)),
+    "Format options can only be used with @Assistant.",
   )
   .refine(
     (v) =>
@@ -308,6 +318,8 @@ export const LibraryThreadEntrySchema = z.object({
   drafted: z.boolean().optional(),
   /** The agent that wrote an `agent` entry. */
   agent: z.string().optional(),
+  /** The namespace of the agent that wrote an `agent` entry (#6043). */
+  agentNamespace: z.string().optional(),
   /** Agents this message was passed to, with the bus receipt state. */
   sentTo: z.array(LibraryThreadSentToSchema).optional(),
   /** Live ACL-checked closest page when a search found no direct match. */

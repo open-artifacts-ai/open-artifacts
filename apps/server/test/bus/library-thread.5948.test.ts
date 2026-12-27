@@ -332,7 +332,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
         const beforeAck = await s.thread();
         const entryBefore = beforeAck.entries.find((x) => x.body === prompt);
         expect(entryBefore?.sentTo).toEqual([
-          { name: "Product", state: "pending" },
+          { name: "Product", state: "pending", namespace: "project" },
         ]);
 
         // After daemon ack: reconciles receipt state to "delivered" and persists to D1.
@@ -354,7 +354,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
         const afterAck = await s.thread();
         const entryAfter = afterAck.entries.find((x) => x.body === prompt);
         expect(entryAfter?.sentTo).toEqual([
-          { name: "Product", state: "delivered" },
+          { name: "Product", state: "delivered", namespace: "project" },
         ]);
       }
 
@@ -383,7 +383,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       // While offline, state MUST be "queued" (away banner shown).
       const whileAway = await s.thread();
       expect(whileAway.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "queued" },
+        { name: "Product", state: "queued", namespace: "project" },
       ]);
 
       // Machine reconnects and re-registers Product; hub flushes queued mail.
@@ -395,7 +395,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       // Even before ack, Product is now live on the bus -> away state clears to "pending".
       const onceLive = await s.thread();
       expect(onceLive.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "pending" },
+        { name: "Product", state: "pending", namespace: "project" },
       ]);
 
       // Once daemon acks, state transitions cleanly to "delivered".
@@ -415,7 +415,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
 
       const afterAck = await s.thread();
       expect(afterAck.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "delivered" },
+        { name: "Product", state: "delivered", namespace: "project" },
       ]);
     });
 
@@ -432,7 +432,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       });
       expect(res.status, await res.clone().text()).toBe(202);
       expect((await s.thread()).entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "queued" },
+        { name: "Product", state: "queued", namespace: "project" },
       ]);
 
       // A brand-new session on a live second machine claims the Product role.
@@ -456,7 +456,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       // Role Product now has a live holder -> away banner clears ("pending", never "queued").
       const afterTakeover = await s.thread();
       expect(afterTakeover.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "pending" },
+        { name: "Product", state: "pending", namespace: "project" },
       ]);
     });
 
@@ -482,7 +482,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
 
       const afterReply = await s.thread();
       expect(afterReply.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "delivered" },
+        { name: "Product", state: "delivered", namespace: "project" },
       ]);
       expect(afterReply.entries.at(-1)).toMatchObject({
         role: "agent",
@@ -529,7 +529,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       expect(
         whileAway.entries.find((x) => x.body === "Send #51 for Product")
           ?.sentTo,
-      ).toEqual([{ name: "Product", state: "queued" }]);
+      ).toEqual([{ name: "Product", state: "queued", namespace: "project" }]);
 
       // Reconnect Product: hub flushes queued mail.
       const d2 = await s.connectDaemon();
@@ -541,7 +541,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       const onceLive = await s.thread();
       expect(
         onceLive.entries.find((x) => x.body === "Send #51 for Product")?.sentTo,
-      ).toEqual([{ name: "Product", state: "pending" }]);
+      ).toEqual([{ name: "Product", state: "pending", namespace: "project" }]);
 
       // After ack: send #51 MUST transition cleanly to "delivered".
       d2.send({
@@ -561,7 +561,9 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       const afterAck = await s.thread();
       expect(
         afterAck.entries.find((x) => x.body === "Send #51 for Product")?.sentTo,
-      ).toEqual([{ name: "Product", state: "delivered" }]);
+      ).toEqual([
+        { name: "Product", state: "delivered", namespace: "project" },
+      ]);
     });
 
     it("skips BusHub RPC when member only has revoked machines and keeps unresolved sends offline", async () => {
@@ -587,7 +589,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       const t = await s.thread();
       expect(spy).not.toHaveBeenCalled();
       expect(t.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "queued" },
+        { name: "Product", state: "queued", namespace: "project" },
       ]);
     });
 
@@ -608,7 +610,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       );
       const t = await s.thread();
       expect(t.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "pending" },
+        { name: "Product", state: "pending", namespace: "project" },
       ]);
     });
 
@@ -720,7 +722,7 @@ describe("Library thread live presence & away state reconciliation (#6024)", () 
       // historical OldRole move may falsely mark project/Product as live.
       const t = await s.thread();
       expect(t.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "queued" },
+        { name: "Product", state: "queued", namespace: "project" },
       ]);
     });
   });

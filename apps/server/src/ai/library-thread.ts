@@ -48,6 +48,7 @@ import {
   TurnCancelledError,
   TurnTimeoutError,
 } from "./abort.js";
+import type { LibrarySendLedgerRecord } from "./assistant-agent.js";
 import { assistant } from "./assistant-stub.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
@@ -588,7 +589,18 @@ export async function readLibraryThread(
     ),
   ];
   const userEntryIds = rows.filter((r) => r.author === "user").map((r) => r.id);
-  const [missingRows, picturesByMessage] = await Promise.all([
+  const [rawLedgerRows, missingRows, picturesByMessage] = await Promise.all([
+    env.ASSISTANT_AGENT &&
+    (sent.length > 0 || rows.some((r) => r.status === "sent"))
+      ? Promise.resolve()
+          .then(() =>
+            within(
+              assistant(env, user.id).librarySendLedger(user.id),
+              DO_RPC_TIMEOUT_MS,
+            ),
+          )
+          .catch(() => null)
+      : Promise.resolve(null),
     missingSeqs.length > 0
       ? db.entriesBySeqs(env, user.id, missingSeqs)
       : Promise.resolve([]),
@@ -599,16 +611,41 @@ export async function readLibraryThread(
   for (const p of missingRows) {
     bySeq.set(p.seq, p);
   }
+  const ledgerRows: LibrarySendLedgerRecord[] = rawLedgerRows ?? [];
+  const ledgerByChain = new Map<string, LibrarySendLedgerRecord>(
+    ledgerRows.map((r) => [r.chainId, r]),
+  );
+  const ledgerBySeq = new Map<number, LibrarySendLedgerRecord[]>();
+  for (const rec of ledgerRows) {
+    const list = ledgerBySeq.get(rec.messageSeq);
+    if (list) list.push(rec);
+    else ledgerBySeq.set(rec.messageSeq, [rec]);
+  }
   const sentBySeq = new Map<
     number,
-    { name: string; state: string; namespace?: string; error?: string }[]
+    {
+      chainId: string;
+      name: string;
+      state: string;
+      namespace?: string;
+      error?: string;
+    }[]
   >();
   for (const s of sent) {
-    const list = sentBySeq.get(s.message_seq);
+    const rec = ledgerByChain.get(s.chain_id);
+    const baseState = effectiveState.get(s.chain_id) ?? s.state;
+    const state =
+      baseState === "pending" && rec?.state === "uncertain"
+        ? "uncertain"
+        : baseState;
     const item = {
+      chainId: s.chain_id,
       name: s.agent,
-      state: effectiveState.get(s.chain_id) ?? s.state,
+      state,
+      ...(rec?.namespace ? { namespace: rec.namespace } : {}),
+      ...(state === "uncertain" && rec?.error ? { error: rec.error } : {}),
     };
+    const list = sentBySeq.get(s.message_seq);
     if (list) list.push(item);
     else sentBySeq.set(s.message_seq, [item]);
   }
@@ -625,36 +662,88 @@ export async function readLibraryThread(
     Promise.all(
       parsed.map(async ({ row: r, meta }): Promise<LibraryThreadEntry> => {
         const metaSent = meta.sentTo ?? [];
-        const ledgerTo = (sentBySeq.get(r.seq) ?? []).map((l) => {
-          if (l.state !== "pending") return l;
-          const uncertain = metaSent.find(
-            (m) =>
-              m.state === "uncertain" &&
-              m.name.toLowerCase() === l.name.toLowerCase(),
-          );
-          return uncertain
-            ? {
-                ...l,
+        const doLedger = ledgerBySeq.get(r.seq) ?? [];
+        const targetKey = (name: string, ns?: string) =>
+          `${ns ?? ""}\0${name.toLowerCase()}`;
+        const sameTarget = (
+          a: { name: string; namespace?: string },
+          b: { name: string; namespace?: string },
+        ) =>
+          a.name.toLowerCase() === b.name.toLowerCase() &&
+          (!a.namespace || !b.namespace || a.namespace === b.namespace);
+
+        const d1Rows = (sentBySeq.get(r.seq) ?? []).map((l) => {
+          let next = {
+            name: l.name,
+            state: l.state,
+            ...(l.namespace ? { namespace: l.namespace } : {}),
+            ...(l.error ? { error: l.error } : {}),
+          };
+          if (next.state === "pending") {
+            const uncertain = metaSent.find(
+              (m) => m.state === "uncertain" && sameTarget(m, next),
+            );
+            if (uncertain) {
+              next = {
+                ...next,
                 state: "uncertain",
                 ...(uncertain.namespace
                   ? { namespace: uncertain.namespace }
                   : {}),
                 ...(uncertain.error ? { error: uncertain.error } : {}),
-              }
-            : l;
+              };
+            }
+          }
+          return next;
         });
-        const metaExtraTo = metaSent.filter(
-          (m) =>
-            m.state === "failed" ||
-            (m.state === "uncertain" &&
-              !ledgerTo.some(
-                (l) => l.name.toLowerCase() === m.name.toLowerCase(),
-              )),
+
+        const seenChains = new Set(
+          (sentBySeq.get(r.seq) ?? []).map((l) => l.chainId),
         );
-        const to =
-          ledgerTo.length > 0 || metaExtraTo.length > 0
-            ? [...ledgerTo, ...metaExtraTo]
-            : undefined;
+        const seenComposite = new Set(
+          d1Rows.map((x) => targetKey(x.name, x.namespace)),
+        );
+        const combined = [...d1Rows];
+
+        // Durable DO KV ledger entries (failed, uncertain, or D1-unrecorded sends).
+        for (const rec of doLedger) {
+          if (seenChains.has(rec.chainId)) continue;
+          const key = targetKey(rec.name, rec.namespace);
+          if (
+            rec.state !== "failed" &&
+            (seenComposite.has(key) || combined.some((c) => sameTarget(c, rec)))
+          ) {
+            continue;
+          }
+          seenComposite.add(key);
+          combined.push({
+            name: rec.name,
+            state: rec.state,
+            ...(rec.namespace ? { namespace: rec.namespace } : {}),
+            ...(rec.error ? { error: rec.error } : {}),
+          });
+        }
+
+        // Metadata fallback for any failed/uncertain record not yet in combined.
+        for (const m of metaSent) {
+          if (m.state !== "failed" && m.state !== "uncertain") continue;
+          const key = targetKey(m.name, m.namespace);
+          if (
+            seenComposite.has(key) ||
+            combined.some((c) => sameTarget(c, m))
+          ) {
+            continue;
+          }
+          seenComposite.add(key);
+          combined.push({
+            name: m.name,
+            state: m.state,
+            ...(m.namespace ? { namespace: m.namespace } : {}),
+            ...(m.error ? { error: m.error } : {}),
+          });
+        }
+
+        const to = combined.length > 0 ? combined : undefined;
         const saveable = Boolean(meta.pageId && docs);
         const asked =
           typeof meta.replyTo === "number"
@@ -697,6 +786,9 @@ export async function readLibraryThread(
           ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
           ...(meta.drafted ? { drafted: true } : {}),
           ...(meta.agent ? { agent: meta.agent } : {}),
+          ...(meta.agentNamespace
+            ? { agentNamespace: meta.agentNamespace }
+            : {}),
           ...(to?.length ? { sentTo: to } : {}),
           ...(closestResolved?.kind === "ok"
             ? {
@@ -820,13 +912,33 @@ export async function sendLibraryMessage(
   const { env, user, input, exec } = who;
   requireEligible(env, user);
   const id = newId();
-  if (input.to) return sendToExplicitTargets(who, id, [input.to]);
-  if (input.targets?.length) {
-    return sendToExplicitTargets(who, id, input.targets, input.prompt);
+  if (input.to) {
+    return sendToExplicitTargets(
+      who,
+      id,
+      [input.to],
+      input.prompt,
+      input.excluded,
+    );
   }
-  if (!input.retryEntryId && !input.format && input.prompt.length > 0) {
+  if (input.targets?.length) {
+    return sendToExplicitTargets(
+      who,
+      id,
+      input.targets,
+      input.prompt,
+      input.excluded,
+    );
+  }
+  if (!input.retryEntryId && input.prompt.length > 0) {
     const sites = extractLibraryMentionSites(input.prompt);
     if (sites.length > 0) {
+      if (input.format) {
+        throw new ApiError(
+          "bad_request",
+          "Format options can only be used with @Assistant.",
+        );
+      }
       if ((input.pictures?.length ?? 0) > 0) {
         throw new ApiError(
           "bad_request",
@@ -866,9 +978,21 @@ export async function sendLibraryMessage(
         "Retry peer agent messages directly instead of resending to @Assistant.",
       );
     }
+    if (input.prompt.length > 0 && input.prompt.trim() !== source.body.trim()) {
+      throw new ApiError(
+        "bad_request",
+        "Retry must match the original message.",
+      );
+    }
+    if (extractLibraryMentionSites(source.body).length > 0) {
+      throw new ApiError(
+        "bad_request",
+        "Retry peer agent messages directly instead of resending to @Assistant.",
+      );
+    }
     const sourcePics =
       (await libraryPicturesOf(env, user.id, [source.id])).get(source.id) ?? [];
-    const prompt = input.prompt.length > 0 ? input.prompt : source.body;
+    const prompt = source.body;
     if (!prompt && sourcePics.length === 0)
       throw new ApiError(
         "bad_request",
@@ -951,6 +1075,9 @@ export async function sendLibraryMessage(
 function describeBusSendError(name: string, code: string | undefined): string {
   if (code === "mailbox_full") return `@${name}'s inbox is full right now.`;
   if (code === "rate_limited") return "Too many agent messages right now.";
+  if (code === "target_changed") {
+    return `@${name} changed while sending. Check your agents and try again.`;
+  }
   return `@${name} couldn't be reached right now.`;
 }
 
@@ -959,6 +1086,7 @@ async function sendToExplicitTargets(
   id: string,
   requested: readonly NonNullable<LibraryThreadSend["to"]>[],
   promptForUnknownCheck?: string,
+  excluded?: readonly NonNullable<LibraryThreadSend["to"]>[],
 ): Promise<{
   id: string;
   status: "sent";
@@ -983,6 +1111,7 @@ async function sendToExplicitTargets(
     requested,
     view,
     promptForUnknownCheck,
+    excluded,
   );
   return sendToAgents(who, id, targets);
 }
@@ -1037,7 +1166,10 @@ async function sendToAgents(
           text: input.prompt,
         },
         undefined,
-        { messageSeq: seq },
+        {
+          messageSeq: seq,
+          ...(target.agentId ? { expectedAgentId: target.agentId } : {}),
+        },
       );
       if (result?.ok) {
         deliveredCount += 1;
@@ -1084,6 +1216,15 @@ async function sendToAgents(
   // Only drop the entry when EVERY target had a confirmed pre-delivery refusal.
   if (deliveredCount === 0 && uncertainCount === 0) {
     await db.dropEntry(env, user.id, id);
+    await stub.clearLibrarySends(user.id, seq).catch(() => {});
+    if (lastError === "target_changed") {
+      throw new ApiError(
+        "conflict",
+        targets.length === 1
+          ? `@${targets[0].name} changed while sending. Check your agents and try again.`
+          : "One or more agents changed while sending. Check your agents and try again.",
+      );
+    }
     if (lastError === "mailbox_full") {
       throw new ApiError(
         "conflict",
@@ -1142,12 +1283,20 @@ export async function eraseLibraryThread({ env, user }: Who) {
   const { runId } = await db.eraseThread(env, user.id);
   if (runId) {
     abortLocalTurn(env, user.id, runId, new TurnCancelledError());
-    if (env.ASSISTANT_AGENT) {
-      await within(
-        assistant(env, user.id).stopLibraryTurn(user.id, runId),
+  }
+  if (env.ASSISTANT_AGENT) {
+    await Promise.all([
+      runId
+        ? within(
+            assistant(env, user.id).stopLibraryTurn(user.id, runId),
+            DO_RPC_TIMEOUT_MS,
+          ).catch(() => {})
+        : Promise.resolve(),
+      within(
+        assistant(env, user.id).clearLibrarySends(user.id),
         DO_RPC_TIMEOUT_MS,
-      ).catch(() => {});
-    }
+      ).catch(() => {}),
+    ]);
   }
   const drained = await deleteLibraryThreadPictures(env, user.id);
   if (drained.remaining > 0) {

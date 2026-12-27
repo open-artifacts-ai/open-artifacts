@@ -139,20 +139,25 @@ export type LibraryMentionSpan = {
 
 /**
  * Splits `text` into matched and unmatched mention spans using the ONE shared
- * `@oa/shared` tokenizer (`scanLibraryMentions`) so LibraryMentionMirror,
- * WhoIsNotified, atomic backspace, and server routing agree 1:1.
+ * `@oa/shared` tokenizer (`scanLibraryMentions`) with the full multi-word
+ * candidate set (including vacant/offline names from `extraMultiWordCandidates`)
+ * so a vacant longer name like `@Product Ops` never partially matches `@Product`.
  */
 export function libraryMentionSpans(
   text: string,
   pool: readonly LibraryRosterEntry[],
+  extraMultiWordCandidates?: readonly string[],
 ): {
   matched: { start: number; end: number; key: string }[];
   unmatched: { start: number; end: number; name: string }[];
 } {
   const byLname = new Map(pool.map((e) => [e.name.toLowerCase(), e]));
-  const multiWordCandidates = pool
-    .map((e) => e.name)
-    .filter((n) => n.includes(" "));
+  const multiWordCandidates = [
+    ...new Set([
+      ...(extraMultiWordCandidates ?? []),
+      ...pool.map((e) => e.name).filter((n) => n.includes(" ")),
+    ]),
+  ];
   const tokens = scanLibraryMentions(text, {
     multiWordCandidates,
     includeAssistant: true,
@@ -214,6 +219,8 @@ export type LibraryComposerRecipients = {
   explicitTo?: LibraryThreadTarget;
   /** Explicit checked target list for @mention / combined sends (never re-expanded on server). */
   explicitTargets?: LibraryThreadTarget[];
+  /** Known peer recipients explicitly unticked in WhoIsNotified. */
+  explicitExcluded?: LibraryThreadTarget[];
   /** Matched mention spans in `q` for atomic backspace. */
   matchedSpans: { start: number; end: number; key: string }[];
 };
@@ -221,21 +228,28 @@ export type LibraryComposerRecipients = {
 /**
  * Computes the WhoIsNotified recipients, active peer targets, and submit routing
  * for the Library composer from the current text `q`, optional `agentTo` ("Reply to"),
- * the live `pool`, and the user's `excluded` toggles.
+ * the live `pool`, optional `multiWordCandidates` (including vacant/offline names),
+ * and the user's `excluded` toggles.
  */
 export function resolveComposerRecipients({
   q,
   agentTo,
   pool,
   excluded,
+  multiWordCandidates,
 }: {
   q: string;
   agentTo: LibraryThreadTarget | null;
   pool: readonly LibraryRosterEntry[];
   excluded: ReadonlySet<string>;
+  multiWordCandidates?: readonly string[];
 }): LibraryComposerRecipients {
   const byKey = new Map(pool.map((e) => [e.key, e]));
-  const { matched: matchedSpans } = libraryMentionSpans(q, pool);
+  const { matched: matchedSpans } = libraryMentionSpans(
+    q,
+    pool,
+    multiWordCandidates,
+  );
   const matchedPeers: LibraryRosterEntry[] = [];
   const seenKeys = new Set<string>();
   for (const span of matchedSpans) {
@@ -247,30 +261,32 @@ export function resolveComposerRecipients({
     }
   }
 
-  // Resolve "Reply to <Agent>" entry (matching live roster entry when available so
-  // its namespace, linked animal face, and presence dot match comments 1:1).
+  // Resolve "Reply to <Agent>" entry:
+  // When `agentTo.namespace` is known, match ONLY by exact `(name, namespace)`
+  // and NEVER fall back to another namespace (prevents cross-project misrouting).
   let replyEntry: LibraryRosterEntry | null = null;
   if (agentTo) {
     const lname = agentTo.name.toLowerCase();
-    const rosterMatch =
-      (agentTo.namespace
-        ? pool.find(
-            (e) =>
-              e.key !== HOSTED_AI_AGENT_KEY &&
-              e.name.toLowerCase() === lname &&
-              e.namespace === agentTo.namespace,
-          )
-        : undefined) ??
-      pool.find(
-        (e) => e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
-      );
+    const rosterMatch = agentTo.namespace
+      ? pool.find(
+          (e) =>
+            e.key !== HOSTED_AI_AGENT_KEY &&
+            e.name.toLowerCase() === lname &&
+            e.namespace === agentTo.namespace,
+        )
+      : pool.find(
+          (e) =>
+            e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
+        );
     replyEntry = rosterMatch ?? {
       key: `reply:${agentTo.namespace ?? ""}\0${lname}`,
       name: agentTo.name,
       ...(agentTo.namespace ? { namespace: agentTo.namespace } : {}),
-      online: true,
-      state: "online",
-      away: false,
+      // If namespace was scoped and the agent is absent from live pool, mark away
+      // so the original `(name, namespace)` is preserved and fails closed on send.
+      online: !agentTo.namespace,
+      state: agentTo.namespace ? "away" : "online",
+      away: Boolean(agentTo.namespace),
       lastActiveAt: null,
       machine: null,
       owner: null,
@@ -314,15 +330,12 @@ export function resolveComposerRecipients({
   const activePeers = peerEntries
     .map((p) => p.entry)
     .filter((e) => !effectiveExcluded.has(e.key));
+  const excludedPeers = peerEntries
+    .map((p) => p.entry)
+    .filter((e) => effectiveExcluded.has(e.key));
   const noRecipient = activePeers.length === 0;
   const targetingPeer = activePeers.length > 0;
 
-  // Always send the exact checked recipients from WhoIsNotified so unticking
-  // any recipient genuinely excludes them on the server and Reply-to + @mention
-  // delivers to EVERY checked peer:
-  // - Reply-to alone (no text @mentions): use `to` (preserves #5948 wire shape).
-  // - Any text @mentions (1 or more checked peers, with or without Reply-to):
-  //   use `targets` with the exact checked peers (preserving namespace).
   let explicitTo: LibraryThreadTarget | undefined;
   let explicitTargets: LibraryThreadTarget[] | undefined;
   if (activePeers.length > 0) {
@@ -332,6 +345,8 @@ export function resolveComposerRecipients({
       explicitTargets = activePeers.map(entryToTarget);
     }
   }
+  const explicitExcluded =
+    excludedPeers.length > 0 ? excludedPeers.map(entryToTarget) : undefined;
 
   return {
     recipients,
@@ -341,6 +356,7 @@ export function resolveComposerRecipients({
     targetingPeer,
     ...(explicitTo ? { explicitTo } : {}),
     ...(explicitTargets ? { explicitTargets } : {}),
+    ...(explicitExcluded ? { explicitExcluded } : {}),
     matchedSpans,
   };
 }

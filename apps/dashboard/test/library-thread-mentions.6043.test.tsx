@@ -3,6 +3,7 @@
 import {
   type BusAgent,
   type BusRole,
+  collectLibraryMultiWordCandidates,
   HOSTED_AI_FLAG,
   LIBRARY_THREAD_FLAG,
   type LibraryThread,
@@ -275,6 +276,70 @@ describe("buildLibraryMentionPool & resolveComposerRecipients (#6043)", () => {
     expect(onlyDesign.explicitTargets).toEqual([
       { name: "Design", namespace: "ns-d" },
     ]);
+    expect(onlyDesign.explicitExcluded).toEqual([
+      { name: "Product", namespace: "ns-p" },
+    ]);
+  });
+
+  it("never falls back across projects when Reply-to namespace disappears and never matches shorter prefix of a vacant multi-word role (Blockers 3 & 4)", () => {
+    // Blocker 3: agentTo is Product in "original", live pool only has Product in "other".
+    const otherPool = buildLibraryMentionPool(
+      [
+        makeRole({
+          name: "Product",
+          namespace: "other",
+          agentId: "prod-other",
+        }),
+      ],
+      [makeAgent({ id: "prod-other", name: "Product", namespace: "other" })],
+    );
+    const crossNs = resolveComposerRecipients({
+      q: "Follow up",
+      agentTo: { name: "Product", namespace: "original" },
+      pool: otherPool,
+      excluded: new Set(),
+    });
+    expect(crossNs.explicitTo).toEqual({
+      name: "Product",
+      namespace: "original",
+    });
+    expect(crossNs.recipients[0]).toMatchObject({
+      name: "Product",
+      away: true,
+    });
+
+    // Blocker 4: Product is live, Product Ops is vacant -> "@Product Ops" must NOT match live Product.
+    const roles = [
+      makeRole({ name: "Product", namespace: "project", agentId: "prod-1" }),
+      makeRole({
+        name: "Product Ops",
+        namespace: "project",
+        agentId: null,
+        holderName: null,
+        vacant: true,
+      }),
+    ];
+    const agents = [
+      makeAgent({ id: "prod-1", name: "Product", namespace: "project" }),
+    ];
+    const pool = buildLibraryMentionPool(roles, agents);
+    const multiWord = collectLibraryMultiWordCandidates(roles, agents);
+
+    const spans = libraryMentionSpans("@Product Ops check", pool, multiWord);
+    expect(spans.matched).toEqual([]);
+    expect(spans.unmatched).toEqual([
+      expect.objectContaining({ name: "Product Ops" }),
+    ]);
+
+    const resolved = resolveComposerRecipients({
+      q: "@Product Ops check",
+      agentTo: null,
+      pool,
+      excluded: new Set(),
+      multiWordCandidates: multiWord,
+    });
+    expect(resolved.targetingPeer).toBe(false);
+    expect(resolved.explicitTargets).toBeUndefined();
   });
 });
 
@@ -614,5 +679,267 @@ describe("LibraryThreadAssistant WhoIsNotified, LibraryMentionMirror, rollback &
         to: { name: "Product", namespace: "ns-prod" },
       }),
     );
+  });
+
+  it("never shows generic Assistant stall Retry on a timed-out peer send and preserves POST partial outcomes + sender agentNamespace (Blockers 1, 3, 5)", async () => {
+    const roles: BusRole[] = [
+      makeRole({ name: "Product", namespace: "other", agentId: "prod-other" }),
+      makeRole({ name: "Design", namespace: "other", agentId: "des-other" }),
+    ];
+    const agents: BusAgent[] = [
+      makeAgent({ id: "prod-other", name: "Product", namespace: "other" }),
+      makeAgent({ id: "des-other", name: "Design", namespace: "other" }),
+    ];
+    const payloads: Record<string, unknown>[] = [];
+    let currentThread: LibraryThread = {
+      ...emptyThread(),
+      empty: false,
+      entries: [
+        {
+          id: "reply-orig-1",
+          seq: 1,
+          role: "agent",
+          agent: "Product",
+          agentNamespace: "original",
+          body: "From original project.",
+          createdAt: nowIso(),
+        },
+      ],
+    };
+
+    server.use(
+      http.get("*/api/v1/assistant/thread", () =>
+        HttpResponse.json(currentThread),
+      ),
+      http.get("*/api/v1/bus/roles", () =>
+        HttpResponse.json({ roles, proposals: [], live: true }),
+      ),
+      http.get("*/api/v1/bus/agents", () =>
+        HttpResponse.json({ agents, live: true, droppedNotices: 0 }),
+      ),
+      http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        payloads.push(body);
+        if (body.prompt === "Partial outcome test @Product @Design") {
+          // Server GET omits failed Design transiently, while POST returned it.
+          currentThread = {
+            ...currentThread,
+            entries: [
+              ...currentThread.entries,
+              {
+                id: "partial-post-1",
+                seq: 2,
+                role: "user",
+                body: "Partial outcome test @Product @Design",
+                status: "sent",
+                sentTo: [
+                  { name: "Product", state: "delivered", namespace: "other" },
+                ],
+                createdAt: nowIso(),
+              },
+            ],
+          };
+          return HttpResponse.json(
+            {
+              id: "partial-post-1",
+              status: "sent",
+              sentTo: [
+                { name: "Product", state: "delivered", namespace: "other" },
+                {
+                  name: "Design",
+                  state: "failed",
+                  namespace: "other",
+                  error: "@Design's inbox is full right now.",
+                },
+              ],
+            },
+            { status: 202 },
+          );
+        }
+        return HttpResponse.json(
+          { id: `ok-${payloads.length}`, status: "sent" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    lastClient.setQueryData(qk.me, makeMe(false));
+    render(
+      <LibraryAssistant
+        destination={libraryDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+      { wrapper },
+    );
+
+    const panel = within(screen.getByRole("dialog"));
+    const input = (await panel.findByLabelText(
+      "Message @Assistant",
+    )) as HTMLTextAreaElement;
+    await waitFor(() =>
+      expect(lastClient.getQueryData(qk.busRoles)).toBeTruthy(),
+    );
+
+    // Blocker 3: Clicking "Reply to Product" on an entry from `original` preserves
+    // `namespace: "original"` even though live pool only has Product in `other`.
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Reply to Product" }),
+    );
+    fireEvent.change(input, { target: { value: "Stay in original project" } });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(payloads).toHaveLength(1));
+    expect(payloads[0]).toEqual(
+      expect.objectContaining({
+        prompt: "Stay in original project",
+        to: { name: "Product", namespace: "original" },
+      }),
+    );
+
+    // Blocker 5: POST partial failure survives GET refresh that omitted failed Design,
+    // and Retry Design sends ONLY Design (no generic Assistant Retry button).
+    fireEvent.change(input, {
+      target: { value: "Partial outcome test @Product @Design" },
+    });
+    fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+    const retryDesign = await panel.findByRole("button", {
+      name: "Retry Design",
+    });
+    expect(panel.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.click(retryDesign);
+    await waitFor(() => expect(payloads).toHaveLength(3));
+    expect(payloads[2]).toEqual(
+      expect.objectContaining({
+        prompt: "Partial outcome test @Product @Design",
+        targets: [{ name: "Design", namespace: "other" }],
+      }),
+    );
+  });
+
+  it("never shows generic Assistant Retry when a peer send times out and GET returns the persisted sent entry (Blocker 1)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const roles: BusRole[] = [
+        makeRole({ name: "Product", namespace: "project", agentId: "prod-1" }),
+        makeRole({ name: "Design", namespace: "project", agentId: "des-1" }),
+      ];
+      const agents: BusAgent[] = [
+        makeAgent({ id: "prod-1", name: "Product", namespace: "project" }),
+        makeAgent({ id: "des-1", name: "Design", namespace: "project" }),
+      ];
+      const payloads: Record<string, unknown>[] = [];
+      let persistedAfterTimeout = false;
+
+      server.use(
+        http.get("*/api/v1/assistant/thread", () =>
+          HttpResponse.json(
+            persistedAfterTimeout
+              ? {
+                  ...emptyThread(),
+                  empty: false,
+                  entries: [
+                    {
+                      id: "persisted-timeout-1",
+                      seq: 1,
+                      role: "user",
+                      body: "@Product @Design timeout check",
+                      status: "sent",
+                      sentTo: [
+                        {
+                          name: "Product",
+                          state: "uncertain",
+                          namespace: "project",
+                          error: "Couldn't confirm delivery to @Product.",
+                        },
+                      ],
+                      createdAt: nowIso(),
+                    },
+                  ],
+                }
+              : emptyThread(),
+          ),
+        ),
+        http.get("*/api/v1/bus/roles", () =>
+          HttpResponse.json({ roles, proposals: [], live: true }),
+        ),
+        http.get("*/api/v1/bus/agents", () =>
+          HttpResponse.json({ agents, live: true, droppedNotices: 0 }),
+        ),
+        http.post("*/api/v1/assistant/thread/stop", () =>
+          HttpResponse.json({ stopped: false }),
+        ),
+        http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          payloads.push(body);
+          // Hold POST until client send timeout aborts it.
+          await new Promise<void>((_resolve, reject) => {
+            request.signal.addEventListener("abort", () => {
+              persistedAfterTimeout = true;
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+          return HttpResponse.json({ id: "never", status: "sent" });
+        }),
+      );
+
+      lastClient.setQueryData(qk.me, makeMe(false));
+      render(
+        <LibraryAssistant
+          destination={libraryDest}
+          docs
+          slides
+          open
+          onOpenChange={vi.fn()}
+          hidden={false}
+          onCreated={vi.fn()}
+        />,
+        { wrapper },
+      );
+
+      const panel = within(screen.getByRole("dialog"));
+      const input = (await panel.findByLabelText(
+        "Message @Assistant",
+      )) as HTMLTextAreaElement;
+      await waitFor(() =>
+        expect(lastClient.getQueryData(qk.busRoles)).toBeTruthy(),
+      );
+
+      fireEvent.change(input, {
+        target: { value: "@Product @Design timeout check" },
+      });
+      const trigger = panel.getByRole("button", { name: "Who is notified" });
+      fireEvent.pointerDown(trigger);
+      fireEvent.click(trigger);
+      fireEvent.click(
+        await screen.findByRole("menuitemcheckbox", { name: /Design/ }),
+      );
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+      await waitFor(() => expect(payloads).toHaveLength(1));
+      expect(payloads[0]).toEqual(
+        expect.objectContaining({
+          targets: [{ name: "Product", namespace: "project" }],
+          excluded: [{ name: "Design", namespace: "project" }],
+        }),
+      );
+
+      // Advance past THREAD_SEND_TIMEOUT_MS (20s) to trigger timeout + auto-stop reconciliation.
+      await vi.advanceTimersByTimeAsync(21_000);
+
+      // Server persisted entry appears with Product uncertain, and NO generic Assistant Retry button!
+      expect(
+        await panel.findByText("Couldn't confirm delivery to @Product."),
+      ).toBeTruthy();
+      expect(panel.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(panel.queryByRole("button", { name: "Retry Product" })).toBeNull();
+      expect(payloads).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -178,7 +178,7 @@ describe.each([
       const beforeAck = await s.thread();
       expect(beforeAck.entries).toHaveLength(1);
       expect(beforeAck.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "pending" },
+        { name: "Product", state: "pending", namespace: "project" },
       ]);
       expect(beforeAck.pending.map((p) => p.agent)).toEqual(["Product"]);
 
@@ -186,7 +186,7 @@ describe.each([
       await s.ackAndFence(s.d, delivered.msg_id, "prod-ref");
       const afterAck = await s.thread();
       expect(afterAck.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "delivered" },
+        { name: "Product", state: "delivered", namespace: "project" },
       ]);
 
       // Agent replies to Assistant: lands back in the same persistent Library thread.
@@ -467,7 +467,7 @@ describe.each([
       );
       const afterDup = await s.thread();
       expect(afterDup.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "delivered" },
+        { name: "Product", state: "delivered", namespace: "project" },
       ]);
 
       // 3. Multi-mention routes to BOTH Product and Design and correlates BOTH replies.
@@ -517,7 +517,7 @@ describe.each([
 
       const whileAway = await s.thread();
       expect(whileAway.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "queued" },
+        { name: "Product", state: "queued", namespace: "project" },
       ]);
 
       const d2 = await s.connectDaemon();
@@ -528,13 +528,13 @@ describe.each([
 
       const onceLive = await s.thread();
       expect(onceLive.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "pending" },
+        { name: "Product", state: "pending", namespace: "project" },
       ]);
 
       await s.ackAndFence(d2, flushed.msg_id, "prod-ref");
       const afterAck = await s.thread();
       expect(afterAck.entries[0]?.sentTo).toEqual([
-        { name: "Product", state: "delivered" },
+        { name: "Product", state: "delivered", namespace: "project" },
       ]);
     });
 
@@ -780,9 +780,219 @@ describe.each([
       const thread = await s.thread();
       expect(thread.entries).toHaveLength(1);
       expect(thread.entries[0]?.sentTo).toEqual([
-        expect.objectContaining({ name: "Product", state: "uncertain" }),
-        expect.objectContaining({ name: "Design", state: "delivered" }),
+        expect.objectContaining({
+          name: "Product",
+          state: "uncertain",
+          namespace: "project",
+        }),
+        expect.objectContaining({
+          name: "Design",
+          state: "delivered",
+          namespace: "project",
+        }),
       ]);
+    });
+
+    it("blocks TOCTOU holder reassignment between roster snapshot and hub delivery (Blocker 2)", async () => {
+      const s = await setupScene(hosted);
+
+      // Register a second daemon session "AltSession" ready to take over Product.
+      s.d.send(namedUp("up-alt", "alt-ref", "AltSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      const altId =
+        (await s.hub.snapshot()).agents.find((x) => x.name === "AltSession")
+          ?.id ?? "";
+      expect(altId).toBeTruthy();
+
+      // Reassign Product role to AltSession right as assistantSendMessage is called
+      // (after busView snapshot resolved original ProdSession's agentId).
+      const origSend = BusHub.prototype.assistantSendMessage;
+      let swapped = false;
+      vi.spyOn(BusHub.prototype, "assistantSendMessage").mockImplementation(
+        async function (this: BusHub, ...args) {
+          if (!swapped) {
+            swapped = true;
+            await this.putRole("project", "Product", altId);
+          }
+          return origSend.apply(this, args);
+        },
+      );
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product secret update",
+      });
+      expect(res.status).toBe(409);
+      const errBody = (await res.json()) as { error: { message: string } };
+      expect(errBody.error.message).toContain("changed while sending");
+
+      // AltSession MUST NOT have received the message and no entry was persisted.
+      await fence(s.d);
+      const altDelivers = framesSeen(s.d).filter(
+        (f) => f.type === "deliver" && f.to_ref === "alt-ref",
+      );
+      expect(altDelivers).toHaveLength(0);
+      expect((await s.thread()).entries).toEqual([]);
+    });
+
+    it("preserves agentNamespace on inbound replies, rejects to + @Typo and vacant longer-name prefix @Product Ops (Blockers 3 & 4)", async () => {
+      const s = await setupScene(hosted);
+
+      // Create a vacant multi-word role "Product Ops" alongside live "Product".
+      expect((await s.hub.putRole("project", "Product Ops", null)).ok).toBe(
+        true,
+      );
+
+      // 1. Reply-to `to` + unknown `@Typo` in prompt MUST fail closed with 409.
+      const toTypo = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Typo please also check",
+        to: { name: "Product", namespace: "project" },
+      });
+      expect(toTypo.status).toBe(409);
+
+      // 2. Vacant longer name `@Product Ops` MUST fail closed with 409 (never routing to shorter `Product`).
+      const vacantPrefix = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product Ops check rollout",
+      });
+      expect(vacantPrefix.status).toBe(409);
+      const vacantBody = (await vacantPrefix.json()) as {
+        error: { message: string };
+      };
+      expect(vacantBody.error.message).toContain("@Product Ops");
+
+      // Even if a stale client sends targets: [Product] with prompt "@Product Ops ...", server refuses 409.
+      const staleTargets = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product Ops check rollout",
+        targets: [{ name: "Product", namespace: "project" }],
+      });
+      expect(staleTargets.status).toBe(409);
+
+      // Confirm Product received ZERO deliveries from the rejected calls above.
+      await fence(s.d);
+      expect(
+        framesSeen(s.d).filter(
+          (f) => f.type === "deliver" && f.to_ref === "prod-ref",
+        ),
+      ).toHaveLength(0);
+
+      // 3. Valid send + reply preserves exact `agentNamespace` on the reply entry.
+      const okSend = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product namespace check",
+      });
+      expect(okSend.status).toBe(202);
+      await waitFor(s.d, "deliver");
+      expect(await s.replyFrom(s.d, "prod-ref", "From project.")).toBe(
+        "delivered",
+      );
+      const t = await s.thread();
+      const agentEntry = t.entries.find((x) => x.role === "agent");
+      expect(agentEntry).toMatchObject({
+        role: "agent",
+        agent: "Product",
+        agentNamespace: "project",
+        body: "From project.",
+      });
+    });
+
+    it("durably preserves partial failed, uncertain, and delivered outcomes with namespaces even when D1 setMeta fails (Blocker 5)", async () => {
+      const s = await setupScene(hosted);
+      s.d.send(namedUp("up-des", "des-ref", "DesSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      s.d.send(namedUp("up-mgr", "mgr-ref", "MgrSession", "project"));
+      await waitFor(s.d, "agent_ok");
+      const snap = await s.hub.snapshot();
+      const desId = snap.agents.find((x) => x.name === "DesSession")?.id ?? "";
+      const mgrId = snap.agents.find((x) => x.name === "MgrSession")?.id ?? "";
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+      expect((await s.hub.putRole("project", "Manager", mgrId)).ok).toBe(true);
+
+      // Inject D1 setMeta failure AND mixed outcomes: Product throws RPC (uncertain),
+      // Design returns mailbox_full (failed), Manager succeeds (delivered).
+      vi.spyOn(libraryThreadDb, "setMeta").mockRejectedValueOnce(
+        new Error("d1_meta_write_failed"),
+      );
+      const orig = BusHub.prototype.assistantSendMessage;
+      vi.spyOn(BusHub.prototype, "assistantSendMessage").mockImplementation(
+        async function (this: BusHub, ...args) {
+          const input = args[1] as { to: string };
+          if (input.to === "Product") throw new Error("rpc_timeout");
+          if (input.to === "Design") {
+            return { ok: false as const, error: "mailbox_full" };
+          }
+          return orig.apply(this, args);
+        },
+      );
+
+      const res = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product @Design @Manager durable ledger test",
+        targets: [
+          { name: "Product", namespace: "project" },
+          { name: "Design", namespace: "project" },
+          { name: "Manager", namespace: "project" },
+        ],
+      });
+      expect(res.status, await res.clone().text()).toBe(202);
+      const dMgr = await waitFor(s.d, "deliver");
+      expect(dMgr.to_ref).toBe("mgr-ref");
+      await s.ackAndFence(s.d, dMgr.msg_id, "mgr-ref");
+
+      // GET /thread MUST still recover ALL 3 outcomes & namespaces from durable DO KV ledger!
+      const thread = await s.thread();
+      expect(thread.entries).toHaveLength(1);
+      expect(thread.entries[0]?.sentTo).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "Product",
+            namespace: "project",
+            state: "uncertain",
+          }),
+          expect.objectContaining({
+            name: "Design",
+            namespace: "project",
+            state: "failed",
+            error: expect.stringContaining("inbox is full"),
+          }),
+          expect.objectContaining({
+            name: "Manager",
+            namespace: "project",
+            state: "delivered",
+          }),
+        ]),
+      );
+    });
+
+    it("rejects retryEntryId prompt tampering and format combined with peer @mentions (Blocker 6)", async () => {
+      const s = await setupScene(hosted);
+
+      // 1. format combined with peer @mention is rejected 400 (never leaks to @Assistant).
+      const formatMention = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product draft a release doc",
+        format: "doc",
+      });
+      expect(formatMention.status).toBe(400);
+      expect(s.aiRun).not.toHaveBeenCalled();
+
+      // 2. Create a normal Assistant entry, then attempt retryEntryId with tampered prompt "@Product private".
+      await libraryThreadDb.ensureThread(e, s.userId);
+      const origId = newId();
+      await libraryThreadDb.appendEntry(e, s.userId, {
+        id: origId,
+        author: "user",
+        body: "Summarize my notes",
+        status: "failed",
+      });
+
+      const tampered = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product private",
+        retryEntryId: origId,
+      });
+      expect(tampered.status).toBe(400);
+      const tamperedBody = (await tampered.json()) as {
+        error: { message: string };
+      };
+      expect(tamperedBody.error.message).toContain(
+        "Retry must match the original message.",
+      );
+      expect(s.aiRun).not.toHaveBeenCalled();
     });
   },
 );

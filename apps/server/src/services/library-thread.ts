@@ -49,6 +49,7 @@ export type EntryMeta = {
   model?: string;
   context?: { folderId?: string; pageIds?: string[] };
   agent?: string;
+  agentNamespace?: string;
   sentTo?: {
     name: string;
     state: string;
@@ -753,7 +754,7 @@ export async function takeReply(
   userId: string,
   chainId: string,
   agent: string,
-  reply: { id: string; body: string; pageId: string },
+  reply: { id: string; body: string; pageId: string; namespace?: string },
 ) {
   const open = `exists (select 1 from assistant_thread_sends s
      where s.user_id = ?1 and s.chain_id = ?2 and lower(s.agent) = lower(?3) and s.answered_at is null)`;
@@ -761,15 +762,28 @@ export async function takeReply(
     env.DB.prepare(
       `insert into assistant_thread_messages (user_id, seq, id, author, body, status, meta_json, created_at)
        select ?1, coalesce(max(seq), 0) + 1, ?4, 'agent', ?5, null,
-              json_object(
-                'agent', ?3,
-                'pageId', ?7,
-                'replyTo', (
-                  select s.message_seq from assistant_thread_sends s
-                   where s.user_id = ?1 and s.chain_id = ?2 and lower(s.agent) = lower(?3) and s.answered_at is null
-                   limit 1
+              case when ?8 is null then
+                json_object(
+                  'agent', ?3,
+                  'pageId', ?7,
+                  'replyTo', (
+                    select s.message_seq from assistant_thread_sends s
+                     where s.user_id = ?1 and s.chain_id = ?2 and lower(s.agent) = lower(?3) and s.answered_at is null
+                     limit 1
+                  )
                 )
-              ),
+              else
+                json_object(
+                  'agent', ?3,
+                  'agentNamespace', ?8,
+                  'pageId', ?7,
+                  'replyTo', (
+                    select s.message_seq from assistant_thread_sends s
+                     where s.user_id = ?1 and s.chain_id = ?2 and lower(s.agent) = lower(?3) and s.answered_at is null
+                     limit 1
+                  )
+                )
+              end,
               ?6
          from assistant_thread_messages where user_id = ?1 having ${open}`,
     ).bind(
@@ -780,6 +794,7 @@ export async function takeReply(
       reply.body,
       Date.now(),
       reply.pageId,
+      reply.namespace ?? null,
     ),
     env.DB.prepare(
       `update assistant_thread_sends set answered_at = ?4, state = 'delivered'

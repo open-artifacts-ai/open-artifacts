@@ -5,6 +5,7 @@ import { isFallbackName } from "@oa/bus-protocol";
 import {
   type BusAgent,
   type BusRole,
+  collectLibraryMultiWordCandidates,
   isAutoNamedLibraryAgent,
   type LibraryMentionToken,
   type LibraryThreadTarget,
@@ -90,15 +91,10 @@ function buildLibraryRoster(
   const autoNamedAgents = view.agents.filter(
     (a) => isAutoNamedBusAgent(a) && a.privateSessionName !== true,
   );
-  const multiWordCandidates = [
-    ...new Set([
-      ...explicitRoles.map((r) => r.name),
-      ...eligibleLiveAgents.map((a) => a.name),
-      ...offlineNamedAgents.map((a) => a.name),
-    ]),
-  ]
-    .filter((name) => name.includes(" "))
-    .sort((a, b) => b.length - a.length);
+  const multiWordCandidates = collectLibraryMultiWordCandidates(
+    view.roles,
+    view.agents,
+  );
 
   return {
     explicitRoles,
@@ -260,14 +256,16 @@ export function resolveLibraryMentions(
  *   (never falling back to raw names on ambiguity, outage, vacancy, or auto-named handles).
  * - NEVER implicitly expands the target list from body @mentions (so unticking
  *   a recipient in WhoIsNotified genuinely excludes them).
- * - When `prompt` is also provided (composer submission with `targets`), still
- *   fails closed with 409 on any unknown or auto-named @mention in the body that
- *   does not correspond to any known role or explicitly named agent in the roster.
+ * - When `prompt` is provided (for BOTH `to` and `targets`), scans `prompt` with
+ *   the exact same longest-match candidate set (including vacant & offline names)
+ *   and fails closed with 409 on any unknown, auto-named, vacant, or non-excluded
+ *   offline/away @mention in the body.
  */
 export function resolveExplicitLibraryTargets(
   requested: readonly LibraryThreadTarget[],
   view: Pick<BusView, "agents" | "roles" | "live">,
   prompt?: string,
+  excluded?: readonly LibraryThreadTarget[],
 ): ResolvedLibraryTarget[] {
   if (requested.length === 0) return [];
   if (!view.live) {
@@ -279,32 +277,36 @@ export function resolveExplicitLibraryTargets(
   const roster = buildLibraryRoster(view);
 
   if (prompt) {
-    const knownNames = new Set([
-      ...roster.explicitRoles.map((r) => r.name.toLowerCase()),
+    const requestedLnames = new Set(requested.map((t) => t.name.toLowerCase()));
+    const excludedLnames = new Set(
+      (excluded ?? []).map((t) => t.name.toLowerCase()),
+    );
+    const liveAddressableNames = new Set([
+      ...roster.explicitRoles
+        .filter((r) => !r.vacant && !r.awayHolder)
+        .map((r) => r.name.toLowerCase()),
       ...roster.eligibleLiveAgents.map((a) => a.name.toLowerCase()),
+    ]);
+    const awayOrOfflineNames = new Set([
+      ...roster.explicitRoles
+        .filter((r) => r.awayHolder === true)
+        .map((r) => r.name.toLowerCase()),
       ...roster.offlineNamedAgents.map((a) => a.name.toLowerCase()),
     ]);
+
     const sites = extractLibraryMentionSites(
       prompt,
       roster.multiWordCandidates,
     );
     for (const site of sites) {
       const lname = site.name.toLowerCase();
-      if (knownNames.has(lname)) continue;
-      // Unknown or auto-named @mention in the body cannot be silently dropped.
-      const autoNamed = roster.autoNamedAgents.find(
-        (a) => a.name.toLowerCase() === lname,
-      );
-      if (autoNamed) {
-        throw new ApiError(
-          "conflict",
-          `@${site.name} isn't a named agent or role. Only roles and explicitly named live agents can be messaged here.`,
-        );
-      }
-      throw new ApiError(
-        "conflict",
-        `No agent or role named @${site.name} was found. Check the name or see your connected agents.`,
-      );
+      if (requestedLnames.has(lname)) continue;
+      // Deliberately excluded live addressable peer (unticked in WhoIsNotified): skip.
+      if (liveAddressableNames.has(lname)) continue;
+      // Away/offline peer explicitly unticked in WhoIsNotified: skip.
+      if (awayOrOfflineNames.has(lname) && excludedLnames.has(lname)) continue;
+      // Unknown, auto-named, vacant, or un-excluded offline mention -> fail closed 409.
+      resolveSingleTarget(site.name, undefined, roster);
     }
   }
 

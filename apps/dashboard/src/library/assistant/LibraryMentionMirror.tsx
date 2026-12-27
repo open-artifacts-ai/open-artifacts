@@ -39,8 +39,13 @@ const COPIED = [
 function mirrorSegments(
   text: string,
   pool: readonly LibraryRosterEntry[],
+  multiWordCandidates?: readonly string[],
 ): { text: string; key?: string; dashed?: boolean }[] {
-  const { matched, unmatched } = libraryMentionSpans(text, pool);
+  const { matched, unmatched } = libraryMentionSpans(
+    text,
+    pool,
+    multiWordCandidates,
+  );
   const spans: {
     key?: string;
     dashed?: boolean;
@@ -70,10 +75,12 @@ export function LibraryMentionMirror({
   field,
   text,
   pool,
+  multiWordCandidates,
 }: {
   field: RefObject<HTMLTextAreaElement | null>;
   text: string;
   pool: readonly LibraryRosterEntry[];
+  multiWordCandidates?: readonly string[];
 }) {
   const box = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -123,7 +130,7 @@ export function LibraryMentionMirror({
     };
   }, [field]);
 
-  const segs = mirrorSegments(text, pool);
+  const segs = mirrorSegments(text, pool, multiWordCandidates);
   return (
     <div
       ref={box}

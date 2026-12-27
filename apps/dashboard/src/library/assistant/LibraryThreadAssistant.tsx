@@ -1,5 +1,6 @@
 import {
   AI_BYOK_FLAG,
+  collectLibraryMultiWordCandidates,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_ASK_PROMPT_MAX,
@@ -9,6 +10,7 @@ import {
   type LibraryThread,
   type LibraryThreadEntry,
   type LibraryThreadSend,
+  type LibraryThreadSentTo,
   type LibraryThreadTarget,
   libraryAtomicBackspace,
   viewerPath,
@@ -125,6 +127,7 @@ type Outgoing = {
   text: string;
   to?: LibraryThreadTarget;
   targets?: LibraryThreadTarget[];
+  excluded?: LibraryThreadTarget[];
   extra?: Partial<LibraryThreadSend>;
   /** Optimistic local preview thumbnails while the send is in flight or failed locally. */
   pictures?: OptimisticPicture[];
@@ -147,6 +150,15 @@ function revokeOutgoingPictures(items: readonly Outgoing[]) {
       if (p.isObjectUrl) URL.revokeObjectURL(p.src);
     }
   }
+}
+
+function samePeerTarget(
+  a: { name: string; namespace?: string },
+  b: { name: string; namespace?: string },
+): boolean {
+  if (a.name.toLowerCase() !== b.name.toLowerCase()) return false;
+  if (a.namespace && b.namespace) return a.namespace === b.namespace;
+  return true;
 }
 
 /** Match an outgoing item against a newly arrived server user entry (seq > baseMaxSeq). */
@@ -172,14 +184,23 @@ function matchesServerEntry(
     return false;
   }
   if (m.to) {
-    return !!e.sentTo?.some(
-      (s) => s.name.toLowerCase() === m.to?.name.toLowerCase(),
+    const expected = m.to;
+    return (
+      e.sentTo?.length === 1 &&
+      e.sentTo.some((s) => samePeerTarget(s, expected))
     );
   }
   if (m.targets?.length) {
-    return m.targets.some((t) =>
-      e.sentTo?.some((s) => s.name.toLowerCase() === t.name.toLowerCase()),
-    );
+    if (!e.sentTo || e.sentTo.length !== m.targets.length) return false;
+    const used = new Set<number>();
+    for (const t of m.targets) {
+      const idx = e.sentTo.findIndex(
+        (s, i) => !used.has(i) && samePeerTarget(s, t),
+      );
+      if (idx === -1) return false;
+      used.add(idx);
+    }
+    return true;
   }
   return true;
 }
@@ -442,6 +463,14 @@ function LibraryThreadAssistantInner({
       buildLibraryMentionPool(busRolesQ.data?.roles, busAgentsQ.data?.agents),
     [busRolesQ.data?.roles, busAgentsQ.data?.agents],
   );
+  const multiWordCandidates = useMemo(
+    () =>
+      collectLibraryMultiWordCandidates(
+        busRolesQ.data?.roles,
+        busAgentsQ.data?.agents,
+      ),
+    [busRolesQ.data?.roles, busAgentsQ.data?.agents],
+  );
   const composerRecipients = useMemo(
     () =>
       resolveComposerRecipients({
@@ -449,8 +478,9 @@ function LibraryThreadAssistantInner({
         agentTo,
         pool: mentionPool,
         excluded: excludedRecipients,
+        multiWordCandidates,
       }),
-    [q, agentTo, mentionPool, excludedRecipients],
+    [q, agentTo, mentionPool, excludedRecipients, multiWordCandidates],
   );
   const targetingPeer = composerRecipients.targetingPeer;
   const toggleRecipient = useCallback(
@@ -475,6 +505,7 @@ function LibraryThreadAssistantInner({
   const sentContext = useRef(
     new Map<string, LibraryThreadSend["context"] | undefined>(),
   );
+  const postSentOutcomes = useRef(new Map<string, LibraryThreadSentTo[]>());
   const sendControllers = useRef(new Map<number, AbortController>());
   const sendAbortReasons = useRef(new Map<number, "stop" | "timeout">());
   const sendTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
@@ -551,6 +582,7 @@ function LibraryThreadAssistantInner({
     pendingPrepend.current = null;
     failedRows.current.clear();
     sentContext.current.clear();
+    postSentOutcomes.current.clear();
     for (const timer of sendTimers.current.values()) clearTimeout(timer);
     sendTimers.current.clear();
     for (const controller of sendControllers.current.values()) {
@@ -673,6 +705,7 @@ function LibraryThreadAssistantInner({
       setAgreed(null);
       setPicked(null);
       sentContext.current.clear();
+      postSentOutcomes.current.clear();
       return;
     }
     setRetained((prev) => {
@@ -744,6 +777,11 @@ function LibraryThreadAssistantInner({
       extra?.targets ??
       (fromComposer && !resolvedTo
         ? composerRecipients.explicitTargets
+        : undefined);
+    const resolvedExcluded =
+      extra?.excluded ??
+      (fromComposer && (resolvedTo || resolvedTargets?.length)
+        ? composerRecipients.explicitExcluded
         : undefined);
     let attachedItems: Attached[] = [];
     let pictureRefs = extra?.pictures;
@@ -829,6 +867,7 @@ function LibraryThreadAssistantInner({
         text: prompt,
         ...(resolvedTo ? { to: resolvedTo } : {}),
         ...(resolvedTargets?.length ? { targets: resolvedTargets } : {}),
+        ...(resolvedExcluded?.length ? { excluded: resolvedExcluded } : {}),
         extra: storedExtra,
         ...(optimisticPictures?.length ? { pictures: optimisticPictures } : {}),
         baseMaxSeq,
@@ -873,6 +912,7 @@ function LibraryThreadAssistantInner({
           ...(context ? { context } : { context: undefined }),
           ...(resolvedTo ? { to: resolvedTo } : {}),
           ...(resolvedTargets?.length ? { targets: resolvedTargets } : {}),
+          ...(resolvedExcluded?.length ? { excluded: resolvedExcluded } : {}),
         },
         controller.signal,
       );
@@ -880,6 +920,9 @@ function LibraryThreadAssistantInner({
       if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
       if (sent?.id) {
         sentContext.current.set(sent.id, context);
+        if (sent.sentTo?.length) {
+          postSentOutcomes.current.set(sent.id, sent.sentTo);
+        }
         const alreadyVisible =
           allEntriesRef.current.some((e) => e.id === sent.id) ||
           (qc
@@ -962,7 +1005,10 @@ function LibraryThreadAssistantInner({
                 revokeOutgoingPictures(o.filter((m) => m.key === key));
                 return o.filter((m) => m.key !== key);
               });
+              const isPeerEntry =
+                matched.status === "sent" || (matched.sentTo?.length ?? 0) > 0;
               if (
+                !isPeerEntry &&
                 matched.status !== "answered" &&
                 matched.status !== "failed"
               ) {
@@ -1945,15 +1991,25 @@ function LibraryThreadAssistantInner({
               onClick={() => {
                 if (!e.agent) {
                   setAgentTo(null);
+                } else if (e.agentNamespace) {
+                  // Preserve exact sender namespace so replies never cross projects (#6043).
+                  setAgentTo({
+                    name: e.agent,
+                    namespace: e.agentNamespace,
+                  });
                 } else {
-                  const match = mentionPool.find(
+                  const matches = mentionPool.filter(
                     (p) =>
                       p.key !== HOSTED_AI_AGENT_KEY &&
                       p.name.toLowerCase() === e.agent?.toLowerCase(),
                   );
+                  const uniqueMatch =
+                    matches.length === 1 ? matches[0] : undefined;
                   setAgentTo({
-                    name: match?.name ?? e.agent,
-                    ...(match?.namespace ? { namespace: match.namespace } : {}),
+                    name: uniqueMatch?.name ?? e.agent,
+                    ...(uniqueMatch?.namespace
+                      ? { namespace: uniqueMatch.namespace }
+                      : {}),
                   });
                 }
                 setExcludedRecipients(new Set());
@@ -2086,7 +2142,36 @@ function LibraryThreadAssistantInner({
     }
     // The member's own message and what became of it.
     const isLast = e === lastAsked;
-    const isStalled = stalledEntryId === e.id;
+    const postSent = postSentOutcomes.current.get(e.id);
+    const effectiveSentTo = (() => {
+      const serverSent = e.sentTo ?? [];
+      if (!postSent?.length) return serverSent;
+      const merged = serverSent.map((s) => {
+        if (s.state !== "pending") return s;
+        const postUncertain = postSent.find(
+          (p) => p.state === "uncertain" && samePeerTarget(p, s),
+        );
+        return postUncertain
+          ? {
+              ...s,
+              state: "uncertain",
+              ...(postUncertain.namespace
+                ? { namespace: postUncertain.namespace }
+                : {}),
+              ...(postUncertain.error ? { error: postUncertain.error } : {}),
+            }
+          : s;
+      });
+      for (const p of postSent) {
+        if (p.state !== "failed" && p.state !== "uncertain") continue;
+        if (!merged.some((s) => samePeerTarget(s, p))) {
+          merged.push(p);
+        }
+      }
+      return merged;
+    })();
+    const isPeerEntry = e.status === "sent" || effectiveSentTo.length > 0;
+    const isStalled = stalledEntryId === e.id && !isPeerEntry;
     const stopped =
       !isStalled &&
       !(fallbackStalled && !stalledEntryId) &&
@@ -2212,7 +2297,7 @@ function LibraryThreadAssistantInner({
           </div>
         )}
         {!sentShownOnReply &&
-          e.sentTo?.map((s) =>
+          effectiveSentTo.map((s) =>
             s.state === "delivered" ? (
               <div
                 className="oa-lib-receipt"
@@ -2616,6 +2701,9 @@ function LibraryThreadAssistantInner({
                                 ...(m.targets?.length
                                   ? { targets: m.targets }
                                   : {}),
+                                ...(m.excluded?.length
+                                  ? { excluded: m.excluded }
+                                  : {}),
                               },
                               {
                                 retryKey: m.key,
@@ -2657,6 +2745,9 @@ function LibraryThreadAssistantInner({
                                 ...(m.to ? { to: m.to } : {}),
                                 ...(m.targets?.length
                                   ? { targets: m.targets }
+                                  : {}),
+                                ...(m.excluded?.length
+                                  ? { excluded: m.excluded }
                                   : {}),
                               },
                               {
@@ -2923,6 +3014,7 @@ function LibraryThreadAssistantInner({
                     field={prompt}
                     text={q}
                     pool={mentionPool}
+                    multiWordCandidates={multiWordCandidates}
                   />
                 )}
               </div>

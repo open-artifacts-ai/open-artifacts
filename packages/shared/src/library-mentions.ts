@@ -188,6 +188,51 @@ function matchMultiWordCandidate(
   return null;
 }
 
+export type LibraryMentionCandidateRole = {
+  name: string;
+  autoName?: boolean;
+};
+
+export type LibraryMentionCandidateAgent = {
+  name: string;
+  kind?: string;
+  unnamed?: boolean;
+  handedOver?: boolean;
+  pendingRole?: string;
+  privateSessionName?: boolean;
+};
+
+/**
+ * Returns the canonical longest-first multi-word candidate names used by BOTH
+ * client preview and server routing when scanning unquoted `@Multi Word` mentions.
+ *
+ * Includes ALL non-auto-named explicit roles (live, away, AND vacant) and ALL
+ * non-auto-named, non-hidden agents (live AND offline/away) so a vacant or
+ * offline longer name like `@Product Ops` never partially matches a shorter
+ * live prefix `@Product`.
+ */
+export function collectLibraryMultiWordCandidates(
+  roles: readonly LibraryMentionCandidateRole[] | undefined,
+  agents: readonly LibraryMentionCandidateAgent[] | undefined,
+): string[] {
+  const names = new Set<string>();
+  for (const r of roles ?? []) {
+    if (!r.autoName && r.name.includes(" ")) names.add(r.name);
+  }
+  for (const a of agents ?? []) {
+    if (
+      a.name.includes(" ") &&
+      !isAutoNamedLibraryAgent(a) &&
+      a.handedOver !== true &&
+      a.pendingRole === undefined &&
+      a.privateSessionName !== true
+    ) {
+      names.add(a.name);
+    }
+  }
+  return [...names].sort((a, b) => b.length - a.length);
+}
+
 /**
  * Scans all `@mention` tokens in `text` (including `@Assistant` when
  * `includeAssistant` is true) with exact UTF-16 start/end character offsets.
