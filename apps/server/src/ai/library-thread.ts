@@ -20,12 +20,16 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
   authorizePage,
+  claimLibraryPictures,
+  deleteLibraryThreadPictures,
   folderTarget,
   libraryFolderName,
   libraryPageMade,
+  libraryPicturesOf,
   mintHostedAiJobCaller,
   pageIsMineAlone,
   type RequestCaller,
+  releaseLibraryPictures,
 } from "../page-reads/index.js";
 import { getSummary } from "../services/artifacts.js";
 import { assistantSendStates, busOn, within } from "../services/bus.js";
@@ -571,10 +575,17 @@ export async function readLibraryThread(
         .map(({ meta }) => meta.replyTo as number),
     ),
   ];
-  if (missingSeqs.length > 0) {
-    for (const p of await db.entriesBySeqs(env, user.id, missingSeqs)) {
-      bySeq.set(p.seq, p);
-    }
+  const userEntryIds = rows.filter((r) => r.author === "user").map((r) => r.id);
+  const [missingRows, picturesByMessage] = await Promise.all([
+    missingSeqs.length > 0
+      ? db.entriesBySeqs(env, user.id, missingSeqs)
+      : Promise.resolve([]),
+    userEntryIds.length > 0
+      ? libraryPicturesOf(env, user.id, userEntryIds)
+      : Promise.resolve(new Map()),
+  ]);
+  for (const p of missingRows) {
+    bySeq.set(p.seq, p);
   }
   const sentBySeq = new Map<number, { name: string; state: string }[]>();
   for (const s of sent) {
@@ -619,6 +630,8 @@ export async function readLibraryThread(
         const safeSearchTerm = meta.searchTerm
           ? (verbatimPromptSlice(meta.searchTerm, prompt, 40) ?? undefined)
           : undefined;
+        const pics =
+          r.author === "user" ? picturesByMessage.get(r.id) : undefined;
         return {
           id: r.id,
           seq: r.seq,
@@ -629,6 +642,7 @@ export async function readLibraryThread(
           ...(meta.error ? { error: meta.error } : {}),
           ...(sources ? { sources } : {}),
           ...(steps ? { steps } : {}),
+          ...(pics?.length ? { pictures: pics } : {}),
           ...(saveable
             ? {
                 saveable: true,
@@ -762,17 +776,88 @@ export async function sendLibraryMessage(
     });
   await db.ensureThread(env, user.id);
   await recoverStaleLibraryRun(env, user.id, exec, { advance: false });
-  const seq = await db.appendEntry(env, user.id, {
-    id,
-    author: "user",
-    body: input.prompt,
-    status: "queued",
-    meta: {
+  if (input.retryEntryId) {
+    const source = await db.entryById(env, user.id, input.retryEntryId);
+    if (!source || source.author !== "user")
+      throw new ApiError("not_found", "That message is no longer available.");
+    const sourcePics =
+      (await libraryPicturesOf(env, user.id, [source.id])).get(source.id) ?? [];
+    const prompt = input.prompt.length > 0 ? input.prompt : source.body;
+    if (!prompt && sourcePics.length === 0)
+      throw new ApiError(
+        "bad_request",
+        "Add a message or at least one picture.",
+      );
+    const meta: db.EntryMeta = {
       ...(input.model ? { model: input.model } : {}),
       ...(input.format ? { format: input.format } : {}),
       ...(input.context ? { context: input.context } : {}),
-    },
-  });
+      ...(sourcePics.length > 0 ? { pictureCount: sourcePics.length } : {}),
+    };
+    const seq =
+      sourcePics.length > 0
+        ? await db.appendEntryWithRetryPictures(
+            env,
+            user.id,
+            { id, body: prompt, status: "queued", meta },
+            source.id,
+            sourcePics.length,
+          )
+        : await db.appendEntry(env, user.id, {
+            id,
+            author: "user",
+            body: prompt,
+            status: "queued",
+            meta,
+          });
+    if (!seq)
+      throw new ApiError(
+        "conflict",
+        "One or more pictures from that message are no longer available.",
+      );
+    const claimed = await runNext(env, user.id, exec);
+    return { id, status: claimed === seq ? "delivered" : "queued" };
+  }
+  const pictureRefs = input.pictures ?? [];
+  const meta: db.EntryMeta = {
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.format ? { format: input.format } : {}),
+    ...(input.context ? { context: input.context } : {}),
+    ...(pictureRefs.length > 0 ? { pictureCount: pictureRefs.length } : {}),
+  };
+  let seq: number;
+  if (pictureRefs.length > 0) {
+    const claimedPics = await claimLibraryPictures(env, user.id, pictureRefs);
+    try {
+      seq = await db.appendEntryWithPictures(
+        env,
+        user.id,
+        { id, body: input.prompt, status: "queued", meta },
+        claimedPics.holder,
+        pictureRefs.length,
+      );
+      if (!seq) {
+        throw new ApiError(
+          "bad_request",
+          "A picture isn't yours, isn't uploaded, or was already used.",
+          { reason: "picture" },
+        );
+      }
+    } catch (err) {
+      await releaseLibraryPictures(env, user.id, claimedPics.holder).catch(
+        () => {},
+      );
+      throw err;
+    }
+  } else {
+    seq = await db.appendEntry(env, user.id, {
+      id,
+      author: "user",
+      body: input.prompt,
+      status: "queued",
+      meta,
+    });
+  }
   const claimed = await runNext(env, user.id, exec);
   return { id, status: claimed === seq ? "delivered" : "queued" };
 }
@@ -831,6 +916,7 @@ export async function stopLibraryTurn({ env, user }: Who) {
 }
 
 export async function eraseLibraryThread({ env, user }: Who) {
+  // Tombstone pictures, capture any running runId, & drop thread rows atomically first.
   const { runId } = await db.eraseThread(env, user.id);
   if (runId) {
     abortLocalTurn(env, user.id, runId, new TurnCancelledError());
@@ -841,15 +927,26 @@ export async function eraseLibraryThread({ env, user }: Who) {
       ).catch(() => {});
     }
   }
+  const drained = await deleteLibraryThreadPictures(env, user.id);
+  if (drained.remaining > 0) {
+    throw new ApiError(
+      "erase_in_progress",
+      "Your conversation was cleared, and attached pictures are still being removed. Try again in a moment.",
+    );
+  }
   return { ok: true as const };
 }
 
 const transcript = (rows: readonly db.EntryRow[]) =>
-  rows.map((r) => ({
-    role: r.author,
-    ...(r.author === "agent" ? { agent: db.metaOf(r).agent } : {}),
-    text: r.body,
-  }));
+  rows.map((r) => {
+    const meta = db.metaOf(r);
+    return {
+      role: r.author,
+      ...(r.author === "agent" ? { agent: meta.agent } : {}),
+      ...(meta.pictureCount ? { pictures: meta.pictureCount } : {}),
+      text: r.body,
+    };
+  });
 
 /**
  * The conversation as untrusted data for a prompt: the summary, the newest
@@ -1031,6 +1128,12 @@ export async function runLibraryTurn(
       "slides",
     ];
     const format = meta.format as LibraryDraftFormat | undefined;
+    const pictureCount = meta.pictureCount ?? 0;
+    const modelPrompt =
+      message.body.trim() ||
+      (pictureCount === 1
+        ? "The user attached 1 picture with no text. Examine the attached picture, briefly describe what is relevant, and offer how you can help."
+        : "The user attached pictures with no text. Examine the attached pictures, briefly describe what is relevant, and offer how you can help.");
     const [looking, historyLines] = await raceWithSignal(
       Promise.all([
         lookingAt(who, meta.context),
@@ -1042,12 +1145,12 @@ export async function runLibraryTurn(
       env,
       user,
       caller,
-      prompt: message.body,
+      prompt: modelPrompt,
       model: meta.model as never,
       entryPoint: "library",
       previewFormats: formats,
       untrustedContext: true,
-      libraryThread: { messageSeq: message.seq },
+      libraryThread: { messageSeq: message.seq, messageId: message.id },
       signal: controller.signal,
       stepTimeoutMs: timeouts.callTimeoutMs,
       now: timeouts.now,

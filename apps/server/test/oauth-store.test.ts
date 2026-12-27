@@ -31,6 +31,7 @@ import {
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
+import { sweepPictures } from "../src/services/comment-pictures.js";
 import { CONFIRM_SWEEP_QUERIES } from "../src/services/confirm-effects.js";
 import { insertFolder } from "./folder-fixtures.js";
 import { deferred, login } from "./helpers.js";
@@ -1254,6 +1255,15 @@ describe("#769 and revocation", () => {
     await env.DB.prepare(
       "insert or replace into inline_edit_superseded_keys (r2_key, artifact_id, superseded_at) values ('files/nightly-gc/expired-key', 'nightly-gc-art', 1)",
     ).run();
+    // #6022: deleting Library picture tombstone + expired unattached row stay within Free's 50-query budget.
+    await env.FILES.put("assistant-thread/nightly/del-r5", new Uint8Array([1]));
+    await env.DB.prepare(
+      `insert or replace into assistant_thread_pictures
+         (id, user_id, type, r2_key, bytes, w, h, status, claim_token, position, created_at, received_at)
+       values ('nightly-del-r5', ?, 'image/png', 'assistant-thread/nightly/del-r5', 1, 1, 1, 'deleting', 'del:r5', 0, 1, 0)`,
+    )
+      .bind(a.member.userId)
+      .run();
     return a;
   }
 
@@ -1263,7 +1273,7 @@ describe("#769 and revocation", () => {
         CONFIRM_SWEEP_QUERIES +
         NIGHTLY_FOLDER_QUERIES.free,
     ).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
-    await seedFolderWork();
+    const a = await seedFolderWork();
     const trashed = () =>
       count("select count(*) n from folders where deleted_at is not null");
     const before = await trashed();
@@ -1274,13 +1284,43 @@ describe("#769 and revocation", () => {
     // The backstop had 1 left (< BACKSTOP_FIXED=2) after the purge's pass,
     // so it ran zero queries and left the backlog for the alarm.
     expect(await count("select count(*) n from revoke_outbox")).toBe(200);
-    // The confirm-effects and inline-edit superseded-key sweeps took their rows.
+    // The confirm-effects, inline-edit superseded-key, and Library picture tombstone sweeps took their rows.
     expect(await count("select count(*) n from confirm_effects")).toBe(0);
     expect(
       await count(
         "select count(*) n from inline_edit_superseded_keys where r2_key = 'files/nightly-gc/expired-key'",
       ),
     ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from assistant_thread_pictures where id = 'nightly-del-r5'",
+      ),
+    ).toBe(0);
+    expect(await env.FILES.get("assistant-thread/nightly/del-r5")).toBeNull();
+
+    // Expired unattached Library picture transitions on one Free night and drains on the next, staying <= 50 each run.
+    await env.FILES.put("assistant-thread/nightly/exp-r5", new Uint8Array([2]));
+    await env.DB.prepare(
+      `insert or replace into assistant_thread_pictures
+         (id, user_id, type, r2_key, bytes, w, h, status, position, created_at, received_at)
+       values ('nightly-exp-r5', ?, 'image/png', 'assistant-thread/nightly/exp-r5', 1, 1, 1, 'received', 0, 1, 1)`,
+    )
+      .bind(a.member.userId)
+      .run();
+    const cMark = await nightlyRun(10);
+    expect(cMark.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    const markedRow = await env.DB.prepare(
+      "select status from assistant_thread_pictures where id = 'nightly-exp-r5'",
+    ).first<{ status: string }>();
+    expect(markedRow?.status).toBe("deleting");
+    const cDrain = await nightlyRun(11);
+    expect(cDrain.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    expect(
+      await count(
+        "select count(*) n from assistant_thread_pictures where id = 'nightly-exp-r5'",
+      ),
+    ).toBe(0);
+    expect(await env.FILES.get("assistant-thread/nightly/exp-r5")).toBeNull();
   });
 
   it("a night with nothing to purge gives the backstop one drain run inside its slot, and the rest of the backlog waits", async () => {
@@ -1300,6 +1340,113 @@ describe("#769 and revocation", () => {
     expect(await count("select count(*) n from revoke_outbox")).toBeLessThan(
       200,
     );
+  });
+
+  it("Paid sweeps all 101 Library pictures (100 deleting + 1 expired received) and Free alternates Library/comment queues by UTC day parity within 50 queries", async () => {
+    const a = await connectAgent(inMode("d1"));
+    await env.DB.prepare(
+      "insert or ignore into artifacts (id, owner_id, title, format, visibility, current_version, created_at, updated_at) values ('nightly-pic-art', ?, 'Nightly Pic', 'html', 'private', 1, 1, 1)",
+    )
+      .bind(a.member.userId)
+      .run();
+
+    // 1. Paid: 100 'deleting' + 1 expired 'received' Library pictures -> sweepPictures drains all 101
+    const seedStmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < 100; i++) {
+      seedStmts.push(
+        env.DB.prepare(
+          `insert or replace into assistant_thread_pictures
+             (id, user_id, type, r2_key, bytes, w, h, status, claim_token, position, created_at, received_at)
+           values (?, ?, 'image/png', ?, 1, 1, 1, 'deleting', ?, 0, 1, 0)`,
+        ).bind(
+          `paid-del-${i}`,
+          a.member.userId,
+          `assistant-thread/paid/del-${i}`,
+          `del:paid-${i}`,
+        ),
+      );
+    }
+    seedStmts.push(
+      env.DB.prepare(
+        `insert or replace into assistant_thread_pictures
+           (id, user_id, type, r2_key, bytes, w, h, status, position, created_at, received_at)
+         values ('paid-exp-101', ?, 'image/png', 'assistant-thread/paid/exp-101', 1, 1, 1, 'received', 0, 1, 1)`,
+      ).bind(a.member.userId),
+    );
+    await env.DB.batch(seedStmts);
+    const sweptPaid = await sweepPictures(
+      inMode("d1", { PLAN: "paid" }),
+      Date.now(),
+    );
+    expect(sweptPaid).toBeGreaterThanOrEqual(101);
+    expect(
+      await count(
+        "select count(*) n from assistant_thread_pictures where id like 'paid-%'",
+      ),
+    ).toBe(0);
+
+    // 2. Free: alternating UTC day parity prevents Library work from starving comment cleanup, <= 50 queries each run
+    await env.DB.prepare("delete from folders").run();
+    await env.DB.prepare("delete from revoke_outbox").run();
+    const evenDayTs = Date.UTC(2026, 0, 13, 3, 18); // Math.floor(ts / 86_400_000) = 20466 (even -> Library)
+    const oddDayTs = Date.UTC(2026, 0, 14, 3, 18); // Math.floor(ts / 86_400_000) = 20467 (odd -> Comments)
+    expect(Math.floor(evenDayTs / 86_400_000) % 2).toBe(0);
+    expect(Math.floor(oddDayTs / 86_400_000) % 2).toBe(1);
+
+    await env.DB.prepare(
+      `insert or replace into comment_pictures
+         (id, artifact_id, user_id, type, r2_key, bytes, w, h, created_at, received_at)
+       values ('free-cpic-1', 'nightly-pic-art', ?, 'image/png', 'pictures/nightly-pic-art/free-cpic-1', 1, 1, 1, 1, 1)`,
+    )
+      .bind(a.member.userId)
+      .run();
+    await env.DB.prepare(
+      `insert or replace into assistant_thread_pictures
+         (id, user_id, type, r2_key, bytes, w, h, status, claim_token, position, created_at, received_at)
+       values ('free-lpic-even', ?, 'image/png', 'assistant-thread/free/lpic-even', 1, 1, 1, 'deleting', 'del:even', 0, 1, 0)`,
+    )
+      .bind(a.member.userId)
+      .run();
+
+    vi.useFakeTimers({ toFake: ["Date"], now: evenDayTs });
+    const cEven = await nightlyRun(13);
+    expect(cEven.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    // Even day swept Library and deferred Comments to stay within 50 queries
+    expect(
+      await count(
+        "select count(*) n from assistant_thread_pictures where id = 'free-lpic-even'",
+      ),
+    ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from comment_pictures where id = 'free-cpic-1'",
+      ),
+    ).toBe(1);
+
+    // Seed sustained Library work on the odd day -> odd day MUST still sweep Comments (no starvation!)
+    await env.DB.prepare(
+      `insert or replace into assistant_thread_pictures
+         (id, user_id, type, r2_key, bytes, w, h, status, claim_token, position, created_at, received_at)
+       values ('free-lpic-odd', ?, 'image/png', 'assistant-thread/free/lpic-odd', 1, 1, 1, 'deleting', 'del:odd', 0, 1, 0)`,
+    )
+      .bind(a.member.userId)
+      .run();
+    vi.setSystemTime(oddDayTs);
+    const cOdd = await nightlyRun(14);
+    expect(cOdd.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    expect(
+      await count(
+        "select count(*) n from comment_pictures where id = 'free-cpic-1'",
+      ),
+    ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from assistant_thread_pictures where id = 'free-lpic-odd'",
+      ),
+    ).toBe(1);
+    await env.DB.prepare(
+      "delete from assistant_thread_pictures where id = 'free-lpic-odd'",
+    ).run();
   });
 });
 

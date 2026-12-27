@@ -3,6 +3,7 @@
 // OA Product's and OA Design's (screens v7, tab 1 and "Attaching"), word for
 // word. #3007: a picked picture is downscaled in the browser only when it is
 // past the limits (see shrink.ts); metadata is the server's job either way.
+import type { CommentPictureReserve, CommentPictureReserved } from "@oa/shared";
 import { TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -25,6 +26,7 @@ export type Attached = {
   status: "uploading" | "done" | "failed";
   progress: number;
   pictureId?: string;
+  file?: File;
   blob?: Blob;
   w?: number;
   h?: number;
@@ -33,19 +35,40 @@ export type Attached = {
 let seq = 0;
 const megabytes = (b: number) => Math.round(b / (1024 * 1024));
 
-/** The comment box's pictures: what is attached, and the notes to show. */
-export function usePictureDrawer(artifactId: string) {
+type AttachmentWords = {
+  notPicture: string;
+  tooMany: string;
+  heic: string;
+  tooBig: (name: string, mb: number) => string;
+};
+
+/** Shared picture attachment drawer state for comment and Library composers. */
+export function usePictureAttachments(
+  uploadRequest: (
+    meta: CommentPictureReserve,
+  ) => Promise<CommentPictureReserved>,
+  words: AttachmentWords = PICTURE_WORDS,
+  putHeaders?: Record<string, string>,
+) {
   const [items, setItems] = useState<Attached[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const live = useRef(new Map<string, AbortController>());
+  const activeKeys = useRef(new Set<string>());
+  const itemsRef = useRef<Attached[]>([]);
+  itemsRef.current = items;
+  const mounted = useRef(true);
   const count = useRef(0);
   count.current = items.length;
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       for (const c of live.current.values()) c.abort();
-    },
-    [],
-  );
+      live.current.clear();
+      activeKeys.current.clear();
+      for (const x of itemsRef.current) URL.revokeObjectURL(x.preview);
+    };
+  }, []);
   const patch = useCallback(
     (key: string, p: Partial<Attached>) =>
       setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x))),
@@ -54,6 +77,7 @@ export function usePictureDrawer(artifactId: string) {
 
   /** Takes a picture back out and says why. */
   const refuse = useCallback((key: string, note: string) => {
+    activeKeys.current.delete(key);
     setItems((xs) => {
       const gone = xs.find((x) => x.key === key);
       if (gone) URL.revokeObjectURL(gone.preview);
@@ -64,26 +88,51 @@ export function usePictureDrawer(artifactId: string) {
 
   const upload = useCallback(
     async (key: string, blob: Blob, name = "Picture") => {
+      if (!mounted.current || !activeKeys.current.has(key)) return;
       const ctl = new AbortController();
       live.current.set(key, ctl);
       patch(key, { status: "uploading", progress: 0 });
       try {
         // The server reads w and h from the file itself.
+        const hash = await sha256(blob);
+        if (
+          !mounted.current ||
+          !activeKeys.current.has(key) ||
+          ctl.signal.aborted
+        )
+          return;
         const meta = {
           type: blob.type,
           bytes: blob.size,
-          sha256: await sha256(blob),
+          sha256: hash,
         };
-        const up = await requestUpload(artifactId, meta);
+        const up = await uploadRequest(meta);
+        if (
+          !mounted.current ||
+          !activeKeys.current.has(key) ||
+          ctl.signal.aborted
+        )
+          return;
         await putBytes(
           up.url,
           blob,
-          (p) => patch(key, { progress: p }),
+          (p) => {
+            if (mounted.current && activeKeys.current.has(key)) {
+              patch(key, { progress: p });
+            }
+          },
           ctl.signal,
+          putHeaders,
         );
+        if (!mounted.current || !activeKeys.current.has(key)) return;
         patch(key, { status: "done", progress: 1, pictureId: up.pictureId });
       } catch (e) {
-        if ((e as { name?: string }).name === "AbortError") return;
+        if (
+          !mounted.current ||
+          !activeKeys.current.has(key) ||
+          (e as { name?: string }).name === "AbortError"
+        )
+          return;
         // too_large (10 MB, or "dimensions"): the same words as the size check.
         const err = e as {
           code?: string;
@@ -91,13 +140,13 @@ export function usePictureDrawer(artifactId: string) {
           reason?: string;
         };
         if (err.code === "too_large") {
-          refuse(key, PICTURE_WORDS.tooBig(name, megabytes(blob.size)));
+          refuse(key, words.tooBig(name, megabytes(blob.size)));
           return;
         }
         // The server's own refusal of a kind (HEIC, or not a picture).
         if (err.code === "unsupported_format") {
           const heic = (err.reason ?? err.details?.reason) === "heic";
-          refuse(key, heic ? PICTURE_WORDS.heic : PICTURE_WORDS.notPicture);
+          refuse(key, heic ? words.heic : words.notPicture);
           return;
         }
         patch(key, { status: "failed" });
@@ -105,14 +154,48 @@ export function usePictureDrawer(artifactId: string) {
         live.current.delete(key);
       }
     },
-    [artifactId, patch, refuse],
+    [uploadRequest, patch, refuse, words, putHeaders],
+  );
+
+  const processAndUpload = useCallback(
+    async (key: string, f: File, initialPreview: string) => {
+      let s: Awaited<ReturnType<typeof shrink>>;
+      try {
+        let file = f;
+        if (isHeic(f)) {
+          const jpeg = await decodePictureHeic(f);
+          if (!mounted.current || !activeKeys.current.has(key)) return;
+          if (!jpeg) {
+            refuse(key, words.heic);
+            return;
+          }
+          file = jpeg;
+          const nextPreview = URL.createObjectURL(file);
+          URL.revokeObjectURL(initialPreview);
+          patch(key, { preview: nextPreview });
+        }
+        s = await shrink(file);
+        if (!mounted.current || !activeKeys.current.has(key)) return;
+      } catch {
+        if (!mounted.current || !activeKeys.current.has(key)) return;
+        refuse(key, words.notPicture);
+        return;
+      }
+      if (s.blob.size > PICTURE_BYTES_MAX) {
+        refuse(key, words.tooBig(f.name || "Picture", megabytes(s.blob.size)));
+        return;
+      }
+      patch(key, { blob: s.blob, w: s.w, h: s.h });
+      await upload(key, s.blob, f.name || "Picture");
+    },
+    [patch, refuse, upload, words],
   );
 
   const add = useCallback(
     async (files: Iterable<File>) => {
       const next: string[] = [];
-      const unsupported = PICTURE_WORDS.notPicture;
-      const tooMany = PICTURE_WORDS.tooMany;
+      const unsupported = words.notPicture;
+      const tooMany = words.tooMany;
       let room = PICTURES_MAX - count.current;
       for (const f of files) {
         // OA Product: never ignored silently.
@@ -129,47 +212,28 @@ export function usePictureDrawer(artifactId: string) {
         // Shown at once from the file; replaced by the downscaled copy when
         // the picture is past the limits (#3007).
         const preview = URL.createObjectURL(f);
+        activeKeys.current.add(key);
         count.current++;
         setItems((xs) => [
           ...xs,
-          { key, name: f.name, preview, status: "uploading", progress: 0 },
+          {
+            key,
+            name: f.name,
+            preview,
+            status: "uploading",
+            progress: 0,
+            file: f,
+          },
         ]);
-        void (async () => {
-          let s: Awaited<ReturnType<typeof shrink>>;
-          try {
-            let file = f;
-            if (isHeic(f)) {
-              const jpeg = await decodePictureHeic(f);
-              if (!jpeg) {
-                refuse(key, PICTURE_WORDS.heic);
-                return;
-              }
-              file = jpeg;
-              URL.revokeObjectURL(preview);
-              patch(key, { preview: URL.createObjectURL(file) });
-            }
-            s = await shrink(file);
-          } catch {
-            patch(key, { status: "failed" });
-            return;
-          }
-          if (s.blob.size > PICTURE_BYTES_MAX) {
-            refuse(
-              key,
-              PICTURE_WORDS.tooBig(f.name || "Picture", megabytes(s.blob.size)),
-            );
-            return;
-          }
-          patch(key, { blob: s.blob, w: s.w, h: s.h });
-          await upload(key, s.blob, f.name || "Picture");
-        })();
+        void processAndUpload(key, f, preview);
       }
       setNotes(next);
     },
-    [upload, patch, refuse],
+    [processAndUpload, words],
   );
 
   const remove = (key: string) => {
+    activeKeys.current.delete(key);
     live.current.get(key)?.abort();
     setItems((xs) => {
       const gone = xs.find((x) => x.key === key);
@@ -179,17 +243,34 @@ export function usePictureDrawer(artifactId: string) {
     setNotes([]);
   };
   const retry = () => {
-    for (const x of items)
-      if (x.status === "failed" && x.blob) void upload(x.key, x.blob);
+    for (const x of items) {
+      if (x.status !== "failed") continue;
+      if (x.blob) void upload(x.key, x.blob, x.name);
+      else if (x.file) void processAndUpload(x.key, x.file, x.preview);
+    }
   };
   /** After a post: the box starts empty. Returns what was attached, to restore on failure. */
   const take = () => {
     const was = items;
+    for (const x of was) activeKeys.current.delete(x.key);
     setItems([]);
     setNotes([]);
     return was;
   };
-  const restore = (was: Attached[]) => setItems(was);
+  const restore = (was: Attached[]) => {
+    for (const x of was) activeKeys.current.add(x.key);
+    setItems(was);
+  };
+  const clear = useCallback(() => {
+    for (const ac of live.current.values()) ac.abort();
+    live.current.clear();
+    activeKeys.current.clear();
+    setItems((xs) => {
+      for (const x of xs) URL.revokeObjectURL(x.preview);
+      return [];
+    });
+    setNotes([]);
+  }, []);
   const uploading = items.filter((x) => x.status === "uploading").length;
   const failed = items.filter((x) => x.status === "failed").length;
   const refs: PictureRef[] = items.flatMap((x) =>
@@ -203,6 +284,7 @@ export function usePictureDrawer(artifactId: string) {
     retry,
     take,
     restore,
+    clear,
     uploading,
     failed,
     refs,
@@ -210,7 +292,16 @@ export function usePictureDrawer(artifactId: string) {
     ready: uploading === 0 && failed === 0,
   };
 }
-export type PictureDrawer = ReturnType<typeof usePictureDrawer>;
+
+/** The comment box's pictures: what is attached, and the notes to show. */
+export function usePictureDrawer(artifactId: string) {
+  const uploadReq = useCallback(
+    (meta: CommentPictureReserve) => requestUpload(artifactId, meta),
+    [artifactId],
+  );
+  return usePictureAttachments(uploadReq, PICTURE_WORDS);
+}
+export type PictureDrawer = ReturnType<typeof usePictureAttachments>;
 
 /** The files in a paste or a drop (the drawer refuses what isn't a picture). */
 export const filesOf = (dt: DataTransfer | null): File[] =>
@@ -298,17 +389,30 @@ export function AttachedThumbs({ d, disabled }: DrawerProps) {
 export function PictureNotes({
   d,
   needWords,
+  tooManyWord = PICTURE_WORDS.tooMany,
+  maxNote,
+  extraMutedNote,
 }: DrawerProps & {
   needWords: boolean;
+  tooManyWord?: string;
+  maxNote?: string;
+  extraMutedNote?: string;
 }) {
-  if (d.notes.length === 0 && d.failed === 0 && !needWords) return null;
+  if (
+    d.notes.length === 0 &&
+    d.failed === 0 &&
+    !needWords &&
+    !maxNote &&
+    !extraMutedNote
+  )
+    return null;
   return (
     <div className="flex flex-col gap-1.5" aria-live="polite">
       {d.notes.map((n) => (
         <p
           key={n}
           className={`m-0 rounded-md px-2.5 py-1.5 ${TXT} ${
-            n === PICTURE_WORDS.tooMany
+            n === tooManyWord
               ? "bg-muted text-foreground"
               : "bg-[var(--oa-danger-soft)] text-destructive"
           }`}
@@ -317,6 +421,22 @@ export function PictureNotes({
           {n}
         </p>
       ))}
+      {maxNote && (
+        <p
+          className={`m-0 rounded-md bg-muted px-2.5 py-1.5 text-foreground ${TXT}`}
+          data-picture-note=""
+        >
+          {maxNote}
+        </p>
+      )}
+      {extraMutedNote && (
+        <p
+          className={`m-0 rounded-md bg-muted px-2.5 py-1.5 text-foreground ${TXT}`}
+          data-picture-note=""
+        >
+          {extraMutedNote}
+        </p>
+      )}
       {d.failed > 0 && (
         <p
           className={`m-0 rounded-md bg-[var(--oa-danger-soft)] px-2.5 py-1.5 text-destructive ${TXT}`}
@@ -346,14 +466,18 @@ export function PictureNotes({
 }
 
 /** The picture button: opens the system chooser (photo library, camera or files on a phone). */
-export function AttachButton({ d, disabled }: DrawerProps) {
+export function AttachButton({
+  d,
+  disabled,
+  title = PICTURE_WORDS.add,
+}: DrawerProps & { title?: string }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
       <button
         type="button"
         aria-label={PICTURE_WORDS.add}
-        title={PICTURE_WORDS.add}
+        title={title}
         data-attach-picture=""
         disabled={disabled}
         onClick={() => input.current?.click()}

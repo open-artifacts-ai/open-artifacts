@@ -267,8 +267,8 @@ export type HostedAiTurnOptions = {
   skipRateLimit?: boolean;
   /** Acknowledge admission only after the rate and credit checks. */
   onAdmitted?: () => void;
-  /** #5948: a Library conversation turn: agents' replies come back to it. */
-  libraryThread?: { messageSeq: number };
+  /** #5948/#6022: a Library conversation turn: replies come back to it and attached pictures feed TurnImages. */
+  libraryThread?: { messageSeq: number; messageId?: string };
   /**
    * #5948: the private Library conversation is in this turn's context, on a
    * page only the member reads. Writes stay on that page, and only while it

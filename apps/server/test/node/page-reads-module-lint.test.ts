@@ -432,6 +432,17 @@ const API = [
   "tagArtifactEntity",
   "unlinkSupersedesDecision",
   "untagArtifactEntity",
+  // #6022 Library @Assistant thread pictures
+  "claimLibraryPictures",
+  "deleteLibraryThreadPictures",
+  "getLibraryPicture",
+  "libraryPicturesOf",
+  "libraryPictureStillOwned",
+  "putLibraryPicture",
+  "releaseLibraryPictures",
+  "reserveLibraryPicture",
+  "signLibraryPicture",
+  "sweepLibraryPictures",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

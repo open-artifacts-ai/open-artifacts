@@ -4,7 +4,12 @@ import {
   ByokFallbackReasonSchema,
   ByokPublicSummarySchema,
 } from "./byok.js";
-import { anchorInputSchema } from "./comments.js";
+import {
+  anchorInputSchema,
+  COMMENT_PICTURES_MAX,
+  CommentPictureRefSchema,
+  CommentPictureSchema,
+} from "./comments.js";
 import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
 import { ArtifactSummarySchema, IdSchema } from "./schemas.js";
 
@@ -202,25 +207,48 @@ export const LibraryThreadStatusSchema = z.enum([
 ]);
 export type LibraryThreadStatus = z.infer<typeof LibraryThreadStatusSchema>;
 
-export const LibraryThreadSendSchema = z.strictObject({
-  prompt: z.string().trim().min(1).max(HOSTED_AI_ASK_PROMPT_MAX),
-  model: HostedAiModelSchema.optional(),
-  format: LibraryDraftFormatSchema.optional(),
-  /** What the member is looking at. Each id is re-authorized by the server. */
-  context: z
-    .strictObject({
-      folderId: IdSchema.optional(),
-      pageIds: z.array(IdSchema).max(5).optional(),
-    })
-    .optional(),
-  /** Send this straight to one of the member's agents instead of @Assistant. */
-  to: z
-    .strictObject({
-      name: z.string().trim().min(1).max(64),
-      namespace: z.string().trim().min(1).max(64).optional(),
-    })
-    .optional(),
-});
+export const LibraryThreadSendSchema = z
+  .strictObject({
+    prompt: z.string().trim().max(HOSTED_AI_ASK_PROMPT_MAX).default(""),
+    model: HostedAiModelSchema.optional(),
+    format: LibraryDraftFormatSchema.optional(),
+    /** #6022: up to 4 pictures reserved with R.assistantThreadPictures. */
+    pictures: z
+      .array(CommentPictureRefSchema)
+      .max(COMMENT_PICTURES_MAX)
+      .optional(),
+    /** #6022: retry an owned user entry, preserving its attached pictures. */
+    retryEntryId: IdSchema.optional(),
+    /** What the member is looking at. Each id is re-authorized by the server. */
+    context: z
+      .strictObject({
+        folderId: IdSchema.optional(),
+        pageIds: z.array(IdSchema).max(5).optional(),
+      })
+      .optional(),
+    /** Send this straight to one of the member's agents instead of @Assistant. */
+    to: z
+      .strictObject({
+        name: z.string().trim().min(1).max(64),
+        namespace: z.string().trim().min(1).max(64).optional(),
+      })
+      .optional(),
+  })
+  .refine(
+    (v) =>
+      v.prompt.length > 0 ||
+      (v.pictures?.length ?? 0) > 0 ||
+      v.retryEntryId !== undefined,
+    "Add a message or at least one picture.",
+  )
+  .refine(
+    (v) => !v.retryEntryId || (!v.to && !v.pictures?.length),
+    "retryEntryId cannot be combined with pictures or to.",
+  )
+  .refine(
+    (v) => !v.to || (!v.pictures?.length && v.prompt.length > 0),
+    "Pictures can only be sent to @Assistant.",
+  );
 export type LibraryThreadSend = z.infer<typeof LibraryThreadSendSchema>;
 
 export const LibraryThreadSourceSchema = z.union([
@@ -250,6 +278,8 @@ export const LibraryThreadEntrySchema = z.object({
   error: z.string().optional(),
   sources: z.array(LibraryThreadSourceSchema).optional(),
   steps: z.array(z.string()).optional(),
+  /** #6022: up to 4 pictures attached to a user message. */
+  pictures: z.array(CommentPictureSchema).optional(),
   /** An answer that can be saved as a page with `promote`. */
   saveable: z.boolean().optional(),
   /** Canonical server-resolved page title for a `saveable` answer (even if its prompt is outside the loaded window). */

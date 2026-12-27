@@ -4273,6 +4273,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/assistant/thread/read": {
     real: { req: () => ({ path: "", body: { seq: 1 } }), allow: ok(200) },
   },
+  // #6022: private pictures attached to Library @Assistant thread messages.
+  "POST /api/v1/assistant/thread/pictures": {
+    real: {
+      req: () => ({
+        path: "",
+        body: { type: "image/png", bytes: 128 },
+      }),
+      allow: ok(201),
+    },
+  },
+  "PUT /api/v1/assistant/thread/pictures/:pictureId": {
+    real: {
+      req: () => ({
+        path: `/api/v1/assistant/thread/pictures/${SOME_ID}`,
+      }),
+      allow: ok(200),
+    },
+  },
   // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access.
   "POST /api/v1/me/support-access": {
     real: {
@@ -4653,6 +4671,14 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/assistant/thread/promote", org("artifact.create")],
   ["DELETE /api/v1/assistant/thread/draft", org("mcp.connect")],
   ["POST /api/v1/assistant/thread/read", org("mcp.connect")],
+  // #6022: private pictures for Library @Assistant; flag-gated, browser session only.
+  ["POST /api/v1/assistant/thread/pictures", org("mcp.connect")],
+  ["PUT /api/v1/assistant/thread/pictures/:pictureId", org("mcp.connect")],
+  [
+    "GET /api/v1/assistant/thread/pictures/:pictureId",
+    org("mcp.connect"),
+    [200],
+  ],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

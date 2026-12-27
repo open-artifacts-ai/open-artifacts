@@ -21,6 +21,7 @@ import {
   type Member,
   newId,
   R,
+  workerPlanOf,
 } from "@oa/shared";
 import { contentKey } from "../auth/keys.js";
 import { requireFreeStorage } from "../billing/caps.js";
@@ -30,6 +31,7 @@ import type { Env } from "../env.js";
 import { readCappedRequest } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
+import { sweepLibraryPictures } from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { type PictureRead, readPicture } from "./picture-image.js";
@@ -651,22 +653,73 @@ export const deleteCommentPictures = (
     ? deleteWhere(env, "thread_id", threadId)
     : deleteWhere(env, "comment_id", commentId);
 
-/** The daily sweep: reservations and uploads no comment used for an hour, and rows stuck under a "hold:" claim that long (and their bytes). */
+/** The daily sweep: reservations and uploads no comment used for an hour, rows stuck under a "hold:" claim, and expired/deleting Library pictures (#6022). Single D1 query when idle; at most 2 D1 queries on Free. */
 export async function sweepPictures(env: Env, now: number): Promise<number> {
+  const ttlCutoff = now - COMMENT_PICTURE_PENDING_TTL_MS;
+  const claimCutoff = now - 5 * 60 * 1000;
   const { results } = await stmt(
     env.DB,
-    `select id, r2_key from comment_pictures
-      where (comment_id is null or comment_id like 'hold:%') and created_at < ?1 limit 500`,
+    `select 'comment' as src, id, r2_key, null as status, null as claim_token from (
+       select id, r2_key from comment_pictures
+        where (comment_id is null or comment_id like 'hold:%') and created_at < ?1
+        limit 500
+     )
+     union all
+     select 'library' as src, id, r2_key, status, claim_token from (
+       select id, r2_key, status, claim_token from assistant_thread_pictures
+        where status = 'deleting'
+           or (status in ('pending', 'uploading', 'received') and created_at <= ?1)
+           or (status = 'claiming' and coalesce(claimed_at, created_at) <= ?2)
+        order by case when status = 'deleting' then 0 else 1 end, rowid
+        limit 100
+     )`,
   )
-    .bind(now - COMMENT_PICTURE_PENDING_TTL_MS)
-    .all<{ id: string; r2_key: string }>();
+    .bind(ttlCutoff, claimCutoff)
+    .all<{
+      src: "comment" | "library";
+      id: string;
+      r2_key: string;
+      status: string | null;
+      claim_token: string | null;
+    }>();
   if (results.length === 0) return 0;
-  await env.FILES.delete(results.map((r) => r.r2_key));
-  await stmt(
-    env.DB,
-    `delete from comment_pictures where id in (select value from json_each(?1))`,
-  )
-    .bind(JSON.stringify(results.map((r) => r.id)))
-    .run();
-  return results.length;
+  const comments = results.filter((r) => r.src === "comment");
+  const library = results.filter((r) => r.src === "library");
+  const deletingRows = library
+    .filter((r) => r.status === "deleting")
+    .map((r) => ({ id: r.id, r2_key: r.r2_key, claim_token: r.claim_token }));
+  const hasExpired = library.some((r) => r.status !== "deleting");
+
+  // Workers Free nightly budget: execute at most one follow-up D1 write so
+  // total nightly queries stay strictly <= 50 even when every slot has work.
+  // When both comment and Library queues have work, alternate by UTC day parity
+  // so neither queue can starve the other.
+  const isFree = workerPlanOf(env) === "free";
+  const preferLibrary =
+    comments.length === 0 || Math.floor(now / 86_400_000) % 2 === 0;
+  if (isFree && library.length > 0 && preferLibrary) {
+    return sweepLibraryPictures(env, now, {
+      deletingRows,
+      hasExpired,
+      singleWrite: true,
+    });
+  }
+
+  let swept = 0;
+  if (comments.length > 0) {
+    await env.FILES.delete(comments.map((r) => r.r2_key));
+    await stmt(
+      env.DB,
+      `delete from comment_pictures where id in (select value from json_each(?1))`,
+    )
+      .bind(JSON.stringify(comments.map((r) => r.id)))
+      .run();
+    swept += comments.length;
+  }
+  // Paid runs the full Library sweep without partial hints so >=100 deleting
+  // rows can never hide expired unattached rows beyond the UNION ALL limit.
+  if (!isFree && library.length > 0) {
+    swept += await sweepLibraryPictures(env, now);
+  }
+  return swept;
 }
