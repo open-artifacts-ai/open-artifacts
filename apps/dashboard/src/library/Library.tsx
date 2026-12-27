@@ -72,11 +72,14 @@ import { InviteStrip } from "./InviteStrip";
 import { LibraryIcon } from "./icons";
 import { LibraryCreationCluster } from "./LibraryCreationCluster";
 import {
+  getActiveLibraryChips,
   LibraryEmptyMatchV2,
   LibraryErrorV2,
   LibraryOrganizedEmpty,
   LibraryToolbarV2,
   type LibraryToolbarV2Props,
+  StickyFilterChips,
+  useStickyChipFocus,
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
@@ -856,6 +859,10 @@ export function Library({ scope }: { scope: Scope }) {
   const barTitle = sharedRoot
     ? space.name
     : (spaceName ?? (guest ? GUEST.home : "Library"));
+  const activeFilterChips = getActiveLibraryChips(toolbar);
+  const scheduleChipFocus = useStickyChipFocus(
+    activeFilterChips.map((c) => c.key).join(","),
+  );
 
   return (
     <section className={PAGE}>
@@ -959,6 +966,24 @@ export function Library({ scope }: { scope: Scope }) {
               {barTitle}
             </span>
           )}
+          inline={(compact) =>
+            !compact ? (
+              <StickyFilterChips
+                chips={activeFilterChips}
+                onFocusRestore={scheduleChipFocus}
+              />
+            ) : null
+          }
+          subbar={(compact) =>
+            compact ? (
+              <StickyFilterChips
+                chips={activeFilterChips}
+                strip
+                onClearAll={clearAllFilters}
+                onFocusRestore={scheduleChipFocus}
+              />
+            ) : null
+          }
           controls={(compact) => (
             <>
               <LibraryToolbarV2

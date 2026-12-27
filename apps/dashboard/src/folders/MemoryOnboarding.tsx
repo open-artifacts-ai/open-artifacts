@@ -3,6 +3,7 @@ import { ChevronRight, Lock, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 import { useFrozen } from "../auth/permissions";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { PAGE } from "../library/ui";
 import { MemoryProposalBanner } from "../memory-import/MemoryProposalBanner";
@@ -80,6 +81,19 @@ export function MemoryOnboarding() {
           )}
         </div>
       </div>
+      <StickyTopBar
+        title={(compact) => (
+          <span className="oa-sticky-title-group">
+            <Lock className="oa-sticky-lock" aria-hidden="true" />
+            <span className="oa-sticky-title">Memory</span>
+            {!compact && (
+              <span className="oa-status-pill" data-sticky-memory-sealed="">
+                Sealed
+              </span>
+            )}
+          </span>
+        )}
+      />
     </section>
   );
 }

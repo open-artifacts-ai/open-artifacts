@@ -27,6 +27,7 @@ import {
 import { ApiClientError, api } from "../api/client";
 import { fk, moveArtifactFolderRequest } from "../api/folders";
 import { LoadError } from "../layout/LoadError";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { PAGE } from "../library/ui";
@@ -50,6 +51,14 @@ export const ON_DEMAND_TIP =
 function formatKb(bytes: number): string {
   const kb = bytes / 1024;
   return kb === Math.floor(kb) ? String(kb) : kb.toFixed(1);
+}
+
+function formatCompactChars(n: number): string {
+  if (n >= 1000) {
+    const k = n / 1000;
+    return `${k === Math.floor(k) ? String(k) : k.toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return String(n);
 }
 
 function fillTone(pct: number): "" | " warn" | " danger" {
@@ -1213,6 +1222,40 @@ export function MemoryFolderView({
           </button>
         )}
       </div>
+      <StickyTopBar
+        title={(compact) => (
+          <span className="oa-sticky-title-group">
+            <Lock className="oa-sticky-lock" aria-hidden="true" />
+            <span className="oa-sticky-title" title={folder.name}>
+              {folder.name}
+            </span>
+            {!compact && (
+              <span className="oa-status-pill" data-sticky-memory-sealed="">
+                Sealed
+              </span>
+            )}
+          </span>
+        )}
+        beforeSearch={(compact) => (
+          <div
+            className="oa-bar-budget"
+            data-sticky-memory-budget=""
+            title={`Always-on character budget: ${alwaysOnChars.toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars (${alwaysPct}%)`}
+          >
+            <div className="oa-bar-budget-track" aria-hidden="true">
+              <div
+                className={`oa-bar-budget-fill${fillTone(alwaysPct)}`}
+                style={{ width: `${alwaysPct}%` }}
+              />
+            </div>
+            <span>
+              {compact
+                ? `${alwaysPct}%`
+                : `${formatCompactChars(alwaysOnChars)} / ${formatCompactChars(alwaysOnLimit)}`}
+            </span>
+          </div>
+        )}
+      />
     </section>
   );
 }

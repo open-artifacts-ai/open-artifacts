@@ -52,8 +52,11 @@ import { LibraryAssistant } from "../library/assistant/LibraryAssistantSwitch";
 import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
 import {
+  getActiveLibraryChips,
   LibraryToolbarV2,
   type LibraryToolbarV2Props,
+  StickyFilterChips,
+  useStickyChipFocus,
 } from "../library/LibraryHeaderV2";
 import { LibraryItems } from "../library/LibraryItems";
 import {
@@ -236,6 +239,15 @@ export function FolderView({ folderId }: { folderId: string }) {
   const asks: AsksParam | undefined = canFilterAsks
     ? readAsksParam({ asks: s.asks })
     : undefined;
+  const focusChipsKey = [
+    format ? "format" : "",
+    audience ? "audience" : "",
+    agent ? "agent" : "",
+    asks ? "asks" : "",
+  ]
+    .filter(Boolean)
+    .join(",");
+  const scheduleChipFocus = useStickyChipFocus(focusChipsKey);
 
   const childrenQ = useFolderChildren(folderId, {
     enabled: folderQ.isSuccess,
@@ -580,6 +592,8 @@ export function FolderView({ folderId }: { folderId: string }) {
       href: `/f/${encodeURIComponent(c.id)}`,
     })),
   ];
+  const activeFilterChips = getActiveLibraryChips(toolbar);
+  const chipsKey = activeFilterChips.map((c) => c.key).join(",");
   const barTitle = (compact: boolean) =>
     compact ? (
       <span className="oa-sticky-title" title={folder.name}>
@@ -588,6 +602,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     ) : (
       <StickyFolderPath
         path={path}
+        layoutKey={chipsKey}
         link={(c, label, name) => (
           <BreadcrumbDropLink
             href={c.href}
@@ -954,6 +969,24 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       <StickyTopBar
         title={barTitle}
+        inline={(compact) =>
+          !compact ? (
+            <StickyFilterChips
+              chips={activeFilterChips}
+              onFocusRestore={scheduleChipFocus}
+            />
+          ) : null
+        }
+        subbar={(compact) =>
+          compact ? (
+            <StickyFilterChips
+              chips={activeFilterChips}
+              strip
+              onClearAll={clearAllFilters}
+              onFocusRestore={scheduleChipFocus}
+            />
+          ) : null
+        }
         controls={(compact) => (
           <>
             <LibraryToolbarV2 {...toolbar} bar={compact ? "compact" : "full"} />

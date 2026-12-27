@@ -123,6 +123,7 @@ import { useShellHeaderRecovery } from "./shellHeader";
 import { useNavigationShortcuts } from "./shortcuts";
 import {
   StickySlots,
+  StickySubbarSlot,
   StickyTopBarProvider,
   useStickyTopBarShell,
 } from "./stickyTopBar";
@@ -483,6 +484,12 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
           )}
           <TopBar me={me} sticky={sticky} />
         </header>
+        {sticky.enabled && (
+          <StickySubbarSlot
+            setSubbarSlot={sticky.setSubbarSlot}
+            mode={sticky.mode}
+          />
+        )}
         {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
         from 768px, where it scrolls: an absolute .sr-only inside sits in
         this scroller instead of stretching the document past it (#2191). */}

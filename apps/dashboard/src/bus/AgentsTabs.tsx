@@ -37,6 +37,7 @@ import {
 } from "../api/queries";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { Notice } from "../layout/Notice";
+import { StickyTopBar } from "../layout/stickyTopBar";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { Projects } from "../settings/agents/Projects";
@@ -1096,6 +1097,68 @@ export function AgentsTabs({
           }}
         />
       )}
+      <StickyTopBar
+        title={() => {
+          const liveCount = agentsKnown
+            ? (roleTab ? all : candidates).filter(
+                (r) => !r.unnamed && r.agent.state === "live",
+              ).length
+            : null;
+          return (
+            <span className="oa-sticky-title-group">
+              <span className="oa-sticky-title">Agents</span>
+              {liveCount !== null && (
+                <span
+                  className={`oa-status-pill${liveCount > 0 ? " live" : ""}`}
+                  data-sticky-agents-live=""
+                >
+                  {liveCount > 0 && <span className="dot" aria-hidden="true" />}
+                  {liveCount} live
+                </span>
+              )}
+            </span>
+          );
+        }}
+        controls={(compact) => {
+          if (compact || roleTab || !agentsKnown || all.length === 0)
+            return null;
+          const parts = tokens(q);
+          const isLive = parts.some((t) => t.toLowerCase() === "status:live");
+          const setLive = (liveOnly: boolean) => {
+            const withoutStatus = parts.filter((t) => !/^-?status:/i.test(t));
+            const next = liveOnly
+              ? [...withoutStatus, "status:live"]
+              : withoutStatus;
+            update("q", next.join(" "));
+          };
+          return (
+            // biome-ignore lint/a11y/useSemanticElements: segmented toggle button group
+            <div
+              className="libv2-seg"
+              role="group"
+              aria-label="Status filter"
+              data-sticky-agents-filter=""
+            >
+              <button
+                type="button"
+                className="libv2-seg-btn"
+                aria-pressed={!isLive}
+                onClick={() => setLive(false)}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                className="libv2-seg-btn"
+                aria-pressed={isLive}
+                onClick={() => setLive(true)}
+              >
+                Live
+              </button>
+            </div>
+          );
+        }}
+      />
     </div>
   );
 }

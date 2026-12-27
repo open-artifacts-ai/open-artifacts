@@ -1,4 +1,4 @@
-/* #4812 Slice 1 (DoR A5ZTAxjtCUSB6zHg v5, "One bar that changes on scroll").
+/* #4812 Slice 1 (DoR A5ZTAxjtCUSB6zHg v5) + Slice 2 (DoR 1PGhwMPwMxXAaP1u v2).
    Only mounted while dashboard.sticky_top_bar is on. */
 .oa-sticky-search {
   display: contents;
@@ -9,6 +9,7 @@
 }
 .oa-shell-header[data-sticky="bar"] {
   column-gap: 8px;
+  background: color-mix(in srgb, var(--oa-bg) 96%, var(--oa-surface));
 }
 /* The design's 1px: controls land on whole pixels above the bottom border. */
 .oa-shell-header[data-sticky="bar"],
@@ -27,6 +28,19 @@
   gap: 8px;
 }
 
+.oa-sticky-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.oa-sticky-lock {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--oa-text-muted);
+}
 .oa-sticky-title {
   min-width: 0;
   overflow: hidden;
@@ -35,9 +49,11 @@
   font-size: 15px;
   font-weight: 600;
   line-height: 20px;
+  letter-spacing: -0.015em;
   color: var(--oa-text);
 }
-/* Takes the free room, so its width says whether the path fits. */
+/* Takes the free room, so its width says whether the path fits. When inline
+   chips sit beside it, share the row without pushing chips away. */
 .oa-sticky-path {
   display: flex;
   flex: 1 1 0%;
@@ -48,6 +64,11 @@
   white-space: nowrap;
   font-size: var(--oa-text-sm);
   color: var(--muted-foreground);
+}
+/* Yield breadcrumb space before squeezing desktop filter chips. */
+.oa-sticky-path:has(+ .oa-sticky-chips) {
+  flex: 0 10 auto;
+  min-width: 72px;
 }
 .oa-sticky-path > span {
   display: inline-flex;
@@ -95,6 +116,8 @@
 }
 .oa-sticky-content .libv2-seg-btn {
   height: 24px;
+  min-width: 28px;
+  padding: 0 8px;
 }
 .oa-sticky-content .libv2-toolbar-right {
   margin: 0;
@@ -102,6 +125,205 @@
 }
 .oa-sticky-content .oa-sticky-search-btn {
   margin-left: auto;
+}
+.oa-sticky-content .oa-sticky-before-search {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.oa-sticky-content .oa-sticky-btn-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oa-sticky-content .oa-sticky-before-search + .oa-sticky-search-btn {
+  margin-left: 0;
+}
+
+/* Inline filter chips on desktop scrolled Library/Folders (1PGhwMPwMxXAaP1u v2).
+   Scrolls horizontally when crowded so every remove button stays reachable. */
+.oa-sticky-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 1 auto;
+}
+.oa-sticky-chips::-webkit-scrollbar {
+  display: none;
+}
+.oa-bar-chip {
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border-radius: 999px;
+  background: var(--oa-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--oa-accent) 30%, transparent);
+  color: var(--oa-accent-fg);
+  font: 500 11.5px / 1 var(--oa-font-sans);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex: none;
+  max-width: 180px;
+}
+.oa-bar-chip-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.oa-bar-chip-rm {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+.oa-bar-chip-rm:hover {
+  background: color-mix(in srgb, var(--oa-accent) 18%, transparent);
+}
+.oa-bar-chip-rm:focus-visible,
+.oa-clear-link:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 1px;
+}
+
+/* Mobile/compact scrollable chip strip directly below the 48px scrolled bar. */
+.oa-sticky-subbar {
+  display: none;
+  flex: none;
+  z-index: 5;
+}
+.oa-sticky-subbar[data-sticky-subbar="bar"]:not(:empty) {
+  display: block;
+}
+@media (width < 48rem) {
+  .oa-sticky-subbar[data-sticky-subbar="bar"]:not(:empty) {
+    position: sticky;
+    top: calc(
+      3rem +
+      env(safe-area-inset-top, 0px) +
+      var(--oa-shell-vv-top, 0px)
+    );
+  }
+}
+.oa-mob-chip-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--oa-bg);
+  border-bottom: 1px solid var(--oa-divider);
+  overflow-x: auto;
+  flex: none;
+  scrollbar-width: none;
+}
+.oa-mob-chip-strip::-webkit-scrollbar {
+  display: none;
+}
+.oa-mob-chip-strip .oa-bar-chip {
+  flex: none;
+  max-width: 220px;
+}
+.oa-mob-chip-strip .oa-clear-link {
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--oa-text-muted);
+  font: 500 11.5px / 1 var(--oa-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  padding: 2px 4px;
+  flex: none;
+}
+.oa-mob-chip-strip .oa-clear-link:hover {
+  color: var(--oa-text);
+  text-decoration: underline;
+}
+
+/* Status pills inside scrolled bars (Inbox, Archived, Trash, Agents, Memory). */
+.oa-status-pill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--oa-sunken);
+  border: 1px solid var(--oa-divider);
+  color: var(--oa-text-2);
+  font: 500 11.5px / 1 var(--oa-font-sans);
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex: none;
+}
+.oa-status-pill.live {
+  background: var(--oa-success-soft);
+  border-color: color-mix(in srgb, var(--oa-success) 30%, transparent);
+  color: var(--oa-success);
+}
+.oa-status-pill.live .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+.oa-status-pill.accent {
+  background: var(--oa-accent-soft);
+  border-color: color-mix(in srgb, var(--oa-accent) 28%, transparent);
+  color: var(--oa-accent-fg);
+}
+
+/* Compact inline Always-on budget pill in Memory scrolled header. */
+.oa-bar-budget {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  font: 500 11.5px / 1 var(--oa-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--oa-text-2);
+  white-space: nowrap;
+  flex: none;
+}
+.oa-bar-budget-track {
+  width: 52px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--oa-sunken);
+  overflow: hidden;
+  flex: none;
+}
+.oa-bar-budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--oa-accent);
+}
+.oa-bar-budget-fill.warn {
+  background: var(--oa-warning);
+}
+.oa-bar-budget-fill.danger {
+  background: var(--oa-danger);
 }
 
 /* Phone and narrow windows: Filter is its icon, New drops its chevron. */
@@ -121,13 +343,32 @@
   right: -5px;
 }
 
-/* 30px faces, 44px touch targets. */
+/* 30px faces, >= 44px touch targets (zero visible height inflation, #5589). */
 @media (pointer: coarse), (max-width: 600px) {
   .oa-sticky-content .libv2-btn:not(.libv2-seg-btn)::after,
   .oa-sticky-selection .libv2-btn::after {
     content: "";
     position: absolute;
     inset: -7px -4px;
+  }
+  .oa-mob-chip-strip {
+    gap: 14px;
+    padding: 10px 12px;
+  }
+  .oa-bar-chip-rm::after {
+    content: "";
+    position: absolute;
+    inset: -14.5px -15px;
+  }
+  .oa-clear-link::after {
+    content: "";
+    position: absolute;
+    left: -4px;
+    right: -4px;
+    top: 50%;
+    height: 44px;
+    min-width: 44px;
+    transform: translateY(-50%);
   }
 }
 
