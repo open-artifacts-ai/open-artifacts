@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.684.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.684.0...v0.684.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **flags:** retire soaked slides.live_present and mobile.native_actions flags ([#5334](https://github.com/open-artifacts-ai/open-artifacts/issues/5334), [#5307](https://github.com/open-artifacts-ai/open-artifacts/issues/5307)) ([#6036](https://github.com/open-artifacts-ai/open-artifacts/issues/6036)) ([2ececd0](https://github.com/open-artifacts-ai/open-artifacts/commit/2ececd0bfcf8bcf8c7b93d79b473fe5d4d7347da))
+
 ## [0.684.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.683.0...v0.684.0) (2026-12-27)
 
 
