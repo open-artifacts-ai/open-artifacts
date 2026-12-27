@@ -21,6 +21,7 @@ import {
   type Member,
   newId,
   R,
+  workerPlanOf,
 } from "@oa/shared";
 import { contentKey } from "../auth/keys.js";
 import { requireFreeStorage } from "../billing/caps.js";
@@ -652,30 +653,54 @@ export const deleteCommentPictures = (
     ? deleteWhere(env, "thread_id", threadId)
     : deleteWhere(env, "comment_id", commentId);
 
-/** The daily sweep: reservations and uploads no comment used for an hour, rows stuck under a "hold:" claim, and expired/deleting Library pictures (#6022). Single D1 query when idle. */
+/** The daily sweep: reservations and uploads no comment used for an hour, rows stuck under a "hold:" claim, and expired/deleting Library pictures (#6022). Single D1 query when idle; at most 2 D1 queries on Free. */
 export async function sweepPictures(env: Env, now: number): Promise<number> {
   const ttlCutoff = now - COMMENT_PICTURE_PENDING_TTL_MS;
   const claimCutoff = now - 5 * 60 * 1000;
   const { results } = await stmt(
     env.DB,
-    `select 'comment' as src, id, r2_key from (
+    `select 'comment' as src, id, r2_key, null as status, null as claim_token from (
        select id, r2_key from comment_pictures
         where (comment_id is null or comment_id like 'hold:%') and created_at < ?1
         limit 500
      )
      union all
-     select 'library' as src, id, r2_key from (
-       select id, r2_key from assistant_thread_pictures
+     select 'library' as src, id, r2_key, status, claim_token from (
+       select id, r2_key, status, claim_token from assistant_thread_pictures
         where status = 'deleting'
            or (status in ('pending', 'uploading', 'received') and created_at <= ?1)
            or (status = 'claiming' and coalesce(claimed_at, created_at) <= ?2)
-        limit 1
+        order by case when status = 'deleting' then 0 else 1 end, rowid
+        limit 100
      )`,
   )
     .bind(ttlCutoff, claimCutoff)
-    .all<{ src: "comment" | "library"; id: string; r2_key: string }>();
+    .all<{
+      src: "comment" | "library";
+      id: string;
+      r2_key: string;
+      status: string | null;
+      claim_token: string | null;
+    }>();
   if (results.length === 0) return 0;
   const comments = results.filter((r) => r.src === "comment");
+  const library = results.filter((r) => r.src === "library");
+  const deletingRows = library
+    .filter((r) => r.status === "deleting")
+    .map((r) => ({ id: r.id, r2_key: r.r2_key, claim_token: r.claim_token }));
+  const hasExpired = library.some((r) => r.status !== "deleting");
+
+  // Workers Free nightly budget: execute at most one follow-up D1 write so
+  // total nightly queries stay strictly <= 50 even when every slot has work.
+  const isFree = workerPlanOf(env) === "free";
+  if (isFree && (deletingRows.length > 0 || hasExpired)) {
+    return sweepLibraryPictures(env, now, {
+      deletingRows,
+      hasExpired,
+      singleWrite: true,
+    });
+  }
+
   let swept = 0;
   if (comments.length > 0) {
     await env.FILES.delete(comments.map((r) => r.r2_key));
@@ -687,8 +712,11 @@ export async function sweepPictures(env: Env, now: number): Promise<number> {
       .run();
     swept += comments.length;
   }
-  if (results.some((r) => r.src === "library")) {
-    swept += await sweepLibraryPictures(env, now);
+  if (!isFree && library.length > 0) {
+    swept += await sweepLibraryPictures(env, now, {
+      deletingRows,
+      hasExpired,
+    });
   }
   return swept;
 }

@@ -1254,6 +1254,15 @@ describe("#769 and revocation", () => {
     await env.DB.prepare(
       "insert or replace into inline_edit_superseded_keys (r2_key, artifact_id, superseded_at) values ('files/nightly-gc/expired-key', 'nightly-gc-art', 1)",
     ).run();
+    // #6022: deleting Library picture tombstone + expired unattached row stay within Free's 50-query budget.
+    await env.FILES.put("assistant-thread/nightly/del-r5", new Uint8Array([1]));
+    await env.DB.prepare(
+      `insert or replace into assistant_thread_pictures
+         (id, user_id, type, r2_key, bytes, w, h, status, claim_token, position, created_at, received_at)
+       values ('nightly-del-r5', ?, 'image/png', 'assistant-thread/nightly/del-r5', 1, 1, 1, 'deleting', 'del:r5', 0, 1, 0)`,
+    )
+      .bind(a.member.userId)
+      .run();
     return a;
   }
 
@@ -1263,7 +1272,7 @@ describe("#769 and revocation", () => {
         CONFIRM_SWEEP_QUERIES +
         NIGHTLY_FOLDER_QUERIES.free,
     ).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
-    await seedFolderWork();
+    const a = await seedFolderWork();
     const trashed = () =>
       count("select count(*) n from folders where deleted_at is not null");
     const before = await trashed();
@@ -1274,13 +1283,43 @@ describe("#769 and revocation", () => {
     // The backstop had 1 left (< BACKSTOP_FIXED=2) after the purge's pass,
     // so it ran zero queries and left the backlog for the alarm.
     expect(await count("select count(*) n from revoke_outbox")).toBe(200);
-    // The confirm-effects and inline-edit superseded-key sweeps took their rows.
+    // The confirm-effects, inline-edit superseded-key, and Library picture tombstone sweeps took their rows.
     expect(await count("select count(*) n from confirm_effects")).toBe(0);
     expect(
       await count(
         "select count(*) n from inline_edit_superseded_keys where r2_key = 'files/nightly-gc/expired-key'",
       ),
     ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from assistant_thread_pictures where id = 'nightly-del-r5'",
+      ),
+    ).toBe(0);
+    expect(await env.FILES.get("assistant-thread/nightly/del-r5")).toBeNull();
+
+    // Expired unattached Library picture transitions on one Free night and drains on the next, staying <= 50 each run.
+    await env.FILES.put("assistant-thread/nightly/exp-r5", new Uint8Array([2]));
+    await env.DB.prepare(
+      `insert or replace into assistant_thread_pictures
+         (id, user_id, type, r2_key, bytes, w, h, status, position, created_at, received_at)
+       values ('nightly-exp-r5', ?, 'image/png', 'assistant-thread/nightly/exp-r5', 1, 1, 1, 'received', 0, 1, 1)`,
+    )
+      .bind(a.member.userId)
+      .run();
+    const cMark = await nightlyRun(10);
+    expect(cMark.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    const markedRow = await env.DB.prepare(
+      "select status from assistant_thread_pictures where id = 'nightly-exp-r5'",
+    ).first<{ status: string }>();
+    expect(markedRow?.status).toBe("deleting");
+    const cDrain = await nightlyRun(11);
+    expect(cDrain.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    expect(
+      await count(
+        "select count(*) n from assistant_thread_pictures where id = 'nightly-exp-r5'",
+      ),
+    ).toBe(0);
+    expect(await env.FILES.get("assistant-thread/nightly/exp-r5")).toBeNull();
   });
 
   it("a night with nothing to purge gives the backstop one drain run inside its slot, and the rest of the backlog waits", async () => {
