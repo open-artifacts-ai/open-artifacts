@@ -385,6 +385,10 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
       MAC_SIGNED: "${{ needs.prepare.outputs.mac }}",
       WIN_SIGNED: "${{ needs.prepare.outputs.win_mode != 'none' }}",
       ALLOW_UNSIGNED: "${{ inputs.allow_unsigned }}",
+      CLOUDFLARE_ACCOUNT_ID: secret("CLOUDFLARE_ACCOUNT_ID"),
+      R2_DOWNLOADS_ACCESS_KEY_ID: secret("R2_DOWNLOADS_ACCESS_KEY_ID"),
+      R2_DOWNLOADS_SECRET_ACCESS_KEY: secret("R2_DOWNLOADS_SECRET_ACCESS_KEY"),
+      R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
     });
     expect(step.run).toBe(
       "node apps/desktop/scripts/desktop-release.mjs --publish",
@@ -1807,6 +1811,159 @@ describe("immutable v*-desktop release publishing", () => {
       expect(() => signingFromEnv(env), JSON.stringify(env)).toThrow(
         /must be "true" or "false"/,
       );
+  });
+
+  it("mirrors to R2 only after GitHub Release verification succeeds, skips cleanly when unset, and fails closed on partial R2 env", async () => {
+    const { dir, release } = fixture();
+    const files = await releaseFiles(dir, "1.2.3");
+    const assets = files.map(({ name, digest }) => ({
+      ...release.assets[0],
+      name,
+      digest: `sha256:${digest}`,
+      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
+    }));
+    const signedBody = marker("signed", "signed");
+    const uploadBase =
+      "https://uploads.github.com/repos/open-artifacts-ai/open-artifacts/releases/42/assets";
+    const events: string[] = [];
+    const makeRun = () =>
+      vi.fn((...args: string[]) => {
+        if (
+          args[0] === "api" &&
+          String(args[2]).includes("matching-refs/tags/")
+        )
+          return "";
+        if (
+          args[0] === "api" &&
+          args[2] === "POST" &&
+          args[3] === "repos/{owner}/{repo}/releases"
+        ) {
+          events.push("gh:create-draft");
+          return JSON.stringify({
+            id: 42,
+            draft: true,
+            tag_name: "v1.2.3-desktop",
+            target_commitish: "sha",
+            upload_url: `${uploadBase}{?name,label}`,
+          });
+        }
+        if (
+          args[0] === "api" &&
+          args[2] === "POST" &&
+          args[3].startsWith(uploadBase)
+        )
+          return JSON.stringify({ id: 100 });
+        if (args[1] === "repos/{owner}/{repo}/releases/42")
+          return JSON.stringify({
+            id: 42,
+            draft: true,
+            tag_name: "v1.2.3-desktop",
+            target_commitish: "sha",
+            assets,
+            body: signedBody,
+          });
+        if (args.includes("PATCH")) {
+          events.push("gh:publish");
+          return "";
+        }
+        if (args[1] === "repos/{owner}/{repo}/releases/tags/v1.2.3-desktop") {
+          events.push("gh:verify-live");
+          return JSON.stringify({
+            ...release,
+            id: 42,
+            tag_name: "v1.2.3-desktop",
+            published_at: "2026-12-28T17:00:00Z",
+            assets,
+            body: signedBody,
+          });
+        }
+        throw new Error(`Unexpected gh call: ${args.join(" ")}`);
+      });
+
+    // Partial R2 env fails closed before making any GitHub API call.
+    const partialRun = makeRun();
+    await expect(
+      publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        partialRun,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        { env: { R2_DOWNLOADS_ACCESS_KEY_ID: "only-key" } },
+      ),
+    ).rejects.toThrow(/Incomplete R2 credentials/);
+    expect(partialRun).not.toHaveBeenCalled();
+
+    // Unset R2 env skips cleanly with a visible notice.
+    const log = vi.fn();
+    const unsetRun = makeRun();
+    expect(
+      await publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        unsetRun,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        { env: {}, log },
+      ),
+    ).toBe("v1.2.3-desktop");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Skipping R2"));
+
+    // Configured R2 env mirrors AFTER GitHub Release verification succeeds.
+    events.length = 0;
+    const configuredRun = makeRun();
+    const r2Keys: string[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const key = new URL(url).pathname.slice("/oa-desktop-downloads/".length);
+      if (r2Keys.length === 0) events.push("r2:first-upload");
+      r2Keys.push(key);
+      const chunks: Buffer[] = [];
+      if (typeof init?.body === "string") {
+        chunks.push(Buffer.from(init.body, "utf8"));
+      } else if (Buffer.isBuffer(init?.body)) {
+        chunks.push(init.body);
+      } else if (init?.body && "getReader" in (init.body as object)) {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(Buffer.from(value));
+        }
+      }
+      const md5 = createHash("md5").update(Buffer.concat(chunks)).digest("hex");
+      return new Response(null, { status: 200, headers: { ETag: `"${md5}"` } });
+    });
+
+    await publishRelease(
+      dir,
+      "1.2.3",
+      "sha",
+      configuredRun,
+      async () => {},
+      { mac: "signed", win: "signed" },
+      {
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+          R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
+          R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
+          R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+        },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      },
+    );
+    expect(events).toEqual([
+      "gh:create-draft",
+      "gh:publish",
+      "gh:verify-live",
+      "r2:first-upload",
+    ]);
+    expect(r2Keys.slice(-3)).toEqual([
+      "desktop/desktop-release.json",
+      "desktop/latest-mac.yml",
+      "desktop/latest.yml",
+    ]);
   });
 
   it("writes plain release notes without dashes or vendor names", () => {

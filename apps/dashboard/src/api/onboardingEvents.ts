@@ -1,12 +1,12 @@
 import {
+  DESKTOP_ASSET_DOWNLOAD_PREFIXES,
   desktopTagVersion,
   installers,
-  isDesktopReleaseTag,
   type OnboardingEvent,
   OnboardingEventSchema,
   type OnboardingStep,
+  parseDesktopAssetDownloadUrl,
   R,
-  REPO_URL,
   type SetupStep,
 } from "@oa/shared";
 import { type MouseEvent, useEffect, useRef } from "react";
@@ -75,7 +75,9 @@ export function useChecklistEvents(current?: SetupStep) {
   return useOnboardingEvents(current && stages[current]);
 }
 
-const releasesDownload = `${REPO_URL}/releases/download/`;
+const assetSelectors = DESKTOP_ASSET_DOWNLOAD_PREFIXES.map(
+  (prefix) => `a[href^="${prefix}"]`,
+).join(",");
 const site = "https://open-artifacts.com/download";
 
 /** Only signed-in dashboard CTAs. The public download page belongs to the site. */
@@ -85,7 +87,7 @@ export function useDesktopDownloadClick() {
   return ({ target }: MouseEvent) => {
     if (!(target instanceof Element) || window.oaDesktop?.isDesktop) return;
     const link = target.closest<HTMLAnchorElement>(
-      `a[href="${site}"],a[href="${site}/"],a[href^="${site}/?"],a[href^="${site}?"],a[href^="${releasesDownload}"]`,
+      `a[href="${site}"],a[href="${site}/"],a[href^="${site}/?"],a[href^="${site}?"],${assetSelectors}`,
     );
     if (!link) return;
     if (
@@ -107,21 +109,13 @@ export function useDesktopDownloadClick() {
       track({ event: "onboarding_desktop_download_clicked", os });
       return;
     }
-    const rest = link.href.slice(releasesDownload.length);
-    const slash = rest.indexOf("/");
-    if (slash <= 0 || rest.indexOf("/", slash + 1) !== -1) return;
-    const tag = rest.slice(0, slash);
-    const filename = rest.slice(slash + 1);
+    const parsed = parseDesktopAssetDownloadUrl(link.href);
+    if (!parsed) return;
     const match =
       /^Open-Artifacts-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(.+)$/.exec(
-        filename,
+        parsed.filename,
       );
-    if (
-      !match ||
-      !isDesktopReleaseTag(tag) ||
-      desktopTagVersion(tag) !== match[1]
-    )
-      return;
+    if (!match || desktopTagVersion(parsed.tag) !== match[1]) return;
     const id = installers.find((item) => item.suffix === match[2])?.id;
     if (!id) return;
     track({

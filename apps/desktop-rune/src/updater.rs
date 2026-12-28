@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::state::UpdateBannerState;
 
 pub const DESKTOP_UPDATE_FEED_URL: &str = "https://open-artifacts.com/desktop";
+pub const DESKTOP_R2_DOWNLOADS_PREFIX: &str = "https://downloads.open-artifacts.com/desktop/";
 pub const DESKTOP_RELEASES_DOWNLOAD_PREFIX: &str =
     "https://github.com/open-artifacts-ai/open-artifacts/releases/download/";
 /// Hard ceiling on staged desktop update payloads (512 MiB) to prevent memory exhaustion
@@ -159,8 +160,9 @@ fn is_valid_desktop_release_tag(tag: &str, expected_version: &str) -> bool {
 }
 
 /// Validates that a release download URL targets Open Artifacts' immutable `vX.Y.Z-desktop[.N]`
-/// GitHub Releases asset path (matching `apps/desktop/src/main/desktop-updater.ts`), or a local
-/// `http://127.0.0.1:<port>/` mock server when `allow_loopback_http` is enabled for tests.
+/// asset path on Cloudflare R2 (`downloads.open-artifacts.com`) or GitHub Releases (matching
+/// `apps/desktop/src/main/desktop-updater.ts`), or a local `http://127.0.0.1:<port>/` mock server
+/// when `allow_loopback_http` is enabled for tests.
 pub fn is_allowed_update_asset_url(url: &str, version: &str, allow_loopback_http: bool) -> bool {
     if !is_stable_semver(version) {
         return false;
@@ -168,13 +170,28 @@ pub fn is_allowed_update_asset_url(url: &str, version: &str, allow_loopback_http
     if allow_loopback_http && rune_update::feed::is_loopback_http(url) {
         return true;
     }
-    let Some(rest) = url.strip_prefix(DESKTOP_RELEASES_DOWNLOAD_PREFIX) else {
+    let Some(rest) = url
+        .strip_prefix(DESKTOP_R2_DOWNLOADS_PREFIX)
+        .or_else(|| url.strip_prefix(DESKTOP_RELEASES_DOWNLOAD_PREFIX))
+    else {
         return false;
     };
     let Some((tag, filename)) = rest.split_once('/') else {
         return false;
     };
-    if filename.contains('/') || !is_valid_desktop_release_tag(tag, version) {
+    if filename.is_empty()
+        || filename == "."
+        || filename.contains("..")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('?')
+        || filename.contains('#')
+        || filename.contains('%')
+        || filename
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || !is_valid_desktop_release_tag(tag, version)
+    {
         return false;
     }
     ALLOWED_ASSET_SUFFIXES

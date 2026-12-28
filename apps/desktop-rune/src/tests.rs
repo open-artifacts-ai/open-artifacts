@@ -2148,7 +2148,7 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
         sha256_hex, verify_payload_sha256,
     };
 
-    // Production release URL allowlist parity with `desktop-updater.ts`.
+    // Production release URL allowlist parity with `desktop-updater.ts` (GitHub Releases + R2).
     assert!(is_allowed_update_asset_url(
         "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
         "0.660.0",
@@ -2159,16 +2159,37 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
         "0.660.0",
         false,
     ));
-    assert!(!is_allowed_update_asset_url(
+    assert!(is_allowed_update_asset_url(
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "0.660.0",
+        false,
+    ));
+    assert!(is_allowed_update_asset_url(
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.2/Open-Artifacts-0.660.0-win-x64-setup.exe",
+        "0.660.0",
+        false,
+    ));
+    assert!(is_allowed_update_asset_url(
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop/Open-Artifacts-0.660.0-linux-x86_64.AppImage",
+        "0.660.0",
+        false,
+    ));
+    for bad in [
         "https://evil.example.com/Open-Artifacts-0.660.0-mac-arm64.zip",
-        "0.660.0",
-        false,
-    ));
-    assert!(!is_allowed_update_asset_url(
         "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v0.659.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
-        "0.660.0",
-        false,
-    ));
+        "http://downloads.open-artifacts.com/desktop/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "https://downloads.open-artifacts.com.evil.example/desktop/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/other/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/desktop/v0.659.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/desktop/desktop-stable/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip?sig=1",
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip#frag",
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop/../v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop/%2e%2e/Open-Artifacts-0.660.0-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.dmg",
+    ] {
+        assert!(!is_allowed_update_asset_url(bad, "0.660.0", false), "{bad}");
+    }
 
     let payload_bytes = b"open-artifacts-desktop-rune-binary-payload-v0.660.0".to_vec();
     let payload_sha512_b64 = STANDARD.encode(Sha512::digest(&payload_bytes));

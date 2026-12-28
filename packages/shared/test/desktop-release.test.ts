@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   compareDesktopTags,
+  DESKTOP_ASSET_DOWNLOAD_PREFIXES,
+  DESKTOP_DOWNLOADS_ORIGIN,
+  DESKTOP_DOWNLOADS_PREFIX,
+  DESKTOP_R2_UPDATE_FEED_URL,
+  DESKTOP_UPDATE_FEED_URL,
+  desktopAssetDownloadUrl,
+  desktopR2AssetDownloadUrl,
   desktopRelease,
   desktopReleaseResult,
   desktopSigningMarker,
@@ -8,6 +15,7 @@ import {
   desktopTagVersion,
   isDesktopReleaseTag,
   nextDesktopReleaseTag,
+  parseDesktopAssetDownloadUrl,
   parseDesktopRelease,
   parseDesktopSigning,
 } from "../src/desktop-release.js";
@@ -94,6 +102,109 @@ describe("immutable v*-desktop tags", () => {
         "refs/tags/v1.2.3-desktop.1",
       ]),
     ).toBe("v1.2.3-desktop.3");
+  });
+
+  it("builds and parses R2 and GitHub Desktop asset URLs strictly without changing live PR-1 defaults", () => {
+    expect(DESKTOP_DOWNLOADS_ORIGIN).toBe(
+      "https://downloads.open-artifacts.com",
+    );
+    expect(DESKTOP_DOWNLOADS_PREFIX).toBe(
+      "https://downloads.open-artifacts.com/desktop/",
+    );
+    expect(DESKTOP_R2_UPDATE_FEED_URL).toBe(
+      "https://downloads.open-artifacts.com/desktop/",
+    );
+    // PR 1 keeps existing live defaults pointing at open-artifacts.com / GitHub Releases.
+    expect(DESKTOP_UPDATE_FEED_URL).toBe("https://open-artifacts.com/desktop/");
+    expect(
+      desktopAssetDownloadUrl(
+        "v1.2.3-desktop",
+        "Open-Artifacts-1.2.3-mac-arm64.dmg",
+      ),
+    ).toBe(
+      `${REPO_URL}/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+    );
+    expect(DESKTOP_ASSET_DOWNLOAD_PREFIXES).toEqual([
+      "https://downloads.open-artifacts.com/desktop/",
+      `${REPO_URL}/releases/download/`,
+    ]);
+
+    const r2Url = desktopR2AssetDownloadUrl(
+      "v1.2.3-desktop.2",
+      "Open-Artifacts-1.2.3-mac-arm64.dmg",
+    );
+    expect(r2Url).toBe(
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.2/Open-Artifacts-1.2.3-mac-arm64.dmg",
+    );
+    expect(parseDesktopAssetDownloadUrl(r2Url)).toEqual({
+      prefix: DESKTOP_DOWNLOADS_PREFIX,
+      tag: "v1.2.3-desktop.2",
+      filename: "Open-Artifacts-1.2.3-mac-arm64.dmg",
+    });
+
+    const ghUrl = desktopAssetDownloadUrl(
+      "v1.2.3-desktop",
+      "Open-Artifacts-1.2.3-win-x64-setup.exe",
+    );
+    expect(parseDesktopAssetDownloadUrl(ghUrl)).toEqual({
+      prefix: `${REPO_URL}/releases/download/`,
+      tag: "v1.2.3-desktop",
+      filename: "Open-Artifacts-1.2.3-win-x64-setup.exe",
+    });
+
+    for (const badTag of ["desktop-stable", "v1.2.3", "v1.2.3-desktop.0", ""]) {
+      expect(
+        () =>
+          desktopR2AssetDownloadUrl(
+            badTag,
+            "Open-Artifacts-1.2.3-mac-arm64.dmg",
+          ),
+        badTag,
+      ).toThrow(/tag/i);
+    }
+
+    for (const badFile of [
+      "",
+      ".",
+      "..",
+      "a..b.dmg",
+      "sub/file.dmg",
+      "sub\\file.dmg",
+      "file.dmg?x=1",
+      "file.dmg#top",
+      "file%2e%2e.dmg",
+      "file name.dmg",
+      "file\t.dmg",
+      "file\n.dmg",
+      "file\x00.dmg",
+      "file\x7f.dmg",
+    ]) {
+      expect(
+        () => desktopR2AssetDownloadUrl("v1.2.3-desktop", badFile),
+        JSON.stringify(badFile),
+      ).toThrow(/filename/i);
+    }
+
+    for (const badUrl of [
+      "http://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://downloads.open-artifacts.com.evil.example/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://downloads.open-artifacts.com/other/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://downloads.open-artifacts.com/desktop/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/nested/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg?x=1",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg#hash",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/..%2fsecret",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/%2e%2e",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/a..b.dmg",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/file\\x.dmg",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/file name.dmg",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/file\x00.dmg",
+      `${REPO_URL}/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg?download=1`,
+      `${REPO_URL}/releases/download/v1.2.3-desktop/%2e%2e/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+    ]) {
+      expect(parseDesktopAssetDownloadUrl(badUrl), badUrl).toBeNull();
+    }
   });
 });
 

@@ -24,8 +24,9 @@ use url::Url;
 use crate::auth::tls_http_client;
 use crate::folder_sync::default_data_dir;
 use crate::updater::{
-    DESKTOP_RELEASES_DOWNLOAD_PREFIX, DESKTOP_UPDATE_FEED_URL, DesktopUpdateController,
-    MAX_UPDATE_PAYLOAD_BYTES, UpdateOffer, UpdaterError, current_target_platform,
+    DESKTOP_R2_DOWNLOADS_PREFIX, DESKTOP_RELEASES_DOWNLOAD_PREFIX, DESKTOP_UPDATE_FEED_URL,
+    DesktopUpdateController, MAX_UPDATE_PAYLOAD_BYTES, UpdateOffer, UpdaterError,
+    current_target_platform,
 };
 
 /// Where GitHub serves release assets from, besides the release path itself.
@@ -60,6 +61,7 @@ pub fn is_allowed_redirect(url: &str, allow_loopback_http: bool) -> bool {
         && (parsed
             .as_str()
             .starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
+            || parsed.as_str().starts_with(DESKTOP_R2_DOWNLOADS_PREFIX)
             || parsed.host_str().is_some_and(|h| ASSET_HOSTS.contains(&h)))
 }
 
@@ -140,7 +142,9 @@ impl Default for ReleaseTransport {
 
 impl Transport for ReleaseTransport {
     fn get(&self, req: &HttpRequest) -> Result<HttpResponse, TransportError> {
-        if req.url.starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX) {
+        if req.url.starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
+            || req.url.starts_with(DESKTOP_R2_DOWNLOADS_PREFIX)
+        {
             self.asset.get(req)
         } else {
             self.manifest.get(req)

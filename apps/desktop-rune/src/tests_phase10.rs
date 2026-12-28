@@ -648,12 +648,19 @@ fn a_cancelled_attempt_leaves_another_attempts_partial_file() {
 
 #[test]
 fn dot_segments_cannot_leave_the_release_path() {
-    let prefix = crate::updater::DESKTOP_RELEASES_DOWNLOAD_PREFIX;
-    for bad in [
-        format!("{prefix}v1/../../../../evil/repo/releases/download/x"),
-        format!("{prefix}%2e%2e/%2E%2E/x"),
-    ] {
-        assert!(!is_allowed_redirect(&bad, false), "{bad}");
+    let gh_prefix = crate::updater::DESKTOP_RELEASES_DOWNLOAD_PREFIX;
+    let r2_prefix = crate::updater::DESKTOP_R2_DOWNLOADS_PREFIX;
+    assert!(is_allowed_redirect(
+        &format!("{r2_prefix}v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip"),
+        false
+    ));
+    for prefix in [gh_prefix, r2_prefix] {
+        for bad in [
+            format!("{prefix}v1/../../../../evil/repo/releases/download/x"),
+            format!("{prefix}%2e%2e/%2E%2E/x"),
+        ] {
+            assert!(!is_allowed_redirect(&bad, false), "{bad}");
+        }
     }
 }
 

@@ -5,11 +5,36 @@ import { REPO_URL } from "./meta.js";
 // GitHub's /releases/latest stays on server releases).
 export const DESKTOP_RELEASE_TAG_RE =
   /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-desktop(?:\.([1-9]\d*))?$/;
+export const DESKTOP_DOWNLOADS_ORIGIN = "https://downloads.open-artifacts.com";
+export const DESKTOP_DOWNLOADS_PREFIX = `${DESKTOP_DOWNLOADS_ORIGIN}/desktop/`;
+export const DESKTOP_R2_UPDATE_FEED_URL = DESKTOP_DOWNLOADS_PREFIX;
 export const DESKTOP_UPDATE_FEED_URL = "https://open-artifacts.com/desktop/";
+export const DESKTOP_ASSET_DOWNLOAD_PREFIXES = [
+  DESKTOP_DOWNLOADS_PREFIX,
+  `${REPO_URL}/releases/download/`,
+] as const;
 export const DESKTOP_UPDATE_MANIFESTS = {
   mac: "latest-mac.yml",
   win: "latest.yml",
 } as const;
+
+function hasUnsafeAssetFilenameChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /[/\\?#%\s]/.test(s);
+}
+
+function isValidDesktopAssetFilename(filename: unknown): filename is string {
+  return (
+    typeof filename === "string" &&
+    filename.length > 0 &&
+    filename !== "." &&
+    !filename.includes("..") &&
+    !hasUnsafeAssetFilenameChar(filename)
+  );
+}
 
 const releases = `${REPO_URL}/releases`;
 const releasesApi = `https://api.github.com/repos${new URL(REPO_URL).pathname}/releases`;
@@ -57,6 +82,50 @@ export function desktopAssetDownloadUrl(tag: string, filename: string): string {
     throw new Error(`Invalid desktop release tag: ${String(tag)}`);
   }
   return `${releases}/download/${tag}/${filename}`;
+}
+
+export function desktopR2AssetDownloadUrl(
+  tag: string,
+  filename: string,
+): string {
+  if (!isDesktopReleaseTag(tag)) {
+    throw new Error(`Invalid desktop release tag: ${String(tag)}`);
+  }
+  if (!isValidDesktopAssetFilename(filename)) {
+    throw new Error(`Invalid desktop asset filename: ${String(filename)}`);
+  }
+  return `${DESKTOP_DOWNLOADS_PREFIX}${tag}/${filename}`;
+}
+
+export type ParsedDesktopAssetDownloadUrl = {
+  prefix: (typeof DESKTOP_ASSET_DOWNLOAD_PREFIXES)[number];
+  tag: string;
+  filename: string;
+};
+
+export function parseDesktopAssetDownloadUrl(
+  url: string,
+): ParsedDesktopAssetDownloadUrl | null {
+  if (typeof url !== "string") return null;
+  const prefix = DESKTOP_ASSET_DOWNLOAD_PREFIXES.find((p) => url.startsWith(p));
+  if (!prefix) return null;
+  const rest = url.slice(prefix.length);
+  if (
+    rest.includes("?") ||
+    rest.includes("#") ||
+    rest.includes("\\") ||
+    rest.includes("%")
+  ) {
+    return null;
+  }
+  const slash = rest.indexOf("/");
+  if (slash <= 0 || rest.indexOf("/", slash + 1) !== -1) return null;
+  const tag = rest.slice(0, slash);
+  const filename = rest.slice(slash + 1);
+  if (!isDesktopReleaseTag(tag) || !isValidDesktopAssetFilename(filename)) {
+    return null;
+  }
+  return { prefix, tag, filename };
 }
 
 /**

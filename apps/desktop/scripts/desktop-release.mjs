@@ -16,6 +16,7 @@ import {
 } from "../../../packages/shared/dist/desktop-release.js";
 import { REPO_URL } from "../../../packages/shared/dist/meta.js";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
+import { mirrorReleaseToR2, r2ConfigFromEnv } from "./r2-mirror.mjs";
 
 const releaseDir = join(dirname(fileURLToPath(import.meta.url)), "../release");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -187,7 +188,14 @@ export async function publishRelease(
   run = gh,
   _pause = (ms) => delay(ms),
   signing = { mac: "signed", win: "signed" },
+  options = {},
 ) {
+  const r2Config =
+    options.r2Config !== undefined
+      ? options.r2Config
+      : options.env
+        ? r2ConfigFromEnv(options.env)
+        : null;
   const notes = releaseNotes(sha, signing);
   const files = await releaseFiles(dir, version, signing);
   const api = "repos/{owner}/{repo}/releases";
@@ -312,6 +320,22 @@ export async function publishRelease(
       `Published ${releaseTag} release failed the download check`,
     );
   verifyRelease(live, files, version, signing, releaseTag);
+  if (r2Config) {
+    await mirrorReleaseToR2({
+      tag: releaseTag,
+      version,
+      sha,
+      signing,
+      publishedAt: live.published_at ?? new Date().toISOString(),
+      files,
+      config: r2Config,
+      fetchImpl: options.fetchImpl,
+    });
+  } else if (options.env || options.log) {
+    (options.log ?? console.warn)(
+      "::notice::Skipping R2 downloads mirror because R2_DOWNLOADS_ACCESS_KEY_ID and R2_DOWNLOADS_SECRET_ACCESS_KEY are not set.",
+    );
+  }
   return releaseTag;
 }
 
@@ -337,6 +361,7 @@ if (
       undefined,
       undefined,
       signingFromEnv(process.env),
+      { env: process.env },
     );
   } else {
     checkInstaller(join(releaseDir, target), target, version);
