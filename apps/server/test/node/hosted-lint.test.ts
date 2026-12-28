@@ -25,8 +25,10 @@ const READS: Record<string, string> = {
     "fail closed: hosted installs admit by invite only, never by domain",
   "auth/config.ts: googleConfig":
     "fail closed: hosted Google login requires the broker transport",
-  "auth/config.ts: directProviderConfig":
-    "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
+  "auth/config.ts: microsoftConfig":
+    "fail closed: hosted Microsoft login requires the broker transport (#3087)",
+  "auth/config.ts: githubConfig":
+    "fail closed: hosted GitHub login requires the broker transport (#3087)",
   "auth/config.ts: connectorOAuthConfig":
     "fail closed: hosted non-DCR MCP connector OAuth requires the broker transport and never reads tenant-supplied secrets (#5474)",
   "auth/config.ts: appleConfig":

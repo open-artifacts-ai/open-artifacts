@@ -66,6 +66,31 @@ export {
 } from "./google.js";
 export { ipKey, ipKeyOf } from "./ip.js";
 export {
+  APPLE_AUTHORIZE_URL,
+  APPLE_CLIENT_SECRET_TTL_S,
+  APPLE_ISSUER,
+  APPLE_JWKS_URL,
+  APPLE_RELAY_DOMAIN,
+  APPLE_TOKEN_URL,
+  type AppleClientSecretSpec,
+  BROKER_SIGN_IN_PROVIDERS,
+  type BrokerSignInProvider,
+  brokerSignInRedeemRequest,
+  GITHUB_AUTHORIZE_URL,
+  GITHUB_EMAILS_URL,
+  GITHUB_TOKEN_URL,
+  GITHUB_USER_URL,
+  type GithubVerifiedProfile,
+  isBrokerSignInProvider,
+  MICROSOFT_AUTHORIZE_URL,
+  MICROSOFT_JWKS_URL,
+  MICROSOFT_TOKEN_URL,
+  parseGithubProfile,
+  signAppleClientSecret,
+  signInBrokerPaths,
+  signInBrokerStateDomain,
+} from "./sign-in-providers.js";
+export {
   SILENT_TICKET_MAX_LEN,
   SILENT_TICKET_TTL_MS,
   type SilentFlow,

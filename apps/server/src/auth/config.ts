@@ -15,17 +15,38 @@ export type ProviderId = "access" | "google" | "microsoft" | "github" | "apple";
 export type IdentityProvider = ProviderId;
 export type SignInProvider = ProviderId | "email";
 
+export type BrokerTransport = {
+  kind: "broker";
+  url: string;
+  installId: string;
+  signingKey: string;
+};
+
 export type GoogleTransport =
   | { kind: "direct"; secret: string }
-  | { kind: "broker"; url: string; installId: string; signingKey: string };
+  | BrokerTransport;
 
-export type DirectOAuthConfig = { clientId: string; secret: string };
+export type OAuthProviderConfig =
+  | { clientId: string; transport: { kind: "direct"; secret: string } }
+  | { clientId: string; transport: BrokerTransport };
+
+export type GithubConfig = {
+  clientId: string | null;
+  transport:
+    | { kind: "direct"; clientId: string; secret: string }
+    | BrokerTransport;
+};
 
 export type AppleClientSecret =
   | { kind: "static"; value: string }
   | { kind: "jwt"; teamId: string; keyId: string; privateKey: string };
 
-export type AppleConfig = { clientId: string; secret: AppleClientSecret };
+export type AppleConfig =
+  | {
+      clientId: string;
+      transport: { kind: "direct"; secret: AppleClientSecret };
+    }
+  | { clientId: string; transport: BrokerTransport };
 
 export type AuthConfig = {
   /** Enabled sign-in methods. Unset AUTH_PROVIDERS: access only. */
@@ -50,11 +71,11 @@ export type AuthConfig = {
   features: FeatureFlag[];
   /** Null unless google is enabled and fully configured (fail closed). */
   google: { clientId: string; transport: GoogleTransport } | null;
-  /** Null unless Microsoft credentials are configured (fail closed). */
-  microsoft: DirectOAuthConfig | null;
-  /** Null unless GitHub credentials are configured (fail closed). */
-  github: DirectOAuthConfig | null;
-  /** Null unless Apple credentials are configured (fail closed). */
+  /** Null unless Microsoft credentials or broker transport are configured (fail closed). */
+  microsoft: OAuthProviderConfig | null;
+  /** Null unless GitHub credentials or broker transport are configured (fail closed). */
+  github: GithubConfig | null;
+  /** Null unless Apple credentials or broker transport are configured (fail closed). */
   apple: AppleConfig | null;
   turnstile: { siteKey: string; secret: string } | null;
   codeEmailsPerDay: number;
@@ -110,6 +131,45 @@ function parseProviders(
   return out;
 }
 
+function resolveBrokerTransport(
+  env: Env,
+  fail: (why: string, todo: string) => null,
+): BrokerTransport | null {
+  let url: URL;
+  try {
+    url = new URL(env.AUTH_BROKER_URL ?? "");
+  } catch {
+    return fail(
+      "AUTH_BROKER_URL isn't a URL",
+      "Set it to the broker's https address",
+    );
+  }
+  if (url.protocol !== "https:")
+    return fail(
+      "AUTH_BROKER_URL isn't https",
+      "Use the broker's https address",
+    );
+  if (!nonEmpty(env.INSTALL_ID))
+    return fail(
+      "INSTALL_ID isn't set and the broker needs it",
+      "Set INSTALL_ID to this install's id",
+    );
+  if (
+    !nonEmpty(env.BROKER_SIGNING_KEY) ||
+    !isEd25519Pkcs8(env.BROKER_SIGNING_KEY)
+  )
+    return fail(
+      "BROKER_SIGNING_KEY isn't a PKCS#8 Ed25519 key",
+      "Set the key the broker registered for this install",
+    );
+  return {
+    kind: "broker",
+    url: url.origin,
+    installId: env.INSTALL_ID.trim(),
+    signingKey: env.BROKER_SIGNING_KEY,
+  };
+}
+
 function googleConfig(
   env: Env,
   domains: readonly string[],
@@ -140,42 +200,8 @@ function googleConfig(
       "Set AUTH_BROKER_URL to the login broker",
     );
   if (nonEmpty(env.AUTH_BROKER_URL)) {
-    let url: URL;
-    try {
-      url = new URL(env.AUTH_BROKER_URL);
-    } catch {
-      return fail(
-        "AUTH_BROKER_URL isn't a URL",
-        "Set it to the broker's https address",
-      );
-    }
-    if (url.protocol !== "https:")
-      return fail(
-        "AUTH_BROKER_URL isn't https",
-        "Use the broker's https address",
-      );
-    if (!nonEmpty(env.INSTALL_ID))
-      return fail(
-        "INSTALL_ID isn't set and the broker needs it",
-        "Set INSTALL_ID to this install's id",
-      );
-    if (
-      !nonEmpty(env.BROKER_SIGNING_KEY) ||
-      !isEd25519Pkcs8(env.BROKER_SIGNING_KEY)
-    )
-      return fail(
-        "BROKER_SIGNING_KEY isn't a PKCS#8 Ed25519 key",
-        "Set the key the broker registered for this install",
-      );
-    return {
-      clientId,
-      transport: {
-        kind: "broker",
-        url: url.origin,
-        installId: env.INSTALL_ID.trim(),
-        signingKey: env.BROKER_SIGNING_KEY,
-      },
-    };
+    const transport = resolveBrokerTransport(env, fail);
+    return transport ? { clientId, transport } : null;
   }
   if (!nonEmpty(env.GOOGLE_CLIENT_SECRET))
     return fail(
@@ -188,35 +214,95 @@ function googleConfig(
   };
 }
 
-function directProviderConfig(
+function microsoftConfig(
   env: Env,
-  name: "Microsoft" | "GitHub",
-  idVar: string,
-  secretVar: string,
-  rawId: string | undefined,
-  rawSecret: string | undefined,
   required: boolean,
   problems: string[],
-): DirectOAuthConfig | null {
+): OAuthProviderConfig | null {
   const fail = (why: string, todo: string) => {
     if (required)
       problems.push(
-        `${name} login is on, but ${why}, so ${name} isn't offered. ${todo}.`,
+        `Microsoft login is on, but ${why}, so Microsoft isn't offered. ${todo}.`,
       );
     return null;
   };
-  // Hosted installs never hold provider client secrets directly; fail closed
-  // until the hosted broker transport for these providers lands (#3087).
-  if (env.HOSTED === "1")
+  if (!nonEmpty(env.MICROSOFT_CLIENT_ID))
     return fail(
-      "a hosted install needs the broker transport",
-      `Turn ${name} login off until the broker supports it`,
+      "MICROSOFT_CLIENT_ID isn't set",
+      "Set it, or turn Microsoft login off",
     );
-  if (!nonEmpty(rawId))
-    return fail(`${idVar} isn't set`, `Set it, or turn ${name} login off`);
-  if (!nonEmpty(rawSecret))
-    return fail(`${secretVar} isn't set`, `Set it, or turn ${name} login off`);
-  return { clientId: rawId.trim(), secret: rawSecret };
+  const clientId = env.MICROSOFT_CLIENT_ID.trim();
+  // Hosted installs never hold Microsoft client secrets directly: the broker
+  // alone performs the code exchange and never falls back to direct (#3087).
+  if (env.HOSTED === "1" && !nonEmpty(env.AUTH_BROKER_URL))
+    return fail(
+      "a hosted install needs the broker transport and AUTH_BROKER_URL isn't set",
+      "Set AUTH_BROKER_URL to the login broker",
+    );
+  if (nonEmpty(env.AUTH_BROKER_URL)) {
+    const transport = resolveBrokerTransport(env, fail);
+    return transport ? { clientId, transport } : null;
+  }
+  if (!nonEmpty(env.MICROSOFT_CLIENT_SECRET))
+    return fail(
+      "MICROSOFT_CLIENT_SECRET isn't set",
+      "Set it, or turn Microsoft login off",
+    );
+  return {
+    clientId,
+    transport: { kind: "direct", secret: env.MICROSOFT_CLIENT_SECRET },
+  };
+}
+
+function githubConfig(
+  env: Env,
+  required: boolean,
+  problems: string[],
+): GithubConfig | null {
+  const fail = (why: string, todo: string) => {
+    if (required)
+      problems.push(
+        `GitHub login is on, but ${why}, so GitHub isn't offered. ${todo}.`,
+      );
+    return null;
+  };
+  // Hosted installs never hold GitHub client secrets directly: the broker
+  // alone performs the code exchange and profile fetch (#3087).
+  if (env.HOSTED === "1" && !nonEmpty(env.AUTH_BROKER_URL))
+    return fail(
+      "a hosted install needs the broker transport and AUTH_BROKER_URL isn't set",
+      "Set AUTH_BROKER_URL to the login broker",
+    );
+  if (nonEmpty(env.AUTH_BROKER_URL)) {
+    // Only advertise GitHub as configured on a brokered install when either
+    // GITHUB_CLIENT_ID is set or AUTH_PROVIDERS enables github, so installs
+    // without GitHub stay zero-D1 and fail closed.
+    if (!nonEmpty(env.GITHUB_CLIENT_ID) && !required) return null;
+    const transport = resolveBrokerTransport(env, fail);
+    return transport
+      ? {
+          clientId: nonEmpty(env.GITHUB_CLIENT_ID)
+            ? env.GITHUB_CLIENT_ID.trim()
+            : null,
+          transport,
+        }
+      : null;
+  }
+  if (!nonEmpty(env.GITHUB_CLIENT_ID))
+    return fail(
+      "GITHUB_CLIENT_ID isn't set",
+      "Set it, or turn GitHub login off",
+    );
+  if (!nonEmpty(env.GITHUB_CLIENT_SECRET))
+    return fail(
+      "GITHUB_CLIENT_SECRET isn't set",
+      "Set it, or turn GitHub login off",
+    );
+  const clientId = env.GITHUB_CLIENT_ID.trim();
+  return {
+    clientId,
+    transport: { kind: "direct", clientId, secret: env.GITHUB_CLIENT_SECRET },
+  };
 }
 
 function appleConfig(
@@ -231,14 +317,20 @@ function appleConfig(
       );
     return null;
   };
-  if (env.HOSTED === "1")
-    return fail(
-      "a hosted install needs the broker transport",
-      "Turn Apple login off until the broker supports it",
-    );
   if (!nonEmpty(env.APPLE_CLIENT_ID))
     return fail("APPLE_CLIENT_ID isn't set", "Set it, or turn Apple login off");
   const clientId = env.APPLE_CLIENT_ID.trim();
+  // Hosted installs never hold Apple signing keys directly: the broker alone
+  // signs the ES256 client_secret and exchanges the code (#3087).
+  if (env.HOSTED === "1" && !nonEmpty(env.AUTH_BROKER_URL))
+    return fail(
+      "a hosted install needs the broker transport and AUTH_BROKER_URL isn't set",
+      "Set AUTH_BROKER_URL to the login broker",
+    );
+  if (nonEmpty(env.AUTH_BROKER_URL)) {
+    const transport = resolveBrokerTransport(env, fail);
+    return transport ? { clientId, transport } : null;
+  }
   if (
     nonEmpty(env.APPLE_TEAM_ID) &&
     nonEmpty(env.APPLE_KEY_ID) &&
@@ -246,18 +338,24 @@ function appleConfig(
   ) {
     return {
       clientId,
-      secret: {
-        kind: "jwt",
-        teamId: env.APPLE_TEAM_ID.trim(),
-        keyId: env.APPLE_KEY_ID.trim(),
-        privateKey: env.APPLE_PRIVATE_KEY,
+      transport: {
+        kind: "direct",
+        secret: {
+          kind: "jwt",
+          teamId: env.APPLE_TEAM_ID.trim(),
+          keyId: env.APPLE_KEY_ID.trim(),
+          privateKey: env.APPLE_PRIVATE_KEY,
+        },
       },
     };
   }
   if (nonEmpty(env.APPLE_CLIENT_SECRET)) {
     return {
       clientId,
-      secret: { kind: "static", value: env.APPLE_CLIENT_SECRET },
+      transport: {
+        kind: "direct",
+        secret: { kind: "static", value: env.APPLE_CLIENT_SECRET },
+      },
     };
   }
   return fail(
@@ -329,26 +427,8 @@ function build(env: Env): AuthConfig {
   const google = providers.has("google")
     ? googleConfig(env, domains, problems)
     : null;
-  const microsoft = directProviderConfig(
-    env,
-    "Microsoft",
-    "MICROSOFT_CLIENT_ID",
-    "MICROSOFT_CLIENT_SECRET",
-    env.MICROSOFT_CLIENT_ID,
-    env.MICROSOFT_CLIENT_SECRET,
-    providers.has("microsoft"),
-    problems,
-  );
-  const github = directProviderConfig(
-    env,
-    "GitHub",
-    "GITHUB_CLIENT_ID",
-    "GITHUB_CLIENT_SECRET",
-    env.GITHUB_CLIENT_ID,
-    env.GITHUB_CLIENT_SECRET,
-    providers.has("github"),
-    problems,
-  );
+  const microsoft = microsoftConfig(env, providers.has("microsoft"), problems);
+  const github = githubConfig(env, providers.has("github"), problems);
   const apple = appleConfig(env, providers.has("apple"), problems);
   // Same rule as email/send.ts emailEnabled (not imported: it pulls in services).
   const canSend = !!env.EMAIL && !!env.EMAIL_FROM;

@@ -10,18 +10,34 @@
 //   verifies it itself (signature, aud, its nonce, hd); the broker never
 //   vouches for anyone.
 import {
+  APPLE_AUTHORIZE_URL,
+  APPLE_ISSUER,
+  APPLE_TOKEN_URL,
+  type AppleClientSecretSpec,
+  type BrokerSignInProvider,
   brokerNonce,
   CONNECTOR_CALLBACK_PATH,
   CONNECTOR_OAUTH_SPECS,
   connectorBrokerPaths,
   connectorBrokerStateDomain,
   flowHash,
+  GITHUB_AUTHORIZE_URL,
+  GITHUB_EMAILS_URL,
+  GITHUB_TOKEN_URL,
+  GITHUB_USER_URL,
   GOOGLE_AUTHORIZE_URL,
   GOOGLE_TOKEN_URL,
+  isBrokerSignInProvider,
   isPlatformPrincipalId,
   isStaticOAuthConnectorPreset,
+  MICROSOFT_AUTHORIZE_URL,
+  MICROSOFT_TOKEN_URL,
+  parseGithubProfile,
   SILENT_TICKET_MAX_LEN,
   type StaticOAuthConnectorPreset,
+  signAppleClientSecret,
+  signInBrokerPaths,
+  signInBrokerStateDomain,
   verifyBrokerTicket,
   verifySilentTicket,
 } from "@oa/auth-core";
@@ -29,6 +45,7 @@ import {
   ASSERTION_SKEW_MS,
   type BrokerState,
   badFlow,
+  boundedText,
   json,
   installLimited as limitInstall,
   ipLimited as limitIp,
@@ -68,6 +85,16 @@ export interface Env {
   GITHUB_MCP_CLIENT_SECRET?: string;
   SLACK_MCP_CLIENT_ID?: string;
   SLACK_MCP_CLIENT_SECRET?: string;
+  /** Optional sign-in OAuth/OIDC credentials for GitHub, Microsoft, and Apple (#3087). */
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  MICROSOFT_CLIENT_ID?: string;
+  MICROSOFT_CLIENT_SECRET?: string;
+  APPLE_CLIENT_ID?: string;
+  APPLE_TEAM_ID?: string;
+  APPLE_KEY_ID?: string;
+  APPLE_PRIVATE_KEY?: string;
+  APPLE_CLIENT_SECRET?: string;
 }
 
 // Responses, logging, the signed state, rate limits and the install
@@ -398,6 +425,503 @@ async function redeem(req: Request, env: Env, now: number): Promise<Response> {
 
 const nonEmpty = (v: string | undefined): v is string =>
   typeof v === "string" && v.trim() !== "";
+
+const UPSTREAM_TIMEOUT_MS = 10_000;
+const APPLE_CALLBACK_MAX_BODY = 32_768;
+
+type SignInProviderCreds =
+  | { provider: "github"; clientId: string; clientSecret: string }
+  | { provider: "microsoft"; clientId: string; clientSecret: string }
+  | { provider: "apple"; clientId: string; secret: AppleClientSecretSpec };
+
+function signInCreds(
+  env: Env,
+  provider: BrokerSignInProvider,
+): SignInProviderCreds | null {
+  if (provider === "github") {
+    if (!nonEmpty(env.GITHUB_CLIENT_ID) || !nonEmpty(env.GITHUB_CLIENT_SECRET))
+      return null;
+    return {
+      provider: "github",
+      clientId: env.GITHUB_CLIENT_ID.trim(),
+      clientSecret: env.GITHUB_CLIENT_SECRET,
+    };
+  }
+  if (provider === "microsoft") {
+    if (
+      !nonEmpty(env.MICROSOFT_CLIENT_ID) ||
+      !nonEmpty(env.MICROSOFT_CLIENT_SECRET)
+    )
+      return null;
+    return {
+      provider: "microsoft",
+      clientId: env.MICROSOFT_CLIENT_ID.trim(),
+      clientSecret: env.MICROSOFT_CLIENT_SECRET,
+    };
+  }
+  if (!nonEmpty(env.APPLE_CLIENT_ID)) return null;
+  const clientId = env.APPLE_CLIENT_ID.trim();
+  if (
+    nonEmpty(env.APPLE_TEAM_ID) &&
+    nonEmpty(env.APPLE_KEY_ID) &&
+    nonEmpty(env.APPLE_PRIVATE_KEY)
+  ) {
+    return {
+      provider: "apple",
+      clientId,
+      secret: {
+        kind: "jwt",
+        teamId: env.APPLE_TEAM_ID.trim(),
+        keyId: env.APPLE_KEY_ID.trim(),
+        privateKey: env.APPLE_PRIVATE_KEY,
+      },
+    };
+  }
+  if (nonEmpty(env.APPLE_CLIENT_SECRET)) {
+    return {
+      provider: "apple",
+      clientId,
+      secret: { kind: "static", value: env.APPLE_CLIENT_SECRET },
+    };
+  }
+  return null;
+}
+
+const noStoreRedirect = (location: string, status: 302 | 303 = 302) =>
+  new Response(null, {
+    status,
+    headers: {
+      location,
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+    },
+  });
+
+async function signInAuthorize(
+  req: Request,
+  env: Env,
+  provider: BrokerSignInProvider,
+  now: number,
+): Promise<Response> {
+  const q = new URL(req.url).searchParams;
+  const install = q.get("install") ?? "";
+  const state = q.get("state") ?? "";
+  const nonce = q.get("nonce") ?? "";
+  const challenge = q.get("code_challenge") ?? "";
+  if (
+    !state ||
+    !nonce ||
+    !CHALLENGE_RE.test(challenge) ||
+    state.length > 512 ||
+    nonce.length > 512 ||
+    isPlatformPrincipalId(install)
+  )
+    return notFound();
+  const origin = fixedOrigin(env);
+  if (!origin)
+    return (
+      log(`signin_${provider}_authorize`, "misconfigured"),
+      json({ error: "server_error" }, 500)
+    );
+  const limited = await ipLimited(env, req);
+  if (limited) return limited;
+  const entry = await lookupInstall(env.BROKER_REGISTRY, install, now);
+  if (!entry)
+    return log(`signin_${provider}_authorize`, "unknown_install"), notFound();
+  const paths = signInBrokerPaths(provider);
+  const creds = signInCreds(env, provider);
+  if (!creds) {
+    const to = new URL(paths.installCallback, entry.origin);
+    to.searchParams.set("error", "not_configured");
+    to.searchParams.set("state", state);
+    log(`signin_${provider}_authorize`, "not_configured");
+    return noStoreRedirect(to.toString(), 302);
+  }
+  const busy = await installLimited(
+    env,
+    install,
+    `signin:${provider}:authorize`,
+  );
+  if (busy) return busy;
+
+  const domain = signInBrokerStateDomain(provider);
+  const bstate = await signSigned(
+    env.BROKER_STATE_KEY,
+    {
+      i: install,
+      s: state,
+      h: await flowHash(nonce, challenge),
+      c: challenge,
+      exp: now + STATE_TTL_MS,
+    },
+    domain,
+  );
+  const reauth = q.get("reauth") === "1";
+  let u: URL;
+  if (provider === "github") {
+    u = new URL(GITHUB_AUTHORIZE_URL);
+    u.search = new URLSearchParams({
+      client_id: creds.clientId,
+      redirect_uri: `${origin}${paths.callback}`,
+      scope: "read:user user:email",
+      state: bstate,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }).toString();
+  } else if (provider === "microsoft") {
+    u = new URL(MICROSOFT_AUTHORIZE_URL);
+    u.search = new URLSearchParams({
+      client_id: creds.clientId,
+      redirect_uri: `${origin}${paths.callback}`,
+      response_type: "code",
+      scope: "openid email profile",
+      state: bstate,
+      nonce: await brokerNonce(install, nonce),
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      prompt: reauth ? "login" : "select_account",
+      ...(reauth ? { max_age: "0" } : {}),
+    }).toString();
+  } else {
+    u = new URL(APPLE_AUTHORIZE_URL);
+    u.search = new URLSearchParams({
+      client_id: creds.clientId,
+      redirect_uri: `${origin}${paths.callback}`,
+      response_type: "code",
+      response_mode: "form_post",
+      scope: "name email",
+      state: bstate,
+      nonce: await brokerNonce(install, nonce),
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      ...(reauth ? { max_age: "0" } : {}),
+    }).toString();
+  }
+  log(`signin_${provider}_authorize`, "ok");
+  return noStoreRedirect(u.toString(), 302);
+}
+
+async function relaySignInCallback(
+  params: URLSearchParams,
+  env: Env,
+  provider: BrokerSignInProvider,
+  status: 302 | 303,
+  now: number,
+): Promise<Response> {
+  const raw = params.get("state") ?? "";
+  const domain = signInBrokerStateDomain(provider);
+  const st = await readSigned(env.BROKER_STATE_KEY, raw, now, domain);
+  const late = st
+    ? null
+    : await verifySigned(env.BROKER_STATE_KEY, raw, domain);
+  const flow = st ?? late;
+  if (!flow) return log(`signin_${provider}_callback`, "bad_state"), notFound();
+  const entry = await lookupInstall(env.BROKER_REGISTRY, flow.i, now);
+  if (!entry)
+    return log(`signin_${provider}_callback`, "unknown_install"), notFound();
+  const paths = signInBrokerPaths(provider);
+  const to = new URL(paths.installCallback, entry.origin);
+  const code = late ? null : params.get("code");
+  const error = params.get("error");
+  if (late) to.searchParams.set("error", "expired");
+  else if (code) to.searchParams.set("code", code);
+  else
+    to.searchParams.set(
+      "error",
+      error && /^[a-z_]{1,64}$/.test(error) ? error : "access_denied",
+    );
+  to.searchParams.set("state", flow.s);
+  if (!late) to.searchParams.set("bstate", raw);
+  log(
+    `signin_${provider}_callback`,
+    late ? "expired" : code ? "ok" : "idp_error",
+  );
+  return noStoreRedirect(to.toString(), status);
+}
+
+async function signInCallback(
+  req: Request,
+  env: Env,
+  provider: Exclude<BrokerSignInProvider, "apple">,
+  now: number,
+): Promise<Response> {
+  return relaySignInCallback(
+    new URL(req.url).searchParams,
+    env,
+    provider,
+    302,
+    now,
+  );
+}
+
+async function appleCallback(
+  req: Request,
+  env: Env,
+  now: number,
+): Promise<Response> {
+  const reqOrigin = req.headers.get("origin");
+  if (reqOrigin !== null && reqOrigin !== APPLE_ISSUER) {
+    await req.body?.cancel();
+    return (
+      log("signin_apple_callback", "bad_origin"),
+      json({ error: "forbidden" }, 403)
+    );
+  }
+  const ct = req.headers.get("content-type") ?? "";
+  if (!/^application\/x-www-form-urlencoded(\s*;|$)/i.test(ct)) {
+    await req.body?.cancel();
+    return (
+      log("signin_apple_callback", "bad_content_type"),
+      json({ error: "bad_request" }, 400)
+    );
+  }
+  let rawBody: string | null;
+  try {
+    rawBody = await boundedText(req, APPLE_CALLBACK_MAX_BODY);
+  } catch {
+    return (
+      log("signin_apple_callback", "bad_body"),
+      json({ error: "bad_request" }, 400)
+    );
+  }
+  if (rawBody === null)
+    return (
+      log("signin_apple_callback", "too_large"),
+      json({ error: "too_large" }, 413)
+    );
+  // Apple form_post carries code + state (and optional id_token / user). Only
+  // code, state, and error are relayed; id_token is always fetched server-side
+  // at APPLE_TOKEN_URL during /apple/redeem.
+  return relaySignInCallback(
+    new URLSearchParams(rawBody),
+    env,
+    "apple",
+    303,
+    now,
+  );
+}
+
+const githubApiHeaders = (token: string) => ({
+  authorization: `Bearer ${token}`,
+  accept: "application/vnd.github+json",
+  "user-agent": "open-artifacts",
+  "x-github-api-version": "2022-11-28",
+});
+
+async function signInRedeem(
+  req: Request,
+  env: Env,
+  provider: BrokerSignInProvider,
+  now: number,
+): Promise<Response> {
+  const kid = req.headers.get("x-oa-kid") ?? "";
+  const sig = req.headers.get("x-oa-sig") ?? "";
+  const text = await req.text();
+  if (text.length > MAX_BODY) return refused();
+  let body: Redeem;
+  try {
+    body = JSON.parse(text) as Redeem;
+  } catch {
+    return refused();
+  }
+  if (
+    typeof body?.install !== "string" ||
+    typeof body.code !== "string" ||
+    typeof body.verifier !== "string" ||
+    typeof body.ts !== "number" ||
+    typeof body.bstate !== "string" ||
+    typeof body.h !== "string" ||
+    isPlatformPrincipalId(body.install)
+  )
+    return refused();
+  const origin = fixedOrigin(env);
+  if (!origin)
+    return (
+      log(`signin_${provider}_redeem`, "misconfigured"),
+      json({ error: "server_error" }, 500)
+    );
+  const limited = await ipLimited(env, req);
+  if (limited) return limited;
+  const entry = await lookupInstall(env.BROKER_REGISTRY, body.install, now);
+  if (!entry)
+    return log(`signin_${provider}_redeem`, "unknown_install"), refused();
+  const paths = signInBrokerPaths(provider);
+  if (!(await verifyAssertion(entry, paths.redeem, kid, text, sig)))
+    return log(`signin_${provider}_redeem`, "bad_signature"), refused();
+  if (Math.abs(now - body.ts) > ASSERTION_SKEW_MS)
+    return log(`signin_${provider}_redeem`, "stale"), staleAssertion();
+  const creds = signInCreds(env, provider);
+  if (!creds)
+    return (
+      log(`signin_${provider}_redeem`, "not_configured"),
+      json({ error: "not_configured" }, 503)
+    );
+  const domain = signInBrokerStateDomain(provider);
+  const st = await readSigned(env.BROKER_STATE_KEY, body.bstate, now, domain);
+  if (
+    !st ||
+    st.i !== body.install ||
+    !st.c ||
+    !same(enc.encode(st.h), enc.encode(body.h)) ||
+    !same(enc.encode(st.c), enc.encode(await s256(body.verifier)))
+  )
+    return log(`signin_${provider}_redeem`, "bad_flow"), badFlow();
+  const busy = await installLimited(
+    env,
+    body.install,
+    `signin:${provider}:redeem`,
+  );
+  if (busy) return busy;
+
+  const redirectUri = `${origin}${paths.callback}`;
+
+  if (creds.provider === "github") {
+    const tokenRes = await fetch(GITHUB_TOKEN_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "application/json",
+      },
+      body: new URLSearchParams({
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        code: body.code,
+        redirect_uri: redirectUri,
+        code_verifier: body.verifier,
+      }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    }).catch(() => null);
+    if (!tokenRes?.ok) {
+      await tokenRes?.body?.cancel();
+      return (
+        log("signin_github_redeem", "exchange_failed"),
+        json({ error: "exchange_failed" }, 400)
+      );
+    }
+    const tokenOut = (await tokenRes.json().catch(() => null)) as {
+      access_token?: unknown;
+      error?: unknown;
+    } | null;
+    if (
+      tokenOut?.error ||
+      typeof tokenOut?.access_token !== "string" ||
+      !tokenOut.access_token
+    )
+      return (
+        log("signin_github_redeem", "exchange_failed"),
+        json({ error: "exchange_failed" }, 400)
+      );
+    const headers = githubApiHeaders(tokenOut.access_token);
+    const fetched = await Promise.all([
+      fetch(GITHUB_USER_URL, {
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      }),
+      fetch(GITHUB_EMAILS_URL, {
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      }),
+    ]).catch(() => null);
+    if (!fetched)
+      return (
+        log("signin_github_redeem", "profile_fetch_failed"),
+        json({ error: "exchange_failed" }, 400)
+      );
+    const [userRes, emailsRes] = fetched;
+    if (!userRes.ok || !emailsRes.ok) {
+      await userRes.body?.cancel();
+      await emailsRes.body?.cancel();
+      return (
+        log("signin_github_redeem", "profile_http_error"),
+        json({ error: "exchange_failed" }, 400)
+      );
+    }
+    const parsedJson = await Promise.all([
+      userRes.json(),
+      emailsRes.json(),
+    ]).catch(() => null);
+    if (!parsedJson)
+      return (
+        log("signin_github_redeem", "profile_bad_json"),
+        json({ error: "exchange_failed" }, 400)
+      );
+    const parsed = parseGithubProfile(parsedJson[0], parsedJson[1]);
+    if (!parsed.ok) {
+      log(
+        "signin_github_redeem",
+        parsed.reason === "email_unverified"
+          ? "email_unverified"
+          : "bad_profile",
+      );
+      return json(
+        {
+          error:
+            parsed.reason === "email_unverified"
+              ? "email_unverified"
+              : "exchange_failed",
+        },
+        400,
+      );
+    }
+    log("signin_github_redeem", "ok");
+    return json(parsed.profile);
+  }
+
+  let tokenUrl: string;
+  let clientSecret: string;
+  if (creds.provider === "microsoft") {
+    tokenUrl = MICROSOFT_TOKEN_URL;
+    clientSecret = creds.clientSecret;
+  } else {
+    tokenUrl = APPLE_TOKEN_URL;
+    try {
+      clientSecret = await signAppleClientSecret(creds.clientId, creds.secret);
+    } catch {
+      return (
+        log("signin_apple_redeem", "client_secret_error"),
+        json({ error: "server_error" }, 500)
+      );
+    }
+  }
+
+  const res = await fetch(tokenUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+    },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: body.code,
+      redirect_uri: redirectUri,
+      client_id: creds.clientId,
+      client_secret: clientSecret,
+      code_verifier: body.verifier,
+    }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  }).catch(() => null);
+  if (!res?.ok) {
+    await res?.body?.cancel();
+    return (
+      log(`signin_${provider}_redeem`, "exchange_failed"),
+      json({ error: "exchange_failed" }, 400)
+    );
+  }
+  const out = (await res.json().catch(() => null)) as {
+    id_token?: unknown;
+  } | null;
+  if (typeof out?.id_token !== "string" || !out.id_token)
+    return (
+      log(`signin_${provider}_redeem`, "no_id_token"),
+      json({ error: "exchange_failed" }, 400)
+    );
+  log(`signin_${provider}_redeem`, "ok");
+  return json({ id_token: out.id_token });
+}
 
 function connectorCreds(
   env: Env,
@@ -809,6 +1333,26 @@ export default {
       return callback(req, env, now);
     if (req.method === "POST" && pathname === REDEEM_PATH)
       return redeem(req, env, now);
+    const signInMatch =
+      /^\/(github|microsoft|apple)\/(authorize|callback|redeem)$/.exec(
+        pathname,
+      );
+    if (signInMatch && isBrokerSignInProvider(signInMatch[1])) {
+      const provider = signInMatch[1];
+      const action = signInMatch[2];
+      if (req.method === "GET" && action === "authorize")
+        return signInAuthorize(req, env, provider, now);
+      if (action === "callback") {
+        if (provider === "apple")
+          return req.method === "POST"
+            ? appleCallback(req, env, now)
+            : notFound();
+        if (req.method === "GET")
+          return signInCallback(req, env, provider, now);
+      }
+      if (req.method === "POST" && action === "redeem")
+        return signInRedeem(req, env, provider, now);
+    }
     const match =
       /^\/connectors\/([^/]+)\/(authorize|callback|redeem|refresh|status)$/.exec(
         pathname,
