@@ -5187,14 +5187,29 @@ export async function answerAsk(
   if (followup !== undefined && !unchanged)
     try {
       const nextApproval = receipt?.approval;
+      const confirmation = nextApproval?.confirmation;
+      const replyBody = nextApproval
+        ? nextApproval.once
+          ? "Private request"
+          : (confirmation?.message ?? followup)
+        : followup;
       const askPayload = nextApproval
         ? {
             ask: {
-              question: "Confirm this connector action?",
+              question:
+                confirmation?.question ??
+                (nextApproval.once
+                  ? "Allow one connector write?"
+                  : "Confirm this connector action?"),
               to: [{ key: "me" as const }],
               options: [
-                { id: nextApproval.options.approveOnce, label: "Approve once" },
-                ...(nextApproval.options.approveAndAllow
+                {
+                  id: nextApproval.options.approveOnce,
+                  label: confirmation?.allowLabel ?? "Approve once",
+                },
+                ...(!nextApproval.once &&
+                !confirmation &&
+                nextApproval.options.approveAndAllow
                   ? [
                       {
                         id: nextApproval.options.approveAndAllow,
@@ -5202,7 +5217,10 @@ export async function answerAsk(
                       },
                     ]
                   : []),
-                { id: nextApproval.options.cancel, label: "Cancel" },
+                {
+                  id: nextApproval.options.cancel,
+                  label: confirmation?.denyLabel ?? "Cancel",
+                },
               ],
             },
           }
@@ -5213,7 +5231,7 @@ export async function answerAsk(
         threadId,
         receipt ? { kind: "user", id: author, agent: receipt.agent } : who,
         receipt ? { ...viewer, agent: receipt.agent } : viewer,
-        followup,
+        replyBody,
         askPayload,
         {
           moderator: viewer.moderator === true,

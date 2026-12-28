@@ -24,6 +24,7 @@ export async function postConnectorApproval(
   );
   const { viewer, who } = commentAccessContext(ctx, moderator);
   const { approveOnce, approveAndAllow, cancel } = approval.options;
+  const confirmation = approval.confirmation;
   const reply = await addReply(
     env,
     artifactId,
@@ -32,16 +33,21 @@ export async function postConnectorApproval(
     viewer,
     approval.once
       ? "Private request"
-      : "A connector write needs your approval.",
+      : (confirmation?.message ?? "A connector write needs your approval."),
     {
       ask: {
-        question: approval.once
-          ? "Allow one connector write?"
-          : "Allow this connector write?",
+        question:
+          confirmation?.question ??
+          (approval.once
+            ? "Allow one connector write?"
+            : "Allow this connector write?"),
         to: [{ key: "me" }],
         options: [
-          { id: approveOnce, label: "Approve once" },
-          ...(!approval.once && approveAndAllow
+          {
+            id: approveOnce,
+            label: confirmation?.allowLabel ?? "Approve once",
+          },
+          ...(!approval.once && !confirmation && approveAndAllow
             ? [
                 {
                   id: approveAndAllow,
@@ -49,7 +55,7 @@ export async function postConnectorApproval(
                 },
               ]
             : []),
-          { id: cancel, label: "Cancel" },
+          { id: cancel, label: confirmation?.denyLabel ?? "Cancel" },
         ],
       },
     },

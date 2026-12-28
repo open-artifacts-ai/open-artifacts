@@ -1769,6 +1769,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       scratch,
       request.allowBrokerRefresh === true,
       request.thread,
+      request.revision !== undefined,
     );
   }
   // One lookup per comments page. Only the user's personal object holds
@@ -1784,7 +1785,15 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       if (!row?.once || row.expires + 86400000 <= Date.now()) continue;
       const c = this.#kv.get<Stored>(key(connectorId));
       if (!c) continue;
-      const input = safePreview(row.call.args);
+      const input = safePreview(
+        row.elicitation
+          ? {
+              confirmationQuestion: row.elicitation.questionTitle,
+              confirmationPrompt: row.elicitation.message,
+              arguments: row.call.args,
+            }
+          : row.call.args,
+      );
       if (!input) continue;
       let state = row.once.state;
       if (state === "proposal") {
@@ -1843,6 +1852,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       (pending.once &&
         (pending.once.state !== "proposal" ||
           d.optionId === "approve_and_allow")) ||
+      (pending.elicitation && d.optionId === "approve_and_allow") ||
       pending.artifactId !== d.artifactId ||
       pending.threadId !== d.threadId ||
       !d.yes
@@ -1894,35 +1904,25 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       if (currentArgsHash !== pending.elicitation.argsHash) {
         return record("changed", "Approval expired. Request the write again.");
       }
-      if (pending.elicitation.kind === "approval_choice") {
-        const chosen = pending.elicitation.allowChoice;
-        if (
-          !chosen ||
-          !pending.elicitation.allowedChoices.includes(chosen) ||
-          chosen.startsWith("DENY")
-        ) {
-          return record("failed", "Approval unavailable.");
-        }
-        elicitationResume = {
-          requestState: pending.elicitation.requestState,
-          inputResponses: buildElicitationInputResponses(
-            pending.elicitation,
-            chosen,
-          ),
-        };
-        approvedPrompt = {
-          promptHash: pending.elicitation.promptHash,
-          selectedChoice: chosen,
-        };
-      } else {
-        elicitationResume = {
-          requestState: pending.elicitation.requestState,
-          inputResponses: buildElicitationInputResponses(pending.elicitation),
-        };
-        approvedPrompt = {
-          promptHash: pending.elicitation.promptHash,
-        };
+      if (
+        pending.elicitation.kind !== "approval_choice" ||
+        pending.elicitation.decisionFieldKey !== "approval_choice" ||
+        pending.elicitation.allowChoice !== "ALLOW_ONCE" ||
+        !pending.elicitation.allowedChoices.includes("ALLOW_ONCE")
+      ) {
+        return record("failed", "Approval unavailable.");
       }
+      elicitationResume = {
+        requestState: pending.elicitation.requestState,
+        inputResponses: buildElicitationInputResponses(
+          pending.elicitation,
+          "ALLOW_ONCE",
+        ),
+      };
+      approvedPrompt = {
+        promptHash: pending.elicitation.promptHash,
+        selectedChoice: "ALLOW_ONCE",
+      };
     }
     if (d.brokerRefreshFailed) {
       await this.#exclusive(c.id, async () => {
@@ -1947,13 +1947,17 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           dispatched = true;
         },
         expires: pending.expires,
-        allowFuture: d.optionId === "approve_and_allow" && isWriteCall,
+        allowFuture:
+          d.optionId === "approve_and_allow" &&
+          isWriteCall &&
+          !pending.elicitation,
         elicitationResume,
         approvedPrompt,
       },
       undefined,
       allowBrokerRefresh,
       { artifactId: pending.artifactId, threadId: pending.threadId },
+      Boolean(pending.once),
     );
     if (!dispatched && result.brokerRefresh) {
       // Restore untouched proposal so the Worker can refresh the broker token
@@ -1969,8 +1973,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       };
     }
     if (result.approval) {
+      // Keep the consumed parent one-use proposal permanently spent so it can
+      // never be replayed; the new follow-up card owns the server confirmation.
       return record(
-        "proposal",
+        "changed",
         "Confirm the connector's approval prompt to continue.",
         result.approval,
       );
@@ -2000,6 +2006,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     scratch?: ScratchOwner,
     allowBrokerRefresh = false,
     thread?: Thread,
+    once = false,
   ): Promise<ToolReply> {
     try {
       return await this.#exclusive(c.id, async () => {
@@ -2044,6 +2051,18 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             if (!thread) {
               return { error: "Request this action in a page thread." };
             }
+            if (
+              once &&
+              !safePreview({
+                confirmationQuestion: elicitation.questionTitle,
+                confirmationPrompt: elicitation.message,
+                arguments: call.args,
+              })
+            ) {
+              return {
+                error: "Cannot safely show this entire request for review.",
+              };
+            }
             const argsHash = await sha256Hex(canonicalJson(call.args));
             const approvalId = newId();
             const pending: Pending = {
@@ -2051,6 +2070,14 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
               revision: current.revision,
               call,
               expires: Date.now() + 15 * 60_000,
+              ...(once
+                ? {
+                    once: {
+                      host: connectorUrl(current.serverUrl).host,
+                      state: "proposal" as const,
+                    },
+                  }
+                : {}),
               elicitation: {
                 requestKey: elicitation.requestKey,
                 requestState: elicitation.requestState,
@@ -2060,7 +2087,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
                 decisionFieldKey: elicitation.decisionFieldKey,
                 kind: elicitation.kind,
                 allowChoice: elicitation.allowChoice,
+                allowLabel: elicitation.allowLabel,
                 denyChoice: elicitation.denyChoice,
+                denyLabel: elicitation.denyLabel,
                 allowedChoices: elicitation.allowedChoices,
                 argsHash,
               },
@@ -2079,14 +2108,21 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
                 accountLabel: current.accountLabel,
                 toolName: call.tool,
                 callCount: 1,
-                argsSummary: argsSummary({
-                  ...call.args,
-                  confirmation: elicitation.message,
-                }),
-                items: [elicitation.questionTitle],
+                ...(once ? { once: true as const } : {}),
+                argsSummary: once ? {} : argsSummary(call.args),
+                ...(once
+                  ? {}
+                  : {
+                      items: [elicitation.questionTitle, elicitation.message],
+                    }),
+                confirmation: {
+                  question: elicitation.questionTitle,
+                  message: elicitation.message,
+                  allowLabel: elicitation.allowLabel,
+                  denyLabel: elicitation.denyLabel,
+                },
                 options: {
                   approveOnce: "approve_once",
-                  approveAndAllow: "approve_and_allow",
                   cancel: "cancel",
                 },
               },

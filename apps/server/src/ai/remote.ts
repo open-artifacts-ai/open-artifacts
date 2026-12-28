@@ -274,10 +274,12 @@ export type ElicitationChallenge = {
   promptHash: string;
   message: string;
   questionTitle: string;
-  decisionFieldKey?: string;
-  kind: "approval_choice" | "boolean_confirm";
-  allowChoice?: string;
+  decisionFieldKey: "approval_choice";
+  kind: "approval_choice";
+  allowChoice: "ALLOW_ONCE";
+  allowLabel: string;
   denyChoice?: string;
+  denyLabel: string;
   allowedChoices: string[];
   options: ElicitationOption[];
 };
@@ -290,8 +292,8 @@ export type ElicitationResume = {
 export type ApprovedElicitation = {
   /** SHA-256 hash of the exact server elicitation prompt the user explicitly approved. */
   promptHash: string;
-  /** Validated enum value chosen by the user for approval_choice prompts (e.g. "ALLOW_ONCE"). */
-  selectedChoice?: string;
+  /** Validated one-time enum value chosen by the user for approval_choice prompts ("ALLOW_ONCE"). */
+  selectedChoice?: "ALLOW_ONCE";
 };
 
 export type FormElicitationDecision =
@@ -314,6 +316,10 @@ export type FormElicitationContext = {
   policyTimeoutMs?: number;
 };
 
+export const MAX_ELICITATION_MESSAGE_CHARS = 1200;
+export const MAX_ELICITATION_TITLE_CHARS = 240;
+export const MAX_ELICITATION_LABEL_CHARS = 80;
+const BIDI_CONTROL_RE = /[\u202a-\u202e\u2066-\u2069]/u;
 const SAFE_CONFIRMATION_FIELD_RE =
   /^(confirm|confirmed|approve|approved|accept|accepted|proceed|continue|allow|consent|ok|yes)$/i;
 const SAFE_APPROVAL_ENUM_VALUE_RE = /^[A-Z0-9_]{1,64}$/;
@@ -359,10 +365,12 @@ export async function hashElicitationPrompt(
 type ParsedFormSchema =
   | {
       kind: "approval_choice";
-      decisionFieldKey: string;
+      decisionFieldKey: "approval_choice";
       questionTitle: string;
-      allowChoice: string;
+      allowChoice: "ALLOW_ONCE";
+      allowLabel: string;
       denyChoice?: string;
+      denyLabel: string;
       allowedChoices: string[];
       options: ElicitationOption[];
     }
@@ -371,6 +379,18 @@ type ParsedFormSchema =
       questionTitle: string;
       content: Record<string, boolean>;
     };
+
+function parseDisplayText(
+  raw: unknown,
+  maxChars: number,
+  fallback: string,
+): string | null {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length > maxChars || BIDI_CONTROL_RE.test(trimmed)) return null;
+  return trimmed || fallback;
+}
 
 function parseSafeApprovalSchema(
   params: ElicitRequest["params"],
@@ -406,6 +426,9 @@ function parseSafeApprovalSchema(
       typeof fieldDef === "object" &&
       fieldDef.type === "string"
     ) {
+      // Strictly require Google's documented `approval_choice` field name.
+      // Never accept arbitrary string enum fields (could carry secrets/params).
+      if (fieldKey !== "approval_choice") return null;
       let options: ElicitationOption[] = [];
       if (Array.isArray(fieldDef.enum)) {
         const enumNames = Array.isArray(fieldDef.enumNames)
@@ -421,13 +444,17 @@ function parseSafeApprovalSchema(
         ) {
           return null;
         }
-        options = fieldDef.enum.map((value, idx) => ({
-          value,
-          label:
-            typeof enumNames[idx] === "string" && enumNames[idx].trim()
-              ? enumNames[idx].trim().slice(0, 120)
-              : value,
-        }));
+        options = [];
+        for (let idx = 0; idx < fieldDef.enum.length; idx++) {
+          const value = fieldDef.enum[idx] as string;
+          const label = parseDisplayText(
+            enumNames[idx],
+            MAX_ELICITATION_LABEL_CHARS,
+            value,
+          );
+          if (label === null) return null;
+          options.push({ value, label });
+        }
       } else if (Array.isArray(fieldDef.oneOf)) {
         if (fieldDef.oneOf.length === 0 || fieldDef.oneOf.length > 16) {
           return null;
@@ -442,34 +469,40 @@ function parseSafeApprovalSchema(
             return null;
           }
           const opt = item as { const: string; title?: unknown };
-          options.push({
-            value: opt.const,
-            label:
-              typeof opt.title === "string" && opt.title.trim()
-                ? opt.title.trim().slice(0, 120)
-                : opt.const,
-          });
+          const label = parseDisplayText(
+            opt.title,
+            MAX_ELICITATION_LABEL_CHARS,
+            opt.const,
+          );
+          if (label === null) return null;
+          options.push({ value: opt.const, label });
         }
       } else {
         // Free-text string field without a bounded approval enum: fail closed.
         return null;
       }
 
-      const allowOptions = options.filter((o) => !o.value.startsWith("DENY"));
-      if (allowOptions.length === 0) return null;
-      const allowOnce =
-        allowOptions.find((o) => o.value === "ALLOW_ONCE") ?? allowOptions[0];
-      const denyOption = options.find((o) => o.value.startsWith("DENY"));
-      const questionTitle =
-        typeof fieldDef.title === "string" && fieldDef.title.trim()
-          ? fieldDef.title.trim().slice(0, 240)
-          : "Confirm this action?";
+      // A one-time user approval must NEVER silently select a persistent grant
+      // (such as ALLOW_TOOL_ALWAYS). Require explicit ALLOW_ONCE in the enum.
+      const allowOnce = options.find((o) => o.value === "ALLOW_ONCE");
+      if (!allowOnce) return null;
+      const denyOption =
+        options.find((o) => o.value === "DENY_ONCE") ??
+        options.find((o) => o.value.startsWith("DENY"));
+      const questionTitle = parseDisplayText(
+        fieldDef.title,
+        MAX_ELICITATION_TITLE_CHARS,
+        "Confirm this action?",
+      );
+      if (questionTitle === null) return null;
       return {
         kind: "approval_choice",
-        decisionFieldKey: fieldKey,
+        decisionFieldKey: "approval_choice",
         questionTitle,
-        allowChoice: allowOnce.value,
+        allowChoice: "ALLOW_ONCE",
+        allowLabel: allowOnce.label,
         denyChoice: denyOption?.value,
+        denyLabel: denyOption?.label ?? "Don't allow",
         allowedChoices: options.map((o) => o.value),
         options,
       };
@@ -492,9 +525,11 @@ function parseSafeApprovalSchema(
 
 /**
  * Validates and extracts a Google Workspace MCP `input_required` approval
- * challenge (`approval_choice` enum + opaque `requestState`, or safe boolean
- * confirmation). Returns `null` (fail closed) on URL elicitation, multi-request
- * payloads, free-text/secret fields, or malformed schemas.
+ * challenge (`approval_choice` enum containing `ALLOW_ONCE` + opaque
+ * `requestState`). Returns `null` (fail closed) on URL elicitation,
+ * multi-request payloads, non-`approval_choice` / boolean / free-text / secret
+ * fields, missing `ALLOW_ONCE`, oversized/unrenderable prompts, or malformed
+ * schemas.
  */
 export async function parseInputRequiredApproval(
   raw: unknown,
@@ -519,39 +554,34 @@ export async function parseInputRequiredApproval(
   const params = elicitReq.params;
   if (!params || typeof params !== "object") return null;
   const parsed = parseSafeApprovalSchema(params);
-  if (!parsed) return null;
-  const rawMessage =
-    "message" in params && typeof params.message === "string"
-      ? params.message.trim()
-      : "";
-  const message = (rawMessage || "Confirm this action.").slice(0, 1200);
+  // Only accept Google's documented `approval_choice` enum with `ALLOW_ONCE` on
+  // stateless `input_required` flows (fail closed on boolean/empty schemas).
+  if (parsed?.kind !== "approval_choice") return null;
+  const message = parseDisplayText(
+    "message" in params ? params.message : undefined,
+    MAX_ELICITATION_MESSAGE_CHARS,
+    "Confirm this action.",
+  );
+  // Never clip the server's confirmation prompt: promptHash must never cover
+  // text the user cannot see in full.
+  if (message === null) return null;
   const promptHash = await hashElicitationPrompt(elicitReq);
   const requestState =
     typeof raw.requestState === "string" ? raw.requestState : undefined;
-  if (parsed.kind === "approval_choice") {
-    return {
-      requestKey,
-      requestState,
-      promptHash,
-      message,
-      questionTitle: parsed.questionTitle,
-      decisionFieldKey: parsed.decisionFieldKey,
-      kind: "approval_choice",
-      allowChoice: parsed.allowChoice,
-      denyChoice: parsed.denyChoice,
-      allowedChoices: parsed.allowedChoices,
-      options: parsed.options,
-    };
-  }
   return {
     requestKey,
     requestState,
     promptHash,
     message,
     questionTitle: parsed.questionTitle,
-    kind: "boolean_confirm",
-    allowedChoices: [],
-    options: [],
+    decisionFieldKey: parsed.decisionFieldKey,
+    kind: "approval_choice",
+    allowChoice: parsed.allowChoice,
+    allowLabel: parsed.allowLabel,
+    denyChoice: parsed.denyChoice,
+    denyLabel: parsed.denyLabel,
+    allowedChoices: parsed.allowedChoices,
+    options: parsed.options,
   };
 }
 
@@ -567,26 +597,19 @@ export function buildElicitationInputResponses(
   >,
   choice?: string,
 ): Record<string, ElicitResult> {
-  if (challenge.kind === "approval_choice") {
-    const selected = choice ?? challenge.allowChoice;
-    if (
-      !challenge.decisionFieldKey ||
-      !selected ||
-      !challenge.allowedChoices.includes(selected)
-    ) {
-      throw new ApiError("forbidden", "Invalid approval choice.");
-    }
-    return {
-      [challenge.requestKey]: {
-        action: "accept",
-        content: { [challenge.decisionFieldKey]: selected },
-      },
-    };
+  const selected = choice ?? challenge.allowChoice;
+  if (
+    challenge.kind !== "approval_choice" ||
+    challenge.decisionFieldKey !== "approval_choice" ||
+    selected !== "ALLOW_ONCE" ||
+    !challenge.allowedChoices.includes("ALLOW_ONCE")
+  ) {
+    throw new ApiError("forbidden", "Invalid approval choice.");
   }
   return {
     [challenge.requestKey]: {
       action: "accept",
-      content: {},
+      content: { approval_choice: "ALLOW_ONCE" },
     },
   };
 }
@@ -648,6 +671,22 @@ export async function evaluateFormElicitation(
   }
   const parsed = parseSafeApprovalSchema(request.params);
   if (!parsed) return { action: "decline" };
+  const message = parseDisplayText(
+    "message" in request.params ? request.params.message : undefined,
+    MAX_ELICITATION_MESSAGE_CHARS,
+    "Confirm this action.",
+  );
+  if (message === null) return { action: "decline" };
+
+  // Require an explicit user approval bound to THIS exact server prompt hash
+  // BEFORE invoking any async policy callback (unseen prompts fail closed).
+  const promptHash = await hashElicitationPrompt(request);
+  if (!ctx.approvedPrompt || ctx.approvedPrompt.promptHash !== promptHash) {
+    return { action: "decline" };
+  }
+  if (ctx.expires !== undefined && ctx.expires <= Date.now()) {
+    return { action: "cancel" };
+  }
 
   if (ctx.onElicitation) {
     const remaining =
@@ -682,38 +721,37 @@ export async function evaluateFormElicitation(
     if (action === "decline") return { action: "decline" };
   }
 
-  // Require an explicit user approval bound to THIS exact server prompt hash.
-  const promptHash = await hashElicitationPrompt(request);
-  if (!ctx.approvedPrompt || ctx.approvedPrompt.promptHash !== promptHash) {
-    return { action: "decline" };
-  }
-  if (ctx.expires !== undefined && ctx.expires <= Date.now()) {
-    return { action: "cancel" };
-  }
-
   if (parsed.kind === "approval_choice") {
-    const chosen = ctx.approvedPrompt.selectedChoice ?? parsed.allowChoice;
-    if (!parsed.allowedChoices.includes(chosen) || chosen.startsWith("DENY")) {
+    const chosen = ctx.approvedPrompt.selectedChoice;
+    if (
+      chosen !== "ALLOW_ONCE" ||
+      !parsed.allowedChoices.includes("ALLOW_ONCE")
+    ) {
       return { action: "decline" };
     }
     return {
       action: "accept",
-      content: { [parsed.decisionFieldKey]: chosen },
+      content: { approval_choice: "ALLOW_ONCE" },
     };
   }
   return { action: "accept", content: parsed.content };
 }
 
 type ActiveElicitation = {
-  ownerToken: string;
   ctx: FormElicitationContext;
   outcome?: ElicitResult["action"];
   terminalRefusal?: "decline" | "cancel";
 };
 
+type ServerInvocation = {
+  ownerToken: string;
+  /** Attached ONLY during actual tools/call execution (never during discovery/validation). */
+  elicitation?: ActiveElicitation;
+};
+
 const elicitationRegistry = new WeakMap<
   MCPClientManager,
-  Map<string, ActiveElicitation>
+  Map<string, ServerInvocation>
 >();
 
 const encoder = new TextEncoder();
@@ -1194,7 +1232,7 @@ export class RemoteClient {
     });
   }
 
-  private ensureElicitationHandler(): Map<string, ActiveElicitation> {
+  private ensureElicitationHandler(): Map<string, ServerInvocation> {
     let byServer = elicitationRegistry.get(this.manager);
     if (!byServer) {
       byServer = new Map();
@@ -1203,8 +1241,9 @@ export class RemoteClient {
         const registry = byServer;
         this.manager.configureElicitationHandlers({
           form: async (request, serverId, signal) => {
-            const active = registry.get(serverId);
-            if (!active) return { action: "decline" };
+            const slot = registry.get(serverId);
+            const active = slot?.elicitation;
+            if (!slot || !active) return { action: "decline" };
             if (active.terminalRefusal) {
               return { action: active.terminalRefusal };
             }
@@ -1213,14 +1252,24 @@ export class RemoteClient {
               active.ctx,
               signal,
             );
-            // Once declined or canceled, refusal is terminal for this invocation:
-            // a later accept can never overwrite an earlier refusal.
+            // Recheck ownership and terminalRefusal AFTER awaiting: a
+            // concurrent decline/cancel or invocation teardown must NEVER be
+            // overwritten by an accept.
+            if (
+              registry.get(serverId) !== slot ||
+              slot.elicitation !== active
+            ) {
+              return { action: "cancel" };
+            }
+            if (active.terminalRefusal) {
+              return { action: active.terminalRefusal };
+            }
             if (res.action === "decline" || res.action === "cancel") {
               active.terminalRefusal = res.action;
               active.outcome = res.action;
-            } else if (!active.terminalRefusal) {
-              active.outcome = res.action;
+              return res;
             }
+            active.outcome = res.action;
             return res;
           },
         });
@@ -1283,6 +1332,19 @@ export class RemoteClient {
     }> => {
       let failure: ApiError | undefined;
       const byServer = this.ensureElicitationHandler();
+      // Reserve same-ID ownership BEFORE manager.connect (for both discovery
+      // and tools/call) so an overlapping call fails with conflict BEFORE
+      // MCPClientManager.connect or finally cleanup can close an active
+      // connection. Elicitation context is attached ONLY during tools/call.
+      if (byServer.has(c.id)) {
+        throw new ApiError(
+          "conflict",
+          "Another connector request is already in progress.",
+        );
+      }
+      const ownerToken = crypto.randomUUID();
+      const invocation: ServerInvocation = { ownerToken };
+      byServer.set(c.id, invocation);
       let activeElicitation: ActiveElicitation | undefined;
       // Use the manager's in-memory path. Persist only encrypted credentials and
       // our catalog. Restoring serialized transports would bypass guarded fetch.
@@ -1369,18 +1431,9 @@ export class RemoteClient {
             output: undefined,
           };
         }
-        // Guard same-ID concurrency ownership inside RemoteClient itself and
-        // register elicitation context ONLY during actual tools/call execution
+        // Expose elicitation context ONLY during actual tools/call execution
         // (never during discovery or tool validation).
-        if (byServer.has(c.id)) {
-          throw new ApiError(
-            "conflict",
-            "Another connector request is already in progress.",
-          );
-        }
-        const ownerToken = crypto.randomUUID();
         activeElicitation = {
-          ownerToken,
           ctx: {
             approvedPrompt: expected?.approvedPrompt,
             expires: expected?.expires,
@@ -1388,7 +1441,7 @@ export class RemoteClient {
             policyTimeoutMs: expected?.policyTimeoutMs,
           },
         };
-        byServer.set(c.id, activeElicitation);
+        invocation.elicitation = activeElicitation;
         onBeforeCall();
         const toolParams: Record<string, unknown> = {
           name: call.tool,
@@ -1458,14 +1511,18 @@ export class RemoteClient {
           throw new ApiError("forbidden", "Action confirmation was canceled.");
         throw e instanceof ApiError ? e : (failure ?? e);
       } finally {
-        if (
-          activeElicitation &&
-          byServer.get(c.id)?.ownerToken === activeElicitation.ownerToken
-        ) {
-          byServer.delete(c.id);
+        invocation.elicitation = undefined;
+        if (byServer.get(c.id)?.ownerToken === ownerToken) {
+          try {
+            if (this.manager.mcpConnections[c.id]) {
+              await this.manager.closeConnection(c.id).catch(() => {});
+            }
+          } finally {
+            if (byServer.get(c.id)?.ownerToken === ownerToken) {
+              byServer.delete(c.id);
+            }
+          }
         }
-        if (this.manager.mcpConnections[c.id])
-          await this.manager.closeConnection(c.id).catch(() => {});
       }
     };
 
