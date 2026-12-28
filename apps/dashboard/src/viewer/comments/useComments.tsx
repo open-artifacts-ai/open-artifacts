@@ -143,6 +143,8 @@ export type CommentsApi = {
   select: (id: string | null, frame?: boolean) => void;
   /** Select, frame and bring the card into view and focus, even when it is already active. */
   reveal: (id: string, commentId?: string) => void;
+  /** Open the comments surface (panel, column, or sheet) if currently closed (#6058). */
+  openSurface?: () => void;
   /** Open the comments surface and reveal a thread (expanding resolved threads if needed). */
   openThread?: (
     id: string,
@@ -398,7 +400,6 @@ export function useCommentsController({
   const [guestName, setGuestName] = useState("");
   const [hello, setHello] = useState(0);
   const [selected, setSelected] = useState(false);
-  const sentToFrameRef = useRef<Set<string>>(new Set());
   // #6058: bind submit-scroll lifetime to this viewer session so layout swaps
   // preserve it while navigating away clears any stale pending/settled target.
   useEffect(() => {
@@ -489,8 +490,18 @@ export function useCommentsController({
           : undefined,
         isAskForMe,
       );
-      sentToFrameRef.current = new Set(sent.map((t) => t.id));
       b.setComments?.(sent, pin, quote);
+      // #6058: if a settled anchored thread was genuinely omitted from
+      // comments.set (e.g. COMMENT_THREADS_MAX cap or notesOnly), settle
+      // awaitingPosition so it never waits for a frame position that won't come.
+      const pendingScroll = getSubmitScrollTarget(id);
+      if (
+        pendingScroll?.settled &&
+        pendingScroll.awaitingPosition &&
+        !sent.some((t) => t.id === pendingScroll.threadId)
+      ) {
+        settleSubmitScrollPosition(id, pendingScroll.seq);
+      }
     }
   }, [
     enabled,
@@ -606,6 +617,9 @@ export function useCommentsController({
     },
     [select, setView],
   );
+  const openCommentsSurface = useCallback(() => {
+    surface.current();
+  }, []);
   const openThread = useCallback(
     (tid: string, opts?: { returnFocusTo?: HTMLElement | null }) => {
       reveal(tid);
@@ -767,47 +781,38 @@ export function useCommentsController({
   // A mode change or a lost right drops the offer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on these
   useEffect(() => setSelected(false), [mode, mayComment, enabled]);
-  const onPositions = useCallback<CommentsApi["onPositions"]>(
-    (list, ghost) => {
-      // #2386: the flag moved (the page scrolled): the box beside it follows. Not
-      // rate-limited with the list; it only moves a box a pin already opened.
-      if (ghost)
-        setPinAt((prev) =>
-          prev && (prev.x !== ghost.x || prev.y !== ghost.y) ? ghost : prev,
-        );
-      if (!gates.current.positions()) return;
-      const next = new Map<string, FramePosition>();
-      // Only ids in the shell's own list count.
-      for (const p of list)
-        if (ids.current.has(p.id))
-          next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
-      // #6058: if the frame answered after receiving a newly settled anchored
-      // thread and omitted it from positions, settle awaitingPosition so it
-      // never lingers indefinitely.
-      const pendingScroll = getSubmitScrollTarget(id);
-      if (
-        pendingScroll?.settled &&
-        pendingScroll.awaitingPosition &&
-        sentToFrameRef.current.has(pendingScroll.threadId) &&
-        !next.has(pendingScroll.threadId)
-      ) {
-        settleSubmitScrollPosition(id, pendingScroll.seq);
-      }
-      setPositions((prev) =>
-        prev.size === next.size &&
-        [...next].every(
-          ([k, v]) =>
-            prev.get(k)?.state === v.state &&
-            prev.get(k)?.top === v.top &&
-            prev.get(k)?.x === v.x &&
-            prev.get(k)?.y === v.y,
-        )
-          ? prev
-          : next,
+  const onPositions = useCallback<CommentsApi["onPositions"]>((list, ghost) => {
+    // #2386: the flag moved (the page scrolled): the box beside it follows. Not
+    // rate-limited with the list; it only moves a box a pin already opened.
+    if (ghost)
+      setPinAt((prev) =>
+        prev && (prev.x !== ghost.x || prev.y !== ghost.y) ? ghost : prev,
       );
-    },
-    [id],
-  );
+    if (!gates.current.positions()) return;
+    const next = new Map<string, FramePosition>();
+    // Only ids in the shell's own list count.
+    for (const p of list)
+      if (ids.current.has(p.id))
+        next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
+    // Note (#6058): never clear awaitingPosition when a settled thread is
+    // absent from `list` — an in-flight positions report for an earlier
+    // `comments.set` (e.g. carrying the temp id before the server id was
+    // processed) omits the server id. Every frame producer explicitly emits
+    // each known thread (placed, `top: null`, or `orphan`), which settles
+    // awaitingPosition in CommentsBody's overrideScroll once received.
+    setPositions((prev) =>
+      prev.size === next.size &&
+      [...next].every(
+        ([k, v]) =>
+          prev.get(k)?.state === v.state &&
+          prev.get(k)?.top === v.top &&
+          prev.get(k)?.x === v.x &&
+          prev.get(k)?.y === v.y,
+      )
+        ? prev
+        : next,
+    );
+  }, []);
   // #3048: a click on a mark, an amber chip or a pin opens the comments at that
   // thread: part A of #2426 used to float an ask card beside the mark instead.
   // #3999: bump `revealed` so clicking an inline highlight or marker always
@@ -876,6 +881,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openSurface: openCommentsSurface,
       openThread,
       revealed,
       revealDone,
@@ -966,6 +972,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openCommentsSurface,
       openThread,
       revealed,
       draft,

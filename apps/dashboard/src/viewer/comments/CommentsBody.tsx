@@ -3196,6 +3196,7 @@ function NewThread({
         onSubmit={(body, x) => {
           last.current = body;
           lastDraft.current = draft;
+          const fromPinBeside = api.pinBeside !== null;
           const submit = onNoteSubmit
             ? onNoteSubmit(wrap.current)
             : invokeBeforeThreadSubmit(api.artifactId, wrap.current);
@@ -3222,6 +3223,10 @@ function NewThread({
                 throw err;
               },
             );
+          // #6058: when submitted from PinBeside while the Comments surface is
+          // closed, open the surface so CommentsBody mounts and scrolls the new
+          // pin card into view.
+          if (fromPinBeside) api.openSurface?.();
           // The thread shows at once, so the draft closes now. Keep the quote
           // painted until the list carries the thread (#1834), so the draft
           // highlight becomes the thread's, no gap.
@@ -3236,9 +3241,11 @@ function NewThread({
                 type="button"
                 className="cursor-pointer border-0 bg-transparent p-0 underline"
                 onClick={() => {
+                  const fromPinBeside = api.pinBeside !== null;
                   const submit = onNoteSubmit
                     ? onNoteSubmit(wrap.current)
                     : invokeBeforeThreadSubmit(api.artifactId, wrap.current);
+                  if (fromPinBeside) api.openSurface?.();
                   void create
                     .mutateAsync({
                       anchor: { kind: "note" },

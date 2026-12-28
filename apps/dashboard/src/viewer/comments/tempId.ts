@@ -88,7 +88,12 @@ export type ThreadSubmitHandle = {
 type BeforeThreadSubmitFn = (
   anchorEl: HTMLElement | null,
 ) => ThreadSubmitHandle;
+type PendingThreadReveal = {
+  handle: ThreadSubmitHandle | null;
+  settled: "pending" | "success" | "failed";
+};
 const beforeThreadSubmitHandlers = new Map<string, BeforeThreadSubmitFn>();
+const pendingThreadReveals = new Map<string, Set<PendingThreadReveal>>();
 
 /** Register the mounted CommentsBody's hiding-filter switch/rollback handler for sibling composers (e.g. PinBeside). */
 export function registerBeforeThreadSubmit(
@@ -96,6 +101,17 @@ export function registerBeforeThreadSubmit(
   handler: BeforeThreadSubmitFn,
 ): () => void {
   beforeThreadSubmitHandlers.set(artifactId, handler);
+  const queued = pendingThreadReveals.get(artifactId);
+  if (queued) {
+    pendingThreadReveals.delete(artifactId);
+    for (const entry of queued) {
+      if (entry.settled === "failed") continue;
+      entry.handle = handler(null);
+      if (entry.settled === "success") {
+        entry.handle.onSuccess();
+      }
+    }
+  }
   return () => {
     if (beforeThreadSubmitHandlers.get(artifactId) === handler) {
       beforeThreadSubmitHandlers.delete(artifactId);
@@ -103,12 +119,31 @@ export function registerBeforeThreadSubmit(
   };
 }
 
-/** Invoke the active CommentsBody's hiding-filter handler for `artifactId`, if mounted. */
+/** Invoke the active CommentsBody's hiding-filter handler for `artifactId`, deferring until mount if closed (e.g. PinBeside). */
 export function invokeBeforeThreadSubmit(
   artifactId: string,
   anchorEl: HTMLElement | null,
-): ThreadSubmitHandle | undefined {
-  return beforeThreadSubmitHandlers.get(artifactId)?.(anchorEl);
+): ThreadSubmitHandle {
+  const existing = beforeThreadSubmitHandlers.get(artifactId);
+  if (existing) return existing(anchorEl);
+  const entry: PendingThreadReveal = { handle: null, settled: "pending" };
+  let set = pendingThreadReveals.get(artifactId);
+  if (!set) {
+    set = new Set();
+    pendingThreadReveals.set(artifactId, set);
+  }
+  set.add(entry);
+  return {
+    onSuccess: () => {
+      entry.settled = "success";
+      return entry.handle ? entry.handle.onSuccess() : true;
+    },
+    rollback: () => {
+      entry.settled = "failed";
+      pendingThreadReveals.get(artifactId)?.delete(entry);
+      entry.handle?.rollback();
+    },
+  };
 }
 
 /** Claim a viewing session for `artifactId` so layout remounts preserve submit-scroll while navigation clears it. */
@@ -134,6 +169,7 @@ export function releaseSubmitScrollSession(
     if (set.size > 0) return;
     activeScrollSessions.delete(artifactId);
   }
+  pendingThreadReveals.delete(artifactId);
   clearSubmitScroll(artifactId, undefined, true);
 }
 
@@ -552,4 +588,5 @@ export function resetNoteSubmitSeqs() {
   activeScrollSessions.clear();
   pendingActivitySeqMap.clear();
   beforeThreadSubmitHandlers.clear();
+  pendingThreadReveals.clear();
 }
