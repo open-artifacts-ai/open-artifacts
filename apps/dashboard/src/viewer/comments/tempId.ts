@@ -66,6 +66,8 @@ export type SubmitScrollTarget = {
   commentId: string | null;
   settled: boolean;
   awaitingPosition: boolean;
+  /** #5281: standalone whole-page notes recover scrollTop to 0 so the composer and new note show together when they fit. */
+  preferTop?: boolean;
 };
 
 type TentativeScrollBinding = {

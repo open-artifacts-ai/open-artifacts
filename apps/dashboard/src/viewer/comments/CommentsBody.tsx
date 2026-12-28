@@ -3751,6 +3751,9 @@ export function CommentsBody({
       if (lastScrolledPhase.current === phaseKey) return false;
       const targetEl = findSubmitEl(scroller, target);
       if (!targetEl) return false;
+      if (target.preferTop && scroller.scrollTop > 0) {
+        scroller.scrollTop = 0;
+      }
       scrollWithin(targetEl, "nearest", false);
       lastScrolledPhase.current = phaseKey;
       if (target.settled && (!target.awaitingPosition || hasPos)) {

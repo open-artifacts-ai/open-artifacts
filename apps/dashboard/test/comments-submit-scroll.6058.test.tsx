@@ -480,6 +480,87 @@ describe("#6058 scroll submitted comments & threads into view", () => {
     expectInView(scroller, realCard, 44);
   });
 
+  it("recovers scrollTop to 0 when submitting a whole-page note from scrollTop=80 and both composer and card fit (#5281 / #6058)", async () => {
+    const artId = "art-note-recover-top-6058";
+    const postGate = deferred<void>();
+    let serverThreads: CommentThread[] = [
+      noteThread("n-1", "Seeded note 1", "2026-12-28T10:00:00Z"),
+      noteThread("n-2", "Seeded note 2", "2026-12-28T10:05:00Z"),
+      noteThread("n-3", "Seeded note 3", "2026-12-28T10:10:00Z"),
+    ];
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(artId)}`, async ({ request }) => {
+        const { body } = (await request.json()) as { body: string };
+        await postGate.promise;
+        const created = noteThread(
+          "srv-note-top",
+          body,
+          "2026-12-28T11:00:00Z",
+        );
+        serverThreads = [created, ...serverThreads];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner } = makeHarness({ artifactId: artId, flat: false });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <Inner />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Seeded note 1");
+    const scroller = screen.getByTestId("side-panel");
+    installScrollerLayout(scroller, {
+      viewportH: 700,
+      headerH: 44,
+      composerH: 120,
+      cardH: 100,
+    });
+
+    // Scrolled to 80px so the new card would already sit within viewport at scrollTop=80,
+    // yet whole-page note submit must still recover scrollTop to 0 (#5281).
+    scroller.scrollTop = 80;
+    fireEvent.scroll(scroller);
+
+    const box = screen.getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "Recover to top note" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+
+    await screen.findByText("Recover to top note");
+    const tmpCard = container.querySelector(
+      '[data-thread^="tmp-"]',
+    ) as HTMLElement;
+    expect(tmpCard).not.toBeNull();
+    expect(scroller.scrollTop).toBe(0);
+    expectInView(scroller, tmpCard, 44);
+
+    await act(async () => {
+      postGate.resolve();
+    });
+    const realCard = (await waitFor(() => {
+      const el = container.querySelector(
+        '[data-thread="srv-note-top"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    })) as HTMLElement;
+    expect(scroller.scrollTop).toBe(0);
+    expectInView(scroller, realCard, 44);
+  });
+
   it("scrolls a newly submitted anchored thread into view optimistically, across server reconciliation, and when frame positions arrive", async () => {
     const artId = "art-anchor-scroll-6058";
     const postGate = deferred<void>();

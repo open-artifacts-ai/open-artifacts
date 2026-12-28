@@ -747,6 +747,8 @@ function usePost<
           commentId: comment.id,
           awaitingPosition:
             tmpThread.anchor.kind === "text" || tmpThread.anchor.kind === "pin",
+          preferTop:
+            tmpThread.anchor.kind === "note" && !tmpThread.anchor.suggestionId,
         });
       } else if (targetThread) {
         recordPendingActivitySeq(comment.id);
