@@ -33,7 +33,6 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const SHA512_BASE64_RE = /^[A-Za-z0-9+/]{86}==$/;
 const CONTENT_MD5_BASE64_RE = /^[A-Za-z0-9+/]{22}==$/;
 const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
-const ISO_UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_METADATA_TIMEOUT_MS = 30 * 1000;
@@ -839,11 +838,33 @@ async function fetchLiveObjectEtag({
   return `"${etag}"`;
 }
 
+const STRICT_ISO_UTC_PARTS_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;
+
 function parseStrictUtcTimestampMs(value) {
-  if (typeof value !== "string" || !ISO_UTC_DATE_RE.test(value)) {
+  if (typeof value !== "string") return Number.NaN;
+  const match = STRICT_ISO_UTC_PARTS_RE.exec(value);
+  if (!match) return Number.NaN;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return Number.NaN;
+  const d = new Date(ms);
+  if (
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() + 1 !== month ||
+    d.getUTCDate() !== day ||
+    d.getUTCHours() !== hour ||
+    d.getUTCMinutes() !== minute ||
+    d.getUTCSeconds() !== second
+  ) {
     return Number.NaN;
   }
-  return Date.parse(value);
+  return ms;
 }
 
 function parseMirrorLock(rawLock) {
@@ -1047,7 +1068,7 @@ export function renderBlockElectronYaml({ version, files, releaseDate }) {
   if (!Array.isArray(files) || files.length === 0) {
     throw new Error("Update manifest must contain at least one file entry");
   }
-  if (typeof releaseDate !== "string" || !ISO_UTC_DATE_RE.test(releaseDate)) {
+  if (!Number.isFinite(parseStrictUtcTimestampMs(releaseDate))) {
     throw new Error(
       "Invalid releaseDate for update manifest (expected ISO-8601 UTC timestamp)",
     );
@@ -1303,7 +1324,7 @@ export async function mirrorReleaseToR2({
   }
 
   const resolvedPublishedAt = publishedAt ?? resolveNow(now).toISOString();
-  if (!ISO_UTC_DATE_RE.test(resolvedPublishedAt)) {
+  if (!Number.isFinite(parseStrictUtcTimestampMs(resolvedPublishedAt))) {
     throw new Error("Invalid publishedAt timestamp for R2 mirror");
   }
 

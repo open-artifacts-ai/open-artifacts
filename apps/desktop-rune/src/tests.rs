@@ -2211,8 +2211,8 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
             }
         }
 
-        let r2_mac_yaml =
-            include_str!("../../desktop/test/fixtures/r2-latest-mac.golden.yml").to_owned();
+        let r2_mac_yaml = include_str!("../../desktop/test/fixtures/r2-latest-mac.golden.yml")
+            .replace("\r\n", "\n");
 
         let mac_ctrl = DesktopUpdateController::new(
             "0.655.0",
@@ -2239,7 +2239,7 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
         ));
 
         let r2_win_yaml =
-            include_str!("../../desktop/test/fixtures/r2-latest.golden.yml").to_owned();
+            include_str!("../../desktop/test/fixtures/r2-latest.golden.yml").replace("\r\n", "\n");
 
         let win_ctrl = DesktopUpdateController::new(
             "0.655.0",

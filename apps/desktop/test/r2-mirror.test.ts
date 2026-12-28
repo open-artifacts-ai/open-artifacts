@@ -18,7 +18,6 @@ import {
   resolveFiles,
 } from "electron-updater/out/providers/Provider.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseElectronYaml } from "../../desktop-rune/scripts/generate-update-feed.mjs";
 import { checkInstaller, releaseFiles } from "../scripts/desktop-release.mjs";
 import {
   contentTypeForKey,
@@ -234,13 +233,13 @@ describe("r2-mirror", () => {
         new URL("./fixtures/r2-latest-mac.golden.yml", import.meta.url),
       ),
       "utf8",
-    );
+    ).replace(/\r\n/g, "\n");
     const winGolden = readFileSync(
       fileURLToPath(
         new URL("./fixtures/r2-latest.golden.yml", import.meta.url),
       ),
       "utf8",
-    );
+    ).replace(/\r\n/g, "\n");
 
     expect(
       renderBlockElectronYaml({
@@ -651,28 +650,17 @@ describe("r2-mirror", () => {
       notesUrl: `${REPO_URL}/releases/tag/v1.2.3-desktop.1`,
     });
 
-    // Verify block-style YAML with BOTH electron-updater AND rune-update's YAML parser!
+    // Verify block-style YAML with electron-updater's real parseUpdateInfo + resolveFiles!
     const macYaml =
       bucket.objects.get("desktop/latest-mac.yml")?.body.toString("utf8") ?? "";
     const winYaml =
       bucket.objects.get("desktop/latest.yml")?.body.toString("utf8") ?? "";
     expect(macYaml.trimStart().startsWith("version: 1.2.3\n")).toBe(true);
     expect(macYaml).not.toContain("{");
+    expect(macYaml).toContain("releaseDate: '2026-12-28T17:00:00Z'");
     expect(winYaml.trimStart().startsWith("version: 1.2.3\n")).toBe(true);
     expect(winYaml).not.toContain("{");
-
-    const runeMac = parseElectronYaml(macYaml);
-    expect(runeMac.version).toBe("1.2.3");
-    expect(runeMac.releaseDate).toBe("2026-12-28T17:00:00Z");
-    expect(runeMac.files.map((f) => f.url)).toEqual([
-      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.zip",
-      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.zip",
-    ]);
-    const runeWin = parseElectronYaml(winYaml);
-    expect(runeWin.version).toBe("1.2.3");
-    expect(runeWin.files.map((f) => f.url)).toEqual([
-      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
-    ]);
+    expect(winYaml).toContain("releaseDate: '2026-12-28T17:00:00Z'");
 
     const feedBase = new URL("https://downloads.open-artifacts.com/desktop/");
     const euMacInfo = parseUpdateInfo(
@@ -681,13 +669,25 @@ describe("r2-mirror", () => {
       new URL("latest-mac.yml", feedBase),
     );
     const euMacResolved = resolveFiles(euMacInfo, feedBase);
+    expect(euMacInfo.version).toBe("1.2.3");
     expect(euMacResolved.map((r) => r.url.href)).toEqual([
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.zip",
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.zip",
     ]);
-    expect(euMacResolved.map((r) => r.info.sha512)).toEqual(
-      runeMac.files.map((f) => f.sha512),
-    );
+    const armZip = bucket.objects.get(
+      "desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.zip",
+    )?.body as Buffer;
+    const x64Zip = bucket.objects.get(
+      "desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.zip",
+    )?.body as Buffer;
+    expect(euMacResolved.map((r) => r.info.size)).toEqual([
+      armZip.length,
+      x64Zip.length,
+    ]);
+    expect(euMacResolved.map((r) => r.info.sha512)).toEqual([
+      createHash("sha512").update(armZip).digest("base64"),
+      createHash("sha512").update(x64Zip).digest("base64"),
+    ]);
 
     const euWinInfo = parseUpdateInfo(
       winYaml,
@@ -695,10 +695,17 @@ describe("r2-mirror", () => {
       new URL("latest.yml", feedBase),
     );
     const euWinResolved = resolveFiles(euWinInfo, feedBase);
+    expect(euWinInfo.version).toBe("1.2.3");
     expect(euWinResolved.map((r) => r.url.href)).toEqual([
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
     ]);
-    expect(euWinResolved[0].info.sha512).toBe(runeWin.files[0].sha512);
+    const winExe = bucket.objects.get(
+      "desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
+    )?.body as Buffer;
+    expect(euWinResolved[0].info.size).toBe(winExe.length);
+    expect(euWinResolved[0].info.sha512).toBe(
+      createHash("sha512").update(winExe).digest("base64"),
+    );
   });
 
   it("serializes concurrent writers with the R2 CAS lock and prevents a delayed v1 from overwriting v2's mutable feeds", async () => {
@@ -977,6 +984,13 @@ describe("r2-mirror", () => {
         holderId: "h1",
         tag: "v1.2.3-desktop",
         releasedAt: "2026",
+      }),
+      JSON.stringify({
+        state: "held",
+        holderId: "h1",
+        tag: "v1.2.3-desktop",
+        acquiredAt: "2026-02-28T00:00:00Z",
+        expiresAt: "2026-02-30T00:00:00Z",
       }),
     ]) {
       const bucketBadLock = createMockR2Bucket();
