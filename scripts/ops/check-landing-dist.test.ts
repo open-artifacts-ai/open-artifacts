@@ -397,6 +397,14 @@ describe("v10 landing dist checks", () => {
         "version-mismatch",
         '<a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-9.9.9-mac-arm64.dmg">Download</a>',
       ],
+      [
+        "uppercase-colon-entity",
+        '<a class="dl-button" href="https&COLON;//downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-mac-arm64.dmg">Download</a>',
+      ],
+      [
+        "mixedcase-colon-entity",
+        '<a class="dl-button" href="https&CoLoN;//downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-mac-arm64.dmg">Download</a>',
+      ],
     ] as const) {
       put(
         "download/index.html",
@@ -414,6 +422,17 @@ describe("v10 landing dist checks", () => {
         "no live desktop download links",
       );
     }
+
+    // Valid case-sensitive HTML5 &colon; decodes cleanly to a live R2 URL, matching literal ':'.
+    put(
+      "download/index.html",
+      '<html><head><meta charset="utf-8"></head><body><a class="dl-button" href="https&colon;//downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-mac-arm64.dmg">Download</a></body></html>',
+    );
+    expect(downloadLinksInDist(dir)).toEqual([
+      "https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-mac-arm64.dmg",
+    ]);
+    expect(run(dir).code).toBe(0);
+    expect(run(dir, ["--require-downloads"]).code).toBe(0);
   });
 
   it("fails when pricing/index.html is missing or mismatches Sign up, Get started, or Open in your browser links", () => {

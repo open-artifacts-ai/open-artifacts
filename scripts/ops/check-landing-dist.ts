@@ -46,7 +46,14 @@ const NO_LOGIN =
 const CHARSET = /<head[^>]*>\s*<meta charset="utf-8"\s*\/?>/i;
 const MAX_LINES = 20;
 
+// Case-sensitive WHATWG HTML5 named character references relevant to URLs and markup.
 const NAMED_ENTITIES: Record<string, string> = {
+  AMP: "&",
+  GT: ">",
+  LT: "<",
+  NewLine: "\n",
+  QUOT: '"',
+  Tab: "\t",
   amp: "&",
   apos: "'",
   bsol: "\\",
@@ -54,14 +61,12 @@ const NAMED_ENTITIES: Record<string, string> = {
   gt: ">",
   lt: "<",
   nbsp: "\u00a0",
-  newline: "\n",
   num: "#",
   percnt: "%",
   period: ".",
   quest: "?",
   quot: '"',
   sol: "/",
-  tab: "\t",
 };
 
 function decodeHtmlEntities(input: string): string {
@@ -81,9 +86,8 @@ function decodeHtmlEntities(input: string): string {
         const cp = Number.parseInt(dec, 10);
         return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
       }
-      if (named !== undefined) {
-        const mapped = NAMED_ENTITIES[named.toLowerCase()];
-        return mapped !== undefined ? mapped : match;
+      if (named !== undefined && Object.hasOwn(NAMED_ENTITIES, named)) {
+        return NAMED_ENTITIES[named] ?? match;
       }
       return match;
     },
