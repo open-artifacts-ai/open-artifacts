@@ -340,6 +340,45 @@ export function scrollWithin(
   } else box.scrollTop = to;
 }
 
+/**
+ * Pure single-write scroll helper for submitted comments/threads (#5281, #6058).
+ * Computes the final scrollTop before touching the DOM so an ultra-short
+ * viewport never thrashes `scrollTop` (e.g. 80 -> 0 -> 80) and queues a
+ * spurious browser `scroll` event. When `preferTop` is true (standalone
+ * whole-page notes), evaluates visibility from `scrollTop = 0` so the composer
+ * and new note show together whenever they fit.
+ */
+export function scrollSubmittedWithin(el: HTMLElement, preferTop = false) {
+  const box = scrollerOf(el);
+  if (!box) return;
+  const b = box.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const top = viewTop(box);
+  const bottom = b.bottom - (outletOf(box)?.offsetHeight ?? 0);
+  const cur = box.scrollTop;
+  let to: number;
+  if (preferTop) {
+    const rTopAt0 = r.top + cur;
+    const rBottomAt0 = r.bottom + cur;
+    if (rTopAt0 < top) to = Math.max(0, rTopAt0 - top);
+    else if (rBottomAt0 > bottom)
+      to = Math.max(0, Math.min(rBottomAt0 - bottom, rTopAt0 - top));
+    else to = 0;
+  } else {
+    let delta = 0;
+    if (r.top < top) delta = r.top - top;
+    else if (r.bottom > bottom)
+      delta = Math.min(r.bottom - bottom, r.top - top);
+    to = Math.max(0, cur + delta);
+  }
+  if (Math.abs(to - cur) < 0.5) return;
+  if (box.scrollTo) {
+    box.scrollTo({ top: to, behavior: "auto" });
+  } else {
+    box.scrollTop = to;
+  }
+}
+
 /** Focuses a comment row without scrolling anything. */
 export function focusRow(el: HTMLElement) {
   if (!el.hasAttribute("tabindex")) el.tabIndex = -1;

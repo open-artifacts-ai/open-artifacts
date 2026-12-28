@@ -135,7 +135,7 @@ const deferred = <T,>() => {
 function installScrollerLayout(
   box: HTMLElement,
   opts: {
-    viewportH: number;
+    viewportH: number | (() => number);
     headerH?: number;
     outletH?: number;
     composerH?: number;
@@ -182,7 +182,12 @@ function installScrollerLayout(
 
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
     function (this: Element) {
-      if (this === box) return rect(0, viewportH);
+      if (this === box) {
+        return rect(
+          0,
+          typeof viewportH === "function" ? viewportH() : viewportH,
+        );
+      }
       const cards = [
         ...box.querySelectorAll("[data-thread], [data-suggestion-card]"),
       ];
@@ -558,6 +563,112 @@ describe("#6058 scroll submitted comments & threads into view", () => {
       return el;
     })) as HTMLElement;
     expect(scroller.scrollTop).toBe(0);
+    expectInView(scroller, realCard, 44);
+  });
+
+  it("avoids 80 -> 0 -> 80 scrollTop thrashing on an ultra-short viewport and still reconciles to 0 if the viewport grows before settle (#6058 R4)", async () => {
+    const artId = "art-note-short-no-thrash-6058";
+    const postGate = deferred<void>();
+    let serverThreads: CommentThread[] = [
+      noteThread("n-1", "Seeded note 1", "2026-12-28T10:00:00Z"),
+      noteThread("n-2", "Seeded note 2", "2026-12-28T10:05:00Z"),
+    ];
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(artId)}`, async ({ request }) => {
+        const { body } = (await request.json()) as { body: string };
+        await postGate.promise;
+        const created = noteThread(
+          "srv-short-reconcile",
+          body,
+          "2026-12-28T11:00:00Z",
+        );
+        serverThreads = [created, ...serverThreads];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner } = makeHarness({ artifactId: artId, flat: false });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <Inner />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Seeded note 1");
+    const scroller = screen.getByTestId("side-panel");
+    // Ultra-short viewport: header(44) + composer(156) + card(100) = 300px;
+    // viewportH = 220px means the first card's bottom sits at 300 -> needs scrollTop = 80.
+    let viewportH = 220;
+    installScrollerLayout(scroller, {
+      viewportH: () => viewportH,
+      headerH: 44,
+      composerH: 156,
+      cardH: 100,
+    });
+
+    // Record every scrollTop mutation and scrollTo call during optimistic submit.
+    let currentScrollTop = 80;
+    const writes: number[] = [];
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => currentScrollTop,
+      set: (v: number) => {
+        writes.push(v);
+        currentScrollTop = v;
+      },
+    });
+    const scrollToSpy = vi.fn((o: ScrollToOptions) => {
+      if (typeof o?.top === "number") scroller.scrollTop = o.top;
+    });
+    scroller.scrollTo = scrollToSpy as unknown as typeof scroller.scrollTo;
+    fireEvent.scroll(scroller);
+    writes.length = 0;
+    scrollToSpy.mockClear();
+
+    const box = screen.getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "Ultra-short note" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+
+    await screen.findByText("Ultra-short note");
+    const tmpCard = container.querySelector(
+      '[data-thread^="tmp-"]',
+    ) as HTMLElement;
+    expect(tmpCard).not.toBeNull();
+    // Exact desired scrollTop is already 80: ZERO 80 -> 0 -> 80 thrash writes!
+    expect(writes).toEqual([]);
+    expect(scrollToSpy).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(80);
+    expectInView(scroller, tmpCard, 44);
+    expect(getSubmitScrollTarget(artId)).not.toBeNull();
+
+    // Now the viewport grows before POST settles -> on settlement, submitScroll
+    // is still alive and recovers cleanly to scrollTop = 0!
+    viewportH = 700;
+    await act(async () => {
+      postGate.resolve();
+    });
+    const realCard = (await waitFor(() => {
+      const el = container.querySelector(
+        '[data-thread="srv-short-reconcile"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    })) as HTMLElement;
+    expect(scroller.scrollTop).toBe(0);
+    expect(writes.length).toBeGreaterThanOrEqual(1);
+    expect(writes.every((v) => v === 0)).toBe(true);
     expectInView(scroller, realCard, 44);
   });
 

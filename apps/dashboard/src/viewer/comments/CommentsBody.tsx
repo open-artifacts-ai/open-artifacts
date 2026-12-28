@@ -111,6 +111,7 @@ import {
   NewReplyPill,
   revealComment,
   scrollerOf,
+  scrollSubmittedWithin,
   scrollWithin,
   useKeepScroll,
 } from "./keepScroll";
@@ -3751,10 +3752,7 @@ export function CommentsBody({
       if (lastScrolledPhase.current === phaseKey) return false;
       const targetEl = findSubmitEl(scroller, target);
       if (!targetEl) return false;
-      if (target.preferTop && scroller.scrollTop > 0) {
-        scroller.scrollTop = 0;
-      }
-      scrollWithin(targetEl, "nearest", false);
+      scrollSubmittedWithin(targetEl, target.preferTop === true);
       lastScrolledPhase.current = phaseKey;
       if (target.settled && (!target.awaitingPosition || hasPos)) {
         clearSubmitScroll(api.artifactId, { seq: target.seq }, true);
