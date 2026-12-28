@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { REPO_URL } from "@oa/shared";
+import { DESKTOP_DOWNLOADS_PREFIX, REPO_URL } from "@oa/shared";
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -123,7 +123,7 @@ const state = async (page: Page) => ({
   heading: await text(page, "#heading"),
 });
 const file = (suffix: string) =>
-  `${REPO_URL}/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-${suffix}`;
+  `${DESKTOP_DOWNLOADS_PREFIX}v1.2.3-desktop/Open-Artifacts-1.2.3-${suffix}`;
 
 describe("unsigned preview", () => {
   it.each([
@@ -242,7 +242,7 @@ describe("unsigned preview", () => {
     page.on("request", (request) => requests.push(request.url()));
     await page.reload();
     expect(
-      requests.filter((url) => url.includes("/releases/download/")),
+      requests.filter((url) => url.startsWith(DESKTOP_DOWNLOADS_PREFIX)),
     ).toEqual([]);
     await page.locator("#platform").focus();
     await page.keyboard.press("ArrowDown");
@@ -330,7 +330,9 @@ describe("signed builds need no landing change", () => {
     const view = await state(page);
     expect(view.status).toBe(status);
     expect(view.heading).toBe("System requirements");
-    expect(view.download).toContain("/releases/download/v1.2.3-desktop/");
+    expect(view.download).toContain(
+      `${DESKTOP_DOWNLOADS_PREFIX}v1.2.3-desktop/`,
+    );
     const body = await page.locator("body").innerText();
     expect(body).toContain("Ready to install");
     expect(body).not.toMatch(/Unsigned|First open/);
@@ -526,9 +528,9 @@ describe("homepage entry", () => {
     const requests: string[] = [];
     page.on("request", (req) => requests.push(req.url()));
     await intelBtn.click();
-    expect(requests.filter((u) => u.includes("/releases/download/"))).toEqual(
-      [],
-    );
+    expect(
+      requests.filter((u) => u.startsWith(DESKTOP_DOWNLOADS_PREFIX)),
+    ).toEqual([]);
     expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
       file("mac-x64.dmg"),
     );
@@ -590,9 +592,9 @@ describe("homepage entry", () => {
     // Selecting Windows (signed) removes the unsigned preview note automatically.
     await pick.click();
     await menu.getByRole("menuitemradio", { name: "Windows · x64" }).click();
-    expect(requests.filter((u) => u.includes("/releases/download/"))).toEqual(
-      [],
-    );
+    expect(
+      requests.filter((u) => u.startsWith(DESKTOP_DOWNLOADS_PREFIX)),
+    ).toEqual([]);
     expect(await page.locator(".hero [data-main]").getAttribute("href")).toBe(
       file("win-x64-setup.exe"),
     );
@@ -618,7 +620,7 @@ describe("homepage entry", () => {
     const page = await open("unsigned", "mac-arm64");
     await page.goto(`${sites.unsigned.base}/`);
     const downloaded: string[] = [];
-    await page.route("**/releases/download/**", async (route) => {
+    await page.route(`${DESKTOP_DOWNLOADS_PREFIX}**`, async (route) => {
       downloaded.push(route.request().url());
       await route.fulfill({
         status: 200,

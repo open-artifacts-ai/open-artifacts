@@ -307,8 +307,8 @@ describe("v10 landing dist checks", () => {
     <a href="${url}">Open in your browser</a>
   </body></html>`;
   const downloadLive = `<html><head><meta charset="utf-8"></head><body>
-    <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg">Download .dmg (arm64)</a>
-    <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-x64.dmg">Download .dmg (x64)</a>
+    <a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg">Download .dmg (arm64)</a>
+    <a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-x64.dmg">Download .dmg (x64)</a>
   </body></html>`;
   const downloadOffline = `<html><head><meta charset="utf-8"></head><body>
     <button type="button" class="dl-button" disabled>Not available yet</button>
@@ -333,8 +333,8 @@ describe("v10 landing dist checks", () => {
     expect(run(dir, ["--require-downloads"]).code).toBe(0);
     expect(signupUrlInDist(dir)).toBe(url);
     expect(downloadLinksInDist(dir)).toEqual([
-      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
-      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-x64.dmg",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-x64.dmg",
     ]);
 
     for (const bad of [
@@ -362,14 +362,22 @@ describe("v10 landing dist checks", () => {
     expect(strict.code).toBe(1);
     expect(strict.out).toContain("no live desktop download links");
 
-    // Broken anchor download button always fails, even without --require-downloads
-    put(
-      "download/index.html",
-      '<html><head><meta charset="utf-8"></head><body><a class="dl-button" href="#">Download</a></body></html>',
-    );
-    const broken = run(dir);
-    expect(broken.code).toBe(1);
-    expect(broken.out).toContain("download link without a live https:// URL");
+    // Broken anchor download button or non-R2 download URL always fails, even without --require-downloads
+    for (const badHref of [
+      "#",
+      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://downloads.open-artifacts.com/desktop/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg",
+    ]) {
+      put(
+        "download/index.html",
+        `<html><head><meta charset="utf-8"></head><body><a class="dl-button" href="${badHref}">Download</a></body></html>`,
+      );
+      const broken = run(dir);
+      expect(broken.code, badHref).toBe(1);
+      expect(broken.out, badHref).toContain(
+        "download link without a live https://downloads.open-artifacts.com/desktop/ URL",
+      );
+    }
   });
 
   it("fails when pricing/index.html is missing or mismatches Sign up, Get started, or Open in your browser links", () => {

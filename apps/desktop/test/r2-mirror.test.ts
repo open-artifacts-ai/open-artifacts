@@ -648,6 +648,23 @@ describe("r2-mirror", () => {
       signing: { mac: "signed", win: "signed" },
       notes: `${REPO_URL}/releases/tag/v1.2.3-desktop.1`,
       notesUrl: `${REPO_URL}/releases/tag/v1.2.3-desktop.1`,
+      installers: {
+        "mac-arm64": {
+          filename: "Open-Artifacts-1.2.3-mac-arm64.dmg",
+          url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg",
+          fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+        },
+        "mac-x64": {
+          filename: "Open-Artifacts-1.2.3-mac-x64.dmg",
+          url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.dmg",
+          fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.dmg`,
+        },
+        "win-x64": {
+          filename: "Open-Artifacts-1.2.3-win-x64-setup.exe",
+          url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
+          fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe`,
+        },
+      },
     });
 
     // Verify block-style YAML with electron-updater's real parseUpdateInfo + resolveFiles!

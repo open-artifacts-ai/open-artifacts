@@ -8,7 +8,7 @@ export const DESKTOP_RELEASE_TAG_RE =
 export const DESKTOP_DOWNLOADS_ORIGIN = "https://downloads.open-artifacts.com";
 export const DESKTOP_DOWNLOADS_PREFIX = `${DESKTOP_DOWNLOADS_ORIGIN}/desktop/`;
 export const DESKTOP_R2_UPDATE_FEED_URL = DESKTOP_DOWNLOADS_PREFIX;
-export const DESKTOP_UPDATE_FEED_URL = "https://open-artifacts.com/desktop/";
+export const DESKTOP_UPDATE_FEED_URL = DESKTOP_R2_UPDATE_FEED_URL;
 export const DESKTOP_ASSET_DOWNLOAD_PREFIXES = [
   DESKTOP_DOWNLOADS_PREFIX,
   `${REPO_URL}/releases/download/`,
@@ -77,9 +77,15 @@ export function compareDesktopTags(a: string, b: string): number {
   return desktopTagAttempt(a) - desktopTagAttempt(b);
 }
 
-export function desktopAssetDownloadUrl(tag: string, filename: string): string {
+export function desktopGitHubAssetDownloadUrl(
+  tag: string,
+  filename: string,
+): string {
   if (!isDesktopReleaseTag(tag)) {
     throw new Error(`Invalid desktop release tag: ${String(tag)}`);
+  }
+  if (!isValidDesktopAssetFilename(filename)) {
+    throw new Error(`Invalid desktop asset filename: ${String(filename)}`);
   }
   return `${releases}/download/${tag}/${filename}`;
 }
@@ -95,6 +101,10 @@ export function desktopR2AssetDownloadUrl(
     throw new Error(`Invalid desktop asset filename: ${String(filename)}`);
   }
   return `${DESKTOP_DOWNLOADS_PREFIX}${tag}/${filename}`;
+}
+
+export function desktopAssetDownloadUrl(tag: string, filename: string): string {
+  return desktopR2AssetDownloadUrl(tag, filename);
 }
 
 export type ParsedDesktopAssetDownloadUrl = {
@@ -268,12 +278,14 @@ function isVerifiedAsset(
 } {
   return (
     typeof asset.name === "string" &&
+    isValidDesktopAssetFilename(asset.name) &&
     asset.state === "uploaded" &&
     Number.isSafeInteger(asset.size) &&
     (asset.size as number) > 0 &&
     typeof asset.digest === "string" &&
     SHA256_DIGEST_RE.test(asset.digest) &&
-    asset.browser_download_url === `${releases}/download/${tag}/${asset.name}`
+    asset.browser_download_url ===
+      desktopGitHubAssetDownloadUrl(tag, asset.name)
   );
 }
 
@@ -374,7 +386,7 @@ export function parseDesktopRelease(data: unknown): DesktopReleaseInfo | null {
       return null;
     version = match[1];
     downloads.set(target.id, {
-      url: rawAsset.browser_download_url,
+      url: desktopR2AssetDownloadUrl(tag, rawAsset.name),
       sha256: rawAsset.digest.slice(7),
     });
   }

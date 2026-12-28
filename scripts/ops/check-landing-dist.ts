@@ -9,7 +9,8 @@
 // with an error annotation unless the final answer is 2xx, so the landing is
 // not deployed while sign-ups are closed.
 // --require-downloads fails unless download/index.html has at least one live
-// https:// installer download link (offline / pre-release builds omit this flag).
+// https://downloads.open-artifacts.com/desktop/ installer download link
+// (offline / pre-release builds omit this flag).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -38,7 +39,19 @@ const NO_LOGIN =
   'no "Log in" link in the home page header (it goes to the sign-up URL)';
 const CHARSET = /<head[^>]*>\s*<meta charset="utf-8"\s*\/?>/i;
 const DOWNLOAD_BUTTON_CLASS = /\bclass="[^"]*\bdl-button\b[^"]*"/;
+const DESKTOP_DOWNLOADS_PREFIX =
+  "https://downloads.open-artifacts.com/desktop/";
+const DESKTOP_DOWNLOAD_URL_RE =
+  /^https:\/\/downloads\.open-artifacts\.com\/desktop\/v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-desktop(?:\.[1-9]\d*)?\/[^/?#%\\\s]+$/;
 const MAX_LINES = 20;
+
+function isLiveDesktopDownloadUrl(href: string | undefined): href is string {
+  return (
+    typeof href === "string" &&
+    DESKTOP_DOWNLOAD_URL_RE.test(href) &&
+    !href.includes("..")
+  );
+}
 
 function* walk(dir: string): Generator<string> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -85,14 +98,14 @@ function downloadButtons(body: string) {
   return out;
 }
 
-/** Live https:// installer download URLs found in the built download page. */
+/** Live R2 installer download URLs found in the built download page. */
 export function downloadLinksInDist(dist: string): string[] {
   const file = join(dist, "download/index.html");
   if (!existsSync(file)) return [];
   const body = readFileSync(file, "utf8");
   return downloadButtons(body)
     .map((l) => l.href)
-    .filter((href): href is string => Boolean(href?.startsWith("https://")));
+    .filter(isLiveDesktopDownloadUrl);
 }
 
 export function scan(
@@ -125,11 +138,11 @@ export function scan(
           hits.push({ file, line: lineOf(l.index), token: NO_SIGNUP });
       if (file === join(dist, "download/index.html")) {
         for (const l of downloadButtons(body))
-          if (!l.href?.startsWith("https://"))
+          if (!isLiveDesktopDownloadUrl(l.href))
             hits.push({
               file,
               line: lineOf(l.index),
-              token: "download link without a live https:// URL",
+              token: `download link without a live ${DESKTOP_DOWNLOADS_PREFIX} URL`,
             });
       }
       if (file === join(dist, "pricing/index.html")) {

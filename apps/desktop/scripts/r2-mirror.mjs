@@ -12,7 +12,7 @@ import {
   compareDesktopTags,
   DESKTOP_DOWNLOADS_ORIGIN,
   DESKTOP_UPDATE_MANIFESTS,
-  desktopAssetDownloadUrl,
+  desktopGitHubAssetDownloadUrl,
   desktopR2AssetDownloadUrl,
   desktopSigningMarker,
   desktopTagVersion,
@@ -1269,7 +1269,7 @@ export function buildDesktopReleaseMetadata({
     installerEntries[target.id] = {
       filename,
       url: publicAssetUrl(baseUrl, tag, filename),
-      fallbackUrl: desktopAssetDownloadUrl(tag, filename),
+      fallbackUrl: desktopGitHubAssetDownloadUrl(tag, filename),
       sha256: info.sha256,
       size: info.size,
     };

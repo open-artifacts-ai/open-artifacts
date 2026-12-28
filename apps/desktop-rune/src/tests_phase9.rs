@@ -203,7 +203,7 @@ fn check_only_reads_the_feed_and_downloads_nothing() {
     let controller = || {
         DesktopUpdateController::new(
             "1.0.0",
-            "https://open-artifacts.com/desktop",
+            "https://downloads.open-artifacts.com/desktop",
             current_target_platform(),
             false,
         )

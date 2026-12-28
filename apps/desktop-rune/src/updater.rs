@@ -3,7 +3,7 @@
 //! lifecycle transitions).
 //!
 //! Maintains 1:1 compatibility with Open Artifacts' existing `electron-updater` feed
-//! (`https://open-artifacts.com/desktop/latest-mac.yml`, `latest.yml`, `latest-linux.yml`)
+//! (`https://downloads.open-artifacts.com/desktop/latest-mac.yml`, `latest.yml`, `latest-linux.yml`)
 //! and immutable `vX.Y.Z-desktop[.N]` release assets.
 
 use std::fmt;
@@ -22,7 +22,7 @@ use url::Url;
 
 use crate::state::UpdateBannerState;
 
-pub const DESKTOP_UPDATE_FEED_URL: &str = "https://open-artifacts.com/desktop";
+pub const DESKTOP_UPDATE_FEED_URL: &str = "https://downloads.open-artifacts.com/desktop";
 pub const DESKTOP_R2_DOWNLOADS_PREFIX: &str = "https://downloads.open-artifacts.com/desktop/";
 pub const DESKTOP_RELEASES_DOWNLOAD_PREFIX: &str =
     "https://github.com/open-artifacts-ai/open-artifacts/releases/download/";

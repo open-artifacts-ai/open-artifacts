@@ -177,10 +177,20 @@ impl Default for ReleaseTransport {
     }
 }
 
+/// Mutable update feed manifests hosted directly under `DESKTOP_R2_DOWNLOADS_PREFIX`.
+const R2_MANIFEST_FILES: &[&str] = &["latest-mac.yml", "latest.yml", "latest-linux.yml"];
+
+/// Returns true only for exact R2 manifest URLs (`https://downloads.open-artifacts.com/desktop/latest*.yml`)
+/// with no query, fragment, or extra path segments.
+pub(crate) fn is_r2_manifest_url(url: &str) -> bool {
+    url.strip_prefix(DESKTOP_R2_DOWNLOADS_PREFIX)
+        .is_some_and(|rest| R2_MANIFEST_FILES.contains(&rest))
+}
+
 impl Transport for ReleaseTransport {
     fn get(&self, req: &HttpRequest) -> Result<HttpResponse, TransportError> {
         if req.url.starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
-            || req.url.starts_with(DESKTOP_R2_DOWNLOADS_PREFIX)
+            || (req.url.starts_with(DESKTOP_R2_DOWNLOADS_PREFIX) && !is_r2_manifest_url(&req.url))
         {
             self.asset.get(req)
         } else {
