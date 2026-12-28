@@ -889,7 +889,11 @@ describe("oa-bus agy-watch (agy S3)", () => {
       onStop: () => {},
     };
     expect(await agyWatch(ctx, { ...base, ppid: 999, env: ENV })).toBe(1);
-    expect(await agyWatch(ctx, { ...base, ppid: SHELL, env: {} })).toBe(1);
+    const lines: string[] = [];
+    const log = (l: string) => void lines.push(l);
+    expect(await agyWatch(ctx, { ...base, log, ppid: SHELL, env: {} })).toBe(1);
+    // #6055: the retry this asks for must be a daemon command too.
+    expect(lines.join("\n")).toContain("BypassSandbox: true, IsDaemon: true");
     expect(existsSync(join(agyStateDir(ctx.home), `${AGY}.watch.json`))).toBe(
       false,
     );
@@ -899,6 +903,14 @@ describe("oa-bus agy-watch (agy S3)", () => {
     const line = "/h/.oa-bus/bin/oa-bus agy-watch";
     expect(agyWatchStep(line)).toContain("BypassSandbox: true");
     expect(agyWatchStep(line).endsWith(line)).toBe(true);
+  });
+
+  // #6055: agy holds the user's next messages behind a background command
+  // that is not a daemon, and the watcher never ends by itself.
+  it("the session is told to start the watcher as a daemon command", () => {
+    expect(agyWatchStep("/h/oa-bus agy-watch")).toContain(
+      "BypassSandbox: true, IsDaemon: true and WaitMsBeforeAsync: 500",
+    );
   });
 
   it("runs under Antigravity Desktop language_server and calls it (or ANTIGRAVITY_AGENTAPI_EXE) to send", async () => {
