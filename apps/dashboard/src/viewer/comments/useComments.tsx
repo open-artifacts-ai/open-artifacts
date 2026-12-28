@@ -36,7 +36,11 @@ import {
   type Positions,
 } from "./model";
 import { draftBadge, threadBadge } from "./pinBadge";
-import { useNoteSubmitRev } from "./tempId";
+import {
+  clearSubmitScroll,
+  clearSubmitScrollIfOther,
+  useNoteSubmitRev,
+} from "./tempId";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -559,6 +563,7 @@ export function useCommentsController({
 
   const select = useCallback(
     (tid: string | null, frame = false) => {
+      if (tid) clearSubmitScrollIfOther(id, tid);
       setActive(tid);
       if (!tid || !frame) return;
       const anchor = threads.find((thread) => thread.id === tid)?.anchor;
@@ -568,7 +573,7 @@ export function useCommentsController({
         locateArtboard(anchor.artboardId);
       else getBridge()?.focusComment?.(tid);
     },
-    [getBridge, locateArtboard, locateElement, setActive, threads],
+    [getBridge, id, locateArtboard, locateElement, setActive, threads],
   );
   const [revealed, setRevealed] = useState<CommentsApi["revealed"]>({
     id: null,
@@ -621,6 +626,7 @@ export function useCommentsController({
       typed.current = false;
       draftText.current = "";
       if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      clearSubmitScroll(id, undefined, true);
       setView("comments");
       setDraft({ anchor, version });
       surface.current();
@@ -644,6 +650,7 @@ export function useCommentsController({
       typed.current = false;
       draftText.current = "";
       if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      clearSubmitScroll(id, undefined, true);
       setView("comments");
       setDraft({ pin });
       setPinAt(at ?? null);
@@ -671,6 +678,7 @@ export function useCommentsController({
       typed.current = false;
       draftText.current = "";
       if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      clearSubmitScroll(id, undefined, true);
       setView("comments");
       setDraft({ pin });
       setPinAt(null);
@@ -781,6 +789,7 @@ export function useCommentsController({
   const onOpen = useCallback(
     (tid: string) => {
       if (!gates.current.open() || !ids.current.has(tid)) return;
+      clearSubmitScrollIfOther(id, tid);
       const target = allRef.current.find((t) => t.id === tid);
       if (target?.status === "resolved") setShowResolved(true);
       setOpenDecision(null);
@@ -791,7 +800,7 @@ export function useCommentsController({
       setRevealed({ id: tid, tick });
       surface.current();
     },
-    [setActive, setView],
+    [id, setActive, setView],
   );
 
   const noteOrderRev = useNoteSubmitRev();

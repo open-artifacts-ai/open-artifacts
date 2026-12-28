@@ -101,12 +101,13 @@ export function frameThreads(
 
 /**
  * Document order: whole-page notes first, then threads by where the frame
- * placed them, then the ones it couldn't place (by age). Orphans (even the old
+ * placed them, then the ones it couldn't place. Orphans (even the old
  * spot is gone) are returned apart, for the "On earlier text" section.
  *
- * Notes are newest activity first (#3032): a note has no place in the page, and
- * the one just posted belongs at the top of the list, in view, not below every
- * other note.
+ * Anchored (`placed`) threads keep page/document order. All non-placed buckets
+ * (`notes`, `unplaced`, and `orphans`) sort newest activity first (#3032,
+ * #6058) so newly posted or recently active threads surface at the top of
+ * their bucket instead of disappearing at the bottom.
  */
 export function arrange(threads: readonly CommentThread[], pos: Positions) {
   const byAge = (a: CommentThread, b: CommentThread) =>
@@ -211,9 +212,9 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     ordered: [
       ...notes.sort(byActivityNewest),
       ...placed,
-      ...unplaced.sort(byAge),
+      ...unplaced.sort(byActivityNewest),
     ],
-    orphans: orphans.sort(byAge),
+    orphans: orphans.sort(byActivityNewest),
   };
 }
 

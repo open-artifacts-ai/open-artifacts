@@ -55,6 +55,141 @@ type ArtifactFilterState = {
 let globalFilterGen = 0;
 const filterStateByArtifact = new Map<string, ArtifactFilterState>();
 
+/** #6058: tracks the most recently submitted thread/reply so CommentsBody scrolls it into view across optimistic render, server reconciliation, and frame positioning. */
+export type SubmitScrollTarget = {
+  seq: number;
+  artifactId: string;
+  kind: "thread" | "reply";
+  tmpId: string;
+  threadId: string;
+  commentId: string | null;
+  settled: boolean;
+  awaitingPosition: boolean;
+};
+
+type TentativeScrollBinding = {
+  threadId: string;
+  commentId: string | null;
+};
+
+let submitScrollSeq = 0;
+let submitScrollRev = 0;
+const submitScrollByArtifact = new Map<string, SubmitScrollTarget>();
+const tentativeScrollByTmpId = new Map<string, TentativeScrollBinding>();
+const submitScrollListeners = new Set<() => void>();
+
+function notifySubmitScroll() {
+  submitScrollRev += 1;
+  for (const listener of submitScrollListeners) listener();
+}
+
+const subscribeSubmitScroll = (listener: () => void) => {
+  submitScrollListeners.add(listener);
+  return () => void submitScrollListeners.delete(listener);
+};
+const getSubmitScrollRev = () => submitScrollRev;
+const getServerSubmitScrollRev = () => 0;
+
+/** Subscribe to user-submitted scroll target changes so CommentsBody reconciles scroll visibility. */
+export const useSubmitScrollRev = () =>
+  useSyncExternalStore(
+    subscribeSubmitScroll,
+    getSubmitScrollRev,
+    getServerSubmitScrollRev,
+  );
+
+/** Record a newly submitted optimistic thread or reply to scroll into view. */
+export function recordSubmitScroll(
+  input: Omit<SubmitScrollTarget, "seq" | "settled">,
+): number {
+  const seq = ++submitScrollSeq;
+  submitScrollByArtifact.delete(input.artifactId);
+  submitScrollByArtifact.set(input.artifactId, {
+    ...input,
+    seq,
+    settled: false,
+  });
+  pruneMap(
+    submitScrollByArtifact,
+    MAX_TRACKED_ARTIFACTS,
+    (_t, key) => key === input.artifactId,
+  );
+  notifySubmitScroll();
+  return seq;
+}
+
+/**
+ * Attach a provisional server-id binding when a pre-POST refetch replaces an
+ * optimistic entry inside `overlayPending`. Never notifies during render.
+ */
+export function bindTentativeSubmitScroll(
+  tmpId: string,
+  binding: TentativeScrollBinding,
+) {
+  tentativeScrollByTmpId.set(tmpId, binding);
+  pruneMap(tentativeScrollByTmpId, MAX_NOTE_SUBMIT_SEQS);
+}
+
+/** Update the active submit-scroll target when the POST settles to real server ids. */
+export function reconcileSubmitScroll(
+  artifactId: string,
+  tmpId: string,
+  server: { threadId: string; commentId: string | null },
+) {
+  tentativeScrollByTmpId.delete(tmpId);
+  const current = submitScrollByArtifact.get(artifactId);
+  if (!current || current.tmpId !== tmpId) return;
+  submitScrollByArtifact.set(artifactId, {
+    ...current,
+    threadId: server.threadId,
+    commentId: server.commentId ?? current.commentId,
+    settled: true,
+  });
+  notifySubmitScroll();
+}
+
+/** Clear the active submit-scroll target (optionally matching tmpId or seq). */
+export function clearSubmitScroll(
+  artifactId: string,
+  match?: { tmpId?: string; seq?: number },
+  silent = false,
+) {
+  if (match?.tmpId) tentativeScrollByTmpId.delete(match.tmpId);
+  const current = submitScrollByArtifact.get(artifactId);
+  if (!current) return;
+  if (match?.tmpId !== undefined && current.tmpId !== match.tmpId) return;
+  if (match?.seq !== undefined && current.seq !== match.seq) return;
+  submitScrollByArtifact.delete(artifactId);
+  if (!silent) notifySubmitScroll();
+}
+
+/** Read the active submit-scroll target for `artifactId`, resolving any tentative pre-POST match. */
+export function getSubmitScrollTarget(
+  artifactId: string,
+): SubmitScrollTarget | null {
+  const current = submitScrollByArtifact.get(artifactId);
+  if (!current) return null;
+  if (!current.settled) {
+    const tentative = tentativeScrollByTmpId.get(current.tmpId);
+    if (tentative) {
+      return {
+        ...current,
+        threadId: tentative.threadId,
+        commentId: tentative.commentId ?? current.commentId,
+      };
+    }
+  }
+  return current;
+}
+
+/** Clear any active submit-scroll target if the user explicitly switched to a different thread. */
+export function clearSubmitScrollIfOther(artifactId: string, threadId: string) {
+  const current = getSubmitScrollTarget(artifactId);
+  if (current && current.threadId !== threadId) {
+    clearSubmitScroll(artifactId, { seq: current.seq }, true);
+  }
+}
+
 function notifyNoteSubmit() {
   noteSubmitRev += 1;
   for (const listener of noteSubmitListeners) listener();
@@ -233,6 +368,7 @@ export function recordUserFilterChange(artifactId: string) {
   state.userGen = ++globalFilterGen;
   state.succeededAtGen = false;
   state.auto = null;
+  clearSubmitScroll(artifactId, undefined, true);
 }
 
 export type AutoFilterSubmitToken = {
@@ -311,4 +447,8 @@ export function resetNoteSubmitSeqs() {
   latestNoteRevealByArtifact.clear();
   globalFilterGen = 0;
   filterStateByArtifact.clear();
+  submitScrollSeq = 0;
+  submitScrollRev = 0;
+  submitScrollByArtifact.clear();
+  tentativeScrollByTmpId.clear();
 }

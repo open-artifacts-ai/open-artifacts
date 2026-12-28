@@ -171,10 +171,14 @@ import {
 import { signInHref } from "./signInHref";
 import {
   beginNoteFilterSubmit,
+  clearSubmitScroll,
   completeNoteFilterSubmit,
   failNoteFilterSubmit,
+  getSubmitScrollTarget,
   isSending,
   recordUserFilterChange,
+  type SubmitScrollTarget,
+  useSubmitScrollRev,
 } from "./tempId";
 import { useAgentRemoval } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
@@ -3191,18 +3195,30 @@ function NewThread({
         onSubmit={(body, x) => {
           last.current = body;
           lastDraft.current = draft;
-          const done = create.mutateAsync({
-            anchor:
-              "pin" in draft
-                ? { kind: "pin", ...draft.pin, version: api.version }
-                : { ...draft.anchor, kind: "text", version: draftVersion },
-            body,
-            ...extrasBody(x),
-            ...guest,
-            ...notify.bodyFor(x),
-            pageAgent: notify.pendingFor(body, x),
-            contentHash: api.contentHash,
-          });
+          const submit = onNoteSubmit?.(wrap.current);
+          const done = create
+            .mutateAsync({
+              anchor:
+                "pin" in draft
+                  ? { kind: "pin", ...draft.pin, version: api.version }
+                  : { ...draft.anchor, kind: "text", version: draftVersion },
+              body,
+              ...extrasBody(x),
+              ...guest,
+              ...notify.bodyFor(x),
+              pageAgent: notify.pendingFor(body, x),
+              contentHash: api.contentHash,
+            })
+            .then(
+              (t) => {
+                submit?.onSuccess();
+                return t;
+              },
+              (err) => {
+                submit?.rollback();
+                throw err;
+              },
+            );
           // The thread shows at once, so the draft closes now. Keep the quote
           // painted until the list carries the thread (#1834), so the draft
           // highlight becomes the thread's, no gap.
@@ -3218,10 +3234,6 @@ function NewThread({
                 className="cursor-pointer border-0 bg-transparent p-0 underline"
                 onClick={() => {
                   const submit = onNoteSubmit?.(wrap.current);
-                  if (!submit) {
-                    const box = scrollerOf(wrap.current);
-                    if (box && box.scrollTop > 0) box.scrollTop = 0;
-                  }
                   void create
                     .mutateAsync({
                       anchor: { kind: "note" },
@@ -3534,10 +3546,11 @@ export function CommentsBody({
     [api.artifactId],
   );
   const beforeNoteSubmit = useCallback(
-    (anchorEl: HTMLElement | null): NoteSubmitHandle => {
-      // #5281 (OA Design): switch any filter hiding ordinary whole-page notes
-      // to All immediately on submit; per-artifact bookkeeping survives
-      // CommentsBody remounts and overlapping batches.
+    (_anchorEl: HTMLElement | null): NoteSubmitHandle => {
+      // #5281 (OA Design) / #6058: switch any filter hiding newly submitted
+      // comments to All immediately on submit; per-artifact bookkeeping survives
+      // CommentsBody remounts and overlapping batches. Scroll visibility itself
+      // is owned by useKeepScroll's overrideScroll so it never races or fights.
       const prevAsks = flat && asksOnly;
       const prevResolved = flat && api.showResolved;
       const prevRail = railFilter;
@@ -3555,8 +3568,6 @@ export function CommentsBody({
             }
           : null,
       );
-      const box = scrollerOf(anchorEl);
-      if (box && box.scrollTop > 0) box.scrollTop = 0;
       return {
         onSuccess: () => completeNoteFilterSubmit(token),
         rollback: () => {
@@ -3658,7 +3669,68 @@ export function CommentsBody({
     pairedThreadsByCardKey,
   ]);
   const body = useRef<HTMLDivElement>(null);
-  const keep = useKeepScroll(body, api.live.arrived);
+  const submitScrollRev = useSubmitScrollRev();
+  void submitScrollRev;
+  const lastScrolledPhase = useRef<string | null>(null);
+  const findSubmitEl = (
+    scroller: HTMLElement,
+    target: SubmitScrollTarget,
+  ): HTMLElement | null => {
+    if (target.kind === "reply") {
+      if (target.commentId) {
+        const byComment =
+          scroller.querySelector<HTMLElement>(
+            `[data-comment="${CSS.escape(target.commentId)}"]`,
+          ) ??
+          scroller.querySelector<HTMLElement>(
+            `[data-comment-id="${CSS.escape(target.commentId)}"]`,
+          );
+        if (byComment) return byComment;
+      }
+      return scroller.querySelector<HTMLElement>(
+        `[data-thread="${CSS.escape(target.threadId)}"]`,
+      );
+    }
+    const byThread = scroller.querySelector<HTMLElement>(
+      `[data-thread="${CSS.escape(target.threadId)}"]`,
+    );
+    if (byThread) return byThread;
+    if (target.commentId) {
+      return scroller.querySelector<HTMLElement>(
+        `[data-comment-id="${CSS.escape(target.commentId)}"]`,
+      );
+    }
+    return null;
+  };
+  const keep = useKeepScroll(body, api.live.arrived, {
+    overrideScroll: (scroller) => {
+      const target = getSubmitScrollTarget(api.artifactId);
+      if (!target) return false;
+      const pos = target.awaitingPosition
+        ? api.positions.get(target.threadId)
+        : undefined;
+      const hasPos =
+        pos !== undefined && (pos.top !== null || pos.state === "orphan");
+      const posKey = !target.awaitingPosition
+        ? "none"
+        : !hasPos
+          ? "unpos"
+          : pos.state === "orphan"
+            ? "orphan"
+            : `placed:${pos.top}`;
+      const phaseKey = `${target.seq}:${target.threadId}:${target.commentId ?? ""}:${target.settled ? "settled" : "pending"}:${posKey}`;
+      if (lastScrolledPhase.current === phaseKey) return false;
+      const targetEl = findSubmitEl(scroller, target);
+      if (!targetEl) return false;
+      scrollWithin(targetEl, "nearest", false);
+      lastScrolledPhase.current = phaseKey;
+      if (target.settled && (!target.awaitingPosition || hasPos)) {
+        clearSubmitScroll(api.artifactId, { seq: target.seq }, true);
+      }
+      return true;
+    },
+    onUserScroll: () => clearSubmitScroll(api.artifactId, undefined, true),
+  });
   // The list grows with its contents. Its enclosing column, panel or sheet
   // clips the visible cards, just as it does for the new-reply indicator.
   const box = keep.viewport;

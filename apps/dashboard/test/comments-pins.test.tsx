@@ -497,7 +497,8 @@ describe("comments: pins on images and pdfs (#1490)", () => {
       name: "Show pin in page",
     });
     expect(shows).toHaveLength(2);
-    fireEvent.click(shows[1] as HTMLElement);
+    // #6058: unplaced pins sort newest-first, so "b" (10:02) comes before "a" (10:01).
+    fireEvent.click(shows[0] as HTMLElement);
     await waitFor(() => expect(focus).toHaveBeenCalledWith("b"));
   });
 
