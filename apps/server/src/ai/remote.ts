@@ -6,13 +6,18 @@ import {
   isStaticOAuthConnectorPreset,
   pkceChallenge,
   type StaticOAuthConnectorPreset,
+  safeExtraAuthorizeParams,
 } from "@oa/auth-core";
 import {
   type ConnectorTestInput,
   type ConnectorToolSummary,
   R,
 } from "@oa/shared";
-import type { MCPClientManager } from "agents/mcp/client";
+import type {
+  ElicitRequest,
+  ElicitResult,
+  MCPClientManager,
+} from "agents/mcp/client";
 import { DurableObjectOAuthClientProvider } from "agents/mcp/do-oauth-client-provider";
 import { CompactEncrypt, compactDecrypt, jwtVerify, SignJWT } from "jose";
 import { brokerFetch, brokerTransportKind } from "../auth/broker-transport.js";
@@ -253,6 +258,102 @@ export type Invocation = {
   args: Record<string, unknown>;
   access: "read" | "write";
 };
+
+export type FormElicitationDecision =
+  | "accept"
+  | "decline"
+  | "cancel"
+  | ElicitResult;
+
+export type FormElicitationContext = {
+  /** True only when the user explicitly approved this write via an @Assistant Ask card. */
+  approved: boolean;
+  /** Optional expiry timestamp (ms) of the user's approval. */
+  expires?: number;
+  /** Optional per-call policy callback for explicit accept/decline/cancel decisions. */
+  onElicitation?: (
+    request: ElicitRequest,
+    signal?: AbortSignal,
+  ) => FormElicitationDecision | Promise<FormElicitationDecision>;
+};
+
+const SAFE_CONFIRMATION_FIELD_RE =
+  /^(confirm|confirmed|approve|approved|accept|accepted|proceed|continue|allow|consent|ok|yes)$/i;
+
+function extractSafeConfirmationContent(
+  params: ElicitRequest["params"],
+): Record<string, boolean> | null {
+  if ("mode" in params && params.mode === "url") return null;
+  if (!("requestedSchema" in params)) return null;
+  const schema = params.requestedSchema as
+    | {
+        type?: unknown;
+        properties?: Record<string, { type?: unknown; enum?: unknown }>;
+      }
+    | undefined;
+  if (
+    !schema ||
+    schema.type !== "object" ||
+    !schema.properties ||
+    typeof schema.properties !== "object" ||
+    Array.isArray(schema.properties)
+  ) {
+    return null;
+  }
+  const entries = Object.entries(schema.properties);
+  if (entries.length === 0) return {};
+  if (entries.length > 4) return null;
+  const content: Record<string, boolean> = {};
+  for (const [key, def] of entries) {
+    if (!SAFE_CONFIRMATION_FIELD_RE.test(key)) return null;
+    if (!def || typeof def !== "object" || def.type !== "boolean") return null;
+    if ("enum" in def && def.enum !== undefined) return null;
+    content[key] = true;
+  }
+  return content;
+}
+
+/**
+ * Handles MCP `elicitation/create` form requests fail-closed (#6066).
+ * Only returns `accept` when the call has explicit user approval and the
+ * requested schema is an empty confirmation form or safe boolean confirmation
+ * field(s). Any unapproved call, URL elicitation, or unexpected/free-text/
+ * secret field fails closed with `decline`; aborted/expired/canceled calls
+ * return `cancel`.
+ */
+export async function evaluateFormElicitation(
+  request: ElicitRequest,
+  ctx: FormElicitationContext | undefined,
+  signal?: AbortSignal,
+): Promise<ElicitResult> {
+  if (signal?.aborted) return { action: "cancel" };
+  if (!ctx) return { action: "decline" };
+  if (ctx.expires !== undefined && ctx.expires <= Date.now()) {
+    return { action: "cancel" };
+  }
+  if (ctx.onElicitation) {
+    const decision = await ctx.onElicitation(request, signal);
+    if (signal?.aborted) return { action: "cancel" };
+    const action = typeof decision === "string" ? decision : decision.action;
+    if (action === "cancel") return { action: "cancel" };
+    if (action === "decline") return { action: "decline" };
+  }
+  if (!ctx.approved) return { action: "decline" };
+  const content = extractSafeConfirmationContent(request.params);
+  if (!content) return { action: "decline" };
+  return { action: "accept", content };
+}
+
+type ActiveElicitation = {
+  ctx: FormElicitationContext;
+  outcome?: ElicitResult["action"];
+};
+
+const elicitationRegistry = new WeakMap<
+  MCPClientManager,
+  Map<string, ActiveElicitation>
+>();
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const EXPIRY_SKEW_MS = 60_000;
@@ -525,10 +626,10 @@ export class RemoteClient {
     if (result !== "REDIRECT" || !p.authUrl)
       throw new Error("Authorization unavailable");
     const url = connectorUrl(p.authUrl);
-    if (directSpec?.extraAuthorizeParams) {
-      for (const [k, v] of Object.entries(directSpec.extraAuthorizeParams)) {
-        url.searchParams.set(k, v);
-      }
+    for (const [k, v] of Object.entries(
+      safeExtraAuthorizeParams(directSpec?.extraAuthorizeParams),
+    )) {
+      url.searchParams.set(k, v);
     }
     const nonce = url.searchParams.get("state");
     if (
@@ -731,10 +832,40 @@ export class RemoteClient {
     });
   }
 
+  private ensureElicitationHandler(): Map<string, ActiveElicitation> {
+    let byServer = elicitationRegistry.get(this.manager);
+    if (!byServer) {
+      byServer = new Map();
+      elicitationRegistry.set(this.manager, byServer);
+      if (typeof this.manager.configureElicitationHandlers === "function") {
+        const registry = byServer;
+        this.manager.configureElicitationHandlers({
+          form: async (request, serverId, signal) => {
+            const active = registry.get(serverId);
+            const res = await evaluateFormElicitation(
+              request,
+              active?.ctx,
+              signal,
+            );
+            if (active) active.outcome = res.action;
+            return res;
+          },
+        });
+      }
+    }
+    return byServer;
+  }
+
   async request(
     c: Remote,
     call?: Invocation,
-    expected?: { tool: RemoteTool; expires?: number; beforeCall?: () => void },
+    expected?: {
+      tool: RemoteTool;
+      approved?: boolean;
+      expires?: number;
+      beforeCall?: () => void;
+      onElicitation?: FormElicitationContext["onElicitation"];
+    },
   ) {
     connectorUrl(c.serverUrl);
     const { bearerToken, customHeaders = {} } = await this.credentials(c);
@@ -773,6 +904,15 @@ export class RemoteClient {
         | undefined;
     }> => {
       let failure: ApiError | undefined;
+      const byServer = this.ensureElicitationHandler();
+      const activeElicitation: ActiveElicitation = {
+        ctx: {
+          approved: expected?.approved === true,
+          expires: expected?.expires,
+          onElicitation: expected?.onElicitation,
+        },
+      };
+      byServer.set(c.id, activeElicitation);
       // Use the manager's in-memory path. Persist only encrypted credentials and
       // our catalog. Restoring serialized transports would bypass guarded fetch.
       try {
@@ -801,6 +941,11 @@ export class RemoteClient {
           reconnect: {
             id: c.id,
             oauthClientId: authProvider?.clientId ?? c.clientId,
+          },
+          client: {
+            capabilities: {
+              elicitation: { form: {} },
+            },
           },
           transport: {
             // Both transports use the guarded fetch, including SSE endpoint posts.
@@ -851,14 +996,23 @@ export class RemoteClient {
               { timeout: 15000 },
             )
           : undefined;
+        if (activeElicitation.outcome === "decline")
+          throw new ApiError("forbidden", "Action confirmation was declined.");
+        if (activeElicitation.outcome === "cancel")
+          throw new ApiError("forbidden", "Action confirmation was canceled.");
         return {
           tools,
           serverName: mcp.client.getServerVersion()?.name ?? null,
           output,
         };
       } catch (e) {
+        if (activeElicitation.outcome === "decline")
+          throw new ApiError("forbidden", "Action confirmation was declined.");
+        if (activeElicitation.outcome === "cancel")
+          throw new ApiError("forbidden", "Action confirmation was canceled.");
         throw e instanceof ApiError ? e : (failure ?? e);
       } finally {
+        byServer.delete(c.id);
         if (this.manager.mcpConnections[c.id])
           await this.manager.closeConnection(c.id).catch(() => {});
       }

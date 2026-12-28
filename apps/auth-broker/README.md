@@ -71,12 +71,12 @@ Official hosted OAuth app registration values:
 - Staging GitHub OAuth App: Homepage `https://open-artifacts.com`, Callback URL `https://auth.open-artifacts-staging.app/connectors/github/callback`
 - Prod Slack App: Redirect URL `https://auth.open-artifacts.app/connectors/slack/callback`
 - Staging Slack App: Redirect URL `https://auth.open-artifacts-staging.app/connectors/slack/callback`
-- Prod Google Cloud OAuth Client (enable `drivemcp.googleapis.com`, `gmailmcp.googleapis.com`, and `calendarmcp.googleapis.com` via `gcloud services enable`):
+- Prod Google Cloud OAuth Client (enable `drivemcp.googleapis.com`, `gmailmcp.googleapis.com`, and `calendarmcp.googleapis.com` via `gcloud services enable`, and enable **"Use this client for an AI-powered agent"** on the OAuth client in Google Cloud Console; Drive uses `drive.readonly` + `drive.file`, Gmail uses `gmail.modify` + `gmail.compose`, Calendar uses `calendar.calendarlist.readonly` + `calendar.events`):
   - Redirect URIs:
     - `https://auth.open-artifacts.app/connectors/google-drive/callback`
     - `https://auth.open-artifacts.app/connectors/gmail/callback`
     - `https://auth.open-artifacts.app/connectors/google-calendar/callback`
-- Staging Google Cloud OAuth Client:
+- Staging Google Cloud OAuth Client (same APIs, scopes, and **"Use this client for an AI-powered agent"** setting):
   - Redirect URIs:
     - `https://auth.open-artifacts-staging.app/connectors/google-drive/callback`
     - `https://auth.open-artifacts-staging.app/connectors/gmail/callback`

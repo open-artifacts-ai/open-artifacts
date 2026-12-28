@@ -19,6 +19,7 @@ export {
   verifyBrokerTicket,
 } from "./broker-ticket.js";
 export {
+  ALLOWED_EXTRA_AUTHORIZE_PARAMS,
   brokerConnectorRedeemRequest,
   brokerConnectorRefreshRequest,
   brokerConnectorStatusRequest,
@@ -27,9 +28,12 @@ export {
   type ConnectorOAuthSpec,
   connectorBrokerPaths,
   connectorBrokerStateDomain,
+  type ExtraAuthorizeParamKey,
+  type ExtraAuthorizeParams,
   isStaticOAuthConnectorPreset,
   STATIC_OAUTH_CONNECTOR_PRESETS,
   type StaticOAuthConnectorPreset,
+  safeExtraAuthorizeParams,
 } from "./connectors.js";
 export { inDomains, parseDomains } from "./domains.js";
 export {

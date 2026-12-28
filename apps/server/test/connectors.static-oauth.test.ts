@@ -11,11 +11,20 @@ import {
 } from "@oa/auth-core";
 import { passGate } from "@oa/broker-core/gate";
 import { R } from "@oa/shared";
+import type {
+  ElicitRequest,
+  ElicitResult,
+  MCPClientElicitationHandlers,
+} from "agents/mcp/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import broker, { type Env as BrokerEnv } from "../../auth-broker/src/index.js";
 import { clearRegistryCache } from "../../auth-broker/src/registry.js";
 import { assistant } from "../src/ai/assistant-stub.js";
-import { type Remote, RemoteClient } from "../src/ai/remote.js";
+import {
+  evaluateFormElicitation,
+  type Remote,
+  RemoteClient,
+} from "../src/ai/remote.js";
 import { app } from "../src/app.js";
 import { brokerFetch, withBrokerProps } from "../src/auth/broker-transport.js";
 import type { Env } from "../src/env.js";
@@ -890,4 +899,293 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
       );
     },
   );
+
+  it("handles Google Workspace MCP form elicitation (accept after Ask approval, decline unapproved/secret fields, cancel without hanging)", async () => {
+    const spec = CONNECTOR_OAUTH_SPECS.gmail;
+    const hostedEnv: Env = {
+      ...baseEnv,
+      HOSTED: "1",
+      AUTH_BROKER_URL: BROKER_ORIGIN,
+      INSTALL_ID,
+      BROKER_SIGNING_KEY: SIGNING_KEY,
+    };
+
+    const writeTool = {
+      name: "send_message",
+      description: "Send an email via Gmail",
+      access: "write" as const,
+      inputSchema: { type: "object", properties: { to: { type: "string" } } },
+    };
+
+    let configuredHandlers: MCPClientElicitationHandlers | undefined;
+    let seenCapabilities: unknown;
+    let elicitRequestToSend: ElicitRequest = {
+      method: "elicitation/create",
+      params: {
+        mode: "form",
+        message: "Confirm sending email to alice@example.com",
+        requestedSchema: {
+          type: "object",
+          properties: {},
+        },
+      },
+    };
+    let lastElicitResult: ElicitResult | undefined;
+    let elicitSignal: AbortSignal | undefined;
+
+    const rawElicitManager = {
+      mcpConnections: {} as Record<
+        string,
+        {
+          tools: {
+            name: string;
+            description: string;
+            annotations?: { readOnlyHint?: boolean };
+            inputSchema: Record<string, unknown>;
+          }[];
+          client: unknown;
+        }
+      >,
+      configureElicitationHandlers(handlers?: MCPClientElicitationHandlers) {
+        configuredHandlers = handlers;
+      },
+      async connect(
+        _url: string,
+        opts: {
+          reconnect: { id: string };
+          client?: { capabilities?: unknown };
+        },
+      ) {
+        seenCapabilities = opts.client?.capabilities;
+        const id = opts.reconnect.id;
+        rawElicitManager.mcpConnections[id] = {
+          tools: [
+            {
+              name: writeTool.name,
+              description: writeTool.description,
+              annotations: { readOnlyHint: false },
+              inputSchema: writeTool.inputSchema,
+            },
+          ],
+          client: {
+            getServerVersion: () => ({ name: "Gmail", version: "1.0.0" }),
+            callTool: async () => {
+              const formHandler = configuredHandlers?.form;
+              if (!formHandler) {
+                throw new Error("Missing form elicitation handler");
+              }
+              lastElicitResult = await formHandler(
+                elicitRequestToSend,
+                id,
+                elicitSignal,
+              );
+              if (lastElicitResult.action !== "accept") {
+                return {
+                  isError: true,
+                  content: [
+                    {
+                      type: "text",
+                      text: `Elicitation ${lastElicitResult.action}`,
+                    },
+                  ],
+                };
+              }
+              return {
+                content: [{ type: "text", text: "Message sent" }],
+              };
+            },
+          },
+        };
+        return {};
+      },
+      async closeConnection(id: string) {
+        delete rawElicitManager.mcpConnections[id];
+      },
+    };
+    const elicitManager = rawElicitManager as unknown as ConstructorParameters<
+      typeof RemoteClient
+    >[2];
+
+    await runInDurableObject(
+      assistant(baseEnv, alice.userId),
+      async (_, st) => {
+        const remote = new RemoteClient(hostedEnv, st, elicitManager);
+        const conn: Remote = {
+          id: "broker-gmail-elicit",
+          presetId: "gmail",
+          serverUrl: spec.serverUrl,
+          authType: "oauth",
+        };
+        await remote.saveBrokerTokens(conn, {
+          access_token: "gmail-elicit-tok",
+          token_type: "Bearer",
+          expires_in: 3600,
+          refresh_token: "gmail-elicit-rt",
+        });
+
+        // 1. Accept path: explicit local Ask approval + empty confirmation schema succeeds.
+        const okEmpty = await remote.request(
+          conn,
+          {
+            tool: "send_message",
+            args: { to: "alice@example.com" },
+            access: "write",
+          },
+          { tool: writeTool, approved: true, expires: Date.now() + 60_000 },
+        );
+        expect(seenCapabilities).toEqual({ elicitation: { form: {} } });
+        expect(lastElicitResult).toEqual({ action: "accept", content: {} });
+        expect(okEmpty.output).toEqual({
+          content: [{ type: "text", text: "Message sent" }],
+        });
+
+        // 2. Accept path: explicit local Ask approval + safe boolean confirmation field succeeds.
+        elicitRequestToSend = {
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Confirm sending email",
+            requestedSchema: {
+              type: "object",
+              properties: { confirm: { type: "boolean" } },
+              required: ["confirm"],
+            },
+          },
+        };
+        const okBool = await remote.request(
+          conn,
+          {
+            tool: "send_message",
+            args: { to: "alice@example.com" },
+            access: "write",
+          },
+          { tool: writeTool, approved: true, expires: Date.now() + 60_000 },
+        );
+        expect(lastElicitResult).toEqual({
+          action: "accept",
+          content: { confirm: true },
+        });
+        expect(okBool.output).toEqual({
+          content: [{ type: "text", text: "Message sent" }],
+        });
+
+        // 3. Decline path: unapproved write fails closed with { action: "decline" }.
+        const unapprovedErr = await remote
+          .request(
+            conn,
+            {
+              tool: "send_message",
+              args: { to: "alice@example.com" },
+              access: "write",
+            },
+            { tool: writeTool, approved: false },
+          )
+          .catch((e: unknown) => e);
+        expect(lastElicitResult).toEqual({ action: "decline" });
+        expect(unapprovedErr).toBeInstanceOf(ApiError);
+        expect((unapprovedErr as ApiError).code).toBe("forbidden");
+        expect((unapprovedErr as ApiError).message).toBe(
+          "Action confirmation was declined.",
+        );
+
+        // 4. Decline path: unexpected free-text/secret schema fails closed even when approved.
+        elicitRequestToSend = {
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Enter your API key",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                api_key: { type: "string" },
+              },
+              required: ["api_key"],
+            },
+          },
+        };
+        const secretFieldErr = await remote
+          .request(
+            conn,
+            {
+              tool: "send_message",
+              args: { to: "alice@example.com" },
+              access: "write",
+            },
+            { tool: writeTool, approved: true, expires: Date.now() + 60_000 },
+          )
+          .catch((e: unknown) => e);
+        expect(lastElicitResult).toEqual({ action: "decline" });
+        expect(secretFieldErr).toBeInstanceOf(ApiError);
+        expect((secretFieldErr as ApiError).message).toBe(
+          "Action confirmation was declined.",
+        );
+
+        // 5. Cancel path: explicit cancel policy returns { action: "cancel" } without hanging.
+        elicitRequestToSend = {
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Confirm sending email",
+            requestedSchema: { type: "object", properties: {} },
+          },
+        };
+        const cancelErr = await remote
+          .request(
+            conn,
+            {
+              tool: "send_message",
+              args: { to: "alice@example.com" },
+              access: "write",
+            },
+            {
+              tool: writeTool,
+              approved: true,
+              expires: Date.now() + 60_000,
+              onElicitation: () => "cancel",
+            },
+          )
+          .catch((e: unknown) => e);
+        expect(lastElicitResult).toEqual({ action: "cancel" });
+        expect(cancelErr).toBeInstanceOf(ApiError);
+        expect((cancelErr as ApiError).code).toBe("forbidden");
+        expect((cancelErr as ApiError).message).toBe(
+          "Action confirmation was canceled.",
+        );
+
+        // 6. AbortSignal / URL-mode / expired approval fail closed cleanly.
+        const aborted = new AbortController();
+        aborted.abort();
+        expect(
+          await evaluateFormElicitation(
+            elicitRequestToSend,
+            { approved: true },
+            aborted.signal,
+          ),
+        ).toEqual({ action: "cancel" });
+        expect(
+          await evaluateFormElicitation(elicitRequestToSend, {
+            approved: true,
+            expires: Date.now() - 1,
+          }),
+        ).toEqual({ action: "cancel" });
+        expect(
+          await evaluateFormElicitation(
+            {
+              method: "elicitation/create",
+              params: {
+                mode: "url",
+                message: "Open external page",
+                elicitationId: "el-1",
+                url: "https://evil.example/phish",
+              },
+            },
+            { approved: true },
+          ),
+        ).toEqual({ action: "decline" });
+
+        elicitSignal = undefined;
+        await remote.clear(conn);
+      },
+    );
+  });
 });

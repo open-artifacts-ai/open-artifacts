@@ -28,6 +28,44 @@ export function isStaticOAuthConnectorPreset(
   );
 }
 
+export const ALLOWED_EXTRA_AUTHORIZE_PARAMS = [
+  "access_type",
+  "prompt",
+  "include_granted_scopes",
+] as const;
+export type ExtraAuthorizeParamKey =
+  (typeof ALLOWED_EXTRA_AUTHORIZE_PARAMS)[number];
+export type ExtraAuthorizeParams = Readonly<
+  Partial<Record<ExtraAuthorizeParamKey, string>>
+>;
+
+const ALLOWED_EXTRA_AUTHORIZE_PARAM_SET: ReadonlySet<string> = new Set(
+  ALLOWED_EXTRA_AUTHORIZE_PARAMS,
+);
+
+/**
+ * Filters extra OAuth authorize query parameters through a strict allowlist so
+ * they can never overwrite security-critical OAuth parameters (`client_id`,
+ * `redirect_uri`, `state`, `code_challenge`, `code_challenge_method`,
+ * `response_type`, `scope`).
+ */
+export function safeExtraAuthorizeParams(
+  params?: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!params) return out;
+  for (const [k, v] of Object.entries(params)) {
+    if (
+      ALLOWED_EXTRA_AUTHORIZE_PARAM_SET.has(k) &&
+      typeof v === "string" &&
+      v.length > 0
+    ) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 export type ConnectorOAuthSpec = {
   presetId: StaticOAuthConnectorPreset;
   name: string;
@@ -35,7 +73,7 @@ export type ConnectorOAuthSpec = {
   authorizeUrl: string;
   tokenUrl: string;
   scopes: string;
-  extraAuthorizeParams?: Readonly<Record<string, string>>;
+  extraAuthorizeParams?: ExtraAuthorizeParams;
   clientIdVar:
     | "GITHUB_MCP_CLIENT_ID"
     | "SLACK_MCP_CLIENT_ID"
@@ -46,7 +84,7 @@ export type ConnectorOAuthSpec = {
     | "GOOGLE_MCP_CLIENT_SECRET";
 };
 
-const GOOGLE_EXTRA_AUTHORIZE_PARAMS: Readonly<Record<string, string>> = {
+const GOOGLE_EXTRA_AUTHORIZE_PARAMS: ExtraAuthorizeParams = {
   access_type: "offline",
   prompt: "consent",
   include_granted_scopes: "true",
@@ -83,7 +121,8 @@ export const CONNECTOR_OAUTH_SPECS: Readonly<
     serverUrl: "https://drivemcp.googleapis.com/mcp/v1",
     authorizeUrl: GOOGLE_AUTHORIZE_URL,
     tokenUrl: GOOGLE_TOKEN_URL,
-    scopes: "https://www.googleapis.com/auth/drive",
+    scopes:
+      "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
     extraAuthorizeParams: GOOGLE_EXTRA_AUTHORIZE_PARAMS,
     clientIdVar: "GOOGLE_MCP_CLIENT_ID",
     clientSecretVar: "GOOGLE_MCP_CLIENT_SECRET",

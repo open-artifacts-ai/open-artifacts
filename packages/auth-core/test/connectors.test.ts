@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALLOWED_EXTRA_AUTHORIZE_PARAMS,
   brokerConnectorRedeemRequest,
   brokerConnectorRefreshRequest,
   brokerConnectorStatusRequest,
@@ -10,6 +11,7 @@ import {
   GOOGLE_TOKEN_URL,
   isStaticOAuthConnectorPreset,
   STATIC_OAUTH_CONNECTOR_PRESETS,
+  safeExtraAuthorizeParams,
 } from "../src/index.js";
 
 const SIGNING_KEY = Buffer.concat([
@@ -48,7 +50,9 @@ describe("static OAuth connector specs", () => {
     expect(drive.serverUrl).toBe("https://drivemcp.googleapis.com/mcp/v1");
     expect(drive.authorizeUrl).toBe(GOOGLE_AUTHORIZE_URL);
     expect(drive.tokenUrl).toBe(GOOGLE_TOKEN_URL);
-    expect(drive.scopes).toBe("https://www.googleapis.com/auth/drive");
+    expect(drive.scopes).toBe(
+      "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
+    );
 
     const gmail = CONNECTOR_OAUTH_SPECS.gmail;
     expect(gmail.name).toBe("Gmail");
@@ -117,5 +121,41 @@ describe("static OAuth connector specs", () => {
       const status = await brokerConnectorStatusRequest(signer, preset);
       expect(new URL(status.url).pathname).toBe(paths.status);
     }
+  });
+
+  it("strictly allowlists extraAuthorizeParams and rejects all security-critical OAuth parameter collisions", () => {
+    expect(ALLOWED_EXTRA_AUTHORIZE_PARAMS).toEqual([
+      "access_type",
+      "prompt",
+      "include_granted_scopes",
+    ]);
+
+    expect(
+      safeExtraAuthorizeParams({
+        access_type: "offline",
+        prompt: "consent",
+        include_granted_scopes: "true",
+        client_id: "attacker-client",
+        redirect_uri: "https://evil.example/cb",
+        state: "forged-state",
+        code_challenge: "forged-challenge",
+        code_challenge_method: "plain",
+        response_type: "token",
+        scope: "https://www.googleapis.com/auth/drive",
+        login_hint: "victim@example.com",
+      }),
+    ).toEqual({
+      access_type: "offline",
+      prompt: "consent",
+      include_granted_scopes: "true",
+    });
+
+    expect(
+      safeExtraAuthorizeParams({
+        access_type: "",
+        prompt: undefined,
+      }),
+    ).toEqual({});
+    expect(safeExtraAuthorizeParams(undefined)).toEqual({});
   });
 });

@@ -22,6 +22,7 @@ import {
   isStaticOAuthConnectorPreset,
   SILENT_TICKET_MAX_LEN,
   type StaticOAuthConnectorPreset,
+  safeExtraAuthorizeParams,
   verifyBrokerTicket,
   verifySilentTicket,
 } from "@oa/auth-core";
@@ -489,6 +490,7 @@ async function connectorAuthorize(
   const domain = connectorBrokerStateDomain(preset);
   const u = new URL(spec.authorizeUrl);
   u.search = new URLSearchParams({
+    ...safeExtraAuthorizeParams(spec.extraAuthorizeParams),
     client_id: creds.clientId,
     redirect_uri: `${origin}${paths.callback}`,
     response_type: "code",
@@ -506,7 +508,6 @@ async function connectorAuthorize(
     ),
     code_challenge: challenge,
     code_challenge_method: "S256",
-    ...(spec.extraAuthorizeParams ?? {}),
   }).toString();
   log(`connector_${preset}_authorize`, "ok");
   return Response.redirect(u.toString(), 302);

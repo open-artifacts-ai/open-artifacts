@@ -23,7 +23,8 @@ Configure the optional environment variables/secrets on your server Worker:
     ```bash
     gcloud services enable drivemcp.googleapis.com gmailmcp.googleapis.com calendarmcp.googleapis.com
     ```
-  - Configure the Google OAuth consent screen with the scopes listed in `packages/auth-core/src/connectors.ts` (`drive`, `gmail.modify`, `gmail.compose`, `calendar.calendarlist.readonly`, `calendar.events`)
+  - In Google Cloud Console, when creating or editing the Web Application OAuth client, check **"Use this client for an AI-powered agent"** (required by Google's Workspace MCP servers).
+  - Configure the Google OAuth consent screen with the scopes listed in `packages/auth-core/src/connectors.ts` (`drive.readonly`, `drive.file`, `gmail.modify`, `gmail.compose`, `calendar.calendarlist.readonly`, `calendar.events`)
   - Authorized redirect URI: `https://<APP_HOST>/api/v1/ai/connectors/oauth/callback`
   - Env vars: `GOOGLE_MCP_CLIENT_ID` (var), `GOOGLE_MCP_CLIENT_SECRET` (secret)
 
@@ -48,12 +49,12 @@ Hosted installs (`HOSTED=1`) never hold shared connector client secrets and reje
 | Staging | GitHub | Homepage `https://open-artifacts.com` | `https://auth.open-artifacts-staging.app/connectors/github/callback` |
 | Production | Slack | User OAuth MCP enabled | `https://auth.open-artifacts.app/connectors/slack/callback` |
 | Staging | Slack | User OAuth MCP enabled | `https://auth.open-artifacts-staging.app/connectors/slack/callback` |
-| Production | Google Drive | Shared Google OAuth client (`drivemcp.googleapis.com`) | `https://auth.open-artifacts.app/connectors/google-drive/callback` |
-| Staging | Google Drive | Shared Google OAuth client (`drivemcp.googleapis.com`) | `https://auth.open-artifacts-staging.app/connectors/google-drive/callback` |
-| Production | Gmail | Shared Google OAuth client (`gmailmcp.googleapis.com`) | `https://auth.open-artifacts.app/connectors/gmail/callback` |
-| Staging | Gmail | Shared Google OAuth client (`gmailmcp.googleapis.com`) | `https://auth.open-artifacts-staging.app/connectors/gmail/callback` |
-| Production | Google Calendar | Shared Google OAuth client (`calendarmcp.googleapis.com`) | `https://auth.open-artifacts.app/connectors/google-calendar/callback` |
-| Staging | Google Calendar | Shared Google OAuth client (`calendarmcp.googleapis.com`) | `https://auth.open-artifacts-staging.app/connectors/google-calendar/callback` |
+| Production | Google Drive | Shared Google OAuth client (`drivemcp.googleapis.com`, "Use this client for an AI-powered agent" enabled) | `https://auth.open-artifacts.app/connectors/google-drive/callback` |
+| Staging | Google Drive | Shared Google OAuth client (`drivemcp.googleapis.com`, "Use this client for an AI-powered agent" enabled) | `https://auth.open-artifacts-staging.app/connectors/google-drive/callback` |
+| Production | Gmail | Shared Google OAuth client (`gmailmcp.googleapis.com`, "Use this client for an AI-powered agent" enabled) | `https://auth.open-artifacts.app/connectors/gmail/callback` |
+| Staging | Gmail | Shared Google OAuth client (`gmailmcp.googleapis.com`, "Use this client for an AI-powered agent" enabled) | `https://auth.open-artifacts-staging.app/connectors/gmail/callback` |
+| Production | Google Calendar | Shared Google OAuth client (`calendarmcp.googleapis.com`, "Use this client for an AI-powered agent" enabled) | `https://auth.open-artifacts.app/connectors/google-calendar/callback` |
+| Staging | Google Calendar | Shared Google OAuth client (`calendarmcp.googleapis.com`, "Use this client for an AI-powered agent" enabled) | `https://auth.open-artifacts-staging.app/connectors/google-calendar/callback` |
 
 Bind these vars and secrets on `oa-s-auth-broker` (staging) and `oa-p-auth-broker` (prod) in `open-artifacts-cloud`:
 

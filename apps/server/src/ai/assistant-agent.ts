@@ -1951,6 +1951,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         try {
           const { output } = await this.#remote.request(current, call, {
             tool,
+            approved: Boolean(approval),
             expires: approval?.expires,
             beforeCall: () => {
               dispatched = true;
@@ -2019,7 +2020,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           throw e;
         }
       });
-    } catch {
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "forbidden")
+        return { error: e.message };
       return { error: "The connector could not complete this action." };
     }
   }
