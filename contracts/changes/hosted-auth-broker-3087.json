@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Auth broker tests verify GitHub, Microsoft, and Apple (POST form_post -> 303 See Other) flows, per-provider fail-closed behavior, bounded UTF-8 redeem body limits, cross-provider state/signature rejection, and BrokerGate forwarding. Server tests cover HOSTED=1 broker transport, Apple GET callback in broker mode vs POST form_post in direct mode, and both direct and hosted authz surface-matrix coverage.",
+  "changes": ["add routes GET /auth/callback/apple"]
+}
