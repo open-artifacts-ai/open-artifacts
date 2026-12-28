@@ -23,7 +23,7 @@ import {
   signRedeem,
   signRequest,
 } from "@oa/auth-core";
-import { readState, signState } from "@oa/broker-core";
+import { MAX_BODY, readState, signState } from "@oa/broker-core";
 import { GATE_ROUTES, passGate } from "@oa/broker-core/gate";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -637,6 +637,42 @@ describe("GitHub broker specifics", () => {
     expect(res2.status).toBe(400);
     expect(await res2.json()).toEqual({ error: "exchange_failed" });
   });
+
+  it("cancels the fulfilled GitHub response body when the sibling profile/emails fetch rejects", async () => {
+    const { bstate } = await mintState("github");
+    let userBodyCanceled = false;
+    upstreamHandler = (req) => {
+      if (req.url === GITHUB_TOKEN_URL)
+        return Response.json({ access_token: "tok" });
+      if (req.url === GITHUB_USER_URL) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"id":1}'));
+          },
+          cancel() {
+            userBodyCanceled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (req.url === GITHUB_EMAILS_URL) {
+        throw new Error("network failure on /user/emails");
+      }
+      throw new Error(`unexpected ${req.url}`);
+    };
+    const req = await brokerSignInRedeemRequest(
+      { url: BROKER, installId: "inst-a", signingKey: KEY_A },
+      "github",
+      { code: "c3", verifier: VERIFIER, nonce: NONCE, bstate },
+    );
+    const res = await broker.fetch(req as never, baseEnv());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "exchange_failed" });
+    expect(userBodyCanceled).toBe(true);
+  });
 });
 
 describe("Microsoft broker specifics", () => {
@@ -685,19 +721,40 @@ describe("Apple broker specifics (POST form_post + ES256 client_secret)", () => 
       ).status,
     ).toBe(404);
 
-    // Wrong Origin -> 403.
-    expect(
-      (
-        await call("/apple/callback", {
-          method: "POST",
-          headers: {
-            origin: "https://evil.example",
-            "content-type": "application/x-www-form-urlencoded",
-          },
-          body: new URLSearchParams({ code: "c", state: bstate }).toString(),
-        })
-      ).status,
-    ).toBe(403);
+    // Wrong Origin (evil host and literal "null") -> 403.
+    for (const badOrigin of ["https://evil.example", "null"]) {
+      expect(
+        (
+          await call("/apple/callback", {
+            method: "POST",
+            headers: {
+              origin: badOrigin,
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({ code: "c", state: bstate }).toString(),
+          })
+        ).status,
+      ).toBe(403);
+    }
+
+    // Missing Origin header is accepted (some privacy proxies strip Origin on form_post).
+    const noOriginCb = await call("/apple/callback", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        code: "ap-no-origin",
+        state: bstate,
+      }).toString(),
+    });
+    expect(noOriginCb.status).toBe(303);
+    expect(noOriginCb.headers.get("cache-control")).toBe("no-store");
+    expect(noOriginCb.headers.get("referrer-policy")).toBe("no-referrer");
+    const noOriginLoc = new URL(noOriginCb.headers.get("location") ?? "");
+    expect(noOriginLoc.searchParams.get("code")).toBe("ap-no-origin");
+    expect(noOriginLoc.searchParams.get("state")).toBe("client-st");
+    expect(noOriginLoc.searchParams.get("bstate")).toBe(bstate);
 
     // Bad Content-Type -> 400.
     for (const ct of [
@@ -788,6 +845,27 @@ describe("Apple broker specifics (POST form_post + ES256 client_secret)", () => 
     const errLoc = new URL(errCb.headers.get("location") ?? "");
     expect(errLoc.searchParams.get("error")).toBe("user_cancelled_authorize");
     expect(errLoc.searchParams.get("code")).toBeNull();
+
+    // Hostile error values -> sanitized to access_denied.
+    for (const hostile of [
+      "../../evil?x=1",
+      "<script>alert(1)</script>",
+      "UPPERCASE",
+      "a".repeat(65),
+    ]) {
+      const hostileCb = await call("/apple/callback", {
+        method: "POST",
+        headers: {
+          origin: APPLE_ISSUER,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ error: hostile, state: bstate }).toString(),
+      });
+      expect(hostileCb.status).toBe(303);
+      const hostileLoc = new URL(hostileCb.headers.get("location") ?? "");
+      expect(hostileLoc.searchParams.get("error")).toBe("access_denied");
+      expect(hostileLoc.searchParams.get("code")).toBeNull();
+    }
   });
 
   it("signs a fresh ES256 client_secret JWT on /apple/redeem and returns raw id_token only", async () => {
@@ -839,4 +917,129 @@ describe("Apple broker specifics (POST form_post + ES256 client_secret)", () => 
     expect(JSON.parse(bodyText)).toEqual({ error: "server_error" });
     expect(bodyText).not.toContain("not-a-valid-pem");
   });
+});
+
+describe("redeem bounded UTF-8 body limits (Codex R2 security fix)", () => {
+  it.each(["github", "microsoft", "apple", "google"] as const)(
+    "enforces declared Content-Length, streamed oversize, multibyte UTF-8 byte cap, invalid UTF-8, stream read failure, and exact MAX_BODY boundary on /%s/redeem",
+    async (provider) => {
+      const redeemPath = `/${provider}/redeem`;
+      const kid = await keyId(await publicFromPkcs8(KEY_A));
+
+      // 1. Declared Content-Length > MAX_BODY -> 401 refused without reading/calling upstream.
+      const declaredRes = await call(redeemPath, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(MAX_BODY + 1),
+        },
+        body: "{}",
+      });
+      expect(declaredRes.status).toBe(401);
+      expect(await declaredRes.json()).toEqual({ error: "unauthorized" });
+
+      // 2. Streamed oversize without Content-Length -> 401 refused and stream canceled early.
+      let chunksPulled = 0;
+      let streamCanceled = false;
+      const hugeStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled++;
+          controller.enqueue(new Uint8Array(1024).fill(0x61));
+        },
+        cancel() {
+          streamCanceled = true;
+        },
+      });
+      const streamedRes = await call(redeemPath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: hugeStream,
+      });
+      expect(streamedRes.status).toBe(401);
+      expect(await streamedRes.json()).toEqual({ error: "unauthorized" });
+      expect(streamCanceled).toBe(true);
+      expect(chunksPulled).toBeLessThanOrEqual(6);
+
+      // 3. Multibyte UTF-8 overflow: UTF-16 code units < MAX_BODY, but UTF-8 bytes > MAX_BODY.
+      // "é" is 1 UTF-16 code unit and 2 UTF-8 bytes -> 2500 chars = 2500 UTF-16, 5000 UTF-8 bytes.
+      const multibyte = JSON.stringify({ pad: "é".repeat(2500) });
+      expect(multibyte.length).toBeLessThan(MAX_BODY);
+      expect(new TextEncoder().encode(multibyte).byteLength).toBeGreaterThan(
+        MAX_BODY,
+      );
+      const mbRes = await call(redeemPath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: multibyte,
+      });
+      expect(mbRes.status).toBe(401);
+      expect(await mbRes.json()).toEqual({ error: "unauthorized" });
+
+      // 4. Invalid UTF-8 bytes -> 401 refused (fatal UTF-8 decoder).
+      const invalidUtf8 = new Uint8Array([0x7b, 0xff, 0xfe, 0x7d]);
+      const badUtf8Res = await call(redeemPath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: invalidUtf8,
+      });
+      expect(badUtf8Res.status).toBe(401);
+      expect(await badUtf8Res.json()).toEqual({ error: "unauthorized" });
+
+      // 5. Failed stream read -> 401 refused cleanly (never uncaught 500).
+      const brokenStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error("connection reset"));
+        },
+      });
+      const errStreamRes = await call(redeemPath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: brokenStream,
+      });
+      expect(errStreamRes.status).toBe(401);
+      expect(await errStreamRes.json()).toEqual({ error: "unauthorized" });
+
+      expect(upstreamHits).toEqual([]);
+
+      // 6. Exact MAX_BODY UTF-8 byte boundary (valid signed JSON padded to 4096 bytes) -> 200 OK!
+      let bstate: string;
+      if (provider === "google") {
+        const gRes = await call(
+          `/google/authorize?install=inst-a&state=s&nonce=${NONCE}&code_challenge=${await challengeOf(VERIFIER)}`,
+        );
+        bstate =
+          new URL(gRes.headers.get("location") ?? "").searchParams.get(
+            "state",
+          ) ?? "";
+      } else {
+        ({ bstate } = await mintState(provider));
+      }
+      const baseJson = JSON.stringify({
+        install: "inst-a",
+        code: "exact-max",
+        verifier: VERIFIER,
+        ts: Date.now(),
+        bstate,
+        h: await flowHash(NONCE, await challengeOf(VERIFIER)),
+      });
+      const exactBody =
+        baseJson +
+        " ".repeat(MAX_BODY - new TextEncoder().encode(baseJson).byteLength);
+      expect(new TextEncoder().encode(exactBody).byteLength).toBe(MAX_BODY);
+      const sig =
+        provider === "google"
+          ? await signRedeem(KEY_A, kid, exactBody)
+          : await signRequest(KEY_A, redeemPath, kid, exactBody);
+      const exactRes = await call(redeemPath, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-kid": kid,
+          "x-oa-sig": sig,
+        },
+        body: exactBody,
+      });
+      expect(exactRes.status).toBe(200);
+    },
+  );
 });

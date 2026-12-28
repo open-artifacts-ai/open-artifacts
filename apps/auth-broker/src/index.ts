@@ -315,11 +315,19 @@ type Redeem = {
   h: string;
 };
 
+async function readBoundedBody(req: Request): Promise<string | null> {
+  try {
+    return await boundedText(req, MAX_BODY);
+  } catch {
+    return null;
+  }
+}
+
 async function redeem(req: Request, env: Env, now: number): Promise<Response> {
   const kid = req.headers.get("x-oa-kid") ?? "";
   const sig = req.headers.get("x-oa-sig") ?? "";
-  const text = await req.text();
-  if (text.length > MAX_BODY) return refused();
+  const text = await readBoundedBody(req);
+  if (text === null) return refused();
   let body: Redeem;
   try {
     body = JSON.parse(text) as Redeem;
@@ -716,8 +724,8 @@ async function signInRedeem(
 ): Promise<Response> {
   const kid = req.headers.get("x-oa-kid") ?? "";
   const sig = req.headers.get("x-oa-sig") ?? "";
-  const text = await req.text();
-  if (text.length > MAX_BODY) return refused();
+  const text = await readBoundedBody(req);
+  if (text === null) return refused();
   let body: Redeem;
   try {
     body = JSON.parse(text) as Redeem;
@@ -813,7 +821,7 @@ async function signInRedeem(
         json({ error: "exchange_failed" }, 400)
       );
     const headers = githubApiHeaders(tokenOut.access_token);
-    const fetched = await Promise.all([
+    const [userResult, emailsResult] = await Promise.allSettled([
       fetch(GITHUB_USER_URL, {
         headers,
         redirect: "manual",
@@ -824,13 +832,22 @@ async function signInRedeem(
         redirect: "manual",
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       }),
-    ]).catch(() => null);
-    if (!fetched)
+    ]);
+    if (
+      userResult.status !== "fulfilled" ||
+      emailsResult.status !== "fulfilled"
+    ) {
+      if (userResult.status === "fulfilled")
+        await userResult.value.body?.cancel();
+      if (emailsResult.status === "fulfilled")
+        await emailsResult.value.body?.cancel();
       return (
         log("signin_github_redeem", "profile_fetch_failed"),
         json({ error: "exchange_failed" }, 400)
       );
-    const [userRes, emailsRes] = fetched;
+    }
+    const userRes = userResult.value;
+    const emailsRes = emailsResult.value;
     if (!userRes.ok || !emailsRes.ok) {
       await userRes.body?.cancel();
       await emailsRes.body?.cancel();
@@ -839,16 +856,22 @@ async function signInRedeem(
         json({ error: "exchange_failed" }, 400)
       );
     }
-    const parsedJson = await Promise.all([
+    const [userJsonResult, emailsJsonResult] = await Promise.allSettled([
       userRes.json(),
       emailsRes.json(),
-    ]).catch(() => null);
-    if (!parsedJson)
+    ]);
+    if (
+      userJsonResult.status !== "fulfilled" ||
+      emailsJsonResult.status !== "fulfilled"
+    )
       return (
         log("signin_github_redeem", "profile_bad_json"),
         json({ error: "exchange_failed" }, 400)
       );
-    const parsed = parseGithubProfile(parsedJson[0], parsedJson[1]);
+    const parsed = parseGithubProfile(
+      userJsonResult.value,
+      emailsJsonResult.value,
+    );
     if (!parsed.ok) {
       log(
         "signin_github_redeem",
