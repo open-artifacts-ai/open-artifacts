@@ -137,16 +137,21 @@ describe("flag off", () => {
 describe("flag on: what the page says", () => {
   it("a legacy rate, its renewal and its protection, with no list price near it", async () => {
     mountPlan(priced("price-legacy"));
-    expect(await screen.findByText("$1/month")).toBeVisible();
-    expect(screen.getByText("Legacy rate")).toBeVisible();
+    expect(
+      await screen.findByText("$1/month, renews Jan 1, 2027"),
+    ).toBeVisible();
+    expect(screen.getAllByText("Legacy rate").length).toBeGreaterThan(0);
     expect(
       screen.getByText(
         "Renews Jan 1, 2027 at $1/month. Your rate is protected through Dec 31, 2027. We’ll notify you before it changes.",
       ),
     ).toBeVisible();
-    // The rate they pay is not offered again, and nothing sells it by list price.
+    // On Monthly, Solo shows their verified legacy rate ($1 a month), never $5/month.
+    fireEvent.click(screen.getByRole("button", { name: "Monthly" }));
     expect(screen.queryByText("$5/month")).toBeNull();
-    expect(screen.queryByTestId("plan-card-solo")).toBeNull();
+    expect(screen.getByTestId("plan-card-solo")).toHaveTextContent(
+      "$1 a month",
+    );
     expect(screen.queryByText("$5 / mo")).toBeNull();
     expect(
       await screen.findByText("Solo includes 200 credits each month"),
@@ -169,11 +174,10 @@ describe("flag on: what the page says", () => {
   it("an unverified rate is read once, then says so, and sells no plan until Try again finds it", async () => {
     let billing = priced("price-unavailable");
     const t = mountPlan(() => billing);
-    expect(
-      await screen.findByText(
-        "We couldn’t verify your rate. Check billing or try again.",
-      ),
-    ).toHaveAttribute("role", "alert");
+    const alertText = await screen.findByText(
+      "We couldn’t verify your rate. Check billing or try again.",
+    );
+    expect(alertText.closest('[role="alert"]')).not.toBeNull();
     expect(t.forced()).toBe(1);
     expect(
       screen.getByText(
@@ -186,7 +190,9 @@ describe("flag on: what the page says", () => {
     expect(document.body.textContent).not.toMatch(/\$5\/month|\$50\/year/);
     billing = priced("price-legacy");
     await press("Try again");
-    expect(await screen.findByText("$1/month")).toBeVisible();
+    expect(
+      await screen.findByText("$1/month, renews Jan 1, 2027"),
+    ).toBeVisible();
     expect(await button("Review Solo $50/year")).toBeVisible();
     expect(t.forced()).toBe(2);
   });
@@ -212,7 +218,9 @@ describe("flag on: what the page says", () => {
 
   it("a paying Team changes in the portal: no Checkout row, its verified rate only", async () => {
     mountPlan(priced("price-team"));
-    expect(await screen.findByText("$10/creator/month")).toBeVisible();
+    expect(
+      await screen.findByText("$10/creator/month, renews Jan 1, 2027"),
+    ).toBeVisible();
     expect(await button("Manage billing")).toBeVisible();
     expect(
       screen.queryByRole("button", { name: /^Review (Solo|Team)/ }),
@@ -275,7 +283,8 @@ describe("flag on: Checkout is bound to the confirmed offer", () => {
     const t = mountPlan(priced("price-legacy"));
     await press("Review Solo $50/year");
     const d = await dialog();
-    expect(d.getByText("Solo · $50/year")).toBeVisible();
+    expect(d.getByText("Solo · Yearly")).toBeVisible();
+    expect(d.getByText("$50 billed yearly")).toBeVisible();
     expect(
       d.getByText(
         "Your current rate of $1/month ends when you switch. You can’t return to that legacy rate. Checkout shows the effective date and any adjustment.",
@@ -300,9 +309,10 @@ describe("flag on: Checkout is bound to the confirmed offer", () => {
 
   it("monthly Team shows the counted creators and never sends a count", async () => {
     const t = mountPlan(priced("price-team-trial"));
+    await press("Monthly");
     await press("Review Team $10/creator/month");
     expect(
-      (await dialog()).getByText("Team · $30/month for 3 creators"),
+      (await dialog()).getByText("$30/month for 3 creators"),
     ).toBeVisible();
     await press("Continue to checkout");
     await waitFor(() =>
@@ -315,18 +325,15 @@ describe("flag on: Checkout is bound to the confirmed offer", () => {
   it("yearly Team asks for a count, then confirms its total", async () => {
     const t = mountPlan(priced("price-legacy"));
     await press("Review Team $100/creator/year");
-    const count = (await dialog()).getByLabelText("Creators");
+    const d = await dialog();
+    const count = d.getByLabelText("Creators");
     fireEvent.change(count, { target: { value: "0" } });
-    await press("Review total");
-    expect(
-      (await dialog()).getByText("Enter a whole number from 1 to 10,000."),
-    ).toBeVisible();
-    fireEvent.change(count, { target: { value: "3" } });
-    await press("Review total");
-    expect(
-      await screen.findByText("Team · 3 × $100 = $300/year"),
-    ).toBeVisible();
+    await press("Continue to checkout");
+    expect(d.getByText("Enter a whole number from 1 to 10,000.")).toBeVisible();
     expect(t.checkouts()).toEqual([]);
+    fireEvent.change(count, { target: { value: "3" } });
+    expect(d.getByText("3 creators × $100 = $300 a year")).toBeVisible();
+    expect(d.getByText("$300 billed yearly")).toBeVisible();
     await press("Continue to checkout");
     await waitFor(() =>
       expect(t.checkouts()).toEqual([
@@ -381,7 +388,7 @@ describe("flag on: Checkout is bound to the confirmed offer", () => {
     expect(t.forced()).toBe(1);
     expect(t.checkouts()).toHaveLength(1);
     await press("Review Solo $60/year");
-    expect((await dialog()).getByText("Solo · $60/year")).toBeVisible();
+    expect((await dialog()).getByText("$60 billed yearly")).toBeVisible();
     await press("Continue to checkout");
     await waitFor(() =>
       expect(t.checkouts()[1]).toMatchObject({ quote: "fresh" }),
@@ -523,7 +530,8 @@ describe("no Checkout without a quote", () => {
         ],
       );
       await press(name);
-      expect(await screen.findByText("Current offers")).toBeVisible();
+      expect(await button("Review Solo $50/year")).toBeVisible();
+      await press("Monthly");
       expect(await button("Review Solo $5/month")).toBeVisible();
       expect(posts).toHaveLength(1);
       cleanup();

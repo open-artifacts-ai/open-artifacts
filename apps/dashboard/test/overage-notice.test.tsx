@@ -25,7 +25,7 @@ const asMember = (m: Me): Me => ({ ...m, user: { ...m.user, role: "member" } });
 describe("extra-creator charge notice (#2246)", () => {
   it("absent field: no notice", async () => {
     mountHosted("/settings/plan", { billing: TEAM });
-    await screen.findByRole("heading", { name: "Plan and billing" });
+    await screen.findByRole("heading", { name: "Current plan" });
     expect(screen.queryByTestId("overage-notice")).toBeNull();
   });
 

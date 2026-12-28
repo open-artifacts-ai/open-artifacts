@@ -1,9 +1,9 @@
-// Settings > Plan and billing (#953, Design's Screens A, option 1A): one plan
-// card with its status and the two billing buttons, then the plan cards and
-// comparison with a Monthly/Yearly toggle (#2007, PlanCompare.tsx).
-// Owners and admins only, and they reach it even while the plan locks the
-// instance. The card shows only what Me.instance.billing carries: no invoice
-// or card data (that is the Stripe portal).
+// Settings > Plan & Invites (#953, #2007, #5702, #6077):
+// Unified billing status, AI credits, landing-style Plans grid with
+// Monthly/Yearly ("2 months free") toggle, Invites & referrals, and a quiet
+// "Leaving? Here's how." footer (Design of Record JdYjVtvwyDxKe9Ms v2).
+// Self-hosted instances render a clean "Self-hosted workspace" summary card
+// with no hosted billing cards, portal actions, or leaving callout.
 
 import {
   type BillingCheckoutInput,
@@ -14,9 +14,9 @@ import {
   type PlanView,
   R,
 } from "@oa/shared";
-import { Badge, Button } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { AlertCircle } from "lucide-react";
 import { useEffect } from "react";
 import { AiCreditsCard } from "../ai/AiCreditsCard";
 import { ApiClientError, api } from "../api/client";
@@ -26,20 +26,23 @@ import { useReferralsOn } from "../api/referrals";
 import { useFlag } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { refreshMePlan, useMe } from "../auth/useMe";
-import { Notice } from "../layout/Notice";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { AppLink } from "../library/AppLink";
 import { businessContactHref } from "./businessContact";
 import { formatDate, formatShortDate } from "./date";
 import { InvitesSection } from "./Invites";
-import { type Column, PlanCompare } from "./PlanCompare";
+import { type Column, PlanCompare, TIER_CREDITS_LABEL } from "./PlanCompare";
 import { PricedPlan } from "./PricedPlan";
-import { boughtOffer } from "./pricing";
+import { boughtOffer, rateUnverified } from "./pricing";
 import { muted, SettingsCard, STACK } from "./ui";
+import "./plan-invites.css";
 
 /** The public docs page on leaving hosted (#2108). */
 const LEAVE_HOSTED_URL =
   "https://docs.open-artifacts.com/technical-details/hosted";
+const SELF_HOST_DOCS_URL =
+  "https://docs.open-artifacts.com/technical-details/self-hosting-set-up";
 
 type Buy = Pick<BillingCheckoutInput, "tier" | "interval" | "seats">;
 
@@ -101,12 +104,8 @@ export const planStatus = (
   b: PlanView,
 ): { pill: Status; note?: { tone: "warning" | "info"; text: string } } => {
   const solo = b.tier === "solo" || b.tier === "free";
-  // Read-only states: the app-wide banner already says why, so the card
-  // shows only the status.
   if (b.reason === "solo_unpaid")
     return { pill: { label: "Paused", tone: "warn" } };
-  // PlanView carries no end date for a lapsed plan (trialEndsAt and graceUntil
-  // are the trial's and the grace period's), so the note names none.
   if (b.status === "lapsed" && (b.tier === "team" || b.tier === "business"))
     return {
       pill: { label: "Read-only", tone: "bad" },
@@ -132,15 +131,11 @@ export const planStatus = (
         }. After that, this instance becomes read-only.`,
       },
     };
-  // A scheduled cancel (#2138): the plan stays on until then, but it ends.
   if (cancelsInFuture(b) && b.cancelsAt)
     return {
       pill: { label: `Ends ${formatShortDate(b.cancelsAt)}`, tone: "warn" },
       note: { tone: "warning", text: CANCEL_NOTE(b) },
     };
-  // trialEndsAt is the Team trial's only: a Solo row with one is a used
-  // Team trial and shows no note. The Solo month has its own date, and a
-  // date already past (a paid Solo) shows nothing.
   if (b.tier === "trial" && b.trialEndsAt)
     return {
       pill: { label: "Trial", tone: "info" },
@@ -151,11 +146,9 @@ export const planStatus = (
     };
   if (solo && b.soloTrialEndsAt && Date.parse(b.soloTrialEndsAt) > Date.now())
     return {
-      // Not "Trial": that is the Team trial's word.
       pill: { label: "Free month", tone: "info" },
       note: {
         tone: "info",
-        // With a card on file the charge line under it names the first charge.
         text: b.soloCheckedOut
           ? `Your free month ends ${date(b.soloTrialEndsAt)}.`
           : `Your free month ends ${date(b.soloTrialEndsAt)}. Then $5/month or $50/year.`,
@@ -164,21 +157,9 @@ export const planStatus = (
   return { pill: { label: "Active", tone: "ok" } };
 };
 
-const PILL: Record<Status["tone"], string> = {
-  ok: "bg-[var(--oa-success-soft)] text-[var(--oa-success)]",
-  warn: "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]",
-  bad: "bg-[var(--oa-danger-soft)] text-[var(--oa-danger)]",
-  info: "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]",
-};
-
 /** The waits between re-reads while Stripe's webhook is still on its way. */
 export const CHECKOUT_RETRY_MS = [2_500, 4_000, 8_000];
 
-/**
- * The paid plan has reached this instance: nothing left to wait for. A Solo
- * already paying looks settled before its change lands, so when this tab knows
- * what was bought (#5702), that has to be there.
- */
 const checkoutSettled = (b: PlanView | null | undefined): boolean => {
   if (!b || b.status === "lapsed") return false;
   const paid =
@@ -191,11 +172,6 @@ const checkoutSettled = (b: PlanView | null | undefined): boolean => {
   );
 };
 
-/**
- * Back from Stripe Checkout (`?checkout=done`, #5694): the cached plan may
- * still say unpaid, so read it fresh, retry while it hasn't changed, then
- * drop the parameter.
- */
 function useCheckoutReturn(signedIn: boolean): boolean {
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -210,7 +186,6 @@ function useCheckoutReturn(signedIn: boolean): boolean {
       const me = await refreshMePlan(client, abort.signal).catch(() => null);
       if (abort.signal.aborted) return;
       const wait = CHECKOUT_RETRY_MS[tries];
-      // An install with no plan has nothing to wait for.
       const done =
         !!me && (!me.instance.billing || checkoutSettled(me.instance.billing));
       if (!done && wait !== undefined) {
@@ -218,7 +193,6 @@ function useCheckoutReturn(signedIn: boolean): boolean {
         return;
       }
       boughtOffer.clear();
-      // Everything else the plan gates (features, lists) reads again too.
       void client.invalidateQueries({ queryKey: qk.me });
       const params = new URLSearchParams(window.location.search);
       params.delete("checkout");
@@ -238,8 +212,102 @@ function useCheckoutReturn(signedIn: boolean): boolean {
   return returning;
 }
 
+/** Quiet secondary footer at the bottom of hosted Settings -> Plan & Invites (#6077). */
+function LeavingFooter({
+  canCancel,
+  busy,
+  onCancel,
+}: {
+  canCancel: boolean;
+  busy: boolean;
+  onCancel: () => void;
+}) {
+  return (
+    <section
+      className="oa-leaving-footer"
+      id="leaving-card"
+      aria-labelledby="leaving-title"
+    >
+      <div>
+        <h3 className="oa-leaving-title" id="leaving-title">
+          Leaving? Here&apos;s how.
+        </h3>
+        <p className="oa-leaving-desc">
+          Export your artifacts, download your data, or cancel at any time. Your
+          pages remain readable if you cancel.
+        </p>
+      </div>
+      <div className="oa-leaving-links">
+        <a
+          className="oa-leaving-link"
+          href={LEAVE_HOSTED_URL}
+          target="_blank"
+          rel="noopener"
+        >
+          Leaving guide ↗<span className="sr-only"> (opens in new tab)</span>
+        </a>
+        {canCancel && (
+          <button
+            type="button"
+            className="oa-leaving-link-subtle"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancel plan
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Self-hosted view: clean summary card with zero hosted billing controls (#6077). */
+function SelfHostedPlan() {
+  return (
+    <div className={STACK} data-testid="selfhosted-plan-view">
+      <SettingsCard
+        id="sh-title"
+        title="Self-hosted workspace"
+        subtitle="Open source edition running on your own infrastructure"
+        action={
+          <span className="oa-plan-badge" data-tone="ok">
+            Open source, MIT
+          </span>
+        }
+      >
+        <p className="oa-sh-note">
+          This install has no hosted subscription, no credit packs, and no
+          payment method to manage. All core workspace features, shared folders,
+          company login, and audit logs are included.
+        </p>
+        <dl className="oa-plan-dl">
+          <dt>Plan</dt>
+          <dd>Self-hosted (Free)</dd>
+          <dt>AI credits</dt>
+          <dd>Connect your own model provider key in Integrations</dd>
+          <dt>Invites</dt>
+          <dd>Invite teammates directly from Members with no seat limits</dd>
+        </dl>
+        <div className="oa-plan-actions">
+          <a
+            className="oa-plan-btn"
+            href={SELF_HOST_DOCS_URL}
+            target="_blank"
+            rel="noopener"
+          >
+            Self-hosting docs ↗
+            <span className="sr-only"> (opens in new tab)</span>
+          </a>
+          <AppLink className="oa-plan-btn" href="/settings/integrations">
+            Manage integrations
+          </AppLink>
+        </div>
+      </SettingsCard>
+    </div>
+  );
+}
+
 export function Plan() {
-  // cloud#862 Slice 3: the owner's invites live on this page too.
   const invites = useReferralsOn();
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const priced = useFlag(GRANDFATHERED_PRICING_FLAG);
@@ -248,7 +316,7 @@ export function Plan() {
   const redirect = useRedirect();
   const client = useQueryClient();
   const returning = useCheckoutReturn(state.status === "authed");
-  // Checkout and the portal answer a Stripe-hosted URL; we only open it.
+
   const go = useMutation({
     mutationFn: (to: Buy | "portal") =>
       to === "portal"
@@ -256,8 +324,6 @@ export function Plan() {
         : api.send("POST", R.billingCheckout, to, BillingUrlSchema),
     onSuccess: ({ url }) => redirect(url),
     onError: (e: unknown) => {
-      // Billing already has the subscription, or the offers page replaced this
-      // one under it (#5702): show the plan as it is now.
       if (
         e instanceof ApiClientError &&
         (e.code === "subscription_exists" || e.code === "quote_mismatch")
@@ -269,48 +335,34 @@ export function Plan() {
       });
     },
   });
+
   const me = state.status === "authed" ? state.me : null;
   const billing = me?.instance.billing;
   if (!billing) {
-    // A hosted install with no billing answer has no way to pay yet (#2326).
-    // Self-hosted installs have no plan; there is nothing to show.
     const hosted = state.status === "authed" && state.me.instance.hosted;
+    if (!hosted) return <SelfHostedPlan />;
     return (
       <div className={STACK}>
         {hostedAiOn && <AiCreditsCard />}
-        {invites && hosted && <InvitesSection noBilling />}
+        {invites && <InvitesSection noBilling />}
         <p className={muted}>
-          {hosted
-            ? "Paid plans open soon. We'll email you before anything changes."
-            : "This install has no plan to manage."}
+          Paid plans open soon. We&apos;ll email you before anything changes.
         </p>
       </div>
     );
   }
+
   const { pill, note } = planStatus(billing);
   const column = COLUMN[billing.tier];
   const solo = column === "solo";
   const ended = billing.readOnly && billing.reason === "trial_ended";
   const paid = billing.tier === "team" || billing.tier === "business";
-  // A lapsed paid plan restarts through Checkout: the portal can't revive a
-  // canceled subscription.
   const lapsedPaid = paid && billing.status === "lapsed";
   const busy = go.isPending;
-  // The portal needs a Stripe customer. A provisioned or comped plan has
-  // none (hasCustomer false): no Manage billing, since billing would refuse.
-  // Absent means billing's answer predates the field: keep the button.
-  // A Solo with no Stripe customer (its free month ended unpaid) has no portal
-  // to go to: it pays through the Pay buttons below (#2137).
   const soloNoCustomer = solo && billing.hasCustomer === false;
   const portal =
     (paid && !lapsedPaid) || (billing.status === "past_due" && !soloNoCustomer);
-  // Only a Team or Business plan can be set up by Open Artifacts; a Solo with
-  // no customer simply hasn't paid yet (#2137).
   const operatorPlan = portal && !solo && billing.hasCustomer === false;
-  // A paying Solo (a Stripe customer, active or past_due, past its free month)
-  // manages its plan in the portal and sees no Pay buttons. During the free
-  // month the Pay buttons stay: they are the way to start paying or pick yearly,
-  // unless billing says a card is already on file (soloCheckedOut).
   const cancelling = cancelsInFuture(billing);
   const soloTrialing =
     !!billing.soloTrialEndsAt &&
@@ -319,13 +371,7 @@ export function Plan() {
     billing.tier === "solo" &&
     billing.hasCustomer === true &&
     (billing.status === "active" || billing.status === "past_due") &&
-    // Still in the free days, but a Checkout already put a card on file (#2138):
-    // a second Pay would only replace that subscription.
     (!soloTrialing || billing.soloCheckedOut === true || cancelling);
-  // The price a paying plan pays and when it renews (#2135): a paid tier, or a
-  // Solo with a card on file. A no-card Solo trial cancels at its end with no
-  // charge, so it never shows a renewal. Billing sends renewsAt null while a
-  // cancel is scheduled, which leaves the plain price.
   const pays =
     paid ||
     (billing.tier === "solo" && (billing.soloCheckedOut === true || soloPaid));
@@ -336,23 +382,26 @@ export function Plan() {
     billing.renewsAt &&
     (tierKey === "solo" || tierKey === "team" || tierKey === "business")
       ? billing.tier === "solo" && soloTrialing
-        ? // A free month with a card on file: "First charge on" gives the date.
-          PRICE_BY_INTERVAL[tierKey][billing.interval]
+        ? PRICE_BY_INTERVAL[tierKey][billing.interval]
         : `${PRICE_BY_INTERVAL[tierKey][billing.interval]}, renews ${date(billing.renewsAt)}`
       : PRICE[billing.tier];
+
+  const canCancelInFooter =
+    !operatorPlan &&
+    !cancelling &&
+    !lapsedPaid &&
+    !billing.readOnly &&
+    !(priced && rateUnverified(billing)) &&
+    (portal || soloPaid);
+
   const leave = (
-    <p className={muted}>
-      <a
-        className="text-[var(--oa-accent-fg)] underline underline-offset-2"
-        href={LEAVE_HOSTED_URL}
-        target="_blank"
-        rel="noopener"
-      >
-        Leaving? Here&apos;s how.
-        <span className="sr-only"> (opens in new tab)</span>
-      </a>
-    </p>
+    <LeavingFooter
+      canCancel={canCancelInFooter}
+      busy={busy}
+      onCancel={() => go.mutate("portal")}
+    />
   );
+
   // #5702: verified rates, current offers and quote-bound Checkout.
   if (priced && me)
     return (
@@ -361,7 +410,7 @@ export function Plan() {
         billing={billing}
         name={ended ? "Trial ended" : NAME[billing.tier]}
         column={column}
-        status={{ label: pill.label, className: PILL[pill.tone], note }}
+        status={{ label: pill.label, tone: pill.tone, note }}
         operatorPlan={operatorPlan}
         returning={returning}
         busy={busy}
@@ -371,120 +420,147 @@ export function Plan() {
         leave={leave}
       />
     );
+
   return (
     <div className={STACK}>
-      <SettingsCard id="plan-card" title="Plan and billing">
-        <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
-          <b className="text-[length:var(--oa-text-lg)]">
+      <SettingsCard
+        id="plan-card"
+        title="Current plan"
+        subtitle="Subscription status and billing details"
+      >
+        <div className="oa-plan-top">
+          <span className="oa-plan-name">
             {ended ? "Trial ended" : NAME[billing.tier]}
-          </b>
-          <Badge variant="outline" className={PILL[pill.tone]}>
+          </span>
+          <span className="oa-plan-badge" data-tone={pill.tone}>
             {pill.label}
-          </Badge>
+          </span>
         </div>
-        {note && <Notice tone={note.tone}>{note.text}</Notice>}
-        <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-[var(--oa-space-4)] gap-y-[var(--oa-space-1)]">
-          {!solo && billing.creatorsThisMonth !== undefined && (
-            <>
-              <dt className={muted}>Creators this month</dt>
-              <dd className="m-0">{billing.creatorsThisMonth}</dd>
-            </>
-          )}
+        {note && (
+          <div
+            className="oa-plan-notice"
+            data-tone={billing.readOnly ? "danger" : note.tone}
+          >
+            <AlertCircle size={15} aria-hidden="true" />
+            <span>{note.text}</span>
+          </div>
+        )}
+        <dl className="oa-plan-dl">
           {!ended && !operatorPlan && (
             <>
-              <dt className={muted}>Price</dt>
-              <dd className="m-0">{priceText}</dd>
+              <dt>Price</dt>
+              <dd>{priceText}</dd>
+            </>
+          )}
+          {!ended && (
+            <>
+              <dt>AI credits</dt>
+              <dd>{TIER_CREDITS_LABEL[column]}</dd>
+            </>
+          )}
+          {!solo && billing.creatorsThisMonth !== undefined && (
+            <>
+              <dt>Creators this month</dt>
+              <dd>{billing.creatorsThisMonth}</dd>
             </>
           )}
         </dl>
-        <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
+        <div className="oa-plan-actions">
           {operatorPlan ? (
-            <span className={muted}>
+            <span className="oa-plan-muted">
               Open Artifacts set up this plan for you, so there&apos;s nothing
               to pay or manage here.
             </span>
           ) : portal ? (
-            <Button
-              size="sm"
+            <button
+              type="button"
+              className="oa-plan-btn oa-plan-btn-primary"
+              data-variant="default"
               disabled={busy}
               onClick={() => go.mutate("portal")}
             >
               Manage billing
-            </Button>
+            </button>
           ) : lapsedPaid ? (
             (["team", "business"] as const).map((t) =>
               t === "business" ? (
-                // #2404: Business has no checkout; it is by contact only.
-                <Button key={t} size="sm" variant="outline" asChild>
-                  <a href={businessContactHref(me)}>Contact us</a>
-                </Button>
-              ) : (
-                <Button
+                <a
                   key={t}
-                  size="sm"
-                  variant={t === billing.tier ? "default" : "outline"}
+                  className="oa-plan-btn"
+                  data-variant="outline"
+                  href={businessContactHref(me)}
+                >
+                  Contact us
+                </a>
+              ) : (
+                <button
+                  key={t}
+                  type="button"
+                  className={`oa-plan-btn${t === billing.tier ? " oa-plan-btn-primary" : ""}`}
+                  data-variant={t === billing.tier ? "default" : "outline"}
                   disabled={busy}
                   onClick={() => go.mutate({ tier: t })}
                 >
                   {t === billing.tier
                     ? `Restart ${NAME[t]}`
                     : `Switch to ${NAME[t]}`}
-                </Button>
+                </button>
               ),
             )
           ) : (
             <>
               {column === "solo" && soloPaid && (
-                <Button
-                  size="sm"
+                <button
+                  type="button"
+                  className="oa-plan-btn oa-plan-btn-primary"
+                  data-variant="default"
                   disabled={busy}
                   onClick={() => go.mutate("portal")}
                 >
                   Manage billing
-                </Button>
+                </button>
               )}
               {column === "solo" && soloPaid && soloTrialing && !cancelling && (
-                <span className={muted}>
+                <span className="oa-plan-muted">
                   First charge on {date(billing.soloTrialEndsAt as string)}.
                 </span>
               )}
               {column === "solo" && !soloPaid && (
                 <>
-                  <Button
-                    size="sm"
+                  <button
+                    type="button"
+                    className="oa-plan-btn oa-plan-btn-primary"
+                    data-variant="default"
                     disabled={busy}
                     onClick={() =>
                       go.mutate({ tier: "solo", interval: "month" })
                     }
                   >
                     Pay $5/month
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
+                  </button>
+                  <button
+                    type="button"
+                    className="oa-plan-btn"
+                    data-variant="outline"
                     disabled={busy}
                     onClick={() =>
                       go.mutate({ tier: "solo", interval: "year" })
                     }
                   >
                     Pay $50/year
-                  </Button>
+                  </button>
                 </>
               )}
             </>
           )}
           {paid && !lapsedPaid && !operatorPlan && (
-            <span className={muted}>
-              Invoices and card are in the billing portal.
+            <span className="oa-plan-muted">
+              Invoices and payment method are in the billing portal.
             </span>
           )}
         </div>
-        {leave}
       </SettingsCard>
-      {/* #5213: AI credits meter, plan allowances, top-ups, auto-reload, and usage ledger. */}
       {hostedAiOn && <AiCreditsCard />}
-      {/* Design, 2026-12-12: under the plan card, above the comparison. */}
-      {invites && <InvitesSection noBilling={false} />}
       <PlanCompare
         contactHref={businessContactHref(me)}
         column={column}
@@ -494,11 +570,9 @@ export function Plan() {
         upgrade={
           operatorPlan || lapsedPaid
             ? undefined
-            : // A paid plan changes in the billing portal, never a second checkout.
-              portal
+            : portal
               ? () => go.mutate("portal")
-              : // Seats come only from the yearly step; the schema needs them with year.
-                (tier, seats) =>
+              : (tier, seats) =>
                   go.mutate(
                     seats === undefined
                       ? { tier }
@@ -511,6 +585,8 @@ export function Plan() {
             : Math.max(1, billing.creatorsThisMonth ?? 1)
         }
       />
+      {invites && <InvitesSection noBilling={false} />}
+      {leave}
     </div>
   );
 }

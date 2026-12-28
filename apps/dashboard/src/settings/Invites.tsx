@@ -261,7 +261,7 @@ export function InvitesSection({ noBilling }: { noBilling: boolean }) {
   const head = (banked: number | null) => (
     <div className="oa-ref-head" id={INVITES_ANCHOR}>
       <div>
-        <h2>Plan &amp; Invites</h2>
+        <h2>Invites &amp; referrals</h2>
         {noBilling && <p>Beta workspace · Payments are not open yet</p>}
       </div>
       {banked !== null && (
@@ -273,7 +273,11 @@ export function InvitesSection({ noBilling }: { noBilling: boolean }) {
   );
   if (q.isPending)
     return (
-      <section aria-labelledby="oa-ref-title" aria-busy="true">
+      <section
+        className="oa-ref-section"
+        aria-labelledby="oa-ref-title"
+        aria-busy="true"
+      >
         {head(null)}
         <div className="oa-ref-hero">
           <div className="oa-ref-hero-title" id="oa-ref-title">
@@ -285,7 +289,7 @@ export function InvitesSection({ noBilling }: { noBilling: boolean }) {
     );
   if (q.isError || !q.data)
     return (
-      <section aria-labelledby="oa-ref-title">
+      <section className="oa-ref-section" aria-labelledby="oa-ref-title">
         {head(null)}
         <div className="oa-ref-hero">
           <div className="oa-ref-hero-title" id="oa-ref-title">
@@ -313,7 +317,7 @@ export function InvitesSection({ noBilling }: { noBilling: boolean }) {
   const { banked } = referralTally(view);
   const shown = view.invites;
   return (
-    <section aria-labelledby="oa-ref-title">
+    <section className="oa-ref-section" aria-labelledby="oa-ref-title">
       {head(banked)}
       <div className="oa-ref-hero">
         <div>
@@ -381,7 +385,7 @@ export function InvitesSection({ noBilling }: { noBilling: boolean }) {
 
       <div className="oa-ref-label">
         Earned free months
-        <span>Applied one at a time before any Stripe charge</span>
+        <span>Applied one at a time before any bill</span>
       </div>
       <ul className="oa-ref-list" aria-label="Earned free months">
         {view.credits.length === 0 ? (

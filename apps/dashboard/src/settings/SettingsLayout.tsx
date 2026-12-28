@@ -1,7 +1,7 @@
 import { HOSTED_AI_FLAG, type Role, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { FlaskConical } from "lucide-react";
-import { type ReactNode, useContext, useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
 import { useReferralsOn } from "../api/referrals";
@@ -17,7 +17,6 @@ import { AppLink } from "../library/AppLink";
 import { useNoAgentsPage } from "./AgentSetupCard";
 import { DesktopSlot } from "./DesktopSlot";
 import { useDeparted } from "./departed";
-import { ReturnToWorkspace } from "./SettingsReturn";
 import { MEASURE } from "./ui";
 import "./experimental.css";
 
@@ -175,7 +174,6 @@ export function SettingsLayout({
     role === "owner" || role === "admin",
   ).isSuccess;
   const { bridge } = useDesktopWorkspace();
-  const back = useContext(ReturnToWorkspace);
   const visible = TABS.filter(
     (t) =>
       role &&
@@ -215,9 +213,6 @@ export function SettingsLayout({
         <h1 className="text-[length:var(--oa-text-xl)] font-semibold">
           Settings
         </h1>
-        <button type="button" className="settings-return" onClick={back}>
-          ← Workspace
-        </button>
       </div>
       <nav
         aria-label="Settings groups"

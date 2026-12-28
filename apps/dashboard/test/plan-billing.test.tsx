@@ -188,7 +188,7 @@ it("Plan and billing: a Solo trial shows its end and the two upgrades", async ()
   });
   mountHosted("/settings/plan", { billing: TRIAL });
   expect(
-    await screen.findByRole("heading", { name: "Plan and billing" }),
+    await screen.findByRole("heading", { name: "Current plan" }),
   ).toBeVisible();
   expect(screen.getAllByText("Solo").length).toBeGreaterThan(0);
   expect(screen.getByText("Free month")).toBeVisible();
@@ -216,8 +216,11 @@ it("Plan and billing: a Solo trial shows its end and the two upgrades", async ()
 
 it("Plan and billing: links to how to leave hosted, in a new tab (#2108)", async () => {
   mountHosted("/settings/plan", { billing: TRIAL });
-  const link = await screen.findByRole("link", {
-    name: /Leaving\? Here's how/,
+  expect(
+    await screen.findByRole("heading", { name: /Leaving\? Here's how/ }),
+  ).toBeVisible();
+  const link = screen.getByRole("link", {
+    name: /Leaving guide/,
   });
   expect(link).toHaveAttribute(
     "href",
@@ -291,7 +294,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     mountHosted("/settings/plan", { billing: PAID });
     const b = await screen.findByRole("button", { name: "Manage billing" });
     expect(b).toBeVisible();
-    expect(b.className).toContain("bg-primary");
+    expect(b.className).toContain("oa-plan-btn-primary");
     expect(pay()).toBeNull();
     expect(screen.queryByRole("button", { name: "Pay $50/year" })).toBeNull();
     expect(screen.queryByText(/set up this plan for you/)).toBeNull();
@@ -676,7 +679,7 @@ it("owners and admins reach Plan and billing while the instance is locked at the
     lockedAdmin,
   );
   expect(
-    await screen.findByRole("heading", { name: "Plan and billing" }),
+    await screen.findByRole("heading", { name: "Current plan" }),
   ).toBeVisible();
   // The tab is in the settings nav and the buttons are live, not locked.
   expect(screen.getByRole("button", { name: "Upgrade to Team" })).toBeEnabled();
@@ -738,7 +741,7 @@ it("Plan and billing: the footer scopes per-creator billing to Team and Business
   mountHosted("/settings/plan", { billing: TRIAL });
   expect(
     await screen.findByText(
-      "Team and Business bill per creator: people who publish or edit live data in a month. Viewers are free.",
+      "Solo is per account; Team and Business are per creator. A creator is someone who publishes or edits; viewers and commenters are free.",
     ),
   ).toBeVisible();
 });
@@ -852,6 +855,11 @@ describe("the comparison table's scroll fade", () => {
   it("shows while the table overflows, hides at the scroll end, is inert", async () => {
     fit(600, 300);
     mountHosted("/settings/plan", { billing: TRIAL });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Show full feature comparison/,
+      }),
+    );
     const fade = await screen.findByTestId("table-fade");
     expect(fade.className).toContain("pointer-events-none");
     expect(fade.getAttribute("aria-hidden")).toBe("true");
@@ -868,6 +876,11 @@ describe("the comparison table's scroll fade", () => {
   it("is absent when the table doesn't overflow", async () => {
     fit(300, 300);
     mountHosted("/settings/plan", { billing: TRIAL });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Show full feature comparison/,
+      }),
+    );
     await screen.findByRole("button", { name: "Pay $5/month" });
     expect(screen.queryByTestId("table-fade")).toBeNull();
   });
@@ -876,6 +889,11 @@ describe("the comparison table's scroll fade", () => {
     fit(300, 300);
     observers.length = 0;
     mountHosted("/settings/plan", { billing: TRIAL });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Show full feature comparison/,
+      }),
+    );
     await screen.findByRole("button", { name: "Pay $5/month" });
     expect(screen.queryByTestId("table-fade")).toBeNull();
     fit(600, 300);
@@ -889,6 +907,11 @@ describe("the comparison table's scroll fade", () => {
     fit(600, 300);
     observers.length = 0;
     mountHosted("/settings/plan", { billing: TRIAL });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Show full feature comparison/,
+      }),
+    );
     await screen.findByTestId("table-fade");
     const seen = observers.flatMap((o) =>
       o.observe.mock.calls.map((c) => c[0]),
@@ -904,6 +927,11 @@ describe("the comparison table's scroll fade", () => {
     observers.length = 0;
     const remove = vi.spyOn(HTMLElement.prototype, "removeEventListener");
     mountHosted("/settings/plan", { billing: TRIAL });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Show full feature comparison/,
+      }),
+    );
     await screen.findByTestId("table-fade");
     cleanup();
     expect(observers.some((o) => o.disconnect.mock.calls.length > 0)).toBe(
@@ -993,12 +1021,11 @@ describe("plan cards and comparison (#2007)", () => {
   const card = (c: string) => screen.getByTestId(`plan-card-${c}`);
   it("opens on yearly; only Solo has a yearly price until Billing makes Team and Business ones", async () => {
     mountHosted("/settings/plan", { billing: TEAM });
-    const year = await screen.findByRole("button", { name: "Yearly" });
+    const year = await screen.findByRole("button", { name: /^Yearly/ });
     expect(year).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("2 months free on Solo")).toBeVisible();
     expect(card("solo")).toHaveTextContent("$4.16 a month");
     expect(card("solo")).toHaveTextContent("$50 billed yearly");
-    expect(card("solo")).toHaveTextContent("2 months free");
     // No price checkout can't charge: Team and Business stay monthly.
     expect(card("team")).toHaveTextContent("$10 per creator a month");
     expect(card("business")).toHaveTextContent("$25 per creator a month");
@@ -1038,7 +1065,7 @@ describe("plan cards and comparison (#2007)", () => {
     const posts = calls("POST");
     mountHosted("/settings/plan", { billing: TRIAL });
     await screen.findByTestId("plan-card-team");
-    expect(screen.getByRole("button", { name: "Yearly" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: /^Yearly/ })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -1075,6 +1102,11 @@ describe("plan cards and comparison (#2007)", () => {
 
   it("groups the table and tints Team; the current plan's column is named for screen readers", async () => {
     mountHosted("/settings/plan", { billing: TEAM });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Show full feature comparison/,
+      }),
+    );
     const table = await screen.findByRole("table");
     for (const g of ["Work with agents", "People", "Admin and security"])
       expect(
@@ -1083,7 +1115,7 @@ describe("plan cards and comparison (#2007)", () => {
     const head = within(table).getByRole("columnheader", {
       name: /^Team\s*\(your plan\)$/,
     });
-    expect(head.className).toContain("bg-[var(--oa-accent-soft)]");
+    expect(head.className).toContain("col-pop");
     expect(within(table).getAllByText("Included").length).toBeGreaterThan(0);
     // #2853, #2458: no plan advertises outside-sharing controls; Audit log is
     // live (30 days on Team, 400 days on Business) while Custom domain stays coming.
@@ -1099,11 +1131,11 @@ describe("plan cards and comparison (#2007)", () => {
     expect(auditRow).not.toBeNull();
     const auditCells = within(auditRow as HTMLElement).getAllByRole("cell");
     expect(auditCells.map((c) => c.textContent?.trim())).toEqual([
-      "—Not included",
+      "–Not included",
       "30 days",
       "400 days",
     ]);
-    expect(within(table).getByText("Custom domain (coming)")).toBeVisible();
+    expect(within(table).getByText("Custom domain")).toBeVisible();
   });
 
   it("an operator-set plan shows the cards with no buttons", async () => {
@@ -1356,10 +1388,13 @@ describe("hosted install with no billing answer", () => {
     ).toBeVisible();
   });
 
-  it("self-hosted keeps its own line", async () => {
+  it("self-hosted keeps its own clean summary card", async () => {
     mountHosted("/settings/plan", { selfHosted: true });
     expect(
-      await screen.findByText("This install has no plan to manage."),
+      await screen.findByRole("heading", { name: "Self-hosted workspace" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/This install has no hosted subscription/),
     ).toBeVisible();
     expect(screen.queryByText(LINE)).toBeNull();
   });
