@@ -309,7 +309,7 @@ describe("pure-Node git-info (#6057)", () => {
     expect(spawnedCmds).toEqual([]);
   });
 
-  it("supports global config url.<base>.insteadOf parity and repo origin precedence over global origin", async () => {
+  it("supports global insteadOf parity, ignores global-only origin, isolates budgets, and matches first-match tie-break", async () => {
     const runRealGit = await makeRealGitRunner();
     const base = scratch();
     const globalCfg = join(base, "global.gitconfig");
@@ -336,8 +336,11 @@ describe("pure-Node git-info (#6057)", () => {
     );
     expect(spawnedCmds).toEqual([]);
 
-    // Repo [remote "origin"] takes precedence over a global [remote "origin"]
-    // while still applying global insteadOf.
+    // Fresh repo with NO local origin must return null even when global config
+    // defines `[remote "origin"]` (matching `git remote get-url origin`).
+    const noOriginRepo = join(base, "no-origin");
+    mkdirSync(noOriginRepo);
+    runRealGit(noOriginRepo, ["init", "-q"]);
     writeFileSync(
       globalCfg,
       [
@@ -348,10 +351,58 @@ describe("pure-Node git-info (#6057)", () => {
       ].join("\n"),
     );
     spawnedCmds.length = 0;
+    expect(gitRemote(noOriginRepo)).toBeNull();
     expect(gitRemote(repo)).toBe(
       "https://enterprise.example.com/team/service.git",
     );
     expect(spawnedCmds).toEqual([]);
+
+    // Huge 50k-entry global config must NEVER crowd out the repo's own origin URL.
+    const hugeGlobal = join(base, "huge-global.gitconfig");
+    const gLines = ["[x]"];
+    for (let i = 0; i < 55_000; i += 1) gLines.push("a");
+    writeFileSync(hugeGlobal, `${gLines.join("\n")}\n`);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", hugeGlobal);
+    spawnedCmds.length = 0;
+    expect(gitRemote(repo)).toBe("corp:team/service.git");
+    expect(spawnedCmds).toEqual([]);
+
+    // Equal-length `url.<base>.insteadOf` tie-break: XDG (`$XDG_CONFIG_HOME/git/config`)
+    // wins over `~/.gitconfig` (first match wins, matching real Git).
+    if (process.platform !== "win32") {
+      const fakeHome = join(base, "home");
+      const fakeXdg = join(base, "xdg");
+      mkdirSync(join(fakeXdg, "git"), { recursive: true });
+      mkdirSync(fakeHome, { recursive: true });
+      writeFileSync(
+        join(fakeXdg, "git", "config"),
+        '[url "https://xdg.example.com/"]\n\tinsteadOf = corp:\n',
+      );
+      writeFileSync(
+        join(fakeHome, ".gitconfig"),
+        '[url "https://home.example.com/"]\n\tinsteadOf = corp:\n',
+      );
+      const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+      const prevHome = process.env.HOME;
+      const prevXdg = process.env.XDG_CONFIG_HOME;
+      try {
+        delete process.env.GIT_CONFIG_GLOBAL;
+        process.env.HOME = fakeHome;
+        process.env.XDG_CONFIG_HOME = fakeXdg;
+        const expectedXdg = runRealGit(repo, ["remote", "get-url", "origin"]);
+        spawnedCmds.length = 0;
+        expect(expectedXdg).toBe("https://xdg.example.com/team/service.git");
+        expect(gitRemote(repo)).toBe(expectedXdg);
+        expect(spawnedCmds).toEqual([]);
+      } finally {
+        if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+        if (prevHome === undefined) delete process.env.HOME;
+        else process.env.HOME = prevHome;
+        if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+        else process.env.XDG_CONFIG_HOME = prevXdg;
+      }
+    }
 
     // Empty GIT_CONFIG_GLOBAL disables global config.
     vi.stubEnv("GIT_CONFIG_GLOBAL", "");
@@ -580,6 +631,25 @@ describe("pure-Node git-info (#6057)", () => {
     spawnedCmds.length = 0;
     expect(gitRemote(spamRepo)).toBe("https://github.com/acme/ok.git");
     expect(spawnedCmds).toEqual([]);
+
+    // Memoization & cap on repeated includeIf paths in a 140-deep repo:
+    // 36,000 `path=x` lines under one `[includeIf "gitdir:..."]` must finish rapidly.
+    if (process.platform !== "win32") {
+      const deepRepo = join(base, ...Array.from({ length: 140 }, () => "a"));
+      mkdirSync(deepRepo, { recursive: true });
+      const deepLines = [
+        '[remote "origin"]',
+        "\turl = https://github.com/acme/deep-fast.git",
+        `[includeIf "gitdir:${"*/".repeat(120)}nonmatching"]`,
+      ];
+      for (let i = 0; i < 36_000; i += 1) deepLines.push("path=x");
+      initPureRepo(deepRepo, `${deepLines.join("\n")}\n`);
+      spawnedCmds.length = 0;
+      const tDeep = performance.now();
+      expect(gitRemote(deepRepo)).toBe("https://github.com/acme/deep-fast.git");
+      expect(performance.now() - tDeep).toBeLessThan(500);
+      expect(spawnedCmds).toEqual([]);
+    }
   });
 
   it("follows symlinked directories cleanly", () => {

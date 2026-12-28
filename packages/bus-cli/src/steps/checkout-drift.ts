@@ -7,7 +7,7 @@ import { findOnPath } from "../which.ts";
 export const CHECKOUT_DRIFT_TIMEOUT_MS = 2_000;
 
 /** Apple's `/usr/bin/git` is an `xcrun` stub that prompts to install CLT when none is present (#6057). */
-const MACOS_CLT_GIT_STUB = "/usr/bin/git";
+const MACOS_CLT_GIT_STUBS = new Set(["/usr/bin/git", "/private/usr/bin/git"]);
 const MACOS_DEV_GIT_CANDIDATES = [
   "/var/db/xcode_select_link/usr/bin/git",
   "/Library/Developer/CommandLineTools/usr/bin/git",
@@ -29,19 +29,16 @@ export type UsableGitOpts = {
   realpath?: (p: string) => string;
 };
 
-function canonicalizePath(p: string, realpath: (p: string) => string): string {
+/** Canonicalizes `p` via `realpath`; fails closed (`null`) on any error. */
+function canonicalizeStrict(
+  p: string,
+  realpath: (p: string) => string,
+): string | null {
   try {
     return realpath(p);
   } catch {
-    return resolve(p);
+    return null;
   }
-}
-
-function isMacOsCltStub(p: string, realpath: (p: string) => string): boolean {
-  return (
-    resolve(p) === MACOS_CLT_GIT_STUB ||
-    canonicalizePath(p, realpath) === MACOS_CLT_GIT_STUB
-  );
 }
 
 function resolveRealNonStubGit(
@@ -50,23 +47,25 @@ function resolveRealNonStubGit(
   realpath: (p: string) => string,
 ): string | null {
   if (!exists(candidate)) return null;
-  if (isMacOsCltStub(candidate, realpath)) return null;
-  return canonicalizePath(candidate, realpath);
+  if (MACOS_CLT_GIT_STUBS.has(resolve(candidate))) return null;
+  const canonical = canonicalizeStrict(candidate, realpath);
+  if (canonical === null || MACOS_CLT_GIT_STUBS.has(canonical)) return null;
+  return canonical;
 }
 
 /**
- * Resolves `git` once to a verified absolute binary path that will not trigger
+ * Resolves `git` once to a verified canonical binary path that will not trigger
  * the macOS Xcode Command Line Tools install popup (#6057), or returns `null`
  * if no usable `git` binary is available. Pure filesystem check — never spawns
- * any binary.
+ * any binary and fails closed if `realpath` errors.
  *
  * On macOS:
- * - Rejects both `/usr/bin/git` and any symlink whose canonical realpath is
- *   `/usr/bin/git`, unless a real developer directory provides a non-stub
- *   `usr/bin/git` (in which case that real binary path is returned directly).
+ * - Canonicalizes each candidate once via `realpath` (failing closed on error).
+ * - Rejects both `/usr/bin/git` (and `/private/usr/bin/git`) and any symlink
+ *   resolving to it, unless a real developer directory provides a non-stub
+ *   `usr/bin/git` (in which case that single canonical binary path is returned).
  * - If `DEVELOPER_DIR` is explicitly set (non-empty), only `$DEVELOPER_DIR/usr/bin/git`
- *   is checked (matching `xcrun` precedence; e.g. `DEVELOPER_DIR=/` is rejected
- *   because `/usr/bin/git` is the stub).
+ *   is checked (matching `xcrun` precedence; e.g. `DEVELOPER_DIR=/` is rejected).
  * - Otherwise checks `/var/db/xcode_select_link`, CommandLineTools, and Xcode.app.
  */
 export function resolveUsableGit(opts: UsableGitOpts = {}): string | null {
@@ -84,8 +83,11 @@ export function resolveUsableGit(opts: UsableGitOpts = {}): string | null {
   }
 
   if (!resolved) return null;
-  if (!isMacOsCltStub(resolved, realpath)) {
-    return canonicalizePath(resolved, realpath);
+  const lexicalIsStub = MACOS_CLT_GIT_STUBS.has(resolve(resolved));
+  const canonical = canonicalizeStrict(resolved, realpath);
+  if (canonical === null) return null;
+  if (!lexicalIsStub && !MACOS_CLT_GIT_STUBS.has(canonical)) {
+    return canonical;
   }
 
   const devDir = env.DEVELOPER_DIR?.trim();

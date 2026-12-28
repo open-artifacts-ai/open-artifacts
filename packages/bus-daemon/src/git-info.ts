@@ -24,6 +24,8 @@ const MAX_TOTAL_ENTRIES = 50_000;
 const MAX_INCLUDE_DEPTH = 10;
 /** Maximum total include probes (counting both successful and missing/failed paths). */
 const MAX_INCLUDE_ATTEMPTS = 64;
+/** Maximum unique `[includeIf "gitdir:..."]` condition evaluations per config scope. */
+const MAX_INCLUDE_IF_EVALS = 256;
 /** Maximum glob pattern length for `[includeIf "gitdir:..."]`. */
 const MAX_PATTERN_LENGTH = 512;
 
@@ -49,7 +51,19 @@ type ConfigBudget = {
   bytesRead: number;
   totalEntries: number;
   includeAttempts: number;
+  includeIfEvals: number;
+  includeIfCache: Map<string, boolean>;
 };
+
+function createBudget(): ConfigBudget {
+  return {
+    bytesRead: 0,
+    totalEntries: 0,
+    includeAttempts: 0,
+    includeIfEvals: 0,
+    includeIfCache: new Map(),
+  };
+}
 
 function statKind(filePath: string): "file" | "dir" | "other" | "none" {
   try {
@@ -502,6 +516,22 @@ function matchesIncludeIf(
   return matchPathSegments(patNorm.split("/"), targetNorm.split("/"));
 }
 
+function shouldIncludeIf(
+  condition: string,
+  gitDir: string,
+  baseDir: string,
+  budget: ConfigBudget,
+): boolean {
+  const cacheKey = `${baseDir}\0${condition}`;
+  const cached = budget.includeIfCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  if (budget.includeIfEvals >= MAX_INCLUDE_IF_EVALS) return false;
+  budget.includeIfEvals += 1;
+  const matched = matchesIncludeIf(condition, gitDir, baseDir);
+  budget.includeIfCache.set(cacheKey, matched);
+  return matched;
+}
+
 function loadConfigFile(
   filePath: string,
   gitDir: string,
@@ -559,7 +589,7 @@ function loadConfigFile(
         entry.subsection !== null &&
         entry.key === "path" &&
         entry.value &&
-        matchesIncludeIf(entry.subsection, gitDir, baseDir)
+        shouldIncludeIf(entry.subsection, gitDir, baseDir, budget)
       ) {
         if (budget.includeAttempts >= MAX_INCLUDE_ATTEMPTS) continue;
         budget.includeAttempts += 1;
@@ -572,45 +602,48 @@ function loadConfigFile(
   }
 }
 
-function loadGlobalConfig(
-  gitDir: string,
-  budget: ConfigBudget,
-  out: GitConfigEntry[],
-): void {
+function loadGlobalConfigEntries(gitDir: string): GitConfigEntry[] {
+  const budget = createBudget();
+  const globalEntries: GitConfigEntry[] = [];
   const globalOverride = process.env.GIT_CONFIG_GLOBAL;
   if (globalOverride !== undefined) {
     if (globalOverride !== "") {
-      loadConfigFile(globalOverride, gitDir, 0, new Set(), budget, out);
+      loadConfigFile(
+        globalOverride,
+        gitDir,
+        0,
+        new Set(),
+        budget,
+        globalEntries,
+      );
     }
-    return;
+    return globalEntries;
   }
   const home = homedir();
   const xdgHome = process.env.XDG_CONFIG_HOME?.trim();
   const xdgConfig = xdgHome
     ? join(xdgHome, "git", "config")
     : join(home, ".config", "git", "config");
-  loadConfigFile(xdgConfig, gitDir, 0, new Set(), budget, out);
-  loadConfigFile(join(home, ".gitconfig"), gitDir, 0, new Set(), budget, out);
+  loadConfigFile(xdgConfig, gitDir, 0, new Set(), budget, globalEntries);
+  loadConfigFile(
+    join(home, ".gitconfig"),
+    gitDir,
+    0,
+    new Set(),
+    budget,
+    globalEntries,
+  );
+  return globalEntries;
 }
 
-function loadEffectiveConfig(
+function loadRepoConfig(
   gitDir: string,
   commonDir: string,
-  includeGlobal = false,
 ): {
-  globalEntries: GitConfigEntry[];
   commonEntries: GitConfigEntry[];
   worktreeEntries: GitConfigEntry[];
 } {
-  const budget: ConfigBudget = {
-    bytesRead: 0,
-    totalEntries: 0,
-    includeAttempts: 0,
-  };
-  const globalEntries: GitConfigEntry[] = [];
-  if (includeGlobal) {
-    loadGlobalConfig(gitDir, budget, globalEntries);
-  }
+  const budget = createBudget();
   const commonEntries: GitConfigEntry[] = [];
   loadConfigFile(
     join(commonDir, "config"),
@@ -643,9 +676,14 @@ function loadEffectiveConfig(
       worktreeEntries,
     );
   }
-  return { globalEntries, commonEntries, worktreeEntries };
+  return { commonEntries, worktreeEntries };
 }
 
+/**
+ * Applies `url.<base>.insteadOf` rewrites in Git's exact precedence order:
+ * strictly longest matching prefix wins, and on equal prefix length the first
+ * match wins (XDG -> `~/.gitconfig` -> repo config -> worktree config).
+ */
 function applyInsteadOf(
   rawUrl: string,
   entryGroups: readonly (readonly GitConfigEntry[])[],
@@ -660,8 +698,7 @@ function applyInsteadOf(
         e.section === "url" &&
         e.subsection !== null &&
         e.key === "insteadof" &&
-        e.value.length > 0 &&
-        e.value.length >= bestPrefix.length &&
+        e.value.length > bestPrefix.length &&
         rawUrl.startsWith(e.value)
       ) {
         bestPrefix = e.value;
@@ -679,11 +716,7 @@ function buildRepoInfo(
   gitDir: string,
   commonDir: string,
 ): GitRepoInfo {
-  const { commonEntries, worktreeEntries } = loadEffectiveConfig(
-    gitDir,
-    commonDir,
-    false,
-  );
+  const { commonEntries, worktreeEntries } = loadRepoConfig(gitDir, commonDir);
   const isLinkedWorktree = gitDir !== commonDir;
   // In a linked worktree, core.worktree / core.bare in commonDir/config apply
   // to the primary checkout, not to the linked worktree.
@@ -801,17 +834,16 @@ function firstRemoteUrl(
 export function gitRemote(dir: string, remoteName = "origin"): string | null {
   const repo = inspectGitRepo(dir);
   if (!repo) return null;
-  const { globalEntries, commonEntries, worktreeEntries } = loadEffectiveConfig(
+  // Parse repo/worktree config first under its own budget; never read
+  // `[remote "<name>"]` from global config (matching `git remote get-url`).
+  const { commonEntries, worktreeEntries } = loadRepoConfig(
     repo.gitDir,
     repo.commonDir,
-    true,
   );
-  // Repo/worktree `[remote "origin"]` takes precedence over global config;
-  // `url.<base>.insteadOf` across global + repo + worktree all participate.
-  const rawUrl =
-    firstRemoteUrl([commonEntries, worktreeEntries], remoteName) ??
-    firstRemoteUrl([globalEntries], remoteName);
+  const rawUrl = firstRemoteUrl([commonEntries, worktreeEntries], remoteName);
   if (rawUrl === null) return null;
+  // Load global config under a separate budget strictly for `url.<base>.insteadOf`.
+  const globalEntries = loadGlobalConfigEntries(repo.gitDir);
   return applyInsteadOf(rawUrl, [
     globalEntries,
     commonEntries,

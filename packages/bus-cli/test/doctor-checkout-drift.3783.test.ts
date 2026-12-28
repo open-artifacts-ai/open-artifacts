@@ -307,7 +307,42 @@ describe("oa-bus doctor checkout-drift check (#3783)", () => {
       });
       expect(driftViaSym).toBeUndefined();
       expect(exec).not.toHaveBeenCalled();
+
+      // Failing realpath on a symlink to /usr/bin/git must fail closed (never
+      // fall back to lexical resolve) and never invoke exec.
+      const throwingRealpath = () => {
+        throw new Error("EACCES");
+      };
+      expect(
+        resolveUsableGit({
+          platform: "darwin",
+          env: { PATH: binDir },
+          findGit: () => symGit,
+          exists: () => true,
+          realpath: throwingRealpath,
+        }),
+      ).toBeNull();
+      const driftFailClosed = await checkCheckoutDrift(repo, exec, {
+        platform: "darwin",
+        env: { PATH: binDir },
+        findGit: () => symGit,
+        exists: () => true,
+        realpath: throwingRealpath,
+      });
+      expect(driftFailClosed).toBeUndefined();
+      expect(exec).not.toHaveBeenCalled();
     }
+
+    // /private/usr/bin/git is also rejected as the Apple stub.
+    expect(
+      resolveUsableGit({
+        platform: "darwin",
+        env: { PATH: "/usr/bin", DEVELOPER_DIR: "/private" },
+        findGit: () => "/usr/bin/git",
+        exists: () => true,
+        realpath: (p) => p,
+      }),
+    ).toBeNull();
 
     // DEVELOPER_DIR=/ resolves to /usr/bin/git (the stub) and must be rejected
     // without falling through to other developer dir candidates.
