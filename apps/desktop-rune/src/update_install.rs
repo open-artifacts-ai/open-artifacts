@@ -189,12 +189,17 @@ pub(crate) fn is_r2_manifest_url(url: &str) -> bool {
 
 impl Transport for ReleaseTransport {
     fn get(&self, req: &HttpRequest) -> Result<HttpResponse, TransportError> {
-        if req.url.starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
-            || (req.url.starts_with(DESKTOP_R2_DOWNLOADS_PREFIX) && !is_r2_manifest_url(&req.url))
+        if is_r2_manifest_url(&req.url) {
+            self.manifest.get(req)
+        } else if req.url.starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
+            || req.url.starts_with(DESKTOP_R2_DOWNLOADS_PREFIX)
         {
             self.asset.get(req)
         } else {
-            self.manifest.get(req)
+            Err(TransportError::RedirectRefused(format!(
+                "refusing update host: {}",
+                redact_url_for_log(&req.url)
+            )))
         }
     }
 }

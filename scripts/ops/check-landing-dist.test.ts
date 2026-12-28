@@ -362,20 +362,56 @@ describe("v10 landing dist checks", () => {
     expect(strict.code).toBe(1);
     expect(strict.out).toContain("no live desktop download links");
 
-    // Broken anchor download button or non-R2 download URL always fails, even without --require-downloads
-    for (const badHref of [
-      "#",
-      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
-      "https://downloads.open-artifacts.com/desktop/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg",
-    ]) {
+    // Broken anchor download button or non-R2 / spoofed / entity-encoded download URL always fails, even without --require-downloads
+    for (const [label, anchor] of [
+      ["hash", '<a class="dl-button" href="#">Download</a>'],
+      [
+        "github-legacy",
+        '<a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg">Download</a>',
+      ],
+      [
+        "mutable-tag",
+        '<a class="dl-button" href="https://downloads.open-artifacts.com/desktop/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg">Download</a>',
+      ],
+      [
+        "data-href-spoof",
+        '<a class="dl-button" data-href="https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-mac-arm64.dmg" href="https://downloads.open-artifacts.com.example.org/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-mac-arm64.dmg">Download</a>',
+      ],
+      [
+        "entity-quest-query",
+        '<a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-win-x64-setup.exe&quest;x=1">Download</a>',
+      ],
+      [
+        "hex-entity-query",
+        '<a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-0.648.0-win-x64-setup.exe&#x3f;x=1">Download</a>',
+      ],
+      [
+        "single-dot-filename",
+        '<a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/.">Download</a>',
+      ],
+      [
+        "non-installer-filename",
+        '<a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/file.exe">Download</a>',
+      ],
+      [
+        "version-mismatch",
+        '<a class="dl-button" href="https://downloads.open-artifacts.com/desktop/v0.648.0-desktop/Open-Artifacts-9.9.9-mac-arm64.dmg">Download</a>',
+      ],
+    ] as const) {
       put(
         "download/index.html",
-        `<html><head><meta charset="utf-8"></head><body><a class="dl-button" href="${badHref}">Download</a></body></html>`,
+        `<html><head><meta charset="utf-8"></head><body>${anchor}</body></html>`,
       );
+      expect(downloadLinksInDist(dir), label).toEqual([]);
       const broken = run(dir);
-      expect(broken.code, badHref).toBe(1);
-      expect(broken.out, badHref).toContain(
+      expect(broken.code, label).toBe(1);
+      expect(broken.out, label).toContain(
         "download link without a live https://downloads.open-artifacts.com/desktop/ URL",
+      );
+      const strictBroken = run(dir, ["--require-downloads"]);
+      expect(strictBroken.code, label).toBe(1);
+      expect(strictBroken.out, label).toContain(
+        "no live desktop download links",
       );
     }
   });

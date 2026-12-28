@@ -337,12 +337,17 @@ export async function publishRelease(
     );
   verifyRelease(live, files, version, signing, releaseTag);
   if (r2Config) {
+    const signedWindowsSha256 =
+      options.signedWindowsSha256 !== undefined
+        ? options.signedWindowsSha256
+        : options.env?.SIGNED_WINDOWS_INSTALLER_SHA256;
     try {
       await mirrorReleaseToR2({
         tag: releaseTag,
         version,
         sha,
         signing,
+        signedWindowsSha256,
         publishedAt: live.published_at ?? new Date().toISOString(),
         files,
         config: r2Config,
@@ -579,6 +584,7 @@ async function downloadVerifiedAssetToFile(
  *   run?: typeof gh;
  *   env?: NodeJS.ProcessEnv;
  *   r2Config?: Parameters<typeof validateR2Config>[0];
+ *   signedWindowsSha256?: string;
  *   fetchImpl?: typeof fetch;
  *   tmpBaseDir?: string;
  *   openFileImpl?: typeof openFile;
@@ -652,6 +658,10 @@ export async function mirrorPublishedReleaseToR2(tag, options = {}) {
         ),
       );
     }
+    const signedWindowsSha256 =
+      options.signedWindowsSha256 !== undefined
+        ? options.signedWindowsSha256
+        : (options.env ?? process.env).SIGNED_WINDOWS_INSTALLER_SHA256;
     const result = await mirrorReleaseToR2({
       tag,
       version: parsed.version,
@@ -660,6 +670,7 @@ export async function mirrorPublishedReleaseToR2(tag, options = {}) {
           ? live.target_commitish
           : undefined,
       signing,
+      signedWindowsSha256,
       publishedAt: live.published_at ?? new Date().toISOString(),
       files,
       config: r2Config,

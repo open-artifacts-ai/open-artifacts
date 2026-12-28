@@ -22,9 +22,9 @@ use crate::notifications::{
 use crate::state::{AppState, DesktopScreen, UpdateBannerState, UpdateCheck};
 use crate::tests_phase6::TempDir;
 use crate::update_install::{
-    AssetTransport, Handoff, StagedArtifact, UpdateInstaller, UpdateService, download_update,
-    handoff_for, is_allowed_redirect, is_r2_manifest_url, replace_and_launch, usable_appimage,
-    verify_staged,
+    AssetTransport, Handoff, ReleaseTransport, StagedArtifact, UpdateInstaller, UpdateService,
+    download_update, handoff_for, is_allowed_redirect, is_r2_manifest_url, replace_and_launch,
+    usable_appimage, verify_staged,
 };
 use crate::updater::{
     DESKTOP_UPDATE_FEED_URL, DesktopUpdateController, UpdaterError, current_target_platform,
@@ -292,6 +292,34 @@ fn production_feed_uses_r2_and_release_transport_distinguishes_manifests_from_as
         "https://open-artifacts.com/desktop/latest.yml",
     ] {
         assert!(!is_r2_manifest_url(non_manifest), "{non_manifest}");
+    }
+
+    // ReleaseTransport fails closed on uppercase hosts, explicit :443, arbitrary HTTPS URLs,
+    // and traversal/query paths without leaking secrets or falling through to UreqTransport.
+    let transport = ReleaseTransport::default();
+    for bad_url in [
+        "https://DOWNLOADS.OPEN-ARTIFACTS.COM/desktop/latest.yml",
+        "https://downloads.open-artifacts.com:443/desktop/latest.yml",
+        "https://user:secretpass@evil.example/latest.yml?token=supersecrettoken#frag",
+        "https://open-artifacts.com/desktop/latest.yml",
+        "https://downloads.open-artifacts.com/desktop/v2/../latest.yml",
+        "https://downloads.open-artifacts.com/desktop/latest.yml?x=1",
+    ] {
+        let Err(err) = transport.get(&HttpRequest {
+            url: bad_url.into(),
+            headers: Vec::new(),
+            timeout: None,
+        }) else {
+            panic!("ReleaseTransport should refuse {bad_url}");
+        };
+        assert!(
+            matches!(err, TransportError::RedirectRefused(_)),
+            "{bad_url}: {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(!msg.contains("secretpass"), "userinfo leaked: {msg}");
+        assert!(!msg.contains("supersecrettoken"), "query leaked: {msg}");
+        assert!(!msg.contains("#frag"), "fragment leaked: {msg}");
     }
 }
 

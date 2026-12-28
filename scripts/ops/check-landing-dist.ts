@@ -14,6 +14,12 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  DESKTOP_DOWNLOADS_PREFIX,
+  desktopTagVersion,
+  installers,
+  parseDesktopAssetDownloadUrl,
+} from "../../packages/shared/dist/desktop-release.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const TEXT_EXT = new Set([
@@ -38,18 +44,184 @@ const NO_LOGIN_URL =
 const NO_LOGIN =
   'no "Log in" link in the home page header (it goes to the sign-up URL)';
 const CHARSET = /<head[^>]*>\s*<meta charset="utf-8"\s*\/?>/i;
-const DOWNLOAD_BUTTON_CLASS = /\bclass="[^"]*\bdl-button\b[^"]*"/;
-const DESKTOP_DOWNLOADS_PREFIX =
-  "https://downloads.open-artifacts.com/desktop/";
-const DESKTOP_DOWNLOAD_URL_RE =
-  /^https:\/\/downloads\.open-artifacts\.com\/desktop\/v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-desktop(?:\.[1-9]\d*)?\/[^/?#%\\\s]+$/;
 const MAX_LINES = 20;
 
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  apos: "'",
+  bsol: "\\",
+  colon: ":",
+  gt: ">",
+  lt: "<",
+  nbsp: "\u00a0",
+  newline: "\n",
+  num: "#",
+  percnt: "%",
+  period: ".",
+  quest: "?",
+  quot: '"',
+  sol: "/",
+  tab: "\t",
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input.replace(
+    /&(?:#[xX]([0-9a-fA-F]+);?|#(\d+);?|([a-zA-Z][a-zA-Z0-9]*);)/g,
+    (
+      match,
+      hex: string | undefined,
+      dec: string | undefined,
+      named: string | undefined,
+    ) => {
+      if (hex !== undefined) {
+        const cp = Number.parseInt(hex, 16);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      if (dec !== undefined) {
+        const cp = Number.parseInt(dec, 10);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      if (named !== undefined) {
+        const mapped = NAMED_ENTITIES[named.toLowerCase()];
+        return mapped !== undefined ? mapped : match;
+      }
+      return match;
+    },
+  );
+}
+
+function isAsciiWhitespace(ch: string | undefined): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+/**
+ * Scans HTML for `<a ...>` start tags using a linear attribute tokenizer that
+ * respects comments, `<script>`/`<style>` raw text elements, single/double
+ * quotes, and exact attribute name boundaries (so `data-href` never matches
+ * `href`). Attribute values are entity-decoded.
+ */
+function scanAnchorStartTags(html: string): {
+  index: number;
+  endIndex: number;
+  attrs: Map<string, string>;
+}[] {
+  const out: {
+    index: number;
+    endIndex: number;
+    attrs: Map<string, string>;
+  }[] = [];
+  const len = html.length;
+  let i = 0;
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) break;
+    i = lt;
+
+    // Skip HTML comments <!-- ... -->
+    if (html.startsWith("<!--", i)) {
+      const end = html.indexOf("-->", i + 4);
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+
+    // Read tag name (only care about start tags)
+    let j = i + 1;
+    if (j >= len || !/[a-zA-Z]/.test(html[j] ?? "")) {
+      i++;
+      continue;
+    }
+    const nameStart = j;
+    while (j < len && /[a-zA-Z0-9:-]/.test(html[j] ?? "")) j++;
+    const tagName = html.slice(nameStart, j).toLowerCase();
+    const afterName = html[j];
+    if (
+      afterName !== undefined &&
+      afterName !== ">" &&
+      afterName !== "/" &&
+      !isAsciiWhitespace(afterName)
+    ) {
+      i = j;
+      continue;
+    }
+
+    // Parse attributes up to the closing '>' (outside quotes)
+    const attrs = new Map<string, string>();
+    let k = j;
+    while (k < len) {
+      while (k < len && (isAsciiWhitespace(html[k]) || html[k] === "/")) k++;
+      if (k >= len) break;
+      if (html[k] === ">") {
+        k++;
+        break;
+      }
+      const attrStart = k;
+      while (
+        k < len &&
+        !isAsciiWhitespace(html[k]) &&
+        html[k] !== "=" &&
+        html[k] !== ">" &&
+        html[k] !== "/"
+      ) {
+        k++;
+      }
+      const attrName = html.slice(attrStart, k).toLowerCase();
+      while (k < len && isAsciiWhitespace(html[k])) k++;
+      let value = "";
+      if (html[k] === "=") {
+        k++;
+        while (k < len && isAsciiWhitespace(html[k])) k++;
+        const quote = html[k];
+        if (quote === '"' || quote === "'") {
+          k++;
+          const valStart = k;
+          const close = html.indexOf(quote, k);
+          if (close === -1) {
+            value = html.slice(valStart);
+            k = len;
+          } else {
+            value = html.slice(valStart, close);
+            k = close + 1;
+          }
+        } else {
+          const valStart = k;
+          while (k < len && !isAsciiWhitespace(html[k]) && html[k] !== ">") k++;
+          value = html.slice(valStart, k);
+        }
+      }
+      if (attrName && !attrs.has(attrName)) {
+        attrs.set(attrName, decodeHtmlEntities(value));
+      }
+    }
+
+    if (tagName === "a") {
+      out.push({ index: i, endIndex: k, attrs });
+    } else if (tagName === "script" || tagName === "style") {
+      const closeRe = new RegExp(`</${tagName}\\s*>`, "gi");
+      closeRe.lastIndex = k;
+      const closeMatch = closeRe.exec(html);
+      i = closeMatch ? closeMatch.index + closeMatch[0].length : len;
+      continue;
+    }
+    i = k;
+  }
+
+  return out;
+}
+
+function hasClassToken(classAttr: string | undefined, token: string): boolean {
+  if (!classAttr) return false;
+  return classAttr.split(/[ \t\n\r\f]+/).includes(token);
+}
+
 function isLiveDesktopDownloadUrl(href: string | undefined): href is string {
-  return (
-    typeof href === "string" &&
-    DESKTOP_DOWNLOAD_URL_RE.test(href) &&
-    !href.includes("..")
+  if (typeof href !== "string") return false;
+  const parsed = parseDesktopAssetDownloadUrl(href);
+  if (!parsed || parsed.prefix !== DESKTOP_DOWNLOADS_PREFIX) return false;
+  const version = desktopTagVersion(parsed.tag);
+  if (!version) return false;
+  return installers.some(
+    (item) => parsed.filename === `Open-Artifacts-${version}-${item.suffix}`,
   );
 }
 
@@ -70,15 +242,18 @@ const browserLabel = "Open in your browser";
 /** Links whose visible text is `label`, even with inner tags. */
 function linksLabelled(body: string, label: string) {
   const out: { index: number; href: string | undefined }[] = [];
-  for (const m of body.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
-    const text = (m[2] ?? "")
+  for (const tag of scanAnchorStartTags(body)) {
+    const close = body.indexOf("</a>", tag.endIndex);
+    if (close === -1) continue;
+    const text = decodeHtmlEntities(body.slice(tag.endIndex, close))
       .replace(/<[^>]+>/g, "")
       .replace(/\s+/g, " ")
       .trim();
     if (text !== label) continue;
+    const rawHref = tag.attrs.get("href");
     out.push({
-      index: m.index ?? 0,
-      href: /\bhref="([^"]*)"/.exec(m[1] ?? "")?.[1]?.trim(),
+      index: tag.index,
+      href: rawHref !== undefined ? rawHref.trim() : undefined,
     });
   }
   return out;
@@ -87,12 +262,11 @@ function linksLabelled(body: string, label: string) {
 /** Anchor download buttons rendered on download/index.html. */
 function downloadButtons(body: string) {
   const out: { index: number; href: string | undefined }[] = [];
-  for (const m of body.matchAll(/<a\b([^>]*)>/g)) {
-    const attrs = m[1] ?? "";
-    if (!DOWNLOAD_BUTTON_CLASS.test(attrs)) continue;
+  for (const tag of scanAnchorStartTags(body)) {
+    if (!hasClassToken(tag.attrs.get("class"), "dl-button")) continue;
     out.push({
-      index: m.index ?? 0,
-      href: /\bhref="([^"]*)"/.exec(attrs)?.[1]?.trim(),
+      index: tag.index,
+      href: tag.attrs.get("href"),
     });
   }
   return out;

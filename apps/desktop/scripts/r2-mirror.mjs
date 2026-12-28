@@ -71,6 +71,12 @@ function sha256Hex(data) {
   return createHash("sha256").update(data).digest("hex");
 }
 
+function normalizeSignedWindowsSha256(pin) {
+  if (typeof pin !== "string") return null;
+  const trimmed = pin.trim().toLowerCase();
+  return SHA256_HEX_RE.test(trimmed) ? trimmed : null;
+}
+
 function hmacSha256(key, data) {
   return createHmac("sha256", key).update(data).digest();
 }
@@ -1292,6 +1298,7 @@ export function buildDesktopReleaseMetadata({
  *   version: string;
  *   sha?: string;
  *   signing: { mac: "signed" | "unsigned"; win: "signed" | "unsigned" };
+ *   signedWindowsSha256?: string;
  *   publishedAt?: string;
  *   files: Array<{ name: string; path: string; digest: string }>;
  *   config: { accountId: string; bucket?: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
@@ -1306,6 +1313,7 @@ export async function mirrorReleaseToR2({
   version,
   sha,
   signing,
+  signedWindowsSha256,
   publishedAt,
   files,
   config,
@@ -1420,8 +1428,20 @@ export async function mirrorReleaseToR2({
 
   /** @type {Array<{ key: string; body: string; contentType: string }>} */
   const yamlFeeds = [];
+  const pinnedWinSha256 = normalizeSignedWindowsSha256(signedWindowsSha256);
   for (const os of ["mac", "win"]) {
     if (signing[os] !== "signed") continue;
+    if (os === "win") {
+      const winFilename = `Open-Artifacts-${version}-win-x64-setup.exe`;
+      const winUploaded = uploadedByName.get(winFilename);
+      if (
+        !pinnedWinSha256 ||
+        !winUploaded ||
+        winUploaded.sha256 !== pinnedWinSha256
+      ) {
+        continue;
+      }
+    }
     const manifestName = DESKTOP_UPDATE_MANIFESTS[os];
     const rewritten = rewriteUpdateManifestForR2(manifestRawByOs.get(os), {
       os,
