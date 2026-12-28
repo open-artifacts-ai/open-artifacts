@@ -318,7 +318,7 @@ export async function agyWatch(
   // Names only: the values are agy's and never leave this process.
   if (!deps.env.ANTIGRAVITY_LS_ADDRESS || !deps.env.ANTIGRAVITY_CSRF_TOKEN) {
     deps.log(
-      "oa-bus agy-watch: Antigravity gave this command no way to reach the session. Run it as a background command with BypassSandbox: true.",
+      "oa-bus agy-watch: Antigravity gave this command no way to reach the session. Run it as a background command with BypassSandbox: true, IsDaemon: true.",
     );
     return 1;
   }

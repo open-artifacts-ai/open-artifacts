@@ -91,9 +91,11 @@ export type AgyHelloDeps = {
  * agy S3: what the session is told when no watcher runs for its agy process.
  * Fixed text of ours plus the line install wrote: nothing from a message or a
  * peer ever goes into hook output.
+ * #6055: `IsDaemon` must be named. It defaults to false, and agy then holds
+ * the user's next messages until the command ends, which the watcher never does.
  */
 export const agyWatchStep = (line: string) =>
-  `Open Artifacts bus: to receive messages from other agents in this session, run this exact command once now as a background command with BypassSandbox: true, and carry on without waiting for it: ${line}`;
+  `Open Artifacts bus: to receive messages from other agents in this session, run this exact command once now as a background command with BypassSandbox: true, IsDaemon: true and WaitMsBeforeAsync: 500, and carry on without waiting for it: ${line}`;
 
 /** The line from the plugin folder: one line of ours, or nothing. */
 function readWatchLine(dirs: (string | undefined)[]): string | undefined {
