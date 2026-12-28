@@ -955,7 +955,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     return any;
   };
   /**
-   * A folder's key runs `git rev-parse`: once per folder, not once per hello.
+   * A folder's key resolves `.git` in pure Node: cached once per folder, not once per hello.
    * Bounded; a repo moved under a live daemon is picked up at its next start.
    */
   const keyCache = new BoundedMap<string, string>(1000);

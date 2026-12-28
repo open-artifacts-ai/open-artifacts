@@ -8,6 +8,7 @@ import { realDeps } from "../src/deps.ts";
 import {
   CHECKOUT_DRIFT_TIMEOUT_MS,
   checkCheckoutDrift,
+  hasUsableGit,
 } from "../src/steps/checkout-drift.ts";
 import { fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
@@ -235,5 +236,58 @@ describe("oa-bus doctor checkout-drift check (#3783)", () => {
       expect(opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
       expect(opts.env?.GIT_NO_LAZY_FETCH).toBe("1");
     }
+  });
+
+  it("skips git on macOS when /usr/bin/git is only the Apple Xcode CLT stub (#6057)", async () => {
+    const repo = makeTemp("oa-doctor-macos-clt-");
+    mkdirSync(join(repo, ".git"));
+    const exec = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+
+    expect(
+      hasUsableGit({
+        platform: "darwin",
+        env: { PATH: "/usr/bin:/bin" },
+        findGit: () => "/usr/bin/git",
+        exists: () => false,
+      }),
+    ).toBe(false);
+
+    const drift = await checkCheckoutDrift(repo, exec, {
+      platform: "darwin",
+      env: { PATH: "/usr/bin:/bin" },
+      findGit: () => "/usr/bin/git",
+      exists: () => false,
+    });
+    expect(drift).toBeUndefined();
+    expect(exec).not.toHaveBeenCalled();
+
+    // Real non-stub git (e.g. Homebrew) or installed CLT / Xcode / DEVELOPER_DIR is usable.
+    expect(
+      hasUsableGit({
+        platform: "darwin",
+        env: { PATH: "/opt/homebrew/bin:/usr/bin" },
+        findGit: () => "/opt/homebrew/bin/git",
+        exists: () => false,
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableGit({
+        platform: "darwin",
+        env: { PATH: "/usr/bin" },
+        findGit: () => "/usr/bin/git",
+        exists: (p) => p === "/Library/Developer/CommandLineTools/usr/bin/git",
+      }),
+    ).toBe(true);
+    expect(
+      hasUsableGit({
+        platform: "darwin",
+        env: { PATH: "/usr/bin", DEVELOPER_DIR: "/custom/DevDir" },
+        findGit: () => "/usr/bin/git",
+        exists: (p) => p === "/custom/DevDir/usr/bin/git",
+      }),
+    ).toBe(true);
+    expect(hasUsableGit({ platform: "linux", findGit: () => undefined })).toBe(
+      true,
+    );
   });
 });

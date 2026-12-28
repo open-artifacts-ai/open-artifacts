@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import {
   basename,
@@ -17,6 +16,7 @@ import {
 } from "@oa/bus-ipc";
 import { BusConfigSchema, CONFIG_FILE } from "@oa/bus-protocol";
 import { home, readConfig } from "./config.ts";
+import { gitRoot as defaultGitRoot } from "./git-info.ts";
 import {
   canonicalAddress,
   type HomeLookup,
@@ -105,19 +105,6 @@ export function writeFolders(f: Folders, h: string = home()): void {
   writePrivate(h, "folders.json", f);
 }
 
-const git = (cwd: string): string | null => {
-  try {
-    return (
-      execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim() || null
-    );
-  } catch {
-    return null;
-  }
-};
-
 /**
  * Canonicalizes `target` via `realpathSync`. If `target` does not exist yet,
  * canonicalizes the nearest existing ancestor and re-appends the missing
@@ -152,7 +139,7 @@ function canonicalizePath(target: string): string | undefined {
 /** The key of a folder: its real path, at the git repo root inside a repo. */
 export function folderKey(
   cwd: string,
-  gitRoot: (dir: string) => string | null = git,
+  gitRoot: (dir: string) => string | null = defaultGitRoot,
 ): string {
   const real = canonicalizePath(cwd) ?? resolve(cwd);
   const root = gitRoot(real);
@@ -727,7 +714,7 @@ export function unmappedFolder(
 export function unmappedFolderNote(
   cwd: string,
   h: string = home(),
-  /** The folder's key, when the caller already has it (it runs git). */
+  /** The folder's key, when the caller already has it (avoids re-scanning `.git`). */
   known?: string,
   lookup = folderHomeLookup(h),
 ): string | undefined {
@@ -796,7 +783,7 @@ const ADDRESS_SHOWN_MAX = 120;
 export function changedSuggestionNote(
   cwd: string,
   h: string = home(),
-  /** The folder's key, when the caller already has it (it runs git). */
+  /** The folder's key, when the caller already has it (avoids re-scanning `.git`). */
   known?: string,
 ): string | undefined {
   const { folders: f, unusable } = inspectFolders(h);
