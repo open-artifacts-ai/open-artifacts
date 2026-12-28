@@ -34,6 +34,27 @@ export const catalog: ConnectorCatalogItem[] = [
     "https://mcp.slack.com/mcp",
   ],
   [
+    "google-drive",
+    "GD",
+    "Google Drive",
+    "Files and folders",
+    "https://drivemcp.googleapis.com/mcp/v1",
+  ],
+  [
+    "gmail",
+    "GM",
+    "Gmail",
+    "Messages and drafts",
+    "https://gmailmcp.googleapis.com/mcp/v1",
+  ],
+  [
+    "google-calendar",
+    "GC",
+    "Google Calendar",
+    "Events and schedules",
+    "https://calendarmcp.googleapis.com/mcp/v1",
+  ],
+  [
     "sentry",
     "SE",
     "Sentry",

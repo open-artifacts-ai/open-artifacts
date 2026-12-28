@@ -63,11 +63,13 @@ export interface Env {
   /** Per-IP and per-install rate limits; unbound means fail closed (503). */
   RL_BROKER_IP?: RateLimit;
   RL_BROKER_INSTALL?: RateLimit;
-  /** Optional static OAuth app credentials for non-DCR MCP connector presets (#5474). */
+  /** Optional static OAuth app credentials for non-DCR MCP connector presets (#5474, #6066). */
   GITHUB_MCP_CLIENT_ID?: string;
   GITHUB_MCP_CLIENT_SECRET?: string;
   SLACK_MCP_CLIENT_ID?: string;
   SLACK_MCP_CLIENT_SECRET?: string;
+  GOOGLE_MCP_CLIENT_ID?: string;
+  GOOGLE_MCP_CLIENT_SECRET?: string;
 }
 
 // Responses, logging, the signed state, rate limits and the install
@@ -504,6 +506,7 @@ async function connectorAuthorize(
     ),
     code_challenge: challenge,
     code_challenge_method: "S256",
+    ...(spec.extraAuthorizeParams ?? {}),
   }).toString();
   log(`connector_${preset}_authorize`, "ok");
   return Response.redirect(u.toString(), 302);

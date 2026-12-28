@@ -513,18 +513,23 @@ export class RemoteClient {
     }
     const p = this.oauth(c, cfg);
     const { customHeaders } = await this.credentials(c);
-    const directScope =
+    const directSpec =
       cfg?.kind === "direct" && isStaticOAuthConnectorPreset(c.presetId)
-        ? CONNECTOR_OAUTH_SPECS[c.presetId].scopes
+        ? CONNECTOR_OAUTH_SPECS[c.presetId]
         : undefined;
     const result = await auth(p, {
       serverUrl: c.serverUrl,
-      ...(directScope ? { scope: directScope } : {}),
+      ...(directSpec ? { scope: directSpec.scopes } : {}),
       fetchFn: this.fetcher(c, customHeaders ?? {}, () => {}),
     });
     if (result !== "REDIRECT" || !p.authUrl)
       throw new Error("Authorization unavailable");
     const url = connectorUrl(p.authUrl);
+    if (directSpec?.extraAuthorizeParams) {
+      for (const [k, v] of Object.entries(directSpec.extraAuthorizeParams)) {
+        url.searchParams.set(k, v);
+      }
+    }
     const nonce = url.searchParams.get("state");
     if (
       !nonce ||

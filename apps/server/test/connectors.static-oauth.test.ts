@@ -166,14 +166,22 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
     expect(body.error.message).toContain("hosted");
   });
 
-  it.each(["github", "slack"] as const)(
+  it.each([
+    "github",
+    "slack",
+    "google-drive",
+    "gmail",
+    "google-calendar",
+  ] as const)(
     "runs direct static OAuth flow without DCR or storing client_secret (%s)",
     async (preset: StaticOAuthConnectorPreset) => {
       const spec = CONNECTOR_OAUTH_SPECS[preset];
       const authServerUrl =
         preset === "github"
           ? "https://github.com/login/oauth"
-          : "https://mcp.slack.com";
+          : preset === "slack"
+            ? "https://mcp.slack.com"
+            : "https://accounts.google.com";
       const tokenCalls: URLSearchParams[] = [];
       let dcrCalled = false;
       const testEnv: Env = {
@@ -244,6 +252,12 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
             `${appOrigin(testEnv)}${R.aiConnectorsOAuthCallback}`,
           );
           expect(authU.searchParams.get("code_challenge_method")).toBe("S256");
+          expect(authU.searchParams.get("scope")).toBe(spec.scopes);
+          if (spec.extraAuthorizeParams) {
+            for (const [k, v] of Object.entries(spec.extraAuthorizeParams)) {
+              expect(authU.searchParams.get(k)).toBe(v);
+            }
+          }
 
           const verified = await remote.verify(flow.state);
           expect(verified.id).toBe(conn.id);
@@ -556,4 +570,324 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
       },
     );
   });
+
+  it.each(["google-drive", "gmail", "google-calendar"] as const)(
+    "runs hosted brokered %s flow with offline consent, refresh_token preservation, and write-approval gating (#6066)",
+    async (preset) => {
+      const spec = CONNECTOR_OAUTH_SPECS[preset];
+      const paths = connectorBrokerPaths(preset);
+      const pub = await publicFromPkcs8(SIGNING_KEY);
+      const registryData = new Map<string, string>();
+      registryData.set(
+        `install:${INSTALL_ID}`,
+        JSON.stringify({
+          installId: INSTALL_ID,
+          origin: `https://${baseEnv.APP_HOST}`,
+          keys: [{ kid: await keyId(pub), x: pub }],
+        }),
+      );
+      const rlAllow = { limit: async () => ({ success: true }) };
+      const brokerEnv = {
+        BROKER_ORIGIN,
+        BROKER_STATE_KEY: "test-broker-state-key-6066-0123456789",
+        GOOGLE_CLIENT_ID: "unused",
+        GOOGLE_CLIENT_SECRET: "unused",
+        GOOGLE_MCP_CLIENT_ID: "broker-google-id",
+        GOOGLE_MCP_CLIENT_SECRET: "broker-google-secret",
+        BROKER_REGISTRY: {
+          get: async (k: string) => {
+            const v = registryData.get(k);
+            return v ? JSON.parse(v) : null;
+          },
+        } as unknown as KVNamespace,
+        RL_BROKER_IP: rlAllow,
+        RL_BROKER_INSTALL: rlAllow,
+      } as BrokerEnv;
+
+      let refreshCount = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const reqObj = new Request(input, init);
+        const u = new URL(reqObj.url);
+        if (u.href === spec.tokenUrl) {
+          const body = new URLSearchParams(await reqObj.text());
+          expect(body.get("client_id")).toBe("broker-google-id");
+          expect(body.get("client_secret")).toBe("broker-google-secret");
+          if (body.get("grant_type") === "authorization_code") {
+            return Response.json({
+              access_token: `${preset}-access-1`,
+              token_type: "Bearer",
+              expires_in: 3600,
+              refresh_token: `${preset}-refresh-1`,
+              scope: spec.scopes,
+            });
+          }
+          if (body.get("grant_type") === "refresh_token") {
+            refreshCount++;
+            expect(body.get("refresh_token")).toBe(`${preset}-refresh-1`);
+            // Google omits refresh_token on refresh responses.
+            return Response.json({
+              access_token: `${preset}-access-${refreshCount + 1}`,
+              token_type: "Bearer",
+              expires_in: 3600,
+              scope: spec.scopes,
+            });
+          }
+        }
+        return origFetch(reqObj);
+      });
+
+      const gateFetcher = {
+        fetch: (r: Request) =>
+          passGate(
+            r,
+            { installId: INSTALL_ID, kind: "auth" },
+            {
+              AUTH_BROKER: {
+                fetch: (br: Request) => broker.fetch(br as never, brokerEnv),
+              } as unknown as Fetcher,
+              DIRECTORY_BROKER: {} as Fetcher,
+              AUTH_BROKER_ORIGIN: BROKER_ORIGIN,
+              DIRECTORY_BROKER_ORIGIN: "https://directory.open-artifacts.app",
+            },
+          ),
+      } as unknown as Fetcher;
+
+      const hostedEnv: Env = {
+        ...baseEnv,
+        HOSTED: "1",
+        AUTH_BROKER_URL: BROKER_ORIGIN,
+        INSTALL_ID,
+        BROKER_SIGNING_KEY: SIGNING_KEY,
+      };
+
+      const readToolName =
+        preset === "google-drive"
+          ? "list_files"
+          : preset === "gmail"
+            ? "search_messages"
+            : "list_events";
+      const writeToolName =
+        preset === "google-drive"
+          ? "update_file"
+          : preset === "gmail"
+            ? "create_draft"
+            : "create_event";
+      const unannotatedMutatingTool =
+        preset === "google-drive"
+          ? "delete_file"
+          : preset === "gmail"
+            ? "send_message"
+            : "delete_event";
+
+      const remoteTools = [
+        {
+          name: readToolName,
+          description: "Read items",
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: "object", properties: {} },
+        },
+        {
+          name: writeToolName,
+          description: "Write item",
+          annotations: { readOnlyHint: false },
+          inputSchema: {
+            type: "object",
+            properties: { title: { type: "string" } },
+          },
+        },
+        {
+          name: unannotatedMutatingTool,
+          description: "Mutate item without readOnlyHint",
+          inputSchema: {
+            type: "object",
+            properties: { id: { type: "string" } },
+          },
+        },
+      ];
+
+      const rawMockManager = {
+        mcpConnections: {} as Record<
+          string,
+          { tools: typeof remoteTools; client: unknown }
+        >,
+        async connect(_url: string, opts: { reconnect: { id: string } }) {
+          rawMockManager.mcpConnections[opts.reconnect.id] = {
+            tools: remoteTools,
+            client: {
+              getServerVersion: () => ({ name: spec.name, version: "1.0.0" }),
+              callTool: async () => ({
+                content: [{ type: "text", text: "ok" }],
+              }),
+            },
+          };
+          return {};
+        },
+        async closeConnection() {},
+      };
+      const mockManager = rawMockManager as unknown as ConstructorParameters<
+        typeof RemoteClient
+      >[2];
+
+      await runInDurableObject(
+        assistant(baseEnv, alice.userId),
+        async (agent, st) => {
+          const remote = new RemoteClient(hostedEnv, st, mockManager);
+          const conn: Remote = {
+            id: `broker-${preset}`,
+            presetId: preset,
+            serverUrl: spec.serverUrl,
+            authType: "oauth",
+          };
+
+          const flow = await remote.start(conn);
+          const brokerAuthRes = await broker.fetch(
+            new Request(flow.authorizeUrl) as never,
+            brokerEnv,
+          );
+          expect(brokerAuthRes.status).toBe(302);
+          const googleAuth = new URL(
+            brokerAuthRes.headers.get("location") ?? "",
+          );
+          expect(`${googleAuth.origin}${googleAuth.pathname}`).toBe(
+            spec.authorizeUrl,
+          );
+          expect(googleAuth.searchParams.get("scope")).toBe(spec.scopes);
+          expect(googleAuth.searchParams.get("access_type")).toBe("offline");
+          expect(googleAuth.searchParams.get("prompt")).toBe("consent");
+          expect(googleAuth.searchParams.get("include_granted_scopes")).toBe(
+            "true",
+          );
+          expect(googleAuth.searchParams.get("code_challenge_method")).toBe(
+            "S256",
+          );
+          expect(googleAuth.searchParams.get("redirect_uri")).toBe(
+            `${BROKER_ORIGIN}${paths.callback}`,
+          );
+
+          const bstate = googleAuth.searchParams.get("state") ?? "";
+          const cbRes = await broker.fetch(
+            new Request(
+              `${BROKER_ORIGIN}${paths.callback}?code=g-code&state=${encodeURIComponent(bstate)}`,
+            ) as never,
+            brokerEnv,
+          );
+          expect(cbRes.status).toBe(302);
+          const appCb = new URL(cbRes.headers.get("location") ?? "");
+          const verified = await remote.verify(
+            appCb.searchParams.get("state") ?? "",
+          );
+          expect(verified.brokerPreset).toBe(preset);
+          const verifier = await remote.takeBrokerVerifier(
+            conn,
+            verified.nonce,
+          );
+
+          const redeemReq = await brokerConnectorRedeemRequest(
+            {
+              url: BROKER_ORIGIN,
+              installId: INSTALL_ID,
+              signingKey: SIGNING_KEY,
+            },
+            preset,
+            {
+              code: appCb.searchParams.get("code") ?? "",
+              verifier,
+              nonce: verified.nonce,
+              bstate: appCb.searchParams.get("bstate") ?? "",
+            },
+          );
+          const redeemRes = await withBrokerProps(
+            { props: { AUTH_BROKER: gateFetcher } },
+            () => brokerFetch(hostedEnv, "auth", redeemReq),
+          );
+          expect(redeemRes.status).toBe(200);
+          await remote.saveBrokerTokens(conn, await redeemRes.json());
+
+          // Two consecutive refreshes without refresh_token in Google's response
+          // must preserve the original refresh_token every time.
+          for (let i = 0; i < 2; i++) {
+            const rt = await remote.readBrokerRefreshToken(conn);
+            expect(rt).toBe(`${preset}-refresh-1`);
+            const refreshReq = await brokerConnectorRefreshRequest(
+              {
+                url: BROKER_ORIGIN,
+                installId: INSTALL_ID,
+                signingKey: SIGNING_KEY,
+              },
+              preset,
+              { refreshToken: rt ?? "" },
+            );
+            const refreshRes = await withBrokerProps(
+              { props: { AUTH_BROKER: gateFetcher } },
+              () => brokerFetch(hostedEnv, "auth", refreshReq),
+            );
+            expect(refreshRes.status).toBe(200);
+            const refreshed = await refreshRes.json<{
+              access_token: string;
+              token_type: string;
+              expires_in: number;
+              refresh_token?: string;
+            }>();
+            expect(refreshed.refresh_token).toBeUndefined();
+            await remote.saveBrokerTokens(conn, refreshed, true);
+            expect(await remote.readBrokerRefreshToken(conn)).toBe(
+              `${preset}-refresh-1`,
+            );
+          }
+          expect(refreshCount).toBe(2);
+
+          // Tool classification must fail closed: only readOnlyHint===true is "read".
+          const discovered = await remote.request(conn);
+          expect(discovered.tools.map((t) => [t.name, t.access])).toEqual([
+            [readToolName, "read"],
+            [writeToolName, "write"],
+            [unannotatedMutatingTool, "write"],
+          ]);
+
+          // Persist a connected ask_to_write Google preset connector and verify
+          // @Assistant requires write-approval Ask cards for mutating tools.
+          const storedKey = `connector:gwrite-${preset}`;
+          st.storage.kv.put(storedKey, {
+            id: `gwrite-${preset}`,
+            slug: preset,
+            presetId: preset,
+            mark:
+              preset === "google-drive"
+                ? "GD"
+                : preset === "gmail"
+                  ? "GM"
+                  : "GC",
+            name: spec.name,
+            serverUrl: spec.serverUrl,
+            authType: "oauth",
+            status: "connected",
+            statusMessage: null,
+            writePolicy: "ask_to_write",
+            attachedAssistants: ["hosted:assistant"],
+            tools: discovered.tools,
+            overrides: {},
+            revision: "rev-1",
+            createdAt: "2026-12-28T00:00:00Z",
+            updatedAt: "2026-12-28T00:00:00Z",
+          });
+          for (const mutating of [writeToolName, unannotatedMutatingTool]) {
+            const reply = await agent.invoke(preset, {
+              tool: mutating,
+              args: { title: "Draft" },
+              thread: { artifactId: "art-1", threadId: "thr-1" },
+              afterRead: false,
+            });
+            expect(reply.approval).toMatchObject({
+              kind: "connector_write",
+              connectorId: `gwrite-${preset}`,
+              connectorName: spec.name,
+              toolName: mutating,
+            });
+          }
+          st.storage.kv.delete(storedKey);
+          await remote.clear(conn);
+        },
+      );
+    },
+  );
 });

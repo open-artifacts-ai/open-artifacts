@@ -135,6 +135,89 @@ function FigmaMark() {
   );
 }
 
+function GoogleDriveMark() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="1.12em"
+      height="1em"
+      viewBox="0 0 87.3 78"
+      aria-hidden="true"
+    >
+      <path
+        fill="#0066da"
+        d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z"
+      />
+      <path
+        fill="#00ac47"
+        d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z"
+      />
+      <path
+        fill="#ea4335"
+        d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z"
+      />
+      <path
+        fill="#00832d"
+        d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z"
+      />
+      <path
+        fill="#2684fc"
+        d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z"
+      />
+      <path
+        fill="#ffba00"
+        d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z"
+      />
+    </svg>
+  );
+}
+
+function GmailMark() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="1.33em"
+      height="1em"
+      viewBox="0 0 88 66"
+      aria-hidden="true"
+    >
+      <path fill="#4285f4" d="M6 66h14V32L0 17v43a6 6 0 0 0 6 6" />
+      <path fill="#34a853" d="M68 66h14a6 6 0 0 0 6-6V17L68 32v34" />
+      <path fill="#fbbc04" d="M68 8v24l20-15v-6c0-7.4-8.4-11.7-14.4-7.2L68 8" />
+      <path fill="#ea4335" d="M20 32V8l24 18 24-18v24L44 50 20 32" />
+      <path fill="#c5221f" d="M0 11v6l20 15V8l-5.6-4.2C8.4-.7 0 3.6 0 11" />
+    </svg>
+  );
+}
+
+function GoogleCalendarMark() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="1em"
+      height="1em"
+      viewBox="0 0 76 76"
+      aria-hidden="true"
+    >
+      <path fill="#fff" d="M18 18h40v40H18z" />
+      <path fill="#4285f4" d="M58 18H18v40H0V6a6 6 0 0 1 6-6h52z" />
+      <path fill="#1967d2" d="M58 0h12a6 6 0 0 1 6 6v12H58z" />
+      <path fill="#fbbc04" d="M58 18h18v40H58z" />
+      <path fill="#188038" d="M0 58h18v18H6a6 6 0 0 1-6-6z" />
+      <path fill="#34a853" d="M18 58h40v18H18z" />
+      <path fill="#ea4335" d="M58 58h18L58 76z" />
+      <path
+        fill="none"
+        stroke="#1a73e8"
+        strokeWidth="4.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M26.5 31c1.2-2.2 3.4-3.5 6.2-3.5 3.6 0 6.3 2.1 6.3 5.1 0 2.6-1.8 4.4-4.5 4.9 3.1.5 5.1 2.5 5.1 5.4 0 3.4-3 5.6-7 5.6-3.1 0-5.4-1.3-6.7-3.6M31.5 37.5h3M45 31.5l5-3.8V48.5"
+      />
+    </svg>
+  );
+}
+
 export function McpMark() {
   return (
     <svg
@@ -169,6 +252,12 @@ export function ConnectorLogo({
         return <NotionMark />;
       case "slack":
         return <SlackMark />;
+      case "google-drive":
+        return <GoogleDriveMark />;
+      case "gmail":
+        return <GmailMark />;
+      case "google-calendar":
+        return <GoogleCalendarMark />;
       case "sentry":
         return <SentryMark />;
       case "figma":

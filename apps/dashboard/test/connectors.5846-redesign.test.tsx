@@ -53,6 +53,39 @@ const fullCatalog = [
     available: true,
   },
   {
+    presetId: "google-drive",
+    mark: "GD",
+    name: "Google Drive",
+    description: "Files and folders",
+    serverUrl: "https://drivemcp.googleapis.com/mcp/v1",
+    authType: "oauth" as const,
+    defaultWritePolicy: "ask_to_write" as const,
+    featuredOnEmpty: false,
+    available: true,
+  },
+  {
+    presetId: "gmail",
+    mark: "GM",
+    name: "Gmail",
+    description: "Messages and drafts",
+    serverUrl: "https://gmailmcp.googleapis.com/mcp/v1",
+    authType: "oauth" as const,
+    defaultWritePolicy: "ask_to_write" as const,
+    featuredOnEmpty: false,
+    available: true,
+  },
+  {
+    presetId: "google-calendar",
+    mark: "GC",
+    name: "Google Calendar",
+    description: "Events and schedules",
+    serverUrl: "https://calendarmcp.googleapis.com/mcp/v1",
+    authType: "oauth" as const,
+    defaultWritePolicy: "ask_to_write" as const,
+    featuredOnEmpty: false,
+    available: true,
+  },
+  {
     presetId: "sentry",
     mark: "SE",
     name: "Sentry",
@@ -151,13 +184,16 @@ describe("Connectors Redesign (DoR mv3u2EVXdeTZby4B) + #5846 audit fixes", () =>
     await screen.findByText("Personal connections");
     expect(screen.getByText("All connectors")).toBeTruthy();
 
-    // Bundled SVG logos for all 6 presets + MCP mark for custom server (no <img> favicons).
+    // Bundled SVG logos for all 9 presets + MCP mark for custom server (no <img> favicons).
     expect(document.querySelectorAll(".connectors img")).toHaveLength(0);
     for (const id of [
       "linear",
       "github",
       "notion",
       "slack",
+      "google-drive",
+      "gmail",
+      "google-calendar",
       "sentry",
       "figma",
       "custom",
@@ -166,6 +202,11 @@ describe("Connectors Redesign (DoR mv3u2EVXdeTZby4B) + #5846 audit fixes", () =>
         document.querySelector(`[data-connector-logo="${id}"] svg`),
       ).toBeTruthy();
     }
+
+    // Google Workspace presets render as three separate cards with Connect actions.
+    expect(screen.getByLabelText("Connect Google Drive")).toBeTruthy();
+    expect(screen.getByLabelText("Connect Gmail")).toBeTruthy();
+    expect(screen.getByLabelText("Connect Google Calendar")).toBeTruthy();
 
     // Already-connected GitHub preset shows "Add account" (#8); Linear shows "Connect"; Figma is disabled (#5).
     expect(screen.getByLabelText("Add account for GitHub")).toBeTruthy();
@@ -190,12 +231,25 @@ describe("Connectors Redesign (DoR mv3u2EVXdeTZby4B) + #5846 audit fixes", () =>
     ) as HTMLOptionElement;
     expect(allowOpt.disabled).toBe(false);
 
-    // Search filters accounts and presets including "repositories" alias, Clear + No matches work.
+    // Search filters accounts and presets including "repositories" and Google Workspace aliases.
     const search = screen.getByLabelText("Search connectors and accounts");
     fireEvent.change(search, { target: { value: "repositories" } });
     expect(screen.getByText("Matching connectors")).toBeTruthy();
     expect(screen.getByLabelText("Add account for GitHub")).toBeTruthy();
     expect(screen.queryByLabelText("Connect Linear")).toBeNull();
+
+    fireEvent.change(search, { target: { value: "email" } });
+    expect(screen.getByLabelText("Connect Gmail")).toBeTruthy();
+    expect(screen.queryByLabelText("Connect Google Drive")).toBeNull();
+
+    fireEvent.change(search, { target: { value: "meetings" } });
+    expect(screen.getByLabelText("Connect Google Calendar")).toBeTruthy();
+    expect(screen.queryByLabelText("Connect Gmail")).toBeNull();
+
+    fireEvent.change(search, { target: { value: "workspace" } });
+    expect(screen.getByLabelText("Connect Google Drive")).toBeTruthy();
+    expect(screen.getByLabelText("Connect Gmail")).toBeTruthy();
+    expect(screen.getByLabelText("Connect Google Calendar")).toBeTruthy();
 
     fireEvent.change(search, { target: { value: "zzzznotfound" } });
     expect(screen.getByText("No matches")).toBeTruthy();
@@ -208,6 +262,55 @@ describe("Connectors Redesign (DoR mv3u2EVXdeTZby4B) + #5846 audit fixes", () =>
       /—|–|Cloudflare|Workers AI|AI Gateway|\b(D1|R2)\b/i,
     );
   });
+
+  it.each([true, undefined] as const)(
+    "renders unavailable Google Workspace presets cleanly in hosted=%s mode (#6066)",
+    async (hosted) => {
+      const unavailCatalog = fullCatalog.map((item) =>
+        item.presetId === "google-drive" ||
+        item.presetId === "gmail" ||
+        item.presetId === "google-calendar"
+          ? {
+              ...item,
+              available: false,
+              unavailableReason: hosted
+                ? `${item.name} sign-in isn't set up for this workspace yet. Try again later.`
+                : `${item.name} requires pre-registered OAuth credentials. Set GOOGLE_MCP_CLIENT_ID and GOOGLE_MCP_CLIENT_SECRET to enable this connector.`,
+            }
+          : item,
+      );
+      mountHosted(
+        "/settings/connectors",
+        hosted,
+        (m) => ({
+          ...m,
+          user: { ...m.user, role: "member" },
+          flags: {
+            ...m.flags,
+            "agents.hosted_ai": true,
+            "ai.connectors": true,
+          },
+        }),
+        [
+          http.get(`*${R.aiConnectors}`, () =>
+            HttpResponse.json({ connectors: [], catalog: unavailCatalog }),
+          ),
+        ],
+      );
+      await screen.findByText("All connectors");
+      for (const name of ["Google Drive", "Gmail", "Google Calendar"]) {
+        const btn = screen.getByLabelText(
+          `Connect ${name}`,
+        ) as HTMLButtonElement;
+        expect(btn.disabled).toBe(true);
+      }
+      expect(
+        (screen.getByLabelText("Connect Linear") as HTMLButtonElement).disabled,
+      ).toBe(false);
+      const text = document.querySelector(".connectors")?.textContent ?? "";
+      expect(text).not.toMatch(/—|–/);
+    },
+  );
 
   it("rotates bearer tokens and API key headers in place via PATCH + refresh without disconnecting (#6)", async () => {
     const patches = calls("PATCH");

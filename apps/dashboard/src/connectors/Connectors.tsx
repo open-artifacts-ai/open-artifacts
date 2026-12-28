@@ -76,6 +76,21 @@ function queryMatches(query: string, fields: (string | null | undefined)[]) {
   return q.split(/\s+/).every((token) => hay.includes(token));
 }
 
+function searchAliases(presetId: string | null | undefined): string | null {
+  switch (presetId) {
+    case "github":
+      return "repositories";
+    case "google-drive":
+      return "google workspace docs sheets slides";
+    case "gmail":
+      return "google workspace email mail inbox";
+    case "google-calendar":
+      return "google workspace meetings";
+    default:
+      return null;
+  }
+}
+
 function ToolDrawer({
   connector,
   busy,
@@ -460,18 +475,14 @@ function PersonalConnectors() {
       hostOf(c.serverUrl),
       preset?.name,
       preset?.description,
-      c.presetId === "github" ? "repositories" : null,
+      searchAliases(c.presetId),
       formatAgents(c.attachedAssistants),
       authLabel(c),
     ]);
   });
 
   const matchingCatalog = catalog.filter((p) =>
-    queryMatches(query, [
-      p.name,
-      p.description,
-      p.presetId === "github" ? "repositories" : null,
-    ]),
+    queryMatches(query, [p.name, p.description, searchAliases(p.presetId)]),
   );
 
   const trimmedQuery = query.trim();

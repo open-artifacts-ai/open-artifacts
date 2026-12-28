@@ -207,6 +207,9 @@ describe("personal connectors", () => {
         "github",
         "notion",
         "slack",
+        "google-drive",
+        "gmail",
+        "google-calendar",
         "sentry",
         "figma",
       ]);
