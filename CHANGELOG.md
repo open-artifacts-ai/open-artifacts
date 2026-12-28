@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.688.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.687.0...v0.688.0) (2026-12-28)
+
+
+### Features
+
+* **desktop,landing:** switch Desktop downloads and updater feeds to Cloudflare R2 (Refs [#6052](https://github.com/open-artifacts-ai/open-artifacts/issues/6052)) ([#6063](https://github.com/open-artifacts-ai/open-artifacts/issues/6063)) ([e6f5437](https://github.com/open-artifacts-ai/open-artifacts/commit/e6f5437d12b156c5c653a66e6f6238b6375dfb86))
+
+
+### Bug Fixes
+
+* **bus-daemon,bus-cli:** resolve .git in pure Node so fresh macOS never prompts for Xcode CLT ([#6057](https://github.com/open-artifacts-ai/open-artifacts/issues/6057)) ([#6059](https://github.com/open-artifacts-ai/open-artifacts/issues/6059)) ([7a7e987](https://github.com/open-artifacts-ai/open-artifacts/commit/7a7e9874798f3989178068ea3d7a6fa302acd61d))
+
 ## [0.687.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.686.1...v0.687.0) (2026-12-28)
 
 
