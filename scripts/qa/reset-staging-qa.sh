@@ -285,18 +285,38 @@ sys.stdout.write(urllib.parse.quote(sys.stdin.read(), safe=""))
   fi
 }
 
-# Extracts ONLY allowlisted structured error fields (never raw response body).
+# Extracts ONLY allowlisted known control-plane error codes (never arbitrary
+# strings, echoed tokens, or raw response bodies).
 extract_structured_error() {
   local json="$1"
   if [[ "$JSON_TOOL" == "node" ]]; then
     printf '%s' "$json" | node -e '
       const fs = require("node:fs");
+      const ALLOWED = new Set([
+        "unauthenticated", "forbidden", "reauth_required", "csrf_failed",
+        "not_found", "rate_limited", "invalid_input", "payload_too_large",
+        "unsupported_media_type", "confirm_mismatch", "slug_invalid",
+        "slug_reserved", "slug_taken", "idempotency_conflict",
+        "job_in_progress", "invalid_state", "grace_expired",
+        "downgrade_refused", "release_ahead_of_platform", "signup_limit",
+        "token_limit", "release_not_published", "turnstile_failed",
+        "signups_closed", "unavailable", "internal", "release_unverified",
+        "prod_dirty", "lease_held", "revoke_pending", "token_invalid",
+        "upgrade_rolled_back", "upgrade_incomplete", "canceled", "run_dead",
+        "domain_codes_refused", "migration_held", "restore_point_failed",
+        "do_step_required", "turnstile_missing", "mode_not_live",
+        "leave_d1_refused", "copy_incomplete", "copy_not_dual",
+        "copy_markers", "copy_key_not_live", "copy_key_left", "cf_error",
+        "admin_session", "queued", "running", "done", "failed",
+        "ok", "taken", "cooling", "invalid", "reserved"
+      ]);
       let d;
       try { d = JSON.parse(fs.readFileSync(0, "utf8")); } catch { process.stdout.write("unparseable_response"); process.exit(0); }
-      if (!d || typeof d !== "object") { process.stdout.write("unknown"); process.exit(0); }
+      if (!d || typeof d !== "object" || Array.isArray(d)) { process.stdout.write("unknown"); process.exit(0); }
       const parts = [];
       const add = (k, v) => {
-        if (typeof v === "string" && /^[A-Za-z0-9._:-]{1,64}$/.test(v)) parts.push(k + "=" + v);
+        if (typeof v !== "string" || v.length === 0) return;
+        parts.push(k + "=" + (ALLOWED.has(v) ? v : "redacted_error"));
       };
       add("code", d.code);
       add("status", d.status);
@@ -308,7 +328,25 @@ extract_structured_error() {
     '
   else
     printf '%s' "$json" | python3 -c '
-import json, re, sys
+import json, sys
+ALLOWED = {
+    "unauthenticated", "forbidden", "reauth_required", "csrf_failed",
+    "not_found", "rate_limited", "invalid_input", "payload_too_large",
+    "unsupported_media_type", "confirm_mismatch", "slug_invalid",
+    "slug_reserved", "slug_taken", "idempotency_conflict",
+    "job_in_progress", "invalid_state", "grace_expired",
+    "downgrade_refused", "release_ahead_of_platform", "signup_limit",
+    "token_limit", "release_not_published", "turnstile_failed",
+    "signups_closed", "unavailable", "internal", "release_unverified",
+    "prod_dirty", "lease_held", "revoke_pending", "token_invalid",
+    "upgrade_rolled_back", "upgrade_incomplete", "canceled", "run_dead",
+    "domain_codes_refused", "migration_held", "restore_point_failed",
+    "do_step_required", "turnstile_missing", "mode_not_live",
+    "leave_d1_refused", "copy_incomplete", "copy_not_dual",
+    "copy_markers", "copy_key_not_live", "copy_key_left", "cf_error",
+    "admin_session", "queued", "running", "done", "failed",
+    "ok", "taken", "cooling", "invalid", "reserved",
+}
 try:
     d = json.loads(sys.stdin.read())
 except Exception:
@@ -318,10 +356,9 @@ if not isinstance(d, dict):
     sys.stdout.write("unknown")
     sys.exit(0)
 parts = []
-pat = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 def add(k, v):
-    if isinstance(v, str) and pat.match(v):
-        parts.append(k + "=" + v)
+    if isinstance(v, str) and v:
+        parts.append(k + "=" + (v if v in ALLOWED else "redacted_error"))
 add("code", d.get("code"))
 add("status", d.get("status"))
 add("lastErrorCode", d.get("lastErrorCode"))
@@ -338,7 +375,8 @@ sys.stdout.write(" ".join(parts) if parts else "unknown")
   fi
 }
 
-# Parses one page of GET /installs from stdin; prints two lines:
+# Parses one page of GET /installs from stdin; fails closed on invalid JSON or
+# missing `items` array (never prints raw server body). On success prints:
 #   line 1: "<id>\t<state>\t<activeJobId>" (empty if not matched on this page)
 #   line 2: "<nextCursor>" (empty if no next page)
 parse_installs_page() {
@@ -348,12 +386,25 @@ parse_installs_page() {
   if [[ "$JSON_TOOL" == "node" ]]; then
     printf '%s' "$json" | node -e '
       const fs = require("node:fs");
-      const data = JSON.parse(fs.readFileSync(0, "utf8"));
+      let data;
+      try {
+        data = JSON.parse(fs.readFileSync(0, "utf8"));
+      } catch {
+        process.stderr.write("invalid_installs_json");
+        process.exit(1);
+      }
+      if (!data || typeof data !== "object" || !Array.isArray(data.items)) {
+        process.stderr.write("missing_items_array");
+        process.exit(1);
+      }
+      if (data.nextCursor !== null && data.nextCursor !== undefined && typeof data.nextCursor !== "string") {
+        process.stderr.write("invalid_next_cursor");
+        process.exit(1);
+      }
       const slug = process.argv[1];
       const host = process.argv[2];
-      const items = Array.isArray(data.items) ? data.items : [];
-      const match = items.find(
-        (it) => it && it.slug === slug && it.appHost === host && it.state !== "deleted"
+      const match = data.items.find(
+        (it) => it && typeof it === "object" && it.slug === slug && it.appHost === host && it.state !== "deleted"
       );
       const line1 = match
         ? [match.id || "", match.state || "", match.activeJobId || ""].join("\t")
@@ -364,17 +415,27 @@ parse_installs_page() {
   else
     printf '%s' "$json" | python3 -c '
 import json, sys
-data = json.loads(sys.stdin.read())
+try:
+    data = json.loads(sys.stdin.read())
+except Exception:
+    sys.stderr.write("invalid_installs_json")
+    sys.exit(1)
+if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+    sys.stderr.write("missing_items_array")
+    sys.exit(1)
+next_cur = data.get("nextCursor")
+if next_cur is not None and not isinstance(next_cur, str):
+    sys.stderr.write("invalid_next_cursor")
+    sys.exit(1)
 slug, host = sys.argv[1], sys.argv[2]
 line1 = ""
-for it in data.get("items") or []:
+for it in data["items"]:
     if isinstance(it, dict) and it.get("slug") == slug and it.get("appHost") == host and it.get("state") != "deleted":
         inst_id = it.get("id") or ""
         inst_state = it.get("state") or ""
         active_job = it.get("activeJobId") or ""
         line1 = "\t".join([str(inst_id), str(inst_state), str(active_job)])
         break
-next_cur = data.get("nextCursor")
 line2 = next_cur if isinstance(next_cur, str) else ""
 sys.stdout.write(line1 + "\n" + line2 + "\n")
 ' "$slug" "$host"
@@ -522,7 +583,9 @@ find_live_install_paginated() {
     fi
 
     local parsed
-    parsed="$(parse_installs_page "$HTTP_BODY" "$slug" "$host")"
+    if ! parsed="$(parse_installs_page "$HTTP_BODY" "$slug" "$host")"; then
+      die "Failed parsing /installs response on page ${page} (invalid or unexpected payload)"
+    fi
     local match_line="${parsed%%$'\n'*}"
     local rest="${parsed#*$'\n'}"
     local next_cursor="${rest%%$'\n'*}"

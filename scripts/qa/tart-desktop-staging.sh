@@ -29,25 +29,44 @@ readonly ALL_GOLDEN_APPS=(
   "opencode"
 )
 
-# Ephemeral private temp directories cleaned up automatically on EXIT.
+# Ephemeral private temp directories and files cleaned up automatically on EXIT.
+# Always register via `make_private_temp_dir var_name prefix` or
+# `make_private_temp_file var_name prefix` in the current shell (NEVER in $()).
 CLEANUP_DIRS=()
-cleanup_temp_dirs() {
-  local d
+CLEANUP_FILES=()
+cleanup_temp_paths() {
+  local f d
+  for f in "${CLEANUP_FILES[@]+"${CLEANUP_FILES[@]}"}"; do
+    if [[ -n "$f" && ( -f "$f" || -L "$f" ) ]]; then
+      rm -f "$f"
+    fi
+  done
   for d in "${CLEANUP_DIRS[@]+"${CLEANUP_DIRS[@]}"}"; do
     if [[ -n "$d" && -d "$d" ]]; then
       rm -rf "$d"
     fi
   done
 }
-trap cleanup_temp_dirs EXIT
+trap cleanup_temp_paths EXIT
 
 make_private_temp_dir() {
-  local prefix="$1"
+  local out_var="$1"
+  local prefix="$2"
   local dir
   dir="$(mktemp -d "${TMPDIR:-/tmp}/${prefix}.XXXXXX")"
   chmod 700 "$dir"
   CLEANUP_DIRS+=("$dir")
-  printf '%s' "$dir"
+  printf -v "$out_var" '%s' "$dir"
+}
+
+make_private_temp_file() {
+  local out_var="$1"
+  local prefix="$2"
+  local file
+  file="$(mktemp "${TMPDIR:-/tmp}/${prefix}.XXXXXX")"
+  chmod 600 "$file"
+  CLEANUP_FILES+=("$file")
+  printf -v "$out_var" '%s' "$file"
 }
 
 usage() {
@@ -108,9 +127,9 @@ Subcommands:
       --dry-run             Validate args and print planned commands
 
   clean [options]
-    Delete oa-qa-run (or --vm <name>).
+    Delete oa-qa-run (or --vm <name>). Protected base/golden VMs cannot be
+    deleted via clean even with --force.
       --vm <name>           VM to delete (default: oa-qa-run)
-      --force               Allow deleting protected base/golden VMs
       --dry-run             Validate args and print planned commands
 
   render-scripts <golden|run> --out-dir <dir> [options]
@@ -307,7 +326,8 @@ validate_release_url() {
 }
 
 # Fetches an HTTPS URL following redirects manually so EVERY redirect hop is
-# validated against `validate_release_url`. Uses `-q` to ignore ~/.curlrc.
+# validated against `validate_release_url`. Uses `-q` to ignore ~/.curlrc and
+# POSIX-portable awk (no GNU extensions) for Location header parsing.
 fetch_allowlisted_release_file() {
   local url="$1"
   local out_file="$2"
@@ -316,9 +336,8 @@ fetch_allowlisted_release_file() {
   local max_hops=5
   local hop=0
   local current="$url"
-  local hdr_file
-  hdr_file="$(mktemp "${TMPDIR:-/tmp}/oa-qa-hdr.XXXXXX")"
-  chmod 600 "$hdr_file"
+  local hdr_file=""
+  make_private_temp_file hdr_file "oa-qa-hdr"
 
   while (( hop <= max_hops )); do
     validate_release_url "$current" "$allow_query"
@@ -352,7 +371,7 @@ fetch_allowlisted_release_file() {
         ;;
       301|302|303|307|308)
         local loc
-        loc="$(awk 'BEGIN{IGNORECASE=1} /^location:/ {sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}' "$hdr_file")"
+        loc="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); val = $0; found = 1 } END { if (found) print val }' "$hdr_file")"
         if [[ -z "$loc" ]]; then
           rm -f "$hdr_file"
           die "Redirect (${status}) from '${current}' lacked a Location header"
@@ -388,8 +407,8 @@ fetch_latest_dmg() {
     die "Either node or python3 is required for --fetch-latest"
   fi
 
-  local dl_work
-  dl_work="$(make_private_temp_dir "oa-qa-dl")"
+  local dl_work=""
+  make_private_temp_dir dl_work "oa-qa-dl"
   local meta_file="${dl_work}/meta.json"
   local dmg_url=""
   local dmg_name=""
@@ -689,23 +708,8 @@ ZEOF
   export PATH="${LOCAL_BIN}:${NODE_DIR}/bin:${PATH}"
 }
 
-# Strict per-app vendor host allowlist so redirects or overrides can never fetch
-# installers from untrusted third-party domains.
-is_allowed_vendor_host() {
-  local app_id="$1"
-  local host="$2"
-  case "${app_id}:${host}" in
-    antigravity:antigravity.google|antigravity:dl.google.com|antigravity:edgedl.me.gvt1.com|antigravity:redirector.gvt1.com|antigravity:storage.googleapis.com) return 0 ;;
-    claude-desktop:claude.ai|claude-desktop:claude.com|claude-desktop:downloads.claude.ai|claude-desktop:storage.googleapis.com) return 0 ;;
-    chatgpt:persistent.oaistatic.com|chatgpt:openai.com) return 0 ;;
-    vscode:code.visualstudio.com|vscode:update.code.visualstudio.com|vscode:vscode.download.prss.microsoft.com|vscode:az764295.vo.msecnd.net) return 0 ;;
-    cursor:api2.cursor.sh|cursor:downloader.cursor.sh|cursor:downloads.cursor.com|cursor:cursor.com) return 0 ;;
-    windsurf:windsurf-stable.codeium.com|windsurf:windsurf-stable.codeiumdata.com|windsurf:windsurf.com) return 0 ;;
-    nodejs:nodejs.org) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
+# Strict per-app vendor host + path-prefix allowlist so redirects or overrides
+# can never fetch arbitrary buckets/paths on shared hosts like storage.googleapis.com.
 validate_vendor_url() {
   local app_id="$1"
   local url="$2"
@@ -716,13 +720,51 @@ validate_vendor_url() {
     return 1
   fi
   local host="${BASH_REMATCH[1]}"
+  local path="${BASH_REMATCH[2]}"
   if [[ "$host" == *"@"* || "$host" == *":"* ]]; then
     return 1
   fi
-  is_allowed_vendor_host "$app_id" "$host"
+  case "${app_id}:${host}" in
+    antigravity:antigravity.google)
+      [[ "$path" =~ ^download/ ]] && return 0 ;;
+    antigravity:dl.google.com)
+      [[ "$path" =~ ^antigravity/ ]] && return 0 ;;
+    antigravity:edgedl.me.gvt1.com|antigravity:redirector.gvt1.com)
+      [[ "$path" =~ ^edgedl/ ]] && return 0 ;;
+    claude-desktop:claude.ai)
+      [[ "$path" =~ ^api/desktop/darwin/ ]] && return 0 ;;
+    claude-desktop:downloads.claude.ai)
+      [[ "$path" =~ ^releases/darwin/ ]] && return 0 ;;
+    claude-desktop:storage.googleapis.com)
+      [[ "$path" =~ ^osprey-downloads-c02f6a0d-347c-492b-a752-3e0651722e97/ ]] && return 0 ;;
+    chatgpt:persistent.oaistatic.com)
+      [[ "$path" =~ ^sidekick/public/ ]] && return 0 ;;
+    vscode:code.visualstudio.com)
+      [[ "$path" =~ ^sha/download\? ]] && return 0 ;;
+    vscode:update.code.visualstudio.com)
+      [[ "$path" =~ ^(latest|commit:) ]] && return 0 ;;
+    vscode:vscode.download.prss.microsoft.com)
+      [[ "$path" =~ ^dbazure/ ]] && return 0 ;;
+    vscode:az764295.vo.msecnd.net)
+      [[ "$path" =~ ^stable/ ]] && return 0 ;;
+    cursor:api2.cursor.sh)
+      [[ "$path" =~ ^updates/download/ ]] && return 0 ;;
+    cursor:downloader.cursor.sh)
+      [[ "$path" =~ ^builds/ ]] && return 0 ;;
+    cursor:downloads.cursor.com)
+      [[ "$path" =~ ^production/ ]] && return 0 ;;
+    windsurf:windsurf-stable.codeium.com)
+      [[ "$path" =~ ^api/update/darwin-arm64/ ]] && return 0 ;;
+    windsurf:windsurf-stable.codeiumdata.com)
+      [[ "$path" =~ ^darwin-arm64- ]] && return 0 ;;
+    nodejs:nodejs.org)
+      [[ "$path" =~ ^dist/ ]] && return 0 ;;
+  esac
+  return 1
 }
 
-# Manual-redirect HTTPS downloader with `-q` (no ~/.curlrc) and hop-by-hop host check.
+# Manual-redirect HTTPS downloader with `-q` (no ~/.curlrc), hop-by-hop
+# host+path validation, and POSIX-portable awk Location parsing.
 download_vendor_https() {
   local app_id="$1"
   local url="$2"
@@ -738,7 +780,7 @@ download_vendor_https() {
       return 1
     fi
     local status
-    if ! status="$(curl -q --silent --show-error --proto =https --tlsv1.2 --max-redirs 0 \
+    if ! status="$(curl -q --silent --show-error --proto "=https" --tlsv1.2 --max-redirs 0 \
       --connect-timeout 15 --max-time 600 -D "$hdr_file" -o "$out_file" -w '%{http_code}' "$current")"; then
       return 1
     fi
@@ -748,7 +790,7 @@ download_vendor_https() {
         ;;
       301|302|303|307|308)
         local loc
-        loc="$(awk 'BEGIN{IGNORECASE=1} /^location:/ {sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}' "$hdr_file")"
+        loc="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); val = $0; found = 1 } END { if (found) print val }' "$hdr_file")"
         if [[ -z "$loc" ]]; then
           return 1
         fi
@@ -764,25 +806,52 @@ download_vendor_https() {
 }
 
 # Validates zip entries contain no absolute paths, '..' traversal, or symlinks.
+# Captures full output before inspection so SIGPIPE from early-exit pipes can
+# NEVER mask symlink detection under `set -o pipefail`.
 validate_zip_safe() {
   local zip_path="$1"
+  local names_out listing_out
+  if ! names_out="$(unzip -Z1 "$zip_path" 2>/dev/null)"; then
+    return 1
+  fi
+  if ! listing_out="$(unzip -Z -l "$zip_path" 2>/dev/null)"; then
+    return 1
+  fi
   local entry
   while IFS= read -r entry; do
     if [[ "$entry" == /* || "$entry" == *".."* ]]; then
       return 1
     fi
-  done < <(unzip -Z1 "$zip_path" 2>/dev/null)
-  if unzip -Z -l "$zip_path" 2>/dev/null | awk '{print $1}' | grep -q '^l'; then
-    return 1
+  done <<<"$names_out"
+  if printf '%s\n' "$listing_out" | awk '
+    BEGIN { bad = 0 }
+    /^l/ { bad = 1 }
+    END { exit bad }
+  '; then
+    return 0
   fi
-  return 0
+  return 1
 }
 
+read_bundle_id() {
+  local plist="$1"
+  if [[ -x "/usr/libexec/PlistBuddy" ]]; then
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null || true
+  elif command -v defaults >/dev/null 2>&1; then
+    defaults read "$plist" CFBundleIdentifier 2>/dev/null || true
+  fi
+}
+
+# Stages and verifies candidate bundle (CFBundleIdentifier, deep codesign,
+# Developer ID Authority, and expected TeamIdentifier) BEFORE touching any
+# existing /Applications/<App>.app, then swaps with automatic rollback.
 install_verified_app_bundle() {
   local app_id="$1"
   local expected_bundle="$2"
-  local bundle_path="$3"
-  local fallback_page="$4"
+  local expected_bundle_id="$3"
+  local expected_team_id="$4"
+  local bundle_path="$5"
+  local fallback_page="$6"
 
   if [[ -L "$bundle_path" || ! -d "$bundle_path" ]]; then
     record_fallback "$app_id" "$fallback_page" "bundle is missing or is a symlink"
@@ -795,43 +864,114 @@ install_verified_app_bundle() {
     return 1
   fi
 
+  local stage_root="${TMP_ROOT}/${app_id}-staged"
+  local staged_app="${stage_root}/${expected_bundle}"
+  rm -rf "$stage_root"
+  mkdir -p "$stage_root"
+  ditto "$bundle_path" "$staged_app"
+
+  local plist="${staged_app}/Contents/Info.plist"
+  if [[ ! -f "$plist" || -L "$plist" ]]; then
+    rm -rf "$stage_root"
+    record_fallback "$app_id" "$fallback_page" "missing Info.plist in ${expected_bundle}"
+    return 1
+  fi
+  local actual_bundle_id
+  actual_bundle_id="$(read_bundle_id "$plist")"
+  if [[ "$actual_bundle_id" != "$expected_bundle_id" ]]; then
+    rm -rf "$stage_root"
+    record_fallback "$app_id" "$fallback_page" "CFBundleIdentifier mismatch ('${actual_bundle_id}' != '${expected_bundle_id}')"
+    return 1
+  fi
+
+  if ! codesign --verify --deep --strict --verbose=2 "$staged_app" >/dev/null 2>&1; then
+    rm -rf "$stage_root"
+    record_fallback "$app_id" "$fallback_page" "codesign --verify failed for ${expected_bundle}"
+    return 1
+  fi
+
+  local sign_info
+  sign_info="$(codesign -dv --verbose=4 "$staged_app" 2>&1 || true)"
+  if ! printf '%s\n' "$sign_info" | grep -Fq "Identifier=${expected_bundle_id}"; then
+    rm -rf "$stage_root"
+    record_fallback "$app_id" "$fallback_page" "codesign Identifier mismatch (expected ${expected_bundle_id})"
+    return 1
+  fi
+  if ! printf '%s\n' "$sign_info" | grep -Fq "Authority=Developer ID Application:"; then
+    rm -rf "$stage_root"
+    record_fallback "$app_id" "$fallback_page" "missing Developer ID Application signing authority"
+    return 1
+  fi
+  if [[ -n "$expected_team_id" ]] && ! printf '%s\n' "$sign_info" | grep -Fq "TeamIdentifier=${expected_team_id}"; then
+    rm -rf "$stage_root"
+    record_fallback "$app_id" "$fallback_page" "codesign TeamIdentifier mismatch (expected ${expected_team_id})"
+    return 1
+  fi
+
   local dest_dir="/Applications"
   if [[ ! -w "$dest_dir" ]]; then
     dest_dir="${HOME}/Applications"
   fi
+  if [[ -L "$dest_dir" ]]; then
+    rm -rf "$stage_root"
+    record_fallback "$app_id" "$fallback_page" "destination directory '${dest_dir}' is a symlink"
+    return 1
+  fi
   local dest_app="${dest_dir}/${expected_bundle}"
   if [[ -L "$dest_app" ]]; then
+    rm -rf "$stage_root"
     record_fallback "$app_id" "$fallback_page" "destination '${dest_app}' is a symlink"
     return 1
   fi
 
-  rm -rf "$dest_app"
-  ditto "$bundle_path" "$dest_app"
+  # Atomic swap with rollback: preserve existing app until replacement succeeds.
+  local backup_app=""
+  if [[ -e "$dest_app" ]]; then
+    backup_app="${dest_dir}/.${expected_bundle}.oa-backup.$$"
+    if [[ -L "$backup_app" || -e "$backup_app" ]]; then
+      rm -rf "$stage_root"
+      record_fallback "$app_id" "$fallback_page" "backup path '${backup_app}' already exists"
+      return 1
+    fi
+    if ! mv "$dest_app" "$backup_app"; then
+      rm -rf "$stage_root"
+      record_fallback "$app_id" "$fallback_page" "failed moving existing ${expected_bundle} to backup"
+      return 1
+    fi
+  fi
 
-  # Verify code signature BEFORE clearing quarantine.
-  if ! codesign --verify --deep --strict "$dest_app" >/dev/null 2>&1; then
-    rm -rf "$dest_app"
-    record_fallback "$app_id" "$fallback_page" "codesign verification failed for ${expected_bundle}"
+  if ! ditto "$staged_app" "$dest_app"; then
+    rm -rf "$dest_app" "$stage_root"
+    if [[ -n "$backup_app" && -d "$backup_app" ]]; then
+      mv "$backup_app" "$dest_app" || true
+    fi
+    record_fallback "$app_id" "$fallback_page" "failed installing verified ${expected_bundle} into ${dest_dir}"
     return 1
   fi
 
   xattr -dr com.apple.quarantine "$dest_app" 2>/dev/null || true
-  log "Verified & installed ${expected_bundle} -> ${dest_app}"
+  if [[ -n "$backup_app" && -d "$backup_app" ]]; then
+    rm -rf "$backup_app"
+  fi
+  rm -rf "$stage_root"
+  log "Verified & installed ${expected_bundle} (${expected_bundle_id}) -> ${dest_app}"
   return 0
 }
 
 install_from_archive() {
   local app_id="$1"
   local expected_bundle="$2"
-  local url="$3"
-  local fallback_page="$4"
+  local expected_bundle_id="$3"
+  local expected_team_id="$4"
+  local url="$5"
+  local fallback_page="$6"
   local work="${TMP_ROOT}/${app_id}"
   mkdir -p "$work"
 
   local artifact="${work}/download.bin"
   log "Downloading ${app_id} from ${url}..."
   if ! download_vendor_https "$app_id" "$url" "$artifact"; then
-    record_fallback "$app_id" "$fallback_page" "download failed or untrusted redirect host"
+    record_fallback "$app_id" "$fallback_page" "download failed or untrusted vendor URL/redirect"
     return 0
   fi
 
@@ -861,7 +1001,7 @@ install_from_archive() {
       record_fallback "$app_id" "$fallback_page" "expected '${expected_bundle}' not found inside zip"
       return 0
     fi
-    if install_verified_app_bundle "$app_id" "$expected_bundle" "$bundle" "$fallback_page"; then
+    if install_verified_app_bundle "$app_id" "$expected_bundle" "$expected_bundle_id" "$expected_team_id" "$bundle" "$fallback_page"; then
       record_ok "$app_id"
     fi
     return 0
@@ -882,7 +1022,7 @@ install_from_archive() {
     bundle="$(find "$mount_point" -maxdepth 2 -name "$expected_bundle" -type d | head -n 1 || true)"
   fi
   if [[ -n "$bundle" ]]; then
-    if install_verified_app_bundle "$app_id" "$expected_bundle" "$bundle" "$fallback_page"; then
+    if install_verified_app_bundle "$app_id" "$expected_bundle" "$expected_bundle_id" "$expected_team_id" "$bundle" "$fallback_page"; then
       record_ok "$app_id"
     fi
   else
@@ -936,7 +1076,7 @@ install_windsurf() {
   local fallback="https://windsurf.com/download"
   local meta_url="${OA_QA_URL_WINDSURF:-https://windsurf-stable.codeium.com/api/update/darwin-arm64/stable/latest}"
   if [[ -n "${OA_QA_URL_WINDSURF:-}" ]]; then
-    install_from_archive "windsurf" "Windsurf.app" "$meta_url" "$fallback"
+    install_from_archive "windsurf" "Windsurf.app" "com.exafunction.windsurf" "83Z2LHX6Z5" "$meta_url" "$fallback"
     return 0
   fi
   local meta_json="${TMP_ROOT}/windsurf-meta.json"
@@ -950,7 +1090,7 @@ install_windsurf() {
     record_fallback "windsurf" "$fallback" "no download URL in Windsurf update metadata"
     return 0
   fi
-  install_from_archive "windsurf" "Windsurf.app" "$dl_url" "$fallback"
+  install_from_archive "windsurf" "Windsurf.app" "com.exafunction.windsurf" "83Z2LHX6Z5" "$dl_url" "$fallback"
 }
 
 install_npm_cli() {
@@ -975,19 +1115,19 @@ IFS=',' read -r -a APPS <<<"$SELECTED_APPS_CSV"
 for app in "${APPS[@]}"; do
   case "$app" in
     antigravity)
-      install_from_archive "antigravity" "Antigravity.app" "${OA_QA_URL_ANTIGRAVITY:-https://antigravity.google/download/mac-arm64}" "https://antigravity.google/download"
+      install_from_archive "antigravity" "Antigravity.app" "com.google.antigravity" "EQHXZ8M8AV" "${OA_QA_URL_ANTIGRAVITY:-https://antigravity.google/download/mac-arm64}" "https://antigravity.google/download"
       ;;
     claude-desktop)
-      install_from_archive "claude-desktop" "Claude.app" "${OA_QA_URL_CLAUDE_DESKTOP:-https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect}" "https://claude.com/download"
+      install_from_archive "claude-desktop" "Claude.app" "com.anthropic.claudefordesktop" "Q6L2SF6Y3G" "${OA_QA_URL_CLAUDE_DESKTOP:-https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect}" "https://claude.com/download"
       ;;
     chatgpt)
-      install_from_archive "chatgpt" "ChatGPT.app" "${OA_QA_URL_CHATGPT:-https://persistent.oaistatic.com/sidekick/public/ChatGPT_Desktop_public_latest.dmg}" "https://openai.com/chatgpt/download/"
+      install_from_archive "chatgpt" "ChatGPT.app" "com.openai.chat" "2DC432GLL2" "${OA_QA_URL_CHATGPT:-https://persistent.oaistatic.com/sidekick/public/ChatGPT_Desktop_public_latest.dmg}" "https://openai.com/chatgpt/download/"
       ;;
     vscode)
-      install_from_archive "vscode" "Visual Studio Code.app" "${OA_QA_URL_VSCODE:-https://code.visualstudio.com/sha/download?build=stable&os=darwin-arm64}" "https://code.visualstudio.com/download"
+      install_from_archive "vscode" "Visual Studio Code.app" "com.microsoft.VSCode" "UBF8T346G9" "${OA_QA_URL_VSCODE:-https://code.visualstudio.com/sha/download?build=stable&os=darwin-arm64}" "https://code.visualstudio.com/download"
       ;;
     cursor)
-      install_from_archive "cursor" "Cursor.app" "${OA_QA_URL_CURSOR:-https://api2.cursor.sh/updates/download/golden/darwin-arm64/cursor/latest}" "https://cursor.com/download"
+      install_from_archive "cursor" "Cursor.app" "com.todesktop.230313mzl4w4u92" "VDXQ22DGB9" "${OA_QA_URL_CURSOR:-https://api2.cursor.sh/updates/download/golden/darwin-arm64/cursor/latest}" "https://cursor.com/download"
       ;;
     windsurf)
       install_windsurf
@@ -1099,9 +1239,14 @@ umask 077
 OUT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${1:-${OUT_DIR}/oa-diagnostics-${STAMP}.txt}"
+OUT_PARENT="$(dirname "$OUT_FILE")"
 
-if [[ -L "$OUT_FILE" ]]; then
-  printf 'ERROR: Refusing to write diagnostics to symlink %s\n' "$OUT_FILE" >&2
+if [[ -L "$OUT_PARENT" || ! -d "$OUT_PARENT" ]]; then
+  printf 'ERROR: Refusing to write diagnostics into missing or symlink directory %s\n' "$OUT_PARENT" >&2
+  exit 1
+fi
+if [[ -L "$OUT_FILE" || -e "$OUT_FILE" ]]; then
+  printf 'ERROR: Refusing to overwrite pre-existing path or symlink %s\n' "$OUT_FILE" >&2
   exit 1
 fi
 
@@ -1153,7 +1298,11 @@ list_mcp_server_names() {
   fi
 }
 
-{
+# Create OUT_FILE exclusively (O_CREAT|O_EXCL via set -C / noclobber + umask 077)
+# so it never truncates existing files and never follows symlinks.
+(
+  set -o noclobber
+  {
   printf 'Open Artifacts Desktop QA Structural Diagnostics (%s)\n' "$STAMP"
 
   section "macOS Environment"
@@ -1235,7 +1384,8 @@ list_mcp_server_names() {
       printf '%s: absent\n' "$cfg"
     fi
   done
-} >"$OUT_FILE"
+  } >"$OUT_FILE"
+)
 chmod 600 "$OUT_FILE"
 
 printf 'Diagnostics written to: %s\n' "$OUT_FILE"
@@ -1281,6 +1431,12 @@ cmd_init_base() {
 
   validate_image_ref "$image"
   validate_vm_name "$vm" "base VM name"
+  if [[ "$image" == "$vm" ]]; then
+    die "Refusing VM collision: --image and --vm cannot be identical ('${vm}')"
+  fi
+  if [[ "$vm" == "$DEFAULT_GOLDEN_VM" ]]; then
+    die "Refusing to overwrite protected golden VM '${vm}' via init-base"
+  fi
 
   if [[ "$dry_run" -eq 1 ]]; then
     log "[dry-run] init-base: image=${image} vm=${vm} force=${force}"
@@ -1406,8 +1562,8 @@ cmd_init_golden() {
     fi
   fi
 
-  local stage_dir
-  stage_dir="$(make_private_temp_dir "oa-qa-golden-stage")"
+  local stage_dir=""
+  make_private_temp_dir stage_dir "oa-qa-golden-stage"
   write_golden_verify_script "${stage_dir}/verify-golden-clean.sh"
   if [[ "$skip_apps" -eq 0 ]]; then
     write_golden_provision_script "${stage_dir}/provision-golden-apps.sh" "$strict_mode" "${SELECTED_APPS[@]}"
@@ -1447,10 +1603,24 @@ EOF
   fi
 
   if tart_vm_exists "$golden_vm"; then
-    log "Replacing previous golden VM '${golden_vm}' after verified seal..."
-    tart delete "$golden_vm"
+    local backup_vm
+    backup_vm="${golden_vm}-backup-$(date -u +%Y%m%d%H%M%S)"
+    validate_vm_name "$backup_vm" "golden backup VM name"
+    if tart_vm_exists "$backup_vm"; then
+      die "Backup VM '${backup_vm}' already exists; refusing to overwrite '${golden_vm}'"
+    fi
+    log "Moving previous golden VM '${golden_vm}' -> '${backup_vm}' before promotion..."
+    tart rename "$golden_vm" "$backup_vm"
+    if ! tart rename "$staging_vm" "$golden_vm"; then
+      log "Promotion failed; restoring '${backup_vm}' -> '${golden_vm}'..."
+      tart rename "$backup_vm" "$golden_vm" || true
+      die "Failed to promote '${staging_vm}' to '${golden_vm}'; restored previous golden VM."
+    fi
+    log "Removing backup VM '${backup_vm}' after verified promotion..."
+    tart delete "$backup_vm"
+  else
+    tart rename "$staging_vm" "$golden_vm"
   fi
-  tart rename "$staging_vm" "$golden_vm"
   log "Promoted verified golden VM '${golden_vm}'."
 }
 
@@ -1576,8 +1746,8 @@ cmd_run() {
     die "Run VM '${run_vm}' already exists. Run 'clean' or 'snapshot <name>' first, or pass --force."
   fi
 
-  local stage_dir
-  stage_dir="$(make_private_temp_dir "oa-qa-run-stage")"
+  local stage_dir=""
+  make_private_temp_dir stage_dir "oa-qa-run-stage"
   write_staging_launchers "$stage_dir" "$staging_host"
   write_diagnostic_collector "${stage_dir}/collect-oa-diagnostics.sh"
 
@@ -1626,16 +1796,32 @@ EOF
   local tart_rc=0
   tart run "$run_vm" --dir="oa-qa:${stage_dir}" || tart_rc=$?
 
-  # Preserve any collected VM diagnostic reports before EXIT cleans up stage_dir.
+  # Preserve any collected VM diagnostic reports exclusively (O_CREAT|O_EXCL via
+  # noclobber + umask 077) before EXIT cleans up stage_dir — never follow symlinks
+  # or overwrite pre-existing files in --diagnostics-dir.
   local report
   local preserved=0
+  local preserve_failed=0
   for report in "${stage_dir}"/oa-diagnostics-*.txt; do
     if [[ -f "$report" && ! -L "$report" ]]; then
       prepare_safe_output_dir "$diagnostics_dir"
       local report_base dest_report
       report_base="$(basename "$report")"
       dest_report="${diagnostics_dir}/${report_base}"
-      cp "$report" "$dest_report"
+      if [[ -L "$dest_report" || -e "$dest_report" ]]; then
+        printf 'ERROR: Refusing to overwrite pre-existing path or symlink %s\n' "$dest_report" >&2
+        preserve_failed=1
+        continue
+      fi
+      if ! (
+        umask 077
+        set -o noclobber
+        cat "$report" >"$dest_report"
+      ); then
+        printf 'ERROR: Failed exclusively writing diagnostic report %s\n' "$dest_report" >&2
+        preserve_failed=1
+        continue
+      fi
       chmod 600 "$dest_report"
       log "Preserved VM diagnostic report: ${dest_report}"
       preserved=$((preserved + 1))
@@ -1643,6 +1829,9 @@ EOF
   done
   if [[ "$preserved" -gt 0 ]]; then
     log "Preserved ${preserved} diagnostic report(s) in ${diagnostics_dir}"
+  fi
+  if [[ "$preserve_failed" -ne 0 && "$tart_rc" -eq 0 ]]; then
+    return 1
   fi
 
   return "$tart_rc"
@@ -1725,7 +1914,6 @@ cmd_snapshot() {
 
 cmd_clean() {
   local vm="$DEFAULT_RUN_VM"
-  local force=0
   local dry_run=0
 
   while [[ $# -gt 0 ]]; do
@@ -1736,7 +1924,7 @@ cmd_clean() {
         shift 2
         ;;
       --force)
-        force=1
+        # Accepted for backwards CLI compatibility, but protected VMs stay protected.
         shift
         ;;
       --dry-run)
@@ -1754,8 +1942,8 @@ cmd_clean() {
   done
 
   validate_vm_name "$vm" "VM name"
-  if [[ "$force" -eq 0 && ( "$vm" == "$DEFAULT_BASE_VM" || "$vm" == "$DEFAULT_GOLDEN_VM" ) ]]; then
-    die "Refusing to delete protected VM '${vm}' without --force"
+  if [[ "$vm" == "$DEFAULT_BASE_VM" || "$vm" == "$DEFAULT_GOLDEN_VM" ]]; then
+    die "Refusing to delete protected VM '${vm}' via clean (only run/snapshot VMs may be cleaned)"
   fi
 
   if [[ "$dry_run" -eq 1 ]]; then

@@ -207,9 +207,22 @@ describe("QA scripts (#6065): tart-desktop-staging.sh & reset-staging-qa.sh", ()
           "--dry-run",
         ],
         ["snapshot", "dup", "--from", "oa-repro-dup", "--force", "--dry-run"],
-        // Protected clean without --force
+        // init-base collisions and golden VM protection
+        [
+          "init-base",
+          "--image",
+          "oa-clean-base",
+          "--vm",
+          "oa-clean-base",
+          "--force",
+          "--dry-run",
+        ],
+        ["init-base", "--vm", "oa-qa-golden", "--force", "--dry-run"],
+        // Protected clean MUST fail both with and without --force
         ["clean", "--vm", "oa-clean-base", "--dry-run"],
         ["clean", "--vm", "oa-qa-golden", "--dry-run"],
+        ["clean", "--vm", "oa-clean-base", "--force", "--dry-run"],
+        ["clean", "--vm", "oa-qa-golden", "--force", "--dry-run"],
         // Explicit empty --staging-host must fail (never fall back silently)
         ["run", "--dmg", fakeDmg, "--staging-host", "", "--dry-run"],
         [
@@ -302,10 +315,12 @@ describe("QA scripts (#6065): tart-desktop-staging.sh & reset-staging-qa.sh", ()
       expect(provisionSrc).not.toContain("claude.ai/install.sh");
       expect(provisionSrc).not.toContain("opencode.ai/install");
       expect(provisionSrc).not.toMatch(/curl[^|\n]*\|\s*(ba)?sh/i);
-      // Enforces -q, per-app vendor host allowlist, codesign verify, zip safety, and hdiutil cleanup trap.
+      // Enforces -q, per-app vendor host+path allowlist, codesign verify, zip safety, and hdiutil cleanup trap.
       expect(provisionSrc).toContain("curl -q");
-      expect(provisionSrc).toContain("is_allowed_vendor_host");
+      expect(provisionSrc).toContain("validate_vendor_url");
       expect(provisionSrc).toContain("codesign --verify --deep --strict");
+      expect(provisionSrc).toContain("CFBundleIdentifier");
+      expect(provisionSrc).toContain("TeamIdentifier=");
       expect(provisionSrc).toContain("validate_zip_safe");
       expect(provisionSrc).toContain("ACTIVE_MOUNTS");
       // Asserts xcode-select -p fails AND /Library/Developer/CommandLineTools absent (never --install or /usr/bin/git).
@@ -853,7 +868,7 @@ printf '{"code":"forbidden","error":"token_rejected","message":"%s %s"}\\n403' "
       );
       expect(errRes.status).not.toBe(0);
       expect(errRes.stderr).toContain("code=forbidden");
-      expect(errRes.stderr).toContain("error=token_rejected");
+      expect(errRes.stderr).toContain("error=redacted_error");
       expect(errRes.stderr).not.toContain(sensitiveRawBody);
       expect(errRes.stderr).not.toContain(secretToken);
 
@@ -913,6 +928,480 @@ printf '{"env":"prod"}\\n200'
       );
       expect(prodRes.status).not.toBe(0);
       expect(prodRes.stderr).toContain("expected 'staging'");
+    });
+
+    it.each(["node", "python3"] as const)(
+      "redacts arbitrary echoed secrets in error fields and fails closed on malformed 200 JSON or missing items array (%s)",
+      (jsonTool) => {
+        if (!hasBinary(jsonTool)) return;
+
+        // 1. Echoed session value inside 403 error/code fields MUST be redacted.
+        const binDir1 = makeTmp(`oa-qa-redact-${jsonTool}-`);
+        const echoedSecret = "sid_echoed_value_never_print_777";
+        writeFileSync(
+          join(binDir1, "curl"),
+          `#!/usr/bin/env bash
+cat >/dev/null
+printf '{"code":"%s","error":"%s"}\\n403' "${echoedSecret}" "${echoedSecret}"
+`,
+        );
+        chmodSync(join(binDir1, "curl"), 0o755);
+
+        const r1 = runBash(
+          RESET_SCRIPT,
+          ["--host", "qa-desktop.open-artifacts-staging.app"],
+          {
+            ...process.env,
+            PATH: `${binDir1}:${process.env.PATH ?? ""}`,
+            OA_STAGING_ADMIN_SESSION: "sid_real_caller_session",
+            OA_QA_JSON_TOOL: jsonTool,
+          },
+        );
+        expect(r1.status).not.toBe(0);
+        expect(r1.stderr).toContain("code=redacted_error");
+        expect(r1.stderr).toContain("error=redacted_error");
+        expect(r1.stdout).not.toContain(echoedSecret);
+        expect(r1.stderr).not.toContain(echoedSecret);
+
+        // 2. Malformed 200 JSON on /installs fails closed without printing raw body.
+        const binDir2 = makeTmp(`oa-qa-malformed-${jsonTool}-`);
+        const rawHtml = "<html>RAW_GATEWAY_BODY_SECRET_888</html>";
+        writeFileSync(
+          join(binDir2, "curl"),
+          `#!/usr/bin/env bash
+cat >/dev/null
+url=""
+for a in "$@"; do case "$a" in https://*) url="$a" ;; esac; done
+case "$url" in
+  */me) printf '{"env":"staging","csrf":"csrf_ok"}\\n200' ;;
+  *) printf '%s\\n200' "${rawHtml}" ;;
+esac
+`,
+        );
+        chmodSync(join(binDir2, "curl"), 0o755);
+
+        const r2 = runBash(
+          RESET_SCRIPT,
+          ["--host", "qa-desktop.open-artifacts-staging.app"],
+          {
+            ...process.env,
+            PATH: `${binDir2}:${process.env.PATH ?? ""}`,
+            OA_STAGING_ADMIN_SESSION: "sid_real_caller_session",
+            OA_QA_JSON_TOOL: jsonTool,
+          },
+        );
+        expect(r2.status).not.toBe(0);
+        expect(r2.stdout).not.toContain("already clean");
+        expect(r2.stdout).not.toContain(rawHtml);
+        expect(r2.stderr).not.toContain(rawHtml);
+
+        // 3. Valid 200 JSON object missing `items` array ({}) fails closed (never reports already clean).
+        const binDir3 = makeTmp(`oa-qa-noitems-${jsonTool}-`);
+        writeFileSync(
+          join(binDir3, "curl"),
+          `#!/usr/bin/env bash
+cat >/dev/null
+url=""
+for a in "$@"; do case "$a" in https://*) url="$a" ;; esac; done
+case "$url" in
+  */me) printf '{"env":"staging","csrf":"csrf_ok"}\\n200' ;;
+  *) printf '{}\\n200' ;;
+esac
+`,
+        );
+        chmodSync(join(binDir3, "curl"), 0o755);
+
+        const r3 = runBash(
+          RESET_SCRIPT,
+          ["--host", "qa-desktop.open-artifacts-staging.app"],
+          {
+            ...process.env,
+            PATH: `${binDir3}:${process.env.PATH ?? ""}`,
+            OA_STAGING_ADMIN_SESSION: "sid_real_caller_session",
+            OA_QA_JSON_TOOL: jsonTool,
+          },
+        );
+        expect(r3.status).not.toBe(0);
+        expect(r3.stdout).not.toContain("already clean");
+      },
+    );
+  });
+
+  describe("R2 hardening regressions (#6065)", () => {
+    it("refuses overwriting pre-existing files or symlinks in both guest collect-oa-diagnostics.sh and host --diagnostics-dir, and cleans up temp dirs on exit", () => {
+      const work = makeTmp("oa-qa-r2-diag-");
+      const outDir = join(work, "scripts");
+      expect(
+        runBash(TART_SCRIPT, ["render-scripts", "run", "--out-dir", outDir])
+          .status,
+      ).toBe(0);
+
+      const diagSh = join(outDir, "collect-oa-diagnostics.sh");
+      const existingFile = join(work, "existing.txt");
+      writeFileSync(existingFile, "ORIGINAL_CONTENT");
+      // Guest refuses truncating existing regular file.
+      expect(runBash(diagSh, [existingFile]).status).not.toBe(0);
+      expect(readFileSync(existingFile, "utf8")).toBe("ORIGINAL_CONTENT");
+
+      // Guest refuses following symlink target.
+      const guestSym = join(work, "guest-symlink.txt");
+      symlinkSync(existingFile, guestSym);
+      expect(runBash(diagSh, [guestSym]).status).not.toBe(0);
+      expect(readFileSync(existingFile, "utf8")).toBe("ORIGINAL_CONTENT");
+
+      // Host --diagnostics-dir refuses overwriting a precreated report symlink & cleans TMPDIR on exit!
+      const stubBin = join(work, "bin");
+      mkdirSync(stubBin);
+      const fakeDmg = join(work, "Open-Artifacts-0.687.0-mac-arm64.dmg");
+      writeFileSync(fakeDmg, "fake-dmg");
+      const diagDir = join(work, "host-diags");
+      mkdirSync(diagDir);
+      const victimFile = join(work, "victim.txt");
+      writeFileSync(victimFile, "VICTIM_UNTOUCHED");
+      chmodSync(victimFile, 0o644);
+      symlinkSync(
+        victimFile,
+        join(diagDir, "oa-diagnostics-20261228T000000Z.txt"),
+      );
+
+      const runTmp = join(work, "run-tmp");
+      mkdirSync(runTmp);
+
+      writeFileSync(
+        join(stubBin, "uname"),
+        `#!/usr/bin/env bash
+case "\${1:-}" in
+  -s) echo Darwin ;;
+  -m) echo arm64 ;;
+  *) echo Darwin ;;
+esac
+`,
+      );
+      chmodSync(join(stubBin, "uname"), 0o755);
+
+      writeFileSync(
+        join(stubBin, "tart"),
+        `#!/usr/bin/env bash
+case "$1" in
+  list) echo "oa-qa-golden" ;;
+  clone|delete) exit 0 ;;
+  run)
+    for a in "$@"; do
+      if [[ "$a" == --dir=oa-qa:* ]]; then
+        shared="\${a#--dir=oa-qa:}"
+        printf 'GUEST_REPORT_DATA\\n' > "\${shared}/oa-diagnostics-20261228T000000Z.txt"
+      fi
+    done
+    exit 0
+    ;;
+esac
+`,
+      );
+      chmodSync(join(stubBin, "tart"), 0o755);
+
+      const res = runBash(
+        TART_SCRIPT,
+        ["run", "--dmg", fakeDmg, "--diagnostics-dir", diagDir],
+        {
+          ...process.env,
+          PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+          TMPDIR: runTmp,
+        },
+      );
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain("Refusing to overwrite");
+      expect(readFileSync(victimFile, "utf8")).toBe("VICTIM_UNTOUCHED");
+      expect(statSync(victimFile).mode & 0o777).toBe(0o644);
+      // Temp staging dir MUST be removed on EXIT!
+      expect(readdirSync(runTmp)).toEqual([]);
+    });
+
+    it("preserves previous golden VM via backup+restore if tart rename fails during init-golden promotion, and cleans up temp dirs on exit", () => {
+      const work = makeTmp("oa-qa-r2-golden-rollback-");
+      const stubBin = join(work, "bin");
+      const runTmp = join(work, "tmp");
+      const tartLog = join(work, "tart.log");
+      mkdirSync(stubBin);
+      mkdirSync(runTmp);
+
+      writeFileSync(
+        join(stubBin, "uname"),
+        `#!/usr/bin/env bash
+case "\${1:-}" in
+  -s) echo Darwin ;;
+  -m) echo arm64 ;;
+  *) echo Darwin ;;
+esac
+`,
+      );
+      chmodSync(join(stubBin, "uname"), 0o755);
+
+      writeFileSync(
+        join(stubBin, "tart"),
+        `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${tartLog}"
+case "$1" in
+  list)
+    printf 'oa-clean-base\\noa-qa-golden\\n'
+    ;;
+  clone|delete)
+    exit 0
+    ;;
+  run)
+    for a in "$@"; do
+      if [[ "$a" == --dir=oa-qa:* ]]; then
+        shared="\${a#--dir=oa-qa:}"
+        printf 'PASSED 20261228T000000Z\\n' > "\${shared}/golden-verified.ok"
+      fi
+    done
+    exit 0
+    ;;
+  rename)
+    # Fail promotion of staging -> golden so rollback must restore backup -> golden!
+    if [[ "$2" == "oa-qa-golden-staging" && "$3" == "oa-qa-golden" ]]; then
+      exit 1
+    fi
+    exit 0
+    ;;
+esac
+`,
+      );
+      chmodSync(join(stubBin, "tart"), 0o755);
+
+      const res = runBash(TART_SCRIPT, ["init-golden", "--force"], {
+        ...process.env,
+        PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+        TMPDIR: runTmp,
+      });
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain("restored previous golden VM");
+
+      const ops = readFileSync(tartLog, "utf8").trim().split("\n");
+      const backupMove = ops.find((l) =>
+        /^rename oa-qa-golden oa-qa-golden-backup-\d+$/.test(l),
+      );
+      expect(backupMove).toBeDefined();
+      const backupName = backupMove?.split(" ")[2] ?? "";
+      expect(ops).toContain("rename oa-qa-golden-staging oa-qa-golden");
+      expect(ops).toContain(`rename ${backupName} oa-qa-golden`);
+      // Must NEVER have deleted oa-qa-golden or its backup!
+      expect(ops).not.toContain("delete oa-qa-golden");
+      expect(ops).not.toContain(`delete ${backupName}`);
+      // Temp staging dir cleaned on error exit!
+      expect(readdirSync(runTmp)).toEqual([]);
+    });
+
+    it("rejects arbitrary storage.googleapis.com buckets, rejects symlinked ZIP with 5000 regular files (no SIGPIPE fail-open), and preserves existing app on failed verification", () => {
+      const work = makeTmp("oa-qa-r2-installer-");
+      const outDir = join(work, "golden");
+      expect(
+        runBash(TART_SCRIPT, ["render-scripts", "golden", "--out-dir", outDir])
+          .status,
+      ).toBe(0);
+
+      const provisionSrc = readFileSync(
+        join(outDir, "provision-golden-apps.sh"),
+        "utf8",
+      );
+      // Extract function definitions (everything up to ensure_path_in_zshrc call at bottom) into a sourceable helper.
+      const cutIdx = provisionSrc.indexOf("\nensure_path_in_zshrc\n");
+      expect(cutIdx).toBeGreaterThan(0);
+      const funcsFile = join(work, "funcs.sh");
+      writeFileSync(funcsFile, provisionSrc.slice(0, cutIdx));
+
+      // 1. Strict per-app vendor host + path-prefix allowlist checks.
+      const vendorCheck = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail
+source "${funcsFile}"
+validate_vendor_url "claude-desktop" "https://storage.googleapis.com/osprey-downloads-c02f6a0d-347c-492b-a752-3e0651722e97/Claude.dmg"
+! validate_vendor_url "claude-desktop" "https://storage.googleapis.com/attacker-bucket/Claude.dmg"
+! validate_vendor_url "antigravity" "https://storage.googleapis.com/anything/Antigravity.dmg"
+! validate_vendor_url "cursor" "https://cursor.com/evil/Cursor.dmg"
+echo "VENDOR_OK"`,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(vendorCheck.status, vendorCheck.stderr).toBe(0);
+      expect(vendorCheck.stdout).toContain("VENDOR_OK");
+
+      // 2. ZIP symlink check with 1 symlink + 5000 regular files MUST fail closed (no SIGPIPE fail-open).
+      if (hasBinary("python3") && hasBinary("unzip")) {
+        const evilZip = join(work, "symlink-5000.zip");
+        const cleanZip = join(work, "clean.zip");
+        const mkZips = spawnSync(
+          "python3",
+          [
+            "-c",
+            `import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    info = zipfile.ZipInfo("evil_link")
+    info.create_system = 3
+    info.external_attr = 0o120777 << 16
+    z.writestr(info, "/etc/passwd")
+    for i in range(5000):
+        z.writestr(f"dir/file_{i:04d}.txt", "ok")
+with zipfile.ZipFile(sys.argv[2], "w") as z:
+    z.writestr("App.app/Contents/Info.plist", "ok")
+`,
+            evilZip,
+            cleanZip,
+          ],
+          { encoding: "utf8" },
+        );
+        expect(mkZips.status, mkZips.stderr).toBe(0);
+
+        const zipCheck = spawnSync(
+          "bash",
+          [
+            "-c",
+            `set -euo pipefail
+source "${funcsFile}"
+validate_zip_safe "${cleanZip}"
+if validate_zip_safe "${evilZip}"; then
+  echo "FAIL_OPEN"
+  exit 1
+fi
+echo "ZIP_SAFE_OK"`,
+          ],
+          { encoding: "utf8" },
+        );
+        expect(zipCheck.status, zipCheck.stderr).toBe(0);
+        expect(zipCheck.stdout).toContain("ZIP_SAFE_OK");
+      }
+
+      // 3. install_verified_app_bundle verifies candidate in staging dir BEFORE touching existing installed app!
+      const fakeHome = join(work, "home");
+      const existingApp = join(fakeHome, "Applications/Claude.app");
+      mkdirSync(join(existingApp, "Contents"), { recursive: true });
+      writeFileSync(
+        join(existingApp, "Contents/marker.txt"),
+        "EXISTING_GOOD_APP",
+      );
+
+      const candidateApp = join(work, "cand/Claude.app");
+      mkdirSync(join(candidateApp, "Contents"), { recursive: true });
+      writeFileSync(join(candidateApp, "Contents/Info.plist"), "stub");
+
+      const stubBin = join(work, "stub-bin");
+      mkdirSync(stubBin);
+      writeFileSync(
+        join(stubBin, "ditto"),
+        `#!/usr/bin/env bash
+cp -R "$1" "$2"
+`,
+      );
+      writeFileSync(
+        join(stubBin, "defaults"),
+        `#!/usr/bin/env bash
+echo "com.evil.imposter"
+`,
+      );
+      chmodSync(join(stubBin, "ditto"), 0o755);
+      chmodSync(join(stubBin, "defaults"), 0o755);
+
+      const swapCheck = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail
+export HOME="${fakeHome}"
+export PATH="${stubBin}:$PATH"
+source "${funcsFile}"
+if install_verified_app_bundle "claude-desktop" "Claude.app" "com.anthropic.claudefordesktop" "Q6L2SF6Y3G" "${candidateApp}" "https://claude.com/download"; then
+  exit 1
+fi
+echo "SWAP_SAFE_OK"`,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(swapCheck.status, swapCheck.stderr).toBe(0);
+      expect(swapCheck.stdout).toContain("SWAP_SAFE_OK");
+      expect(
+        readFileSync(join(existingApp, "Contents/marker.txt"), "utf8"),
+      ).toBe("EXISTING_GOOD_APP");
+    });
+
+    it("parses mixed-case Location headers with POSIX-portable awk (including mawk) and cleans up header/download temp files on rejected redirect", () => {
+      const work = makeTmp("oa-qa-r2-awk-");
+      const hdrFile = join(work, "hdr.txt");
+      const expectedLoc =
+        "https://Objects.GitHubUserContent.com/CaseSensitive/Open-Artifacts.dmg?Sig=AbC123";
+      writeFileSync(
+        hdrFile,
+        `HTTP/2 302 \r\nContent-Type: text/plain\r\nLocation: ${expectedLoc}\r\n\r\n`,
+      );
+
+      // Verify zero GNU `IGNORECASE` remains in tart-desktop-staging.sh!
+      expect(readFileSync(TART_SCRIPT, "utf8")).not.toContain("IGNORECASE");
+
+      const awkCmd =
+        'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]+:[[:space:]]*/, ""); sub(/\\r$/, ""); val = $0; found = 1 } END { if (found) print val }';
+      for (const awkBin of ["awk", "mawk"]) {
+        if (!hasBinary(awkBin) && awkBin !== "awk") continue;
+        const out = spawnSync(awkBin, [awkCmd, hdrFile], { encoding: "utf8" });
+        expect(out.status, out.stderr).toBe(0);
+        expect(out.stdout.trim()).toBe(expectedLoc);
+      }
+
+      // Exercise --fetch-latest failing on an untrusted mixed-case Location redirect & verify TMPDIR is clean on EXIT!
+      const stubBin = join(work, "bin");
+      const runTmp = join(work, "tmp");
+      mkdirSync(stubBin);
+      mkdirSync(runTmp);
+
+      writeFileSync(
+        join(stubBin, "uname"),
+        `#!/usr/bin/env bash
+case "\${1:-}" in
+  -s) echo Darwin ;;
+  -m) echo arm64 ;;
+  *) echo Darwin ;;
+esac
+`,
+      );
+      writeFileSync(
+        join(stubBin, "tart"),
+        `#!/usr/bin/env bash
+case "$1" in
+  list) echo "oa-qa-golden" ;;
+  *) exit 0 ;;
+esac
+`,
+      );
+      writeFileSync(
+        join(stubBin, "curl"),
+        `#!/usr/bin/env bash
+hdr=""
+out=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -D) hdr="$2"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    -H|-w|--proto|--max-redirs|--connect-timeout|--max-time) shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf 'HTTP/2 302\\r\\nLocation: https://Evil.Attacker.Example/Open-Artifacts.dmg\\r\\n\\r\\n' > "$hdr"
+: > "$out"
+printf '302'
+`,
+      );
+      chmodSync(join(stubBin, "uname"), 0o755);
+      chmodSync(join(stubBin, "tart"), 0o755);
+      chmodSync(join(stubBin, "curl"), 0o755);
+
+      const res = runBash(TART_SCRIPT, ["run", "--fetch-latest"], {
+        ...process.env,
+        PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+        TMPDIR: runTmp,
+      });
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain("Refusing untrusted release host");
+      // ZERO leaked oa-qa-run-stage.*, oa-qa-dl.*, or oa-qa-hdr.* temp files/dirs on error EXIT!
+      expect(readdirSync(runTmp)).toEqual([]);
     });
   });
 });
