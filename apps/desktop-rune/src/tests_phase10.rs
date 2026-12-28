@@ -22,10 +22,14 @@ use crate::notifications::{
 use crate::state::{AppState, DesktopScreen, UpdateBannerState, UpdateCheck};
 use crate::tests_phase6::TempDir;
 use crate::update_install::{
-    AssetTransport, Handoff, StagedArtifact, UpdateInstaller, UpdateService, download_update,
-    handoff_for, is_allowed_redirect, replace_and_launch, usable_appimage, verify_staged,
+    AssetTransport, Handoff, ReleaseTransport, StagedArtifact, UpdateInstaller, UpdateService,
+    download_update, handoff_for, is_allowed_redirect, is_r2_manifest_url, replace_and_launch,
+    usable_appimage, verify_staged,
 };
-use crate::updater::{DesktopUpdateController, UpdaterError, current_target_platform, sha256_hex};
+use crate::updater::{
+    DESKTOP_UPDATE_FEED_URL, DesktopUpdateController, UpdaterError, current_target_platform,
+    sha256_hex,
+};
 use crate::webview_platform::WebViewHostCoordinator;
 use crate::webview_platform::headless::HeadlessWebViewBackend;
 
@@ -103,7 +107,7 @@ impl Transport for FakeRelease {
 fn controller() -> DesktopUpdateController {
     DesktopUpdateController::new(
         "1.0.0",
-        "https://open-artifacts.com/desktop",
+        DESKTOP_UPDATE_FEED_URL,
         current_target_platform(),
         false,
     )
@@ -258,6 +262,65 @@ fn redirects_stay_on_the_release_hosts() {
         assert!(!is_allowed_redirect(bad, false), "{bad}");
     }
     assert!(is_allowed_redirect("http://127.0.0.1:1/x", true));
+}
+
+#[test]
+fn production_feed_uses_r2_and_release_transport_distinguishes_manifests_from_assets() {
+    assert_eq!(
+        DESKTOP_UPDATE_FEED_URL,
+        "https://downloads.open-artifacts.com/desktop"
+    );
+    assert_eq!(
+        UpdateService::production().feed_url,
+        "https://downloads.open-artifacts.com/desktop"
+    );
+    for manifest_url in [
+        "https://downloads.open-artifacts.com/desktop/latest-mac.yml",
+        "https://downloads.open-artifacts.com/desktop/latest.yml",
+        "https://downloads.open-artifacts.com/desktop/latest-linux.yml",
+    ] {
+        assert!(is_r2_manifest_url(manifest_url), "{manifest_url}");
+        // Asset redirects must still refuse manifest URLs.
+        assert!(!is_allowed_redirect(manifest_url, false), "{manifest_url}");
+    }
+    for non_manifest in [
+        "https://downloads.open-artifacts.com/desktop/v9.9.9-desktop/Open-Artifacts-9.9.9-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/desktop/latest.yml?x=1",
+        "https://downloads.open-artifacts.com/desktop/latest.yml#frag",
+        "https://downloads.open-artifacts.com/desktop/v2/../latest.yml",
+        "https://downloads.open-artifacts.com/desktop/desktop-release.json",
+        "https://open-artifacts.com/desktop/latest.yml",
+    ] {
+        assert!(!is_r2_manifest_url(non_manifest), "{non_manifest}");
+    }
+
+    // ReleaseTransport fails closed on uppercase hosts, explicit :443, arbitrary HTTPS URLs,
+    // and traversal/query paths without leaking secrets or falling through to UreqTransport.
+    let transport = ReleaseTransport::default();
+    for bad_url in [
+        "https://DOWNLOADS.OPEN-ARTIFACTS.COM/desktop/latest.yml",
+        "https://downloads.open-artifacts.com:443/desktop/latest.yml",
+        "https://user:secretpass@evil.example/latest.yml?token=supersecrettoken#frag",
+        "https://open-artifacts.com/desktop/latest.yml",
+        "https://downloads.open-artifacts.com/desktop/v2/../latest.yml",
+        "https://downloads.open-artifacts.com/desktop/latest.yml?x=1",
+    ] {
+        let Err(err) = transport.get(&HttpRequest {
+            url: bad_url.into(),
+            headers: Vec::new(),
+            timeout: None,
+        }) else {
+            panic!("ReleaseTransport should refuse {bad_url}");
+        };
+        assert!(
+            matches!(err, TransportError::RedirectRefused(_)),
+            "{bad_url}: {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(!msg.contains("secretpass"), "userinfo leaked: {msg}");
+        assert!(!msg.contains("supersecrettoken"), "query leaked: {msg}");
+        assert!(!msg.contains("#frag"), "fragment leaked: {msg}");
+    }
 }
 
 /// Answers each connection with the next response.
@@ -439,7 +502,7 @@ fn update_app(release: FakeRelease, dir: &Path) -> (AppState, Arc<FakeInstaller>
     clean(&mut s);
     s.updates.service = UpdateService {
         current_version: "1.0.0".into(),
-        feed_url: "https://open-artifacts.com/desktop".into(),
+        feed_url: DESKTOP_UPDATE_FEED_URL.into(),
         allow_loopback_http: false,
         transport: Arc::new(release),
         dir: Some(dir.to_path_buf()),

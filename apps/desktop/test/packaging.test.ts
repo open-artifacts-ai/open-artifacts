@@ -501,11 +501,13 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
         runPublisherCheck: () => "CN=Fixture",
         azure: true,
       });
-      expect(
-        JSON.parse(
-          readFileSync(join(staged, "resources/app-update.yml"), "utf8"),
-        ).publisherName,
-      ).toBe("CN=Fixture");
+      const updateConfig = JSON.parse(
+        readFileSync(join(staged, "resources/app-update.yml"), "utf8"),
+      );
+      expect(updateConfig.publisherName).toBe("CN=Fixture");
+      expect(updateConfig.url).toBe(
+        "https://downloads.open-artifacts.com/desktop/",
+      );
       expect(build).toHaveBeenCalledOnce();
       expect(existsSync(`${setup}.sha256`)).toBe(false);
       for (const file of files) {

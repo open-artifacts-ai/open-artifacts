@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { REPO_URL } from "@oa/shared";
+import { desktopR2AssetDownloadUrl, REPO_URL } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktopPlatform } from "../src/lib/desktop-platform";
 import {
@@ -79,7 +79,7 @@ describe("Desktop immutable v*-desktop channel", () => {
       ["win-x64", windows],
     ] as const)
       expect(result?.downloads.get(id)).toEqual({
-        url: file.browser_download_url,
+        url: desktopR2AssetDownloadUrl(DEFAULT_TAG, file.name),
         sha256: file.digest.slice(7),
       });
   });
@@ -246,7 +246,11 @@ const files = (id: "mac-arm64" | "mac-x64" | "win-x64", signed: boolean) => {
   ];
   return [
     id,
-    { url: file.browser_download_url, sha256: file.digest.slice(7), signed },
+    {
+      url: desktopR2AssetDownloadUrl(DEFAULT_TAG, file.name),
+      sha256: file.digest.slice(7),
+      signed,
+    },
   ] as const;
 };
 
@@ -356,12 +360,12 @@ describe("Landing release selection", () => {
     expect(downloadLinks(mixed)).toEqual({
       "mac-arm64": "/download/?installer=mac-arm64",
       "mac-x64": "/download/?installer=mac-x64",
-      "win-x64": windows.browser_download_url,
+      "win-x64": desktopR2AssetDownloadUrl(DEFAULT_TAG, windows.name),
     });
     expect(directDownloadLinks(mixed)).toEqual({
-      "mac-arm64": arm.browser_download_url,
-      "mac-x64": intel.browser_download_url,
-      "win-x64": windows.browser_download_url,
+      "mac-arm64": desktopR2AssetDownloadUrl(DEFAULT_TAG, arm.name),
+      "mac-x64": desktopR2AssetDownloadUrl(DEFAULT_TAG, intel.name),
+      "win-x64": desktopR2AssetDownloadUrl(DEFAULT_TAG, windows.name),
     });
     expect(previewInstallers(mixed)).toEqual(["mac-arm64", "mac-x64"]);
     expect(downloadLinks(null)).toEqual({});
@@ -475,7 +479,7 @@ describe("Static desktop auto-updater feed generation", () => {
     browser_download_url: `${releases}/download/${DEFAULT_TAG}/${name}`,
   });
 
-  it("rewrites verified signed manifests to immutable GitHub download URLs", async () => {
+  it("rewrites verified signed manifests to immutable R2 download URLs", async () => {
     const macBody = makeManifest("Open-Artifacts-1.2.3-mac-arm64.zip");
     const winBody = makeManifest("Open-Artifacts-1.2.3-win-x64-setup.exe");
     const parsed = parseDesktopRelease({
@@ -504,12 +508,18 @@ describe("Static desktop auto-updater feed generation", () => {
     expect(Object.keys(feeds).sort()).toEqual(["latest-mac.yml", "latest.yml"]);
     const macOut = JSON.parse(feeds["latest-mac.yml"] ?? "");
     expect(macOut.path).toBe(
-      `${releases}/download/${DEFAULT_TAG}/Open-Artifacts-1.2.3-mac-arm64.zip`,
+      desktopR2AssetDownloadUrl(
+        DEFAULT_TAG,
+        "Open-Artifacts-1.2.3-mac-arm64.zip",
+      ),
     );
     expect(macOut.files[0].url).toBe(macOut.path);
     const winOut = JSON.parse(feeds["latest.yml"] ?? "");
     expect(winOut.path).toBe(
-      `${releases}/download/${DEFAULT_TAG}/Open-Artifacts-1.2.3-win-x64-setup.exe`,
+      desktopR2AssetDownloadUrl(
+        DEFAULT_TAG,
+        "Open-Artifacts-1.2.3-win-x64-setup.exe",
+      ),
     );
   });
 

@@ -48,7 +48,7 @@ it("downloads once and installs only on explicit restart", async () => {
   expect(updater.autoInstallOnAppQuit).toBe(false);
   expect(updater.setFeedURL).toHaveBeenCalledWith(
     expect.objectContaining({
-      url: "https://open-artifacts.com/desktop/",
+      url: "https://downloads.open-artifacts.com/desktop/",
     }),
   );
   expect(controller.install()).toBe(false);

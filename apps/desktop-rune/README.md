@@ -148,7 +148,7 @@ Limits:
 Current Phase 11 limits (tracked for post-Phase-11 cutover):
 
 - **Unsigned previews:** `desktop-rune-release.yml` currently wires no Apple/Windows signing secrets; builds are unsigned previews (verify `SHA256SUMS.txt` before installing; on macOS clear quarantine with `xattr -dr com.apple.quarantine "Open Artifacts.app"`). Optional signing hooks exist in `package-macos.sh` and `package-windows.ps1`.
-- **In-app auto-update is not yet wired to `v*-rune`:** `src/updater.rs` still reads `https://open-artifacts.com/desktop` (built by the landing site from signed Electron `v*-desktop` releases) and allowlists `vX.Y.Z-desktop[.N]` tags and `win-x64-setup.exe`. Keeping Rune on `v*-rune` prevents colliding with production Electron releases until cutover wires signed installers, Windows setup `.exe`, and Rune feed hosting.
+- **In-app auto-update is not yet wired to `v*-rune`:** `src/updater.rs` still reads `https://downloads.open-artifacts.com/desktop` (mirrored from signed Electron `v*-desktop` releases) and allowlists `vX.Y.Z-desktop[.N]` tags and `win-x64-setup.exe`. Keeping Rune on `v*-rune` prevents colliding with production Electron releases until cutover wires signed installers, Windows setup `.exe`, and Rune feed hosting.
 - **Linux AppImage:** `ubuntu-latest` does not preinstall `appimagetool`, so CI ships `.tar.gz` and `.tar.zst` until `appimagetool` is added to the Linux release runner.
 - **Archive determinism:** Linux `.tar.gz`/`.tar.zst` (GNU tar + `gzip -n`) and `zip`-based dry runs are byte-deterministic; live macOS `ditto`/`hdiutil` and Windows `Compress-Archive` embed filesystem timestamps.
 

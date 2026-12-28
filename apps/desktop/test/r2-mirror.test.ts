@@ -556,11 +556,13 @@ describe("r2-mirror", () => {
     let tick = 0;
     const clock = () => new Date(Date.UTC(2026, 11, 28, 17, 5, tick++));
 
+    const winPin = files.find((f) => f.name.endsWith(".exe"))?.digest;
     const result = await mirrorReleaseToR2({
       tag: "v1.2.3-desktop.1",
       version: "1.2.3",
       sha: "a".repeat(40),
       signing,
+      signedWindowsSha256: winPin,
       publishedAt: "2026-12-28T17:00:00Z",
       files,
       config: TEST_CONFIG,
@@ -648,6 +650,23 @@ describe("r2-mirror", () => {
       signing: { mac: "signed", win: "signed" },
       notes: `${REPO_URL}/releases/tag/v1.2.3-desktop.1`,
       notesUrl: `${REPO_URL}/releases/tag/v1.2.3-desktop.1`,
+      installers: {
+        "mac-arm64": {
+          filename: "Open-Artifacts-1.2.3-mac-arm64.dmg",
+          url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg",
+          fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+        },
+        "mac-x64": {
+          filename: "Open-Artifacts-1.2.3-mac-x64.dmg",
+          url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.dmg",
+          fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.dmg`,
+        },
+        "win-x64": {
+          filename: "Open-Artifacts-1.2.3-win-x64-setup.exe",
+          url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
+          fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe`,
+        },
+      },
     });
 
     // Verify block-style YAML with electron-updater's real parseUpdateInfo + resolveFiles!
@@ -739,11 +758,15 @@ describe("r2-mirror", () => {
       return resp;
     }) as unknown as typeof fetch;
 
+    const winPinV1 = filesV1.find((f) => f.name.endsWith(".exe"))?.digest;
+    const winPinV2 = filesV2.find((f) => f.name.endsWith(".exe"))?.digest;
+
     const v1Task = mirrorReleaseToR2({
       tag: "v1.2.3-desktop",
       version: "1.2.3",
       sha: "a".repeat(40),
       signing,
+      signedWindowsSha256: winPinV1,
       publishedAt: "2026-12-28T17:00:00Z",
       files: filesV1,
       config: TEST_CONFIG,
@@ -760,6 +783,7 @@ describe("r2-mirror", () => {
         version: "1.3.0",
         sha: "b".repeat(40),
         signing,
+        signedWindowsSha256: winPinV2,
         publishedAt: "2026-12-28T17:00:10Z",
         files: filesV2,
         config: TEST_CONFIG,
@@ -777,6 +801,7 @@ describe("r2-mirror", () => {
       version: "1.3.0",
       sha: "b".repeat(40),
       signing,
+      signedWindowsSha256: winPinV2,
       publishedAt: "2026-12-28T17:02:00Z",
       files: filesV2,
       config: TEST_CONFIG,
@@ -833,6 +858,7 @@ describe("r2-mirror", () => {
       version: "1.2.3",
       sha: "a".repeat(40),
       signing,
+      signedWindowsSha256: winPinV1,
       publishedAt: "2026-12-28T17:00:00Z",
       files: filesV1,
       config: TEST_CONFIG,
@@ -847,6 +873,7 @@ describe("r2-mirror", () => {
       version: "1.3.0",
       sha: "b".repeat(40),
       signing,
+      signedWindowsSha256: winPinV2,
       publishedAt: "2026-12-28T17:10:00Z",
       files: filesV2,
       config: TEST_CONFIG,
@@ -909,6 +936,7 @@ describe("r2-mirror", () => {
         version: "1.2.3",
         sha: "a".repeat(40),
         signing,
+        signedWindowsSha256: winPinV1,
         publishedAt: "2026-12-28T17:00:00Z",
         files: filesV1,
         config: TEST_CONFIG,
@@ -925,6 +953,7 @@ describe("r2-mirror", () => {
         version: "1.3.0",
         sha: "b".repeat(40),
         signing,
+        signedWindowsSha256: winPinV2,
         publishedAt: "2026-12-28T17:05:01Z",
         files: filesV2,
         config: TEST_CONFIG,
@@ -1051,11 +1080,13 @@ describe("r2-mirror", () => {
       "desktop/desktop-release.json",
       JSON.stringify({ version: "1.2.3", tag: "v1.2.3-desktop" }),
     );
+    const winPin = files.find((f) => f.name.endsWith(".exe"))?.digest;
     const replay = await mirrorReleaseToR2({
       tag: "v1.2.3-desktop",
       version: "1.2.3",
       sha: "a".repeat(40),
       signing,
+      signedWindowsSha256: winPin,
       publishedAt: "2026-12-28T17:00:00Z",
       files,
       config: TEST_CONFIG,
@@ -1255,6 +1286,7 @@ describe("r2-mirror", () => {
     ] as const) {
       const dir = makeReleaseFixture({ ...signing });
       const files = await releaseFiles(dir, "1.2.3", { ...signing });
+      const winPin = files.find((f) => f.name.endsWith(".exe"))?.digest;
       const bucket = createMockR2Bucket();
 
       const res = await mirrorReleaseToR2({
@@ -1262,6 +1294,7 @@ describe("r2-mirror", () => {
         version: "1.2.3",
         sha: "c".repeat(40),
         signing: { ...signing },
+        signedWindowsSha256: signing.win === "signed" ? winPin : undefined,
         publishedAt: "2026-12-28T17:00:00Z",
         files,
         config: TEST_CONFIG,
@@ -1279,6 +1312,64 @@ describe("r2-mirror", () => {
         expect(bucket.objects.has("desktop/latest.yml")).toBe(false);
       }
     }
+  });
+
+  it("gates desktop/latest.yml on SIGNED_WINDOWS_INSTALLER_SHA256 pin parity and leaves prior latest.yml untouched when unpinned or mismatched", async () => {
+    const signing = { mac: "signed", win: "signed" } as const;
+    const dir = makeReleaseFixture(signing);
+    const files = await releaseFiles(dir, "1.2.3", signing);
+    const winPin = files.find((f) => f.name.endsWith(".exe"))?.digest;
+    if (!winPin) throw new Error("missing win exe digest");
+    const priorLatestYml =
+      "version: 1.1.0\npath: https://downloads.open-artifacts.com/desktop/v1.1.0-desktop/Open-Artifacts-1.1.0-win-x64-setup.exe\n";
+
+    // Missing, blank, malformed, or mismatched pin MUST omit desktop/latest.yml and preserve any prior latest.yml.
+    for (const badPin of [undefined, "", "   ", "not-a-sha", "0".repeat(64)]) {
+      const bucket = createMockR2Bucket();
+      bucket.seed("desktop/latest.yml", priorLatestYml);
+      const res = await mirrorReleaseToR2({
+        tag: "v1.2.3-desktop",
+        version: "1.2.3",
+        sha: "d".repeat(40),
+        signing,
+        signedWindowsSha256: badPin,
+        publishedAt: "2026-12-28T17:00:00Z",
+        files,
+        config: TEST_CONFIG,
+        fetchImpl: bucket.fetchImpl,
+      });
+      expect(
+        res.uploadedFeeds.map((f) => f.key),
+        String(badPin),
+      ).toEqual(["desktop/desktop-release.json", "desktop/latest-mac.yml"]);
+      expect(
+        bucket.objects.get("desktop/latest.yml")?.body.toString("utf8"),
+        String(badPin),
+      ).toBe(priorLatestYml);
+    }
+
+    // Matching pin (case-insensitive / trimmed) publishes desktop/latest.yml.
+    const bucketMatched = createMockR2Bucket();
+    bucketMatched.seed("desktop/latest.yml", priorLatestYml);
+    const resMatched = await mirrorReleaseToR2({
+      tag: "v1.2.3-desktop",
+      version: "1.2.3",
+      sha: "d".repeat(40),
+      signing,
+      signedWindowsSha256: `  ${winPin.toUpperCase()}  `,
+      publishedAt: "2026-12-28T17:00:00Z",
+      files,
+      config: TEST_CONFIG,
+      fetchImpl: bucketMatched.fetchImpl,
+    });
+    expect(resMatched.uploadedFeeds.map((f) => f.key)).toEqual([
+      "desktop/desktop-release.json",
+      "desktop/latest-mac.yml",
+      "desktop/latest.yml",
+    ]);
+    expect(
+      bucketMatched.objects.get("desktop/latest.yml")?.body.toString("utf8"),
+    ).toContain("version: 1.2.3");
   });
 
   it("streams files from disk through real Node 22 fetch and verifies full SigV4 signature, Content-MD5, Content-Length, and ETag on the wire", async () => {

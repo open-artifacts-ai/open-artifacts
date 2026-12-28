@@ -1971,6 +1971,14 @@ describe("immutable v*-desktop release publishing", () => {
       return new Response(null, { status: 200, headers: { ETag: etag } });
     });
 
+    const winDigest = createHash("sha256")
+      .update(
+        readFileSync(
+          join(dir, "win-x64", "Open-Artifacts-1.2.3-win-x64-setup.exe"),
+        ),
+      )
+      .digest("hex");
+
     await publishRelease(
       dir,
       "1.2.3",
@@ -1984,6 +1992,7 @@ describe("immutable v*-desktop release publishing", () => {
           R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
           R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
           R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+          SIGNED_WINDOWS_INSTALLER_SHA256: winDigest,
         },
         fetchImpl: fetchImpl as unknown as typeof fetch,
       },
@@ -2001,6 +2010,36 @@ describe("immutable v*-desktop release publishing", () => {
       "desktop/latest-mac.yml",
       "desktop/latest.yml",
     ]);
+
+    // When SIGNED_WINDOWS_INSTALLER_SHA256 is unset or mismatched, publishRelease omits desktop/latest.yml.
+    for (const badPin of [undefined, "0".repeat(64)]) {
+      r2PutKeys.length = 0;
+      r2Objects.clear();
+      const unpinnedRun = makeRun();
+      await publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        unpinnedRun,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        {
+          env: {
+            CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+            R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
+            R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
+            R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+            ...(badPin ? { SIGNED_WINDOWS_INSTALLER_SHA256: badPin } : {}),
+          },
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+        },
+      );
+      expect(
+        r2PutKeys.filter((k) => k !== "desktop/.mirror-lock.json").slice(-2),
+        String(badPin),
+      ).toEqual(["desktop/desktop-release.json", "desktop/latest-mac.yml"]);
+      expect(r2Objects.has("desktop/latest.yml"), String(badPin)).toBe(false);
+    }
 
     // Post-publish R2 failure wraps the error with the published tag and --mirror-r2 replay command.
     const failR2Run = makeRun();
@@ -2055,11 +2094,14 @@ describe("immutable v*-desktop release publishing", () => {
       }
       throw new Error(`Unexpected gh call: ${args.join(" ")}`);
     });
+    const winDigest = files.find((f) => f.name.endsWith(".exe"))?.digest;
+    if (!winDigest) throw new Error("missing win exe digest");
     const env = {
       CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
       R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
       R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
       R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+      SIGNED_WINDOWS_INSTALLER_SHA256: winDigest,
     };
 
     const makeStatefulR2 = (initial?: Record<string, string>) => {
@@ -2148,6 +2190,43 @@ describe("immutable v*-desktop release publishing", () => {
       "desktop/latest-mac.yml",
       "desktop/latest.yml",
     ]);
+
+    // 1b. Replay without a matching SIGNED_WINDOWS_INSTALLER_SHA256 omits desktop/latest.yml and leaves prior latest.yml untouched.
+    for (const badPin of [undefined, "0".repeat(64)]) {
+      const priorWin = "version: 1.1.0\n";
+      const r2Unpinned = makeStatefulR2({ "desktop/latest.yml": priorWin });
+      const unpinnedFetch = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith("https://github.com/")) {
+          const name = url.split("/").pop() ?? "";
+          const bytes = byName.get(name);
+          return new Response(bytes ? new Uint8Array(bytes) : null, {
+            status: bytes ? 200 : 404,
+          });
+        }
+        return r2Unpinned.handle(url, init);
+      });
+      await mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
+          R2_DOWNLOADS_ACCESS_KEY_ID: env.R2_DOWNLOADS_ACCESS_KEY_ID,
+          R2_DOWNLOADS_SECRET_ACCESS_KEY: env.R2_DOWNLOADS_SECRET_ACCESS_KEY,
+          R2_DOWNLOADS_BUCKET: env.R2_DOWNLOADS_BUCKET,
+          ...(badPin ? { SIGNED_WINDOWS_INSTALLER_SHA256: badPin } : {}),
+        },
+        fetchImpl: unpinnedFetch as unknown as typeof fetch,
+      });
+      expect(
+        r2Unpinned.putKeys
+          .filter((k) => k !== "desktop/.mirror-lock.json")
+          .slice(-2),
+        String(badPin),
+      ).toEqual(["desktop/desktop-release.json", "desktop/latest-mac.yml"]);
+      expect(
+        r2Unpinned.store.get("desktop/latest.yml")?.body.toString("utf8"),
+        String(badPin),
+      ).toBe(priorWin);
+    }
 
     // 2. Downgrade protection: refuses to overwrite mutable feeds when live R2 has v1.4.0-desktop.
     const r2Downgrade = makeStatefulR2({

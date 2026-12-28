@@ -7,6 +7,7 @@ import {
   DESKTOP_R2_UPDATE_FEED_URL,
   DESKTOP_UPDATE_FEED_URL,
   desktopAssetDownloadUrl,
+  desktopGitHubAssetDownloadUrl,
   desktopR2AssetDownloadUrl,
   desktopRelease,
   desktopReleaseResult,
@@ -104,7 +105,7 @@ describe("immutable v*-desktop tags", () => {
     ).toBe("v1.2.3-desktop.3");
   });
 
-  it("builds and parses R2 and GitHub Desktop asset URLs strictly without changing live PR-1 defaults", () => {
+  it("builds and parses R2 and GitHub Desktop asset URLs strictly with R2 defaults", () => {
     expect(DESKTOP_DOWNLOADS_ORIGIN).toBe(
       "https://downloads.open-artifacts.com",
     );
@@ -114,10 +115,19 @@ describe("immutable v*-desktop tags", () => {
     expect(DESKTOP_R2_UPDATE_FEED_URL).toBe(
       "https://downloads.open-artifacts.com/desktop/",
     );
-    // PR 1 keeps existing live defaults pointing at open-artifacts.com / GitHub Releases.
-    expect(DESKTOP_UPDATE_FEED_URL).toBe("https://open-artifacts.com/desktop/");
+    expect(DESKTOP_UPDATE_FEED_URL).toBe(
+      "https://downloads.open-artifacts.com/desktop/",
+    );
     expect(
       desktopAssetDownloadUrl(
+        "v1.2.3-desktop",
+        "Open-Artifacts-1.2.3-mac-arm64.dmg",
+      ),
+    ).toBe(
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+    );
+    expect(
+      desktopGitHubAssetDownloadUrl(
         "v1.2.3-desktop",
         "Open-Artifacts-1.2.3-mac-arm64.dmg",
       ),
@@ -142,7 +152,7 @@ describe("immutable v*-desktop tags", () => {
       filename: "Open-Artifacts-1.2.3-mac-arm64.dmg",
     });
 
-    const ghUrl = desktopAssetDownloadUrl(
+    const ghUrl = desktopGitHubAssetDownloadUrl(
       "v1.2.3-desktop",
       "Open-Artifacts-1.2.3-win-x64-setup.exe",
     );
@@ -153,14 +163,16 @@ describe("immutable v*-desktop tags", () => {
     });
 
     for (const badTag of ["desktop-stable", "v1.2.3", "v1.2.3-desktop.0", ""]) {
-      expect(
-        () =>
-          desktopR2AssetDownloadUrl(
-            badTag,
-            "Open-Artifacts-1.2.3-mac-arm64.dmg",
-          ),
-        badTag,
-      ).toThrow(/tag/i);
+      for (const builder of [
+        desktopAssetDownloadUrl,
+        desktopR2AssetDownloadUrl,
+        desktopGitHubAssetDownloadUrl,
+      ]) {
+        expect(
+          () => builder(badTag, "Open-Artifacts-1.2.3-mac-arm64.dmg"),
+          badTag,
+        ).toThrow(/tag/i);
+      }
     }
 
     for (const badFile of [
@@ -179,10 +191,16 @@ describe("immutable v*-desktop tags", () => {
       "file\x00.dmg",
       "file\x7f.dmg",
     ]) {
-      expect(
-        () => desktopR2AssetDownloadUrl("v1.2.3-desktop", badFile),
-        JSON.stringify(badFile),
-      ).toThrow(/filename/i);
+      for (const builder of [
+        desktopAssetDownloadUrl,
+        desktopR2AssetDownloadUrl,
+        desktopGitHubAssetDownloadUrl,
+      ]) {
+        expect(
+          () => builder("v1.2.3-desktop", badFile),
+          JSON.stringify(badFile),
+        ).toThrow(/filename/i);
+      }
     }
 
     for (const badUrl of [
@@ -342,13 +360,14 @@ describe("desktopRelease", () => {
     expect(macOnly?.version).toBe("1.2.3");
     expect(macOnly?.tag).toBe(DEFAULT_TAG);
     expect(macOnly?.downloads.get("mac-arm64")).toEqual({
-      url: arm.browser_download_url,
+      url: desktopR2AssetDownloadUrl(DEFAULT_TAG, arm.name),
       sha256: arm.digest.slice(7),
     });
     expect(macOnly?.downloads.get("mac-x64")).toEqual({
-      url: intel.browser_download_url,
+      url: desktopR2AssetDownloadUrl(DEFAULT_TAG, intel.name),
       sha256: intel.digest.slice(7),
     });
+    expect(macOnly?.notes).toBe(`${releases}/tag/${DEFAULT_TAG}`);
     expect(macOnly?.downloads.has("win-x64")).toBe(false);
 
     const armOnly = parseDesktopRelease({
@@ -527,6 +546,12 @@ describe("desktop signing declaration", () => {
       { state: "starter" },
       { size: 0 },
       { browser_download_url: "https://example.com/x.exe" },
+      {
+        browser_download_url: desktopR2AssetDownloadUrl(
+          DEFAULT_TAG,
+          windows.name,
+        ),
+      },
     ])
       expect(
         parseDesktopRelease(

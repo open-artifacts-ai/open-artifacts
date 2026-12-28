@@ -140,8 +140,9 @@ const SHARED_RELEASE_SLOT = Symbol.for("oa.landing.desktopRelease");
 
 /**
  * Fetches, verifies, and rewrites signed auto-update manifests from the latest
- * immutable v*-desktop* release so electron-updater reads a stable URL at
- * https://open-artifacts.com/desktop/ and downloads immutable release assets.
+ * immutable v*-desktop* release so legacy electron-updater clients reading
+ * https://open-artifacts.com/desktop/ download immutable release assets from
+ * Cloudflare R2 (https://downloads.open-artifacts.com/desktop/).
  * Unsigned, partial, or unpinned Windows builds fail closed and are omitted.
  *
  * @param {import("@oa/shared/desktop-release").DesktopReleaseInfo | null} release
