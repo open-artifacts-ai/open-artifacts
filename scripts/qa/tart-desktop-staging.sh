@@ -659,7 +659,21 @@ chmod 700 "$TMP_ROOT"
 
 ACTIVE_MOUNTS=()
 ACTIVE_STAGED_APPS=()
+ACTIVE_SWAP_DEST=""
+ACTIVE_SWAP_BACKUP=""
+CLEANUP_RAN=0
 cleanup_provision() {
+  if [[ "$CLEANUP_RAN" -eq 1 ]]; then
+    return 0
+  fi
+  CLEANUP_RAN=1
+  if [[ -n "${ACTIVE_SWAP_BACKUP:-}" && -e "$ACTIVE_SWAP_BACKUP" && -n "${ACTIVE_SWAP_DEST:-}" && ! -e "$ACTIVE_SWAP_DEST" ]]; then
+    if ! mv "$ACTIVE_SWAP_BACKUP" "$ACTIVE_SWAP_DEST" 2>/dev/null; then
+      printf 'WARNING: Failed to restore %s from surviving backup %s\n' "$ACTIVE_SWAP_DEST" "$ACTIVE_SWAP_BACKUP" >&2
+    fi
+  fi
+  ACTIVE_SWAP_DEST=""
+  ACTIVE_SWAP_BACKUP=""
   local m s
   for s in "${ACTIVE_STAGED_APPS[@]+"${ACTIVE_STAGED_APPS[@]}"}"; do
     if [[ -n "$s" && ! -L "$s" && -d "$s" ]]; then
@@ -673,7 +687,15 @@ cleanup_provision() {
   done
   rm -rf "$TMP_ROOT"
 }
+on_signal_provision() {
+  local sig="$1"
+  cleanup_provision
+  trap - "$sig" EXIT
+  kill -s "$sig" "$$" 2>/dev/null || exit 143
+}
 trap cleanup_provision EXIT
+trap 'on_signal_provision INT' INT
+trap 'on_signal_provision TERM' TERM
 
 mkdir -p "$LOCAL_BIN" "${HOME}/Applications"
 
@@ -952,7 +974,11 @@ install_verified_app_bundle() {
       record_fallback "$app_id" "$fallback_page" "backup path '${backup_app}' already exists"
       return 1
     fi
+    ACTIVE_SWAP_DEST="$dest_app"
+    ACTIVE_SWAP_BACKUP="$backup_app"
     if ! mv "$dest_app" "$backup_app"; then
+      ACTIVE_SWAP_DEST=""
+      ACTIVE_SWAP_BACKUP=""
       rm -rf "$staged_app"
       record_fallback "$app_id" "$fallback_page" "failed moving existing ${expected_bundle} to backup"
       return 1
@@ -962,12 +988,25 @@ install_verified_app_bundle() {
   if ! mv "$staged_app" "$dest_app"; then
     rm -rf "$staged_app"
     if [[ -n "$backup_app" && -d "$backup_app" ]]; then
-      mv "$backup_app" "$dest_app" || true
+      if mv "$backup_app" "$dest_app" 2>/dev/null; then
+        ACTIVE_SWAP_DEST=""
+        ACTIVE_SWAP_BACKUP=""
+        record_fallback "$app_id" "$fallback_page" "failed atomically swapping verified ${expected_bundle} into ${dest_dir}; restored previous app"
+      else
+        ACTIVE_SWAP_DEST=""
+        ACTIVE_SWAP_BACKUP=""
+        record_fallback "$app_id" "$fallback_page" "failed atomically swapping verified ${expected_bundle} into ${dest_dir} AND failed to restore previous app; surviving backup is '${backup_app}'"
+      fi
+    else
+      ACTIVE_SWAP_DEST=""
+      ACTIVE_SWAP_BACKUP=""
+      record_fallback "$app_id" "$fallback_page" "failed atomically swapping verified ${expected_bundle} into ${dest_dir}"
     fi
-    record_fallback "$app_id" "$fallback_page" "failed atomically swapping verified ${expected_bundle} into ${dest_dir}"
     return 1
   fi
 
+  ACTIVE_SWAP_DEST=""
+  ACTIVE_SWAP_BACKUP=""
   if [[ -n "$backup_app" && -d "$backup_app" ]]; then
     rm -rf "$backup_app"
   fi

@@ -1630,5 +1630,154 @@ esac
       );
       expect(readdirSync(runTmp)).toEqual([]);
     });
+
+    it("restores pending app backup on SIGTERM between swap moves and names surviving backup path on double swap+restore failure", () => {
+      const work = makeTmp("oa-qa-r4-swap-");
+      const outDir = join(work, "golden");
+      expect(
+        runBash(TART_SCRIPT, ["render-scripts", "golden", "--out-dir", outDir])
+          .status,
+      ).toBe(0);
+
+      const provisionSrc = readFileSync(
+        join(outDir, "provision-golden-apps.sh"),
+        "utf8",
+      );
+      const cutIdx = provisionSrc.indexOf("\nensure_path_in_zshrc\n");
+      expect(cutIdx).toBeGreaterThan(0);
+      const funcsFile = join(work, "funcs.sh");
+      writeFileSync(funcsFile, provisionSrc.slice(0, cutIdx));
+
+      const candApp = join(work, "cand/Claude.app");
+      mkdirSync(join(candApp, "Contents"), { recursive: true });
+      writeFileSync(join(candApp, "Contents/Info.plist"), "stub");
+      writeFileSync(join(candApp, "Contents/marker.txt"), "NEW_CANDIDATE");
+
+      const realMv = spawnSync("which", ["mv"], {
+        encoding: "utf8",
+      }).stdout.trim();
+
+      const makeVerifyStubs = (binDir: string) => {
+        mkdirSync(binDir, { recursive: true });
+        writeFileSync(
+          join(binDir, "ditto"),
+          `#!/usr/bin/env bash
+cp -R "$1" "$2"
+`,
+        );
+        writeFileSync(
+          join(binDir, "defaults"),
+          `#!/usr/bin/env bash
+echo "com.anthropic.claudefordesktop"
+`,
+        );
+        writeFileSync(
+          join(binDir, "codesign"),
+          `#!/usr/bin/env bash
+if [[ "$1" == "--verify" ]]; then exit 0; fi
+cat <<'CS_EOF' >&2
+Identifier=com.anthropic.claudefordesktop
+Authority=Developer ID Application: Anthropic, PBC (Q6L2SF6Y3G)
+TeamIdentifier=Q6L2SF6Y3G
+CS_EOF
+exit 0
+`,
+        );
+        writeFileSync(
+          join(binDir, "xattr"),
+          `#!/usr/bin/env bash
+exit 0
+`,
+        );
+        for (const name of ["ditto", "defaults", "codesign", "xattr"]) {
+          chmodSync(join(binDir, name), 0o755);
+        }
+      };
+
+      // 1. SIGTERM firing right between first mv (dest -> backup) and second mv (staged -> dest)
+      // MUST restore dest from backup and leave zero .oa-backup.* or .oa-stage.* debris!
+      const fakeHomeTerm = join(work, "home-sigterm");
+      const liveAppTerm = join(fakeHomeTerm, "Applications/Claude.app");
+      mkdirSync(join(liveAppTerm, "Contents"), { recursive: true });
+      writeFileSync(join(liveAppTerm, "Contents/marker.txt"), "ORIGINAL_LIVE");
+
+      const binTerm = join(work, "bin-sigterm");
+      makeVerifyStubs(binTerm);
+      writeFileSync(
+        join(binTerm, "mv"),
+        `#!/usr/bin/env bash
+# On the second mv (staged -> dest), send SIGTERM to parent bash before moving!
+if [[ "$1" == *.oa-stage.* ]]; then
+  kill -TERM "$PPID"
+  exit 143
+fi
+exec "${realMv}" "$@"
+`,
+      );
+      chmodSync(join(binTerm, "mv"), 0o755);
+
+      const termRes = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail
+export HOME="${fakeHomeTerm}"
+export PATH="${binTerm}:$PATH"
+source "${funcsFile}"
+install_verified_app_bundle "claude-desktop" "Claude.app" "com.anthropic.claudefordesktop" "Q6L2SF6Y3G" "${candApp}" "https://claude.com/download"`,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(termRes.status !== 0 || termRes.signal === "SIGTERM").toBe(true);
+      expect(
+        readFileSync(join(liveAppTerm, "Contents/marker.txt"), "utf8"),
+      ).toBe("ORIGINAL_LIVE");
+      const leftoverTerm = readdirSync(
+        join(fakeHomeTerm, "Applications"),
+      ).filter((n) => n.includes(".oa-backup.") || n.includes(".oa-stage."));
+      expect(leftoverTerm).toEqual([]);
+
+      // 2. Both second mv (staged -> dest) AND restore mv (backup -> dest) failing
+      // MUST report restore failure and explicitly name the surviving .oa-backup.* path!
+      const fakeHomeDbl = join(work, "home-double-fail");
+      const liveAppDbl = join(fakeHomeDbl, "Applications/Claude.app");
+      mkdirSync(join(liveAppDbl, "Contents"), { recursive: true });
+      writeFileSync(join(liveAppDbl, "Contents/marker.txt"), "ORIGINAL_BACKUP");
+
+      const binDbl = join(work, "bin-double-fail");
+      makeVerifyStubs(binDbl);
+      writeFileSync(
+        join(binDbl, "mv"),
+        `#!/usr/bin/env bash
+if [[ "$1" == *.oa-stage.* || "$1" == *.oa-backup.* ]]; then
+  exit 1
+fi
+exec "${realMv}" "$@"
+`,
+      );
+      chmodSync(join(binDbl, "mv"), 0o755);
+
+      const dblRes = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail
+export HOME="${fakeHomeDbl}"
+export PATH="${binDbl}:$PATH"
+source "${funcsFile}"
+if install_verified_app_bundle "claude-desktop" "Claude.app" "com.anthropic.claudefordesktop" "Q6L2SF6Y3G" "${candApp}" "https://claude.com/download"; then
+  exit 1
+fi
+echo "DOUBLE_FAIL_REPORTED"`,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(dblRes.status, dblRes.stderr).toBe(0);
+      expect(dblRes.stdout).toContain("DOUBLE_FAIL_REPORTED");
+      expect(dblRes.stderr).toContain("failed to restore previous app");
+      expect(dblRes.stderr).toMatch(
+        /surviving backup is '.*\.Claude\.app\.oa-backup\.\d+'/,
+      );
+    });
   });
 });
