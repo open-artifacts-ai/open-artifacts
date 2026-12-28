@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.690.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.689.0...v0.690.0) (2026-12-28)
+
+
+### Features
+
+* **connectors:** add Google Drive, Gmail, and Google Calendar presets (Refs [#6066](https://github.com/open-artifacts-ai/open-artifacts/issues/6066)) ([#6069](https://github.com/open-artifacts-ai/open-artifacts/issues/6069)) ([37b67a0](https://github.com/open-artifacts-ai/open-artifacts/commit/37b67a0e629af70bd13fc87964577685b642757e))
+
 ## [0.689.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.688.0...v0.689.0) (2026-12-28)
 
 
