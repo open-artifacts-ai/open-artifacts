@@ -111,6 +111,10 @@ export function ConnectorWriteReview({
       root.current?.focus({ preventScroll: true });
   }, [answer.isPending, checking]);
   const ask = c.ask;
+  const approveOnceOpt = ask?.options.find(
+    (o) => o.id === a?.options.approveOnce,
+  );
+  const cancelOpt = ask?.options.find((o) => o.id === a?.options.cancel);
   if (
     !search ||
     !connectors ||
@@ -122,8 +126,8 @@ export function ConnectorWriteReview({
     a.callCount !== 1 ||
     a.options.approveAndAllow ||
     ask.options.length !== 2 ||
-    !ask.options.some((o) => o.id === a.options.approveOnce) ||
-    !ask.options.some((o) => o.id === a.options.cancel)
+    !approveOnceOpt ||
+    !cancelOpt
   )
     return <PrivateRequest />;
   const cancelling =
@@ -190,7 +194,11 @@ export function ConnectorWriteReview({
         </span>
         <small>Assistant · {relativeTime(c.createdAt, now)}</small>
       </header>
-      <h2>{open ? "Allow one connector write?" : "Connector write"}</h2>
+      <h2>
+        {open
+          ? (a.confirmation?.question ?? "Allow one connector write?")
+          : "Connector write"}
+      </h2>
       <p className="label">{me?.instance.name}</p>
       <div className="summary">
         <div>
@@ -206,6 +214,12 @@ export function ConnectorWriteReview({
           <span>Tool · 1 call</span>
           {a.toolName}
         </div>
+        {a.confirmation && (
+          <div>
+            <span>Confirmation prompt</span>
+            <pre>{a.confirmation.message}</pre>
+          </div>
+        )}
         <div>
           <span>
             {review.input === "{}" ? "No input fields" : "Exact input · JSON"}
@@ -247,7 +261,7 @@ export function ConnectorWriteReview({
             disabled={cancelling}
             onClick={() => pick(a.options.cancel)}
           >
-            Cancel
+            {cancelOpt.label || "Cancel"}
           </button>
           <button
             type="button"
@@ -255,7 +269,7 @@ export function ConnectorWriteReview({
             className="verify"
             onClick={() => pick(a.options.approveOnce)}
           >
-            Approve once
+            {approveOnceOpt.label || "Approve once"}
           </button>
         </footer>
       ) : state === "unknown" ? (
