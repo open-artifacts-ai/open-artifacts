@@ -722,5 +722,110 @@ describe.each([false, true])(
       expect(folderBFetches).toBe(1);
       await waitFor(() => expect(activeToasts()).toHaveLength(0));
     });
+
+    it("does not clear the load Retry alert when optimistic edit/rollback cancels a held reconnect GET", async () => {
+      seedMe(hosted);
+      let online = true;
+      vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
+      let holdNextGet = false;
+      let heldGetStarted!: () => void;
+      const heldGetInFlight = new Promise<void>((resolve) => {
+        heldGetStarted = resolve;
+      });
+      let postCalls = 0;
+
+      server.use(
+        http.get(`*${R.artifacts}`, async ({ request }) => {
+          const q = new URL(request.url).searchParams;
+          if (!q.has("pinned")) return page([a, b], null);
+          if (holdNextGet) {
+            heldGetStarted();
+            await new Promise<void>((_, reject) => {
+              request.signal.addEventListener("abort", () =>
+                reject(new DOMException("Aborted", "AbortError")),
+              );
+            });
+          }
+          return page([b], null);
+        }),
+        http.post(`*${R.artifactPin(a.id)}`, () => {
+          postCalls += 1;
+          return HttpResponse.error();
+        }),
+      );
+
+      const { result } = renderHook(
+        () => useViewerPin(a, fixtures.me.user.id),
+        { wrapper: pinWrapper },
+      );
+
+      // 1. Cache 1 pin cleanly.
+      await waitFor(() => expect(result.current?.location.count).toBe(1));
+
+      // 2. Go offline and pause a refetch.
+      online = false;
+      act(() => {
+        onlineManager.setOnline(false);
+      });
+      const key = ["artifacts", "pins", fixtures.me.user.id, PINNED_ROOT];
+      void lastClient.invalidateQueries({ queryKey: key, exact: true });
+      await waitFor(() =>
+        expect(lastClient.getQueryState(key)?.fetchStatus).toBe("paused"),
+      );
+
+      // 3. Click Pin while offline -> load Retry alert appears.
+      act(() => {
+        result.current?.toggle();
+      });
+      await findVisibleToast(LOAD_PINS_ERROR);
+
+      // 4. Reconnect with GET held open; click Pin again so optimistic mutation
+      // cancels the held GET, fails POST, and rolls back setQueryData.
+      holdNextGet = true;
+      online = true;
+      await act(async () => {
+        onlineManager.setOnline(true);
+        await heldGetInFlight;
+      });
+      await waitFor(() =>
+        expect(lastClient.getQueryState(key)?.fetchStatus).toBe("fetching"),
+      );
+
+      const beforeDataCount =
+        lastClient.getQueryState(key)?.dataUpdateCount ?? 0;
+      act(() => {
+        result.current?.toggle();
+      });
+      await waitFor(() => expect(postCalls).toBe(1));
+      await findVisibleToast("Couldn’t pin");
+      // Optimistic edit + rollback bumped dataUpdateCount and settled query to success/idle
+      // without any real network GET completing.
+      await waitFor(() =>
+        expect(
+          lastClient.getQueryState(key)?.dataUpdateCount ?? 0,
+        ).toBeGreaterThan(beforeDataCount),
+      );
+      expect(lastClient.getQueryState(key)?.status).toBe("success");
+      expect(lastClient.getQueryState(key)?.fetchStatus).toBe("idle");
+
+      // Load Retry alert MUST STILL be visible until a real network GET succeeds.
+      const loadAlerts = Array.from(activeToasts()).filter((el) =>
+        el.textContent?.includes(LOAD_PINS_ERROR),
+      );
+      expect(loadAlerts).toHaveLength(1);
+
+      // 5. Now let an actual network GET succeed -> load Retry alert clears.
+      holdNextGet = false;
+      await act(async () => {
+        await lastClient.invalidateQueries({ queryKey: key, exact: true });
+      });
+      await waitFor(() =>
+        expect(
+          Array.from(activeToasts()).filter((el) =>
+            el.textContent?.includes(LOAD_PINS_ERROR),
+          ),
+        ).toHaveLength(0),
+      );
+    });
   },
 );
