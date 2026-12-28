@@ -1,18 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import {
-  createWriteStream,
+  constants as fsConstants,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open as openFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { finished } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -424,11 +422,27 @@ function validateReplayDownloadUrl(rawUrl, expectedImmutableUrl) {
   return parsed.href;
 }
 
+async function writeAllToHandle(fileHandle, chunk) {
+  let offset = 0;
+  while (offset < chunk.byteLength) {
+    const { bytesWritten } = await fileHandle.write(
+      chunk,
+      offset,
+      chunk.byteLength - offset,
+    );
+    if (bytesWritten <= 0) {
+      throw new Error("Short write saving GitHub Release asset");
+    }
+    offset += bytesWritten;
+  }
+}
+
 async function downloadVerifiedAssetToFile(
   asset,
   destPath,
   fetchImpl = fetch,
   timeoutMs = 10 * 60 * 1000,
+  openFileImpl = openFile,
 ) {
   const expectedImmutableUrl = asset.browser_download_url;
   let currentUrl = validateReplayDownloadUrl(
@@ -486,36 +500,39 @@ async function downloadVerifiedAssetToFile(
   let bytesWritten = 0;
   if (response.body) {
     const reader = response.body.getReader();
-    const fd = openSync(destPath, "wx", 0o600);
-    const out = createWriteStream("", { fd, autoClose: true });
+    let fileHandle = null;
+    let failed = false;
     try {
+      fileHandle = await openFileImpl(
+        destPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+        0o600,
+      );
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         const chunk = Buffer.from(value);
         if (bytesWritten + chunk.byteLength > asset.size) {
-          await reader.cancel().catch(() => {});
           throw new Error(
             `Downloaded GitHub Release asset ${asset.name} exceeded declared size`,
           );
         }
         sha256.update(chunk);
         bytesWritten += chunk.byteLength;
-        if (!out.write(chunk)) {
-          await once(out, "drain");
-        }
+        await writeAllToHandle(fileHandle, chunk);
       }
-      out.end();
-      await finished(out);
     } catch (err) {
-      await reader.cancel().catch(() => {});
-      out.on("error", () => {});
-      if (!out.destroyed) out.destroy();
-      await finished(out).catch(() => {});
-      rmSync(destPath, { force: true });
+      failed = true;
       throw err;
     } finally {
+      await reader.cancel().catch(() => {});
       reader.releaseLock();
+      if (fileHandle) {
+        await fileHandle.close().catch(() => {});
+      }
+      if (failed) {
+        rmSync(destPath, { force: true });
+      }
     }
   } else {
     const buf = Buffer.from(await response.arrayBuffer());
@@ -526,7 +543,19 @@ async function downloadVerifiedAssetToFile(
     }
     sha256.update(buf);
     bytesWritten = buf.byteLength;
-    writeFileSync(destPath, buf);
+    const fileHandle = await openFileImpl(
+      destPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      0o600,
+    );
+    try {
+      await writeAllToHandle(fileHandle, buf);
+    } catch (err) {
+      rmSync(destPath, { force: true });
+      throw err;
+    } finally {
+      await fileHandle.close().catch(() => {});
+    }
   }
   const expectedDigest = asset.digest.slice("sha256:".length);
   const actualDigest = sha256.digest("hex");
@@ -552,6 +581,7 @@ async function downloadVerifiedAssetToFile(
  *   r2Config?: Parameters<typeof validateR2Config>[0];
  *   fetchImpl?: typeof fetch;
  *   tmpBaseDir?: string;
+ *   openFileImpl?: typeof openFile;
  * }} [options]
  */
 export async function mirrorPublishedReleaseToR2(tag, options = {}) {
@@ -612,7 +642,15 @@ export async function mirrorPublishedReleaseToR2(tag, options = {}) {
         );
       }
       const destPath = join(tempDir, asset.name);
-      files.push(await downloadVerifiedAssetToFile(asset, destPath, fetchImpl));
+      files.push(
+        await downloadVerifiedAssetToFile(
+          asset,
+          destPath,
+          fetchImpl,
+          undefined,
+          options.openFileImpl,
+        ),
+      );
     }
     const result = await mirrorReleaseToR2({
       tag,

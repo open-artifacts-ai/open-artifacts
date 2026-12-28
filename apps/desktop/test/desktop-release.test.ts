@@ -2277,6 +2277,59 @@ describe("immutable v*-desktop release publishing", () => {
       expect(err.message).not.toContain("SENTINEL_SECRET_RAW_RESPONSE");
       return true;
     });
+
+    // 8. Async disk write error (ENOSPC) against a stalled stream rejects cleanly with zero
+    // unhandled EventEmitter errors, cancels the stream, closes the handle, and cleans up tempDir.
+    const tmpBase = mkdtempSync(join(tmpdir(), "oa-r2-enospc-"));
+    dirs.push(tmpBase);
+    let stalledCancelled = false;
+    let handleClosed = false;
+    const stalledFetch = vi.fn(async () => {
+      let sentFirst = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sentFirst) {
+            sentFirst = true;
+            controller.enqueue(new Uint8Array(Buffer.from("ab")));
+            return;
+          }
+          // Stall subsequent chunks until cancelled.
+          return new Promise(() => {});
+        },
+        cancel() {
+          stalledCancelled = true;
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    const enospcOpen = vi.fn(async () => ({
+      async write() {
+        const err = Object.assign(
+          new Error("ENOSPC: no space left on device"),
+          {
+            code: "ENOSPC",
+          },
+        );
+        throw err;
+      },
+      async close() {
+        handleClosed = true;
+      },
+    }));
+
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        tmpBaseDir: tmpBase,
+        fetchImpl: stalledFetch as unknown as typeof fetch,
+        openFileImpl: enospcOpen as never,
+      }),
+    ).rejects.toThrow(/ENOSPC/);
+    expect(stalledCancelled).toBe(true);
+    expect(handleClosed).toBe(true);
+    const { readdirSync } = await import("node:fs");
+    expect(readdirSync(tmpBase)).toEqual([]);
   });
 
   it("writes plain release notes without dashes or vendor names", () => {

@@ -1,5 +1,12 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  createReadStream,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readSync,
+} from "node:fs";
 import { Readable } from "node:stream";
 import {
   compareDesktopTags,
@@ -26,7 +33,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const SHA512_BASE64_RE = /^[A-Za-z0-9+/]{86}==$/;
 const CONTENT_MD5_BASE64_RE = /^[A-Za-z0-9+/]{22}==$/;
 const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
-const ISO_UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const ISO_UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_METADATA_TIMEOUT_MS = 30 * 1000;
@@ -794,6 +801,99 @@ export async function fetchLiveR2ReleaseMetadata({
 }
 
 /**
+ * Snapshots the live ETag of a mutable R2 object via SigV4 GET (canceling the
+ * response body immediately). Returns `null` on HTTP 404, a quoted ETag on
+ * strict HTTP 200, and fails closed on any other status or missing/invalid ETag.
+ */
+async function fetchLiveObjectEtag({
+  key,
+  config,
+  fetchImpl = fetch,
+  now = () => new Date(),
+  timeoutMs = DEFAULT_METADATA_TIMEOUT_MS,
+}) {
+  const cfg = validateR2Config(config);
+  const signed = signR2GetRequest({ key, config: cfg, now });
+  const response = await fetchImpl(signed.url, {
+    method: "GET",
+    headers: signed.headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response?.status === 404) {
+    await response.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (response?.status !== 200) {
+    const reqId = sanitizeRequestId(response?.headers);
+    await response?.body?.cancel?.().catch(() => {});
+    throw new Error(
+      `Failed to snapshot live R2 ETag (${key}): HTTP ${response?.status ?? "unknown"}${reqId ? ` (request-id: ${reqId})` : ""}`,
+    );
+  }
+  const etag = parseStrictEtag(response.headers?.get?.("etag"));
+  await response.body?.cancel?.().catch(() => {});
+  if (!etag) {
+    throw new Error(`Live R2 object (${key}) is missing a valid ETag header`);
+  }
+  return `"${etag}"`;
+}
+
+function parseStrictUtcTimestampMs(value) {
+  if (typeof value !== "string" || !ISO_UTC_DATE_RE.test(value)) {
+    return Number.NaN;
+  }
+  return Date.parse(value);
+}
+
+function parseMirrorLock(rawLock) {
+  let parsedLock;
+  try {
+    parsedLock = JSON.parse(rawLock);
+  } catch {
+    throw new Error("R2 mirror lock object is not valid JSON");
+  }
+  if (!parsedLock || typeof parsedLock !== "object") {
+    throw new Error("R2 mirror lock object is malformed");
+  }
+  if (
+    typeof parsedLock.holderId !== "string" ||
+    !parsedLock.holderId.trim() ||
+    parsedLock.holderId.length > 128 ||
+    hasControlChar(parsedLock.holderId)
+  ) {
+    throw new Error("R2 mirror lock object has a missing or invalid holderId");
+  }
+  if (!isDesktopReleaseTag(parsedLock.tag)) {
+    throw new Error("R2 mirror lock object has a missing or invalid tag");
+  }
+  if (parsedLock.state === "held") {
+    const acquiredAtMs = parseStrictUtcTimestampMs(parsedLock.acquiredAt);
+    const expiresAtMs = parseStrictUtcTimestampMs(parsedLock.expiresAt);
+    if (
+      !Number.isFinite(acquiredAtMs) ||
+      !Number.isFinite(expiresAtMs) ||
+      expiresAtMs <= acquiredAtMs
+    ) {
+      throw new Error(
+        "R2 mirror lock object has invalid acquiredAt/expiresAt timestamps",
+      );
+    }
+    return { state: "held", expiresAtMs };
+  }
+  if (parsedLock.state === "released") {
+    const releasedAtMs = parseStrictUtcTimestampMs(parsedLock.releasedAt);
+    if (!Number.isFinite(releasedAtMs)) {
+      throw new Error(
+        "R2 mirror lock object has an invalid releasedAt timestamp",
+      );
+    }
+    return { state: "released" };
+  }
+  throw new Error("R2 mirror lock has an unknown state");
+}
+
+/**
  * Acquires a conditional CAS lease on `desktop/.mirror-lock.json` so concurrent
  * publish/replay writers cannot interleave live-version reads and mutable feed
  * updates (`desktop-release.json`, `latest-mac.yml`, `latest.yml`).
@@ -831,30 +931,11 @@ async function acquireMirrorLock({
       throw new Error("R2 mirror lock object is missing a valid ETag header");
     }
     const rawLock = await readBoundedResponseText(getResp, MAX_LOCK_BYTES);
-    let parsedLock;
-    try {
-      parsedLock = JSON.parse(rawLock);
-    } catch {
-      throw new Error("R2 mirror lock object is not valid JSON");
-    }
-    if (!parsedLock || typeof parsedLock !== "object") {
-      throw new Error("R2 mirror lock object is malformed");
-    }
-    if (parsedLock.state === "held") {
-      const expiresAtMs =
-        typeof parsedLock.expiresAt === "string"
-          ? Date.parse(parsedLock.expiresAt)
-          : Number.NaN;
-      if (!Number.isFinite(expiresAtMs)) {
-        throw new Error("R2 mirror lock has an invalid expiresAt timestamp");
-      }
-      if (resolveNow(now).getTime() < expiresAtMs) {
-        throw new Error(
-          "R2 mirror lock is currently held by another active writer",
-        );
-      }
-    } else if (parsedLock.state !== "released") {
-      throw new Error("R2 mirror lock has an unknown state");
+    const lock = parseMirrorLock(rawLock);
+    if (lock.state === "held" && resolveNow(now).getTime() < lock.expiresAtMs) {
+      throw new Error(
+        "R2 mirror lock is currently held by another active writer",
+      );
     }
     casHeader = { ifMatch: `"${observedEtag}"` };
   } else {
@@ -1095,16 +1176,38 @@ export function rewriteUpdateManifestForR2(
 }
 
 function readBoundedManifestFile(filePath, manifestName) {
-  const st = statSync(filePath);
-  if (!st.isFile() || st.size <= 0) {
-    throw new Error(`Update manifest ${manifestName} is empty or not a file`);
+  const fd = openSync(filePath, fsConstants.O_RDONLY);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size <= 0) {
+      throw new Error(`Update manifest ${manifestName} is empty or not a file`);
+    }
+    if (st.size > MAX_MANIFEST_BYTES) {
+      throw new Error(
+        `Update manifest ${manifestName} exceeds maximum allowed size (${MAX_MANIFEST_BYTES} bytes)`,
+      );
+    }
+    const buf = Buffer.allocUnsafe(MAX_MANIFEST_BYTES + 1);
+    let totalRead = 0;
+    for (;;) {
+      const remaining = buf.length - totalRead;
+      if (remaining <= 0) break;
+      const n = readSync(fd, buf, totalRead, remaining, null);
+      if (n === 0) break;
+      totalRead += n;
+      if (totalRead > MAX_MANIFEST_BYTES) {
+        throw new Error(
+          `Update manifest ${manifestName} exceeds maximum allowed size (${MAX_MANIFEST_BYTES} bytes)`,
+        );
+      }
+    }
+    if (totalRead === 0) {
+      throw new Error(`Update manifest ${manifestName} is empty or not a file`);
+    }
+    return buf.subarray(0, totalRead).toString("utf8");
+  } finally {
+    closeSync(fd);
   }
-  if (st.size > MAX_MANIFEST_BYTES) {
-    throw new Error(
-      `Update manifest ${manifestName} exceeds maximum allowed size (${MAX_MANIFEST_BYTES} bytes)`,
-    );
-  }
-  return readFileSync(filePath, "utf8");
 }
 
 /**
@@ -1341,6 +1444,23 @@ export async function mirrorReleaseToR2({
       }
     }
 
+    // Snapshot each mutable YAML feed's live ETag under the lock BEFORE any
+    // mutable PUT so every YAML PUT is also CAS-guarded against a delayed
+    // writer whose lease expired in flight.
+    /** @type {Map<string, string | null>} */
+    const liveFeedEtags = new Map();
+    for (const feed of yamlFeeds) {
+      liveFeedEtags.set(
+        feed.key,
+        await fetchLiveObjectEtag({
+          key: feed.key,
+          config: cfg,
+          fetchImpl,
+          now,
+        }),
+      );
+    }
+
     // Write `desktop/desktop-release.json` first with explicit CAS precondition
     // (If-None-Match: * on initial 404, or If-Match: <liveEtag> on 200) so any
     // out-of-band concurrent update aborts before touching latest-*.yml.
@@ -1365,12 +1485,17 @@ export async function mirrorReleaseToR2({
 
     for (const feed of yamlFeeds) {
       assertLockStillValid(lease, now);
+      const prevFeedEtag = liveFeedEtags.get(feed.key) ?? null;
+      const feedCas = prevFeedEtag
+        ? { ifMatch: prevFeedEtag }
+        : { ifNoneMatch: "*" };
       uploadedFeeds.push(
         await putObject({
           key: feed.key,
           body: feed.body,
           contentType: feed.contentType,
           cacheControl: MUTABLE_CACHE_CONTROL,
+          ...feedCas,
           config: cfg,
           fetchImpl,
           now,

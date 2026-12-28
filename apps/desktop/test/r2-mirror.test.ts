@@ -863,6 +863,141 @@ describe("r2-mirror", () => {
     expect(
       bucketB.objects.get("desktop/latest.yml")?.body.toString("utf8"),
     ).toContain("version: 1.3.0");
+
+    // Scenario C: Delayed in-flight YAML PUT (both macOS `latest-mac.yml` AND Windows `latest.yml`)
+    // pauses AFTER passing `assertLockStillValid` and AFTER `desktop-release.json` succeeded;
+    // clock advances >300s, v2 takes over the expired lock and publishes v1.3.0;
+    // when v1's in-flight YAML PUT finally reaches R2, its pre-snapshot CAS precondition
+    // (`If-None-Match: *` / `If-Match`) fails with HTTP 412 so v2's YAML is NEVER downgraded!
+    for (const delayedKey of [
+      "desktop/latest-mac.yml",
+      "desktop/latest.yml",
+    ] as const) {
+      const bucketC = createMockR2Bucket();
+      let nowC = Date.UTC(2026, 11, 28, 17, 0, 0);
+      const clockC = () => new Date(nowC);
+      let releaseDelayedPut!: () => void;
+      let delayedPutInFlight!: () => void;
+      const inFlightP = new Promise<void>((r) => {
+        delayedPutInFlight = r;
+      });
+      const resumePutP = new Promise<void>((r) => {
+        releaseDelayedPut = r;
+      });
+
+      const fetchDelayedV1 = vi.fn(async (url: string, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const key = new URL(url).pathname.slice(
+          `/${DEFAULT_R2_BUCKET}/`.length,
+        );
+        if (method === "PUT" && key === delayedKey) {
+          delayedPutInFlight();
+          await resumePutP;
+        }
+        return bucketC.fetchImpl(url, init);
+      }) as unknown as typeof fetch;
+
+      const delayedV1Task = mirrorReleaseToR2({
+        tag: "v1.2.3-desktop",
+        version: "1.2.3",
+        sha: "a".repeat(40),
+        signing,
+        publishedAt: "2026-12-28T17:00:00Z",
+        files: filesV1,
+        config: TEST_CONFIG,
+        fetchImpl: fetchDelayedV1,
+        now: clockC,
+        lockTtlMs: 300_000,
+      });
+      await inFlightP;
+
+      // Advance clock 301s so v1's lock expires while its YAML PUT is suspended in flight.
+      nowC += 301_000;
+      await mirrorReleaseToR2({
+        tag: "v1.3.0-desktop",
+        version: "1.3.0",
+        sha: "b".repeat(40),
+        signing,
+        publishedAt: "2026-12-28T17:05:01Z",
+        files: filesV2,
+        config: TEST_CONFIG,
+        fetchImpl: bucketC.fetchImpl,
+        now: clockC,
+        lockTtlMs: 300_000,
+      });
+
+      // Resume v1's in-flight YAML PUT: R2 rejects it with HTTP 412!
+      releaseDelayedPut();
+      await expect(delayedV1Task, delayedKey).rejects.toThrow(/HTTP 412/);
+      expect(
+        JSON.parse(
+          bucketC.objects
+            .get("desktop/desktop-release.json")
+            ?.body.toString("utf8") ?? "{}",
+        ).tag,
+        delayedKey,
+      ).toBe("v1.3.0-desktop");
+      expect(
+        bucketC.objects.get("desktop/latest-mac.yml")?.body.toString("utf8"),
+        delayedKey,
+      ).toContain("version: 1.3.0");
+      expect(
+        bucketC.objects.get("desktop/latest.yml")?.body.toString("utf8"),
+        delayedKey,
+      ).toContain("version: 1.3.0");
+    }
+
+    // Scenario D: Malformed lock JSON schemas (permissive timestamps like "0", missing holderId/tag,
+    // or state-only objects) fail closed instead of silently acquiring.
+    for (const badLock of [
+      JSON.stringify({ state: "released" }),
+      JSON.stringify({
+        state: "held",
+        holderId: "h1",
+        tag: "v1.2.3-desktop",
+        acquiredAt: "2026-12-28T17:00:00Z",
+        expiresAt: "0",
+      }),
+      JSON.stringify({
+        state: "held",
+        holderId: "",
+        tag: "v1.2.3-desktop",
+        acquiredAt: "2026-12-28T17:00:00Z",
+        expiresAt: "2026-12-28T17:05:00Z",
+      }),
+      JSON.stringify({
+        state: "held",
+        holderId: "h1",
+        tag: "not-a-desktop-tag",
+        acquiredAt: "2026-12-28T17:00:00Z",
+        expiresAt: "2026-12-28T17:05:00Z",
+      }),
+      JSON.stringify({
+        state: "released",
+        holderId: "h1",
+        tag: "v1.2.3-desktop",
+        releasedAt: "2026",
+      }),
+    ]) {
+      const bucketBadLock = createMockR2Bucket();
+      bucketBadLock.seed(MIRROR_LOCK_KEY, badLock);
+      await expect(
+        mirrorReleaseToR2({
+          tag: "v1.2.3-desktop",
+          version: "1.2.3",
+          sha: "a".repeat(40),
+          signing,
+          publishedAt: "2026-12-28T17:00:00Z",
+          files: filesV1,
+          config: TEST_CONFIG,
+          fetchImpl: bucketBadLock.fetchImpl,
+        }),
+        badLock,
+      ).rejects.toThrow(/mirror lock/);
+      expect(bucketBadLock.objects.has("desktop/desktop-release.json")).toBe(
+        false,
+      );
+    }
   });
 
   it("refuses to overwrite mutable R2 feeds when live desktop-release.json has a newer tag, while allowing same-tag replay", async () => {
