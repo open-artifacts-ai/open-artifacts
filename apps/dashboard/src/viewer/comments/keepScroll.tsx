@@ -109,6 +109,7 @@ export function useKeepScroll(
     if (box !== scroller.current) {
       if (scroller.current) scroller.current.style.scrollPaddingTop = "";
       scroller.current = box;
+      ownScrollTop.current = null;
       setScrollerEl(box);
     }
     // The sticky header covers the scroller's top: scrolled-to elements (a
@@ -130,7 +131,6 @@ export function useKeepScroll(
     const held = box.querySelector<HTMLElement>("[data-hold-top]");
     if (optsRef.current?.overrideScroll?.(box)) {
       if (held) delete held.dataset.holdTop;
-      ownScrollTop.current = box.scrollTop !== prevTop ? box.scrollTop : null;
     } else if (held) {
       const delta =
         held.getBoundingClientRect().top - Number(held.dataset.holdTop);
@@ -142,6 +142,12 @@ export function useKeepScroll(
         const delta = contentTop(box, a.el) - a.at;
         if (delta !== 0) box.scrollTop += delta;
       }
+    }
+    // Only update when this commit actually moved scrollTop programmatically;
+    // never wipe an outstanding programmatic target on a no-op commit before
+    // the browser delivers its asynchronous scroll event (#6058).
+    if (box.scrollTop !== prevTop) {
+      ownScrollTop.current = box.scrollTop;
     }
     record();
     // #2239: follow the action row (a composer opening, a wrapped hint).
@@ -180,9 +186,11 @@ export function useKeepScroll(
       if (box) {
         adopt(box);
         const prevTop = box.scrollTop;
-        if (optsRef.current?.overrideScroll?.(box)) {
-          ownScrollTop.current =
-            box.scrollTop !== prevTop ? box.scrollTop : null;
+        if (
+          optsRef.current?.overrideScroll?.(box) &&
+          box.scrollTop !== prevTop
+        ) {
+          ownScrollTop.current = box.scrollTop;
         }
         record();
       } else if (++tries < 60) frame = requestAnimationFrame(look);

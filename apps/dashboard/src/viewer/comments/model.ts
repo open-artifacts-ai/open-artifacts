@@ -5,7 +5,7 @@ import {
   type PinBadge,
   type ShellToArtifact,
 } from "@oa/shared";
-import { isSending, noteSubmitMeta } from "./tempId";
+import { isSending, noteSubmitMeta, pendingActivitySeq } from "./tempId";
 
 /** Where the frame says a thread sits (a hint from page code, never trusted for anything but order). */
 export type FramePosition = {
@@ -157,8 +157,23 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
       }
     }
   }
-  const inActiveWave = (t: CommentThread) => {
+  const lastCommentId = (t: CommentThread) =>
+    t.comments[t.comments.length - 1]?.id;
+  const hasPendingActivity = (t: CommentThread) => {
     if (isSending(t.id)) return true;
+    const lastId = lastCommentId(t);
+    return lastId !== undefined && isSending(lastId);
+  };
+  const pendingSeqOf = (t: CommentThread) => {
+    const lastId = lastCommentId(t);
+    if (lastId) {
+      const replySeq = pendingActivitySeq(lastId);
+      if (replySeq !== undefined) return replySeq;
+    }
+    return noteSubmitMeta(t.id)?.seq ?? pendingActivitySeq(t.id) ?? 0;
+  };
+  const inActiveWave = (t: CommentThread) => {
+    if (hasPendingActivity(t)) return true;
     const meta = noteSubmitMeta(t.id);
     return (
       minPendingSeq !== undefined &&
@@ -188,8 +203,8 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     const bWave = inActiveWave(b);
     if (aWave !== bWave) return aWave ? -1 : 1;
     if (aWave && bWave) {
-      const aSeq = noteSubmitMeta(a.id)?.seq ?? 0;
-      const bSeq = noteSubmitMeta(b.id)?.seq ?? 0;
+      const aSeq = pendingSeqOf(a);
+      const bSeq = pendingSeqOf(b);
       if (aSeq !== bSeq) return bSeq - aSeq;
     }
     const aMs = effectiveMs(a);

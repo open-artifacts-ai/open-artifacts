@@ -1,5 +1,6 @@
-import type { Comment, CommentThread } from "@oa/shared";
+import type { ArtifactSummary, Comment, CommentThread } from "@oa/shared";
 import { R } from "@oa/shared";
+import { fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -12,7 +13,7 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   afterAll,
   afterEach,
@@ -23,8 +24,8 @@ import {
   it,
   vi,
 } from "vitest";
-import { commentsKey, useThreads } from "../src/api/comments";
-import { CommentsBody } from "../src/viewer/comments/CommentsBody";
+import { commentsKey, useCreateThread, useThreads } from "../src/api/comments";
+import { CommentsBody, PinBeside } from "../src/viewer/comments/CommentsBody";
 import { useLiveReplies } from "../src/viewer/comments/liveReplies";
 import {
   arrange,
@@ -39,6 +40,7 @@ import {
   type CommentsApi,
   CommentsProvider,
   type Draft,
+  useCommentsController,
 } from "../src/viewer/comments/useComments";
 import {
   type DocSuggestionsContextValue,
@@ -134,6 +136,7 @@ function installScrollerLayout(
   opts: {
     viewportH: number;
     headerH?: number;
+    outletH?: number;
     composerH?: number;
     cardH?: number;
     rowH?: number;
@@ -143,6 +146,7 @@ function installScrollerLayout(
   const {
     viewportH,
     headerH = 0,
+    outletH = 0,
     composerH = 120,
     cardH = 100,
     rowH = 40,
@@ -156,6 +160,10 @@ function installScrollerLayout(
   const header = box.querySelector<HTMLElement>("[data-comments-header]");
   if (header && headerH > 0) {
     vi.spyOn(header, "offsetHeight", "get").mockReturnValue(headerH);
+  }
+  const outlet = box.querySelector<HTMLElement>("[data-oa-action-outlet]");
+  if (outlet && outletH > 0) {
+    vi.spyOn(outlet, "offsetHeight", "get").mockReturnValue(outletH);
   }
 
   const rect = (top: number, height: number): DOMRect =>
@@ -207,11 +215,16 @@ function installScrollerLayout(
   );
 }
 
-function expectInView(box: HTMLElement, el: HTMLElement, headerH = 0) {
+function expectInView(
+  box: HTMLElement,
+  el: HTMLElement,
+  headerH = 0,
+  outletH = 0,
+) {
   const b = box.getBoundingClientRect();
   const r = el.getBoundingClientRect();
   expect(r.top).toBeGreaterThanOrEqual(b.top + headerH - 0.5);
-  expect(r.bottom).toBeLessThanOrEqual(b.bottom + 0.5);
+  expect(r.bottom).toBeLessThanOrEqual(b.bottom - outletH + 0.5);
 }
 
 type HarnessControls = {
@@ -1037,5 +1050,942 @@ describe("#6058 scroll submitted comments & threads into view", () => {
     });
     await screen.findByText("External reply 2");
     expect(scroller.scrollTop).toBeGreaterThan(scrollAfterSettle);
+  });
+
+  it("does not let a delayed programmatic scroll event after no-op reconciliation cancel frame position follow (#6058 P1)", async () => {
+    const artId = "art-delayed-scroll-6058";
+    const postGate = deferred<void>();
+    let serverThreads: CommentThread[] = [
+      noteThread("n-1", "Page note", "2026-12-28T10:00:00Z"),
+      textThread("p-1", "Sec 1", "Placed 1", "2026-12-28T09:00:00Z"),
+      textThread("p-2", "Sec 2", "Placed 2", "2026-12-28T09:10:00Z"),
+      textThread("p-3", "Sec 3", "Placed 3", "2026-12-28T09:20:00Z"),
+      textThread("p-4", "Sec 4", "Placed 4", "2026-12-28T09:30:00Z"),
+    ];
+    const initialPositions = new Map<string, FramePosition>([
+      ["p-1", { state: "exact", top: 100 }],
+      ["p-2", { state: "exact", top: 200 }],
+      ["p-3", { state: "exact", top: 300 }],
+      ["p-4", { state: "exact", top: 400 }],
+    ]);
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(artId)}`, async ({ request }) => {
+        const { body } = (await request.json()) as { body: string };
+        await postGate.promise;
+        const created = textThread(
+          "srv-delayed-1",
+          "Delayed quote",
+          body,
+          "2026-12-28T11:00:00Z",
+        );
+        serverThreads = [...serverThreads, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner, controls } = makeHarness({
+      artifactId: artId,
+      flat: false,
+      initialPositions,
+      initialDraft: {
+        anchor: {
+          kind: "text",
+          exact: "Delayed quote",
+          prefix: "",
+          suffix: "",
+        },
+        version: 1,
+      },
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <Inner />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Placed 4");
+    const scroller = screen.getByTestId("side-panel");
+    installScrollerLayout(scroller, {
+      viewportH: 260,
+      headerH: 44,
+      composerH: 120,
+      cardH: 100,
+    });
+
+    // 1. Submit anchored thread -> optimistic scroll moves scroller down to Y.
+    const box = screen.getByRole("textbox", { name: "Add a comment" });
+    fireEvent.change(box, { target: { value: "Delayed race comment" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await screen.findByText("Delayed race comment");
+    const yAfterOptimistic = scroller.scrollTop;
+    expect(yAfterOptimistic).toBeGreaterThan(0);
+
+    // 2. Server settles BEFORE browser fires the async scroll event for Y.
+    // Reconciliation is a no-op on scrollTop (still at Y).
+    await act(async () => {
+      postGate.resolve();
+    });
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-thread="srv-delayed-1"]'),
+      ).not.toBeNull(),
+    );
+    expect(scroller.scrollTop).toBe(yAfterOptimistic);
+
+    // 3. Browser NOW delivers the delayed async scroll event for Y!
+    // Must be recognized as programmatic, NOT manual user scroll.
+    fireEvent.scroll(scroller);
+
+    // 4. Frame onPositions arrives placing srv-delayed-1 near the top (between p-1 and p-2).
+    // Scroller MUST still follow it cleanly into view!
+    await act(async () => {
+      controls.setPositions(
+        new Map([
+          ...initialPositions,
+          ["srv-delayed-1", { state: "exact", top: 150 }],
+        ]),
+      );
+    });
+    const movedCard = container.querySelector(
+      '[data-thread="srv-delayed-1"]',
+    ) as HTMLElement;
+    expect(scroller.scrollTop).toBeLessThan(yAfterOptimistic);
+    expectInView(scroller, movedCard, 44);
+  });
+
+  it("keeps a pending reply at index 0 and scrolled into view when the server clock is ahead of the client clock (#6058 P2)", async () => {
+    const artId = "art-clock-skew-reply-6058";
+    const postGate = deferred<void>();
+    // Server timestamps are far ahead of Date.now() (2035) to simulate client behind server clock.
+    let serverThreads: CommentThread[] = [
+      noteThread("n-newest", "Server future note", "2035-01-01T10:40:00Z"),
+      noteThread("n-2", "Middle future note", "2035-01-01T10:20:00Z"),
+      noteThread("n-oldest", "Oldest future note", "2035-01-01T10:00:00Z"),
+    ];
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(
+        `*${R.commentReplies(artId, "n-oldest")}`,
+        async ({ request }) => {
+          const { body } = (await request.json()) as { body: string };
+          await postGate.promise;
+          const created = mine("c-skew-srv", body, "2035-01-01T12:00:00Z");
+          serverThreads = serverThreads.map((t) =>
+            t.id === "n-oldest"
+              ? { ...t, comments: [...t.comments, created] }
+              : t,
+          );
+          return HttpResponse.json(created, { status: 201 });
+        },
+      ),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner } = makeHarness({ artifactId: artId, flat: false });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <Inner />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Oldest future note");
+    const scroller = screen.getByTestId("side-panel");
+    installScrollerLayout(scroller, {
+      viewportH: 240,
+      headerH: 44,
+      composerH: 120,
+      cardH: 110,
+      rowH: 40,
+    });
+    scroller.scrollTop = 320;
+    fireEvent.scroll(scroller);
+
+    const oldestCard = container.querySelector(
+      '[data-thread="n-oldest"]',
+    ) as HTMLElement;
+    fireEvent.click(within(oldestCard).getByRole("button", { name: "Reply" }));
+    const replyBox = await within(oldestCard).findByRole("textbox", {
+      name: "Reply",
+    });
+    fireEvent.change(replyBox, { target: { value: "Clock skewed reply" } });
+    fireEvent.click(within(oldestCard).getByRole("button", { name: "Reply" }));
+
+    // Even while client clock << server clock, pending reply MUST sort n-oldest first and scroll it into view!
+    await screen.findByText("Clock skewed reply");
+    const ids = [...container.querySelectorAll("[data-thread]")].map((el) =>
+      el.getAttribute("data-thread"),
+    );
+    expect(ids[0]).toBe("n-oldest");
+    const tmpReply = container.querySelector(
+      '[data-comment^="tmp-"]',
+    ) as HTMLElement;
+    expectInView(scroller, tmpReply, 44);
+
+    await act(async () => {
+      postGate.resolve();
+    });
+    const realReply = (await waitFor(() => {
+      const el = container.querySelector(
+        '[data-comment="c-skew-srv"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    })) as HTMLElement;
+    expectInView(scroller, realReply, 44);
+  });
+
+  it("clears submit-scroll on navigation unmount so a revisit after late settle does not auto-scroll (#6058 P2)", async () => {
+    const baseArtifact = fixtures.artifacts[0] as ArtifactSummary;
+    const artId = "art-nav-unmount-6058";
+    const artifact: ArtifactSummary = {
+      ...baseArtifact,
+      id: artId,
+      comments: true,
+      can: {
+        readComments: true,
+        comment: true,
+        edit: true,
+        share: true,
+        setVisibility: true,
+        delete: true,
+        transfer: true,
+        move: true,
+        dataWrite: true,
+      },
+    };
+    const postGate = deferred<void>();
+    let serverThreads: CommentThread[] = [
+      noteThread("n-1", "Existing 1", "2026-12-28T10:00:00Z"),
+      noteThread("n-2", "Existing 2", "2026-12-28T10:05:00Z"),
+      textThread("p-1", "Sec 1", "Placed 1", "2026-12-28T09:00:00Z"),
+    ];
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(artId)}`, async ({ request }) => {
+        const { body } = (await request.json()) as { body: string };
+        await postGate.promise;
+        const created = textThread(
+          "srv-nav-1",
+          "Nav quote",
+          body,
+          "2026-12-28T11:00:00Z",
+        );
+        serverThreads = [...serverThreads, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    function ControllerView({ openDraft }: { openDraft: boolean }) {
+      const api = useCommentsController({
+        artifact,
+        version: 1,
+        pinned: false,
+        authed: true,
+        getBridge: () => null,
+        openSurface: () => {},
+      });
+      const seeded = useRef(false);
+      if (openDraft && !seeded.current && !api.draft) {
+        seeded.current = true;
+        queueMicrotask(() =>
+          api.onSelect({
+            kind: "text",
+            exact: "Nav quote",
+            prefix: "",
+            suffix: "",
+          }),
+        );
+      }
+      return (
+        <CommentsProvider value={api}>
+          <aside
+            aria-label="Comments"
+            data-testid="nav-panel"
+            style={{ overflowY: "auto", height: 220 }}
+          >
+            <CommentsBody />
+          </aside>
+        </CommentsProvider>
+      );
+    }
+
+    // Visit 1: submit an anchored comment while POST is in flight, then navigate away (unmount).
+    const v1 = render(
+      <QueryClientProvider client={qc}>
+        <ControllerView openDraft />
+      </QueryClientProvider>,
+    );
+    const box = await screen.findByRole("textbox", { name: "Add a comment" });
+    fireEvent.change(box, { target: { value: "Left before settle" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await screen.findByText("Left before settle");
+
+    // Navigate away while POST is still pending.
+    v1.unmount();
+
+    // POST settles while user is away on another page.
+    await act(async () => {
+      postGate.resolve();
+    });
+    await waitFor(() =>
+      expect(
+        qc
+          .getQueryData<{ threads: CommentThread[] }>(commentsKey(artId))
+          ?.threads.some((t) => t.id === "srv-nav-1"),
+      ).toBe(true),
+    );
+
+    // Visit 2: return to Artifact A -> scrollTop must stay at 0 (no stale auto-scroll!).
+    render(
+      <QueryClientProvider client={qc}>
+        <ControllerView openDraft={false} />
+      </QueryClientProvider>,
+    );
+    const revisitScroller = await screen.findByTestId("nav-panel");
+    installScrollerLayout(revisitScroller, {
+      viewportH: 220,
+      headerH: 44,
+      composerH: 120,
+      cardH: 100,
+    });
+    await screen.findByText("Left before settle");
+    expect(revisitScroller.scrollTop).toBe(0);
+  });
+
+  it("switches hiding filters, scrolls new pin into view, and rolls back on error when submitted from PinBeside (#6058 P2)", async () => {
+    const artId = "art-pin-beside-6058";
+    const failGate = deferred<void>();
+    const okGate = deferred<void>();
+    let postNum = 0;
+    let serverThreads: CommentThread[] = [
+      {
+        ...noteThread("n-res", "Resolved note", "2026-12-28T09:00:00Z"),
+        status: "resolved",
+      },
+      noteThread("n-1", "Open note 1", "2026-12-28T10:00:00Z"),
+      noteThread("n-2", "Open note 2", "2026-12-28T10:05:00Z"),
+    ];
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.filter((t) => t.status === "open").length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(artId)}`, async ({ request }) => {
+        const idx = ++postNum;
+        const { body } = (await request.json()) as { body: string };
+        if (idx === 1) {
+          await failGate.promise;
+          return HttpResponse.json(
+            { error: { code: "internal_error", message: "Boom" } },
+            { status: 500 },
+          );
+        }
+        await okGate.promise;
+        const created: CommentThread = {
+          id: "srv-pin-beside",
+          anchor: {
+            kind: "pin",
+            version: 1,
+            x: 0.4,
+            y: 0.5,
+            contentHash: "h1",
+          },
+          version: 1,
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: "2026-12-28T11:00:00Z",
+          comments: [mine("c-pin-beside", body, "2026-12-28T11:00:00Z")],
+        };
+        serverThreads = [...serverThreads, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frame = document.createElement("div");
+    Object.defineProperty(frame, "clientWidth", { value: 900 });
+    Object.defineProperty(frame, "clientHeight", { value: 600 });
+
+    function PinBesideHarness() {
+      const q = useThreads(artId, true, false);
+      const threads = q.data?.threads ?? [];
+      const live = useLiveReplies(artId, q.data?.threads, !q.isFetching);
+      const [showResolved, setShowResolved] = useState(false);
+      const [asksOnly, setAsksOnly] = useState(false);
+      const [draft, setDraft] = useState<Draft>({
+        pin: { x: 0.4, y: 0.5 },
+      });
+      const [draftSeed, setDraftSeed] =
+        useState<CommentsApi["draftSeed"]>(null);
+      const noteOrderRev = useNoteSubmitRev();
+      const { ordered, orphans } = useMemo(() => {
+        void noteOrderRev;
+        return arrange(threads, new Map());
+      }, [threads, noteOrderRev]);
+      const api: CommentsApi = {
+        enabled: true,
+        canComment: true,
+        canMention: false,
+        canShare: false,
+        capped: false,
+        guest: false,
+        outsider: false,
+        artifactId: artId,
+        version: 1,
+        pinFormat: "image",
+        contentHash: "h1",
+        mode: "pin",
+        pinChosen: false,
+        imageAlwaysPin: true,
+        setMode: () => {},
+        older: false,
+        open: threads.filter((t) => t.status === "open").length,
+        listedOpen: threads.filter((t) => t.status === "open").length,
+        loading: q.isPending,
+        error: q.error,
+        refetch: () => {},
+        threads,
+        live,
+        ordered,
+        orphans,
+        positions: new Map(),
+        active: null,
+        select: () => {},
+        reveal: () => {},
+        revealed: { id: null, tick: 0 },
+        revealDone: { current: 0 },
+        draft,
+        pinBeside: draft ? { x: 200, y: 200 } : null,
+        cancelDraft: () => setDraft(null),
+        draftSeed,
+        reopenDraft: (d, lost) => {
+          setDraft(d);
+          setDraftSeed(lost);
+        },
+        setDraftDirty: () => {},
+        draftText: { current: "" },
+        setDraftText: () => {},
+        showResolved,
+        setShowResolved,
+        view: "comments",
+        setView: () => {},
+        decisions: [],
+        openDecision: null,
+        setOpenDecision: () => {},
+        guestName: "",
+        setGuestName: () => {},
+        onSelect: () => {},
+        onPositions: () => {},
+        onOpen: () => {},
+        onPin: () => {},
+        onBoardPin: () => {},
+        onEscape: () => {},
+        hasSelection: false,
+        onSelection: () => {},
+        commentOnSelection: () => {},
+        dropDraft: () => {},
+        onAway: () => {},
+        resync: () => {},
+      };
+      return (
+        <CommentsProvider value={api}>
+          <PinBeside frame={frame} />
+          <div
+            style={{
+              width: 390,
+              height: 240,
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            <CommentsBody
+              heading={false}
+              flat
+              asksOnly={asksOnly}
+              setAsksOnly={setAsksOnly}
+            />
+          </div>
+        </CommentsProvider>
+      );
+    }
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <PinBesideHarness />
+      </QueryClientProvider>,
+    );
+    const resolvedBtn = await screen.findByRole("button", {
+      name: /^Resolved/,
+    });
+    const allBtn = screen.getByRole("button", { name: /^All/ });
+    const shelfScroller = container.querySelector(
+      ".shelf-threads",
+    ) as HTMLElement;
+    installScrollerLayout(shelfScroller, {
+      viewportH: 200,
+      headerH: 0,
+      composerH: 100,
+      cardH: 100,
+    });
+
+    // Switch to Resolved filter, then submit from PinBeside -> switches to All and rolls back on failure.
+    fireEvent.click(resolvedBtn);
+    expect(resolvedBtn).toHaveAttribute("aria-pressed", "true");
+    const beside = container.querySelector("[data-pin-beside]") as HTMLElement;
+    const box1 = within(beside).getByRole("textbox", { name: "Add a comment" });
+    fireEvent.change(box1, { target: { value: "Pin beside comment" } });
+    fireEvent.click(within(beside).getByRole("button", { name: "Comment" }));
+
+    await waitFor(() => expect(allBtn).toHaveAttribute("aria-pressed", "true"));
+    const tmpPin = container.querySelector(
+      '[data-thread^="tmp-"]',
+    ) as HTMLElement;
+    expect(tmpPin).not.toBeNull();
+    expectInView(shelfScroller, tmpPin, 0);
+
+    // First POST fails -> filter rolls back to Resolved and PinBeside reopens with draft.
+    await act(async () => {
+      failGate.resolve();
+    });
+    await waitFor(() =>
+      expect(resolvedBtn).toHaveAttribute("aria-pressed", "true"),
+    );
+
+    // Retry submit from reopened PinBeside -> switches to All, scrolls into view, and settles cleanly.
+    const reopenedBeside = await waitFor(() => {
+      const el = container.querySelector(
+        "[data-pin-beside]",
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    });
+    fireEvent.click(
+      within(reopenedBeside as HTMLElement).getByRole("button", {
+        name: "Comment",
+      }),
+    );
+    await waitFor(() => expect(allBtn).toHaveAttribute("aria-pressed", "true"));
+    await act(async () => {
+      okGate.resolve();
+    });
+    const realPin = (await waitFor(() => {
+      const el = container.querySelector(
+        '[data-thread="srv-pin-beside"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    })) as HTMLElement;
+    expectInView(shelfScroller, realPin, 0);
+  });
+
+  it("scrolls subsequent replies on an existing SuggestionCard discussion into view (#6058 P2)", async () => {
+    const artId = "art-sug-followup-6058";
+    const postGate = deferred<void>();
+    let serverThreads: CommentThread[] = [
+      noteThread("n-1", "Note 1", "2026-12-28T10:00:00Z"),
+      noteThread("n-2", "Note 2", "2026-12-28T10:05:00Z"),
+      {
+        id: "t-sug-existing",
+        anchor: { kind: "note", suggestionId: "s-existing" },
+        version: 1,
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: "2026-12-28T10:15:00Z",
+        comments: [
+          other(
+            "c-sug-first",
+            "First suggestion reply",
+            "2026-12-28T10:15:00Z",
+          ),
+        ],
+      },
+    ];
+    const docSuggestions: DocSuggestionsContextValue = {
+      suggestions: [
+        {
+          suggestionId: "s-existing",
+          authorId: "u2",
+          authorName: "Sam",
+          authorKind: "user",
+          createdAt: "2026-12-28T10:12:00Z",
+          kind: "insert",
+          deletedText: "",
+          insertedText: "Existing suggestion",
+          from: 10,
+          to: 20,
+        },
+      ],
+      resolvedSuggestions: [],
+      canEdit: true,
+      canComment: true,
+      viewerId: "u1",
+      activeSuggestionKey: null,
+      selectSuggestion: vi.fn(),
+      accept: vi.fn(() => true),
+      reject: vi.fn(() => true),
+      undo: vi.fn(() => true),
+    };
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(
+        `*${R.commentReplies(artId, "t-sug-existing")}`,
+        async ({ request }) => {
+          const { body } = (await request.json()) as { body: string };
+          await postGate.promise;
+          const created = mine("c-sug-second", body, "2026-12-28T11:00:00Z");
+          serverThreads = serverThreads.map((t) =>
+            t.id === "t-sug-existing"
+              ? { ...t, comments: [...t.comments, created] }
+              : t,
+          );
+          return HttpResponse.json(created, { status: 201 });
+        },
+      ),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner } = makeHarness({
+      artifactId: artId,
+      flat: false,
+      docSuggestions,
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <Inner />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("First suggestion reply");
+    const scroller = screen.getByTestId("side-panel");
+    installScrollerLayout(scroller, {
+      viewportH: 220,
+      headerH: 44,
+      composerH: 120,
+      cardH: 100,
+    });
+
+    const input = screen.getByRole("textbox", {
+      name: "Reply to Sam's suggestion",
+    });
+    fireEvent.change(input, { target: { value: "Second suggestion reply" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+
+    await screen.findByText("Second suggestion reply");
+    const tmpReply = container.querySelector(
+      '[data-comment-id^="tmp-"]',
+    ) as HTMLElement;
+    expect(tmpReply).not.toBeNull();
+    expectInView(scroller, tmpReply, 44);
+
+    await act(async () => {
+      postGate.resolve();
+    });
+    const realReply = (await waitFor(() => {
+      const el = container.querySelector(
+        '[data-comment-id="c-sug-second"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    })) as HTMLElement;
+    expectInView(scroller, realReply, 44);
+  });
+
+  it("scrolls a submitted drawing thread into view optimistically and after settle, and rolls back hiding filters on anchored NewThread failure (#6058 P2)", async () => {
+    // Part A: drawing thread submission (unplaced, awaitingPosition=false)
+    const drawArtId = "art-drawing-scroll-6058";
+    const drawGate = deferred<void>();
+    let drawThreads: CommentThread[] = [
+      noteThread("n-1", "Note above drawing", "2026-12-28T10:00:00Z"),
+      noteThread("n-2", "Note 2 above drawing", "2026-12-28T10:05:00Z"),
+      noteThread("n-3", "Note 3 above drawing", "2026-12-28T10:10:00Z"),
+    ];
+    server.use(
+      http.get(`*${R.comments(drawArtId)}`, () =>
+        HttpResponse.json({
+          threads: drawThreads,
+          open: drawThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(drawArtId)}`, async ({ request }) => {
+        const { body } = (await request.json()) as { body: string };
+        await drawGate.promise;
+        const created: CommentThread = {
+          id: "srv-drawing-1",
+          anchor: {
+            kind: "drawing",
+            version: 1,
+            contentHash: null,
+            strokes: [
+              {
+                color: "amber",
+                width: "medium",
+                points: [
+                  [0.1, 0.1],
+                  [0.2, 0.2],
+                ],
+              },
+            ],
+          },
+          version: 1,
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: "2026-12-28T11:00:00Z",
+          comments: [mine("c-draw-1", body, "2026-12-28T11:00:00Z")],
+        };
+        drawThreads = [...drawThreads, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+
+    const qc1 = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner: DrawInner } = makeHarness({
+      artifactId: drawArtId,
+      flat: false,
+    });
+    function DrawTrigger() {
+      const create = useCreateThread(drawArtId, false);
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            void create.mutateAsync({
+              anchor: {
+                kind: "drawing",
+                version: 1,
+                strokes: [
+                  {
+                    color: "amber",
+                    width: "medium",
+                    points: [
+                      [0.1, 0.1],
+                      [0.2, 0.2],
+                    ],
+                  },
+                ],
+              },
+              body: "Drawing annotation",
+            })
+          }
+        >
+          Post drawing
+        </button>
+      );
+    }
+    const v1 = render(
+      <QueryClientProvider client={qc1}>
+        <DrawTrigger />
+        <DrawInner />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Note above drawing");
+    const scroller = screen.getByTestId("side-panel");
+    installScrollerLayout(scroller, {
+      viewportH: 220,
+      headerH: 44,
+      composerH: 120,
+      cardH: 100,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Post drawing" }));
+    await screen.findByText("Drawing annotation");
+    const tmpDraw = v1.container.querySelector(
+      '[data-thread^="tmp-"]',
+    ) as HTMLElement;
+    expect(tmpDraw).not.toBeNull();
+    expectInView(scroller, tmpDraw, 44);
+
+    await act(async () => {
+      drawGate.resolve();
+    });
+    const realDraw = (await waitFor(() => {
+      const el = v1.container.querySelector(
+        '[data-thread="srv-drawing-1"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    })) as HTMLElement;
+    expectInView(scroller, realDraw, 44);
+    v1.unmount();
+
+    // Part B: anchored NewThread filter rollback on error
+    const failArtId = "art-anchor-rollback-6058";
+    const failGate = deferred<void>();
+    server.use(
+      http.get(`*${R.comments(failArtId)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              ...noteThread("n-res", "Resolved item", "2026-12-28T09:00:00Z"),
+              status: "resolved",
+            },
+          ],
+          open: 0,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(failArtId)}`, async () => {
+        await failGate.promise;
+        return HttpResponse.json(
+          { error: { code: "internal_error", message: "Fail" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const qc2 = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner: FailInner } = makeHarness({
+      artifactId: failArtId,
+      flat: true,
+      initialDraft: {
+        anchor: {
+          kind: "text",
+          exact: "Failing quote",
+          prefix: "",
+          suffix: "",
+        },
+        version: 1,
+      },
+    });
+    render(
+      <QueryClientProvider client={qc2}>
+        <FailInner />
+      </QueryClientProvider>,
+    );
+    const resolvedBtn = await screen.findByRole("button", {
+      name: /^Resolved/,
+    });
+    const allBtn = screen.getByRole("button", { name: /^All/ });
+    fireEvent.click(resolvedBtn);
+    expect(resolvedBtn).toHaveAttribute("aria-pressed", "true");
+
+    const box = screen.getByRole("textbox", { name: "Add a comment" });
+    fireEvent.change(box, { target: { value: "Anchored fail" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(allBtn).toHaveAttribute("aria-pressed", "true"));
+
+    await act(async () => {
+      failGate.resolve();
+    });
+    await waitFor(() =>
+      expect(resolvedBtn).toHaveAttribute("aria-pressed", "true"),
+    );
+  });
+
+  it("clears the floating action-row outlet when scrolling submitted comments into view in the mobile flat sheet (#6058 P2)", async () => {
+    const artId = "art-flat-outlet-6058";
+    let serverThreads: CommentThread[] = [
+      noteThread("n-1", "Outlet note 1", "2026-12-28T10:00:00Z"),
+      noteThread("n-2", "Outlet note 2", "2026-12-28T10:05:00Z"),
+    ];
+    server.use(
+      http.get(`*${R.comments(artId)}`, () =>
+        HttpResponse.json({
+          threads: serverThreads,
+          open: serverThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(artId)}`, async ({ request }) => {
+        const { body } = (await request.json()) as { body: string };
+        const created = textThread(
+          "srv-outlet-1",
+          "Outlet quote",
+          body,
+          "2026-12-28T11:00:00Z",
+        );
+        serverThreads = [...serverThreads, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { Inner } = makeHarness({
+      artifactId: artId,
+      flat: true,
+      initialDraft: {
+        anchor: { kind: "text", exact: "Outlet quote", prefix: "", suffix: "" },
+        version: 1,
+      },
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <Inner />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Outlet note 1");
+    const shelfScroller = container.querySelector(
+      ".shelf-threads",
+    ) as HTMLElement;
+    // Simulate a 56px floating action outlet inside the mobile sheet scroller.
+    const outlet = document.createElement("div");
+    outlet.dataset.oaActionOutlet = "";
+    shelfScroller.appendChild(outlet);
+    installScrollerLayout(shelfScroller, {
+      viewportH: 240,
+      headerH: 0,
+      outletH: 56,
+      composerH: 100,
+      cardH: 100,
+    });
+
+    const box = screen.getByRole("textbox", { name: "Add a comment" });
+    fireEvent.change(box, { target: { value: "Above floating outlet" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+
+    const realCard = (await waitFor(() => {
+      const el = container.querySelector(
+        '[data-thread="srv-outlet-1"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el;
+    })) as HTMLElement;
+    // Card's bottom must sit above the 56px outlet (<= 240 - 56 = 184).
+    expectInView(shelfScroller, realCard, 0, 56);
   });
 });

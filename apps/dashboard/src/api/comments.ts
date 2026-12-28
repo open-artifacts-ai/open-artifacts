@@ -59,9 +59,11 @@ import {
   bindTentativeSubmitScroll,
   clearSubmitScroll,
   dropNoteSubmitSeq,
+  dropPendingActivitySeq,
   isSending,
   reconcileSubmitScroll,
   recordNoteSubmitSeq,
+  recordPendingActivitySeq,
   recordSubmitScroll,
   tmpId,
   transferNoteSubmitSeq,
@@ -616,11 +618,13 @@ function landed(
     transferNoteSubmitSeq(p.tmpThread.id, (server as CommentThread).id);
   }
   if (p.thread === null && p.tmpThread) {
+    dropPendingActivitySeq(p.tmpThread.id);
     reconcileSubmitScroll(id, p.tmpThread.id, {
       threadId: (server as CommentThread).id,
       commentId: first?.id ?? null,
     });
   } else if (p.thread !== null) {
+    dropPendingActivitySeq(p.comment.id);
     reconcileSubmitScroll(id, p.comment.id, {
       threadId: p.thread,
       commentId: (server as Comment).id,
@@ -730,6 +734,8 @@ function usePost<
       const tmpThread = tempThread(v, comment);
       if (tmpThread?.anchor.kind === "note") {
         recordNoteSubmitSeq(tmpThread.id, id);
+      } else if (tmpThread) {
+        recordPendingActivitySeq(tmpThread.id);
       }
       const targetThread = threadOf(v);
       if (tmpThread) {
@@ -743,6 +749,7 @@ function usePost<
             tmpThread.anchor.kind === "text" || tmpThread.anchor.kind === "pin",
         });
       } else if (targetThread) {
+        recordPendingActivitySeq(comment.id);
         recordSubmitScroll({
           artifactId: id,
           kind: "reply",
@@ -775,9 +782,9 @@ function usePost<
     onError: (_e, _v, p) => {
       if (!p) return;
       if (p.tmpThread) dropNoteSubmitSeq(p.tmpThread.id);
-      clearSubmitScroll(id, {
-        tmpId: p.tmpThread ? p.tmpThread.id : p.comment.id,
-      });
+      const pendingKey = p.tmpThread ? p.tmpThread.id : p.comment.id;
+      dropPendingActivitySeq(pendingKey);
+      clearSubmitScroll(id, { tmpId: pendingKey });
       setPending(id, (cur) => cur.filter((x) => x.tmp !== p.tmp));
     },
     onSettled: () => qc.invalidateQueries({ queryKey: commentsKey(id) }),

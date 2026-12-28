@@ -175,9 +175,13 @@ import {
   completeNoteFilterSubmit,
   failNoteFilterSubmit,
   getSubmitScrollTarget,
+  hasActiveSubmitScrollSession,
+  invokeBeforeThreadSubmit,
   isSending,
   recordUserFilterChange,
+  registerBeforeThreadSubmit,
   type SubmitScrollTarget,
+  type ThreadSubmitHandle,
   useSubmitScrollRev,
 } from "./tempId";
 import { useAgentRemoval } from "./threadAgents";
@@ -3127,10 +3131,7 @@ export function PinBeside({ frame }: { frame: HTMLElement | null }) {
   );
 }
 
-type NoteSubmitHandle = {
-  onSuccess: () => boolean;
-  rollback: () => void;
-};
+type NoteSubmitHandle = ThreadSubmitHandle;
 
 function NewThread({
   api,
@@ -3195,7 +3196,9 @@ function NewThread({
         onSubmit={(body, x) => {
           last.current = body;
           lastDraft.current = draft;
-          const submit = onNoteSubmit?.(wrap.current);
+          const submit = onNoteSubmit
+            ? onNoteSubmit(wrap.current)
+            : invokeBeforeThreadSubmit(api.artifactId, wrap.current);
           const done = create
             .mutateAsync({
               anchor:
@@ -3233,7 +3236,9 @@ function NewThread({
                 type="button"
                 className="cursor-pointer border-0 bg-transparent p-0 underline"
                 onClick={() => {
-                  const submit = onNoteSubmit?.(wrap.current);
+                  const submit = onNoteSubmit
+                    ? onNoteSubmit(wrap.current)
+                    : invokeBeforeThreadSubmit(api.artifactId, wrap.current);
                   void create
                     .mutateAsync({
                       anchor: { kind: "note" },
@@ -3590,6 +3595,22 @@ export function CommentsBody({
       railFilter,
     ],
   );
+  const beforeNoteSubmitRef = useRef(beforeNoteSubmit);
+  beforeNoteSubmitRef.current = beforeNoteSubmit;
+  useEffect(() => {
+    if (api.shown === false) return;
+    return registerBeforeThreadSubmit(api.artifactId, (el) =>
+      beforeNoteSubmitRef.current(el),
+    );
+  }, [api.artifactId, api.shown]);
+  useEffect(
+    () => () => {
+      if (!hasActiveSubmitScrollSession(api.artifactId)) {
+        clearSubmitScroll(api.artifactId, undefined, true);
+      }
+    },
+    [api.artifactId],
+  );
   const suggestionCards = useMemo(() => {
     const items: {
       suggestion: (typeof suggestions)[number];
@@ -3709,15 +3730,16 @@ export function CommentsBody({
       const pos = target.awaitingPosition
         ? api.positions.get(target.threadId)
         : undefined;
-      const hasPos =
-        pos !== undefined && (pos.top !== null || pos.state === "orphan");
+      const hasPos = pos !== undefined;
       const posKey = !target.awaitingPosition
         ? "none"
         : !hasPos
           ? "unpos"
           : pos.state === "orphan"
             ? "orphan"
-            : `placed:${pos.top}`;
+            : pos.top !== null
+              ? `placed:${pos.top}`
+              : "unplaced";
       const phaseKey = `${target.seq}:${target.threadId}:${target.commentId ?? ""}:${target.settled ? "settled" : "pending"}:${posKey}`;
       if (lastScrolledPhase.current === phaseKey) return false;
       const targetEl = findSubmitEl(scroller, target);

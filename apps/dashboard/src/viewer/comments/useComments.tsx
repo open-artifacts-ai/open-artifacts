@@ -37,8 +37,12 @@ import {
 } from "./model";
 import { draftBadge, threadBadge } from "./pinBadge";
 import {
+  claimSubmitScrollSession,
   clearSubmitScroll,
   clearSubmitScrollIfOther,
+  getSubmitScrollTarget,
+  releaseSubmitScrollSession,
+  settleSubmitScrollPosition,
   useNoteSubmitRev,
 } from "./tempId";
 
@@ -394,6 +398,14 @@ export function useCommentsController({
   const [guestName, setGuestName] = useState("");
   const [hello, setHello] = useState(0);
   const [selected, setSelected] = useState(false);
+  const sentToFrameRef = useRef<Set<string>>(new Set());
+  // #6058: bind submit-scroll lifetime to this viewer session so layout swaps
+  // preserve it while navigating away clears any stale pending/settled target.
+  useEffect(() => {
+    if (!shown) return;
+    const session = claimSubmitScrollSession(id);
+    return () => releaseSubmitScrollSession(id, session);
+  }, [id, shown]);
 
   const mayComment = !disabled && canComment(artifact, authed, readOnly);
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
@@ -467,20 +479,19 @@ export function useCommentsController({
     // composer takes the page's selection away.
     const quote: SelectionAnchor | undefined =
       (draft && "anchor" in draft ? draft.anchor : heldQuote) ?? undefined;
-    if (enabled)
-      b.setComments?.(
-        frameThreads(
-          threads,
-          active,
-          contentHash,
-          pinFormat === "image" || pinFormat === "pdf"
-            ? threadBadge(!authed || readOnly)
-            : undefined,
-          isAskForMe,
-        ),
-        pin,
-        quote,
+    if (enabled) {
+      const sent = frameThreads(
+        threads,
+        active,
+        contentHash,
+        pinFormat === "image" || pinFormat === "pdf"
+          ? threadBadge(!authed || readOnly)
+          : undefined,
+        isAskForMe,
       );
+      sentToFrameRef.current = new Set(sent.map((t) => t.id));
+      b.setComments?.(sent, pin, quote);
+    }
   }, [
     enabled,
     mayComment,
@@ -756,32 +767,47 @@ export function useCommentsController({
   // A mode change or a lost right drops the offer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on these
   useEffect(() => setSelected(false), [mode, mayComment, enabled]);
-  const onPositions = useCallback<CommentsApi["onPositions"]>((list, ghost) => {
-    // #2386: the flag moved (the page scrolled): the box beside it follows. Not
-    // rate-limited with the list; it only moves a box a pin already opened.
-    if (ghost)
-      setPinAt((prev) =>
-        prev && (prev.x !== ghost.x || prev.y !== ghost.y) ? ghost : prev,
+  const onPositions = useCallback<CommentsApi["onPositions"]>(
+    (list, ghost) => {
+      // #2386: the flag moved (the page scrolled): the box beside it follows. Not
+      // rate-limited with the list; it only moves a box a pin already opened.
+      if (ghost)
+        setPinAt((prev) =>
+          prev && (prev.x !== ghost.x || prev.y !== ghost.y) ? ghost : prev,
+        );
+      if (!gates.current.positions()) return;
+      const next = new Map<string, FramePosition>();
+      // Only ids in the shell's own list count.
+      for (const p of list)
+        if (ids.current.has(p.id))
+          next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
+      // #6058: if the frame answered after receiving a newly settled anchored
+      // thread and omitted it from positions, settle awaitingPosition so it
+      // never lingers indefinitely.
+      const pendingScroll = getSubmitScrollTarget(id);
+      if (
+        pendingScroll?.settled &&
+        pendingScroll.awaitingPosition &&
+        sentToFrameRef.current.has(pendingScroll.threadId) &&
+        !next.has(pendingScroll.threadId)
+      ) {
+        settleSubmitScrollPosition(id, pendingScroll.seq);
+      }
+      setPositions((prev) =>
+        prev.size === next.size &&
+        [...next].every(
+          ([k, v]) =>
+            prev.get(k)?.state === v.state &&
+            prev.get(k)?.top === v.top &&
+            prev.get(k)?.x === v.x &&
+            prev.get(k)?.y === v.y,
+        )
+          ? prev
+          : next,
       );
-    if (!gates.current.positions()) return;
-    const next = new Map<string, FramePosition>();
-    // Only ids in the shell's own list count.
-    for (const p of list)
-      if (ids.current.has(p.id))
-        next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
-    setPositions((prev) =>
-      prev.size === next.size &&
-      [...next].every(
-        ([k, v]) =>
-          prev.get(k)?.state === v.state &&
-          prev.get(k)?.top === v.top &&
-          prev.get(k)?.x === v.x &&
-          prev.get(k)?.y === v.y,
-      )
-        ? prev
-        : next,
-    );
-  }, []);
+    },
+    [id],
+  );
   // #3048: a click on a mark, an amber chip or a pin opens the comments at that
   // thread: part A of #2426 used to float an ask card beside the mark instead.
   // #3999: bump `revealed` so clicking an inline highlight or marker always
