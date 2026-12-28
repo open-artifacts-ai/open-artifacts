@@ -1,4 +1,10 @@
-import { type Me, OnboardingEventSchema, R, REPO_URL } from "@oa/shared";
+import {
+  DESKTOP_DOWNLOADS_PREFIX,
+  type Me,
+  OnboardingEventSchema,
+  R,
+  REPO_URL,
+} from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -147,16 +153,28 @@ describe("dashboard onboarding signals (#5032)", () => {
     vi.stubGlobal("fetch", send);
     const base = `${REPO_URL}/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-`;
     const retryBase = `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-`;
+    const r2Base = `${DESKTOP_DOWNLOADS_PREFIX}v1.2.3-desktop/Open-Artifacts-1.2.3-`;
+    const r2RetryBase = `${DESKTOP_DOWNLOADS_PREFIX}v1.2.3-desktop.2/Open-Artifacts-1.2.3-`;
     const targets = [
       "https://open-artifacts.com/download/",
       `${base}mac-arm64.dmg`,
       `${base}mac-x64.dmg`,
       `${retryBase}win-x64-setup.exe`,
+      `${r2Base}mac-arm64.dmg`,
+      `${r2Base}mac-x64.dmg`,
+      `${r2RetryBase}win-x64-setup.exe`,
       "https://private.example/download/",
+      "https://downloads.open-artifacts.com.evil.example/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
       `${base}secret-path.dmg`,
       `${base}mac-x64.dmg?private=true`,
+      `${r2Base}secret-path.dmg`,
+      `${r2Base}mac-x64.dmg?private=true`,
+      `${DESKTOP_DOWNLOADS_PREFIX}desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+      `${DESKTOP_DOWNLOADS_PREFIX}v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+      `${DESKTOP_DOWNLOADS_PREFIX}v1.2.3-desktop/../v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
       `${REPO_URL}/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg`,
       `${REPO_URL}/releases/download/v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+      `${REPO_URL}/releases/download/v1.2.3-desktop/../v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
     ];
     function Links() {
       const click = useDesktopDownloadClick();
@@ -178,7 +196,15 @@ describe("dashboard onboarding signals (#5032)", () => {
         stage: "desktop_download",
         surface: "web",
       },
-      ...["other", "macos_arm64", "macos_x64", "windows"].map((os) => ({
+      ...[
+        "other",
+        "macos_arm64",
+        "macos_x64",
+        "windows",
+        "macos_arm64",
+        "macos_x64",
+        "windows",
+      ].map((os) => ({
         event: "onboarding_desktop_download_clicked",
         surface: "web",
         os,

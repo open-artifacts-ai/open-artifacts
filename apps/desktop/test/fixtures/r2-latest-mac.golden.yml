@@ -1,0 +1,11 @@
+version: 0.660.0
+files:
+  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip
+    sha512: 815aBFy+serCpqVm6fpH1cbUVm90n4qb2vNqlUe7MkhToiqSYZQJeIHIxG8yvyhmLGCdAoEteJj4As3iHl4HEQ==
+    size: 51
+  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-x64.zip
+    sha512: 815aBFy+serCpqVm6fpH1cbUVm90n4qb2vNqlUe7MkhToiqSYZQJeIHIxG8yvyhmLGCdAoEteJj4As3iHl4HEQ==
+    size: 51
+path: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip
+sha512: 815aBFy+serCpqVm6fpH1cbUVm90n4qb2vNqlUe7MkhToiqSYZQJeIHIxG8yvyhmLGCdAoEteJj4As3iHl4HEQ==
+releaseDate: '2026-12-28T17:00:00Z'

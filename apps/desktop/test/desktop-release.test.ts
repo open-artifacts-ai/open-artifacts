@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
   checkInstaller,
+  mirrorPublishedReleaseToR2,
   publishRelease,
   releaseFiles,
   releaseNotes,
@@ -385,6 +386,10 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
       MAC_SIGNED: "${{ needs.prepare.outputs.mac }}",
       WIN_SIGNED: "${{ needs.prepare.outputs.win_mode != 'none' }}",
       ALLOW_UNSIGNED: "${{ inputs.allow_unsigned }}",
+      CLOUDFLARE_ACCOUNT_ID: secret("CLOUDFLARE_ACCOUNT_ID"),
+      R2_DOWNLOADS_ACCESS_KEY_ID: secret("R2_DOWNLOADS_ACCESS_KEY_ID"),
+      R2_DOWNLOADS_SECRET_ACCESS_KEY: secret("R2_DOWNLOADS_SECRET_ACCESS_KEY"),
+      R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
     });
     expect(step.run).toBe(
       "node apps/desktop/scripts/desktop-release.mjs --publish",
@@ -1807,6 +1812,524 @@ describe("immutable v*-desktop release publishing", () => {
       expect(() => signingFromEnv(env), JSON.stringify(env)).toThrow(
         /must be "true" or "false"/,
       );
+  });
+
+  it("mirrors to R2 only after GitHub Release verification succeeds, skips cleanly when unset, and fails closed on partial R2 env", async () => {
+    const { dir, release } = fixture();
+    const files = await releaseFiles(dir, "1.2.3");
+    const assets = files.map(({ name, digest }) => ({
+      ...release.assets[0],
+      name,
+      digest: `sha256:${digest}`,
+      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
+    }));
+    const signedBody = marker("signed", "signed");
+    const uploadBase =
+      "https://uploads.github.com/repos/open-artifacts-ai/open-artifacts/releases/42/assets";
+    const events: string[] = [];
+    const makeRun = () =>
+      vi.fn((...args: string[]) => {
+        if (
+          args[0] === "api" &&
+          String(args[2]).includes("matching-refs/tags/")
+        )
+          return "";
+        if (
+          args[0] === "api" &&
+          args[2] === "POST" &&
+          args[3] === "repos/{owner}/{repo}/releases"
+        ) {
+          events.push("gh:create-draft");
+          return JSON.stringify({
+            id: 42,
+            draft: true,
+            tag_name: "v1.2.3-desktop",
+            target_commitish: "sha",
+            upload_url: `${uploadBase}{?name,label}`,
+          });
+        }
+        if (
+          args[0] === "api" &&
+          args[2] === "POST" &&
+          args[3].startsWith(uploadBase)
+        )
+          return JSON.stringify({ id: 100 });
+        if (args[1] === "repos/{owner}/{repo}/releases/42")
+          return JSON.stringify({
+            id: 42,
+            draft: true,
+            tag_name: "v1.2.3-desktop",
+            target_commitish: "sha",
+            assets,
+            body: signedBody,
+          });
+        if (args.includes("PATCH")) {
+          events.push("gh:publish");
+          return "";
+        }
+        if (args[1] === "repos/{owner}/{repo}/releases/tags/v1.2.3-desktop") {
+          events.push("gh:verify-live");
+          return JSON.stringify({
+            ...release,
+            id: 42,
+            tag_name: "v1.2.3-desktop",
+            published_at: "2026-12-28T17:00:00Z",
+            assets,
+            body: signedBody,
+          });
+        }
+        throw new Error(`Unexpected gh call: ${args.join(" ")}`);
+      });
+
+    // Partial R2 env fails closed before making any GitHub API call.
+    const partialRun = makeRun();
+    await expect(
+      publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        partialRun,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        { env: { R2_DOWNLOADS_ACCESS_KEY_ID: "only-key" } },
+      ),
+    ).rejects.toThrow(/Incomplete R2 credentials/);
+    expect(partialRun).not.toHaveBeenCalled();
+
+    // Direct malformed options.r2Config also fails closed before making any GitHub API call.
+    const badCfgRun = makeRun();
+    await expect(
+      publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        badCfgRun,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        {
+          r2Config: {
+            accountId: "bad",
+            bucket: "oa-desktop-downloads",
+            accessKeyId: "ak",
+            secretAccessKey: "sk",
+          },
+        },
+      ),
+    ).rejects.toThrow(/CLOUDFLARE_ACCOUNT_ID/);
+    expect(badCfgRun).not.toHaveBeenCalled();
+
+    // Unset R2 env skips cleanly with a visible notice.
+    const log = vi.fn();
+    const unsetRun = makeRun();
+    expect(
+      await publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        unsetRun,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        { env: {}, log },
+      ),
+    ).toBe("v1.2.3-desktop");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Skipping R2"));
+
+    // Configured R2 env mirrors AFTER GitHub Release verification succeeds.
+    events.length = 0;
+    const configuredRun = makeRun();
+    const r2Objects = new Map<string, { body: Buffer; etag: string }>();
+    const r2PutKeys: string[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const key = new URL(url).pathname.slice("/oa-desktop-downloads/".length);
+      if (method === "GET") {
+        const obj = r2Objects.get(key);
+        if (!obj) return new Response(null, { status: 404 });
+        return new Response(new Uint8Array(obj.body), {
+          status: 200,
+          headers: { ETag: obj.etag },
+        });
+      }
+      if (r2PutKeys.length === 0) events.push("r2:first-upload");
+      r2PutKeys.push(key);
+      const chunks: Buffer[] = [];
+      if (typeof init?.body === "string") {
+        chunks.push(Buffer.from(init.body, "utf8"));
+      } else if (Buffer.isBuffer(init?.body)) {
+        chunks.push(init.body);
+      } else if (init?.body && "getReader" in (init.body as object)) {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(Buffer.from(value));
+        }
+      }
+      const buf = Buffer.concat(chunks);
+      const etag = `"${createHash("md5").update(buf).digest("hex")}"`;
+      r2Objects.set(key, { body: buf, etag });
+      return new Response(null, { status: 200, headers: { ETag: etag } });
+    });
+
+    await publishRelease(
+      dir,
+      "1.2.3",
+      "sha",
+      configuredRun,
+      async () => {},
+      { mac: "signed", win: "signed" },
+      {
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+          R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
+          R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
+          R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+        },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      },
+    );
+    expect(events).toEqual([
+      "gh:create-draft",
+      "gh:publish",
+      "gh:verify-live",
+      "r2:first-upload",
+    ]);
+    expect(
+      r2PutKeys.filter((k) => k !== "desktop/.mirror-lock.json").slice(-3),
+    ).toEqual([
+      "desktop/desktop-release.json",
+      "desktop/latest-mac.yml",
+      "desktop/latest.yml",
+    ]);
+
+    // Post-publish R2 failure wraps the error with the published tag and --mirror-r2 replay command.
+    const failR2Run = makeRun();
+    await expect(
+      publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        failR2Run,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        {
+          env: {
+            CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+            R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
+            R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
+            R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+          },
+          fetchImpl: vi.fn(
+            async () => new Response(null, { status: 503 }),
+          ) as unknown as typeof fetch,
+        },
+      ),
+    ).rejects.toThrow(
+      /GitHub Release v1\.2\.3-desktop was published and verified, but the R2 mirror phase failed.*--mirror-r2 v1\.2\.3-desktop/,
+    );
+  });
+
+  it("replays R2 mirroring for an already-published GitHub Release via mirrorPublishedReleaseToR2 with validated redirects, byte-capped streaming, sanitized errors, and downgrade protection", async () => {
+    const { dir } = fixture();
+    const files = await releaseFiles(dir, "1.2.3");
+    const byName = new Map(files.map((f) => [f.name, readFileSync(f.path)]));
+    const liveRelease = {
+      id: 42,
+      draft: false,
+      prerelease: false,
+      tag_name: "v1.2.3-desktop",
+      target_commitish: "a".repeat(40),
+      published_at: "2026-12-28T17:00:00Z",
+      body: marker("signed", "signed"),
+      assets: files.map(({ name, digest }) => ({
+        name,
+        state: "uploaded",
+        size: byName.get(name)?.length ?? 0,
+        digest: `sha256:${digest}`,
+        browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
+      })),
+    };
+    const run = vi.fn((...args: string[]) => {
+      if (args[1] === "repos/{owner}/{repo}/releases/tags/v1.2.3-desktop") {
+        return JSON.stringify(liveRelease);
+      }
+      throw new Error(`Unexpected gh call: ${args.join(" ")}`);
+    });
+    const env = {
+      CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+      R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
+      R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
+      R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+    };
+
+    const makeStatefulR2 = (initial?: Record<string, string>) => {
+      const store = new Map<string, { body: Buffer; etag: string }>();
+      for (const [k, v] of Object.entries(initial ?? {})) {
+        const body = Buffer.from(v, "utf8");
+        store.set(k, {
+          body,
+          etag: `"${createHash("md5").update(body).digest("hex")}"`,
+        });
+      }
+      const putKeys: string[] = [];
+      const handle = async (url: string, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const key = new URL(url).pathname.slice(
+          "/oa-desktop-downloads/".length,
+        );
+        if (method === "GET") {
+          const existing = store.get(key);
+          if (!existing) return new Response(null, { status: 404 });
+          return new Response(new Uint8Array(existing.body), {
+            status: 200,
+            headers: { ETag: existing.etag },
+          });
+        }
+        putKeys.push(key);
+        const chunks: Buffer[] = [];
+        if (typeof init?.body === "string") {
+          chunks.push(Buffer.from(init.body, "utf8"));
+        } else if (Buffer.isBuffer(init?.body)) {
+          chunks.push(init.body);
+        } else if (init?.body && "getReader" in (init.body as object)) {
+          const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(Buffer.from(value));
+          }
+        }
+        const buf = Buffer.concat(chunks);
+        const etag = `"${createHash("md5").update(buf).digest("hex")}"`;
+        store.set(key, { body: buf, etag });
+        return new Response(null, { status: 200, headers: { ETag: etag } });
+      };
+      return { store, putKeys, handle };
+    };
+
+    // 1. Happy replay path following a signed GitHub CDN 302 redirect (manual redirect mode).
+    const r2Happy = makeStatefulR2();
+    const cdnSeen: string[] = [];
+    const replayFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("https://github.com/")) {
+        expect(init?.redirect).toBe("manual");
+        const name = url.split("/").pop() ?? "";
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: `https://objects.githubusercontent.com/assets/${name}?X-Amz-Signature=ok%2F1`,
+          },
+        });
+      }
+      if (url.startsWith("https://objects.githubusercontent.com/")) {
+        expect(init?.redirect).toBe("manual");
+        cdnSeen.push(url);
+        const name = new URL(url).pathname.split("/").pop() ?? "";
+        const bytes = byName.get(name);
+        if (!bytes) return new Response(null, { status: 404 });
+        return new Response(new Uint8Array(bytes), { status: 200 });
+      }
+      return r2Happy.handle(url, init);
+    });
+
+    const res = await mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+      run,
+      env,
+      fetchImpl: replayFetch as unknown as typeof fetch,
+    });
+    expect(res.tag).toBe("v1.2.3-desktop");
+    expect(cdnSeen).toHaveLength(files.length);
+    expect(
+      r2Happy.putKeys
+        .filter((k) => k !== "desktop/.mirror-lock.json")
+        .slice(-3),
+    ).toEqual([
+      "desktop/desktop-release.json",
+      "desktop/latest-mac.yml",
+      "desktop/latest.yml",
+    ]);
+
+    // 2. Downgrade protection: refuses to overwrite mutable feeds when live R2 has v1.4.0-desktop.
+    const r2Downgrade = makeStatefulR2({
+      "desktop/desktop-release.json": JSON.stringify({
+        version: "1.4.0",
+        tag: "v1.4.0-desktop",
+      }),
+    });
+    const downgradeFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("https://github.com/")) {
+        const name = url.split("/").pop() ?? "";
+        const bytes = byName.get(name);
+        return new Response(bytes ? new Uint8Array(bytes) : null, {
+          status: bytes ? 200 : 404,
+        });
+      }
+      return r2Downgrade.handle(url, init);
+    });
+
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        fetchImpl: downgradeFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/older release v1\.2\.3-desktop.*v1\.4\.0-desktop/);
+
+    // 3. Blocked redirects (evil host, HTTP downgrade, path traversal) never get fetched.
+    for (const badLocation of [
+      "https://evil.example/payload.dmg?token=secret",
+      "http://objects.githubusercontent.com/assets/file.dmg",
+      "https://objects.githubusercontent.com/assets/../secret",
+      "https://github.com/other/repo/releases/download/v1.2.3-desktop/x.dmg",
+    ]) {
+      const fetchedUrls: string[] = [];
+      const badRedirectFetch = vi.fn(async (url: string) => {
+        fetchedUrls.push(url);
+        return new Response(null, {
+          status: 302,
+          headers: { Location: badLocation },
+        });
+      });
+      await expect(
+        mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+          run,
+          env,
+          fetchImpl: badRedirectFetch as unknown as typeof fetch,
+        }),
+        badLocation,
+      ).rejects.toThrow(/Refusing/);
+      expect(fetchedUrls).toHaveLength(1);
+    }
+
+    // 4. Redirect hop cap exceeded (> 5 redirects).
+    const hopLoopFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: "https://objects.githubusercontent.com/assets/hop",
+          },
+        }),
+    );
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        fetchImpl: hopLoopFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/Too many redirects/);
+    expect(hopLoopFetch).toHaveBeenCalledTimes(6);
+
+    // 5. Streaming byte-cap aborts on the FIRST excess byte without pulling subsequent chunks.
+    let pulledChunks = 0;
+    let streamCancelled = false;
+    const oversizeFetch = vi.fn(async (url: string) => {
+      if (url.startsWith("https://github.com/")) {
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              pulledChunks += 1;
+              // First chunk already exceeds the small fixture asset size.
+              controller.enqueue(new Uint8Array(Buffer.alloc(1024, 0x41)));
+            },
+            cancel() {
+              streamCancelled = true;
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(body, { status: 200 });
+      }
+      throw new Error("Should not touch R2 on oversized download");
+    });
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        fetchImpl: oversizeFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/exceeded declared size/);
+    expect(pulledChunks).toBe(1);
+    expect(streamCancelled).toBe(true);
+
+    // 6. Non-200 HTTP status (e.g. 206 Partial Content) rejected.
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        fetchImpl: vi.fn(
+          async () => new Response("partial", { status: 206 }),
+        ) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/HTTP 206/);
+
+    // 7. Invalid JSON from GitHub CLI throws a fixed sanitized error never echoing raw response.
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run: vi.fn(() => "SENTINEL_SECRET_RAW_RESPONSE bad json"),
+        env,
+        fetchImpl: vi.fn() as unknown as typeof fetch,
+      }),
+    ).rejects.toSatisfy((err: Error) => {
+      expect(err.message).toBe(
+        "Invalid JSON response from GitHub release lookup",
+      );
+      expect(err.message).not.toContain("SENTINEL_SECRET_RAW_RESPONSE");
+      return true;
+    });
+
+    // 8. Async disk write error (ENOSPC) against a stalled stream rejects cleanly with zero
+    // unhandled EventEmitter errors, cancels the stream, closes the handle, and cleans up tempDir.
+    const tmpBase = mkdtempSync(join(tmpdir(), "oa-r2-enospc-"));
+    dirs.push(tmpBase);
+    let stalledCancelled = false;
+    let handleClosed = false;
+    const stalledFetch = vi.fn(async () => {
+      let sentFirst = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sentFirst) {
+            sentFirst = true;
+            controller.enqueue(new Uint8Array(Buffer.from("ab")));
+            return;
+          }
+          // Stall subsequent chunks until cancelled.
+          return new Promise(() => {});
+        },
+        cancel() {
+          stalledCancelled = true;
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    const enospcOpen = vi.fn(async () => ({
+      async write() {
+        const err = Object.assign(
+          new Error("ENOSPC: no space left on device"),
+          {
+            code: "ENOSPC",
+          },
+        );
+        throw err;
+      },
+      async close() {
+        handleClosed = true;
+      },
+    }));
+
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        tmpBaseDir: tmpBase,
+        fetchImpl: stalledFetch as unknown as typeof fetch,
+        openFileImpl: enospcOpen as never,
+      }),
+    ).rejects.toThrow(/ENOSPC/);
+    expect(stalledCancelled).toBe(true);
+    expect(handleClosed).toBe(true);
+    const { readdirSync } = await import("node:fs");
+    expect(readdirSync(tmpBase)).toEqual([]);
   });
 
   it("writes plain release notes without dashes or vendor names", () => {

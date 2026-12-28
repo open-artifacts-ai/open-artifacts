@@ -171,11 +171,34 @@ it("accepts .N immutable v*-desktop release URLs and rejects relative, mutable, 
   await controller.check();
   expect(controller.state().status).toBe("ready");
 
+  for (const goodUrl of [
+    "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop.2/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.2/Open-Artifacts-1.2.3-mac-x64.zip",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-win-x64-setup.exe",
+  ]) {
+    const next = fixture();
+    next.file.url = goodUrl;
+    await next.controller.check();
+    expect(next.controller.state().status, goodUrl).toBe("ready");
+    expect(next.updater.downloadUpdate, goodUrl).toHaveBeenCalledOnce();
+  }
+
   for (const badUrl of [
     "Open-Artifacts-1.2.3-mac-arm64.zip",
     "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.zip",
     "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
     "https://github.com/other/repo/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "http://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com.evil.example/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/other/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/desktop/v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/desktop/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip?sig=1",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip#frag",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/../v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/%2e%2e/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
   ]) {
     const next = fixture();
     next.file.url = badUrl;

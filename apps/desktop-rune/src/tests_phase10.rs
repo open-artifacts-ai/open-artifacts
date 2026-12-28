@@ -230,9 +230,11 @@ fn linked_cache_directory_and_swapped_artifacts_are_refused() {
 #[test]
 fn redirects_stay_on_the_release_hosts() {
     for ok in [
-        "https://objects.githubusercontent.com/x?sig=1",
+        "https://objects.githubusercontent.com/x?sig=1&tok=a%2Fb",
         "https://release-assets.githubusercontent.com/x",
         &asset_url("9.9.9", "mac-x64.zip"),
+        "https://downloads.open-artifacts.com/desktop/v9.9.9-desktop/Open-Artifacts-9.9.9-mac-arm64.zip",
+        "https://downloads.open-artifacts.com/desktop/v9.9.9-desktop.2/Open-Artifacts-9.9.9-win-x64-setup.exe",
     ] {
         assert!(is_allowed_redirect(ok, false), "{ok}");
     }
@@ -242,7 +244,15 @@ fn redirects_stay_on_the_release_hosts() {
         "https://objects.githubusercontent.com.evil.example/x",
         "https://user@objects.githubusercontent.com/x",
         "https://objects.githubusercontent.com:8443/x",
+        "https://objects.githubusercontent.com/x#frag",
+        "https://objects.githubusercontent.com/a/../b?sig=1",
         "https://github.com/someone/else/releases/download/v1/x",
+        "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v9.9.9-desktop/Open-Artifacts-9.9.9-mac-x64.zip?x=1",
+        "https://downloads.open-artifacts.com/desktop/latest.yml",
+        "https://downloads.open-artifacts.com/desktop/v2/../latest.yml",
+        "https://downloads.open-artifacts.com/desktop/v9.9.9-desktop/a%2fb#x",
+        "https://downloads.open-artifacts.com/desktop/v9.9.9-desktop/Open-Artifacts-9.9.9-mac-arm64.zip?x=1",
+        "https://downloads.open-artifacts.com/desktop/v9.9.9-desktop/Open-Artifacts-9.9.9-mac-arm64.dmg",
         "http://127.0.0.1:1/x",
     ] {
         assert!(!is_allowed_redirect(bad, false), "{bad}");
@@ -291,7 +301,21 @@ fn asset_transport_follows_allowed_redirects_and_refuses_others() {
         .unwrap();
     assert_eq!(body, "hi");
 
-    let base = serve(vec![found("https://evil.example/x")]);
+    let base = serve(vec![found(
+        "https://user:secretpass@evil.example/x?X-Amz-Signature=supersecrettoken#frag",
+    )]);
+    let Err(err) = get(format!("{base}/a")) else {
+        panic!("expected RedirectRefused");
+    };
+    assert!(matches!(err, TransportError::RedirectRefused(_)));
+    let msg = err.to_string();
+    assert!(!msg.contains("supersecrettoken"), "query leaked: {msg}");
+    assert!(!msg.contains("secretpass"), "userinfo leaked: {msg}");
+    assert!(!msg.contains("#frag"), "fragment leaked: {msg}");
+
+    let base = serve(vec![found(
+        "https://downloads.open-artifacts.com/desktop/v2/../latest.yml",
+    )]);
     assert!(matches!(
         get(format!("{base}/a")),
         Err(TransportError::RedirectRefused(_))
@@ -648,12 +672,19 @@ fn a_cancelled_attempt_leaves_another_attempts_partial_file() {
 
 #[test]
 fn dot_segments_cannot_leave_the_release_path() {
-    let prefix = crate::updater::DESKTOP_RELEASES_DOWNLOAD_PREFIX;
-    for bad in [
-        format!("{prefix}v1/../../../../evil/repo/releases/download/x"),
-        format!("{prefix}%2e%2e/%2E%2E/x"),
-    ] {
-        assert!(!is_allowed_redirect(&bad, false), "{bad}");
+    let gh_prefix = crate::updater::DESKTOP_RELEASES_DOWNLOAD_PREFIX;
+    let r2_prefix = crate::updater::DESKTOP_R2_DOWNLOADS_PREFIX;
+    assert!(is_allowed_redirect(
+        &format!("{r2_prefix}v0.660.0-desktop/Open-Artifacts-0.660.0-mac-arm64.zip"),
+        false
+    ));
+    for prefix in [gh_prefix, r2_prefix] {
+        for bad in [
+            format!("{prefix}v1/../../../../evil/repo/releases/download/x"),
+            format!("{prefix}%2e%2e/%2E%2E/x"),
+        ] {
+            assert!(!is_allowed_redirect(&bad, false), "{bad}");
+        }
     }
 }
 

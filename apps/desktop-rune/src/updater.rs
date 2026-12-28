@@ -18,10 +18,12 @@ use rune_update::model::{
 };
 use rune_update::transport::{HttpRequest, Transport, UreqTransport, copy_verified};
 use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::state::UpdateBannerState;
 
 pub const DESKTOP_UPDATE_FEED_URL: &str = "https://open-artifacts.com/desktop";
+pub const DESKTOP_R2_DOWNLOADS_PREFIX: &str = "https://downloads.open-artifacts.com/desktop/";
 pub const DESKTOP_RELEASES_DOWNLOAD_PREFIX: &str =
     "https://github.com/open-artifacts-ai/open-artifacts/releases/download/";
 /// Hard ceiling on staged desktop update payloads (512 MiB) to prevent memory exhaustion
@@ -158,9 +160,47 @@ fn is_valid_desktop_release_tag(tag: &str, expected_version: &str) -> bool {
     !attempt.is_empty() && !attempt.starts_with('0') && attempt.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Extracts the stable `X.Y.Z` version from a `vX.Y.Z-desktop[.N]` tag, returning `None` if invalid.
+pub fn desktop_tag_version(tag: &str) -> Option<&str> {
+    let rest = tag.strip_prefix('v')?;
+    let (version, _) = rest.split_once("-desktop")?;
+    (is_stable_semver(version) && is_valid_desktop_release_tag(tag, version)).then_some(version)
+}
+
+/// Strips userinfo, query strings, and fragments from a URL before placing it in diagnostics.
+pub fn redact_url_for_log(raw: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw) else {
+        return "<invalid-url>".to_owned();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.into()
+}
+
+/// Validates that `url` is an exact immutable `vX.Y.Z-desktop[.N]` asset URL on either R2 or
+/// GitHub Releases, matching its own tag's stable version and allowed asset filename suffixes.
+pub fn is_allowed_immutable_asset_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix(DESKTOP_R2_DOWNLOADS_PREFIX)
+        .or_else(|| url.strip_prefix(DESKTOP_RELEASES_DOWNLOAD_PREFIX))
+    else {
+        return false;
+    };
+    let Some((tag, _)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some(version) = desktop_tag_version(tag) else {
+        return false;
+    };
+    is_allowed_update_asset_url(url, version, false)
+}
+
 /// Validates that a release download URL targets Open Artifacts' immutable `vX.Y.Z-desktop[.N]`
-/// GitHub Releases asset path (matching `apps/desktop/src/main/desktop-updater.ts`), or a local
-/// `http://127.0.0.1:<port>/` mock server when `allow_loopback_http` is enabled for tests.
+/// asset path on Cloudflare R2 (`downloads.open-artifacts.com`) or GitHub Releases (matching
+/// `apps/desktop/src/main/desktop-updater.ts`), or a local `http://127.0.0.1:<port>/` mock server
+/// when `allow_loopback_http` is enabled for tests.
 pub fn is_allowed_update_asset_url(url: &str, version: &str, allow_loopback_http: bool) -> bool {
     if !is_stable_semver(version) {
         return false;
@@ -168,13 +208,28 @@ pub fn is_allowed_update_asset_url(url: &str, version: &str, allow_loopback_http
     if allow_loopback_http && rune_update::feed::is_loopback_http(url) {
         return true;
     }
-    let Some(rest) = url.strip_prefix(DESKTOP_RELEASES_DOWNLOAD_PREFIX) else {
+    let Some(rest) = url
+        .strip_prefix(DESKTOP_R2_DOWNLOADS_PREFIX)
+        .or_else(|| url.strip_prefix(DESKTOP_RELEASES_DOWNLOAD_PREFIX))
+    else {
         return false;
     };
     let Some((tag, filename)) = rest.split_once('/') else {
         return false;
     };
-    if filename.contains('/') || !is_valid_desktop_release_tag(tag, version) {
+    if filename.is_empty()
+        || filename == "."
+        || filename.contains("..")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('?')
+        || filename.contains('#')
+        || filename.contains('%')
+        || filename
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || !is_valid_desktop_release_tag(tag, version)
+    {
         return false;
     }
     ALLOWED_ASSET_SUFFIXES
@@ -448,7 +503,8 @@ impl DesktopUpdateController {
         };
         if !is_allowed_update_asset_url(url, version, self.allow_loopback_http) {
             return Err(UpdaterError::DisallowedAssetUrl(format!(
-                "Disallowed update asset URL: {url}"
+                "Disallowed update asset URL: {}",
+                redact_url_for_log(url)
             )));
         }
         if size == 0 {
