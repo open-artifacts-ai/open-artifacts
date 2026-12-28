@@ -554,5 +554,173 @@ describe.each([false, true])(
       await waitFor(() => expect(deleteBCalls).toBe(2));
       await findVisibleToast(`Unpinned “${b.title}”.`);
     });
+
+    it("keeps cached-pin Retry toast visible during a failing reconnect refetch and clears only after a settled success", async () => {
+      seedMe(hosted);
+      let online = true;
+      vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
+      let mode: "ok" | "deferred-fail" | "recover" = "ok";
+      let releaseDeferred!: () => void;
+      let deferredStarted!: () => void;
+      const deferredInFlight = new Promise<void>((resolve) => {
+        deferredStarted = resolve;
+      });
+      const deferredGate = new Promise<void>((resolve) => {
+        releaseDeferred = resolve;
+      });
+      let pinFetches = 0;
+
+      server.use(
+        http.get(`*${R.artifacts}`, async ({ request }) => {
+          const q = new URL(request.url).searchParams;
+          if (!q.has("pinned")) return page([a, b], null);
+          pinFetches += 1;
+          if (mode === "deferred-fail") {
+            deferredStarted();
+            await deferredGate;
+            return HttpResponse.error();
+          }
+          return page([b], null);
+        }),
+      );
+
+      const { result } = renderHook(
+        () => useViewerPin(a, fixtures.me.user.id),
+        { wrapper: pinWrapper },
+      );
+
+      // 1. Cached pins load cleanly first.
+      await waitFor(() => expect(result.current?.location.count).toBe(1));
+      expect(pinFetches).toBe(1);
+
+      // 2. Go offline and trigger a refetch so the cached query enters paused state.
+      online = false;
+      act(() => {
+        onlineManager.setOnline(false);
+      });
+      const key = ["artifacts", "pins", fixtures.me.user.id, PINNED_ROOT];
+      void lastClient.invalidateQueries({ queryKey: key, exact: true });
+      await waitFor(() =>
+        expect(lastClient.getQueryState(key)?.fetchStatus).toBe("paused"),
+      );
+
+      // 3. User clicks Pin while paused -> offline Retry toast appears.
+      act(() => {
+        result.current?.toggle();
+      });
+      await findVisibleToast(LOAD_PINS_ERROR);
+      expect(activeToasts()).toHaveLength(1);
+
+      // 4. Reconnect with a deferred refetch that will fail:
+      // query transitions through status="success", fetchStatus="fetching" first.
+      mode = "deferred-fail";
+      online = true;
+      act(() => {
+        onlineManager.setOnline(true);
+      });
+      await deferredInFlight;
+      expect(lastClient.getQueryState(key)?.status).toBe("success");
+      expect(lastClient.getQueryState(key)?.fetchStatus).toBe("fetching");
+      // Must NOT prematurely dismiss the Retry toast while the refetch is still in flight.
+      expect(activeToasts()).toHaveLength(1);
+      expect(
+        within(activeToasts()[0] as HTMLElement).getByText(LOAD_PINS_ERROR),
+      ).toBeVisible();
+
+      // 5. Deferred refetch fails -> toast stays visible.
+      releaseDeferred();
+      await waitFor(() =>
+        expect(lastClient.getQueryState(key)?.status).toBe("error"),
+      );
+      expect(lastClient.getQueryState(key)?.fetchStatus).toBe("idle");
+      expect(activeToasts()).toHaveLength(1);
+      expect(
+        within(activeToasts()[0] as HTMLElement).getByText(LOAD_PINS_ERROR),
+      ).toBeVisible();
+
+      // 6. A subsequent refetch settles with success -> toast clears automatically.
+      mode = "recover";
+      await act(async () => {
+        await lastClient.invalidateQueries({ queryKey: key, exact: true });
+      });
+      await waitFor(() =>
+        expect(lastClient.getQueryState(key)?.status).toBe("success"),
+      );
+      await waitFor(() => expect(activeToasts()).toHaveLength(0));
+    });
+
+    it("keeps Retry bound to the original folder query after the mounted page moves to a healthy folder", async () => {
+      seedMe(hosted);
+      let folderAFailing = true;
+      let folderAFetches = 0;
+      let folderBFetches = 0;
+      server.use(
+        http.get(`*${R.artifacts}`, ({ request }) => {
+          const q = new URL(request.url).searchParams;
+          if (!q.has("pinned")) return page([inFolderA, inFolderB], null);
+          const fid = q.get("folderId");
+          if (fid === folderA.id) {
+            folderAFetches += 1;
+            return folderAFailing ? HttpResponse.error() : page([], null);
+          }
+          if (fid === folderB.id) {
+            folderBFetches += 1;
+            return page([], null);
+          }
+          return page([], null);
+        }),
+      );
+
+      const { result, rerender } = renderHook(
+        ({ art }: { art: ArtifactSummary }) =>
+          useViewerPin(art, fixtures.me.user.id),
+        { initialProps: { art: inFolderA }, wrapper: pinWrapper },
+      );
+
+      // 1. Folder A fails -> active Pin click shows Folder A's Retry toast.
+      await waitFor(() => expect(folderAFetches).toBe(1));
+      act(() => {
+        result.current?.toggle();
+      });
+      await findVisibleToast(LOAD_PINS_ERROR);
+      expect(activeToasts()).toHaveLength(1);
+
+      // 2. Move the same mounted page from Folder A to healthy Folder B.
+      rerender({ art: { ...inFolderA, folder: folderB } });
+      await waitFor(() => expect(folderBFetches).toBe(1));
+      await waitFor(() =>
+        expect(result.current?.location.name).toBe("Folder B"),
+      );
+      await waitFor(() => expect(result.current?.location.count).toBe(0));
+      expect(activeToasts()).toHaveLength(1);
+
+      // 3. Clicking Folder A's Retry must refetch Folder A (NOT Folder B) and keep the alert while A fails.
+      const beforeRetryA = folderAFetches;
+      fireEvent.click(
+        within(activeToasts()[0] as HTMLElement).getByRole("button", {
+          name: "Retry",
+        }),
+      );
+      await waitFor(() => expect(folderAFetches).toBeGreaterThan(beforeRetryA));
+      expect(folderBFetches).toBe(1);
+      await waitFor(() => expect(activeToasts()).toHaveLength(1));
+      expect(
+        within(activeToasts()[0] as HTMLElement).getByText(LOAD_PINS_ERROR),
+      ).toBeVisible();
+
+      // 4. Once Folder A recovers, clicking its Retry refetches Folder A and dismisses Folder A's alert.
+      folderAFailing = false;
+      const beforeRecoverA = folderAFetches;
+      fireEvent.click(
+        within(activeToasts()[0] as HTMLElement).getByRole("button", {
+          name: "Retry",
+        }),
+      );
+      await waitFor(() =>
+        expect(folderAFetches).toBeGreaterThan(beforeRecoverA),
+      );
+      expect(folderBFetches).toBe(1);
+      await waitFor(() => expect(activeToasts()).toHaveLength(0));
+    });
   },
 );

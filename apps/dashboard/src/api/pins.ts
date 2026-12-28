@@ -13,6 +13,7 @@ import {
 import {
   type InfiniteData,
   onlineManager,
+  type QueryClient,
   useInfiniteQuery,
   useMutationState,
   useQueryClient,
@@ -33,45 +34,69 @@ const pageSchema = PageSchema(ArtifactSummarySchema);
 const pinKey = (userId?: string, folderId?: string) =>
   ["artifacts", "pins", userId, folderId ?? null] as const;
 
+const pinQueryOptions = (userId?: string, folderId?: string) => ({
+  queryKey: pinKey(userId, folderId),
+  retry: false as const,
+  initialPageParam: undefined as string | undefined,
+  queryFn: ({
+    pageParam,
+    signal,
+  }: {
+    pageParam: string | undefined;
+    signal: AbortSignal;
+  }) => {
+    // The pinned endpoint is exclusive of scope, sort and all other filters.
+    const params = new URLSearchParams({ pinned: "true" });
+    if (folderId) params.set("folderId", folderId);
+    if (pageParam) params.set("cursor", pageParam);
+    return api.get(`${R.artifacts}?${params}`, pageSchema, signal);
+  },
+  getNextPageParam: (last: List) => last.nextCursor ?? undefined,
+});
+
 export function usePinnedPages(userId?: string, folderId?: string) {
   const enabled = useFlag("library.pins") && !!userId;
   const query = useInfiniteQuery({
-    queryKey: pinKey(userId, folderId),
+    ...pinQueryOptions(userId, folderId),
     enabled,
-    retry: false,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => {
-      // The pinned endpoint is exclusive of scope, sort and all other filters.
-      const params = new URLSearchParams({ pinned: "true" });
-      if (folderId) params.set("folderId", folderId);
-      if (pageParam) params.set("cursor", pageParam);
-      return api.get(`${R.artifacts}?${params}`, pageSchema, signal);
-    },
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
   const items =
     enabled && query.data ? uniqueItems(query.data.pages) : undefined;
-  const { isFetchNextPageError, fetchNextPage, refetch } = query;
+  const {
+    status,
+    fetchStatus,
+    isError,
+    isRefetchError,
+    isPaused,
+    dataUpdatedAt,
+    isFetchNextPageError,
+    fetchNextPage,
+    refetch,
+  } = query;
   const retry = useCallback(() => {
     void (isFetchNextPageError ? fetchNextPage() : refetch());
   }, [isFetchNextPageError, fetchNextPage, refetch]);
-  const retryAsync = useCallback(
-    () => (isFetchNextPageError ? fetchNextPage() : refetch()),
-    [isFetchNextPageError, fetchNextPage, refetch],
-  );
-  const error = enabled && (query.isError || query.isPaused);
-  const isOffline = enabled && (query.isPaused || (query.isError && offline()));
-  const hint = error ? pinErrorHint(query.error, query.isPaused) : undefined;
+  const error = enabled && (isError || isPaused);
+  const isOffline = enabled && (isPaused || (isError && offline()));
+  const hint = error ? pinErrorHint(query.error, isPaused) : undefined;
+  const settledSuccess =
+    enabled &&
+    status === "success" &&
+    fetchStatus === "idle" &&
+    !isError &&
+    !isRefetchError &&
+    !isPaused;
   return {
     items,
     count: query.hasNextPage ? undefined : items?.length,
     atLimit: (items?.length ?? 0) >= MAX_PINS_PER_FOLDER,
-    loading: enabled && query.isPending && !query.isPaused,
+    loading: enabled && query.isPending && !isPaused,
     error,
     offline: isOffline,
     hint,
+    settledSuccess,
+    dataUpdatedAt,
     retry,
-    retryAsync,
     more: enabled && query.hasNextPage,
     loadingMore: query.isFetchingNextPage,
     loadMore: () => void query.fetchNextPage(),
@@ -332,7 +357,44 @@ export function usePinActions(userId?: string) {
 
 export type PinAction = ReturnType<ReturnType<typeof usePinActions>>;
 
+type LoadErrorTarget = {
+  toastId: string;
+  queryKey: ReturnType<typeof pinKey>;
+  userId?: string;
+  folderId: string;
+};
+
+type LoadErrorSnapshot = {
+  count: number;
+  updatedAt: number;
+};
+
+const loadErrorShownAt = new WeakMap<
+  QueryClient,
+  Map<string, LoadErrorSnapshot>
+>();
+const retryingLoadToasts = new WeakMap<QueryClient, Set<string>>();
+
+function shownSnapshotsFor(client: QueryClient) {
+  let map = loadErrorShownAt.get(client);
+  if (!map) {
+    map = new Map();
+    loadErrorShownAt.set(client, map);
+  }
+  return map;
+}
+
+function retryingFor(client: QueryClient) {
+  let set = retryingLoadToasts.get(client);
+  if (!set) {
+    set = new Set();
+    retryingLoadToasts.set(client, set);
+  }
+  return set;
+}
+
 export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
+  const client = useQueryClient();
   const enabled =
     useFlag("library.pins") &&
     !!userId &&
@@ -340,23 +402,42 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
     !artifact.deletedAt;
   const folder = artifact.folder;
   const pinScope = folder?.id ?? PINNED_ROOT;
+  const queryKey = pinKey(enabled ? userId : undefined, pinScope);
   const loadErrorToastId = pinLoadErrorToastId(userId, pinScope);
+  const activeScope = `${artifact.id}:${userId ?? ""}:${pinScope}`;
   const pins = usePinnedPages(enabled ? userId : undefined, pinScope);
   const action = usePinActions(userId);
   const mountedRef = useRef(true);
-  const retryingRef = useRef(false);
-  const [retrying, setRetrying] = useState(false);
+  const activeScopeRef = useRef(activeScope);
+  activeScopeRef.current = activeScope;
+  const [retryingScope, setRetryingScope] = useState<string | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
+  const currentDataUpdateCount =
+    client.getQueryState(queryKey)?.dataUpdateCount ?? 0;
   useEffect(() => {
-    if (enabled && !pins.error && pins.items !== undefined) {
+    if (!pins.settledSuccess) return;
+    const snapshots = shownSnapshotsFor(client);
+    const shown = snapshots.get(loadErrorToastId);
+    if (!shown) return;
+    if (
+      currentDataUpdateCount > shown.count ||
+      pins.dataUpdatedAt > shown.updatedAt
+    ) {
+      snapshots.delete(loadErrorToastId);
       dismissToast(loadErrorToastId);
     }
-  }, [enabled, pins.error, pins.items, loadErrorToastId]);
+  }, [
+    client,
+    pins.settledSuccess,
+    pins.dataUpdatedAt,
+    currentDataUpdateCount,
+    loadErrorToastId,
+  ]);
 
   // A page-only grant does not reveal the folder. Never apply the root cap
   // to a shared page unless we know it is an unfiled pin.
@@ -377,41 +458,77 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
     };
   };
 
-  function showLoadError(description?: string) {
+  function showLoadError(target: LoadErrorTarget, description?: string) {
+    const state = client.getQueryState(target.queryKey);
+    shownSnapshotsFor(client).set(target.toastId, {
+      count: state?.dataUpdateCount ?? 0,
+      updatedAt: state?.dataUpdatedAt ?? 0,
+    });
     toast({
-      id: loadErrorToastId,
+      id: target.toastId,
       title: LOAD_PINS_ERROR,
       description,
       tone: "danger",
       action: {
         label: "Retry",
         onClick: () => {
-          void retryLoad(false);
+          void retryLoad(target, false);
         },
       },
     });
   }
 
-  async function retryLoad(proceedAfterLoad: boolean) {
-    if (retryingRef.current) return;
+  async function retryLoad(target: LoadErrorTarget, proceedAfterLoad: boolean) {
+    const inFlight = retryingFor(client);
+    if (inFlight.has(target.toastId)) return;
     if (offline()) {
-      showLoadError(OFFLINE_PINS);
+      showLoadError(target, OFFLINE_PINS);
       return;
     }
-    retryingRef.current = true;
-    setRetrying(true);
+    const startedScope = activeScopeRef.current;
+    const beforeCount =
+      client.getQueryState(target.queryKey)?.dataUpdateCount ?? 0;
+    inFlight.add(target.toastId);
+    if (proceedAfterLoad && mountedRef.current) setRetryingScope(startedScope);
     try {
-      const res = await pins.retryAsync();
-      if (!mountedRef.current) return;
-      if (res.isError || res.isPaused) {
-        showLoadError(pinErrorHint(res.error, res.isPaused));
+      const existing = client
+        .getQueryCache()
+        .find({ queryKey: target.queryKey, exact: true });
+      if (existing && !existing.isDisabled()) {
+        await client.refetchQueries({ queryKey: target.queryKey, exact: true });
+      } else {
+        await client
+          .fetchInfiniteQuery({
+            ...pinQueryOptions(target.userId, target.folderId),
+            staleTime: 0,
+          })
+          .catch(() => {});
+      }
+      const state = client.getQueryState<InfiniteData<List>>(target.queryKey);
+      const failed =
+        !state ||
+        state.status === "error" ||
+        state.fetchStatus === "paused" ||
+        state.dataUpdateCount <= beforeCount;
+      if (failed) {
+        showLoadError(
+          target,
+          pinErrorHint(state?.error, state?.fetchStatus === "paused"),
+        );
         return;
       }
-      dismissToast(loadErrorToastId);
-      if (!proceedAfterLoad) return;
-      const nextItems = res.data ? uniqueItems(res.data.pages) : undefined;
+      shownSnapshotsFor(client).delete(target.toastId);
+      dismissToast(target.toastId);
+      if (
+        !proceedAfterLoad ||
+        !mountedRef.current ||
+        activeScopeRef.current !== startedScope
+      ) {
+        return;
+      }
+      const nextItems = state.data ? uniqueItems(state.data.pages) : undefined;
       const nextHasMore = Boolean(
-        res.data?.pages[res.data.pages.length - 1]?.nextCursor,
+        state.data?.pages[state.data.pages.length - 1]?.nextCursor,
       );
       const nextLocation = locationFor(nextItems, nextHasMore);
       if (!artifact.pinned && nextLocation.atLimit) {
@@ -425,19 +542,27 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
       }
       action(artifact, nextLocation).toggle();
     } finally {
-      retryingRef.current = false;
-      if (mountedRef.current) setRetrying(false);
+      inFlight.delete(target.toastId);
+      if (proceedAfterLoad && mountedRef.current) {
+        setRetryingScope((cur) => (cur === startedScope ? null : cur));
+      }
     }
   }
 
   const base = action(artifact, locationFor(pins.items, pins.more));
+  const currentTarget: LoadErrorTarget = {
+    toastId: loadErrorToastId,
+    queryKey,
+    userId: enabled ? userId : undefined,
+    folderId: pinScope,
+  };
   return enabled
     ? {
         ...base,
-        pending: base.pending || retrying,
+        pending: base.pending || retryingScope === activeScope,
         toggle: () => {
           if (pins.error) {
-            void retryLoad(true);
+            void retryLoad(currentTarget, true);
             return;
           }
           base.toggle();
