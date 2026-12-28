@@ -681,15 +681,15 @@ function loadRepoConfig(
 
 /**
  * Applies `url.<base>.insteadOf` rewrites in Git's exact precedence order:
- * strictly longest matching prefix wins, and on equal prefix length the first
- * match wins (XDG -> `~/.gitconfig` -> repo config -> worktree config).
+ * prefixes are grouped by `<base>` in first-seen `<base>` order across
+ * XDG -> `~/.gitconfig` -> repo config -> worktree config; strictly longest
+ * matching prefix wins, and ties break in favor of the first-seen `<base>`.
  */
 function applyInsteadOf(
   rawUrl: string,
   entryGroups: readonly (readonly GitConfigEntry[])[],
 ): string {
-  let bestPrefix = "";
-  let bestReplacement: string | null = null;
+  const byBase = new Map<string, string[]>();
   for (let g = 0; g < entryGroups.length; g += 1) {
     const entries = entryGroups[g] as readonly GitConfigEntry[];
     for (let i = 0; i < entries.length; i += 1) {
@@ -698,11 +698,25 @@ function applyInsteadOf(
         e.section === "url" &&
         e.subsection !== null &&
         e.key === "insteadof" &&
-        e.value.length > bestPrefix.length &&
-        rawUrl.startsWith(e.value)
+        e.value.length > 0
       ) {
-        bestPrefix = e.value;
-        bestReplacement = e.subsection;
+        let list = byBase.get(e.subsection);
+        if (!list) {
+          list = [];
+          byBase.set(e.subsection, list);
+        }
+        list.push(e.value);
+      }
+    }
+  }
+  let bestPrefix = "";
+  let bestReplacement: string | null = null;
+  for (const [base, prefixes] of byBase) {
+    for (let i = 0; i < prefixes.length; i += 1) {
+      const prefix = prefixes[i] as string;
+      if (prefix.length > bestPrefix.length && rawUrl.startsWith(prefix)) {
+        bestPrefix = prefix;
+        bestReplacement = base;
       }
     }
   }
@@ -834,16 +848,20 @@ function firstRemoteUrl(
 export function gitRemote(dir: string, remoteName = "origin"): string | null {
   const repo = inspectGitRepo(dir);
   if (!repo) return null;
-  // Parse repo/worktree config first under its own budget; never read
-  // `[remote "<name>"]` from global config (matching `git remote get-url`).
+  // Parse repo/worktree config first under its own budget; if the repo does
+  // not define `[remote "<name>"]` url, return null immediately (matching
+  // `git remote get-url` returning `No such remote`).
   const { commonEntries, worktreeEntries } = loadRepoConfig(
     repo.gitDir,
     repo.commonDir,
   );
-  const rawUrl = firstRemoteUrl([commonEntries, worktreeEntries], remoteName);
-  if (rawUrl === null) return null;
-  // Load global config under a separate budget strictly for `url.<base>.insteadOf`.
+  const repoUrl = firstRemoteUrl([commonEntries, worktreeEntries], remoteName);
+  if (repoUrl === null) return null;
+  // Load global config under a separate budget: when both global and repo
+  // define `remote.<name>.url`, Git returns the first seen across
+  // global -> repo -> worktree, falling back to repoUrl if global has none.
   const globalEntries = loadGlobalConfigEntries(repo.gitDir);
+  const rawUrl = firstRemoteUrl([globalEntries], remoteName) ?? repoUrl;
   return applyInsteadOf(rawUrl, [
     globalEntries,
     commonEntries,

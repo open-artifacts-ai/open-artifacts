@@ -333,11 +333,32 @@ describe("oa-bus doctor checkout-drift check (#3783)", () => {
       expect(exec).not.toHaveBeenCalled();
     }
 
-    // /private/usr/bin/git is also rejected as the Apple stub.
+    // Case-insensitive macOS APFS/HFS+ spellings of the Apple stub (e.g. /USR/BIN/git,
+    // /Private/Usr/Bin/Git) must also be rejected without invoking exec.
     expect(
       resolveUsableGit({
         platform: "darwin",
-        env: { PATH: "/usr/bin", DEVELOPER_DIR: "/private" },
+        env: { PATH: "/USR/BIN" },
+        findGit: () => "/USR/BIN/git",
+        exists: () => false,
+        realpath: (p) => p,
+      }),
+    ).toBeNull();
+    const driftUpperStub = await checkCheckoutDrift(repo, exec, {
+      platform: "darwin",
+      env: { PATH: "/USR/BIN" },
+      findGit: () => "/USR/BIN/git",
+      exists: () => false,
+      realpath: (p) => p,
+    });
+    expect(driftUpperStub).toBeUndefined();
+    expect(exec).not.toHaveBeenCalled();
+
+    // /private/usr/bin/git (any casing) is also rejected as the Apple stub.
+    expect(
+      resolveUsableGit({
+        platform: "darwin",
+        env: { PATH: "/usr/bin", DEVELOPER_DIR: "/Private" },
         findGit: () => "/usr/bin/git",
         exists: () => true,
         realpath: (p) => p,

@@ -14,6 +14,10 @@ const MACOS_DEV_GIT_CANDIDATES = [
   "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
 ];
 
+function isMacOsCltStubPath(p: string): boolean {
+  return MACOS_CLT_GIT_STUBS.has(resolve(p).toLowerCase());
+}
+
 export type CheckoutDrift = {
   behind: number;
   ahead: number;
@@ -47,9 +51,9 @@ function resolveRealNonStubGit(
   realpath: (p: string) => string,
 ): string | null {
   if (!exists(candidate)) return null;
-  if (MACOS_CLT_GIT_STUBS.has(resolve(candidate))) return null;
+  if (isMacOsCltStubPath(candidate)) return null;
   const canonical = canonicalizeStrict(candidate, realpath);
-  if (canonical === null || MACOS_CLT_GIT_STUBS.has(canonical)) return null;
+  if (canonical === null || isMacOsCltStubPath(canonical)) return null;
   return canonical;
 }
 
@@ -61,9 +65,9 @@ function resolveRealNonStubGit(
  *
  * On macOS:
  * - Canonicalizes each candidate once via `realpath` (failing closed on error).
- * - Rejects both `/usr/bin/git` (and `/private/usr/bin/git`) and any symlink
- *   resolving to it, unless a real developer directory provides a non-stub
- *   `usr/bin/git` (in which case that single canonical binary path is returned).
+ * - Case-insensitively rejects `/usr/bin/git` and `/private/usr/bin/git` (and
+ *   any symlink resolving to them), unless a real developer directory provides
+ *   a non-stub `usr/bin/git` (returning that single canonical binary path).
  * - If `DEVELOPER_DIR` is explicitly set (non-empty), only `$DEVELOPER_DIR/usr/bin/git`
  *   is checked (matching `xcrun` precedence; e.g. `DEVELOPER_DIR=/` is rejected).
  * - Otherwise checks `/var/db/xcode_select_link`, CommandLineTools, and Xcode.app.
@@ -83,10 +87,10 @@ export function resolveUsableGit(opts: UsableGitOpts = {}): string | null {
   }
 
   if (!resolved) return null;
-  const lexicalIsStub = MACOS_CLT_GIT_STUBS.has(resolve(resolved));
+  const lexicalIsStub = isMacOsCltStubPath(resolved);
   const canonical = canonicalizeStrict(resolved, realpath);
   if (canonical === null) return null;
-  if (!lexicalIsStub && !MACOS_CLT_GIT_STUBS.has(canonical)) {
+  if (!lexicalIsStub && !isMacOsCltStubPath(canonical)) {
     return canonical;
   }
 

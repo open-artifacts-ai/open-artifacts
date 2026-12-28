@@ -336,8 +336,10 @@ describe("pure-Node git-info (#6057)", () => {
     );
     expect(spawnedCmds).toEqual([]);
 
-    // Fresh repo with NO local origin must return null even when global config
-    // defines `[remote "origin"]` (matching `git remote get-url origin`).
+    // (a) Fresh repo with NO local origin must return null even when global config
+    //     defines `[remote "origin"]` (matching `git remote get-url origin`).
+    // (b) When BOTH global and local define `[remote "origin"]`, real Git returns
+    //     the global URL first (and applies insteadOf).
     const noOriginRepo = join(base, "no-origin");
     mkdirSync(noOriginRepo);
     runRealGit(noOriginRepo, ["init", "-q"]);
@@ -345,16 +347,22 @@ describe("pure-Node git-info (#6057)", () => {
       globalCfg,
       [
         '[remote "origin"]',
-        "\turl = https://github.com/global/fallback.git",
+        "\turl = corp:global/first.git",
         '[url "https://enterprise.example.com/"]',
         "\tinsteadOf = corp:",
       ].join("\n"),
     );
+    const expectedBothOrigin = runRealGit(
+      repo,
+      ["remote", "get-url", "origin"],
+      { GIT_CONFIG_GLOBAL: globalCfg },
+    );
     spawnedCmds.length = 0;
     expect(gitRemote(noOriginRepo)).toBeNull();
-    expect(gitRemote(repo)).toBe(
-      "https://enterprise.example.com/team/service.git",
+    expect(expectedBothOrigin).toBe(
+      "https://enterprise.example.com/global/first.git",
     );
+    expect(gitRemote(repo)).toBe(expectedBothOrigin);
     expect(spawnedCmds).toEqual([]);
 
     // Huge 50k-entry global config must NEVER crowd out the repo's own origin URL.
@@ -367,8 +375,11 @@ describe("pure-Node git-info (#6057)", () => {
     expect(gitRemote(repo)).toBe("corp:team/service.git");
     expect(spawnedCmds).toEqual([]);
 
-    // Equal-length `url.<base>.insteadOf` tie-break: XDG (`$XDG_CONFIG_HOME/git/config`)
-    // wins over `~/.gitconfig` (first match wins, matching real Git).
+    // Equal-length `url.<base>.insteadOf` tie-break:
+    // (1) XDG vs ~/.gitconfig (first match wins)
+    // (2) Grouped by first-seen `<base>` order across XDG/home/repo AND within
+    //     a single file (early `<base>` seen first with a different prefix beats
+    //     a later `<base>` when `corp:` is later added to the early `<base>`).
     if (process.platform !== "win32") {
       const fakeHome = join(base, "home");
       const fakeXdg = join(base, "xdg");
@@ -394,6 +405,35 @@ describe("pure-Node git-info (#6057)", () => {
         expect(expectedXdg).toBe("https://xdg.example.com/team/service.git");
         expect(gitRemote(repo)).toBe(expectedXdg);
         expect(spawnedCmds).toEqual([]);
+
+        // First-seen `<base>` grouping across XDG -> home -> repo:
+        const groupRepo = join(base, "group-repo");
+        mkdirSync(groupRepo);
+        runRealGit(groupRepo, ["init", "-q"]);
+        runRealGit(groupRepo, ["remote", "add", "origin", "corp:local"]);
+        writeFileSync(
+          join(fakeXdg, "git", "config"),
+          '[url "https://early.example.com/"]\n\tinsteadOf = different:\n',
+        );
+        writeFileSync(
+          join(fakeHome, ".gitconfig"),
+          '[url "https://later.example.com/"]\n\tinsteadOf = corp:\n',
+        );
+        runRealGit(groupRepo, [
+          "config",
+          "--add",
+          "url.https://early.example.com/.insteadOf",
+          "corp:",
+        ]);
+        const expectedGrouped = runRealGit(groupRepo, [
+          "remote",
+          "get-url",
+          "origin",
+        ]);
+        spawnedCmds.length = 0;
+        expect(expectedGrouped).toBe("https://early.example.com/local");
+        expect(gitRemote(groupRepo)).toBe(expectedGrouped);
+        expect(spawnedCmds).toEqual([]);
       } finally {
         if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
         else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
@@ -403,6 +443,40 @@ describe("pure-Node git-info (#6057)", () => {
         else process.env.XDG_CONFIG_HOME = prevXdg;
       }
     }
+
+    // Single-file repeated-base grouping parity with real Git:
+    const singleFileRepo = join(base, "single-file-group");
+    mkdirSync(singleFileRepo);
+    runRealGit(singleFileRepo, ["init", "-q"]);
+    runRealGit(singleFileRepo, ["remote", "add", "origin", "corp:local"]);
+    runRealGit(singleFileRepo, [
+      "config",
+      "--add",
+      "url.https://first-base.example.com/.insteadOf",
+      "other:",
+    ]);
+    runRealGit(singleFileRepo, [
+      "config",
+      "--add",
+      "url.https://second-base.example.com/.insteadOf",
+      "corp:",
+    ]);
+    runRealGit(singleFileRepo, [
+      "config",
+      "--add",
+      "url.https://first-base.example.com/.insteadOf",
+      "corp:",
+    ]);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "");
+    const expectedSingleFile = runRealGit(
+      singleFileRepo,
+      ["remote", "get-url", "origin"],
+      { GIT_CONFIG_GLOBAL: "" },
+    );
+    spawnedCmds.length = 0;
+    expect(expectedSingleFile).toBe("https://first-base.example.com/local");
+    expect(gitRemote(singleFileRepo)).toBe(expectedSingleFile);
+    expect(spawnedCmds).toEqual([]);
 
     // Empty GIT_CONFIG_GLOBAL disables global config.
     vi.stubEnv("GIT_CONFIG_GLOBAL", "");
