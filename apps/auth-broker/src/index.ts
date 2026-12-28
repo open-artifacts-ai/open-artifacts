@@ -22,6 +22,7 @@ import {
   isStaticOAuthConnectorPreset,
   SILENT_TICKET_MAX_LEN,
   type StaticOAuthConnectorPreset,
+  safeExtraAuthorizeParams,
   verifyBrokerTicket,
   verifySilentTicket,
 } from "@oa/auth-core";
@@ -63,11 +64,13 @@ export interface Env {
   /** Per-IP and per-install rate limits; unbound means fail closed (503). */
   RL_BROKER_IP?: RateLimit;
   RL_BROKER_INSTALL?: RateLimit;
-  /** Optional static OAuth app credentials for non-DCR MCP connector presets (#5474). */
+  /** Optional static OAuth app credentials for non-DCR MCP connector presets (#5474, #6066). */
   GITHUB_MCP_CLIENT_ID?: string;
   GITHUB_MCP_CLIENT_SECRET?: string;
   SLACK_MCP_CLIENT_ID?: string;
   SLACK_MCP_CLIENT_SECRET?: string;
+  GOOGLE_MCP_CLIENT_ID?: string;
+  GOOGLE_MCP_CLIENT_SECRET?: string;
 }
 
 // Responses, logging, the signed state, rate limits and the install
@@ -487,6 +490,7 @@ async function connectorAuthorize(
   const domain = connectorBrokerStateDomain(preset);
   const u = new URL(spec.authorizeUrl);
   u.search = new URLSearchParams({
+    ...safeExtraAuthorizeParams(spec.extraAuthorizeParams),
     client_id: creds.clientId,
     redirect_uri: `${origin}${paths.callback}`,
     response_type: "code",

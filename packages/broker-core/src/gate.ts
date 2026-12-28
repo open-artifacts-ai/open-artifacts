@@ -10,6 +10,10 @@
 // routes. It never forwards a caller-chosen host, path, query or header that
 // could steer routing; the broker still verifies the install's signature.
 import { WorkerEntrypoint } from "cloudflare:workers";
+import {
+  connectorBrokerPaths,
+  STATIC_OAUTH_CONNECTOR_PRESETS,
+} from "@oa/auth-core";
 import { GATE_INSTALL_HEADER } from "./gate-header.js";
 
 export type BrokerKind = "auth" | "directory";
@@ -32,12 +36,10 @@ export interface BrokerGateEnv {
 export const GATE_ROUTES: Readonly<Record<BrokerKind, readonly string[]>> = {
   auth: [
     "/google/redeem",
-    "/connectors/github/redeem",
-    "/connectors/github/refresh",
-    "/connectors/github/status",
-    "/connectors/slack/redeem",
-    "/connectors/slack/refresh",
-    "/connectors/slack/status",
+    ...STATIC_OAUTH_CONNECTOR_PRESETS.flatMap((preset) => {
+      const p = connectorBrokerPaths(preset);
+      return [p.redeem, p.refresh, p.status];
+    }),
   ],
   directory: ["/google/directory/token", "/google/directory/revoke"],
 };

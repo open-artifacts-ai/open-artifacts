@@ -388,6 +388,151 @@ it("updates pending legacy choices across search rollout and preserves prior ans
   await waitFor(() => expect(options()).toEqual(all));
 });
 
+it.each([
+  ["Allow once", "approve_once"],
+  ["Don't allow", "cancel"],
+] as const)(
+  "renders 2-option Google confirmation cards with full unclipped prompt and dispatches %s (#6066)",
+  async (expectedLabel, expectedOptionId) => {
+    lastClient.setQueryData(qk.me, {
+      user: { id: "owner", role: "member" },
+      flags: {
+        "agents.hosted_ai": true,
+        "ai.connectors": true,
+        "ai.tool_search": false,
+      },
+    });
+    const tail = "UNCLIPPED_GOOGLE_PROMPT_TAIL_6066";
+    const longPrompt = `${"**Quarterly Review**\n".repeat(30)}Attendees: dana@example.com\n${tail}`;
+    expect(longPrompt.length).toBeGreaterThan(600);
+    const question =
+      "Allow Open Artifacts to use create_event for dana@example.com?";
+    const confirmComment: Comment = {
+      ...comment,
+      id: "c-confirm",
+      body: longPrompt,
+      ask: {
+        closed: false,
+        question,
+        role: "decide",
+        to: [{ kind: "user", me: true, name: "Leo" }],
+        options: [
+          { id: "approve_once", label: "Allow once" },
+          { id: "cancel", label: "Don't allow" },
+        ],
+        connectorApproval: {
+          kind: "connector_write",
+          approvalId: "a-confirm",
+          connectorId: "gcal",
+          connectorName: "Google Calendar",
+          accountLabel: "leo@example.com",
+          toolName: "create_event",
+          callCount: 1,
+          argsSummary: { summary: "Quarterly Review" },
+          items: [question, longPrompt],
+          confirmation: {
+            question,
+            message: longPrompt,
+            allowLabel: "Allow once",
+            denyLabel: "Don't allow",
+          },
+          options: {
+            approveOnce: "approve_once",
+            cancel: "cancel",
+          },
+        },
+      },
+    };
+
+    const sent: unknown[] = [];
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          user: { id: "owner", role: "member" },
+          flags: {
+            "agents.hosted_ai": true,
+            "ai.connectors": true,
+            "ai.tool_search": false,
+          },
+        }),
+      ),
+      http.post(
+        `*${R.commentAnswer("art", "th", "c-confirm")}`,
+        async ({ request }) => {
+          sent.push(await request.json());
+          return HttpResponse.json({ comment: confirmComment });
+        },
+      ),
+    );
+
+    const view = render(
+      <AskBlock
+        from={false}
+        artifactId="art"
+        thread={{ ...thread, comments: [confirmComment] }}
+        c={confirmComment}
+      />,
+      { wrapper },
+    );
+
+    expect(screen.queryByText("Approval unavailable.")).toBeNull();
+    const pre = view.container.querySelector("pre.ask-pre");
+    expect(pre?.textContent).toContain(longPrompt);
+    expect(pre?.textContent).toContain(tail);
+    expect(screen.getByText(question)).toBeTruthy();
+
+    const buttons = Array.from(
+      view.container.querySelectorAll("button[data-option]"),
+    );
+    expect(buttons.map((b) => b.getAttribute("data-option"))).toEqual([
+      "approve_once",
+      "cancel",
+    ]);
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      expect.stringContaining("Allow once"),
+      expect.stringContaining("Don't allow"),
+    ]);
+    expect(
+      view.container.querySelector('[data-option="approve_and_allow"]'),
+    ).toBeNull();
+    expect(screen.queryByText(/writes automatically/i)).toBeNull();
+
+    const target = buttons.find((b) => b.textContent?.includes(expectedLabel));
+    if (!target) throw new Error(`Missing button for ${expectedLabel}`);
+    fireEvent.click(target);
+    await waitFor(() => expect(sent).toEqual([{ optionId: expectedOptionId }]));
+
+    // If a confirmation card erroneously advertises a persistent grant, fail closed.
+    if (!confirmComment.ask?.connectorApproval)
+      throw new Error("Missing approval");
+    view.rerender(
+      <AskBlock
+        from={false}
+        artifactId="art"
+        thread={{ ...thread, comments: [confirmComment] }}
+        c={{
+          ...confirmComment,
+          ask: {
+            ...confirmComment.ask,
+            connectorApproval: {
+              ...confirmComment.ask.connectorApproval,
+              options: {
+                approveOnce: "approve_once",
+                approveAndAllow: "approve_and_allow",
+                cancel: "cancel",
+              },
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Approval unavailable.")).toBeTruthy();
+    expect(view.container.querySelectorAll("button[data-option]")).toHaveLength(
+      0,
+    );
+  },
+);
+
 it.each([false, true])(
   "gates trace, recovery and server-confirmed approvals (%s)",
   async (on) => {
