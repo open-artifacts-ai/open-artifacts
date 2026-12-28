@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.687.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.686.1...v0.687.0) (2026-12-28)
+
+
+### Features
+
+* **desktop,infra:** add R2 downloads mirror uploader and multi-origin allowlists (Refs [#6052](https://github.com/open-artifacts-ai/open-artifacts/issues/6052)) ([#6054](https://github.com/open-artifacts-ai/open-artifacts/issues/6054)) ([3298134](https://github.com/open-artifacts-ai/open-artifacts/commit/32981346183ac36e8cf4baa40e1df1f4748715be))
+
 ## [0.686.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.686.0...v0.686.1) (2026-12-28)
 
 
