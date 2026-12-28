@@ -657,7 +657,7 @@ it("tracks an in-flight decision ID before a concurrent word deletion can remove
   ).toBeNull();
 });
 
-it("purges 6,000 tenant vectors in bounded batched passes respecting deleteByIds <= 1000, getByIds <= 20, and D1 bind limits", async () => {
+it("purges 6,000 tenant vectors in bounded batched passes respecting deleteByIds <= 100, getByIds <= 20, and D1 bind limits", async () => {
   const { base, index, lookups } = bindings();
   const a = await workspace(base, "ibulk000000a", "saffron");
   const install = a.config.installId;
@@ -698,11 +698,11 @@ it("purges 6,000 tenant vectors in bounded batched passes respecting deleteByIds
   expect(done).toBe(true);
   const deleteLens = index.deletes.map((ids) => ids.length);
   const getLens = lookups.mock.calls.map(([ids]) => ids.length);
-  // 6,000 vectors at 500/pass = 12 passes (vs ~300+ passes / >1,024 workflow steps previously).
+  // 6,000 vectors at 500/pass = 12 passes, chunked into 100-ID deleteByIds calls (60 calls).
   expect(passes).toBe(12);
-  expect(deleteLens.length).toBe(12);
-  expect(Math.max(...deleteLens)).toBeLessThanOrEqual(1000);
-  expect(Math.max(...deleteLens)).toBe(500);
+  expect(deleteLens.length).toBe(60);
+  expect(Math.max(...deleteLens)).toBeLessThanOrEqual(100);
+  expect(Math.max(...deleteLens)).toBe(100);
   expect(getLens.length).toBe(300);
   expect(Math.max(...getLens)).toBeLessThanOrEqual(20);
   expect(Math.min(...getLens)).toBeGreaterThan(0);
@@ -718,7 +718,7 @@ it("purges 6,000 tenant vectors in bounded batched passes respecting deleteByIds
 
   // Idempotent on subsequent call.
   expect(await purgeTenantRecall(base, install)).toBe(true);
-  expect(index.deletes.length).toBe(12);
+  expect(index.deletes.length).toBe(60);
 
   // Verify D1 bind-parameter ceiling (< 100) on a 1,200-vector drainRecallDeletes call.
   const moreIds = Array.from({ length: 1200 }, (_, i) => `m:b${i}`);
@@ -815,10 +815,10 @@ it("handles async settlement and mid-batch getByIds failure across >1,000 vector
   expect(done).toBe(true);
   // 3 delete passes + 3 verify passes + 1 retry pass after the injected getByIds fault = 7 passes.
   expect(passes).toBe(7);
-  // Exactly 3 deleteByIds calls (500 each) — the getByIds retry did NOT re-issue deleteByIds.
-  expect(index.deletes).toHaveLength(3);
+  // Exactly 15 deleteByIds calls (3 passes × 5 chunks of 100) — the getByIds retry did NOT re-issue deleteByIds.
+  expect(index.deletes).toHaveLength(15);
   for (const batch of index.deletes) {
-    expect(batch.length).toBe(500);
+    expect(batch.length).toBe(100);
   }
   expect(index.store.size).toBe(0);
   expect(
@@ -950,32 +950,32 @@ it("breaks delete_mutation deadlock across multi-batch purges after 60s while pr
     return res;
   });
 
-  // Pass 1 (t0): deletes first 500 vectors (d1).
+  // Pass 1 (t0): deletes first 500 vectors in 5×100 chunks (d1..d5).
   expect(await purgeTenantRecall(base, install)).toBe(false);
-  // Pass 2 (t0 + 1s): deletes remaining 100 vectors (d2).
+  // Pass 2 (t0 + 1s): deletes remaining 100 vectors (d6).
   clock.mockReturnValue(t0 + 1_000);
   expect(await purgeTenantRecall(base, install)).toBe(false);
-  expect(acceptedReceipts).toHaveLength(2);
+  expect(acceptedReceipts).toHaveLength(6);
 
-  // Vectorize finishes both d1 and d2 at t0 + 1s, then goes idle.
-  // processedUpToMutation is d2; processedUpToDatetime stays frozen at t0 + 1s.
-  processedMutation = acceptedReceipts[1].mutationId;
+  // Vectorize finishes d1..d6 at t0 + 1s, then goes idle.
+  // processedUpToMutation is d6; processedUpToDatetime stays frozen at t0 + 1s.
+  processedMutation = acceptedReceipts[5].mutationId;
   processedTime = t0 + 1_000;
 
-  // Pass 3 (t0 + 2s): visits d1's 500 rows (oldest checked_at) -> not settled.
+  // Pass 3 (t0 + 2s): visits d1..d5's 500 rows (oldest checked_at) -> not settled.
   clock.mockReturnValue(t0 + 2_000);
   expect(await purgeTenantRecall(base, install)).toBe(false);
-  // Pass 4 (t0 + 3s): visits d2's 100 rows -> exact receipt match retires them.
+  // Pass 4 (t0 + 3s): visits d6's 100 rows -> exact receipt match retires them.
   clock.mockReturnValue(t0 + 3_000);
   expect(await purgeTenantRecall(base, install)).toBe(false);
   expect(
     await DB.prepare("select count(*) as n from recall_vectors").first("n"),
   ).toBe(500);
 
-  // Before t0 + 60s, d1's 500 rows wait without sending a barrier.
+  // Before t0 + 60s, d1..d5's 500 rows wait without sending a barrier.
   clock.mockReturnValue(t0 + 30_000);
   expect(await purgeTenantRecall(base, install)).toBe(false);
-  expect(index.deletes).toHaveLength(2);
+  expect(index.deletes).toHaveLength(6);
 
   // Simulate one vector from d1 surviving in the index to verify we still
   // require independent getByIds absence proof after the barrier settles.
@@ -985,8 +985,8 @@ it("breaks delete_mutation deadlock across multi-batch purges after 60s while pr
   // Advance wall clock past t0 + 61s while the barrier is still unprocessed.
   clock.mockReturnValue(t0 + 65_000);
   expect(await purgeTenantRecall(base, install)).toBe(false);
-  expect(index.deletes).toHaveLength(3);
-  expect(index.deletes[2]).toEqual([`${install}:b:settle`]);
+  expect(index.deletes).toHaveLength(7);
+  expect(index.deletes[6]).toEqual([`${install}:b:settle`]);
   expect(
     await DB.prepare("select count(*) as n from recall_vectors").first("n"),
   ).toBe(500);
@@ -994,13 +994,13 @@ it("breaks delete_mutation deadlock across multi-batch purges after 60s while pr
   // Cooldown prevents spamming another barrier while still unprocessed.
   clock.mockReturnValue(t0 + 66_000);
   expect(await purgeTenantRecall(base, install)).toBe(false);
-  expect(index.deletes).toHaveLength(3);
+  expect(index.deletes).toHaveLength(7);
   expect(
     await DB.prepare("select count(*) as n from recall_vectors").first("n"),
   ).toBe(500);
 
-  // Vectorize processes the barrier at t0 + 65s (> d1's delete_at of t0 + 60s).
-  processedMutation = acceptedReceipts[2].mutationId;
+  // Vectorize processes the barrier at t0 + 65s (> d1..d5's delete_at of t0 + 60s).
+  processedMutation = acceptedReceipts[6].mutationId;
   processedTime = t0 + 65_000;
 
   // Next pass verifies all 500 rows: retires 499 absent rows and retains the
@@ -1018,9 +1018,9 @@ it("breaks delete_mutation deadlock across multi-batch purges after 60s while pr
   // Next pass re-deletes the surviving vector and confirms absence once settled.
   clock.mockReturnValue(t0 + 68_000);
   expect(await purgeTenantRecall(base, install)).toBe(false);
-  expect(acceptedReceipts).toHaveLength(4);
-  expect(index.deletes[3]).toEqual([survivor]);
-  processedMutation = acceptedReceipts[3].mutationId;
+  expect(acceptedReceipts).toHaveLength(8);
+  expect(index.deletes[7]).toEqual([survivor]);
+  processedMutation = acceptedReceipts[7].mutationId;
   processedTime = t0 + 68_000;
   clock.mockReturnValue(t0 + 69_000);
   expect(await purgeTenantRecall(base, install)).toBe(true);
@@ -1072,4 +1072,58 @@ it("drains stalled writes in bounded calls on the default fakeVectorize without 
     ),
   ).toEqual([]);
   expect(index.store.has(`${b.config.installId}:m:note`)).toBe(true);
+});
+
+it("caps every Vectorize deleteByIds call at 100 IDs (code 40007) and retries mid-pass failures idempotently", async () => {
+  const { base, index } = bindings();
+  const a = await workspace(base, "icap1000000a", "saffron");
+  const install = a.config.installId;
+  const { DB } = a.e;
+
+  // Verify the Vectorize fake enforces the real 100-ID deleteByIds ceiling.
+  await expect(
+    index.deleteByIds(Array.from({ length: 101 }, (_, i) => `x:${i}`)),
+  ).rejects.toThrow("VECTOR_DELETE_ERROR (code = 40007)");
+
+  // Seed 250 vectors (> 100, reproducing the >100-vector shared_purge failure).
+  const total = 250;
+  const logicalIds = Array.from({ length: total }, (_, i) => `m:c${i}`);
+  await index.upsert(
+    logicalIds.map((id) => ({ id: `${install}:${id}`, values: [0] })),
+  );
+  await DB.prepare(
+    `insert into recall_vectors(vector_id, physical_id, artifact_id, user_id)
+     select value, ?1 || value, 'note', 'u' from json_each(?2)`,
+  )
+    .bind(`${install}:`, JSON.stringify(logicalIds))
+    .run();
+
+  // Fail the second 100-ID chunk once to prove chunk 1's receipt is persisted
+  // and not re-deleted on retry.
+  let attempts = 0;
+  const origDelete = index.deleteByIds.bind(index);
+  vi.spyOn(index, "deleteByIds").mockImplementation(async (ids) => {
+    expect(ids.length).toBeLessThanOrEqual(100);
+    attempts++;
+    if (attempts === 2) throw new Error("transient deleteByIds error");
+    return origDelete(ids);
+  });
+
+  // Pass 1: chunk 1 (100 IDs) succeeds and persists its receipt; chunk 2 fails.
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(index.deletes.map((ids) => ids.length)).toEqual([100]);
+
+  // Pass 2: chunk 1 is verified without re-deleting; chunks 2 (100) and 3 (50)
+  // are deleted and verified cleanly.
+  expect(await purgeTenantRecall(base, install)).toBe(true);
+  expect(index.deletes.map((ids) => ids.length)).toEqual([100, 100, 50]);
+  expect(index.store.size).toBe(0);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
+  expect(
+    await DB.prepare(
+      "select count(*) as n from user_word_vector_deletes",
+    ).first("n"),
+  ).toBe(0);
 });
