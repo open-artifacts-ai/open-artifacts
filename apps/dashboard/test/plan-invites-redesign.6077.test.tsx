@@ -13,9 +13,16 @@ import {
   PRICED_BILLING,
   REFERRALS_PARTIAL,
 } from "@oa/shared/mocks";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { type HttpHandler, HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installHarness, mountHosted } from "./harness";
+import { calls, installHarness, lastRedirect, mountHosted } from "./harness";
 
 installHarness();
 globalThis.ResizeObserver ??= class {
@@ -35,7 +42,7 @@ afterEach(() => {
 
 function mountRedesigned(
   billing: PlanView,
-  opts: { invites?: boolean; ai?: boolean } = {},
+  opts: { invites?: boolean; ai?: boolean; handlers?: HttpHandler[] } = {},
 ) {
   mountHosted(
     "/settings/plan",
@@ -55,6 +62,7 @@ function mountRedesigned(
       },
       instance: { ...m.instance, billing },
     }),
+    opts.handlers,
   );
 }
 
@@ -115,10 +123,10 @@ describe("Settings -> Plan & Invites unified hierarchy (#6077)", () => {
     expect(cmpBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Hide feature comparison")).toBeVisible();
 
-    // Zero em dashes and zero "Stripe" vendor names in user-facing copy
+    // Zero em dashes and zero vendor names ("Stripe", "DeepSeek") in user-facing copy
     const mainText = document.body.textContent ?? "";
     expect(mainText).not.toContain("—");
-    expect(mainText).not.toMatch(/\bStripe\b/i);
+    expect(mainText).not.toMatch(/\b(Stripe|DeepSeek)\b/i);
   });
 
   it("switches Monthly / Yearly on Legacy Solo cleanly: Monthly shows verified $1 rate as Current plan, Yearly offers quote-verified Switch to Yearly", async () => {
@@ -167,6 +175,181 @@ describe("Settings -> Plan & Invites unified hierarchy (#6077)", () => {
     ).toBeDisabled();
     expect(
       within(bizCard).getByRole("link", { name: "Contact us" }),
+    ).toBeVisible();
+    // Never advertise unverified "2 months free" savings when unavailable.
+    expect(screen.queryByText("2 months free")).toBeNull();
+  });
+
+  it("never sends concurrent checkout POSTs and locks dismiss/edits while a checkout is in flight", async () => {
+    let resolveCheckout!: (res: Response) => void;
+    const held = new Promise<Response>((resolve) => {
+      resolveCheckout = resolve;
+    });
+    const posts = calls("POST");
+    mountRedesigned(PRICED_BILLING["price-legacy"], {
+      invites: false,
+      handlers: [http.post("*/api/v1/billing/checkout", () => held)],
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Review Team $100/creator/year",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const submitBtn = within(dialog).getByRole("button", {
+      name: "Continue to checkout",
+    });
+    const cancelBtn = within(dialog).getByRole("button", { name: "Cancel" });
+    const seatsInput = within(dialog).getByLabelText("Creators");
+
+    fireEvent.click(submitBtn);
+    await waitFor(() => {
+      expect(submitBtn).toBeDisabled();
+      expect(cancelBtn).toBeDisabled();
+      expect(seatsInput).toBeDisabled();
+    });
+    // Attempting Escape, Cancel, or a second submit sends zero extra POSTs.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    fireEvent.click(cancelBtn);
+    fireEvent.click(submitBtn);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(
+      posts.filter((p) => p.path.endsWith("/billing/checkout")),
+    ).toHaveLength(1);
+
+    resolveCheckout(
+      HttpResponse.json({ url: "https://checkout.stripe.com/c/pay/cs_single" }),
+    );
+    await waitFor(() =>
+      expect(lastRedirect).toHaveBeenCalledWith(
+        "https://checkout.stripe.com/c/pay/cs_single",
+      ),
+    );
+    expect(
+      posts.filter((p) => p.path.endsWith("/billing/checkout")),
+    ).toHaveLength(1);
+  });
+
+  it("treats active Business with subscriptionPrice: null as unverified and never shows $250 list pricing", async () => {
+    const bizUnverified: PlanView = {
+      ...PRICED_BILLING["price-team"],
+      tier: "business",
+      subscriptionPrice: null,
+    };
+    mountRedesigned(bizUnverified, { invites: false });
+    await screen.findByText(
+      "We couldn’t verify your rate. Check billing or try again.",
+    );
+    const bizCard = screen.getByTestId("plan-card-business");
+    expect(bizCard).toHaveTextContent("Rate unavailable");
+    expect(bizCard.textContent).not.toMatch(/\$250|\$25|\$20\.83/);
+    expect(
+      within(bizCard).getByRole("link", { name: "Contact us" }),
+    ).toBeVisible();
+    expect(screen.queryByText("2 months free")).toBeNull();
+  });
+
+  it("emits one coherent renewal statement on price-notice transition accounts without conflicting renewal dates", async () => {
+    mountRedesigned(PRICED_BILLING["price-notice"], { invites: false });
+    expect(
+      await screen.findByText(
+        "Your next renewal on Feb 1, 2027 will be $5/month. Your current rate applies through Jan 31, 2027.",
+      ),
+    ).toBeVisible();
+    const planCard = document
+      .getElementById("plan-card")
+      ?.closest("section") as HTMLElement;
+    expect(planCard.textContent).toContain("$1/month");
+    expect(planCard.textContent).not.toContain("renews Jan 1, 2027");
+  });
+
+  it("keeps monthly Team per-creator/per-member unit pricing without inventing a 1-creator count when creatorsThisMonth is unknown", async () => {
+    const base = PRICED_BILLING["price-team-trial"];
+    const { creatorsThisMonth: _, ...unknownCreators } = base;
+    mountRedesigned(unknownCreators, { invites: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Monthly" }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Review Team $10/creator/month",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("$10/creator/month");
+    expect(dialog.textContent).not.toContain("currently 1 creator");
+    expect(dialog.textContent).not.toContain("$10 billed monthly");
+    expect(dialog.textContent).toContain(
+      "Monthly Team bills per server-counted creator each month.",
+    );
+    cleanup();
+
+    const perMemberBilling: PlanView = {
+      ...unknownCreators,
+      offers: {
+        ...(base.offers as NonNullable<PlanView["offers"]>),
+        plans: (base.offers?.plans ?? []).map((p) =>
+          p.tier === "team" && p.interval === "month"
+            ? { ...p, basis: "per_member" as const }
+            : p,
+        ),
+      },
+    };
+    mountRedesigned(perMemberBilling, { invites: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Monthly" }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Review Team $10/member/month",
+      }),
+    );
+    const memberDialog = await screen.findByRole("dialog");
+    expect(memberDialog.textContent).toContain("$10/member/month");
+    expect(memberDialog.textContent).not.toContain("$10 billed monthly");
+  });
+
+  it("gates the top-card Upgrade to Team shortcut on live non-expired exact-interval offers", async () => {
+    const base = PRICED_BILLING["price-team-trial"];
+    // Expired offers: top-card shortcut must NOT appear while grid shows Unavailable.
+    const expiredTrial: PlanView = {
+      ...base,
+      offers: {
+        ...(base.offers as NonNullable<PlanView["offers"]>),
+        expiresAt: "2020-01-01T00:00:00.000Z",
+      },
+    };
+    mountRedesigned(expiredTrial, { invites: false });
+    await screen.findByTestId("plan-card-team");
+    const planCard = document
+      .getElementById("plan-card")
+      ?.closest("section") as HTMLElement;
+    expect(
+      within(planCard).queryByRole("button", { name: "Upgrade to Team" }),
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId("plan-card-team")).getByRole("button", {
+        name: "Unavailable",
+      }),
+    ).toBeDisabled();
+    cleanup();
+
+    // Only monthly Team offer exists: Yearly view must NOT fall back to monthly on the top shortcut.
+    const monthlyOnlyTrial: PlanView = {
+      ...base,
+      offers: {
+        ...(base.offers as NonNullable<PlanView["offers"]>),
+        plans: (base.offers?.plans ?? []).filter((p) => p.interval === "month"),
+      },
+    };
+    mountRedesigned(monthlyOnlyTrial, { invites: false });
+    await screen.findByTestId("plan-card-team");
+    const cardYearly = document
+      .getElementById("plan-card")
+      ?.closest("section") as HTMLElement;
+    expect(
+      within(cardYearly).queryByRole("button", { name: "Upgrade to Team" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Monthly" }));
+    expect(
+      within(cardYearly).getByRole("button", { name: "Upgrade to Team" }),
     ).toBeVisible();
   });
 

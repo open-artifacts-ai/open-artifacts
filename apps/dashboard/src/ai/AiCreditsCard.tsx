@@ -35,7 +35,6 @@ import { OfferReview, type Review } from "../settings/OfferReview";
 import { packText, soloState } from "../settings/pricing";
 import { SettingsCard } from "../settings/ui";
 import { CreditAssignments } from "./CreditAssignments";
-import { HostedAiModelBadge } from "./HostedAiBits";
 import "./hostedAi.css";
 import "../settings/plan-invites.css";
 
@@ -344,15 +343,12 @@ export function AiCreditsCard({
         ) : (
           <>
             {!owner && (
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                  1 credit = 1 DeepSeek v4.1 Flash response. Frontier models use
-                  more credits per response. All paid plans include a Standard
-                  GDPR DPA and a default $0-overage hard spend cap. Connected
-                  local harnesses are always free.
-                </p>
-                <HostedAiModelBadge hosted model="deepseek" />
-              </div>
+              <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+                1 credit = 1 standard model response. Frontier models use more
+                credits per response. All paid plans include a Standard GDPR DPA
+                and a default $0-overage hard spend cap. Connected local
+                harnesses are always free.
+              </p>
             )}
 
             {creditsQ.isPending && (

@@ -127,7 +127,7 @@ export function BillingPeriodToggle({
 }: {
   value: Interval;
   onChange: (v: Interval) => void;
-  saveLabel?: string;
+  saveLabel?: string | null;
 }) {
   return (
     <fieldset className="oa-plan-toggle m-0">
@@ -144,7 +144,13 @@ export function BillingPeriodToggle({
         aria-pressed={value === "year"}
         onClick={() => onChange("year")}
       >
-        Yearly <span className="oa-plan-toggle-save">{saveLabel}</span>
+        Yearly
+        {saveLabel ? (
+          <>
+            {" "}
+            <span className="oa-plan-toggle-save">{saveLabel}</span>
+          </>
+        ) : null}
       </button>
     </fieldset>
   );

@@ -163,7 +163,10 @@ export function PricedPlan({
 }) {
   const solo = soloState(b);
   const cancelling = cancelScheduled(b);
-  const unverified = rateUnverified(b);
+  const rate = verifiedRate(b);
+  const lapsedPaid = !solo && b.status === "lapsed";
+  const isContractPlan = b.subscriptionPrice?.basis === "contract";
+  const unverified = !operatorPlan && rateUnverified(b);
   const sells = !operatorPlan && !portalOnly(b);
   const stale = offersStale(b);
   const { checked, retry } = useFreshPricing(
@@ -173,11 +176,13 @@ export function PricedPlan({
   const [review, setReview] = useState<Review | null>(null);
   const opener = useRef<HTMLElement | null>(null);
 
-  const rate = verifiedRate(b);
   const offers = operatorPlan ? [] : planOffers(b);
+  const liveOffers = unverified || stale ? [] : offers;
   const ends = legacyEnds(b);
-  const creators = Math.max(1, b.creatorsThisMonth ?? 1);
-  const lapsedPaid = !solo && b.status === "lapsed";
+  const knownCreators =
+    b.creatorsThisMonth !== undefined
+      ? Math.max(1, b.creatorsThisMonth)
+      : undefined;
   const isTeamTrial = b.tier === "trial" && !b.readOnly;
   const offersUnavailable = sells && !unverified && stale;
   const pricingUnavailable = unverified || (offersUnavailable && checked);
@@ -189,12 +194,13 @@ export function PricedPlan({
     const isTeamYearly = o.tier === "team" && isYearly;
     const isTeamMonthly = o.tier === "team" && !isYearly;
     const perCreator = o.basis === "per_creator";
+    const perMember = o.basis === "per_member";
     const destRate = isYearly
       ? `${perMonthEquiv(o.amountCents, o.currency)} ${unitForBasis(o.basis)}`
       : `${money(o)} ${unitForBasis(o.basis)}`;
     const billedText = (seats?: number): string => {
       if (isTeamYearly) {
-        const count = seats ?? creators;
+        const count = seats ?? knownCreators ?? 1;
         const total = money({
           amountCents: o.amountCents * count,
           currency: o.currency,
@@ -202,26 +208,28 @@ export function PricedPlan({
         return `${total} billed yearly`;
       }
       if (isYearly) return `${money(o)} billed yearly`;
-      if (isTeamMonthly && perCreator && b.creatorsThisMonth !== undefined) {
+      if (isTeamMonthly && perCreator && knownCreators !== undefined) {
         const total = money({
-          amountCents: o.amountCents * creators,
+          amountCents: o.amountCents * knownCreators,
           currency: o.currency,
         });
-        return `${total}/month for ${creators.toLocaleString("en-US")} ${creators === 1 ? "creator" : "creators"}`;
+        return `${total}/month for ${knownCreators.toLocaleString("en-US")} ${knownCreators === 1 ? "creator" : "creators"}`;
       }
+      if (perCreator || perMember) return rateText(o);
       return `${money(o)} billed monthly`;
     };
     const body = reviewBody(b, o);
+    const monthlyCreatorNote =
+      isTeamMonthly && perCreator
+        ? knownCreators !== undefined
+          ? `Monthly Team uses server-counted creators this month (currently ${knownCreators.toLocaleString("en-US")} ${knownCreators === 1 ? "creator" : "creators"}). No manual seat count is needed.`
+          : "Monthly Team bills per server-counted creator each month. No manual seat count is needed."
+        : isTeamMonthly && perMember
+          ? "Monthly Team bills per active member each month. No manual seat count is needed."
+          : undefined;
     setReview({
       title: "Review your plan change",
-      lead: reviewLead(
-        o,
-        isTeamYearly
-          ? creators
-          : b.creatorsThisMonth === undefined
-            ? undefined
-            : creators,
-      ),
+      lead: reviewLead(o, isTeamYearly ? (knownCreators ?? 1) : knownCreators),
       body,
       expiresAt: b.offers.expiresAt,
       buy: (seats) =>
@@ -243,13 +251,10 @@ export function PricedPlan({
           : o.firstChargeAt && soloTrialing(b)
             ? "info"
             : undefined,
-        monthlyCreatorNote:
-          isTeamMonthly && perCreator
-            ? `Monthly Team uses server-counted creators this month (currently ${creators.toLocaleString("en-US")} ${creators === 1 ? "creator" : "creators"}). No manual seat count is needed.`
-            : undefined,
+        monthlyCreatorNote,
         seatInput: isTeamYearly
           ? {
-              initial: creators,
+              initial: knownCreators ?? 1,
               amountCents: o.amountCents,
               currency: o.currency,
             }
@@ -290,9 +295,9 @@ export function PricedPlan({
       : (solo === "committed" || solo === "paying" || solo === "other") &&
         b.hasCustomer !== false;
 
-  const selectedTeamOffer =
-    offers.find((o) => o.tier === "team" && o.interval === interval) ??
-    offers.find((o) => o.tier === "team" && o.interval === "month");
+  const selectedTeamOffer = liveOffers.find(
+    (o) => o.tier === "team" && o.interval === interval,
+  );
 
   // Inline notice for Section 1 (Current plan)
   let notice: {
@@ -300,7 +305,7 @@ export function PricedPlan({
     text: string;
     role?: "alert" | "status";
   } | null = null;
-  if (drawn && unverified) {
+  if (unverified) {
     notice = checked
       ? {
           tone: "warning",
@@ -322,7 +327,7 @@ export function PricedPlan({
       tone: "info",
       text: trialText(
         b,
-        offers.filter((o) => o.tier === "solo"),
+        liveOffers.filter((o) => o.tier === "solo"),
       ),
     };
   } else if (drawn && rate) {
@@ -341,11 +346,16 @@ export function PricedPlan({
   }
 
   // Verified rate display line for Section 1 dl
+  const hasFutureNextPrice = Boolean(
+    rate?.nextPrice && Date.parse(rate.nextPrice.effectiveAt) > Date.now(),
+  );
   let rateValue: string | null = null;
   let rateMuted = false;
   if (unverified) {
     rateValue = "Unavailable right now";
     rateMuted = true;
+  } else if (isContractPlan && !operatorPlan && !b.readOnly) {
+    rateValue = "Custom contract";
   } else if (solo === "paused" || lapsedPaid) {
     rateValue = "No active subscription";
     rateMuted = true;
@@ -359,6 +369,10 @@ export function PricedPlan({
   } else if (rate && !operatorPlan && !b.readOnly) {
     if (cancelling) {
       rateValue = `${rateText(rate)} (final cycle)`;
+    } else if (hasFutureNextPrice || b.status === "past_due") {
+      // Transition notices name the exact next renewal date; past_due has a
+      // failed payment, so never append a conflicting "renews <date>" clause.
+      rateValue = rateText(rate);
     } else if (
       !soloTrialing(b) &&
       rate.currentPeriodEnd &&
@@ -476,7 +490,7 @@ export function PricedPlan({
               to pay or manage here.
             </span>
           )}
-          {drawn && unverified && checked && (
+          {unverified && checked && (
             <button type="button" className="oa-plan-btn" onClick={retry}>
               Try again
             </button>
@@ -491,7 +505,7 @@ export function PricedPlan({
               {manageLabel}
             </button>
           )}
-          {drawn && !manage && offers.length > 0 && (
+          {drawn && !manage && liveOffers.length > 0 && (
             <button
               type="button"
               className="oa-plan-btn oa-plan-btn-primary"
@@ -556,7 +570,13 @@ export function PricedPlan({
             </h2>
             <p>Viewers and sharing are free on every plan.</p>
           </div>
-          <BillingPeriodToggle value={interval} onChange={setInterval} />
+          <BillingPeriodToggle
+            value={interval}
+            onChange={setInterval}
+            saveLabel={
+              pricingUnavailable || offersUnavailable ? null : "2 months free"
+            }
+          />
         </div>
 
         {sells && unverified && (
@@ -611,7 +631,9 @@ export function PricedPlan({
 
             const offer =
               c === "solo" || c === "team"
-                ? offers.find((o) => o.tier === c && o.interval === interval)
+                ? liveOffers.find(
+                    (o) => o.tier === c && o.interval === interval,
+                  )
                 : undefined;
 
             // Price block — strictly verified prices only for Solo and Team (#5702).
@@ -642,38 +664,66 @@ export function PricedPlan({
                   </button>
                 );
             } else if (c === "business") {
-              if (isCurrent && !lapsedPaid && rate) {
-                const isYearlyRate = rate.interval === "year";
-                priceBlock = (
-                  <>
-                    <div className="oa-tier-price-line">
-                      <span className="oa-tier-price-num">
+              if (isCurrent && !lapsedPaid) {
+                if (rate) {
+                  const isYearlyRate = rate.interval === "year";
+                  priceBlock = (
+                    <>
+                      <div className="oa-tier-price-line">
+                        <span className="oa-tier-price-num">
+                          {isYearlyRate
+                            ? perMonthEquiv(rate.amountCents, rate.currency)
+                            : money(rate)}
+                        </span>{" "}
+                        <span className="oa-tier-price-unit">
+                          {unitForBasis(rate.basis)}
+                        </span>
+                      </div>
+                      <div
+                        className={`oa-tier-price-sub${isYearlyRate ? " is-saving" : ""}`}
+                      >
                         {isYearlyRate
-                          ? perMonthEquiv(rate.amountCents, rate.currency)
-                          : money(rate)}
-                      </span>{" "}
-                      <span className="oa-tier-price-unit">
-                        {unitForBasis(rate.basis)}
-                      </span>
-                    </div>
-                    <div
-                      className={`oa-tier-price-sub${isYearlyRate ? " is-saving" : ""}`}
-                    >
-                      {isYearlyRate
-                        ? `${money(rate)} per creator, billed yearly`
-                        : "Billed monthly"}
-                    </div>
-                  </>
-                );
-                cta = isActiveCurrentInterval ? (
-                  <button type="button" className="oa-plan-btn" disabled>
-                    Current plan
-                  </button>
-                ) : (
-                  <a className="oa-plan-btn" href={businessContactHref(me)}>
-                    Contact us
-                  </a>
-                );
+                          ? `${money(rate)} per creator, billed yearly`
+                          : "Billed monthly"}
+                      </div>
+                    </>
+                  );
+                  cta = isActiveCurrentInterval ? (
+                    <button type="button" className="oa-plan-btn" disabled>
+                      Current plan
+                    </button>
+                  ) : (
+                    <a className="oa-plan-btn" href={businessContactHref(me)}>
+                      Contact us
+                    </a>
+                  );
+                } else {
+                  priceBlock = (
+                    <>
+                      <div className="oa-tier-price-line">
+                        <span className="oa-tier-price-num is-unavailable">
+                          {isContractPlan
+                            ? "Custom contract"
+                            : operatorPlan
+                              ? "Managed plan"
+                              : "Rate unavailable"}
+                        </span>
+                      </div>
+                      <div className="oa-tier-price-sub">
+                        {isContractPlan
+                          ? "Managed under your agreement"
+                          : operatorPlan
+                            ? "Set up by Open Artifacts"
+                            : "No verified rate right now"}
+                      </div>
+                    </>
+                  );
+                  cta = (
+                    <a className="oa-plan-btn" href={businessContactHref(me)}>
+                      Contact us
+                    </a>
+                  );
+                }
               } else {
                 const d = planPriceDisplay("business", interval);
                 priceBlock = (

@@ -8,7 +8,7 @@ import type { BillingUrl } from "@oa/shared";
 import { Dialog, DialogContent, DialogTitle } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiClientError } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
 import { qk } from "../api/queries";
@@ -19,6 +19,31 @@ import { money } from "./pricing";
 import "./plan-invites.css";
 
 const SEATS_MAX = 10_000;
+
+/**
+ * Single in-flight checkout guard shared across dialog mounts so closing,
+ * reopening, or double-clicking Review can never issue concurrent checkout
+ * POSTs or let a stale response hijack a newer review dialog.
+ */
+let checkoutInFlight = false;
+let checkoutGeneration = 0;
+const checkoutListeners = new Set<() => void>();
+
+function setCheckoutInFlight(next: boolean) {
+  checkoutInFlight = next;
+  for (const fn of checkoutListeners) fn();
+}
+
+function subscribeCheckoutInFlight(cb: () => void) {
+  checkoutListeners.add(cb);
+  return () => {
+    checkoutListeners.delete(cb);
+  };
+}
+
+function getCheckoutInFlight() {
+  return checkoutInFlight;
+}
 
 const parseSeats = (raw: string): number | null => {
   const t = raw.trim();
@@ -108,6 +133,21 @@ export function OfferReview({
   const [expired, setExpired] = useState(
     () => Date.parse(review.expiresAt) <= Date.now(),
   );
+  const mountedRef = useRef(true);
+  const activeAttemptRef = useRef<number | null>(null);
+  const globalBusy = useSyncExternalStore(
+    subscribeCheckoutInFlight,
+    getCheckoutInFlight,
+    getCheckoutInFlight,
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeAttemptRef.current = null;
+    };
+  }, []);
 
   const parsedSeats = seatConfig ? parseSeats(rawSeats) : undefined;
   const effectiveSeats = seatConfig ? (parsedSeats ?? 1) : undefined;
@@ -116,12 +156,22 @@ export function OfferReview({
   );
 
   const buy = useMutation({
-    mutationFn: (seats?: number) => review.buy(seats),
-    onSuccess: ({ url }) => {
+    mutationFn: async (vars: { seats?: number; attempt: number }) => {
+      try {
+        return await review.buy(vars.seats);
+      } finally {
+        if (checkoutGeneration === vars.attempt) setCheckoutInFlight(false);
+      }
+    },
+    onSuccess: ({ url }, vars) => {
+      if (!mountedRef.current || activeAttemptRef.current !== vars.attempt)
+        return;
       onClose();
       redirect(url);
     },
-    onError: (e: unknown) => {
+    onError: (e: unknown, vars) => {
+      if (!mountedRef.current || activeAttemptRef.current !== vars.attempt)
+        return;
       if (e instanceof ApiClientError && e.code === "quote_mismatch") {
         setExpired(true);
         void client.invalidateQueries({ queryKey: qk.me });
@@ -137,6 +187,8 @@ export function OfferReview({
       });
     },
   });
+  const submitting = buy.isPending || globalBusy;
+
   const refresh = useMutation({
     mutationFn: () => refreshMePlan(client),
     onSuccess: onClose,
@@ -147,30 +199,51 @@ export function OfferReview({
       }),
   });
   const confirm = () => {
+    if (submitting || checkoutInFlight) return;
     if (Date.parse(review.expiresAt) <= Date.now()) {
       setExpired(true);
       return;
     }
     if (seatConfig) {
-      if (parsedSeats === null) {
+      if (parsedSeats === null || parsedSeats === undefined) {
         setSeatInvalid(true);
         seatInputRef.current?.focus();
         return;
       }
-      buy.mutate(parsedSeats);
+      const attempt = ++checkoutGeneration;
+      activeAttemptRef.current = attempt;
+      setCheckoutInFlight(true);
+      buy.mutate({ seats: parsedSeats, attempt });
       return;
     }
-    buy.mutate(undefined);
+    const attempt = ++checkoutGeneration;
+    activeAttemptRef.current = attempt;
+    setCheckoutInFlight(true);
+    buy.mutate({ attempt });
   };
 
   const pc = review.planChange;
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog
+      open
+      onOpenChange={(o) => {
+        if (!o && !submitting) onClose();
+      }}
+    >
       <DialogContent
         className={`${DIALOG} max-sm:top-4 max-sm:translate-y-0`}
-        showCloseButton
+        showCloseButton={!submitting}
         aria-describedby="offer-review-body"
+        onEscapeKeyDown={(e) => {
+          if (submitting) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (submitting) e.preventDefault();
+        }}
+        onInteractOutside={(e) => {
+          if (submitting) e.preventDefault();
+        }}
         onOpenAutoFocus={(e) => {
           if (seatConfig && seatInputRef.current) {
             e.preventDefault();
@@ -236,6 +309,7 @@ export function OfferReview({
                     min={1}
                     max={SEATS_MAX}
                     step={1}
+                    disabled={submitting}
                     aria-label="Creators"
                     aria-invalid={showSeatError}
                     aria-describedby="modal-seat-calc"
@@ -329,7 +403,12 @@ export function OfferReview({
         <div className="oa-review-foot">
           {expired ? (
             <>
-              <button type="button" className="oa-plan-btn" onClick={onClose}>
+              <button
+                type="button"
+                className="oa-plan-btn"
+                disabled={refresh.isPending}
+                onClick={onClose}
+              >
                 Cancel
               </button>
               <button
@@ -343,13 +422,18 @@ export function OfferReview({
             </>
           ) : (
             <>
-              <button type="button" className="oa-plan-btn" onClick={onClose}>
+              <button
+                type="button"
+                className="oa-plan-btn"
+                disabled={submitting}
+                onClick={onClose}
+              >
                 Cancel
               </button>
               <button
                 type="button"
                 className="oa-plan-btn oa-plan-btn-primary"
-                disabled={buy.isPending}
+                disabled={submitting}
                 onClick={confirm}
               >
                 Continue to checkout
