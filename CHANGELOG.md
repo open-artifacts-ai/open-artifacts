@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.686.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.686.0...v0.686.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **bus:** start the Antigravity watcher as a daemon command ([#6055](https://github.com/open-artifacts-ai/open-artifacts/issues/6055)) ([#6056](https://github.com/open-artifacts-ai/open-artifacts/issues/6056)) ([01b8d7c](https://github.com/open-artifacts-ai/open-artifacts/commit/01b8d7c18a57adb72dd9a6807175f2ae21b60489))
+
 ## [0.686.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.685.0...v0.686.0) (2026-12-27)
 
 
