@@ -1842,4 +1842,60 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       "1 live agent connected. Open Agents to view details.",
     );
   });
+
+  it("uses staging signupOrigin from auth.status() and ignores arbitrary untrusted signupOrigin values", async () => {
+    const startSignIn = vi
+      .fn()
+      .mockResolvedValue({ ok: false, reason: "cancelled" });
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: null,
+          signupOrigin: "https://signup.open-artifacts-staging.app",
+        }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    const first = render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
+    expect(startSignIn).toHaveBeenCalledWith(
+      "https://signup.open-artifacts-staging.app",
+    );
+    first.unmount();
+
+    const startSignInUntrusted = vi
+      .fn()
+      .mockResolvedValue({ ok: false, reason: "cancelled" });
+    const untrustedBridge: ChromeDesktopApi = {
+      ...bridge,
+      auth: {
+        startSignIn: startSignInUntrusted,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: null,
+          signupOrigin: "https://evil.example",
+        }),
+      },
+    };
+
+    render(<DesktopApp bridge={untrustedBridge} />);
+    await waitFor(() => expect(untrustedBridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
+    expect(startSignInUntrusted).toHaveBeenCalledWith(
+      "https://signup.open-artifacts.app",
+    );
+  });
 });

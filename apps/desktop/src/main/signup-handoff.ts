@@ -1,7 +1,12 @@
 import { createHmac } from "node:crypto";
 import { completeAuthCallback, createAuthHandoff } from "@oa/desktop-core";
 import { SignInError, type SignInFailure } from "../sign-in.ts";
-import { SIGNUP_ORIGIN } from "../signup-origin.ts";
+import {
+  buildProvisionedInstanceOrigin,
+  type DesktopSignupEnv,
+  type DesktopSignupTarget,
+  getDesktopSignupTarget,
+} from "../signup-origin.ts";
 
 // Provisioning alone can outlast the normal five-minute sign-in window.
 const SIGNUP_TTL = 30 * 60_000;
@@ -16,16 +21,26 @@ type SignupResult = {
   redirectUri: string;
 };
 
+export interface StartSignupHandoffOptions {
+  readonly env?:
+    | DesktopSignupEnv
+    | Readonly<Record<string, string | undefined>>
+    | string
+    | null;
+  readonly target?: DesktopSignupTarget;
+}
+
 /** The signup tab learns a nonce and the public PKCE challenge only. It
  * authenticates the provisioned slug in OAuth state. Neither a return URL
  * nor the verifier nor a session credential travels in the deep link. */
-export function startSignupHandoff() {
+export function startSignupHandoff(opts: StartSignupHandoffOptions = {}) {
+  const target = opts.target ?? getDesktopSignupTarget(opts.env);
   const handoff = createAuthHandoff({
-    instanceOrigin: SIGNUP_ORIGIN,
+    instanceOrigin: target.signupOrigin,
     redirectUri: REDIRECT,
     ttlMs: SIGNUP_TTL,
   });
-  const url = `${SIGNUP_ORIGIN}/#desktop=${handoff.state}.${handoff.codeChallenge}`;
+  const url = `${target.signupOrigin}/#desktop=${handoff.state}.${handoff.codeChallenge}`;
   let resolve!: (value: SignupResult) => void;
   let reject!: (error: Error) => void;
   const promise = new Promise<SignupResult>((accept, decline) => {
@@ -52,7 +67,7 @@ export function startSignupHandoff() {
     }
     done = true;
     resolve({
-      instanceOrigin: `https://${slug}.open-artifacts.app`,
+      instanceOrigin: buildProvisionedInstanceOrigin(slug, target),
       code: result.code,
       codeVerifier: result.codeVerifier,
       redirectUri: REDIRECT,
@@ -60,6 +75,7 @@ export function startSignupHandoff() {
   }
   return {
     url,
+    target,
     receive,
     result: promise.finally(() => {
       done = true;

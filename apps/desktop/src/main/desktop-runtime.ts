@@ -49,7 +49,11 @@ import {
 } from "../live-agents.ts";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 import { SignInError } from "../sign-in.ts";
-import { SIGNUP_ORIGIN } from "../signup-origin.ts";
+import {
+  type DesktopSignupTarget,
+  getDesktopSignupTarget,
+  isTrustedProvisionedInstanceOrigin,
+} from "../signup-origin.ts";
 import {
   compareArtifactUrls,
   matchArtifactTabs,
@@ -223,6 +227,7 @@ export interface DesktopRuntimeOptions {
   notice?(message: string): void;
   tabSession?: ReturnType<typeof import("./tab-session.ts").tabSession>;
   homeUrl: string;
+  signupTarget?: DesktopSignupTarget;
   reportFeedFailure?: FeedHost["report"];
   notify?: FeedHost["notify"];
   notification?(
@@ -2836,13 +2841,21 @@ export function createDesktopRuntime(
         if (generation !== signInGeneration || stopped) {
           throw new SignInError("cancelled");
         }
-        if (origin !== SIGNUP_ORIGIN) {
+        const signupTarget = opts.signupTarget ?? getDesktopSignupTarget();
+        if (origin !== signupTarget.signupOrigin) {
           const expectedOrigin = normalizeInstanceOrigin(origin, {
             allowDevHttp: opts.allowDevHttp,
           });
           if (nextOrigin !== expectedOrigin) {
             throw new OAuthOriginMismatchError(expectedOrigin, nextOrigin);
           }
+        } else if (
+          !isTrustedProvisionedInstanceOrigin(nextOrigin, signupTarget)
+        ) {
+          throw new OAuthOriginMismatchError(
+            signupTarget.signupOrigin,
+            nextOrigin,
+          );
         }
         if (opts.hasWebSession && !result.webSessionCookie) {
           throw new Error("Sign-in failed: missing workspace session cookie");
@@ -3021,7 +3034,11 @@ export function createDesktopRuntime(
           await opts
             .revokeSession?.(nextOrigin, result.tokenId, result.sessionToken)
             .catch(() => {});
-        if (origin === SIGNUP_ORIGIN && !(error instanceof SignInError)) {
+        const signupTarget = opts.signupTarget ?? getDesktopSignupTarget();
+        if (
+          origin === signupTarget.signupOrigin &&
+          !(error instanceof SignInError)
+        ) {
           throw new SignInError("error", nextOrigin);
         }
         throw error;
@@ -3105,6 +3122,12 @@ export function createDesktopRuntime(
       getInstanceOrigin: () => currentInstanceOrigin,
       getSavedInstanceOrigin: () =>
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
+      getSignupOrigin: () => {
+        const signupTarget = opts.signupTarget ?? getDesktopSignupTarget();
+        return signupTarget.env === "staging"
+          ? signupTarget.signupOrigin
+          : undefined;
+      },
       reopenSignIn: async () => {
         if (
           !stopped &&

@@ -21,6 +21,7 @@ export interface DesktopAuthStatus {
   readonly signedIn: boolean;
   readonly instanceOrigin: string | null;
   readonly issue?: DesktopAuthIssue;
+  readonly signupOrigin?: string;
 }
 export interface DesktopTabLoadState {
   readonly loadFailed?: true;
