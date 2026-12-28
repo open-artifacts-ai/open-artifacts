@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import {
+  compareDesktopTags,
   DESKTOP_DOWNLOADS_ORIGIN,
   DESKTOP_UPDATE_MANIFESTS,
   desktopAssetDownloadUrl,
@@ -21,7 +22,14 @@ const ACCOUNT_ID_RE = /^[a-f0-9]{32}$/i;
 const BUCKET_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const SHA512_BASE64_RE = /^[A-Za-z0-9+/]{86}==$/;
+const CONTENT_MD5_BASE64_RE = /^[A-Za-z0-9+/]{22}==$/;
+const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const ISO_UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_METADATA_TIMEOUT_MS = 30 * 1000;
+const MAX_METADATA_BYTES = 256 * 1024;
+const MAX_MANIFEST_BYTES = 256 * 1024;
 
 const ALLOWED_MANIFEST_SUFFIXES = {
   mac: ["mac-arm64.zip", "mac-x64.zip"],
@@ -47,6 +55,8 @@ const VERSIONED_ASSET_EXTENSIONS = [
 ];
 
 const MANIFEST_NAMES = new Set(Object.values(DESKTOP_UPDATE_MANIFESTS));
+const EMPTY_SHA256 =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 function sha256Hex(data) {
   return createHash("sha256").update(data).digest("hex");
@@ -71,16 +81,36 @@ function hasControlChar(value) {
   return false;
 }
 
-function validatePublicBaseUrl(rawUrl) {
+function hasUnsafeYamlScalarChar(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /[&*!{[}'"\s]/.test(value) || value.includes("..");
+}
+
+function sanitizeRequestId(headers) {
+  const raw =
+    headers?.get?.("cf-ray") ?? headers?.get?.("x-amz-request-id") ?? "";
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return SAFE_REQUEST_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+function validatePinnedPublicBaseUrl(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) {
-    throw new Error("Invalid R2 publicBaseUrl: expected an HTTPS origin");
+    throw new Error(
+      `Invalid R2 publicBaseUrl: must be ${DESKTOP_DOWNLOADS_ORIGIN}`,
+    );
   }
   const normalized = rawUrl.trim().replace(/\/+$/, "");
   let parsed;
   try {
     parsed = new URL(normalized);
   } catch {
-    throw new Error(`Invalid R2 publicBaseUrl: ${rawUrl}`);
+    throw new Error(
+      `Invalid R2 publicBaseUrl: must be ${DESKTOP_DOWNLOADS_ORIGIN}`,
+    );
   }
   if (
     parsed.protocol !== "https:" ||
@@ -89,10 +119,11 @@ function validatePublicBaseUrl(rawUrl) {
     parsed.search ||
     parsed.hash ||
     parsed.pathname !== "/" ||
-    parsed.origin !== normalized
+    parsed.origin !== normalized ||
+    parsed.origin !== DESKTOP_DOWNLOADS_ORIGIN
   ) {
     throw new Error(
-      `Invalid R2 publicBaseUrl (must be a plain HTTPS origin): ${rawUrl}`,
+      `Invalid R2 publicBaseUrl: must be ${DESKTOP_DOWNLOADS_ORIGIN}`,
     );
   }
   return parsed.origin;
@@ -105,7 +136,7 @@ function validateObjectKey(key) {
     key.startsWith("/") ||
     key.endsWith("/")
   ) {
-    throw new Error(`Invalid R2 object key: ${String(key)}`);
+    throw new Error("Invalid R2 object key");
   }
   const segments = key.split("/");
   for (const segment of segments) {
@@ -118,7 +149,7 @@ function validateObjectKey(key) {
       segment.includes("#") ||
       hasControlChar(segment)
     ) {
-      throw new Error(`Invalid R2 object key segment in: ${key}`);
+      throw new Error("Invalid R2 object key segment");
     }
   }
   return segments;
@@ -126,20 +157,20 @@ function validateObjectKey(key) {
 
 export function contentTypeForKey(key) {
   if (typeof key !== "string" || !key) {
-    throw new Error(`Invalid R2 object key: ${String(key)}`);
+    throw new Error("Invalid R2 object key");
   }
   const lower = key.toLowerCase();
   for (const [ext, type] of CONTENT_TYPES) {
     if (lower.endsWith(ext)) return type;
   }
-  throw new Error(`Unsupported R2 object content type for key: ${key}`);
+  throw new Error("Unsupported R2 object content type");
 }
 
 export function validateR2Config(config) {
   if (!config || typeof config !== "object") {
     throw new Error("Missing R2 configuration");
   }
-  const accountId =
+  const rawAccountId =
     typeof config.accountId === "string" ? config.accountId.trim() : "";
   const bucket =
     typeof config.bucket === "string"
@@ -151,15 +182,15 @@ export function validateR2Config(config) {
     typeof config.secretAccessKey === "string"
       ? config.secretAccessKey.trim()
       : "";
-  const publicBaseUrl = validatePublicBaseUrl(
+  const publicBaseUrl = validatePinnedPublicBaseUrl(
     config.publicBaseUrl ?? DESKTOP_DOWNLOADS_ORIGIN,
   );
 
-  if (!ACCOUNT_ID_RE.test(accountId)) {
+  if (!ACCOUNT_ID_RE.test(rawAccountId)) {
     throw new Error("Invalid CLOUDFLARE_ACCOUNT_ID for R2 mirror");
   }
   if (!BUCKET_RE.test(bucket)) {
-    throw new Error(`Invalid R2 bucket name: ${bucket}`);
+    throw new Error("Invalid R2 bucket name");
   }
   if (!accessKeyId || /\s/.test(accessKeyId) || hasControlChar(accessKeyId)) {
     throw new Error("Invalid R2_DOWNLOADS_ACCESS_KEY_ID");
@@ -169,7 +200,7 @@ export function validateR2Config(config) {
   }
 
   return {
-    accountId,
+    accountId: rawAccountId.toLowerCase(),
     bucket,
     accessKeyId,
     secretAccessKey,
@@ -211,11 +242,15 @@ function formatAmzDate(date) {
   return date.toISOString().replace(/[:-]|\.\d{3}/g, "");
 }
 
-export function signR2PutRequest({
+function resolveNow(now) {
+  return typeof now === "function" ? now() : (now ?? new Date());
+}
+
+function signR2Request({
+  method,
   key,
-  contentType,
-  cacheControl,
   payloadSha256,
+  extraSignedHeaders = {},
   config,
   now = new Date(),
 }) {
@@ -224,21 +259,23 @@ export function signR2PutRequest({
   if (!SHA256_HEX_RE.test(payloadSha256)) {
     throw new Error(`Invalid payload SHA-256 digest for ${key}`);
   }
-  const host = `${cfg.accountId}.r2.cloudflarestorage.com`;
+  const host = `${cfg.accountId}.r2.cloudflarestorage.com`.toLowerCase();
   const canonicalUri = `/${encodeRfc3986(cfg.bucket)}/${keySegments.map(encodeRfc3986).join("/")}`;
-  const amzDate = formatAmzDate(now);
+  const amzDate = formatAmzDate(resolveNow(now));
   const dateStamp = amzDate.slice(0, 8);
   const region = "auto";
   const service = "s3";
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
 
+  /** @type {Record<string, string>} */
   const signedHeaderMap = {
-    "cache-control": cacheControl.trim(),
-    "content-type": contentType.trim(),
     host,
     "x-amz-content-sha256": payloadSha256,
     "x-amz-date": amzDate,
   };
+  for (const [name, value] of Object.entries(extraSignedHeaders)) {
+    signedHeaderMap[name.toLowerCase()] = value.trim();
+  }
   const signedHeaderNames = Object.keys(signedHeaderMap).sort();
   const canonicalHeaders = `${signedHeaderNames
     .map((name) => `${name}:${signedHeaderMap[name].replace(/\s+/g, " ")}`)
@@ -246,7 +283,7 @@ export function signR2PutRequest({
   const signedHeaders = signedHeaderNames.join(";");
 
   const canonicalRequest = [
-    "PUT",
+    method,
     canonicalUri,
     "",
     canonicalHeaders,
@@ -273,40 +310,159 @@ export function signR2PutRequest({
 
   return {
     url: `https://${host}${canonicalUri}`,
+    host,
     canonicalUri,
     canonicalRequest,
     stringToSign,
     signedHeaders,
     signature,
+    amzDate,
+    authorization,
+    signedHeaderMap,
+  };
+}
+
+/**
+ * @param {{
+ *   key: string;
+ *   contentType: string;
+ *   cacheControl: string;
+ *   payloadSha256: string;
+ *   contentMd5: string;
+ *   config: { accountId: string; bucket?: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
+ *   now?: Date | (() => Date);
+ * }} params
+ */
+export function signR2PutRequest({
+  key,
+  contentType,
+  cacheControl,
+  payloadSha256,
+  contentMd5,
+  config,
+  now = new Date(),
+}) {
+  if (
+    typeof contentMd5 !== "string" ||
+    !CONTENT_MD5_BASE64_RE.test(contentMd5.trim())
+  ) {
+    throw new Error(`Invalid Content-MD5 header for ${key}`);
+  }
+  const signed = signR2Request({
+    method: "PUT",
+    key,
+    payloadSha256,
+    extraSignedHeaders: {
+      "cache-control": cacheControl,
+      "content-md5": contentMd5,
+      "content-type": contentType,
+    },
+    config,
+    now,
+  });
+
+  return {
+    url: signed.url,
+    host: signed.host,
+    canonicalUri: signed.canonicalUri,
+    canonicalRequest: signed.canonicalRequest,
+    stringToSign: signed.stringToSign,
+    signedHeaders: signed.signedHeaders,
+    signature: signed.signature,
     headers: {
-      Authorization: authorization,
-      "Cache-Control": signedHeaderMap["cache-control"],
-      "Content-Type": signedHeaderMap["content-type"],
+      Authorization: signed.authorization,
+      "Cache-Control": signed.signedHeaderMap["cache-control"],
+      "Content-MD5": signed.signedHeaderMap["content-md5"],
+      "Content-Type": signed.signedHeaderMap["content-type"],
       "x-amz-content-sha256": payloadSha256,
-      "x-amz-date": amzDate,
+      "x-amz-date": signed.amzDate,
     },
   };
 }
 
-async function digestFileStreaming(filePath) {
-  const sha256 = createHash("sha256");
-  const md5 = createHash("md5");
-  let size = 0;
-  for await (const chunk of createReadStream(filePath)) {
-    sha256.update(chunk);
-    md5.update(chunk);
-    size += chunk.byteLength;
-  }
+/**
+ * @param {{
+ *   key: string;
+ *   config: { accountId: string; bucket?: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
+ *   now?: Date | (() => Date);
+ * }} params
+ */
+export function signR2GetRequest({ key, config, now = new Date() }) {
+  const signed = signR2Request({
+    method: "GET",
+    key,
+    payloadSha256: EMPTY_SHA256,
+    config,
+    now,
+  });
   return {
-    size,
-    sha256: sha256.digest("hex"),
-    md5: md5.digest("hex"),
+    url: signed.url,
+    host: signed.host,
+    canonicalUri: signed.canonicalUri,
+    canonicalRequest: signed.canonicalRequest,
+    stringToSign: signed.stringToSign,
+    signedHeaders: signed.signedHeaders,
+    signature: signed.signature,
+    headers: {
+      Authorization: signed.authorization,
+      "x-amz-content-sha256": EMPTY_SHA256,
+      "x-amz-date": signed.amzDate,
+    },
   };
 }
 
-function normalizeEtag(raw) {
-  if (typeof raw !== "string") return "";
-  return raw.trim().replace(/^"|"$/g, "").toLowerCase();
+async function digestFileStreaming(
+  filePath,
+  signal,
+  createReadStreamImpl = createReadStream,
+) {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("Aborted before hashing file");
+  }
+  const sha256 = createHash("sha256");
+  const md5 = createHash("md5");
+  let size = 0;
+  const stream = createReadStreamImpl(filePath);
+  const onAbort = () => {
+    if (!stream.destroyed) {
+      stream.destroy(signal?.reason ?? new Error("File hash aborted"));
+    }
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for await (const chunk of stream) {
+      sha256.update(chunk);
+      md5.update(chunk);
+      size += chunk.byteLength;
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    if (!stream.destroyed) {
+      stream.destroy();
+    }
+  }
+  const md5Raw = md5.digest();
+  return {
+    size,
+    sha256: sha256.digest("hex"),
+    md5Hex: md5Raw.toString("hex"),
+    md5Base64: md5Raw.toString("base64"),
+  };
+}
+
+/**
+ * Strictly parses an S3/R2 single-PUT ETag: either paired double quotes around
+ * 32 hex chars (`"<32-hex>"`) or bare 32 hex chars. Rejects unpaired quotes,
+ * weak tags, multipart suffixes, or any non-hex characters.
+ */
+export function parseStrictEtag(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const quoted = /^"([a-f0-9]{32})"$/i.exec(trimmed);
+  if (quoted) return quoted[1].toLowerCase();
+  const bare = /^([a-f0-9]{32})$/i.exec(trimmed);
+  if (bare) return bare[1].toLowerCase();
+  return null;
 }
 
 /**
@@ -319,8 +475,10 @@ function normalizeEtag(raw) {
  *   cacheControl: string;
  *   config: { accountId: string; bucket?: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
  *   fetchImpl?: typeof fetch;
- *   now?: Date;
+ *   now?: Date | (() => Date);
  *   timeoutMs?: number;
+ *   signal?: AbortSignal;
+ *   createReadStreamImpl?: typeof createReadStream;
  * }} params
  */
 export async function putObject({
@@ -332,37 +490,56 @@ export async function putObject({
   cacheControl,
   config,
   fetchImpl = fetch,
-  now = new Date(),
+  now = () => new Date(),
   timeoutMs = DEFAULT_UPLOAD_TIMEOUT_MS,
+  signal,
+  createReadStreamImpl = createReadStream,
 }) {
+  // Validate all inputs synchronously BEFORE opening any file stream.
+  const cfg = validateR2Config(config);
+  validateObjectKey(key);
   if (!cacheControl || typeof cacheControl !== "string") {
     throw new Error(`Missing Cache-Control header for ${key}`);
+  }
+  if (!contentType || typeof contentType !== "string") {
+    throw new Error(`Missing Content-Type header for ${key}`);
   }
   if ((body === undefined && !filePath) || (body !== undefined && filePath)) {
     throw new Error("putObject requires exactly one of body or filePath");
   }
+  if (expectedSha256 !== undefined && !SHA256_HEX_RE.test(expectedSha256)) {
+    throw new Error(`Invalid expected SHA-256 digest for ${key}`);
+  }
+
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const combinedSignal = signal
+    ? AbortSignal.any([timeoutSignal, signal])
+    : timeoutSignal;
 
   let size;
   let payloadSha256;
-  let expectedMd5;
+  let expectedMd5Hex;
+  let contentMd5Base64;
   let requestBody;
   let extraInit = {};
+  let uploadStream = null;
 
   if (filePath) {
-    const info = await digestFileStreaming(filePath);
+    const info = await digestFileStreaming(
+      filePath,
+      combinedSignal,
+      createReadStreamImpl,
+    );
     if (info.size <= 0) {
       throw new Error(`Refusing to upload empty file for ${key}`);
     }
     if (expectedSha256 && info.sha256 !== expectedSha256) {
-      throw new Error(
-        `SHA-256 mismatch before R2 upload for ${key}: expected ${expectedSha256}, got ${info.sha256}`,
-      );
+      throw new Error(`SHA-256 mismatch before R2 upload for ${key}`);
     }
     size = info.size;
     payloadSha256 = info.sha256;
-    expectedMd5 = info.md5;
-    requestBody = Readable.toWeb(createReadStream(filePath));
-    extraInit = { duplex: "half" };
+    expectedMd5Hex = info.md5Hex;
+    contentMd5Base64 = info.md5Base64;
   } else {
     const buf = Buffer.isBuffer(body)
       ? body
@@ -374,56 +551,83 @@ export async function putObject({
     }
     payloadSha256 = sha256Hex(buf);
     if (expectedSha256 && payloadSha256 !== expectedSha256) {
-      throw new Error(
-        `SHA-256 mismatch before R2 upload for ${key}: expected ${expectedSha256}, got ${payloadSha256}`,
-      );
+      throw new Error(`SHA-256 mismatch before R2 upload for ${key}`);
     }
     size = buf.byteLength;
-    expectedMd5 = createHash("md5").update(buf).digest("hex");
+    const md5Raw = createHash("md5").update(buf).digest();
+    expectedMd5Hex = md5Raw.toString("hex");
+    contentMd5Base64 = md5Raw.toString("base64");
     requestBody = buf;
   }
 
+  // Sign with a fresh timestamp immediately AFTER hashing finishes.
   const signed = signR2PutRequest({
     key,
     contentType,
     cacheControl,
     payloadSha256,
-    config,
+    contentMd5: contentMd5Base64,
+    config: cfg,
     now,
   });
 
-  const response = await fetchImpl(signed.url, {
-    method: "PUT",
-    headers: {
-      ...signed.headers,
-      "Content-Length": String(size),
-    },
-    body: requestBody,
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
-    ...extraInit,
-  });
+  if (combinedSignal.aborted) {
+    throw combinedSignal.reason ?? new Error(`R2 PUT aborted for ${key}`);
+  }
+
+  let onAbort;
+  if (filePath) {
+    uploadStream = createReadStreamImpl(filePath);
+    onAbort = () => {
+      if (uploadStream && !uploadStream.destroyed) {
+        uploadStream.destroy(
+          combinedSignal.reason ?? new Error(`R2 PUT aborted for ${key}`),
+        );
+      }
+    };
+    combinedSignal.addEventListener("abort", onAbort, { once: true });
+    requestBody = Readable.toWeb(uploadStream);
+    extraInit = { duplex: "half" };
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(signed.url, {
+      method: "PUT",
+      headers: {
+        ...signed.headers,
+        "Content-Length": String(size),
+      },
+      body: requestBody,
+      redirect: "error",
+      signal: combinedSignal,
+      ...extraInit,
+    });
+  } finally {
+    if (onAbort) {
+      combinedSignal.removeEventListener("abort", onAbort);
+    }
+    if (uploadStream && !uploadStream.destroyed) {
+      uploadStream.destroy();
+    }
+  }
 
   if (!response?.ok) {
-    let snippet = "";
-    try {
-      const text = await response?.text?.();
-      if (typeof text === "string" && text.trim()) {
-        snippet = `: ${text.trim().slice(0, 512)}`;
-      }
-    } catch {
-      // Ignore error body read failures.
-    }
+    const reqId = sanitizeRequestId(response?.headers);
+    await response?.body?.cancel?.().catch(() => {});
     throw new Error(
-      `R2 PUT failed for ${key}: HTTP ${response?.status ?? "unknown"}${snippet}`,
+      `R2 PUT failed for ${key}: HTTP ${response?.status ?? "unknown"}${reqId ? ` (request-id: ${reqId})` : ""}`,
     );
   }
 
-  const actualEtag = normalizeEtag(response.headers?.get?.("etag"));
-  await response.body?.cancel?.();
-  if (!actualEtag || actualEtag !== expectedMd5) {
+  const rawEtag = response.headers?.get?.("etag");
+  await response.body?.cancel?.().catch(() => {});
+  const actualEtag = parseStrictEtag(rawEtag);
+  if (!actualEtag || actualEtag !== expectedMd5Hex) {
     throw new Error(
-      `R2 ETag verification failed for ${key}: expected ${expectedMd5}, got ${actualEtag || "(missing)"}`,
+      rawEtag
+        ? `R2 ETag verification failed for ${key}: unexpected ETag`
+        : `R2 ETag verification failed for ${key}: missing ETag header`,
     );
   }
 
@@ -436,23 +640,163 @@ export async function putObject({
   };
 }
 
+async function readBoundedResponseText(response, maxBytes) {
+  if (!response.body) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error("R2 response exceeds maximum allowed size");
+    }
+    return buf.toString("utf8");
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("R2 response exceeds maximum allowed size");
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+/**
+ * Reads `desktop/desktop-release.json` directly from R2 (bypassing CDN cache)
+ * to detect the currently live release tag before updating mutable feeds.
+ * Returns `null` on HTTP 404 (first release), and fails closed on non-200/404
+ * or malformed metadata.
+ */
+export async function fetchLiveR2ReleaseMetadata({
+  config,
+  fetchImpl = fetch,
+  now = () => new Date(),
+  timeoutMs = DEFAULT_METADATA_TIMEOUT_MS,
+}) {
+  const cfg = validateR2Config(config);
+  const key = "desktop/desktop-release.json";
+  const signed = signR2GetRequest({ key, config: cfg, now });
+  const response = await fetchImpl(signed.url, {
+    method: "GET",
+    headers: signed.headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response?.status === 404) {
+    await response.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!response?.ok) {
+    const reqId = sanitizeRequestId(response?.headers);
+    await response?.body?.cancel?.().catch(() => {});
+    throw new Error(
+      `Failed to read live R2 release metadata (${key}): HTTP ${response?.status ?? "unknown"}${reqId ? ` (request-id: ${reqId})` : ""}`,
+    );
+  }
+  const raw = await readBoundedResponseText(response, MAX_METADATA_BYTES);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Live R2 desktop-release.json is not valid JSON");
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !isDesktopReleaseTag(parsed.tag)
+  ) {
+    throw new Error(
+      "Live R2 desktop-release.json has a missing or invalid tag",
+    );
+  }
+  return parsed;
+}
+
 function publicAssetUrl(publicBaseUrl, tag, filename) {
-  // Enforce shared immutable tag + filename validation unconditionally.
-  const canonical = desktopR2AssetDownloadUrl(tag, filename);
-  return publicBaseUrl === DESKTOP_DOWNLOADS_ORIGIN
-    ? canonical
-    : `${publicBaseUrl}${canonical.slice(DESKTOP_DOWNLOADS_ORIGIN.length)}`;
+  // Pin origin strictly to DESKTOP_DOWNLOADS_ORIGIN and enforce shared validator.
+  validatePinnedPublicBaseUrl(publicBaseUrl);
+  return desktopR2AssetDownloadUrl(tag, filename);
+}
+
+/**
+ * Renders block-style `electron-updater` YAML compatible with both Electron's
+ * `electron-updater` and `rune-update`'s strict line-oriented `ElectronYamlFeed`.
+ *
+ * @param {{
+ *   version: string;
+ *   files: Array<{ url: string; sha512: string; size: number }>;
+ *   releaseDate: string;
+ * }} params
+ */
+export function renderBlockElectronYaml({ version, files, releaseDate }) {
+  if (typeof version !== "string" || !STABLE_SEMVER_RE.test(version)) {
+    throw new Error("Invalid desktop version for YAML update manifest");
+  }
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error("Update manifest must contain at least one file entry");
+  }
+  if (typeof releaseDate !== "string" || !ISO_UTC_DATE_RE.test(releaseDate)) {
+    throw new Error(
+      "Invalid releaseDate for update manifest (expected ISO-8601 UTC timestamp)",
+    );
+  }
+  const lines = [`version: ${version}`, "files:"];
+  for (const entry of files) {
+    if (
+      typeof entry.url !== "string" ||
+      !entry.url.startsWith("https://") ||
+      hasUnsafeYamlScalarChar(entry.url)
+    ) {
+      throw new Error("Unsafe file URL in update manifest");
+    }
+    if (
+      typeof entry.sha512 !== "string" ||
+      !SHA512_BASE64_RE.test(entry.sha512) ||
+      Buffer.from(entry.sha512, "base64").length !== 64
+    ) {
+      throw new Error("Invalid SHA-512 digest in update manifest");
+    }
+    if (!Number.isSafeInteger(entry.size) || entry.size <= 0) {
+      throw new Error("Invalid file size in update manifest");
+    }
+    lines.push(`  - url: ${entry.url}`);
+    lines.push(`    sha512: ${entry.sha512}`);
+    lines.push(`    size: ${entry.size}`);
+  }
+  const primary = files[0];
+  lines.push(`path: ${primary.url}`);
+  lines.push(`sha512: ${primary.sha512}`);
+  lines.push(`releaseDate: '${releaseDate}'`);
+  const yaml = `${lines.join("\n")}\n`;
+  if (Buffer.byteLength(yaml, "utf8") > MAX_MANIFEST_BYTES) {
+    throw new Error("Rendered update manifest exceeds maximum allowed size");
+  }
+  return yaml;
 }
 
 export function rewriteUpdateManifestForR2(
   rawText,
-  { os, version, tag, publicBaseUrl = DESKTOP_DOWNLOADS_ORIGIN, uploadedFiles },
+  {
+    os,
+    version,
+    tag,
+    releaseDate,
+    publicBaseUrl = DESKTOP_DOWNLOADS_ORIGIN,
+    uploadedFiles,
+  },
 ) {
   const allowedSuffixes = ALLOWED_MANIFEST_SUFFIXES[os];
   if (!allowedSuffixes) {
     throw new Error(`Unsupported manifest OS: ${String(os)}`);
   }
-  const baseUrl = validatePublicBaseUrl(publicBaseUrl);
+  const baseUrl = validatePinnedPublicBaseUrl(publicBaseUrl);
   let parsed;
   try {
     parsed = JSON.parse(rawText);
@@ -504,16 +848,11 @@ export function rewriteUpdateManifestForR2(
   if (parsed.path !== first.url || parsed.sha512 !== first.sha512) {
     throw new Error(`Mismatched top-level path/sha512 in ${os} manifest`);
   }
-  return `${JSON.stringify(
-    {
-      version,
-      files: rewrittenFiles,
-      path: rewrittenFiles[0].url,
-      sha512: rewrittenFiles[0].sha512,
-    },
-    null,
-    2,
-  )}\n`;
+  return renderBlockElectronYaml({
+    version,
+    files: rewrittenFiles,
+    releaseDate: releaseDate ?? new Date().toISOString(),
+  });
 }
 
 /**
@@ -540,7 +879,7 @@ export function buildDesktopReleaseMetadata({
     throw new Error(`Invalid desktop release tag/version: ${tag} / ${version}`);
   }
   desktopSigningMarker(signing);
-  const baseUrl = validatePublicBaseUrl(publicBaseUrl);
+  const baseUrl = validatePinnedPublicBaseUrl(publicBaseUrl);
   const notesUrl = `${REPO_URL}/releases/tag/${tag}`;
   const installerEntries = {};
   for (const target of installers) {
@@ -581,7 +920,8 @@ export function buildDesktopReleaseMetadata({
  *   files: Array<{ name: string; path: string; digest: string }>;
  *   config: { accountId: string; bucket?: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
  *   fetchImpl?: typeof fetch;
- *   now?: Date;
+ *   now?: Date | (() => Date);
+ *   checkLiveDowngrade?: boolean;
  * }} params
  */
 export async function mirrorReleaseToR2({
@@ -593,7 +933,8 @@ export async function mirrorReleaseToR2({
   files,
   config,
   fetchImpl = fetch,
-  now = new Date(),
+  now = () => new Date(),
+  checkLiveDowngrade = true,
 }) {
   const cfg = validateR2Config(config);
   if (!isDesktopReleaseTag(tag) || desktopTagVersion(tag) !== version) {
@@ -602,6 +943,11 @@ export async function mirrorReleaseToR2({
   desktopSigningMarker(signing);
   if (!Array.isArray(files) || files.length === 0) {
     throw new Error("Expected verified release files for R2 mirror");
+  }
+
+  const resolvedPublishedAt = publishedAt ?? resolveNow(now).toISOString();
+  if (!ISO_UTC_DATE_RE.test(resolvedPublishedAt)) {
+    throw new Error("Invalid publishedAt timestamp for R2 mirror");
   }
 
   const versionedFiles = [];
@@ -639,16 +985,12 @@ export async function mirrorReleaseToR2({
     versionedFiles.push(file);
   }
 
-  // Pre-verify manifests exist for signed platforms and never exist for unsigned ones.
-  const plannedFeeds = [];
   for (const os of ["mac", "win"]) {
     const manifestName = DESKTOP_UPDATE_MANIFESTS[os];
-    if (signing[os] === "signed") {
-      if (!manifestFiles.has(manifestName)) {
-        throw new Error(
-          `Missing signed ${os} update manifest (${manifestName}) for R2 mirror`,
-        );
-      }
+    if (signing[os] === "signed" && !manifestFiles.has(manifestName)) {
+      throw new Error(
+        `Missing signed ${os} update manifest (${manifestName}) for R2 mirror`,
+      );
     }
   }
 
@@ -672,12 +1014,28 @@ export async function mirrorReleaseToR2({
     uploadedByName.set(file.name, result);
   }
 
+  // Before overwriting mutable feeds, verify we are not downgrading a newer
+  // release that is already live on R2.
+  if (checkLiveDowngrade) {
+    const live = await fetchLiveR2ReleaseMetadata({
+      config: cfg,
+      fetchImpl,
+      now,
+    });
+    if (live && compareDesktopTags(tag, live.tag) < 0) {
+      throw new Error(
+        `Refusing to overwrite mutable R2 feeds with older release ${tag} (live R2 release is ${live.tag})`,
+      );
+    }
+  }
+
   // Prepare mutable feeds ONLY after all versioned assets are verified uploaded.
+  const plannedFeeds = [];
   const metadata = buildDesktopReleaseMetadata({
     version,
     tag,
     sha,
-    publishedAt,
+    publishedAt: resolvedPublishedAt,
     signing,
     publicBaseUrl: cfg.publicBaseUrl,
     uploadedFiles: uploadedByName,
@@ -702,6 +1060,7 @@ export async function mirrorReleaseToR2({
       os,
       version,
       tag,
+      releaseDate: resolvedPublishedAt,
       publicBaseUrl: cfg.publicBaseUrl,
       uploadedFiles: uploadedByName,
     });

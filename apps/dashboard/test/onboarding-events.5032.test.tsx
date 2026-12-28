@@ -171,8 +171,10 @@ describe("dashboard onboarding signals (#5032)", () => {
       `${r2Base}mac-x64.dmg?private=true`,
       `${DESKTOP_DOWNLOADS_PREFIX}desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg`,
       `${DESKTOP_DOWNLOADS_PREFIX}v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+      `${DESKTOP_DOWNLOADS_PREFIX}v1.2.3-desktop/../v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
       `${REPO_URL}/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg`,
       `${REPO_URL}/releases/download/v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+      `${REPO_URL}/releases/download/v1.2.3-desktop/../v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
     ];
     function Links() {
       const click = useDesktopDownloadClick();

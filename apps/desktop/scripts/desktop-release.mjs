@@ -1,7 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  createWriteStream,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -10,13 +20,18 @@ import {
   desktopSigningMarker,
   desktopTagVersion,
   installers,
+  isDesktopReleaseTag,
   nextDesktopReleaseTag,
   parseDesktopRelease,
   parseDesktopSigning,
 } from "../../../packages/shared/dist/desktop-release.js";
 import { REPO_URL } from "../../../packages/shared/dist/meta.js";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
-import { mirrorReleaseToR2, r2ConfigFromEnv } from "./r2-mirror.mjs";
+import {
+  mirrorReleaseToR2,
+  r2ConfigFromEnv,
+  validateR2Config,
+} from "./r2-mirror.mjs";
 
 const releaseDir = join(dirname(fileURLToPath(import.meta.url)), "../release");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -192,7 +207,9 @@ export async function publishRelease(
 ) {
   const r2Config =
     options.r2Config !== undefined
-      ? options.r2Config
+      ? options.r2Config === null
+        ? null
+        : validateR2Config(options.r2Config)
       : options.env
         ? r2ConfigFromEnv(options.env)
         : null;
@@ -321,16 +338,25 @@ export async function publishRelease(
     );
   verifyRelease(live, files, version, signing, releaseTag);
   if (r2Config) {
-    await mirrorReleaseToR2({
-      tag: releaseTag,
-      version,
-      sha,
-      signing,
-      publishedAt: live.published_at ?? new Date().toISOString(),
-      files,
-      config: r2Config,
-      fetchImpl: options.fetchImpl,
-    });
+    try {
+      await mirrorReleaseToR2({
+        tag: releaseTag,
+        version,
+        sha,
+        signing,
+        publishedAt: live.published_at ?? new Date().toISOString(),
+        files,
+        config: r2Config,
+        fetchImpl: options.fetchImpl,
+      });
+    } catch (r2Error) {
+      const detail =
+        r2Error instanceof Error ? r2Error.message : String(r2Error);
+      throw new Error(
+        `GitHub Release ${releaseTag} was published and verified, but the R2 mirror phase failed: ${detail}. Do not re-run --publish (which would mint a duplicate tag); replay only the R2 mirror with: node apps/desktop/scripts/desktop-release.mjs --mirror-r2 ${releaseTag}`,
+        { cause: r2Error },
+      );
+    }
   } else if (options.env || options.log) {
     (options.log ?? console.warn)(
       "::notice::Skipping R2 downloads mirror because R2_DOWNLOADS_ACCESS_KEY_ID and R2_DOWNLOADS_SECRET_ACCESS_KEY are not set.",
@@ -339,31 +365,177 @@ export async function publishRelease(
   return releaseTag;
 }
 
+async function downloadVerifiedAssetToFile(
+  asset,
+  destPath,
+  fetchImpl = fetch,
+  timeoutMs = 10 * 60 * 1000,
+) {
+  const response = await fetchImpl(asset.browser_download_url, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response?.ok) {
+    await response?.body?.cancel?.().catch(() => {});
+    throw new Error(
+      `Failed to download GitHub Release asset ${asset.name}: HTTP ${response?.status ?? "unknown"}`,
+    );
+  }
+  const sha256 = createHash("sha256");
+  let bytesWritten = 0;
+  if (response.body) {
+    const out = createWriteStream(destPath);
+    const source = Readable.fromWeb(
+      /** @type {import("node:stream/web").ReadableStream} */ (response.body),
+    );
+    source.on("data", (chunk) => {
+      sha256.update(chunk);
+      bytesWritten += chunk.byteLength;
+    });
+    await pipeline(source, out);
+  } else {
+    const buf = Buffer.from(await response.arrayBuffer());
+    sha256.update(buf);
+    bytesWritten = buf.byteLength;
+    writeFileSync(destPath, buf);
+  }
+  const expectedDigest = asset.digest.slice("sha256:".length);
+  const actualDigest = sha256.digest("hex");
+  if (bytesWritten !== asset.size || actualDigest !== expectedDigest) {
+    throw new Error(
+      `SHA-256 or size mismatch downloading GitHub Release asset ${asset.name}`,
+    );
+  }
+  return { name: asset.name, path: destPath, digest: actualDigest };
+}
+
+/**
+ * Replays only the R2 mirror phase for an already-published immutable
+ * `vX.Y.Z-desktop[.N]` GitHub Release without minting any new tag or mutating
+ * GitHub Releases. Verifies every downloaded asset against GitHub's SHA-256
+ * digest and refuses to overwrite mutable R2 feeds with an older tag.
+ *
+ * @param {string} tag
+ * @param {{
+ *   run?: typeof gh;
+ *   env?: NodeJS.ProcessEnv;
+ *   r2Config?: Parameters<typeof validateR2Config>[0];
+ *   fetchImpl?: typeof fetch;
+ *   tmpBaseDir?: string;
+ * }} [options]
+ */
+export async function mirrorPublishedReleaseToR2(tag, options = {}) {
+  if (!isDesktopReleaseTag(tag)) {
+    throw new Error(`Invalid desktop release tag: ${String(tag)}`);
+  }
+  const r2Config =
+    options.r2Config !== undefined
+      ? validateR2Config(options.r2Config)
+      : r2ConfigFromEnv(options.env ?? process.env);
+  if (!r2Config) {
+    throw new Error(
+      "R2 replay requires R2_DOWNLOADS_ACCESS_KEY_ID, R2_DOWNLOADS_SECRET_ACCESS_KEY, and CLOUDFLARE_ACCOUNT_ID",
+    );
+  }
+  const run = options.run ?? gh;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const live = JSON.parse(
+    run("api", `repos/{owner}/{repo}/releases/tags/${tag}`),
+  );
+  const parsed = parseDesktopRelease(live);
+  if (!parsed || parsed.tag !== tag) {
+    throw new Error(
+      `GitHub Release ${tag} is missing, unpublished, or failed desktop release verification`,
+    );
+  }
+  const signing = {
+    mac: parsed.signing.mac,
+    win: parsed.signing.win,
+  };
+  desktopSigningMarker(signing);
+
+  const expectedPrefix = `${REPO_URL}/releases/download/${tag}/`;
+  const tempDir = mkdtempSync(
+    join(options.tmpBaseDir ?? tmpdir(), "oa-r2-replay-"),
+  );
+  try {
+    const files = [];
+    for (const asset of live.assets ?? []) {
+      if (
+        !asset ||
+        typeof asset.name !== "string" ||
+        asset.state !== "uploaded" ||
+        !Number.isSafeInteger(asset.size) ||
+        asset.size <= 0 ||
+        typeof asset.digest !== "string" ||
+        !/^sha256:[a-f0-9]{64}$/.test(asset.digest) ||
+        asset.browser_download_url !== `${expectedPrefix}${asset.name}` ||
+        asset.name.includes("/") ||
+        asset.name.includes("\\") ||
+        asset.name.includes("..")
+      ) {
+        throw new Error(
+          `GitHub Release ${tag} contains an unverified or malformed asset`,
+        );
+      }
+      const destPath = join(tempDir, asset.name);
+      files.push(await downloadVerifiedAssetToFile(asset, destPath, fetchImpl));
+    }
+    const result = await mirrorReleaseToR2({
+      tag,
+      version: parsed.version,
+      sha:
+        typeof live.target_commitish === "string"
+          ? live.target_commitish
+          : undefined,
+      signing,
+      publishedAt: live.published_at ?? new Date().toISOString(),
+      files,
+      config: r2Config,
+      fetchImpl,
+      checkLiveDowngrade: true,
+    });
+    return { tag, version: parsed.version, ...result };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const target = process.argv[2];
-  const version = resolveDesktopVersion();
-  if (target === "--publish") {
-    const { GH_REPO, SOURCE_SHA } = process.env;
-    if (
-      `https://github.com/${GH_REPO}` !== REPO_URL ||
-      !/^[a-f0-9]{40}$/.test(SOURCE_SHA ?? "")
-    )
+  if (target === "--mirror-r2") {
+    const tag = process.argv[3];
+    if (!tag || !isDesktopReleaseTag(tag)) {
       throw new Error(
-        "Expected the desktop release repository and a source commit",
+        "Usage: desktop-release.mjs --mirror-r2 <vX.Y.Z-desktop[.N]>",
       );
-    await publishRelease(
-      releaseDir,
-      version,
-      SOURCE_SHA,
-      undefined,
-      undefined,
-      signingFromEnv(process.env),
-      { env: process.env },
-    );
+    }
+    await mirrorPublishedReleaseToR2(tag, { env: process.env });
   } else {
-    checkInstaller(join(releaseDir, target), target, version);
+    const version = resolveDesktopVersion();
+    if (target === "--publish") {
+      const { GH_REPO, SOURCE_SHA } = process.env;
+      if (
+        `https://github.com/${GH_REPO}` !== REPO_URL ||
+        !/^[a-f0-9]{40}$/.test(SOURCE_SHA ?? "")
+      )
+        throw new Error(
+          "Expected the desktop release repository and a source commit",
+        );
+      await publishRelease(
+        releaseDir,
+        version,
+        SOURCE_SHA,
+        undefined,
+        undefined,
+        signingFromEnv(process.env),
+        { env: process.env },
+      );
+    } else {
+      checkInstaller(join(releaseDir, target), target, version);
+    }
   }
 }

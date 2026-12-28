@@ -159,6 +159,31 @@ fn is_valid_desktop_release_tag(tag: &str, expected_version: &str) -> bool {
     !attempt.is_empty() && !attempt.starts_with('0') && attempt.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Extracts the stable `X.Y.Z` version from a `vX.Y.Z-desktop[.N]` tag, returning `None` if invalid.
+pub fn desktop_tag_version(tag: &str) -> Option<&str> {
+    let rest = tag.strip_prefix('v')?;
+    let (version, _) = rest.split_once("-desktop")?;
+    (is_stable_semver(version) && is_valid_desktop_release_tag(tag, version)).then_some(version)
+}
+
+/// Validates that `url` is an exact immutable `vX.Y.Z-desktop[.N]` asset URL on either R2 or
+/// GitHub Releases, matching its own tag's stable version and allowed asset filename suffixes.
+pub fn is_allowed_immutable_asset_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix(DESKTOP_R2_DOWNLOADS_PREFIX)
+        .or_else(|| url.strip_prefix(DESKTOP_RELEASES_DOWNLOAD_PREFIX))
+    else {
+        return false;
+    };
+    let Some((tag, _)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some(version) = desktop_tag_version(tag) else {
+        return false;
+    };
+    is_allowed_update_asset_url(url, version, false)
+}
+
 /// Validates that a release download URL targets Open Artifacts' immutable `vX.Y.Z-desktop[.N]`
 /// asset path on Cloudflare R2 (`downloads.open-artifacts.com`) or GitHub Releases (matching
 /// `apps/desktop/src/main/desktop-updater.ts`), or a local `http://127.0.0.1:<port>/` mock server

@@ -109,8 +109,10 @@ export function useDesktopDownloadClick() {
       track({ event: "onboarding_desktop_download_clicked", os });
       return;
     }
-    const parsed = parseDesktopAssetDownloadUrl(link.href);
-    if (!parsed) return;
+    const rawHref = link.getAttribute("href");
+    if (rawHref === null) return;
+    const parsed = parseDesktopAssetDownloadUrl(rawHref);
+    if (!parsed || link.href !== rawHref) return;
     const match =
       /^Open-Artifacts-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(.+)$/.exec(
         parsed.filename,

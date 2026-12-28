@@ -1,11 +1,22 @@
 import { createHash, createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  createReadStream,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_URL } from "@oa/shared";
+import {
+  parseUpdateInfo,
+  resolveFiles,
+} from "electron-updater/out/providers/Provider.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseElectronYaml } from "../../desktop-rune/scripts/generate-update-feed.mjs";
 import { checkInstaller, releaseFiles } from "../scripts/desktop-release.mjs";
 import {
   contentTypeForKey,
@@ -13,6 +24,7 @@ import {
   IMMUTABLE_CACHE_CONTROL,
   MUTABLE_CACHE_CONTROL,
   mirrorReleaseToR2,
+  parseStrictEtag,
   putObject,
   r2ConfigFromEnv,
   signR2PutRequest,
@@ -42,6 +54,57 @@ async function readBodyBytes(body: unknown): Promise<Buffer> {
     return Buffer.concat(chunks);
   }
   throw new Error("Unsupported mock request body type");
+}
+
+function deriveExpectedSigV4(params: {
+  method: string;
+  canonicalUri: string;
+  headers: Record<string, string>;
+  payloadSha256: string;
+  secretAccessKey: string;
+  amzDate: string;
+}) {
+  const signedNames = Object.keys(params.headers).sort();
+  const canonicalHeaders = `${signedNames
+    .map(
+      (name) => `${name}:${params.headers[name].trim().replace(/\s+/g, " ")}`,
+    )
+    .join("\n")}\n`;
+  const signedHeaders = signedNames.join(";");
+  const canonicalRequest = [
+    params.method,
+    params.canonicalUri,
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    params.payloadSha256,
+  ].join("\n");
+  const dateStamp = params.amzDate.slice(0, 8);
+  const scope = `${dateStamp}/auto/s3/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    params.amzDate,
+    scope,
+    createHash("sha256").update(canonicalRequest).digest("hex"),
+  ].join("\n");
+  const kDate = createHmac("sha256", `AWS4${params.secretAccessKey}`)
+    .update(dateStamp)
+    .digest();
+  const kRegion = createHmac("sha256", kDate).update("auto").digest();
+  const kService = createHmac("sha256", kRegion).update("s3").digest();
+  const kSigning = createHmac("sha256", kService)
+    .update("aws4_request")
+    .digest();
+  const signature = createHmac("sha256", kSigning)
+    .update(stringToSign)
+    .digest("hex");
+  return {
+    canonicalRequest,
+    stringToSign,
+    signedHeaders,
+    scope,
+    signature,
+  };
 }
 
 describe("r2-mirror", () => {
@@ -81,7 +144,7 @@ describe("r2-mirror", () => {
     return dir;
   }
 
-  it("parses R2 config from env, skipping only when both keys are unset and failing closed on partial or malformed env", () => {
+  it("parses R2 config from env, lowercases accountId, pins publicBaseUrl, and fails closed on partial or malformed env", () => {
     expect(r2ConfigFromEnv({})).toBeNull();
     expect(
       r2ConfigFromEnv({
@@ -95,7 +158,7 @@ describe("r2-mirror", () => {
       r2ConfigFromEnv({
         R2_DOWNLOADS_ACCESS_KEY_ID: "ak_123",
         R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_456",
-        CLOUDFLARE_ACCOUNT_ID: TEST_ACCOUNT_ID,
+        CLOUDFLARE_ACCOUNT_ID: TEST_ACCOUNT_ID.toUpperCase(),
       }),
     ).toEqual({
       accountId: TEST_ACCOUNT_ID,
@@ -142,8 +205,124 @@ describe("r2-mirror", () => {
         R2_DOWNLOADS_PUBLIC_BASE_URL:
           "https://downloads.open-artifacts.com/extra-path",
       },
+      {
+        R2_DOWNLOADS_ACCESS_KEY_ID: "ak",
+        R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk",
+        CLOUDFLARE_ACCOUNT_ID: TEST_ACCOUNT_ID,
+        R2_DOWNLOADS_PUBLIC_BASE_URL: "https://evil.example.com",
+      },
     ]) {
       expect(() => r2ConfigFromEnv(badEnv), JSON.stringify(badEnv)).toThrow();
+    }
+  });
+
+  it("sanitizes all error messages so secrets, URL userinfo/query, bucket names, error bodies, and untrusted ETags never leak", async () => {
+    const fakeAccessKey = "AKIA_SENTINEL_ACCESS_KEY_98765";
+    const fakeSecretKey = "SECRET_SENTINEL_KEY_XYZ987";
+    const fakeBucket = "BAD_SENTINEL_BUCKET_NAME";
+    const fakeUrlToken = "SENTINEL_URL_TOKEN_112233";
+    const fakeEtagPayload = "SENTINEL_UNTRUSTED_ETAG_PAYLOAD";
+
+    try {
+      r2ConfigFromEnv({
+        R2_DOWNLOADS_ACCESS_KEY_ID: fakeAccessKey,
+        R2_DOWNLOADS_SECRET_ACCESS_KEY: fakeSecretKey,
+        CLOUDFLARE_ACCOUNT_ID: TEST_ACCOUNT_ID,
+        R2_DOWNLOADS_BUCKET: fakeBucket,
+      });
+      throw new Error("expected throw");
+    } catch (err) {
+      const msg = (err as Error).message;
+      expect(msg).not.toContain(fakeBucket);
+      expect(msg).not.toContain(fakeAccessKey);
+      expect(msg).not.toContain(fakeSecretKey);
+    }
+
+    try {
+      r2ConfigFromEnv({
+        R2_DOWNLOADS_ACCESS_KEY_ID: fakeAccessKey,
+        R2_DOWNLOADS_SECRET_ACCESS_KEY: fakeSecretKey,
+        CLOUDFLARE_ACCOUNT_ID: TEST_ACCOUNT_ID,
+        R2_DOWNLOADS_PUBLIC_BASE_URL: `https://user:${fakeUrlToken}@evil.example/?token=${fakeUrlToken}`,
+      });
+      throw new Error("expected throw");
+    } catch (err) {
+      const msg = (err as Error).message;
+      expect(msg).not.toContain(fakeUrlToken);
+      expect(msg).not.toContain("evil.example");
+    }
+
+    // Non-2xx response echoing the access key in its body must NEVER leak the body,
+    // while keeping a sanitized cf-ray request ID.
+    const cfg = {
+      ...TEST_CONFIG,
+      accessKeyId: fakeAccessKey,
+      secretAccessKey: fakeSecretKey,
+    };
+    await expect(
+      putObject({
+        key: "desktop/v1.2.3-desktop/a.sha256",
+        body: "checksum",
+        cacheControl: IMMUTABLE_CACHE_CONTROL,
+        config: cfg,
+        fetchImpl: vi.fn(
+          async () =>
+            new Response(
+              `<Error><Message>Access key ${fakeAccessKey} denied</Message></Error>`,
+              {
+                status: 403,
+                headers: { "cf-ray": "9abc1234def-SJC" },
+              },
+            ),
+        ) as unknown as typeof fetch,
+      }),
+    ).rejects.toSatisfy((err: Error) => {
+      expect(err.message).toContain("HTTP 403");
+      expect(err.message).toContain("request-id: 9abc1234def-SJC");
+      expect(err.message).not.toContain(fakeAccessKey);
+      expect(err.message).not.toContain("Access key");
+      return true;
+    });
+
+    // Unsafe request ID header value is omitted; untrusted ETag value is never echoed.
+    await expect(
+      putObject({
+        key: "desktop/v1.2.3-desktop/a.sha256",
+        body: "checksum",
+        cacheControl: IMMUTABLE_CACHE_CONTROL,
+        config: cfg,
+        fetchImpl: vi.fn(
+          async () =>
+            new Response(null, {
+              status: 200,
+              headers: { ETag: `"${fakeEtagPayload}"` },
+            }),
+        ) as unknown as typeof fetch,
+      }),
+    ).rejects.toSatisfy((err: Error) => {
+      expect(err.message).toContain("ETag verification failed");
+      expect(err.message).not.toContain(fakeEtagPayload);
+      return true;
+    });
+  });
+
+  it("enforces strict paired-quote ETag parsing", () => {
+    const valid = "0123456789abcdef0123456789abcdef";
+    expect(parseStrictEtag(`"${valid}"`)).toBe(valid);
+    expect(parseStrictEtag(`"${valid.toUpperCase()}"`)).toBe(valid);
+    expect(parseStrictEtag(valid)).toBe(valid);
+    for (const bad of [
+      "",
+      `"${valid}`,
+      `${valid}"`,
+      `W/"${valid}"`,
+      `"${valid}-2"`,
+      `"${valid}0"`,
+      `"not-hex-etag-value-0000000000000"`,
+      null,
+      undefined,
+    ]) {
+      expect(parseStrictEtag(bad as string), String(bad)).toBeNull();
     }
   });
 
@@ -174,67 +353,57 @@ describe("r2-mirror", () => {
     );
   });
 
-  it("computes exact AWS SigV4 canonical headers, RFC 3986 URI, and signature", () => {
+  it("computes exact AWS SigV4 canonical headers (including Content-MD5 and lowercase host), RFC 3986 URI, and signature", () => {
     const now = new Date("2026-12-28T17:30:45.123Z");
-    const payloadHash = createHash("sha256").update("hello-r2").digest("hex");
+    const payload = Buffer.from("hello-r2");
+    const payloadHash = createHash("sha256").update(payload).digest("hex");
+    const contentMd5 = createHash("md5").update(payload).digest("base64");
     const key = "desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg";
     const signed = signR2PutRequest({
       key,
       contentType: "application/x-apple-diskimage",
       cacheControl: IMMUTABLE_CACHE_CONTROL,
       payloadSha256: payloadHash,
-      config: TEST_CONFIG,
+      contentMd5,
+      config: { ...TEST_CONFIG, accountId: TEST_ACCOUNT_ID.toUpperCase() },
       now,
     });
 
     const host = `${TEST_ACCOUNT_ID}.r2.cloudflarestorage.com`;
     const canonicalUri = `/${DEFAULT_R2_BUCKET}/${key}`;
-    const expectedCanonicalRequest = [
-      "PUT",
+    const expected = deriveExpectedSigV4({
+      method: "PUT",
       canonicalUri,
-      "",
-      `cache-control:${IMMUTABLE_CACHE_CONTROL}`,
-      "content-type:application/x-apple-diskimage",
-      `host:${host}`,
-      `x-amz-content-sha256:${payloadHash}`,
-      "x-amz-date:20261228T173045Z",
-      "",
-      "cache-control;content-type;host;x-amz-content-sha256;x-amz-date",
-      payloadHash,
-    ].join("\n");
-    const expectedStringToSign = [
-      "AWS4-HMAC-SHA256",
-      "20261228T173045Z",
-      "20261228/auto/s3/aws4_request",
-      createHash("sha256").update(expectedCanonicalRequest).digest("hex"),
-    ].join("\n");
-    const kDate = createHmac("sha256", `AWS4${TEST_CONFIG.secretAccessKey}`)
-      .update("20261228")
-      .digest();
-    const kRegion = createHmac("sha256", kDate).update("auto").digest();
-    const kService = createHmac("sha256", kRegion).update("s3").digest();
-    const kSigning = createHmac("sha256", kService)
-      .update("aws4_request")
-      .digest();
-    const expectedSig = createHmac("sha256", kSigning)
-      .update(expectedStringToSign)
-      .digest("hex");
+      headers: {
+        "cache-control": IMMUTABLE_CACHE_CONTROL,
+        "content-md5": contentMd5,
+        "content-type": "application/x-apple-diskimage",
+        host,
+        "x-amz-content-sha256": payloadHash,
+        "x-amz-date": "20261228T173045Z",
+      },
+      payloadSha256: payloadHash,
+      secretAccessKey: TEST_CONFIG.secretAccessKey,
+      amzDate: "20261228T173045Z",
+    });
 
     expect(signed.url).toBe(`https://${host}${canonicalUri}`);
-    expect(signed.canonicalRequest).toBe(expectedCanonicalRequest);
-    expect(signed.stringToSign).toBe(expectedStringToSign);
+    expect(signed.host).toBe(host);
+    expect(signed.canonicalRequest).toBe(expected.canonicalRequest);
+    expect(signed.stringToSign).toBe(expected.stringToSign);
     expect(signed.signedHeaders).toBe(
-      "cache-control;content-type;host;x-amz-content-sha256;x-amz-date",
+      "cache-control;content-md5;content-type;host;x-amz-content-sha256;x-amz-date",
     );
-    expect(signed.signature).toBe(expectedSig);
+    expect(signed.signature).toBe(expected.signature);
     expect(signed.headers.Authorization).toBe(
-      `AWS4-HMAC-SHA256 Credential=${TEST_CONFIG.accessKeyId}/20261228/auto/s3/aws4_request, SignedHeaders=cache-control;content-type;host;x-amz-content-sha256;x-amz-date, Signature=${expectedSig}`,
+      `AWS4-HMAC-SHA256 Credential=${TEST_CONFIG.accessKeyId}/${expected.scope}, SignedHeaders=${expected.signedHeaders}, Signature=${expected.signature}`,
     );
+    expect(signed.headers["Content-MD5"]).toBe(contentMd5);
     expect(signed.headers["x-amz-content-sha256"]).toBe(payloadHash);
     expect(signed.headers["x-amz-date"]).toBe("20261228T173045Z");
   });
 
-  it("uploads all versioned assets with immutable headers BEFORE rewriting and uploading mutable feeds", async () => {
+  it("uploads all versioned assets BEFORE rewriting block-YAML feeds (verified by electron-updater and rune YAML parser) and uses fresh timestamps per object", async () => {
     const signing = { mac: "signed", win: "signed" } as const;
     const dir = makeReleaseFixture(signing);
     const files = await releaseFiles(dir, "1.2.3", signing);
@@ -244,8 +413,16 @@ describe("r2-mirror", () => {
       headers: Record<string, string>;
       body: Buffer;
     }> = [];
+    let tick = 0;
+    const clock = () => new Date(Date.UTC(2026, 11, 28, 17, 5, tick++));
 
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const parsed = new URL(url);
+      const key = parsed.pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        return new Response(null, { status: 404 });
+      }
       const body = await readBodyBytes(init?.body);
       const md5 = createHash("md5").update(body).digest("hex");
       const headers = Object.fromEntries(
@@ -253,8 +430,6 @@ describe("r2-mirror", () => {
           (init?.headers as Record<string, string> | undefined) ?? {},
         ).map(([k, v]) => [k.toLowerCase(), v]),
       );
-      const parsed = new URL(url);
-      const key = parsed.pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
       uploads.push({ url, key, headers, body });
       return new Response(null, {
         status: 200,
@@ -271,7 +446,7 @@ describe("r2-mirror", () => {
       files,
       config: TEST_CONFIG,
       fetchImpl: fetchImpl as unknown as typeof fetch,
-      now: new Date("2026-12-28T17:05:00Z"),
+      now: clock,
     });
 
     const expectedAssetKeys = [
@@ -298,7 +473,12 @@ describe("r2-mirror", () => {
     expect(result.uploadedAssets.map((a) => a.key)).toEqual(expectedAssetKeys);
     expect(result.uploadedFeeds.map((f) => f.key)).toEqual(expectedFeedKeys);
 
-    // Every versioned asset gets immutable caching, exact Content-Type, and verified SHA-256.
+    // Every PUT got a distinct, monotonically advancing x-amz-date timestamp.
+    const dates = uploads.map((u) => u.headers["x-amz-date"]);
+    expect(new Set(dates).size).toBe(uploads.length);
+    expect([...dates].sort()).toEqual(dates);
+
+    // Every versioned asset gets immutable caching, exact Content-Type, Content-MD5, and verified SHA-256.
     for (const upload of uploads.slice(0, expectedAssetKeys.length)) {
       expect(upload.headers["cache-control"]).toBe(IMMUTABLE_CACHE_CONTROL);
       expect(upload.headers["content-type"]).toBe(
@@ -306,6 +486,9 @@ describe("r2-mirror", () => {
       );
       expect(upload.headers["x-amz-content-sha256"]).toBe(
         createHash("sha256").update(upload.body).digest("hex"),
+      );
+      expect(upload.headers["content-md5"]).toBe(
+        createHash("md5").update(upload.body).digest("base64"),
       );
       expect(upload.headers["content-length"]).toBe(String(upload.body.length));
     }
@@ -334,29 +517,126 @@ describe("r2-mirror", () => {
       url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg",
       fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg`,
     });
-    expect(releaseJson.installers["win-x64"]).toMatchObject({
-      filename: "Open-Artifacts-1.2.3-win-x64-setup.exe",
-      url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
-      fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe`,
-    });
 
-    const macFeed = JSON.parse(feedUploads[1].body.toString("utf8"));
-    expect(macFeed.version).toBe("1.2.3");
-    expect(macFeed.path).toBe(
-      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.zip",
-    );
-    expect(macFeed.files.map((f: { url: string }) => f.url)).toEqual([
+    // Verify block-style YAML (NEVER JSON) with BOTH electron-updater AND rune-update's YAML parser!
+    const macYaml = feedUploads[1].body.toString("utf8");
+    const winYaml = feedUploads[2].body.toString("utf8");
+    expect(macYaml.trimStart().startsWith("version: 1.2.3\n")).toBe(true);
+    expect(macYaml).not.toContain("{");
+    expect(winYaml.trimStart().startsWith("version: 1.2.3\n")).toBe(true);
+    expect(winYaml).not.toContain("{");
+
+    // 1. Parse with rune-update's exact block-YAML parser mirror.
+    const runeMac = parseElectronYaml(macYaml);
+    expect(runeMac.version).toBe("1.2.3");
+    expect(runeMac.releaseDate).toBe("2026-12-28T17:00:00Z");
+    expect(runeMac.files.map((f) => f.url)).toEqual([
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.zip",
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.zip",
     ]);
+    const runeWin = parseElectronYaml(winYaml);
+    expect(runeWin.version).toBe("1.2.3");
+    expect(runeWin.files.map((f) => f.url)).toEqual([
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
+    ]);
 
-    const winFeed = JSON.parse(feedUploads[2].body.toString("utf8"));
-    expect(winFeed.version).toBe("1.2.3");
-    expect(winFeed.path).toBe(
-      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
+    // 2. Parse with Electron's real electron-updater parseUpdateInfo + resolveFiles.
+    const feedBase = new URL("https://downloads.open-artifacts.com/desktop/");
+    const euMacInfo = parseUpdateInfo(
+      macYaml,
+      "latest-mac.yml",
+      new URL("latest-mac.yml", feedBase),
     );
-    expect(winFeed.files.map((f: { url: string }) => f.url)).toEqual([
+    const euMacResolved = resolveFiles(euMacInfo, feedBase);
+    expect(euMacInfo.version).toBe("1.2.3");
+    expect(euMacResolved.map((r) => r.url.href)).toEqual([
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.zip",
+      "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.zip",
+    ]);
+    expect(euMacResolved.map((r) => r.info.size)).toEqual(
+      runeMac.files.map((f) => f.size),
+    );
+    expect(euMacResolved.map((r) => r.info.sha512)).toEqual(
+      runeMac.files.map((f) => f.sha512),
+    );
+
+    const euWinInfo = parseUpdateInfo(
+      winYaml,
+      "latest.yml",
+      new URL("latest.yml", feedBase),
+    );
+    const euWinResolved = resolveFiles(euWinInfo, feedBase);
+    expect(euWinInfo.version).toBe("1.2.3");
+    expect(euWinResolved.map((r) => r.url.href)).toEqual([
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
+    ]);
+    expect(euWinResolved[0].info.size).toBe(runeWin.files[0].size);
+    expect(euWinResolved[0].info.sha512).toBe(runeWin.files[0].sha512);
+  });
+
+  it("refuses to overwrite mutable R2 feeds when live desktop-release.json has a newer tag, while allowing same-tag replay", async () => {
+    const signing = { mac: "signed", win: "signed" } as const;
+    const dir = makeReleaseFixture(signing);
+    const files = await releaseFiles(dir, "1.2.3", signing);
+
+    // Live R2 has newer v1.3.0-desktop -> refuse mutable feed overwrite.
+    const putKeysOlder: string[] = [];
+    const fetchNewerLive = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        return Response.json({ version: "1.3.0", tag: "v1.3.0-desktop" });
+      }
+      putKeysOlder.push(key);
+      const body = await readBodyBytes(init?.body);
+      const md5 = createHash("md5").update(body).digest("hex");
+      return new Response(null, { status: 200, headers: { ETag: `"${md5}"` } });
+    });
+
+    await expect(
+      mirrorReleaseToR2({
+        tag: "v1.2.3-desktop",
+        version: "1.2.3",
+        sha: "a".repeat(40),
+        signing,
+        publishedAt: "2026-12-28T17:00:00Z",
+        files,
+        config: TEST_CONFIG,
+        fetchImpl: fetchNewerLive as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/older release v1\.2\.3-desktop.*v1\.3\.0-desktop/);
+    expect(
+      putKeysOlder.every((k) => k.startsWith("desktop/v1.2.3-desktop/")),
+    ).toBe(true);
+
+    // Live R2 has the SAME tag v1.2.3-desktop -> replay succeeds cleanly.
+    const putKeysSame: string[] = [];
+    const fetchSameLive = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        return Response.json({ version: "1.2.3", tag: "v1.2.3-desktop" });
+      }
+      putKeysSame.push(key);
+      const body = await readBodyBytes(init?.body);
+      const md5 = createHash("md5").update(body).digest("hex");
+      return new Response(null, { status: 200, headers: { ETag: `"${md5}"` } });
+    });
+
+    const replay = await mirrorReleaseToR2({
+      tag: "v1.2.3-desktop",
+      version: "1.2.3",
+      sha: "a".repeat(40),
+      signing,
+      publishedAt: "2026-12-28T17:00:00Z",
+      files,
+      config: TEST_CONFIG,
+      fetchImpl: fetchSameLive as unknown as typeof fetch,
+    });
+    expect(replay.uploadedFeeds.map((f) => f.key)).toEqual([
+      "desktop/desktop-release.json",
+      "desktop/latest-mac.yml",
+      "desktop/latest.yml",
     ]);
   });
 
@@ -395,32 +675,40 @@ describe("r2-mirror", () => {
       seenKeysHttp.every((k) => k.startsWith("desktop/v1.2.3-desktop/")),
     ).toBe(true);
 
-    // Case 2: ETag mismatch on an asset.
-    const seenKeysEtag: string[] = [];
-    const failEtag = vi.fn(async (url: string, init?: RequestInit) => {
-      await readBodyBytes(init?.body);
-      const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
-      seenKeysEtag.push(key);
-      return new Response(null, {
-        status: 200,
-        headers: { ETag: `"${"0".repeat(32)}"` },
+    // Case 2: ETag mismatch on an asset (and malformed single-quote ETag).
+    for (const badEtag of [
+      `"${"0".repeat(32)}"`,
+      `"${"a".repeat(32)}`,
+      `${"a".repeat(32)}"`,
+    ]) {
+      const seenKeysEtag: string[] = [];
+      const failEtag = vi.fn(async (url: string, init?: RequestInit) => {
+        await readBodyBytes(init?.body);
+        const key = new URL(url).pathname.slice(
+          `/${DEFAULT_R2_BUCKET}/`.length,
+        );
+        seenKeysEtag.push(key);
+        return new Response(null, {
+          status: 200,
+          headers: { ETag: badEtag },
+        });
       });
-    });
 
-    await expect(
-      mirrorReleaseToR2({
-        tag: "v1.2.3-desktop",
-        version: "1.2.3",
-        sha: "b".repeat(40),
-        signing,
-        publishedAt: "2026-12-28T17:00:00Z",
-        files,
-        config: TEST_CONFIG,
-        fetchImpl: failEtag as unknown as typeof fetch,
-      }),
-    ).rejects.toThrow(/ETag verification failed/);
-    expect(seenKeysEtag).toHaveLength(1);
-    expect(seenKeysEtag[0]).toMatch(/^desktop\/v1\.2\.3-desktop\//);
+      await expect(
+        mirrorReleaseToR2({
+          tag: "v1.2.3-desktop",
+          version: "1.2.3",
+          sha: "b".repeat(40),
+          signing,
+          publishedAt: "2026-12-28T17:00:00Z",
+          files,
+          config: TEST_CONFIG,
+          fetchImpl: failEtag as unknown as typeof fetch,
+        }),
+      ).rejects.toThrow(/ETag verification failed/);
+      expect(seenKeysEtag).toHaveLength(1);
+      expect(seenKeysEtag[0]).toMatch(/^desktop\/v1\.2\.3-desktop\//);
+    }
   });
 
   it("never uploads latest-mac.yml or latest.yml for unsigned operating systems", async () => {
@@ -439,11 +727,16 @@ describe("r2-mirror", () => {
       const files = await releaseFiles(dir, "1.2.3", { ...signing });
       const uploadedKeys: string[] = [];
       const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const key = new URL(url).pathname.slice(
+          `/${DEFAULT_R2_BUCKET}/`.length,
+        );
+        if (method === "GET" && key === "desktop/desktop-release.json") {
+          return new Response(null, { status: 404 });
+        }
         const body = await readBodyBytes(init?.body);
         const md5 = createHash("md5").update(body).digest("hex");
-        uploadedKeys.push(
-          new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length),
-        );
+        uploadedKeys.push(key);
         return new Response(null, {
           status: 200,
           headers: { ETag: `"${md5}"` },
@@ -474,17 +767,25 @@ describe("r2-mirror", () => {
     }
   });
 
-  it("streams files from disk through real Node 22 fetch with explicit Content-Length and verifies ETag", async () => {
+  it("streams files from disk through real Node 22 fetch and verifies full SigV4 signature, Content-MD5, Content-Length, and ETag on the wire", async () => {
     const dir = mkdtempSync(join(tmpdir(), "oa-r2-stream-"));
     dirs.push(dir);
     const filePath = join(dir, "Open-Artifacts-1.2.3-mac-arm64.dmg");
     const content = Buffer.alloc(128 * 1024, 0xab);
     writeFileSync(filePath, content);
     const expectedSha = createHash("sha256").update(content).digest("hex");
+    const expectedMd5Hex = createHash("md5").update(content).digest("hex");
+    const expectedMd5Base64 = createHash("md5")
+      .update(content)
+      .digest("base64");
 
+    let receivedMethod = "";
+    let receivedPath = "";
     let receivedHeaders: Record<string, string | string[] | undefined> = {};
     let receivedBytes = Buffer.alloc(0);
     const server = createServer((req, res) => {
+      receivedMethod = req.method ?? "";
+      receivedPath = req.url ?? "";
       receivedHeaders = req.headers;
       const chunks: Buffer[] = [];
       req.on("data", (chunk) => chunks.push(chunk));
@@ -501,8 +802,10 @@ describe("r2-mirror", () => {
     const { port } = server.address() as AddressInfo;
 
     try {
+      let signedHost = "";
       const localFetch: typeof fetch = (input, init) => {
         const parsed = new URL(String(input));
+        signedHost = parsed.host;
         const localUrl = `http://127.0.0.1:${port}${parsed.pathname}`;
         return fetch(localUrl, init);
       };
@@ -511,22 +814,119 @@ describe("r2-mirror", () => {
         filePath,
         expectedSha256: expectedSha,
         cacheControl: IMMUTABLE_CACHE_CONTROL,
-        config: TEST_CONFIG,
+        config: { ...TEST_CONFIG, accountId: TEST_ACCOUNT_ID.toUpperCase() },
         fetchImpl: localFetch,
       });
 
       expect(result.size).toBe(content.length);
       expect(result.sha256).toBe(expectedSha);
+      expect(result.etag).toBe(expectedMd5Hex);
+      expect(signedHost).toBe(`${TEST_ACCOUNT_ID}.r2.cloudflarestorage.com`);
+      expect(receivedMethod).toBe("PUT");
+      expect(receivedPath).toBe(
+        `/${DEFAULT_R2_BUCKET}/desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+      );
       expect(receivedBytes.equals(content)).toBe(true);
       expect(receivedHeaders["content-length"]).toBe(String(content.length));
       expect(receivedHeaders["transfer-encoding"]).toBeUndefined();
       expect(receivedHeaders["x-amz-content-sha256"]).toBe(expectedSha);
+      expect(receivedHeaders["content-md5"]).toBe(expectedMd5Base64);
       expect(receivedHeaders["cache-control"]).toBe(IMMUTABLE_CACHE_CONTROL);
       expect(receivedHeaders["content-type"]).toBe(
         "application/x-apple-diskimage",
       );
+
+      // Independently verify the received wire Authorization SigV4 signature!
+      const amzDate = String(receivedHeaders["x-amz-date"] ?? "");
+      const verified = deriveExpectedSigV4({
+        method: receivedMethod,
+        canonicalUri: receivedPath,
+        headers: {
+          "cache-control": String(receivedHeaders["cache-control"] ?? ""),
+          "content-md5": String(receivedHeaders["content-md5"] ?? ""),
+          "content-type": String(receivedHeaders["content-type"] ?? ""),
+          host: signedHost,
+          "x-amz-content-sha256": String(
+            receivedHeaders["x-amz-content-sha256"] ?? "",
+          ),
+          "x-amz-date": amzDate,
+        },
+        payloadSha256: createHash("sha256").update(receivedBytes).digest("hex"),
+        secretAccessKey: TEST_CONFIG.secretAccessKey,
+        amzDate,
+      });
+      expect(receivedHeaders.authorization).toBe(
+        `AWS4-HMAC-SHA256 Credential=${TEST_CONFIG.accessKeyId}/${verified.scope}, SignedHeaders=${verified.signedHeaders}, Signature=${verified.signature}`,
+      );
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("validates synchronously before opening ReadStreams and destroys the ReadStream immediately on abort or socket failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oa-r2-abort-"));
+    dirs.push(dir);
+    const filePath = join(dir, "Open-Artifacts-1.2.3-mac-arm64.dmg");
+    const totalBytes = 4 * 1024 * 1024;
+    writeFileSync(filePath, Buffer.alloc(totalBytes, 0xcd));
+
+    // 1. Validation error must happen before opening any stream.
+    const spyStream = vi.fn(createReadStream);
+    await expect(
+      putObject({
+        key: "desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+        filePath,
+        cacheControl: "",
+        config: TEST_CONFIG,
+        createReadStreamImpl: spyStream as unknown as typeof createReadStream,
+      }),
+    ).rejects.toThrow(/Cache-Control/);
+    expect(spyStream).not.toHaveBeenCalled();
+
+    // 2. Abort mid-upload destroys the upload ReadStream immediately and does not read the entire file.
+    const openedStreams: ReturnType<typeof createReadStream>[] = [];
+    let uploadBytesRead = 0;
+    let streamCount = 0;
+    const trackingCreateReadStream = ((
+      p: Parameters<typeof createReadStream>[0],
+    ) => {
+      streamCount += 1;
+      const isUploadPass = streamCount === 2;
+      const s = createReadStream(p, { highWaterMark: 16 * 1024 });
+      if (isUploadPass) {
+        s.on("data", (chunk) => {
+          uploadBytesRead += chunk.length;
+        });
+      }
+      openedStreams.push(s);
+      return s;
+    }) as typeof createReadStream;
+
+    const ac = new AbortController();
+    const fetchAbort = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = init?.body as ReadableStream<Uint8Array> | undefined;
+      if (!body) throw new Error("Expected streaming request body");
+      const reader = body.getReader();
+      await reader.read();
+      ac.abort(new Error("simulated socket reset"));
+      throw new Error("simulated socket reset");
+    });
+
+    await expect(
+      putObject({
+        key: "desktop/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+        filePath,
+        cacheControl: IMMUTABLE_CACHE_CONTROL,
+        config: TEST_CONFIG,
+        signal: ac.signal,
+        fetchImpl: fetchAbort as unknown as typeof fetch,
+        createReadStreamImpl: trackingCreateReadStream,
+      }),
+    ).rejects.toThrow(/simulated socket reset/);
+
+    expect(openedStreams).toHaveLength(2);
+    const uploadStream = openedStreams[1];
+    expect(uploadStream.destroyed).toBe(true);
+    expect(uploadBytesRead).toBeLessThan(totalBytes);
   });
 });

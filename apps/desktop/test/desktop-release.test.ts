@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
   checkInstaller,
+  mirrorPublishedReleaseToR2,
   publishRelease,
   releaseFiles,
   releaseNotes,
@@ -1895,6 +1896,28 @@ describe("immutable v*-desktop release publishing", () => {
     ).rejects.toThrow(/Incomplete R2 credentials/);
     expect(partialRun).not.toHaveBeenCalled();
 
+    // Direct malformed options.r2Config also fails closed before making any GitHub API call.
+    const badCfgRun = makeRun();
+    await expect(
+      publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        badCfgRun,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        {
+          r2Config: {
+            accountId: "bad",
+            bucket: "oa-desktop-downloads",
+            accessKeyId: "ak",
+            secretAccessKey: "sk",
+          },
+        },
+      ),
+    ).rejects.toThrow(/CLOUDFLARE_ACCOUNT_ID/);
+    expect(badCfgRun).not.toHaveBeenCalled();
+
     // Unset R2 env skips cleanly with a visible notice.
     const log = vi.fn();
     const unsetRun = makeRun();
@@ -1916,7 +1939,11 @@ describe("immutable v*-desktop release publishing", () => {
     const configuredRun = makeRun();
     const r2Keys: string[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
       const key = new URL(url).pathname.slice("/oa-desktop-downloads/".length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        return new Response(null, { status: 404 });
+      }
       if (r2Keys.length === 0) events.push("r2:first-upload");
       r2Keys.push(key);
       const chunks: Buffer[] = [];
@@ -1964,6 +1991,162 @@ describe("immutable v*-desktop release publishing", () => {
       "desktop/latest-mac.yml",
       "desktop/latest.yml",
     ]);
+
+    // Post-publish R2 failure wraps the error with the published tag and --mirror-r2 replay command.
+    const failR2Run = makeRun();
+    await expect(
+      publishRelease(
+        dir,
+        "1.2.3",
+        "sha",
+        failR2Run,
+        async () => {},
+        { mac: "signed", win: "signed" },
+        {
+          env: {
+            CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+            R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
+            R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
+            R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+          },
+          fetchImpl: vi.fn(
+            async () => new Response(null, { status: 503 }),
+          ) as unknown as typeof fetch,
+        },
+      ),
+    ).rejects.toThrow(
+      /GitHub Release v1\.2\.3-desktop was published and verified, but the R2 mirror phase failed.*--mirror-r2 v1\.2\.3-desktop/,
+    );
+  });
+
+  it("replays R2 mirroring for an already-published GitHub Release via mirrorPublishedReleaseToR2 with SHA-256 verification and downgrade protection", async () => {
+    const { dir } = fixture();
+    const files = await releaseFiles(dir, "1.2.3");
+    const byName = new Map(files.map((f) => [f.name, readFileSync(f.path)]));
+    const liveRelease = {
+      id: 42,
+      draft: false,
+      prerelease: false,
+      tag_name: "v1.2.3-desktop",
+      target_commitish: "a".repeat(40),
+      published_at: "2026-12-28T17:00:00Z",
+      body: marker("signed", "signed"),
+      assets: files.map(({ name, digest }) => ({
+        name,
+        state: "uploaded",
+        size: byName.get(name)?.length ?? 0,
+        digest: `sha256:${digest}`,
+        browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
+      })),
+    };
+    const run = vi.fn((...args: string[]) => {
+      if (args[1] === "repos/{owner}/{repo}/releases/tags/v1.2.3-desktop") {
+        return JSON.stringify(liveRelease);
+      }
+      throw new Error(`Unexpected gh call: ${args.join(" ")}`);
+    });
+    const env = {
+      CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+      R2_DOWNLOADS_ACCESS_KEY_ID: "ak_test",
+      R2_DOWNLOADS_SECRET_ACCESS_KEY: "sk_test",
+      R2_DOWNLOADS_BUCKET: "oa-desktop-downloads",
+    };
+
+    // 1. Happy replay path (404 on live desktop-release.json).
+    const uploadedKeys: string[] = [];
+    const replayFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.startsWith("https://github.com/")) {
+        const name = url.split("/").pop() ?? "";
+        const bytes = byName.get(name);
+        if (!bytes) return new Response(null, { status: 404 });
+        return new Response(new Uint8Array(bytes), { status: 200 });
+      }
+      const key = new URL(url).pathname.slice("/oa-desktop-downloads/".length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        return new Response(null, { status: 404 });
+      }
+      uploadedKeys.push(key);
+      const chunks: Buffer[] = [];
+      if (typeof init?.body === "string") {
+        chunks.push(Buffer.from(init.body, "utf8"));
+      } else if (Buffer.isBuffer(init?.body)) {
+        chunks.push(init.body);
+      } else if (init?.body && "getReader" in (init.body as object)) {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(Buffer.from(value));
+        }
+      }
+      const md5 = createHash("md5").update(Buffer.concat(chunks)).digest("hex");
+      return new Response(null, { status: 200, headers: { ETag: `"${md5}"` } });
+    });
+
+    const res = await mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+      run,
+      env,
+      fetchImpl: replayFetch as unknown as typeof fetch,
+    });
+    expect(res.tag).toBe("v1.2.3-desktop");
+    expect(uploadedKeys.slice(-3)).toEqual([
+      "desktop/desktop-release.json",
+      "desktop/latest-mac.yml",
+      "desktop/latest.yml",
+    ]);
+
+    // 2. Downgrade protection: refuses to overwrite mutable feeds when live R2 has v1.4.0-desktop.
+    const downgradeFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.startsWith("https://github.com/")) {
+        const name = url.split("/").pop() ?? "";
+        const bytes = byName.get(name);
+        return new Response(bytes ? new Uint8Array(bytes) : null, {
+          status: bytes ? 200 : 404,
+        });
+      }
+      const key = new URL(url).pathname.slice("/oa-desktop-downloads/".length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        return Response.json({ version: "1.4.0", tag: "v1.4.0-desktop" });
+      }
+      const chunks: Buffer[] = [];
+      if (init?.body && "getReader" in (init.body as object)) {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(Buffer.from(value));
+        }
+      }
+      const md5 = createHash("md5").update(Buffer.concat(chunks)).digest("hex");
+      return new Response(null, { status: 200, headers: { ETag: `"${md5}"` } });
+    });
+
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        fetchImpl: downgradeFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/older release v1\.2\.3-desktop.*v1\.4\.0-desktop/);
+
+    // 3. Tampered downloaded asset fails SHA-256 verification before touching R2.
+    const tamperedFetch = vi.fn(async (url: string) => {
+      if (url.startsWith("https://github.com/")) {
+        return new Response(new Uint8Array(Buffer.from("tampered")), {
+          status: 200,
+        });
+      }
+      throw new Error("Should not touch R2 on tampered GitHub asset");
+    });
+    await expect(
+      mirrorPublishedReleaseToR2("v1.2.3-desktop", {
+        run,
+        env,
+        fetchImpl: tamperedFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/SHA-256 or size mismatch/);
   });
 
   it("writes plain release notes without dashes or vendor names", () => {

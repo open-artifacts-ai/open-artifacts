@@ -2194,6 +2194,100 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
     let payload_bytes = b"open-artifacts-desktop-rune-binary-payload-v0.660.0".to_vec();
     let payload_sha512_b64 = STANDARD.encode(Sha512::digest(&payload_bytes));
     let payload_sha256 = sha256_hex(&payload_bytes);
+
+    // Exact block-style YAML emitted by `apps/desktop/scripts/r2-mirror.mjs` parses through
+    // `rune-update`'s `ElectronYamlFeed` and passes `DesktopUpdateController::offer` + redirect rules.
+    {
+        use rune_update::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+
+        struct StaticFeedTransport(String);
+        impl Transport for StaticFeedTransport {
+            fn get(&self, _req: &HttpRequest) -> Result<HttpResponse, TransportError> {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Box::new(std::io::Cursor::new(self.0.as_bytes().to_vec())),
+                })
+            }
+        }
+
+        let r2_mac_yaml = [
+            "version: 0.660.0".to_owned(),
+            "files:".to_owned(),
+            "  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip".to_owned(),
+            format!("    sha512: {payload_sha512_b64}"),
+            format!("    size: {}", payload_bytes.len()),
+            "  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-x64.zip".to_owned(),
+            format!("    sha512: {payload_sha512_b64}"),
+            format!("    size: {}", payload_bytes.len()),
+            "path: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip".to_owned(),
+            format!("sha512: {payload_sha512_b64}"),
+            "releaseDate: '2026-12-28T17:00:00Z'".to_owned(),
+            String::new(),
+        ]
+        .join("\n");
+
+        let mac_ctrl = DesktopUpdateController::new(
+            "0.655.0",
+            "https://downloads.open-artifacts.com/desktop",
+            TargetPlatform {
+                os: TargetOs::Macos,
+                arch: TargetArch::Aarch64,
+                install: InstallKind::MacosApp,
+            },
+            false,
+        );
+        let mac_offer = mac_ctrl
+            .offer(&StaticFeedTransport(r2_mac_yaml))
+            .expect("R2 block-YAML latest-mac.yml should parse cleanly")
+            .expect("newer R2 macOS offer should be returned");
+        assert_eq!(mac_offer.version, "0.660.0");
+        assert_eq!(
+            mac_offer.url,
+            "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip"
+        );
+        assert!(crate::update_install::is_allowed_redirect(
+            &mac_offer.url,
+            false
+        ));
+
+        let r2_win_yaml = [
+            "version: 0.660.0".to_owned(),
+            "files:".to_owned(),
+            "  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe".to_owned(),
+            format!("    sha512: {payload_sha512_b64}"),
+            format!("    size: {}", payload_bytes.len()),
+            "path: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe".to_owned(),
+            format!("sha512: {payload_sha512_b64}"),
+            "releaseDate: '2026-12-28T17:00:00Z'".to_owned(),
+            String::new(),
+        ]
+        .join("\n");
+
+        let win_ctrl = DesktopUpdateController::new(
+            "0.655.0",
+            "https://downloads.open-artifacts.com/desktop",
+            TargetPlatform {
+                os: TargetOs::Windows,
+                arch: TargetArch::X86_64,
+                install: InstallKind::WindowsBundle,
+            },
+            false,
+        );
+        let win_offer = win_ctrl
+            .offer(&StaticFeedTransport(r2_win_yaml))
+            .expect("R2 block-YAML latest.yml should parse cleanly")
+            .expect("newer R2 Windows offer should be returned");
+        assert_eq!(win_offer.version, "0.660.0");
+        assert_eq!(
+            win_offer.url,
+            "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe"
+        );
+        assert!(crate::update_install::is_allowed_redirect(
+            &win_offer.url,
+            false
+        ));
+    }
     assert_eq!(
         verify_payload_sha256(&payload_bytes, &format!("sha256:{payload_sha256}")).unwrap(),
         payload_sha256

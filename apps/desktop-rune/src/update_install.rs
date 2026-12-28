@@ -26,7 +26,7 @@ use crate::folder_sync::default_data_dir;
 use crate::updater::{
     DESKTOP_R2_DOWNLOADS_PREFIX, DESKTOP_RELEASES_DOWNLOAD_PREFIX, DESKTOP_UPDATE_FEED_URL,
     DesktopUpdateController, MAX_UPDATE_PAYLOAD_BYTES, UpdateOffer, UpdaterError,
-    current_target_platform,
+    current_target_platform, is_allowed_immutable_asset_url,
 };
 
 /// Where GitHub serves release assets from, besides the release path itself.
@@ -44,25 +44,63 @@ fn is_loopback(url: &Url) -> bool {
     url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
+fn has_raw_path_traversal(raw_url_or_location: &str) -> bool {
+    if raw_url_or_location.contains('#')
+        || raw_url_or_location.bytes().any(|b| b.is_ascii_control())
+    {
+        return true;
+    }
+    let before_query = raw_url_or_location
+        .split_once('?')
+        .map_or(raw_url_or_location, |(path_part, _)| path_part);
+    let lower = before_query.to_ascii_lowercase();
+    before_query.contains('\\')
+        || before_query.contains("..")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+}
+
+/// Strips userinfo, query strings, and fragments from a URL before placing it in diagnostics.
+pub fn redact_url_for_log(raw: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw) else {
+        return "<invalid-url>".to_owned();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.into()
+}
+
 /// Whether a download may be redirected to `url`.
+///
+/// - Repository (`github.com/.../releases/download/...`) and R2 (`downloads.open-artifacts.com/desktop/...`)
+///   hops must satisfy the full immutable asset URL contract (`is_allowed_immutable_asset_url`):
+///   exact `vX.Y.Z-desktop[.N]` tag, matching allowed filename, and zero query/fragment/traversal.
+/// - GitHub asset CDN hosts (`objects.githubusercontent.com`, `release-assets.githubusercontent.com`)
+///   may carry signed query strings over HTTPS with no fragments, credentials, custom ports, or
+///   path traversal.
 pub fn is_allowed_redirect(url: &str, allow_loopback_http: bool) -> bool {
+    if has_raw_path_traversal(url) {
+        return false;
+    }
     let Ok(parsed) = Url::parse(url) else {
         return false;
     };
-    if !parsed.username().is_empty() || parsed.password().is_some() {
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
         return false;
     }
     if allow_loopback_http && is_loopback(&parsed) {
         return true;
     }
-    parsed.scheme() == "https"
-        && parsed.port().is_none()
-        && !parsed.path().to_ascii_lowercase().contains("%2e")
-        && (parsed
-            .as_str()
-            .starts_with(DESKTOP_RELEASES_DOWNLOAD_PREFIX)
-            || parsed.as_str().starts_with(DESKTOP_R2_DOWNLOADS_PREFIX)
-            || parsed.host_str().is_some_and(|h| ASSET_HOSTS.contains(&h)))
+    if parsed.scheme() != "https" || parsed.port().is_some() {
+        return false;
+    }
+    if parsed.host_str().is_some_and(|h| ASSET_HOSTS.contains(&h)) {
+        return parsed.path().len() > 1;
+    }
+    is_allowed_immutable_asset_url(url)
 }
 
 /// Payload transport that follows redirects only between the release hosts. `UreqTransport`
@@ -92,7 +130,8 @@ impl Transport for AssetTransport {
         for _ in 0..=MAX_REDIRECTS {
             if !is_allowed_redirect(&url, self.allow_loopback_http) {
                 return Err(TransportError::RedirectRefused(format!(
-                    "refusing update host: {url}"
+                    "refusing update host: {}",
+                    redact_url_for_log(&url)
                 )));
             }
             // Send the normalized form, which is the one that was checked.
@@ -104,10 +143,20 @@ impl Transport for AssetTransport {
                 .map_err(|e| TransportError::Network(e.to_string()))?;
             let status = response.status();
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                let next = response
-                    .header("location")
-                    .and_then(|location| Url::parse(&url).ok()?.join(location).ok());
-                let Some(next) = next else {
+                let Some(location) = response.header("location") else {
+                    return Err(TransportError::RedirectRefused(
+                        "redirect without a usable Location".into(),
+                    ));
+                };
+                if has_raw_path_traversal(location) {
+                    return Err(TransportError::RedirectRefused(
+                        "refusing update redirect with unsafe path".into(),
+                    ));
+                }
+                let Some(next) = Url::parse(&url)
+                    .ok()
+                    .and_then(|base| base.join(location).ok())
+                else {
                     return Err(TransportError::RedirectRefused(
                         "redirect without a usable Location".into(),
                     ));
