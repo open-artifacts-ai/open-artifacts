@@ -20,6 +20,7 @@ import {
   LOAD_PINS_ERROR,
   NETWORK_PINS_HINT,
   OFFLINE_PINS,
+  usePinActions,
   useViewerPin,
 } from "../src/api/pins";
 import { qk } from "../src/api/queries";
@@ -37,6 +38,8 @@ import {
 
 installHarness();
 
+const folderA = { id: "FldScopeA0000001", name: "Folder A", parentId: null };
+const folderB = { id: "FldScopeB0000002", name: "Folder B", parentId: null };
 const a: ArtifactSummary = {
   ...(arts[0] as ArtifactSummary),
   id: "PinViewer0000001",
@@ -53,9 +56,25 @@ const b: ArtifactSummary = {
   pinnedAt: "2026-01-02T00:00:00.000Z",
   folder: undefined,
 };
+const inFolderA: ArtifactSummary = {
+  ...a,
+  id: "PinViewerFldA001",
+  title: "Folder A Doc",
+  folder: folderA,
+};
+const inFolderB: ArtifactSummary = {
+  ...a,
+  id: "PinViewerFldB002",
+  title: "Folder B Doc",
+  folder: folderB,
+};
 
 const activeToasts = () =>
   document.querySelectorAll('[data-sonner-toast]:not([data-removed="true"])');
+
+const queryOnlyWrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={lastClient}>{children}</QueryClientProvider>
+);
 
 const pinWrapper = ({ children }: { children: ReactNode }) => (
   <QueryClientProvider client={lastClient}>
@@ -339,6 +358,201 @@ describe.each([false, true])(
       expect(alert).toHaveTextContent(LOAD_PINS_ERROR);
       expect(alert).toHaveTextContent(NETWORK_PINS_HINT);
       expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(0);
+    });
+
+    it("dismisses a stale load-error toast on background query recovery without clearing another scope's alert", async () => {
+      seedMe(hosted);
+      let rootFailing = true;
+      let folderAFailing = true;
+      let rootFetches = 0;
+      let folderAFetches = 0;
+      server.use(
+        http.get(`*${R.artifacts}`, ({ request }) => {
+          const q = new URL(request.url).searchParams;
+          if (!q.has("pinned")) return page([a, b], null);
+          const fid = q.get("folderId");
+          if (fid === PINNED_ROOT) {
+            rootFetches += 1;
+            return rootFailing ? HttpResponse.error() : page([b], null);
+          }
+          if (fid === folderA.id) {
+            folderAFetches += 1;
+            return folderAFailing ? HttpResponse.error() : page([], null);
+          }
+          if (fid === folderB.id) {
+            return page([], null);
+          }
+          return page([b], null);
+        }),
+        http.post(`*${R.artifactPin(a.id)}`, () =>
+          HttpResponse.json({
+            id: a.id,
+            pinned: true,
+            pinnedAt: "2026-01-03T00:00:00.000Z",
+          }),
+        ),
+      );
+
+      // 1. Root scope fails -> user clicks Pin -> stale load-error alert shows.
+      const rootHook = renderHook(() => useViewerPin(a, fixtures.me.user.id), {
+        wrapper: pinWrapper,
+      });
+      await waitFor(() => expect(rootFetches).toBe(1));
+      act(() => {
+        rootHook.result.current?.toggle();
+      });
+      await findVisibleToast(LOAD_PINS_ERROR);
+      expect(activeToasts()).toHaveLength(1);
+
+      // Network recovers and root pins query refetches cleanly in the background.
+      rootFailing = false;
+      await act(async () => {
+        await lastClient.invalidateQueries({ queryKey: ["artifacts", "pins"] });
+      });
+      await waitFor(() =>
+        expect(rootHook.result.current?.location.count).toBe(1),
+      );
+      await waitFor(() => expect(activeToasts()).toHaveLength(0));
+
+      // Clicking Pin now succeeds and leaves only the single success toast.
+      act(() => {
+        rootHook.result.current?.toggle();
+      });
+      await findVisibleToast("Pinned to top of Library.");
+      expect(activeToasts()).toHaveLength(1);
+      expect(
+        within(activeToasts()[0] as HTMLElement).queryByText(LOAD_PINS_ERROR),
+      ).toBeNull();
+      rootHook.unmount();
+
+      // 2. An unrelated scope succeeding must NOT dismiss a newer failure on another scope.
+      const folderAHook = renderHook(
+        () => useViewerPin(inFolderA, fixtures.me.user.id),
+        { wrapper: pinWrapper },
+      );
+      await waitFor(() => expect(folderAFetches).toBe(1));
+      act(() => {
+        folderAHook.result.current?.toggle();
+      });
+      await findVisibleToast(LOAD_PINS_ERROR);
+
+      const folderBHook = renderHook(
+        () => useViewerPin(inFolderB, fixtures.me.user.id),
+        { wrapper: queryOnlyWrapper },
+      );
+      await waitFor(() =>
+        expect(folderBHook.result.current?.location.count).toBe(0),
+      );
+
+      // Folder A's load-error toast must still be visible after Folder B succeeds.
+      const remainingErrors = Array.from(activeToasts()).filter((el) =>
+        el.textContent?.includes(LOAD_PINS_ERROR),
+      );
+      expect(remainingErrors).toHaveLength(1);
+
+      // Recovering Folder A itself clears its own toast cleanly.
+      folderAFailing = false;
+      await act(async () => {
+        await lastClient.invalidateQueries({ queryKey: ["artifacts", "pins"] });
+      });
+      await waitFor(() =>
+        expect(folderAHook.result.current?.location.count).toBe(0),
+      );
+      await waitFor(() =>
+        expect(
+          Array.from(activeToasts()).filter((el) =>
+            el.textContent?.includes(LOAD_PINS_ERROR),
+          ),
+        ).toHaveLength(0),
+      );
+    });
+
+    it("scopes pin/unpin mutation error dedupe by artifact and operation while keeping distinct Retry targets", async () => {
+      seedMe(hosted);
+      let failA = true;
+      let failB = true;
+      let postACalls = 0;
+      let deleteBCalls = 0;
+      server.use(
+        http.get(`*${R.artifact(a.id)}`, () => HttpResponse.json(a)),
+        http.get(`*${R.artifact(b.id)}`, () => HttpResponse.json(b)),
+        http.post(`*${R.artifactPin(a.id)}`, () => {
+          postACalls += 1;
+          return failA
+            ? HttpResponse.error()
+            : HttpResponse.json({
+                id: a.id,
+                pinned: true,
+                pinnedAt: "2026-01-03T00:00:00.000Z",
+              });
+        }),
+        http.delete(`*${R.artifactPin(b.id)}`, () => {
+          deleteBCalls += 1;
+          return failB
+            ? HttpResponse.error()
+            : HttpResponse.json({
+                id: b.id,
+                pinned: false,
+                pinnedAt: null,
+              });
+        }),
+      );
+
+      const { result } = renderHook(() => usePinActions(fixtures.me.user.id), {
+        wrapper: pinWrapper,
+      });
+      const loc = {
+        id: PINNED_ROOT,
+        name: "Library",
+        count: 1,
+        atLimit: false,
+      };
+
+      // Fail pinning `a` twice -> dedupes to 1 "Couldn’t pin" toast.
+      act(() => {
+        result.current(a, loc).toggle();
+      });
+      await findVisibleToast("Couldn’t pin");
+      act(() => {
+        result.current(a, loc).toggle();
+      });
+      await waitFor(() => expect(postACalls).toBe(2));
+      expect(activeToasts()).toHaveLength(1);
+
+      // Fail unpinning `b` -> keeps BOTH distinct failure toasts with independent Retry targets.
+      act(() => {
+        result.current(b, loc).toggle();
+      });
+      await findVisibleToast("Couldn’t unpin");
+      await waitFor(() => expect(deleteBCalls).toBe(1));
+      expect(activeToasts()).toHaveLength(2);
+
+      // Recover both and retry each toast independently.
+      failA = false;
+      failB = false;
+      const toasts = Array.from(activeToasts()) as HTMLElement[];
+      const pinToast = toasts.find((t) =>
+        t.textContent?.includes("Couldn’t pin"),
+      );
+      const unpinToast = toasts.find((t) =>
+        t.textContent?.includes("Couldn’t unpin"),
+      );
+      expect(pinToast).toBeDefined();
+      expect(unpinToast).toBeDefined();
+
+      fireEvent.click(
+        within(pinToast as HTMLElement).getByRole("button", { name: "Retry" }),
+      );
+      await waitFor(() => expect(postACalls).toBe(3));
+      await findVisibleToast("Pinned to top of Library.");
+
+      fireEvent.click(
+        within(unpinToast as HTMLElement).getByRole("button", {
+          name: "Retry",
+        }),
+      );
+      await waitFor(() => expect(deleteBCalls).toBe(2));
+      await findVisibleToast(`Unpinned “${b.title}”.`);
     });
   },
 );

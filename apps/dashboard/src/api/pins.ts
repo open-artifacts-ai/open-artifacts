@@ -128,9 +128,13 @@ export const OFFLINE_PINS = "You’re offline. Reconnect to retry.";
 export const NETWORK_PINS_HINT = "Check your connection and try again.";
 export const LOAD_PINS_ERROR = "Couldn’t load pinned pages";
 
-const PIN_LOAD_ERROR_TOAST_ID = "oa-pins-load-error";
-const PIN_ACTION_ERROR_TOAST_ID = "oa-pin-action-error";
 const PIN_LIMIT_TOAST_ID = "oa-pin-limit-reached";
+
+const pinLoadErrorToastId = (userId: string | undefined, folderId: string) =>
+  `oa-pins-load-error:${userId ?? ""}:${folderId}`;
+
+const pinActionErrorToastId = (artifactId: string, pinned: boolean) =>
+  `oa-pin-action-error:${artifactId}:${pinned ? "pin" : "unpin"}`;
 
 function isConnectivityError(error: unknown): boolean {
   if (error instanceof ApiClientError) return error.status === 0;
@@ -180,7 +184,7 @@ export function usePinActions(userId?: string) {
 
   function failure(change: Change, error?: unknown) {
     toast({
-      id: PIN_ACTION_ERROR_TOAST_ID,
+      id: pinActionErrorToastId(change.pin.id, change.pin.pinned),
       title: change.pin.pinned ? "Couldn’t pin" : "Couldn’t unpin",
       description: pinErrorHint(error),
       tone: "danger",
@@ -269,6 +273,7 @@ export function usePinActions(userId?: string) {
           );
         },
       });
+      dismissToast(pinActionErrorToastId(result.id, result.pinned));
       toast({
         title: result.pinned
           ? `Pinned to top of ${location.name}.`
@@ -334,10 +339,9 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
     !artifact.archived &&
     !artifact.deletedAt;
   const folder = artifact.folder;
-  const pins = usePinnedPages(
-    enabled ? userId : undefined,
-    folder?.id ?? PINNED_ROOT,
-  );
+  const pinScope = folder?.id ?? PINNED_ROOT;
+  const loadErrorToastId = pinLoadErrorToastId(userId, pinScope);
+  const pins = usePinnedPages(enabled ? userId : undefined, pinScope);
   const action = usePinActions(userId);
   const mountedRef = useRef(true);
   const retryingRef = useRef(false);
@@ -348,6 +352,11 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
       mountedRef.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (enabled && !pins.error && pins.items !== undefined) {
+      dismissToast(loadErrorToastId);
+    }
+  }, [enabled, pins.error, pins.items, loadErrorToastId]);
 
   // A page-only grant does not reveal the folder. Never apply the root cap
   // to a shared page unless we know it is an unfiled pin.
@@ -370,7 +379,7 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
 
   function showLoadError(description?: string) {
     toast({
-      id: PIN_LOAD_ERROR_TOAST_ID,
+      id: loadErrorToastId,
       title: LOAD_PINS_ERROR,
       description,
       tone: "danger",
@@ -398,7 +407,7 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
         showLoadError(pinErrorHint(res.error, res.isPaused));
         return;
       }
-      dismissToast(PIN_LOAD_ERROR_TOAST_ID);
+      dismissToast(loadErrorToastId);
       if (!proceedAfterLoad) return;
       const nextItems = res.data ? uniqueItems(res.data.pages) : undefined;
       const nextHasMore = Boolean(
