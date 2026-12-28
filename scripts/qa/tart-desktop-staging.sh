@@ -658,8 +658,14 @@ TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/oa-golden-provision.XXXXXX")"
 chmod 700 "$TMP_ROOT"
 
 ACTIVE_MOUNTS=()
+ACTIVE_STAGED_APPS=()
 cleanup_provision() {
-  local m
+  local m s
+  for s in "${ACTIVE_STAGED_APPS[@]+"${ACTIVE_STAGED_APPS[@]}"}"; do
+    if [[ -n "$s" && ! -L "$s" && -d "$s" ]]; then
+      rm -rf "$s"
+    fi
+  done
   for m in "${ACTIVE_MOUNTS[@]+"${ACTIVE_MOUNTS[@]}"}"; do
     if [[ -n "$m" && -d "$m" ]]; then
       hdiutil detach "$m" -quiet 2>/dev/null || hdiutil detach "$m" -force -quiet 2>/dev/null || true
@@ -842,9 +848,10 @@ read_bundle_id() {
   fi
 }
 
-# Stages and verifies candidate bundle (CFBundleIdentifier, deep codesign,
-# Developer ID Authority, and expected TeamIdentifier) BEFORE touching any
-# existing /Applications/<App>.app, then swaps with automatic rollback.
+# Stages candidate on the destination volume, verifies CFBundleIdentifier,
+# deep codesign, exact full-line Identifier / Developer ID Authority /
+# TeamIdentifier, clears quarantine on the staged copy, and ONLY THEN performs
+# a same-volume atomic mv swap with rollback.
 install_verified_app_bundle() {
   local app_id="$1"
   local expected_bundle="$2"
@@ -864,96 +871,106 @@ install_verified_app_bundle() {
     return 1
   fi
 
-  local stage_root="${TMP_ROOT}/${app_id}-staged"
-  local staged_app="${stage_root}/${expected_bundle}"
-  rm -rf "$stage_root"
-  mkdir -p "$stage_root"
-  ditto "$bundle_path" "$staged_app"
+  local dest_dir="/Applications"
+  if [[ ! -w "$dest_dir" ]]; then
+    dest_dir="${HOME}/Applications"
+  fi
+  if [[ -L "$dest_dir" || ! -d "$dest_dir" ]]; then
+    record_fallback "$app_id" "$fallback_page" "destination directory '${dest_dir}' is missing or is a symlink"
+    return 1
+  fi
+  local dest_app="${dest_dir}/${expected_bundle}"
+  if [[ -L "$dest_app" ]]; then
+    record_fallback "$app_id" "$fallback_page" "destination '${dest_app}' is a symlink"
+    return 1
+  fi
+
+  # Stage as a sibling on the destination volume BEFORE touching existing dest_app.
+  local staged_app="${dest_dir}/.${expected_bundle}.oa-stage.$$"
+  if [[ -L "$staged_app" || -e "$staged_app" ]]; then
+    record_fallback "$app_id" "$fallback_page" "staging path '${staged_app}' already exists"
+    return 1
+  fi
+  ACTIVE_STAGED_APPS+=("$staged_app")
+
+  if ! ditto "$bundle_path" "$staged_app"; then
+    rm -rf "$staged_app"
+    record_fallback "$app_id" "$fallback_page" "failed staging ${expected_bundle} onto ${dest_dir}"
+    return 1
+  fi
 
   local plist="${staged_app}/Contents/Info.plist"
   if [[ ! -f "$plist" || -L "$plist" ]]; then
-    rm -rf "$stage_root"
+    rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "missing Info.plist in ${expected_bundle}"
     return 1
   fi
   local actual_bundle_id
   actual_bundle_id="$(read_bundle_id "$plist")"
   if [[ "$actual_bundle_id" != "$expected_bundle_id" ]]; then
-    rm -rf "$stage_root"
+    rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "CFBundleIdentifier mismatch ('${actual_bundle_id}' != '${expected_bundle_id}')"
     return 1
   fi
 
   if ! codesign --verify --deep --strict --verbose=2 "$staged_app" >/dev/null 2>&1; then
-    rm -rf "$stage_root"
+    rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "codesign --verify failed for ${expected_bundle}"
     return 1
   fi
 
   local sign_info
-  sign_info="$(codesign -dv --verbose=4 "$staged_app" 2>&1 || true)"
-  if ! printf '%s\n' "$sign_info" | grep -Fq "Identifier=${expected_bundle_id}"; then
-    rm -rf "$stage_root"
+  if ! sign_info="$(codesign -dv --verbose=4 "$staged_app" 2>&1)"; then
+    rm -rf "$staged_app"
+    record_fallback "$app_id" "$fallback_page" "codesign -dv failed for ${expected_bundle}"
+    return 1
+  fi
+  if ! printf '%s\n' "$sign_info" | grep -Fxq "Identifier=${expected_bundle_id}"; then
+    rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "codesign Identifier mismatch (expected ${expected_bundle_id})"
     return 1
   fi
-  if ! printf '%s\n' "$sign_info" | grep -Fq "Authority=Developer ID Application:"; then
-    rm -rf "$stage_root"
+  if ! printf '%s\n' "$sign_info" | grep -Eq '^Authority=Developer ID Application:'; then
+    rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "missing Developer ID Application signing authority"
     return 1
   fi
-  if [[ -n "$expected_team_id" ]] && ! printf '%s\n' "$sign_info" | grep -Fq "TeamIdentifier=${expected_team_id}"; then
-    rm -rf "$stage_root"
+  if [[ -n "$expected_team_id" ]] && ! printf '%s\n' "$sign_info" | grep -Fxq "TeamIdentifier=${expected_team_id}"; then
+    rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "codesign TeamIdentifier mismatch (expected ${expected_team_id})"
     return 1
   fi
 
-  local dest_dir="/Applications"
-  if [[ ! -w "$dest_dir" ]]; then
-    dest_dir="${HOME}/Applications"
-  fi
-  if [[ -L "$dest_dir" ]]; then
-    rm -rf "$stage_root"
-    record_fallback "$app_id" "$fallback_page" "destination directory '${dest_dir}' is a symlink"
-    return 1
-  fi
-  local dest_app="${dest_dir}/${expected_bundle}"
-  if [[ -L "$dest_app" ]]; then
-    rm -rf "$stage_root"
-    record_fallback "$app_id" "$fallback_page" "destination '${dest_app}' is a symlink"
-    return 1
-  fi
+  # Clear quarantine on verified staged bundle before instant same-volume mv swap.
+  xattr -dr com.apple.quarantine "$staged_app" 2>/dev/null || true
 
-  # Atomic swap with rollback: preserve existing app until replacement succeeds.
   local backup_app=""
   if [[ -e "$dest_app" ]]; then
     backup_app="${dest_dir}/.${expected_bundle}.oa-backup.$$"
     if [[ -L "$backup_app" || -e "$backup_app" ]]; then
-      rm -rf "$stage_root"
+      rm -rf "$staged_app"
       record_fallback "$app_id" "$fallback_page" "backup path '${backup_app}' already exists"
       return 1
     fi
     if ! mv "$dest_app" "$backup_app"; then
-      rm -rf "$stage_root"
+      rm -rf "$staged_app"
       record_fallback "$app_id" "$fallback_page" "failed moving existing ${expected_bundle} to backup"
       return 1
     fi
   fi
 
-  if ! ditto "$staged_app" "$dest_app"; then
-    rm -rf "$dest_app" "$stage_root"
+  if ! mv "$staged_app" "$dest_app"; then
+    rm -rf "$staged_app"
     if [[ -n "$backup_app" && -d "$backup_app" ]]; then
       mv "$backup_app" "$dest_app" || true
     fi
-    record_fallback "$app_id" "$fallback_page" "failed installing verified ${expected_bundle} into ${dest_dir}"
+    record_fallback "$app_id" "$fallback_page" "failed atomically swapping verified ${expected_bundle} into ${dest_dir}"
     return 1
   fi
 
-  xattr -dr com.apple.quarantine "$dest_app" 2>/dev/null || true
   if [[ -n "$backup_app" && -d "$backup_app" ]]; then
     rm -rf "$backup_app"
   fi
-  rm -rf "$stage_root"
   log "Verified & installed ${expected_bundle} (${expected_bundle_id}) -> ${dest_app}"
   return 0
 }
@@ -1522,6 +1539,9 @@ cmd_init_golden() {
 
   validate_vm_name "$base_vm" "base VM name"
   validate_vm_name "$golden_vm" "golden VM name"
+  if [[ "$golden_vm" == "$DEFAULT_BASE_VM" ]]; then
+    die "Refusing to overwrite protected base VM '${golden_vm}' via init-golden"
+  fi
   if [[ "$base_vm" == "$golden_vm" ]]; then
     die "Refusing VM collision: --base and --vm must be distinct ('${base_vm}')"
   fi
@@ -1613,8 +1633,11 @@ EOF
     tart rename "$golden_vm" "$backup_vm"
     if ! tart rename "$staging_vm" "$golden_vm"; then
       log "Promotion failed; restoring '${backup_vm}' -> '${golden_vm}'..."
-      tart rename "$backup_vm" "$golden_vm" || true
-      die "Failed to promote '${staging_vm}' to '${golden_vm}'; restored previous golden VM."
+      if tart rename "$backup_vm" "$golden_vm" >/dev/null 2>&1; then
+        die "Failed to promote '${staging_vm}' to '${golden_vm}'; restored previous golden VM."
+      else
+        die "Failed to promote '${staging_vm}' to '${golden_vm}' AND failed to restore previous golden VM; surviving backup VM is '${backup_vm}'."
+      fi
     fi
     log "Removing backup VM '${backup_vm}' after verified promotion..."
     tart delete "$backup_vm"

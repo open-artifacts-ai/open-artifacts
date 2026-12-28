@@ -218,6 +218,16 @@ describe("QA scripts (#6065): tart-desktop-staging.sh & reset-staging-qa.sh", ()
           "--dry-run",
         ],
         ["init-base", "--vm", "oa-qa-golden", "--force", "--dry-run"],
+        // init-golden refusing protected base VM target
+        [
+          "init-golden",
+          "--base",
+          "other-base",
+          "--vm",
+          "oa-clean-base",
+          "--force",
+          "--dry-run",
+        ],
         // Protected clean MUST fail both with and without --force
         ["clean", "--vm", "oa-clean-base", "--dry-run"],
         ["clean", "--vm", "oa-qa-golden", "--dry-run"],
@@ -1401,6 +1411,223 @@ printf '302'
       expect(res.status).not.toBe(0);
       expect(res.stderr).toContain("Refusing untrusted release host");
       // ZERO leaked oa-qa-run-stage.*, oa-qa-dl.*, or oa-qa-hdr.* temp files/dirs on error EXIT!
+      expect(readdirSync(runTmp)).toEqual([]);
+    });
+
+    it("stages on destination volume before atomic mv swap, rejects codesign suffix/substring spoofing & non-zero codesign -dv, and reports surviving backup VM on double promotion+restore failure", () => {
+      const work = makeTmp("oa-qa-r3-");
+      const outDir = join(work, "golden");
+      expect(
+        runBash(TART_SCRIPT, ["render-scripts", "golden", "--out-dir", outDir])
+          .status,
+      ).toBe(0);
+
+      const provisionSrc = readFileSync(
+        join(outDir, "provision-golden-apps.sh"),
+        "utf8",
+      );
+      const cutIdx = provisionSrc.indexOf("\nensure_path_in_zshrc\n");
+      expect(cutIdx).toBeGreaterThan(0);
+      const funcsFile = join(work, "funcs.sh");
+      writeFileSync(funcsFile, provisionSrc.slice(0, cutIdx));
+
+      // 1. Live app stays completely untouched if destination-volume ditto staging fails/is interrupted.
+      const fakeHome1 = join(work, "home1");
+      const liveApp1 = join(fakeHome1, "Applications/Claude.app");
+      mkdirSync(join(liveApp1, "Contents"), { recursive: true });
+      writeFileSync(join(liveApp1, "Contents/marker.txt"), "LIVE_APP_INTACT");
+
+      const candApp = join(work, "cand/Claude.app");
+      mkdirSync(join(candApp, "Contents"), { recursive: true });
+      writeFileSync(join(candApp, "Contents/Info.plist"), "stub");
+
+      const binFailDitto = join(work, "bin-fail-ditto");
+      mkdirSync(binFailDitto);
+      writeFileSync(
+        join(binFailDitto, "ditto"),
+        `#!/usr/bin/env bash
+mkdir -p "$2"
+exit 1
+`,
+      );
+      chmodSync(join(binFailDitto, "ditto"), 0o755);
+
+      const failDitto = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail
+export HOME="${fakeHome1}"
+export PATH="${binFailDitto}:$PATH"
+source "${funcsFile}"
+if install_verified_app_bundle "claude-desktop" "Claude.app" "com.anthropic.claudefordesktop" "Q6L2SF6Y3G" "${candApp}" "https://claude.com/download"; then
+  exit 1
+fi
+echo "DITTO_FAIL_SAFE"`,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(failDitto.status, failDitto.stderr).toBe(0);
+      expect(failDitto.stdout).toContain("DITTO_FAIL_SAFE");
+      expect(readFileSync(join(liveApp1, "Contents/marker.txt"), "utf8")).toBe(
+        "LIVE_APP_INTACT",
+      );
+      // Sibling staging dir was cleaned up on failure!
+      expect(
+        readdirSync(join(fakeHome1, "Applications")).filter((n) =>
+          n.includes(".oa-stage."),
+        ),
+      ).toEqual([]);
+
+      // 2. codesign -dv exact full-line checks reject `.other` Identifier suffix, TeamIdentifier spoof inside Authority=, and non-zero exit!
+      const codesignCases = [
+        {
+          name: "suffix-spoof",
+          exitCode: 0,
+          output: [
+            "Identifier=com.anthropic.claudefordesktop.other",
+            "Authority=Developer ID Application: Anthropic, PBC (Q6L2SF6Y3G)",
+            "TeamIdentifier=Q6L2SF6Y3G",
+          ].join("\n"),
+        },
+        {
+          name: "team-in-authority-spoof",
+          exitCode: 0,
+          output: [
+            "Identifier=com.anthropic.claudefordesktop",
+            "Authority=Developer ID Application: Evil TeamIdentifier=Q6L2SF6Y3G",
+            "TeamIdentifier=OTHER12345",
+          ].join("\n"),
+        },
+        {
+          name: "dv-nonzero-exit",
+          exitCode: 1,
+          output: [
+            "Identifier=com.anthropic.claudefordesktop",
+            "Authority=Developer ID Application: Anthropic, PBC (Q6L2SF6Y3G)",
+            "TeamIdentifier=Q6L2SF6Y3G",
+          ].join("\n"),
+        },
+      ];
+
+      for (const tc of codesignCases) {
+        const fakeHome = join(work, `home-${tc.name}`);
+        const liveApp = join(fakeHome, "Applications/Claude.app");
+        mkdirSync(join(liveApp, "Contents"), { recursive: true });
+        writeFileSync(join(liveApp, "Contents/marker.txt"), "LIVE_UNTOUCHED");
+
+        const binDir = join(work, `bin-${tc.name}`);
+        mkdirSync(binDir);
+        writeFileSync(
+          join(binDir, "ditto"),
+          `#!/usr/bin/env bash
+cp -R "$1" "$2"
+`,
+        );
+        writeFileSync(
+          join(binDir, "defaults"),
+          `#!/usr/bin/env bash
+echo "com.anthropic.claudefordesktop"
+`,
+        );
+        writeFileSync(
+          join(binDir, "codesign"),
+          `#!/usr/bin/env bash
+if [[ "$1" == "--verify" ]]; then
+  exit 0
+fi
+cat <<'CS_EOF' >&2
+${tc.output}
+CS_EOF
+exit ${tc.exitCode}
+`,
+        );
+        chmodSync(join(binDir, "ditto"), 0o755);
+        chmodSync(join(binDir, "defaults"), 0o755);
+        chmodSync(join(binDir, "codesign"), 0o755);
+
+        const res = spawnSync(
+          "bash",
+          [
+            "-c",
+            `set -euo pipefail
+export HOME="${fakeHome}"
+export PATH="${binDir}:$PATH"
+source "${funcsFile}"
+if install_verified_app_bundle "claude-desktop" "Claude.app" "com.anthropic.claudefordesktop" "Q6L2SF6Y3G" "${candApp}" "https://claude.com/download"; then
+  exit 1
+fi
+echo "REJECTED_${tc.name}"`,
+          ],
+          { encoding: "utf8" },
+        );
+        expect(res.status, `${tc.name}: ${res.stderr}`).toBe(0);
+        expect(res.stdout).toContain(`REJECTED_${tc.name}`);
+        expect(readFileSync(join(liveApp, "Contents/marker.txt"), "utf8")).toBe(
+          "LIVE_UNTOUCHED",
+        );
+      }
+
+      // 3. Double failure in init-golden promotion (promotion rename AND restore rename both fail) reports restore failure and names surviving backup VM!
+      const stubBin = join(work, "bin-double-fail");
+      const runTmp = join(work, "tmp-double-fail");
+      mkdirSync(stubBin);
+      mkdirSync(runTmp);
+
+      writeFileSync(
+        join(stubBin, "uname"),
+        `#!/usr/bin/env bash
+case "\${1:-}" in
+  -s) echo Darwin ;;
+  -m) echo arm64 ;;
+  *) echo Darwin ;;
+esac
+`,
+      );
+      writeFileSync(
+        join(stubBin, "tart"),
+        `#!/usr/bin/env bash
+case "$1" in
+  list)
+    printf 'oa-clean-base\\noa-qa-golden\\n'
+    ;;
+  clone|delete)
+    exit 0
+    ;;
+  run)
+    for a in "$@"; do
+      if [[ "$a" == --dir=oa-qa:* ]]; then
+        shared="\${a#--dir=oa-qa:}"
+        printf 'PASSED 20261228T000000Z\\n' > "\${shared}/golden-verified.ok"
+      fi
+    done
+    exit 0
+    ;;
+  rename)
+    # Allow initial backup rename; fail BOTH promotion rename and restore rename!
+    if [[ "$2" == "oa-qa-golden" && "$3" == oa-qa-golden-backup-* ]]; then
+      exit 0
+    fi
+    exit 1
+    ;;
+esac
+`,
+      );
+      chmodSync(join(stubBin, "uname"), 0o755);
+      chmodSync(join(stubBin, "tart"), 0o755);
+
+      const doubleFail = runBash(TART_SCRIPT, ["init-golden", "--force"], {
+        ...process.env,
+        PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+        TMPDIR: runTmp,
+      });
+      expect(doubleFail.status).not.toBe(0);
+      expect(doubleFail.stderr).toContain(
+        "failed to restore previous golden VM",
+      );
+      expect(doubleFail.stderr).toMatch(
+        /surviving backup VM is 'oa-qa-golden-backup-\d+'/,
+      );
       expect(readdirSync(runTmp)).toEqual([]);
     });
   });
