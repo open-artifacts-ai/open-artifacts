@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { folderKey } from "../src/folders.ts";
 import {
   gitCommonDir,
@@ -60,7 +60,13 @@ const scratch = (prefix = "ob-6057-") => {
   return d;
 };
 
+beforeEach(() => {
+  // Isolate unit tests from developer ~/.gitconfig unless explicitly overridden.
+  vi.stubEnv("GIT_CONFIG_GLOBAL", "");
+});
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   spawnedCmds.length = 0;
   for (const d of tempDirs.splice(0))
     rmSync(d, { recursive: true, force: true });
@@ -77,6 +83,30 @@ function initPureRepo(
   writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
   writeFileSync(join(gitDir, "config"), configText);
   return gitDir;
+}
+
+async function makeRealGitRunner() {
+  const { execFileSync } = await import("node:child_process");
+  return (cwd: string, args: string[], env?: Record<string, string>) =>
+    execFileSync(
+      "git",
+      [
+        "-C",
+        cwd,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, ...(env ?? {}) },
+      },
+    ).trim();
 }
 
 describe("pure-Node git-info (#6057)", () => {
@@ -112,7 +142,7 @@ describe("pure-Node git-info (#6057)", () => {
     expect(spawnedCmds).toEqual([]);
   });
 
-  it("returns null topLevel inside `.git` directory while still resolving commonDir and remote", () => {
+  it("returns null topLevel inside `.git` directory without core.worktree while still resolving commonDir and remote", () => {
     const base = scratch();
     const repo = join(base, "repo");
     const gitDir = initPureRepo(
@@ -182,6 +212,7 @@ describe("pure-Node git-info (#6057)", () => {
     const base = scratch();
     const bare = join(base, "repo.bare");
     mkdirSync(join(bare, "objects"), { recursive: true });
+    mkdirSync(join(bare, "refs"), { recursive: true });
     writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(
       join(bare, "config"),
@@ -218,6 +249,7 @@ describe("pure-Node git-info (#6057)", () => {
     mkdirSync(sub, { recursive: true });
     const modDir = join(superGit, "modules", "libs", "sub");
     mkdirSync(join(modDir, "objects"), { recursive: true });
+    mkdirSync(join(modDir, "refs"), { recursive: true });
     writeFileSync(join(modDir, "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(
       join(modDir, "config"),
@@ -238,32 +270,96 @@ describe("pure-Node git-info (#6057)", () => {
     expect(spawnedCmds).toEqual([]);
   });
 
-  it("handles extensions.worktreeConfig and config.worktree", () => {
+  it("handles extensions.worktreeConfig and config.worktree for both primary checkouts and linked worktrees", async () => {
+    const runRealGit = await makeRealGitRunner();
     const base = scratch();
-    const mainRepo = join(base, "main");
-    const mainGitDir = initPureRepo(
-      mainRepo,
-      "[extensions]\n\tworktreeConfig = true\n",
+    const primary = join(base, "primary");
+    mkdirSync(primary, { recursive: true });
+    runRealGit(primary, ["init", "-q"]);
+    runRealGit(primary, ["config", "extensions.worktreeConfig", "true"]);
+    runRealGit(primary, [
+      "config",
+      "--worktree",
+      "remote.origin.url",
+      "https://github.com/acme/primary-wt-config.git",
+    ]);
+    runRealGit(primary, ["commit", "--allow-empty", "-qm", "init"]);
+
+    const linked = join(base, "linked");
+    runRealGit(primary, ["worktree", "add", "-q", "--detach", linked]);
+    runRealGit(linked, [
+      "config",
+      "--worktree",
+      "remote.origin.url",
+      "https://github.com/acme/linked-wt-config.git",
+    ]);
+
+    const expectedPrimary = runRealGit(
+      primary,
+      ["remote", "get-url", "origin"],
+      { GIT_CONFIG_GLOBAL: "" },
     );
-    const wt = join(base, "wt");
-    mkdirSync(wt, { recursive: true });
-    const admin = join(mainGitDir, "worktrees", "wt");
-    mkdirSync(admin, { recursive: true });
-    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/wt\n");
-    writeFileSync(join(admin, "commondir"), "../..\n");
-    writeFileSync(
-      join(admin, "config.worktree"),
-      '[remote "origin"]\n\turl = https://github.com/acme/wt-only.git\n',
-    );
-    writeFileSync(join(wt, ".git"), `gitdir: ${admin}\n`);
+    const expectedLinked = runRealGit(linked, ["remote", "get-url", "origin"], {
+      GIT_CONFIG_GLOBAL: "",
+    });
 
     spawnedCmds.length = 0;
-    expect(gitRemote(mainRepo)).toBeNull();
-    expect(gitRemote(wt)).toBe("https://github.com/acme/wt-only.git");
+    expect(gitRemote(primary)).toBe(expectedPrimary);
+    expect(gitRemote(linked)).toBe(expectedLinked);
     expect(spawnedCmds).toEqual([]);
   });
 
-  it("returns null cleanly for non-git directories, missing dirs, files, empty .git dirs, and broken pointers", () => {
+  it("supports global config url.<base>.insteadOf parity and repo origin precedence over global origin", async () => {
+    const runRealGit = await makeRealGitRunner();
+    const base = scratch();
+    const globalCfg = join(base, "global.gitconfig");
+    writeFileSync(
+      globalCfg,
+      ['[url "https://enterprise.example.com/"]', "\tinsteadOf = corp:"].join(
+        "\n",
+      ),
+    );
+
+    const repo = join(base, "app");
+    mkdirSync(repo);
+    runRealGit(repo, ["init", "-q"]);
+    runRealGit(repo, ["remote", "add", "origin", "corp:team/service.git"]);
+    const expected = runRealGit(repo, ["remote", "get-url", "origin"], {
+      GIT_CONFIG_GLOBAL: globalCfg,
+    });
+
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalCfg);
+    spawnedCmds.length = 0;
+    expect(gitRemote(repo)).toBe(expected);
+    expect(gitRemote(repo)).toBe(
+      "https://enterprise.example.com/team/service.git",
+    );
+    expect(spawnedCmds).toEqual([]);
+
+    // Repo [remote "origin"] takes precedence over a global [remote "origin"]
+    // while still applying global insteadOf.
+    writeFileSync(
+      globalCfg,
+      [
+        '[remote "origin"]',
+        "\turl = https://github.com/global/fallback.git",
+        '[url "https://enterprise.example.com/"]',
+        "\tinsteadOf = corp:",
+      ].join("\n"),
+    );
+    spawnedCmds.length = 0;
+    expect(gitRemote(repo)).toBe(
+      "https://enterprise.example.com/team/service.git",
+    );
+    expect(spawnedCmds).toEqual([]);
+
+    // Empty GIT_CONFIG_GLOBAL disables global config.
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "");
+    expect(gitRemote(repo)).toBe("corp:team/service.git");
+  });
+
+  it("returns null cleanly for non-git directories, missing dirs, files, empty .git dirs, missing refs/, and malformed pointers", async () => {
+    const runRealGit = await makeRealGitRunner();
     const base = scratch();
     const plain = join(base, "plain");
     mkdirSync(plain, { recursive: true });
@@ -273,9 +369,22 @@ describe("pure-Node git-info (#6057)", () => {
     const emptyGit = join(base, "empty-git");
     mkdirSync(join(emptyGit, ".git"), { recursive: true });
 
+    // Missing `refs/` must be rejected (matches real Git's is_git_directory).
+    const noRefs = join(base, "no-refs");
+    mkdirSync(noRefs);
+    runRealGit(noRefs, ["init", "-q"]);
+    rmSync(join(noRefs, ".git", "refs"), { recursive: true, force: true });
+
     const brokenPointer = join(base, "broken-ptr");
     mkdirSync(brokenPointer, { recursive: true });
     writeFileSync(join(brokenPointer, ".git"), "gitdir: /nonexistent/path\n");
+
+    // Pointer without space/tab separator after `gitdir:` must be rejected.
+    const validRepo = join(base, "valid");
+    const validGit = initPureRepo(validRepo);
+    const noSpacePointer = join(base, "no-space-ptr");
+    mkdirSync(noSpacePointer, { recursive: true });
+    writeFileSync(join(noSpacePointer, ".git"), `gitdir:${validGit}\n`);
 
     const malformedPointer = join(base, "bad-ptr");
     mkdirSync(malformedPointer, { recursive: true });
@@ -287,7 +396,9 @@ describe("pure-Node git-info (#6057)", () => {
       join(base, "does-not-exist"),
       filePath,
       emptyGit,
+      noRefs,
       brokenPointer,
+      noSpacePointer,
       malformedPointer,
     ]) {
       expect(inspectGitRepo(target)).toBeNull();
@@ -301,6 +412,173 @@ describe("pure-Node git-info (#6057)", () => {
       global: false,
       source: "cwd",
     });
+    expect(spawnedCmds).toEqual([]);
+  });
+
+  it("matches real Git for core.worktree (valid from inside .git and rejecting missing target)", async () => {
+    const runRealGit = await makeRealGitRunner();
+    const base = scratch();
+    const repo = join(base, "repo");
+    const explicitWt = join(base, "explicit-wt");
+    mkdirSync(repo);
+    mkdirSync(explicitWt);
+    runRealGit(repo, ["init", "-q"]);
+    runRealGit(repo, ["config", "core.worktree", explicitWt]);
+
+    const expectedFromGitDir = realpathSync(
+      runRealGit(join(repo, ".git"), ["rev-parse", "--show-toplevel"]),
+    );
+    const hooksDir = join(repo, ".git", "hooks");
+    mkdirSync(hooksDir, { recursive: true });
+
+    spawnedCmds.length = 0;
+    expect(gitRoot(join(repo, ".git"))).toBe(expectedFromGitDir);
+    expect(gitRoot(hooksDir)).toBe(expectedFromGitDir);
+    expect(spawnedCmds).toEqual([]);
+
+    // Missing core.worktree directory must be rejected (topLevel = null).
+    runRealGit(repo, ["config", "core.worktree", join(base, "missing-wt")]);
+    spawnedCmds.length = 0;
+    expect(gitRoot(repo)).toBeNull();
+    expect(gitRoot(join(repo, ".git"))).toBeNull();
+    expect(spawnedCmds).toEqual([]);
+  });
+
+  it("matches real Git for includeIf gitdir patterns (repo/**/.git matches; repo/.git/ does not match repo/.git)", async () => {
+    const runRealGit = await makeRealGitRunner();
+    const base = scratch();
+    const repo = join(base, "repo");
+    mkdirSync(repo);
+    runRealGit(repo, ["init", "-q"]);
+    runRealGit(repo, ["commit", "--allow-empty", "-qm", "init"]);
+
+    const wt = join(base, "wt");
+    runRealGit(repo, ["worktree", "add", "-q", "--detach", wt]);
+
+    const posixRepo = repo.replace(/\\/g, "/");
+    const incZeroSeg = join(base, "inc-zero.cfg");
+    const incTrailing = join(base, "inc-trailing.cfg");
+    writeFileSync(
+      incZeroSeg,
+      '[url "https://zero-seg.example.com/"]\n\tinsteadOf = z:\n',
+    );
+    writeFileSync(
+      incTrailing,
+      '[url "https://trailing.example.com/"]\n\tinsteadOf = t:\n',
+    );
+    const cfgPath = join(repo, ".git", "config");
+    writeFileSync(
+      cfgPath,
+      [
+        "[core]",
+        "\trepositoryformatversion = 0",
+        "\tbare = false",
+        `[includeIf "gitdir:${posixRepo}/**/.git"]`,
+        `\tpath = ${incZeroSeg}`,
+        `[includeIf "gitdir:${posixRepo}/.git/"]`,
+        `\tpath = ${incTrailing}`,
+        '[remote "origin"]',
+        "\turl = z:acme/app.git",
+        '[remote "trail"]',
+        "\turl = t:acme/app.git",
+      ].join("\n"),
+    );
+
+    const expectedZeroPrimary = runRealGit(
+      repo,
+      ["remote", "get-url", "origin"],
+      { GIT_CONFIG_GLOBAL: "" },
+    );
+    const expectedTrailPrimary = runRealGit(
+      repo,
+      ["remote", "get-url", "trail"],
+      { GIT_CONFIG_GLOBAL: "" },
+    );
+    const expectedTrailWorktree = runRealGit(
+      wt,
+      ["remote", "get-url", "trail"],
+      { GIT_CONFIG_GLOBAL: "" },
+    );
+
+    spawnedCmds.length = 0;
+    // `repo/**/.git` matches `repo/.git` (zero intermediate dirs).
+    expect(expectedZeroPrimary).toBe(
+      "https://zero-seg.example.com/acme/app.git",
+    );
+    expect(gitRemote(repo, "origin")).toBe(expectedZeroPrimary);
+    // `repo/.git/` does NOT match `repo/.git` (primary checkout).
+    expect(expectedTrailPrimary).toBe("t:acme/app.git");
+    expect(gitRemote(repo, "trail")).toBe(expectedTrailPrimary);
+    // `repo/.git/` DOES match `repo/.git/worktrees/wt` (linked worktree).
+    expect(expectedTrailWorktree).toBe(
+      "https://trailing.example.com/acme/app.git",
+    );
+    expect(gitRemote(wt, "trail")).toBe(expectedTrailWorktree);
+    expect(spawnedCmds).toEqual([]);
+  });
+
+  it("resists ReDoS in overlapping-wildcard includeIf patterns and stack overflow on 130k-entry configs", () => {
+    const base = scratch();
+    const redosRepo = join(base, "redos");
+    mkdirSync(redosRepo);
+    const dummyInc = join(base, "never.cfg");
+    writeFileSync(
+      dummyInc,
+      '[remote "origin"]\n\turl = https://bad.example/x\n',
+    );
+    const evilPattern = `${"*/*".repeat(20)}**/**/**/**/**/**/nonmatching-suffix`;
+    initPureRepo(
+      redosRepo,
+      [
+        `[includeIf "gitdir:${evilPattern}"]`,
+        `\tpath = ${dummyInc}`,
+        '[remote "origin"]',
+        "\turl = https://github.com/acme/fast.git",
+      ].join("\n"),
+    );
+
+    spawnedCmds.length = 0;
+    const t0 = performance.now();
+    expect(gitRemote(redosRepo)).toBe("https://github.com/acme/fast.git");
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(spawnedCmds).toEqual([]);
+
+    // 130,000 short keys (~260 KiB) in an included config must never throw RangeError.
+    const hugeRepo = join(base, "huge-keys");
+    mkdirSync(hugeRepo);
+    const hugeInc = join(base, "huge-inc.cfg");
+    const lines = ["[x]"];
+    for (let i = 0; i < 130_000; i += 1) lines.push("a");
+    writeFileSync(hugeInc, `${lines.join("\n")}\n`);
+    initPureRepo(
+      hugeRepo,
+      [
+        '[remote "origin"]',
+        "\turl = https://github.com/acme/many-keys.git",
+        "[include]",
+        `\tpath = ${hugeInc}`,
+      ].join("\n"),
+    );
+
+    spawnedCmds.length = 0;
+    expect(() => gitRoot(hugeRepo)).not.toThrow();
+    expect(gitRemote(hugeRepo)).toBe("https://github.com/acme/many-keys.git");
+    expect(spawnedCmds).toEqual([]);
+
+    // Hundreds of missing include probes must be capped by MAX_INCLUDE_ATTEMPTS.
+    const spamRepo = join(base, "spam-inc");
+    mkdirSync(spamRepo);
+    const spamLines = [
+      '[remote "origin"]',
+      "\turl = https://github.com/acme/ok.git",
+      "[include]",
+    ];
+    for (let i = 0; i < 300; i += 1) {
+      spamLines.push(`\tpath = ${join(base, `missing-${i}.cfg`)}`);
+    }
+    initPureRepo(spamRepo, `${spamLines.join("\n")}\n`);
+    spawnedCmds.length = 0;
+    expect(gitRemote(spamRepo)).toBe("https://github.com/acme/ok.git");
     expect(spawnedCmds).toEqual([]);
   });
 
@@ -434,50 +712,38 @@ describe("pure-Node git-info (#6057)", () => {
   });
 
   it("matches real git repos and linked worktrees with zero git calls during resolution", async () => {
-    // Use real `execFileSync` via dynamic import? No — call real git via a separate
-    // setup helper, then clear `spawnedCmds` before exercising our pure-Node resolver.
-    const { execFileSync } = await import("node:child_process");
-    const runRealGit = (cwd: string, ...args: string[]) =>
-      execFileSync(
-        "git",
-        [
-          "-C",
-          cwd,
-          "-c",
-          "user.name=Test",
-          "-c",
-          "user.email=test@example.com",
-          "-c",
-          "commit.gpgsign=false",
-          ...args,
-        ],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      ).trim();
-
+    const runRealGit = await makeRealGitRunner();
     const base = scratch();
     const main = join(base, "real-main");
     mkdirSync(main);
-    runRealGit(main, "init", "-q");
-    runRealGit(main, "remote", "add", "origin", "git@github.com:Acme/Real.git");
-    runRealGit(main, "commit", "--allow-empty", "-qm", "init");
+    runRealGit(main, ["init", "-q"]);
+    runRealGit(main, [
+      "remote",
+      "add",
+      "origin",
+      "git@github.com:Acme/Real.git",
+    ]);
+    runRealGit(main, ["commit", "--allow-empty", "-qm", "init"]);
 
     const wt = join(base, "real-wt");
-    runRealGit(main, "worktree", "add", "-q", "--detach", wt);
+    runRealGit(main, ["worktree", "add", "-q", "--detach", wt]);
     const sub = join(wt, "deep", "nested");
     mkdirSync(sub, { recursive: true });
 
     const expectedMainRoot = realpathSync(
-      runRealGit(main, "rev-parse", "--show-toplevel"),
+      runRealGit(main, ["rev-parse", "--show-toplevel"]),
     );
     const expectedWtRoot = realpathSync(
-      runRealGit(sub, "rev-parse", "--show-toplevel"),
+      runRealGit(sub, ["rev-parse", "--show-toplevel"]),
     );
     const expectedCommon = realpathSync(
-      join(main, runRealGit(main, "rev-parse", "--git-common-dir")),
+      join(main, runRealGit(main, ["rev-parse", "--git-common-dir"])),
     );
-    const expectedRemote = runRealGit(sub, "remote", "get-url", "origin");
+    const expectedRemote = runRealGit(sub, ["remote", "get-url", "origin"], {
+      GIT_CONFIG_GLOBAL: "",
+    });
 
-    // Now clear recorded spawns and verify ZERO subprocesses are spawned!
+    // Clear recorded spawns and verify ZERO subprocesses are spawned during resolution.
     spawnedCmds.length = 0;
     expect(gitRoot(main)).toBe(expectedMainRoot);
     expect(gitRoot(sub)).toBe(expectedWtRoot);

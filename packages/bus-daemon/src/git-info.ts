@@ -16,17 +16,21 @@ const MAX_WALK_DEPTH = 256;
 const MAX_POINTER_BYTES = 8 * 1024;
 /** Maximum byte size for a single git config file. */
 const MAX_CONFIG_BYTES = 256 * 1024;
+/** Aggregate byte budget across global + repo + worktree + all included config files. */
+const MAX_TOTAL_CONFIG_BYTES = 1024 * 1024;
+/** Aggregate entry budget across all config files parsed in one lookup. */
+const MAX_TOTAL_ENTRIES = 50_000;
 /** Maximum nested `[include]` / `[includeIf]` depth. */
 const MAX_INCLUDE_DEPTH = 10;
-/** Maximum total included config files per lookup. */
-const MAX_INCLUDE_COUNT = 32;
+/** Maximum total include probes (counting both successful and missing/failed paths). */
+const MAX_INCLUDE_ATTEMPTS = 64;
 /** Maximum glob pattern length for `[includeIf "gitdir:..."]`. */
 const MAX_PATTERN_LENGTH = 512;
 
 const HEX_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
 export type GitRepoInfo = {
-  /** Canonical working tree root, or null inside a bare repo or `.git` directory. */
+  /** Canonical working tree root, or null inside a bare repo or `.git` directory without `core.worktree`. */
   topLevel: string | null;
   /** Canonical git directory for this checkout (e.g. `<repo>/.git` or `<repo>/.git/worktrees/<name>`). */
   gitDir: string;
@@ -39,6 +43,12 @@ export type GitConfigEntry = {
   subsection: string | null;
   key: string;
   value: string;
+};
+
+type ConfigBudget = {
+  bytesRead: number;
+  totalEntries: number;
+  includeAttempts: number;
 };
 
 function statKind(filePath: string): "file" | "dir" | "other" | "none" {
@@ -69,7 +79,11 @@ function resolveRealDir(dirPath: string): string | null {
  * Reads a regular file up to `maxBytes` without risking hangs on FIFOs/devices
  * or unbounded memory allocation on oversized files.
  */
-function readBoundedFile(filePath: string, maxBytes: number): string | null {
+function readBoundedFile(
+  filePath: string,
+  maxBytes: number,
+): { text: string; bytes: number } | null {
+  if (maxBytes <= 0) return null;
   try {
     const st = statSync(filePath);
     if (!st.isFile() || st.size > maxBytes) return null;
@@ -93,7 +107,7 @@ function readBoundedFile(filePath: string, maxBytes: number): string | null {
       total += n;
     }
     if (total > maxBytes) return null;
-    return buf.subarray(0, total).toString("utf8");
+    return { text: buf.subarray(0, total).toString("utf8"), bytes: total };
   } catch {
     return null;
   } finally {
@@ -114,9 +128,13 @@ function isInside(parent: string, child: string): boolean {
   );
 }
 
-/** Parses a `.git` file (`gitdir: <path>`) matching git's `read_gitfile_gently`. */
+/**
+ * Parses a `.git` pointer file (`gitdir: <path>`). Requires the exact `"gitdir:"`
+ * prefix followed by a space or tab separator and a non-empty single-line path.
+ */
 function parseGitdirPointer(text: string): string | null {
-  if (!text.startsWith("gitdir:")) return null;
+  if (!text.startsWith("gitdir: ") && !text.startsWith("gitdir:\t"))
+    return null;
   const raw = text
     .slice(7)
     .replace(/^[ \t]+/, "")
@@ -126,9 +144,9 @@ function parseGitdirPointer(text: string): string | null {
 }
 
 function isValidHead(gitDir: string): boolean {
-  const text = readBoundedFile(join(gitDir, "HEAD"), MAX_POINTER_BYTES);
-  if (text === null) return false;
-  const line = text.replace(/\r?\n$/, "");
+  const file = readBoundedFile(join(gitDir, "HEAD"), MAX_POINTER_BYTES);
+  if (file === null) return false;
+  const line = file.text.replace(/\r?\n$/, "");
   if (!line || /[\r\n\0]/.test(line)) return false;
   if (line.startsWith("ref:")) return line.slice(4).trim().length > 0;
   return HEX_OID_RE.test(line);
@@ -139,16 +157,23 @@ function resolveCommonDir(gitDir: string): string | null {
   const kind = statKind(commonFile);
   if (kind === "none") return gitDir;
   if (kind !== "file") return null;
-  const text = readBoundedFile(commonFile, MAX_POINTER_BYTES);
-  if (text === null) return null;
-  const raw = text.replace(/[\r\n]+$/, "");
+  const file = readBoundedFile(commonFile, MAX_POINTER_BYTES);
+  if (file === null) return null;
+  const raw = file.text.replace(/[\r\n]+$/, "");
   if (!raw.trim() || /[\r\n\0]/.test(raw)) return null;
   return resolveRealDir(resolve(gitDir, raw));
 }
 
+/**
+ * Matches Git's `is_git_directory`: requires a valid `HEAD` regular file plus
+ * `objects/` and `refs/` directories in `commonDir` (or `gitDir`).
+ */
 function isGitDirectory(gitDir: string, commonDir: string): boolean {
   if (!isValidHead(gitDir)) return false;
-  return isDir(join(commonDir, "objects")) || isDir(join(gitDir, "objects"));
+  const hasObjects =
+    isDir(join(commonDir, "objects")) || isDir(join(gitDir, "objects"));
+  if (!hasObjects) return false;
+  return isDir(join(commonDir, "refs")) || isDir(join(gitDir, "refs"));
 }
 
 function parseGitBool(raw: string): boolean | undefined {
@@ -169,8 +194,12 @@ function parseGitBool(raw: string): boolean | undefined {
  * - Backslash line continuations (`\` at end of line)
  * - Implicit boolean keys (`key` without `=`)
  */
-export function parseGitConfig(text: string): GitConfigEntry[] {
+export function parseGitConfig(
+  text: string,
+  maxEntries: number = MAX_TOTAL_ENTRIES,
+): GitConfigEntry[] {
   const entries: GitConfigEntry[] = [];
+  if (maxEntries <= 0) return entries;
   const src = text.replace(/\r\n/g, "\n");
   const len = src.length;
   let i = 0;
@@ -185,7 +214,7 @@ export function parseGitConfig(text: string): GitConfigEntry[] {
     if (i < len && src[i] === "\n") i += 1;
   };
 
-  while (i < len) {
+  while (i < len && entries.length < maxEntries) {
     skipHoriz();
     if (i >= len) break;
     const ch = src[i];
@@ -363,27 +392,81 @@ function expandConfigPath(rawPath: string, baseDir: string): string {
   return resolve(baseDir, rawPath);
 }
 
-function globToRegExp(
-  pattern: string,
-  caseInsensitive: boolean,
-): RegExp | null {
-  if (pattern.length > MAX_PATTERN_LENGTH) return null;
-  let re = "^";
-  for (let i = 0; i < pattern.length; i += 1) {
-    const c = pattern[i] as string;
-    if (c === "*" && pattern[i + 1] === "*") {
-      re += ".*";
-      i += 1;
-    } else if (c === "*") {
-      re += "[^/]*";
-    } else if (c === "?") {
-      re += "[^/]";
+/**
+ * Linear-time single-segment wildcard matcher (`*` and `?`) with zero RegExp
+ * backtracking (`O(pat.length + str.length)` time, `O(1)` space).
+ */
+function matchSegment(pat: string, str: string): boolean {
+  let pi = 0;
+  let si = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (si < str.length) {
+    if (pi < pat.length && (pat[pi] === "?" || pat[pi] === str[si])) {
+      pi += 1;
+      si += 1;
+    } else if (pi < pat.length && pat[pi] === "*") {
+      starIdx = pi;
+      matchIdx = si;
+      pi += 1;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx += 1;
+      si = matchIdx;
     } else {
-      re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+      return false;
     }
   }
-  re += "$";
-  return new RegExp(re, caseInsensitive ? "i" : "");
+  while (pi < pat.length && pat[pi] === "*") pi += 1;
+  return pi === pat.length;
+}
+
+/**
+ * Bounded polynomial-time DP path-segment matcher implementing Git's
+ * `wildmatch(..., WM_PATHNAME)` semantics with zero RegExp backtracking:
+ * - Leading `** /rest` and middle `a/ ** /b` match zero or more segments
+ *   (so `repo/ ** /.git` matches `repo/.git`).
+ * - Trailing `a/ **` requires at least one segment after `a/`
+ *   (so `repo/.git/` -> `repo/.git/ **` does NOT match `repo/.git`, but DOES
+ *   match `repo/.git/worktrees/wt`).
+ */
+function matchPathSegments(rawPatSegs: string[], strSegs: string[]): boolean {
+  // Collapse adjacent `**` segments so DP stays compact.
+  const patSegs: string[] = [];
+  for (const s of rawPatSegs) {
+    if (s === "**" && patSegs[patSegs.length - 1] === "**") continue;
+    patSegs.push(s);
+  }
+  const pLen = patSegs.length;
+  const sLen = strSegs.length;
+  let prev = new Array<boolean>(sLen + 1).fill(false);
+  prev[0] = true;
+
+  for (let pi = 0; pi < pLen; pi += 1) {
+    const seg = patSegs[pi] as string;
+    const next = new Array<boolean>(sLen + 1).fill(false);
+    if (seg === "**") {
+      const isTrailingAfterSlash = pi === pLen - 1 && pi > 0;
+      if (isTrailingAfterSlash) {
+        for (let si = 1; si <= sLen; si += 1) {
+          next[si] = Boolean(prev[si - 1] || next[si - 1]);
+        }
+      } else {
+        for (let si = 0; si <= sLen; si += 1) {
+          next[si] = Boolean(prev[si] || (si > 0 && next[si - 1]));
+        }
+      }
+    } else {
+      for (let si = 0; si < sLen; si += 1) {
+        if (prev[si] && matchSegment(seg, strSegs[si] as string)) {
+          next[si + 1] = true;
+        }
+      }
+    }
+    prev = next;
+  }
+
+  return Boolean(prev[sLen]);
 }
 
 function matchesIncludeIf(
@@ -401,7 +484,7 @@ function matchesIncludeIf(
   } else {
     return false;
   }
-  if (!rawPattern) return false;
+  if (!rawPattern || rawPattern.length > MAX_PATTERN_LENGTH) return false;
 
   let pattern = toPosixSlashes(rawPattern);
   if (pattern.startsWith("~/")) {
@@ -413,10 +496,10 @@ function matchesIncludeIf(
   }
   if (pattern.endsWith("/")) pattern = `${pattern}**`;
 
-  const re = globToRegExp(pattern, caseInsensitive);
-  if (!re) return false;
   const target = toPosixSlashes(gitDir);
-  return re.test(target) || re.test(`${target}/`);
+  const patNorm = caseInsensitive ? pattern.toLowerCase() : pattern;
+  const targetNorm = caseInsensitive ? target.toLowerCase() : target;
+  return matchPathSegments(patNorm.split("/"), targetNorm.split("/"));
 }
 
 function loadConfigFile(
@@ -424,38 +507,53 @@ function loadConfigFile(
   gitDir: string,
   depth: number,
   activeStack: Set<string>,
-  counter: { count: number },
-): GitConfigEntry[] {
-  if (depth > MAX_INCLUDE_DEPTH || counter.count >= MAX_INCLUDE_COUNT)
-    return [];
+  budget: ConfigBudget,
+  out: GitConfigEntry[],
+): void {
+  if (
+    depth > MAX_INCLUDE_DEPTH ||
+    budget.totalEntries >= MAX_TOTAL_ENTRIES ||
+    budget.bytesRead >= MAX_TOTAL_CONFIG_BYTES
+  ) {
+    return;
+  }
   let realFile: string;
   try {
     realFile = realpathSync(filePath);
   } catch {
-    return [];
+    return;
   }
-  if (activeStack.has(realFile)) return [];
-  const text = readBoundedFile(realFile, MAX_CONFIG_BYTES);
-  if (text === null) return [];
+  if (activeStack.has(realFile)) return;
+  const maxBytes = Math.min(
+    MAX_CONFIG_BYTES,
+    MAX_TOTAL_CONFIG_BYTES - budget.bytesRead,
+  );
+  const file = readBoundedFile(realFile, maxBytes);
+  if (file === null) return;
+  budget.bytesRead += file.bytes;
 
-  counter.count += 1;
   activeStack.add(realFile);
   try {
-    const parsed = parseGitConfig(text);
-    const out: GitConfigEntry[] = [];
+    const remainingEntries = MAX_TOTAL_ENTRIES - budget.totalEntries;
+    if (remainingEntries <= 0) return;
+    const parsed = parseGitConfig(file.text, remainingEntries);
     const baseDir = dirname(realFile);
-    for (const entry of parsed) {
+    for (let idx = 0; idx < parsed.length; idx += 1) {
+      if (budget.totalEntries >= MAX_TOTAL_ENTRIES) break;
+      const entry = parsed[idx] as GitConfigEntry;
       out.push(entry);
+      budget.totalEntries += 1;
+
       if (
         entry.section === "include" &&
         entry.subsection === null &&
         entry.key === "path" &&
         entry.value
       ) {
+        if (budget.includeAttempts >= MAX_INCLUDE_ATTEMPTS) continue;
+        budget.includeAttempts += 1;
         const inc = expandConfigPath(entry.value, baseDir);
-        out.push(
-          ...loadConfigFile(inc, gitDir, depth + 1, activeStack, counter),
-        );
+        loadConfigFile(inc, gitDir, depth + 1, activeStack, budget, out);
       } else if (
         entry.section === "includeif" &&
         entry.subsection !== null &&
@@ -463,36 +561,68 @@ function loadConfigFile(
         entry.value &&
         matchesIncludeIf(entry.subsection, gitDir, baseDir)
       ) {
+        if (budget.includeAttempts >= MAX_INCLUDE_ATTEMPTS) continue;
+        budget.includeAttempts += 1;
         const inc = expandConfigPath(entry.value, baseDir);
-        out.push(
-          ...loadConfigFile(inc, gitDir, depth + 1, activeStack, counter),
-        );
+        loadConfigFile(inc, gitDir, depth + 1, activeStack, budget, out);
       }
     }
-    return out;
   } finally {
     activeStack.delete(realFile);
   }
 }
 
+function loadGlobalConfig(
+  gitDir: string,
+  budget: ConfigBudget,
+  out: GitConfigEntry[],
+): void {
+  const globalOverride = process.env.GIT_CONFIG_GLOBAL;
+  if (globalOverride !== undefined) {
+    if (globalOverride !== "") {
+      loadConfigFile(globalOverride, gitDir, 0, new Set(), budget, out);
+    }
+    return;
+  }
+  const home = homedir();
+  const xdgHome = process.env.XDG_CONFIG_HOME?.trim();
+  const xdgConfig = xdgHome
+    ? join(xdgHome, "git", "config")
+    : join(home, ".config", "git", "config");
+  loadConfigFile(xdgConfig, gitDir, 0, new Set(), budget, out);
+  loadConfigFile(join(home, ".gitconfig"), gitDir, 0, new Set(), budget, out);
+}
+
 function loadEffectiveConfig(
   gitDir: string,
   commonDir: string,
+  includeGlobal = false,
 ): {
+  globalEntries: GitConfigEntry[];
   commonEntries: GitConfigEntry[];
   worktreeEntries: GitConfigEntry[];
-  allEntries: GitConfigEntry[];
 } {
-  const counter = { count: 0 };
-  const commonEntries = loadConfigFile(
+  const budget: ConfigBudget = {
+    bytesRead: 0,
+    totalEntries: 0,
+    includeAttempts: 0,
+  };
+  const globalEntries: GitConfigEntry[] = [];
+  if (includeGlobal) {
+    loadGlobalConfig(gitDir, budget, globalEntries);
+  }
+  const commonEntries: GitConfigEntry[] = [];
+  loadConfigFile(
     join(commonDir, "config"),
     gitDir,
     0,
     new Set(),
-    counter,
+    budget,
+    commonEntries,
   );
   let worktreeConfigEnabled = false;
-  for (const e of commonEntries) {
+  for (let i = 0; i < commonEntries.length; i += 1) {
+    const e = commonEntries[i] as GitConfigEntry;
     if (
       e.section === "extensions" &&
       e.subsection === null &&
@@ -502,39 +632,41 @@ function loadEffectiveConfig(
       if (b !== undefined) worktreeConfigEnabled = b;
     }
   }
-  const worktreeEntries =
-    worktreeConfigEnabled && gitDir !== commonDir
-      ? loadConfigFile(
-          join(gitDir, "config.worktree"),
-          gitDir,
-          0,
-          new Set(),
-          counter,
-        )
-      : [];
-  return {
-    commonEntries,
-    worktreeEntries,
-    allEntries:
-      worktreeEntries.length > 0
-        ? [...commonEntries, ...worktreeEntries]
-        : commonEntries,
-  };
+  const worktreeEntries: GitConfigEntry[] = [];
+  if (worktreeConfigEnabled) {
+    loadConfigFile(
+      join(gitDir, "config.worktree"),
+      gitDir,
+      0,
+      new Set(),
+      budget,
+      worktreeEntries,
+    );
+  }
+  return { globalEntries, commonEntries, worktreeEntries };
 }
 
-function applyInsteadOf(rawUrl: string, entries: GitConfigEntry[]): string {
+function applyInsteadOf(
+  rawUrl: string,
+  entryGroups: readonly (readonly GitConfigEntry[])[],
+): string {
   let bestPrefix = "";
   let bestReplacement: string | null = null;
-  for (const e of entries) {
-    if (
-      e.section === "url" &&
-      e.subsection !== null &&
-      e.key === "insteadof" &&
-      e.value.length > bestPrefix.length &&
-      rawUrl.startsWith(e.value)
-    ) {
-      bestPrefix = e.value;
-      bestReplacement = e.subsection;
+  for (let g = 0; g < entryGroups.length; g += 1) {
+    const entries = entryGroups[g] as readonly GitConfigEntry[];
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i] as GitConfigEntry;
+      if (
+        e.section === "url" &&
+        e.subsection !== null &&
+        e.key === "insteadof" &&
+        e.value.length > 0 &&
+        e.value.length >= bestPrefix.length &&
+        rawUrl.startsWith(e.value)
+      ) {
+        bestPrefix = e.value;
+        bestReplacement = e.subsection;
+      }
     }
   }
   if (bestReplacement === null) return rawUrl;
@@ -542,45 +674,44 @@ function applyInsteadOf(rawUrl: string, entries: GitConfigEntry[]): string {
 }
 
 function buildRepoInfo(
-  checkoutDir: string,
+  checkoutDir: string | null,
   realCwd: string,
   gitDir: string,
   commonDir: string,
 ): GitRepoInfo {
-  if (isInside(gitDir, realCwd)) {
-    return { topLevel: null, gitDir, commonDir };
-  }
   const { commonEntries, worktreeEntries } = loadEffectiveConfig(
     gitDir,
     commonDir,
+    false,
   );
   const isLinkedWorktree = gitDir !== commonDir;
   // In a linked worktree, core.worktree / core.bare in commonDir/config apply
   // to the primary checkout, not to the linked worktree.
-  const coreEntries = isLinkedWorktree
-    ? worktreeEntries
-    : [...commonEntries, ...worktreeEntries];
+  const coreGroups: readonly (readonly GitConfigEntry[])[] = isLinkedWorktree
+    ? [worktreeEntries]
+    : [commonEntries, worktreeEntries];
 
   let coreWorktree: string | undefined;
   let coreBare: boolean | undefined;
-  for (const e of coreEntries) {
-    if (e.section !== "core" || e.subsection !== null) continue;
-    if (e.key === "worktree" && e.value) coreWorktree = e.value;
-    else if (e.key === "bare") coreBare = parseGitBool(e.value);
+  for (let g = 0; g < coreGroups.length; g += 1) {
+    const entries = coreGroups[g] as readonly GitConfigEntry[];
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i] as GitConfigEntry;
+      if (e.section !== "core" || e.subsection !== null) continue;
+      if (e.key === "worktree" && e.value) coreWorktree = e.value;
+      else if (e.key === "bare") coreBare = parseGitBool(e.value);
+    }
   }
 
-  let topLevel: string | null = checkoutDir;
   if (coreWorktree !== undefined) {
-    const resolvedWt = resolve(gitDir, coreWorktree);
-    try {
-      topLevel = realpathSync(resolvedWt);
-    } catch {
-      topLevel = resolvedWt;
-    }
-  } else if (coreBare === true) {
-    topLevel = null;
+    // Explicit core.worktree must exist and be a directory; works even when cwd is inside `.git/`.
+    const realWt = resolveRealDir(resolve(gitDir, coreWorktree));
+    return { topLevel: realWt, gitDir, commonDir };
   }
-  return { topLevel, gitDir, commonDir };
+  if (checkoutDir === null || isInside(gitDir, realCwd) || coreBare === true) {
+    return { topLevel: null, gitDir, commonDir };
+  }
+  return { topLevel: checkoutDir, gitDir, commonDir };
 }
 
 /**
@@ -603,9 +734,9 @@ export function inspectGitRepo(startDir: string): GitRepoInfo | null {
     const dotGit = join(cur, ".git");
     const kind = statKind(dotGit);
     if (kind === "file") {
-      const pointerText = readBoundedFile(dotGit, MAX_POINTER_BYTES);
-      if (pointerText === null) return null;
-      const rawGitDir = parseGitdirPointer(pointerText);
+      const pointerFile = readBoundedFile(dotGit, MAX_POINTER_BYTES);
+      if (pointerFile === null) return null;
+      const rawGitDir = parseGitdirPointer(pointerFile.text);
       if (rawGitDir === null) return null;
       const gitDir = resolveRealDir(resolve(cur, rawGitDir));
       if (gitDir === null) return null;
@@ -625,7 +756,7 @@ export function inspectGitRepo(startDir: string): GitRepoInfo | null {
     }
     const selfCommon = resolveCommonDir(cur);
     if (selfCommon !== null && isGitDirectory(cur, selfCommon)) {
-      return { topLevel: null, gitDir: cur, commonDir: selfCommon };
+      return buildRepoInfo(null, realCwd, cur, selfCommon);
     }
 
     const parent = dirname(cur);
@@ -645,23 +776,45 @@ export function gitCommonDir(dir: string): string | null {
   return inspectGitRepo(dir)?.commonDir ?? null;
 }
 
+function firstRemoteUrl(
+  entryGroups: readonly (readonly GitConfigEntry[])[],
+  remoteName: string,
+): string | null {
+  for (let g = 0; g < entryGroups.length; g += 1) {
+    const entries = entryGroups[g] as readonly GitConfigEntry[];
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i] as GitConfigEntry;
+      if (
+        e.section === "remote" &&
+        e.subsection === remoteName &&
+        e.key === "url" &&
+        e.value.length > 0
+      ) {
+        return e.value;
+      }
+    }
+  }
+  return null;
+}
+
 /** Pure-Node equivalent of `git -C <dir> remote get-url <remoteName>`. */
 export function gitRemote(dir: string, remoteName = "origin"): string | null {
   const repo = inspectGitRepo(dir);
   if (!repo) return null;
-  const { allEntries } = loadEffectiveConfig(repo.gitDir, repo.commonDir);
-  let rawUrl: string | null = null;
-  for (const e of allEntries) {
-    if (
-      e.section === "remote" &&
-      e.subsection === remoteName &&
-      e.key === "url" &&
-      e.value.length > 0
-    ) {
-      rawUrl = e.value;
-      break;
-    }
-  }
+  const { globalEntries, commonEntries, worktreeEntries } = loadEffectiveConfig(
+    repo.gitDir,
+    repo.commonDir,
+    true,
+  );
+  // Repo/worktree `[remote "origin"]` takes precedence over global config;
+  // `url.<base>.insteadOf` across global + repo + worktree all participate.
+  const rawUrl =
+    firstRemoteUrl([commonEntries, worktreeEntries], remoteName) ??
+    firstRemoteUrl([globalEntries], remoteName);
   if (rawUrl === null) return null;
-  return applyInsteadOf(rawUrl, allEntries);
+  return applyInsteadOf(rawUrl, [
+    globalEntries,
+    commonEntries,
+    worktreeEntries,
+  ]);
 }

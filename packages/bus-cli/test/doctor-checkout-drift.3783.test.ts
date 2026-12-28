@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { doctor } from "../src/commands/doctor.ts";
 import { realDeps } from "../src/deps.ts";
@@ -9,6 +16,7 @@ import {
   CHECKOUT_DRIFT_TIMEOUT_MS,
   checkCheckoutDrift,
   hasUsableGit,
+  resolveUsableGit,
 } from "../src/steps/checkout-drift.ts";
 import { fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
@@ -208,7 +216,8 @@ describe("oa-bus doctor checkout-drift check (#3783)", () => {
       string[],
       { timeoutMs?: number; env?: Record<string, string> },
     ];
-    expect(cmd).toBe("git");
+    expect(isAbsolute(cmd)).toBe(true);
+    expect(basename(cmd).toLowerCase()).toMatch(/^git(?:\.exe)?$/);
     expect(args).toContain("rev-list");
     expect(opts.timeoutMs).toBe(CHECKOUT_DRIFT_TIMEOUT_MS);
     expect(opts.timeoutMs).toBeLessThanOrEqual(5_000);
@@ -244,11 +253,21 @@ describe("oa-bus doctor checkout-drift check (#3783)", () => {
     const exec = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
 
     expect(
+      resolveUsableGit({
+        platform: "darwin",
+        env: { PATH: "/usr/bin:/bin" },
+        findGit: () => "/usr/bin/git",
+        exists: () => false,
+        realpath: (p) => p,
+      }),
+    ).toBeNull();
+    expect(
       hasUsableGit({
         platform: "darwin",
         env: { PATH: "/usr/bin:/bin" },
         findGit: () => "/usr/bin/git",
         exists: () => false,
+        realpath: (p) => p,
       }),
     ).toBe(false);
 
@@ -257,37 +276,113 @@ describe("oa-bus doctor checkout-drift check (#3783)", () => {
       env: { PATH: "/usr/bin:/bin" },
       findGit: () => "/usr/bin/git",
       exists: () => false,
+      realpath: (p) => p,
     });
     expect(drift).toBeUndefined();
     expect(exec).not.toHaveBeenCalled();
 
-    // Real non-stub git (e.g. Homebrew) or installed CLT / Xcode / DEVELOPER_DIR is usable.
+    // Symlink on PATH pointing to /usr/bin/git is rejected on macOS without CLT.
     expect(
-      hasUsableGit({
+      resolveUsableGit({
+        platform: "darwin",
+        env: { PATH: "/tmp/fakebin:/usr/bin" },
+        findGit: () => "/tmp/fakebin/git",
+        exists: () => false,
+        realpath: (p) => (p === "/tmp/fakebin/git" ? "/usr/bin/git" : p),
+      }),
+    ).toBeNull();
+
+    // Real filesystem symlink on PATH pointing to `/usr/bin/git` (if present on host)
+    // is rejected via realpathSync on simulated darwin.
+    if (process.platform !== "win32") {
+      const binDir = makeTemp("oa-doctor-symbin-");
+      const symGit = join(binDir, "git");
+      symlinkSync("/usr/bin/git", symGit);
+      const driftViaSym = await checkCheckoutDrift(repo, exec, {
+        platform: "darwin",
+        env: { PATH: binDir },
+        findGit: () => symGit,
+        exists: () => false,
+        realpath: (p) => (p === symGit ? "/usr/bin/git" : realpathSync(p)),
+      });
+      expect(driftViaSym).toBeUndefined();
+      expect(exec).not.toHaveBeenCalled();
+    }
+
+    // DEVELOPER_DIR=/ resolves to /usr/bin/git (the stub) and must be rejected
+    // without falling through to other developer dir candidates.
+    expect(
+      resolveUsableGit({
+        platform: "darwin",
+        env: { PATH: "/usr/bin", DEVELOPER_DIR: "/" },
+        findGit: () => "/usr/bin/git",
+        exists: (p) =>
+          p === "/usr/bin/git" ||
+          p === "/Library/Developer/CommandLineTools/usr/bin/git",
+        realpath: (p) => p,
+      }),
+    ).toBeNull();
+
+    // Non-stub git (Homebrew) and real developer dirs return verified absolute paths
+    // and pass that exact absolute binary path to BOTH exec calls (never bare "git").
+    expect(
+      resolveUsableGit({
         platform: "darwin",
         env: { PATH: "/opt/homebrew/bin:/usr/bin" },
         findGit: () => "/opt/homebrew/bin/git",
         exists: () => false,
+        realpath: (p) =>
+          p === "/opt/homebrew/bin/git"
+            ? "/opt/homebrew/Cellar/git/2.47.0/bin/git"
+            : p,
       }),
-    ).toBe(true);
+    ).toBe("/opt/homebrew/Cellar/git/2.47.0/bin/git");
+
     expect(
-      hasUsableGit({
+      resolveUsableGit({
         platform: "darwin",
         env: { PATH: "/usr/bin" },
         findGit: () => "/usr/bin/git",
         exists: (p) => p === "/Library/Developer/CommandLineTools/usr/bin/git",
+        realpath: (p) => p,
       }),
-    ).toBe(true);
+    ).toBe("/Library/Developer/CommandLineTools/usr/bin/git");
+
     expect(
-      hasUsableGit({
+      resolveUsableGit({
         platform: "darwin",
         env: { PATH: "/usr/bin", DEVELOPER_DIR: "/custom/DevDir" },
         findGit: () => "/usr/bin/git",
         exists: (p) => p === "/custom/DevDir/usr/bin/git",
+        realpath: (p) => p,
       }),
-    ).toBe(true);
-    expect(hasUsableGit({ platform: "linux", findGit: () => undefined })).toBe(
-      true,
+    ).toBe("/custom/DevDir/usr/bin/git");
+
+    const verifiedExec = vi
+      .fn()
+      .mockResolvedValueOnce({ code: 0, stdout: "1\t2\n", stderr: "" })
+      .mockResolvedValueOnce({ code: 0, stdout: "main\n", stderr: "" });
+    const verifiedDrift = await checkCheckoutDrift(repo, verifiedExec, {
+      platform: "darwin",
+      env: { PATH: "/usr/bin" },
+      findGit: () => "/usr/bin/git",
+      exists: (p) => p === "/Library/Developer/CommandLineTools/usr/bin/git",
+      realpath: (p) => p,
+    });
+    expect(verifiedDrift).toEqual({ ahead: 1, behind: 2, branch: "main" });
+    expect(verifiedExec).toHaveBeenCalledTimes(2);
+    expect(verifiedExec.mock.calls[0]?.[0]).toBe(
+      "/Library/Developer/CommandLineTools/usr/bin/git",
     );
+    expect(verifiedExec.mock.calls[1]?.[0]).toBe(
+      "/Library/Developer/CommandLineTools/usr/bin/git",
+    );
+
+    expect(
+      resolveUsableGit({ platform: "linux", findGit: () => "/usr/bin/git" }),
+    ).toBe("/usr/bin/git");
+    expect(
+      resolveUsableGit({ platform: "linux", findGit: () => undefined }),
+    ).toBeNull();
   });
 });
