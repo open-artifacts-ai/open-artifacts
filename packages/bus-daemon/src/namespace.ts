@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import {
   basename,
@@ -23,6 +22,7 @@ import {
   configPaths,
 } from "./config-issues.ts";
 import { registeredWorktree } from "./folders.ts";
+import { gitCommonDir, gitRemote, gitRoot } from "./git-info.ts";
 import { globalFile, isGlobalDir, readGlobalDirs, sameDir } from "./global.ts";
 import {
   isApproved,
@@ -490,20 +490,3 @@ export function nearestConfig(
     return {};
   }
 }
-
-const git = (cwd: string, args: string[]): string | null => {
-  try {
-    return (
-      execFileSync("git", ["-C", cwd, ...args], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim() || null
-    );
-  } catch {
-    return null;
-  }
-};
-const gitRemote = (cwd: string) => git(cwd, ["remote", "get-url", "origin"]);
-const gitRoot = (cwd: string) => git(cwd, ["rev-parse", "--show-toplevel"]);
-const gitCommonDir = (cwd: string) =>
-  git(cwd, ["rev-parse", "--git-common-dir"]);
