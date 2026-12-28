@@ -2211,21 +2211,8 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
             }
         }
 
-        let r2_mac_yaml = [
-            "version: 0.660.0".to_owned(),
-            "files:".to_owned(),
-            "  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip".to_owned(),
-            format!("    sha512: {payload_sha512_b64}"),
-            format!("    size: {}", payload_bytes.len()),
-            "  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-x64.zip".to_owned(),
-            format!("    sha512: {payload_sha512_b64}"),
-            format!("    size: {}", payload_bytes.len()),
-            "path: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip".to_owned(),
-            format!("sha512: {payload_sha512_b64}"),
-            "releaseDate: '2026-12-28T17:00:00Z'".to_owned(),
-            String::new(),
-        ]
-        .join("\n");
+        let r2_mac_yaml =
+            include_str!("../../desktop/test/fixtures/r2-latest-mac.golden.yml").to_owned();
 
         let mac_ctrl = DesktopUpdateController::new(
             "0.655.0",
@@ -2251,18 +2238,8 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
             false
         ));
 
-        let r2_win_yaml = [
-            "version: 0.660.0".to_owned(),
-            "files:".to_owned(),
-            "  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe".to_owned(),
-            format!("    sha512: {payload_sha512_b64}"),
-            format!("    size: {}", payload_bytes.len()),
-            "path: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe".to_owned(),
-            format!("sha512: {payload_sha512_b64}"),
-            "releaseDate: '2026-12-28T17:00:00Z'".to_owned(),
-            String::new(),
-        ]
-        .join("\n");
+        let r2_win_yaml =
+            include_str!("../../desktop/test/fixtures/r2-latest.golden.yml").to_owned();
 
         let win_ctrl = DesktopUpdateController::new(
             "0.655.0",
@@ -2287,6 +2264,28 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
             &win_offer.url,
             false
         ));
+
+        // Rejected feed URL with signed query string must never leak the query in UpdaterError.
+        let bad_win_yaml = [
+            "version: 0.660.0".to_owned(),
+            "files:".to_owned(),
+            "  - url: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe?sig=SENTINEL_QUERY_SECRET".to_owned(),
+            format!("    sha512: {payload_sha512_b64}"),
+            format!("    size: {}", payload_bytes.len()),
+            "path: https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe?sig=SENTINEL_QUERY_SECRET".to_owned(),
+            format!("sha512: {payload_sha512_b64}"),
+            "releaseDate: '2026-12-28T17:00:00Z'".to_owned(),
+            String::new(),
+        ]
+        .join("\n");
+        let rejected_err = win_ctrl
+            .offer(&StaticFeedTransport(bad_win_yaml))
+            .expect_err("query-bearing R2 asset URL must be rejected");
+        assert!(matches!(rejected_err, UpdaterError::DisallowedAssetUrl(_)));
+        assert!(
+            !rejected_err.to_string().contains("SENTINEL_QUERY_SECRET"),
+            "query leaked in offer error: {rejected_err}"
+        );
     }
     assert_eq!(
         verify_payload_sha256(&payload_bytes, &format!("sha256:{payload_sha256}")).unwrap(),

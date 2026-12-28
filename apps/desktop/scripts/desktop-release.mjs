@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   createWriteStream,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -10,8 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { finished } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -365,36 +366,164 @@ export async function publishRelease(
   return releaseTag;
 }
 
+const MAX_REPLAY_REDIRECTS = 5;
+const ALLOWED_REPLAY_CDN_HOSTS = new Set([
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]);
+
+function hasRawReplayPathTraversal(raw) {
+  if (typeof raw !== "string" || !raw || raw.includes("#")) return true;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  const beforeQuery = raw.split("?")[0] ?? "";
+  const lower = beforeQuery.toLowerCase();
+  return (
+    beforeQuery.includes("\\") ||
+    beforeQuery.includes("..") ||
+    lower.includes("%2e") ||
+    lower.includes("%2f") ||
+    lower.includes("%5c")
+  );
+}
+
+function validateReplayDownloadUrl(rawUrl, expectedImmutableUrl) {
+  if (hasRawReplayPathTraversal(rawUrl)) {
+    throw new Error("Refusing unsafe download URL during R2 replay");
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Refusing malformed download URL during R2 replay");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.port ||
+    parsed.hash
+  ) {
+    throw new Error("Refusing disallowed download URL during R2 replay");
+  }
+  if (ALLOWED_REPLAY_CDN_HOSTS.has(parsed.hostname)) {
+    if (parsed.pathname.length <= 1) {
+      throw new Error("Refusing empty CDN path during R2 replay");
+    }
+    return parsed.href;
+  }
+  if (
+    rawUrl !== expectedImmutableUrl ||
+    parsed.href !== expectedImmutableUrl ||
+    parsed.search
+  ) {
+    throw new Error("Refusing disallowed redirect host during R2 replay");
+  }
+  return parsed.href;
+}
+
 async function downloadVerifiedAssetToFile(
   asset,
   destPath,
   fetchImpl = fetch,
   timeoutMs = 10 * 60 * 1000,
 ) {
-  const response = await fetchImpl(asset.browser_download_url, {
-    redirect: "follow",
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!response?.ok) {
+  const expectedImmutableUrl = asset.browser_download_url;
+  let currentUrl = validateReplayDownloadUrl(
+    expectedImmutableUrl,
+    expectedImmutableUrl,
+  );
+  let response;
+  for (let hop = 0; hop <= MAX_REPLAY_REDIRECTS; hop++) {
+    response = await fetchImpl(currentUrl, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const status = response?.status;
+    if (
+      status === 301 ||
+      status === 302 ||
+      status === 303 ||
+      status === 307 ||
+      status === 308
+    ) {
+      await response?.body?.cancel?.().catch(() => {});
+      if (hop === MAX_REPLAY_REDIRECTS) {
+        throw new Error(
+          `Too many redirects downloading GitHub Release asset ${asset.name}`,
+        );
+      }
+      const location = response?.headers?.get?.("location");
+      if (!location || hasRawReplayPathTraversal(location)) {
+        throw new Error(
+          `Refusing unsafe redirect downloading GitHub Release asset ${asset.name}`,
+        );
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl).href;
+      } catch {
+        throw new Error(
+          `Refusing invalid redirect downloading GitHub Release asset ${asset.name}`,
+        );
+      }
+      currentUrl = validateReplayDownloadUrl(nextUrl, expectedImmutableUrl);
+      continue;
+    }
+    break;
+  }
+
+  if (response?.status !== 200) {
     await response?.body?.cancel?.().catch(() => {});
     throw new Error(
       `Failed to download GitHub Release asset ${asset.name}: HTTP ${response?.status ?? "unknown"}`,
     );
   }
+
   const sha256 = createHash("sha256");
   let bytesWritten = 0;
   if (response.body) {
-    const out = createWriteStream(destPath);
-    const source = Readable.fromWeb(
-      /** @type {import("node:stream/web").ReadableStream} */ (response.body),
-    );
-    source.on("data", (chunk) => {
-      sha256.update(chunk);
-      bytesWritten += chunk.byteLength;
-    });
-    await pipeline(source, out);
+    const reader = response.body.getReader();
+    const fd = openSync(destPath, "wx", 0o600);
+    const out = createWriteStream("", { fd, autoClose: true });
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        if (bytesWritten + chunk.byteLength > asset.size) {
+          await reader.cancel().catch(() => {});
+          throw new Error(
+            `Downloaded GitHub Release asset ${asset.name} exceeded declared size`,
+          );
+        }
+        sha256.update(chunk);
+        bytesWritten += chunk.byteLength;
+        if (!out.write(chunk)) {
+          await once(out, "drain");
+        }
+      }
+      out.end();
+      await finished(out);
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      out.on("error", () => {});
+      if (!out.destroyed) out.destroy();
+      await finished(out).catch(() => {});
+      rmSync(destPath, { force: true });
+      throw err;
+    } finally {
+      reader.releaseLock();
+    }
   } else {
     const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > asset.size) {
+      throw new Error(
+        `Downloaded GitHub Release asset ${asset.name} exceeded declared size`,
+      );
+    }
     sha256.update(buf);
     bytesWritten = buf.byteLength;
     writeFileSync(destPath, buf);
@@ -402,6 +531,7 @@ async function downloadVerifiedAssetToFile(
   const expectedDigest = asset.digest.slice("sha256:".length);
   const actualDigest = sha256.digest("hex");
   if (bytesWritten !== asset.size || actualDigest !== expectedDigest) {
+    rmSync(destPath, { force: true });
     throw new Error(
       `SHA-256 or size mismatch downloading GitHub Release asset ${asset.name}`,
     );
@@ -439,9 +569,12 @@ export async function mirrorPublishedReleaseToR2(tag, options = {}) {
   }
   const run = options.run ?? gh;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const live = JSON.parse(
-    run("api", `repos/{owner}/{repo}/releases/tags/${tag}`),
-  );
+  let live;
+  try {
+    live = JSON.parse(run("api", `repos/{owner}/{repo}/releases/tags/${tag}`));
+  } catch {
+    throw new Error("Invalid JSON response from GitHub release lookup");
+  }
   const parsed = parseDesktopRelease(live);
   if (!parsed || parsed.tag !== tag) {
     throw new Error(

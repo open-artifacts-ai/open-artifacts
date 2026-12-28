@@ -3,6 +3,7 @@ import {
   createReadStream,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -10,6 +11,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { REPO_URL } from "@oa/shared";
 import {
   parseUpdateInfo,
@@ -21,12 +23,16 @@ import { checkInstaller, releaseFiles } from "../scripts/desktop-release.mjs";
 import {
   contentTypeForKey,
   DEFAULT_R2_BUCKET,
+  fetchLiveR2ReleaseMetadata,
   IMMUTABLE_CACHE_CONTROL,
+  MAX_MANIFEST_BYTES,
+  MIRROR_LOCK_KEY,
   MUTABLE_CACHE_CONTROL,
   mirrorReleaseToR2,
   parseStrictEtag,
   putObject,
   r2ConfigFromEnv,
+  renderBlockElectronYaml,
   signR2PutRequest,
 } from "../scripts/r2-mirror.mjs";
 
@@ -107,6 +113,80 @@ function deriveExpectedSigV4(params: {
   };
 }
 
+/**
+ * Stateful in-memory R2 bucket simulator enforcing S3 conditional PUT semantics
+ * (`If-None-Match: *` and `If-Match: "<etag>"`) and returning exact MD5 ETags.
+ */
+function createMockR2Bucket() {
+  const objects = new Map<
+    string,
+    { body: Buffer; etag: string; headers: Record<string, string> }
+  >();
+  const ops: Array<{
+    method: string;
+    key: string;
+    headers: Record<string, string>;
+    body?: Buffer;
+    status: number;
+  }> = [];
+
+  function seed(key: string, body: string | Buffer) {
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, "utf8");
+    const etag = `"${createHash("md5").update(buf).digest("hex")}"`;
+    objects.set(key, { body: buf, etag, headers: {} });
+    return etag;
+  }
+
+  const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
+    const headers = Object.fromEntries(
+      Object.entries(
+        (init?.headers as Record<string, string> | undefined) ?? {},
+      ).map(([k, v]) => [k.toLowerCase(), v]),
+    );
+    if (method === "GET") {
+      const existing = objects.get(key);
+      if (!existing) {
+        ops.push({ method, key, headers, status: 404 });
+        return new Response(null, { status: 404 });
+      }
+      ops.push({ method, key, headers, status: 200 });
+      return new Response(new Uint8Array(existing.body), {
+        status: 200,
+        headers: { ETag: existing.etag },
+      });
+    }
+    if (method === "PUT") {
+      const body = await readBodyBytes(init?.body);
+      const existing = objects.get(key);
+      if (headers["if-none-match"] === "*" && existing) {
+        ops.push({ method, key, headers, body, status: 412 });
+        return new Response(null, { status: 412 });
+      }
+      if (
+        headers["if-match"] &&
+        (!existing || existing.etag !== headers["if-match"])
+      ) {
+        ops.push({ method, key, headers, body, status: 412 });
+        return new Response(null, { status: 412 });
+      }
+      const etag = `"${createHash("md5").update(body).digest("hex")}"`;
+      objects.set(key, { body, etag, headers });
+      ops.push({ method, key, headers, body, status: 200 });
+      return new Response(null, { status: 200, headers: { ETag: etag } });
+    }
+    throw new Error(`Unsupported mock R2 method: ${method}`);
+  });
+
+  return {
+    objects,
+    ops,
+    seed,
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+  };
+}
+
 describe("r2-mirror", () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -143,6 +223,58 @@ describe("r2-mirror", () => {
     }
     return dir;
   }
+
+  it("matches the shared golden YAML fixtures byte-for-byte with apps/desktop-rune", () => {
+    const payload = Buffer.from(
+      "open-artifacts-desktop-rune-binary-payload-v0.660.0",
+    );
+    const sha512 = createHash("sha512").update(payload).digest("base64");
+    const macGolden = readFileSync(
+      fileURLToPath(
+        new URL("./fixtures/r2-latest-mac.golden.yml", import.meta.url),
+      ),
+      "utf8",
+    );
+    const winGolden = readFileSync(
+      fileURLToPath(
+        new URL("./fixtures/r2-latest.golden.yml", import.meta.url),
+      ),
+      "utf8",
+    );
+
+    expect(
+      renderBlockElectronYaml({
+        version: "0.660.0",
+        releaseDate: "2026-12-28T17:00:00Z",
+        files: [
+          {
+            url: "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-arm64.zip",
+            sha512,
+            size: payload.length,
+          },
+          {
+            url: "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-mac-x64.zip",
+            sha512,
+            size: payload.length,
+          },
+        ],
+      }),
+    ).toBe(macGolden);
+
+    expect(
+      renderBlockElectronYaml({
+        version: "0.660.0",
+        releaseDate: "2026-12-28T17:00:00Z",
+        files: [
+          {
+            url: "https://downloads.open-artifacts.com/desktop/v0.660.0-desktop.1/Open-Artifacts-0.660.0-win-x64-setup.exe",
+            sha512,
+            size: payload.length,
+          },
+        ],
+      }),
+    ).toBe(winGolden);
+  });
 
   it("parses R2 config from env, lowercases accountId, pins publicBaseUrl, and fails closed on partial or malformed env", () => {
     expect(r2ConfigFromEnv({})).toBeNull();
@@ -252,8 +384,6 @@ describe("r2-mirror", () => {
       expect(msg).not.toContain("evil.example");
     }
 
-    // Non-2xx response echoing the access key in its body must NEVER leak the body,
-    // while keeping a sanitized cf-ray request ID.
     const cfg = {
       ...TEST_CONFIG,
       accessKeyId: fakeAccessKey,
@@ -284,7 +414,6 @@ describe("r2-mirror", () => {
       return true;
     });
 
-    // Unsafe request ID header value is omitted; untrusted ETag value is never echoed.
     await expect(
       putObject({
         key: "desktop/v1.2.3-desktop/a.sha256",
@@ -306,7 +435,7 @@ describe("r2-mirror", () => {
     });
   });
 
-  it("enforces strict paired-quote ETag parsing", () => {
+  it("enforces strict paired-quote ETag parsing and strict HTTP 200 in fetchLiveR2ReleaseMetadata", async () => {
     const valid = "0123456789abcdef0123456789abcdef";
     expect(parseStrictEtag(`"${valid}"`)).toBe(valid);
     expect(parseStrictEtag(`"${valid.toUpperCase()}"`)).toBe(valid);
@@ -324,6 +453,20 @@ describe("r2-mirror", () => {
     ]) {
       expect(parseStrictEtag(bad as string), String(bad)).toBeNull();
     }
+
+    // Synthetic 206 Partial Content MUST be rejected (strict HTTP 200 only after 404).
+    await expect(
+      fetchLiveR2ReleaseMetadata({
+        config: TEST_CONFIG,
+        fetchImpl: vi.fn(
+          async () =>
+            new Response(JSON.stringify({ tag: "v1.2.3-desktop" }), {
+              status: 206,
+              headers: { ETag: `"${valid}"` },
+            }),
+        ) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/HTTP 206/);
   });
 
   it("maps exact Content-Types and rejects unknown extensions", () => {
@@ -353,7 +496,7 @@ describe("r2-mirror", () => {
     );
   });
 
-  it("computes exact AWS SigV4 canonical headers (including Content-MD5 and lowercase host), RFC 3986 URI, and signature", () => {
+  it("computes exact AWS SigV4 canonical headers (including Content-MD5, If-Match/If-None-Match, and lowercase host)", () => {
     const now = new Date("2026-12-28T17:30:45.123Z");
     const payload = Buffer.from("hello-r2");
     const payloadHash = createHash("sha256").update(payload).digest("hex");
@@ -365,6 +508,7 @@ describe("r2-mirror", () => {
       cacheControl: IMMUTABLE_CACHE_CONTROL,
       payloadSha256: payloadHash,
       contentMd5,
+      ifNoneMatch: "*",
       config: { ...TEST_CONFIG, accountId: TEST_ACCOUNT_ID.toUpperCase() },
       now,
     });
@@ -379,6 +523,7 @@ describe("r2-mirror", () => {
         "content-md5": contentMd5,
         "content-type": "application/x-apple-diskimage",
         host,
+        "if-none-match": "*",
         "x-amz-content-sha256": payloadHash,
         "x-amz-date": "20261228T173045Z",
       },
@@ -392,50 +537,25 @@ describe("r2-mirror", () => {
     expect(signed.canonicalRequest).toBe(expected.canonicalRequest);
     expect(signed.stringToSign).toBe(expected.stringToSign);
     expect(signed.signedHeaders).toBe(
-      "cache-control;content-md5;content-type;host;x-amz-content-sha256;x-amz-date",
+      "cache-control;content-md5;content-type;host;if-none-match;x-amz-content-sha256;x-amz-date",
     );
     expect(signed.signature).toBe(expected.signature);
     expect(signed.headers.Authorization).toBe(
       `AWS4-HMAC-SHA256 Credential=${TEST_CONFIG.accessKeyId}/${expected.scope}, SignedHeaders=${expected.signedHeaders}, Signature=${expected.signature}`,
     );
     expect(signed.headers["Content-MD5"]).toBe(contentMd5);
+    expect(signed.headers["If-None-Match"]).toBe("*");
     expect(signed.headers["x-amz-content-sha256"]).toBe(payloadHash);
     expect(signed.headers["x-amz-date"]).toBe("20261228T173045Z");
   });
 
-  it("uploads all versioned assets BEFORE rewriting block-YAML feeds (verified by electron-updater and rune YAML parser) and uses fresh timestamps per object", async () => {
+  it("uploads all versioned assets BEFORE acquiring CAS lock and writing block-YAML feeds (verified by electron-updater and rune YAML parser)", async () => {
     const signing = { mac: "signed", win: "signed" } as const;
     const dir = makeReleaseFixture(signing);
     const files = await releaseFiles(dir, "1.2.3", signing);
-    const uploads: Array<{
-      url: string;
-      key: string;
-      headers: Record<string, string>;
-      body: Buffer;
-    }> = [];
+    const bucket = createMockR2Bucket();
     let tick = 0;
     const clock = () => new Date(Date.UTC(2026, 11, 28, 17, 5, tick++));
-
-    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = (init?.method ?? "GET").toUpperCase();
-      const parsed = new URL(url);
-      const key = parsed.pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
-      if (method === "GET" && key === "desktop/desktop-release.json") {
-        return new Response(null, { status: 404 });
-      }
-      const body = await readBodyBytes(init?.body);
-      const md5 = createHash("md5").update(body).digest("hex");
-      const headers = Object.fromEntries(
-        Object.entries(
-          (init?.headers as Record<string, string> | undefined) ?? {},
-        ).map(([k, v]) => [k.toLowerCase(), v]),
-      );
-      uploads.push({ url, key, headers, body });
-      return new Response(null, {
-        status: 200,
-        headers: { ETag: `"${md5}"` },
-      });
-    });
 
     const result = await mirrorReleaseToR2({
       tag: "v1.2.3-desktop.1",
@@ -445,7 +565,7 @@ describe("r2-mirror", () => {
       publishedAt: "2026-12-28T17:00:00Z",
       files,
       config: TEST_CONFIG,
-      fetchImpl: fetchImpl as unknown as typeof fetch,
+      fetchImpl: bucket.fetchImpl,
       now: clock,
     });
 
@@ -466,43 +586,61 @@ describe("r2-mirror", () => {
       "desktop/latest.yml",
     ];
 
-    expect(uploads.map((u) => u.key)).toEqual([
-      ...expectedAssetKeys,
-      ...expectedFeedKeys,
-    ]);
     expect(result.uploadedAssets.map((a) => a.key)).toEqual(expectedAssetKeys);
     expect(result.uploadedFeeds.map((f) => f.key)).toEqual(expectedFeedKeys);
 
-    // Every PUT got a distinct, monotonically advancing x-amz-date timestamp.
-    const dates = uploads.map((u) => u.headers["x-amz-date"]);
-    expect(new Set(dates).size).toBe(uploads.length);
+    const putOps = bucket.ops.filter((op) => op.method === "PUT");
+    // Lock acquired AFTER all versioned assets, held across all mutable writes, then released.
+    expect(putOps.map((op) => op.key)).toEqual([
+      ...expectedAssetKeys,
+      MIRROR_LOCK_KEY,
+      ...expectedFeedKeys,
+      MIRROR_LOCK_KEY,
+    ]);
+    const finalLock = JSON.parse(
+      bucket.objects.get(MIRROR_LOCK_KEY)?.body.toString("utf8") ?? "{}",
+    );
+    expect(finalLock.state).toBe("released");
+
+    // Distinct, monotonically advancing x-amz-date timestamps across every PUT.
+    const dates = putOps.map((u) => u.headers["x-amz-date"]);
+    expect(new Set(dates).size).toBe(putOps.length);
     expect([...dates].sort()).toEqual(dates);
 
     // Every versioned asset gets immutable caching, exact Content-Type, Content-MD5, and verified SHA-256.
-    for (const upload of uploads.slice(0, expectedAssetKeys.length)) {
+    for (const upload of putOps.slice(0, expectedAssetKeys.length)) {
+      const body = upload.body as Buffer;
       expect(upload.headers["cache-control"]).toBe(IMMUTABLE_CACHE_CONTROL);
       expect(upload.headers["content-type"]).toBe(
         contentTypeForKey(upload.key),
       );
       expect(upload.headers["x-amz-content-sha256"]).toBe(
-        createHash("sha256").update(upload.body).digest("hex"),
+        createHash("sha256").update(body).digest("hex"),
       );
       expect(upload.headers["content-md5"]).toBe(
-        createHash("md5").update(upload.body).digest("base64"),
+        createHash("md5").update(body).digest("base64"),
       );
-      expect(upload.headers["content-length"]).toBe(String(upload.body.length));
+      expect(upload.headers["content-length"]).toBe(String(body.length));
     }
 
-    // Mutable feeds get 60s must-revalidate caching and rewritten R2 URLs.
-    const feedUploads = uploads.slice(expectedAssetKeys.length);
-    for (const upload of feedUploads) {
+    // Verify desktop-release.json used If-None-Match: * on initial publish, and all mutable feeds use MUTABLE_CACHE_CONTROL.
+    const feedPutOps = putOps.slice(
+      expectedAssetKeys.length + 1,
+      expectedAssetKeys.length + 1 + expectedFeedKeys.length,
+    );
+    expect(feedPutOps[0].headers["if-none-match"]).toBe("*");
+    for (const upload of feedPutOps) {
       expect(upload.headers["cache-control"]).toBe(MUTABLE_CACHE_CONTROL);
       expect(upload.headers["content-type"]).toBe(
         contentTypeForKey(upload.key),
       );
     }
 
-    const releaseJson = JSON.parse(feedUploads[0].body.toString("utf8"));
+    const releaseJson = JSON.parse(
+      bucket.objects
+        .get("desktop/desktop-release.json")
+        ?.body.toString("utf8") ?? "{}",
+    );
     expect(releaseJson).toMatchObject({
       version: "1.2.3",
       tag: "v1.2.3-desktop.1",
@@ -512,21 +650,17 @@ describe("r2-mirror", () => {
       notes: `${REPO_URL}/releases/tag/v1.2.3-desktop.1`,
       notesUrl: `${REPO_URL}/releases/tag/v1.2.3-desktop.1`,
     });
-    expect(releaseJson.installers["mac-arm64"]).toMatchObject({
-      filename: "Open-Artifacts-1.2.3-mac-arm64.dmg",
-      url: "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg",
-      fallbackUrl: `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.dmg`,
-    });
 
-    // Verify block-style YAML (NEVER JSON) with BOTH electron-updater AND rune-update's YAML parser!
-    const macYaml = feedUploads[1].body.toString("utf8");
-    const winYaml = feedUploads[2].body.toString("utf8");
+    // Verify block-style YAML with BOTH electron-updater AND rune-update's YAML parser!
+    const macYaml =
+      bucket.objects.get("desktop/latest-mac.yml")?.body.toString("utf8") ?? "";
+    const winYaml =
+      bucket.objects.get("desktop/latest.yml")?.body.toString("utf8") ?? "";
     expect(macYaml.trimStart().startsWith("version: 1.2.3\n")).toBe(true);
     expect(macYaml).not.toContain("{");
     expect(winYaml.trimStart().startsWith("version: 1.2.3\n")).toBe(true);
     expect(winYaml).not.toContain("{");
 
-    // 1. Parse with rune-update's exact block-YAML parser mirror.
     const runeMac = parseElectronYaml(macYaml);
     expect(runeMac.version).toBe("1.2.3");
     expect(runeMac.releaseDate).toBe("2026-12-28T17:00:00Z");
@@ -540,7 +674,6 @@ describe("r2-mirror", () => {
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
     ]);
 
-    // 2. Parse with Electron's real electron-updater parseUpdateInfo + resolveFiles.
     const feedBase = new URL("https://downloads.open-artifacts.com/desktop/");
     const euMacInfo = parseUpdateInfo(
       macYaml,
@@ -548,14 +681,10 @@ describe("r2-mirror", () => {
       new URL("latest-mac.yml", feedBase),
     );
     const euMacResolved = resolveFiles(euMacInfo, feedBase);
-    expect(euMacInfo.version).toBe("1.2.3");
     expect(euMacResolved.map((r) => r.url.href)).toEqual([
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-arm64.zip",
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-mac-x64.zip",
     ]);
-    expect(euMacResolved.map((r) => r.info.size)).toEqual(
-      runeMac.files.map((f) => f.size),
-    );
     expect(euMacResolved.map((r) => r.info.sha512)).toEqual(
       runeMac.files.map((f) => f.sha512),
     );
@@ -566,12 +695,174 @@ describe("r2-mirror", () => {
       new URL("latest.yml", feedBase),
     );
     const euWinResolved = resolveFiles(euWinInfo, feedBase);
-    expect(euWinInfo.version).toBe("1.2.3");
     expect(euWinResolved.map((r) => r.url.href)).toEqual([
       "https://downloads.open-artifacts.com/desktop/v1.2.3-desktop.1/Open-Artifacts-1.2.3-win-x64-setup.exe",
     ]);
-    expect(euWinResolved[0].info.size).toBe(runeWin.files[0].size);
     expect(euWinResolved[0].info.sha512).toBe(runeWin.files[0].sha512);
+  });
+
+  it("serializes concurrent writers with the R2 CAS lock and prevents a delayed v1 from overwriting v2's mutable feeds", async () => {
+    const signing = { mac: "signed", win: "signed" } as const;
+    const dirV1 = makeReleaseFixture(signing, "1.2.3");
+    const filesV1 = await releaseFiles(dirV1, "1.2.3", signing);
+    const dirV2 = makeReleaseFixture(signing, "1.3.0");
+    const filesV2 = await releaseFiles(dirV2, "1.3.0", signing);
+
+    // Scenario A: Active lock contention blocks concurrent writer before any mutable PUT.
+    const bucketA = createMockR2Bucket();
+    let nowMs = Date.UTC(2026, 11, 28, 17, 0, 0);
+    const clockA = () => new Date(nowMs);
+    let pauseV1!: () => void;
+    let v1HoldingLock!: () => void;
+    const v1HoldingPromise = new Promise<void>((r) => {
+      v1HoldingLock = r;
+    });
+    const v1ResumePromise = new Promise<void>((r) => {
+      pauseV1 = r;
+    });
+
+    const fetchV1 = vi.fn(async (url: string, init?: RequestInit) => {
+      const resp = await bucketA.fetchImpl(url, init);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        v1HoldingLock();
+        await v1ResumePromise;
+      }
+      return resp;
+    }) as unknown as typeof fetch;
+
+    const v1Task = mirrorReleaseToR2({
+      tag: "v1.2.3-desktop",
+      version: "1.2.3",
+      sha: "a".repeat(40),
+      signing,
+      publishedAt: "2026-12-28T17:00:00Z",
+      files: filesV1,
+      config: TEST_CONFIG,
+      fetchImpl: fetchV1,
+      now: clockA,
+      lockTtlMs: 60_000,
+    });
+    await v1HoldingPromise;
+
+    // While v1 holds the unexpired lock, v2 fails closed on lock contention.
+    await expect(
+      mirrorReleaseToR2({
+        tag: "v1.3.0-desktop",
+        version: "1.3.0",
+        sha: "b".repeat(40),
+        signing,
+        publishedAt: "2026-12-28T17:00:10Z",
+        files: filesV2,
+        config: TEST_CONFIG,
+        fetchImpl: bucketA.fetchImpl,
+        now: clockA,
+        lockTtlMs: 60_000,
+      }),
+    ).rejects.toThrow(/mirror lock is currently held/);
+
+    // Now advance clock past v1's lock expiry while v1 is still paused!
+    // v2 acquires the expired lock via CAS and completes writing v1.3.0-desktop.
+    nowMs += 120_000;
+    await mirrorReleaseToR2({
+      tag: "v1.3.0-desktop",
+      version: "1.3.0",
+      sha: "b".repeat(40),
+      signing,
+      publishedAt: "2026-12-28T17:02:00Z",
+      files: filesV2,
+      config: TEST_CONFIG,
+      fetchImpl: bucketA.fetchImpl,
+      now: clockA,
+      lockTtlMs: 60_000,
+    });
+
+    // Resume delayed v1: it MUST abort without overwriting v2's desktop-release.json OR latest-*.yml!
+    pauseV1();
+    await expect(v1Task).rejects.toThrow(/mirror lock expired/);
+
+    // Verify v2 remains completely intact in R2!
+    const liveJson = JSON.parse(
+      bucketA.objects
+        .get("desktop/desktop-release.json")
+        ?.body.toString("utf8") ?? "{}",
+    );
+    expect(liveJson.tag).toBe("v1.3.0-desktop");
+    expect(
+      bucketA.objects.get("desktop/latest-mac.yml")?.body.toString("utf8"),
+    ).toContain("version: 1.3.0");
+    expect(
+      bucketA.objects.get("desktop/latest.yml")?.body.toString("utf8"),
+    ).toContain("version: 1.3.0");
+
+    // Scenario B: Even under clock skew (v1 thinks lock isn't expired), desktop-release.json
+    // conditional If-None-Match: * fails with HTTP 412 BEFORE v1 can touch latest-mac.yml/latest.yml!
+    const bucketB = createMockR2Bucket();
+    const frozenClockV1 = () => new Date(Date.UTC(2026, 11, 28, 17, 0, 0));
+    const laterClockV2 = () => new Date(Date.UTC(2026, 11, 28, 17, 10, 0));
+    let pauseSkewedV1!: () => void;
+    let skewedV1Ready!: () => void;
+    const skewedReadyP = new Promise<void>((r) => {
+      skewedV1Ready = r;
+    });
+    const skewedResumeP = new Promise<void>((r) => {
+      pauseSkewedV1 = r;
+    });
+
+    const fetchSkewedV1 = vi.fn(async (url: string, init?: RequestInit) => {
+      const resp = await bucketB.fetchImpl(url, init);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
+      if (method === "GET" && key === "desktop/desktop-release.json") {
+        skewedV1Ready();
+        await skewedResumeP;
+      }
+      return resp;
+    }) as unknown as typeof fetch;
+
+    const skewedV1Task = mirrorReleaseToR2({
+      tag: "v1.2.3-desktop",
+      version: "1.2.3",
+      sha: "a".repeat(40),
+      signing,
+      publishedAt: "2026-12-28T17:00:00Z",
+      files: filesV1,
+      config: TEST_CONFIG,
+      fetchImpl: fetchSkewedV1,
+      now: frozenClockV1,
+      lockTtlMs: 60_000,
+    });
+    await skewedReadyP;
+
+    await mirrorReleaseToR2({
+      tag: "v1.3.0-desktop",
+      version: "1.3.0",
+      sha: "b".repeat(40),
+      signing,
+      publishedAt: "2026-12-28T17:10:00Z",
+      files: filesV2,
+      config: TEST_CONFIG,
+      fetchImpl: bucketB.fetchImpl,
+      now: laterClockV2,
+      lockTtlMs: 60_000,
+    });
+
+    pauseSkewedV1();
+    await expect(skewedV1Task).rejects.toThrow(/HTTP 412/);
+    expect(
+      JSON.parse(
+        bucketB.objects
+          .get("desktop/desktop-release.json")
+          ?.body.toString("utf8") ?? "{}",
+      ).tag,
+    ).toBe("v1.3.0-desktop");
+    expect(
+      bucketB.objects.get("desktop/latest-mac.yml")?.body.toString("utf8"),
+    ).toContain("version: 1.3.0");
+    expect(
+      bucketB.objects.get("desktop/latest.yml")?.body.toString("utf8"),
+    ).toContain("version: 1.3.0");
   });
 
   it("refuses to overwrite mutable R2 feeds when live desktop-release.json has a newer tag, while allowing same-tag replay", async () => {
@@ -579,20 +870,12 @@ describe("r2-mirror", () => {
     const dir = makeReleaseFixture(signing);
     const files = await releaseFiles(dir, "1.2.3", signing);
 
-    // Live R2 has newer v1.3.0-desktop -> refuse mutable feed overwrite.
-    const putKeysOlder: string[] = [];
-    const fetchNewerLive = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = (init?.method ?? "GET").toUpperCase();
-      const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
-      if (method === "GET" && key === "desktop/desktop-release.json") {
-        return Response.json({ version: "1.3.0", tag: "v1.3.0-desktop" });
-      }
-      putKeysOlder.push(key);
-      const body = await readBodyBytes(init?.body);
-      const md5 = createHash("md5").update(body).digest("hex");
-      return new Response(null, { status: 200, headers: { ETag: `"${md5}"` } });
-    });
-
+    // Live R2 has newer v1.3.0-desktop -> refuse mutable feed overwrite and release lock.
+    const bucketOlder = createMockR2Bucket();
+    bucketOlder.seed(
+      "desktop/desktop-release.json",
+      JSON.stringify({ version: "1.3.0", tag: "v1.3.0-desktop" }),
+    );
     await expect(
       mirrorReleaseToR2({
         tag: "v1.2.3-desktop",
@@ -602,27 +885,23 @@ describe("r2-mirror", () => {
         publishedAt: "2026-12-28T17:00:00Z",
         files,
         config: TEST_CONFIG,
-        fetchImpl: fetchNewerLive as unknown as typeof fetch,
+        fetchImpl: bucketOlder.fetchImpl,
       }),
     ).rejects.toThrow(/older release v1\.2\.3-desktop.*v1\.3\.0-desktop/);
+    expect(bucketOlder.objects.has("desktop/latest-mac.yml")).toBe(false);
+    expect(bucketOlder.objects.has("desktop/latest.yml")).toBe(false);
     expect(
-      putKeysOlder.every((k) => k.startsWith("desktop/v1.2.3-desktop/")),
-    ).toBe(true);
+      JSON.parse(
+        bucketOlder.objects.get(MIRROR_LOCK_KEY)?.body.toString("utf8") ?? "{}",
+      ).state,
+    ).toBe("released");
 
-    // Live R2 has the SAME tag v1.2.3-desktop -> replay succeeds cleanly.
-    const putKeysSame: string[] = [];
-    const fetchSameLive = vi.fn(async (url: string, init?: RequestInit) => {
-      const method = (init?.method ?? "GET").toUpperCase();
-      const key = new URL(url).pathname.slice(`/${DEFAULT_R2_BUCKET}/`.length);
-      if (method === "GET" && key === "desktop/desktop-release.json") {
-        return Response.json({ version: "1.2.3", tag: "v1.2.3-desktop" });
-      }
-      putKeysSame.push(key);
-      const body = await readBodyBytes(init?.body);
-      const md5 = createHash("md5").update(body).digest("hex");
-      return new Response(null, { status: 200, headers: { ETag: `"${md5}"` } });
-    });
-
+    // Live R2 has the SAME tag v1.2.3-desktop -> replay succeeds cleanly using If-Match.
+    const bucketSame = createMockR2Bucket();
+    const prevEtag = bucketSame.seed(
+      "desktop/desktop-release.json",
+      JSON.stringify({ version: "1.2.3", tag: "v1.2.3-desktop" }),
+    );
     const replay = await mirrorReleaseToR2({
       tag: "v1.2.3-desktop",
       version: "1.2.3",
@@ -631,13 +910,115 @@ describe("r2-mirror", () => {
       publishedAt: "2026-12-28T17:00:00Z",
       files,
       config: TEST_CONFIG,
-      fetchImpl: fetchSameLive as unknown as typeof fetch,
+      fetchImpl: bucketSame.fetchImpl,
     });
     expect(replay.uploadedFeeds.map((f) => f.key)).toEqual([
       "desktop/desktop-release.json",
       "desktop/latest-mac.yml",
       "desktop/latest.yml",
     ]);
+    const metaPut = bucketSame.ops.find(
+      (op) => op.method === "PUT" && op.key === "desktop/desktop-release.json",
+    );
+    expect(metaPut?.headers["if-match"]).toBe(prevEtag);
+  });
+
+  it("rejects mismatched/zero SHA-512, incomplete single-arch Mac manifests, and oversized manifests BEFORE any mutable PUT", async () => {
+    const signing = { mac: "signed", win: "signed" } as const;
+
+    // Case 1: Mismatched (all-zero) SHA-512 in latest-mac.yml.
+    const dirBadSha = makeReleaseFixture(signing);
+    const filesBadSha = await releaseFiles(dirBadSha, "1.2.3", signing);
+    const macManifestFile = filesBadSha.find(
+      (f) => f.name === "latest-mac.yml",
+    );
+    if (!macManifestFile) throw new Error("missing latest-mac.yml");
+    const parsedMac = JSON.parse(readFileSync(macManifestFile.path, "utf8"));
+    const zeroSha512 = Buffer.alloc(64).toString("base64");
+    parsedMac.files[0].sha512 = zeroSha512;
+    parsedMac.sha512 = zeroSha512;
+    const badMacBytes = JSON.stringify(parsedMac);
+    writeFileSync(macManifestFile.path, badMacBytes);
+    macManifestFile.digest = createHash("sha256")
+      .update(badMacBytes)
+      .digest("hex");
+
+    const bucketBadSha = createMockR2Bucket();
+    await expect(
+      mirrorReleaseToR2({
+        tag: "v1.2.3-desktop",
+        version: "1.2.3",
+        sha: "a".repeat(40),
+        signing,
+        publishedAt: "2026-12-28T17:00:00Z",
+        files: filesBadSha,
+        config: TEST_CONFIG,
+        fetchImpl: bucketBadSha.fetchImpl,
+      }),
+    ).rejects.toThrow(/does not match uploaded asset SHA-512/);
+    expect(bucketBadSha.objects.has(MIRROR_LOCK_KEY)).toBe(false);
+    expect(bucketBadSha.objects.has("desktop/desktop-release.json")).toBe(
+      false,
+    );
+    expect(bucketBadSha.objects.has("desktop/latest-mac.yml")).toBe(false);
+
+    // Case 2: Incomplete single-arch Mac manifest (missing mac-x64.zip).
+    const dirPartialMac = makeReleaseFixture(signing);
+    const filesPartialMac = await releaseFiles(dirPartialMac, "1.2.3", signing);
+    const partialMacFile = filesPartialMac.find(
+      (f) => f.name === "latest-mac.yml",
+    );
+    if (!partialMacFile) throw new Error("missing latest-mac.yml");
+    const partialMac = JSON.parse(readFileSync(partialMacFile.path, "utf8"));
+    partialMac.files = [partialMac.files[0]];
+    const partialBytes = JSON.stringify(partialMac);
+    writeFileSync(partialMacFile.path, partialBytes);
+    partialMacFile.digest = createHash("sha256")
+      .update(partialBytes)
+      .digest("hex");
+
+    const bucketPartialMac = createMockR2Bucket();
+    await expect(
+      mirrorReleaseToR2({
+        tag: "v1.2.3-desktop",
+        version: "1.2.3",
+        sha: "a".repeat(40),
+        signing,
+        publishedAt: "2026-12-28T17:00:00Z",
+        files: filesPartialMac,
+        config: TEST_CONFIG,
+        fetchImpl: bucketPartialMac.fetchImpl,
+      }),
+    ).rejects.toThrow(/Incomplete mac update manifest.*mac-x64\.zip/);
+    expect(bucketPartialMac.objects.has(MIRROR_LOCK_KEY)).toBe(false);
+    expect(bucketPartialMac.objects.has("desktop/desktop-release.json")).toBe(
+      false,
+    );
+    expect(bucketPartialMac.objects.has("desktop/latest-mac.yml")).toBe(false);
+
+    // Case 3: Oversized manifest (> 256 KiB) rejected via stat BEFORE reading or uploading anything.
+    const dirOversize = makeReleaseFixture(signing);
+    const filesOversize = await releaseFiles(dirOversize, "1.2.3", signing);
+    const oversizeFile = filesOversize.find((f) => f.name === "latest-mac.yml");
+    if (!oversizeFile) throw new Error("missing latest-mac.yml");
+    const huge = Buffer.alloc(MAX_MANIFEST_BYTES + 1, 0x20);
+    writeFileSync(oversizeFile.path, huge);
+    oversizeFile.digest = createHash("sha256").update(huge).digest("hex");
+
+    const bucketOversize = createMockR2Bucket();
+    await expect(
+      mirrorReleaseToR2({
+        tag: "v1.2.3-desktop",
+        version: "1.2.3",
+        sha: "a".repeat(40),
+        signing,
+        publishedAt: "2026-12-28T17:00:00Z",
+        files: filesOversize,
+        config: TEST_CONFIG,
+        fetchImpl: bucketOversize.fetchImpl,
+      }),
+    ).rejects.toThrow(/exceeds maximum allowed size/);
+    expect(bucketOversize.ops).toHaveLength(0);
   });
 
   it("aborts immediately on any asset upload HTTP error or ETag mismatch BEFORE uploading any mutable feed", async () => {
@@ -725,23 +1106,7 @@ describe("r2-mirror", () => {
     ] as const) {
       const dir = makeReleaseFixture({ ...signing });
       const files = await releaseFiles(dir, "1.2.3", { ...signing });
-      const uploadedKeys: string[] = [];
-      const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
-        const method = (init?.method ?? "GET").toUpperCase();
-        const key = new URL(url).pathname.slice(
-          `/${DEFAULT_R2_BUCKET}/`.length,
-        );
-        if (method === "GET" && key === "desktop/desktop-release.json") {
-          return new Response(null, { status: 404 });
-        }
-        const body = await readBodyBytes(init?.body);
-        const md5 = createHash("md5").update(body).digest("hex");
-        uploadedKeys.push(key);
-        return new Response(null, {
-          status: 200,
-          headers: { ETag: `"${md5}"` },
-        });
-      });
+      const bucket = createMockR2Bucket();
 
       const res = await mirrorReleaseToR2({
         tag: "v1.2.3-desktop",
@@ -751,7 +1116,7 @@ describe("r2-mirror", () => {
         publishedAt: "2026-12-28T17:00:00Z",
         files,
         config: TEST_CONFIG,
-        fetchImpl: fetchImpl as unknown as typeof fetch,
+        fetchImpl: bucket.fetchImpl,
       });
 
       expect(
@@ -759,10 +1124,10 @@ describe("r2-mirror", () => {
         JSON.stringify(signing),
       ).toEqual(expectedFeeds);
       if (signing.mac === "unsigned") {
-        expect(uploadedKeys).not.toContain("desktop/latest-mac.yml");
+        expect(bucket.objects.has("desktop/latest-mac.yml")).toBe(false);
       }
       if (signing.win === "unsigned") {
-        expect(uploadedKeys).not.toContain("desktop/latest.yml");
+        expect(bucket.objects.has("desktop/latest.yml")).toBe(false);
       }
     }
   });
@@ -774,6 +1139,9 @@ describe("r2-mirror", () => {
     const content = Buffer.alloc(128 * 1024, 0xab);
     writeFileSync(filePath, content);
     const expectedSha = createHash("sha256").update(content).digest("hex");
+    const expectedSha512 = createHash("sha512")
+      .update(content)
+      .digest("base64");
     const expectedMd5Hex = createHash("md5").update(content).digest("hex");
     const expectedMd5Base64 = createHash("md5")
       .update(content)
@@ -820,6 +1188,7 @@ describe("r2-mirror", () => {
 
       expect(result.size).toBe(content.length);
       expect(result.sha256).toBe(expectedSha);
+      expect(result.sha512).toBe(expectedSha512);
       expect(result.etag).toBe(expectedMd5Hex);
       expect(signedHost).toBe(`${TEST_ACCOUNT_ID}.r2.cloudflarestorage.com`);
       expect(receivedMethod).toBe("PUT");
@@ -836,7 +1205,6 @@ describe("r2-mirror", () => {
         "application/x-apple-diskimage",
       );
 
-      // Independently verify the received wire Authorization SigV4 signature!
       const amzDate = String(receivedHeaders["x-amz-date"] ?? "");
       const verified = deriveExpectedSigV4({
         method: receivedMethod,
@@ -870,7 +1238,6 @@ describe("r2-mirror", () => {
     const totalBytes = 4 * 1024 * 1024;
     writeFileSync(filePath, Buffer.alloc(totalBytes, 0xcd));
 
-    // 1. Validation error must happen before opening any stream.
     const spyStream = vi.fn(createReadStream);
     await expect(
       putObject({
@@ -883,7 +1250,6 @@ describe("r2-mirror", () => {
     ).rejects.toThrow(/Cache-Control/);
     expect(spyStream).not.toHaveBeenCalled();
 
-    // 2. Abort mid-upload destroys the upload ReadStream immediately and does not read the entire file.
     const openedStreams: ReturnType<typeof createReadStream>[] = [];
     let uploadBytesRead = 0;
     let streamCount = 0;

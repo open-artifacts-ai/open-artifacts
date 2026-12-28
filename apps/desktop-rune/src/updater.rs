@@ -18,6 +18,7 @@ use rune_update::model::{
 };
 use rune_update::transport::{HttpRequest, Transport, UreqTransport, copy_verified};
 use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::state::UpdateBannerState;
 
@@ -164,6 +165,18 @@ pub fn desktop_tag_version(tag: &str) -> Option<&str> {
     let rest = tag.strip_prefix('v')?;
     let (version, _) = rest.split_once("-desktop")?;
     (is_stable_semver(version) && is_valid_desktop_release_tag(tag, version)).then_some(version)
+}
+
+/// Strips userinfo, query strings, and fragments from a URL before placing it in diagnostics.
+pub fn redact_url_for_log(raw: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw) else {
+        return "<invalid-url>".to_owned();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.into()
 }
 
 /// Validates that `url` is an exact immutable `vX.Y.Z-desktop[.N]` asset URL on either R2 or
@@ -490,7 +503,8 @@ impl DesktopUpdateController {
         };
         if !is_allowed_update_asset_url(url, version, self.allow_loopback_http) {
             return Err(UpdaterError::DisallowedAssetUrl(format!(
-                "Disallowed update asset URL: {url}"
+                "Disallowed update asset URL: {}",
+                redact_url_for_log(url)
             )));
         }
         if size == 0 {

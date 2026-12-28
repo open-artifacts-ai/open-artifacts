@@ -26,7 +26,7 @@ use crate::folder_sync::default_data_dir;
 use crate::updater::{
     DESKTOP_R2_DOWNLOADS_PREFIX, DESKTOP_RELEASES_DOWNLOAD_PREFIX, DESKTOP_UPDATE_FEED_URL,
     DesktopUpdateController, MAX_UPDATE_PAYLOAD_BYTES, UpdateOffer, UpdaterError,
-    current_target_platform, is_allowed_immutable_asset_url,
+    current_target_platform, is_allowed_immutable_asset_url, redact_url_for_log,
 };
 
 /// Where GitHub serves release assets from, besides the release path itself.
@@ -59,18 +59,6 @@ fn has_raw_path_traversal(raw_url_or_location: &str) -> bool {
         || lower.contains("%2e")
         || lower.contains("%2f")
         || lower.contains("%5c")
-}
-
-/// Strips userinfo, query strings, and fragments from a URL before placing it in diagnostics.
-pub fn redact_url_for_log(raw: &str) -> String {
-    let Ok(mut parsed) = Url::parse(raw) else {
-        return "<invalid-url>".to_owned();
-    };
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    parsed.into()
 }
 
 /// Whether a download may be redirected to `url`.

@@ -1,5 +1,5 @@
-import { createHash, createHmac } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { Readable } from "node:stream";
 import {
   compareDesktopTags,
@@ -17,6 +17,8 @@ import { REPO_URL } from "../../../packages/shared/dist/meta.js";
 export const DEFAULT_R2_BUCKET = "oa-desktop-downloads";
 export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const MUTABLE_CACHE_CONTROL = "public, max-age=60, must-revalidate";
+export const MIRROR_LOCK_KEY = "desktop/.mirror-lock.json";
+export const DEFAULT_LOCK_TTL_MS = 5 * 60 * 1000;
 
 const ACCOUNT_ID_RE = /^[a-f0-9]{32}$/i;
 const BUCKET_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
@@ -29,7 +31,8 @@ const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_METADATA_TIMEOUT_MS = 30 * 1000;
 const MAX_METADATA_BYTES = 256 * 1024;
-const MAX_MANIFEST_BYTES = 256 * 1024;
+const MAX_LOCK_BYTES = 16 * 1024;
+export const MAX_MANIFEST_BYTES = 256 * 1024;
 
 const ALLOWED_MANIFEST_SUFFIXES = {
   mac: ["mac-arm64.zip", "mac-x64.zip"],
@@ -329,6 +332,8 @@ function signR2Request({
  *   cacheControl: string;
  *   payloadSha256: string;
  *   contentMd5: string;
+ *   ifMatch?: string;
+ *   ifNoneMatch?: string;
  *   config: { accountId: string; bucket?: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
  *   now?: Date | (() => Date);
  * }} params
@@ -339,6 +344,8 @@ export function signR2PutRequest({
   cacheControl,
   payloadSha256,
   contentMd5,
+  ifMatch,
+  ifNoneMatch,
   config,
   now = new Date(),
 }) {
@@ -348,18 +355,62 @@ export function signR2PutRequest({
   ) {
     throw new Error(`Invalid Content-MD5 header for ${key}`);
   }
+  if (ifMatch !== undefined && ifNoneMatch !== undefined) {
+    throw new Error(
+      `Cannot combine If-Match and If-None-Match headers for ${key}`,
+    );
+  }
+  /** @type {Record<string, string>} */
+  const extraSignedHeaders = {
+    "cache-control": cacheControl,
+    "content-md5": contentMd5,
+    "content-type": contentType,
+  };
+  if (ifMatch !== undefined) {
+    if (
+      typeof ifMatch !== "string" ||
+      !ifMatch.trim() ||
+      hasControlChar(ifMatch)
+    ) {
+      throw new Error(`Invalid If-Match header for ${key}`);
+    }
+    extraSignedHeaders["if-match"] = ifMatch.trim();
+  }
+  if (ifNoneMatch !== undefined) {
+    if (
+      typeof ifNoneMatch !== "string" ||
+      !ifNoneMatch.trim() ||
+      hasControlChar(ifNoneMatch)
+    ) {
+      throw new Error(`Invalid If-None-Match header for ${key}`);
+    }
+    extraSignedHeaders["if-none-match"] = ifNoneMatch.trim();
+  }
+
   const signed = signR2Request({
     method: "PUT",
     key,
     payloadSha256,
-    extraSignedHeaders: {
-      "cache-control": cacheControl,
-      "content-md5": contentMd5,
-      "content-type": contentType,
-    },
+    extraSignedHeaders,
     config,
     now,
   });
+
+  /** @type {Record<string, string>} */
+  const headers = {
+    Authorization: signed.authorization,
+    "Cache-Control": signed.signedHeaderMap["cache-control"],
+    "Content-MD5": signed.signedHeaderMap["content-md5"],
+    "Content-Type": signed.signedHeaderMap["content-type"],
+    "x-amz-content-sha256": payloadSha256,
+    "x-amz-date": signed.amzDate,
+  };
+  if (ifMatch !== undefined) {
+    headers["If-Match"] = signed.signedHeaderMap["if-match"];
+  }
+  if (ifNoneMatch !== undefined) {
+    headers["If-None-Match"] = signed.signedHeaderMap["if-none-match"];
+  }
 
   return {
     url: signed.url,
@@ -369,14 +420,7 @@ export function signR2PutRequest({
     stringToSign: signed.stringToSign,
     signedHeaders: signed.signedHeaders,
     signature: signed.signature,
-    headers: {
-      Authorization: signed.authorization,
-      "Cache-Control": signed.signedHeaderMap["cache-control"],
-      "Content-MD5": signed.signedHeaderMap["content-md5"],
-      "Content-Type": signed.signedHeaderMap["content-type"],
-      "x-amz-content-sha256": payloadSha256,
-      "x-amz-date": signed.amzDate,
-    },
+    headers,
   };
 }
 
@@ -420,6 +464,7 @@ async function digestFileStreaming(
     throw signal.reason ?? new Error("Aborted before hashing file");
   }
   const sha256 = createHash("sha256");
+  const sha512 = createHash("sha512");
   const md5 = createHash("md5");
   let size = 0;
   const stream = createReadStreamImpl(filePath);
@@ -432,6 +477,7 @@ async function digestFileStreaming(
   try {
     for await (const chunk of stream) {
       sha256.update(chunk);
+      sha512.update(chunk);
       md5.update(chunk);
       size += chunk.byteLength;
     }
@@ -445,6 +491,7 @@ async function digestFileStreaming(
   return {
     size,
     sha256: sha256.digest("hex"),
+    sha512: sha512.digest("base64"),
     md5Hex: md5Raw.toString("hex"),
     md5Base64: md5Raw.toString("base64"),
   };
@@ -473,6 +520,8 @@ export function parseStrictEtag(raw) {
  *   expectedSha256?: string;
  *   contentType?: string;
  *   cacheControl: string;
+ *   ifMatch?: string;
+ *   ifNoneMatch?: string;
  *   config: { accountId: string; bucket?: string; accessKeyId: string; secretAccessKey: string; publicBaseUrl?: string };
  *   fetchImpl?: typeof fetch;
  *   now?: Date | (() => Date);
@@ -488,6 +537,8 @@ export async function putObject({
   expectedSha256,
   contentType = contentTypeForKey(key),
   cacheControl,
+  ifMatch,
+  ifNoneMatch,
   config,
   fetchImpl = fetch,
   now = () => new Date(),
@@ -518,6 +569,7 @@ export async function putObject({
 
   let size;
   let payloadSha256;
+  let payloadSha512;
   let expectedMd5Hex;
   let contentMd5Base64;
   let requestBody;
@@ -538,6 +590,7 @@ export async function putObject({
     }
     size = info.size;
     payloadSha256 = info.sha256;
+    payloadSha512 = info.sha512;
     expectedMd5Hex = info.md5Hex;
     contentMd5Base64 = info.md5Base64;
   } else {
@@ -550,6 +603,7 @@ export async function putObject({
       throw new Error(`Refusing to upload empty payload for ${key}`);
     }
     payloadSha256 = sha256Hex(buf);
+    payloadSha512 = createHash("sha512").update(buf).digest("base64");
     if (expectedSha256 && payloadSha256 !== expectedSha256) {
       throw new Error(`SHA-256 mismatch before R2 upload for ${key}`);
     }
@@ -567,6 +621,8 @@ export async function putObject({
     cacheControl,
     payloadSha256,
     contentMd5: contentMd5Base64,
+    ifMatch,
+    ifNoneMatch,
     config: cfg,
     now,
   });
@@ -614,10 +670,17 @@ export async function putObject({
 
   if (!response?.ok) {
     const reqId = sanitizeRequestId(response?.headers);
+    const status = response?.status ?? "unknown";
     await response?.body?.cancel?.().catch(() => {});
-    throw new Error(
-      `R2 PUT failed for ${key}: HTTP ${response?.status ?? "unknown"}${reqId ? ` (request-id: ${reqId})` : ""}`,
-    );
+    const message =
+      status === 412
+        ? `R2 PUT precondition failed for ${key}: HTTP 412${reqId ? ` (request-id: ${reqId})` : ""}`
+        : `R2 PUT failed for ${key}: HTTP ${status}${reqId ? ` (request-id: ${reqId})` : ""}`;
+    const err = new Error(message);
+    if (typeof status === "number") {
+      Object.assign(err, { status });
+    }
+    throw err;
   }
 
   const rawEtag = response.headers?.get?.("etag");
@@ -636,6 +699,7 @@ export async function putObject({
     url: signed.url,
     size,
     sha256: payloadSha256,
+    sha512: payloadSha512,
     etag: actualEtag,
   };
 }
@@ -670,9 +734,8 @@ async function readBoundedResponseText(response, maxBytes) {
 
 /**
  * Reads `desktop/desktop-release.json` directly from R2 (bypassing CDN cache)
- * to detect the currently live release tag before updating mutable feeds.
- * Returns `null` on HTTP 404 (first release), and fails closed on non-200/404
- * or malformed metadata.
+ * to detect the currently live release tag and ETag before updating mutable
+ * feeds. Strictly requires HTTP 200 or 404 (rejecting 206 or other statuses).
  */
 export async function fetchLiveR2ReleaseMetadata({
   config,
@@ -693,11 +756,18 @@ export async function fetchLiveR2ReleaseMetadata({
     await response.body?.cancel?.().catch(() => {});
     return null;
   }
-  if (!response?.ok) {
+  if (response?.status !== 200) {
     const reqId = sanitizeRequestId(response?.headers);
     await response?.body?.cancel?.().catch(() => {});
     throw new Error(
       `Failed to read live R2 release metadata (${key}): HTTP ${response?.status ?? "unknown"}${reqId ? ` (request-id: ${reqId})` : ""}`,
+    );
+  }
+  const etag = parseStrictEtag(response.headers?.get?.("etag"));
+  if (!etag) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new Error(
+      "Live R2 desktop-release.json is missing a valid ETag header",
     );
   }
   const raw = await readBoundedResponseText(response, MAX_METADATA_BYTES);
@@ -716,7 +786,161 @@ export async function fetchLiveR2ReleaseMetadata({
       "Live R2 desktop-release.json has a missing or invalid tag",
     );
   }
-  return parsed;
+  return {
+    tag: parsed.tag,
+    etag: `"${etag}"`,
+    metadata: parsed,
+  };
+}
+
+/**
+ * Acquires a conditional CAS lease on `desktop/.mirror-lock.json` so concurrent
+ * publish/replay writers cannot interleave live-version reads and mutable feed
+ * updates (`desktop-release.json`, `latest-mac.yml`, `latest.yml`).
+ */
+async function acquireMirrorLock({
+  tag,
+  config,
+  fetchImpl = fetch,
+  now = () => new Date(),
+  lockTtlMs = DEFAULT_LOCK_TTL_MS,
+  timeoutMs = DEFAULT_METADATA_TIMEOUT_MS,
+}) {
+  const cfg = validateR2Config(config);
+  const signedGet = signR2GetRequest({
+    key: MIRROR_LOCK_KEY,
+    config: cfg,
+    now,
+  });
+  const getResp = await fetchImpl(signedGet.url, {
+    method: "GET",
+    headers: signedGet.headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  /** @type {{ ifMatch?: string; ifNoneMatch?: string }} */
+  let casHeader;
+  if (getResp?.status === 404) {
+    await getResp.body?.cancel?.().catch(() => {});
+    casHeader = { ifNoneMatch: "*" };
+  } else if (getResp?.status === 200) {
+    const observedEtag = parseStrictEtag(getResp.headers?.get?.("etag"));
+    if (!observedEtag) {
+      await getResp.body?.cancel?.().catch(() => {});
+      throw new Error("R2 mirror lock object is missing a valid ETag header");
+    }
+    const rawLock = await readBoundedResponseText(getResp, MAX_LOCK_BYTES);
+    let parsedLock;
+    try {
+      parsedLock = JSON.parse(rawLock);
+    } catch {
+      throw new Error("R2 mirror lock object is not valid JSON");
+    }
+    if (!parsedLock || typeof parsedLock !== "object") {
+      throw new Error("R2 mirror lock object is malformed");
+    }
+    if (parsedLock.state === "held") {
+      const expiresAtMs =
+        typeof parsedLock.expiresAt === "string"
+          ? Date.parse(parsedLock.expiresAt)
+          : Number.NaN;
+      if (!Number.isFinite(expiresAtMs)) {
+        throw new Error("R2 mirror lock has an invalid expiresAt timestamp");
+      }
+      if (resolveNow(now).getTime() < expiresAtMs) {
+        throw new Error(
+          "R2 mirror lock is currently held by another active writer",
+        );
+      }
+    } else if (parsedLock.state !== "released") {
+      throw new Error("R2 mirror lock has an unknown state");
+    }
+    casHeader = { ifMatch: `"${observedEtag}"` };
+  } else {
+    const reqId = sanitizeRequestId(getResp?.headers);
+    await getResp?.body?.cancel?.().catch(() => {});
+    throw new Error(
+      `Failed to read R2 mirror lock (${MIRROR_LOCK_KEY}): HTTP ${getResp?.status ?? "unknown"}${reqId ? ` (request-id: ${reqId})` : ""}`,
+    );
+  }
+
+  const holderId = randomUUID();
+  const acquiredAtDate = resolveNow(now);
+  const expiresAtMs = acquiredAtDate.getTime() + lockTtlMs;
+  const leaseBody = `${JSON.stringify(
+    {
+      state: "held",
+      holderId,
+      tag,
+      acquiredAt: acquiredAtDate.toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    },
+    null,
+    2,
+  )}\n`;
+
+  const putRes = await putObject({
+    key: MIRROR_LOCK_KEY,
+    body: leaseBody,
+    contentType: "application/json; charset=utf-8",
+    cacheControl: "no-store",
+    ...casHeader,
+    config: cfg,
+    fetchImpl,
+    now,
+    timeoutMs,
+  });
+
+  return {
+    holderId,
+    etag: `"${putRes.etag}"`,
+    expiresAtMs,
+  };
+}
+
+function assertLockStillValid(lease, now) {
+  if (resolveNow(now).getTime() >= lease.expiresAtMs) {
+    throw new Error(
+      "R2 mirror lock expired before mutable feed updates completed",
+    );
+  }
+}
+
+async function releaseMirrorLock({
+  lease,
+  tag,
+  config,
+  fetchImpl = fetch,
+  now = () => new Date(),
+  timeoutMs = DEFAULT_METADATA_TIMEOUT_MS,
+}) {
+  const releasedBody = `${JSON.stringify(
+    {
+      state: "released",
+      holderId: lease.holderId,
+      tag,
+      releasedAt: resolveNow(now).toISOString(),
+    },
+    null,
+    2,
+  )}\n`;
+  try {
+    await putObject({
+      key: MIRROR_LOCK_KEY,
+      body: releasedBody,
+      contentType: "application/json; charset=utf-8",
+      cacheControl: "no-store",
+      ifMatch: lease.etag,
+      config,
+      fetchImpl,
+      now,
+      timeoutMs,
+    });
+  } catch {
+    // Best-effort release: never mask the primary error, and if the lease
+    // expired and another writer took over (HTTP 412), leave their lease alone.
+  }
 }
 
 function publicAssetUrl(publicBaseUrl, tag, filename) {
@@ -838,11 +1062,26 @@ export function rewriteUpdateManifestForR2(
         `Update manifest entry ${entry.url} does not match uploaded asset size`,
       );
     }
+    if (
+      typeof uploaded.sha512 !== "string" ||
+      uploaded.sha512 !== entry.sha512
+    ) {
+      throw new Error(
+        `Update manifest entry ${entry.url} does not match uploaded asset SHA-512`,
+      );
+    }
     rewrittenFiles.push({
       url: publicAssetUrl(baseUrl, tag, entry.url),
       size: entry.size,
       sha512: entry.sha512,
     });
+  }
+  for (const requiredName of allowedNames) {
+    if (!seen.has(requiredName)) {
+      throw new Error(
+        `Incomplete ${os} update manifest: missing required target ${requiredName}`,
+      );
+    }
   }
   const first = parsed.files[0];
   if (parsed.path !== first.url || parsed.sha512 !== first.sha512) {
@@ -853,6 +1092,19 @@ export function rewriteUpdateManifestForR2(
     files: rewrittenFiles,
     releaseDate: releaseDate ?? new Date().toISOString(),
   });
+}
+
+function readBoundedManifestFile(filePath, manifestName) {
+  const st = statSync(filePath);
+  if (!st.isFile() || st.size <= 0) {
+    throw new Error(`Update manifest ${manifestName} is empty or not a file`);
+  }
+  if (st.size > MAX_MANIFEST_BYTES) {
+    throw new Error(
+      `Update manifest ${manifestName} exceeds maximum allowed size (${MAX_MANIFEST_BYTES} bytes)`,
+    );
+  }
+  return readFileSync(filePath, "utf8");
 }
 
 /**
@@ -922,6 +1174,7 @@ export function buildDesktopReleaseMetadata({
  *   fetchImpl?: typeof fetch;
  *   now?: Date | (() => Date);
  *   checkLiveDowngrade?: boolean;
+ *   lockTtlMs?: number;
  * }} params
  */
 export async function mirrorReleaseToR2({
@@ -935,6 +1188,7 @@ export async function mirrorReleaseToR2({
   fetchImpl = fetch,
   now = () => new Date(),
   checkLiveDowngrade = true,
+  lockTtlMs = DEFAULT_LOCK_TTL_MS,
 }) {
   const cfg = validateR2Config(config);
   if (!isDesktopReleaseTag(tag) || desktopTagVersion(tag) !== version) {
@@ -985,17 +1239,29 @@ export async function mirrorReleaseToR2({
     versionedFiles.push(file);
   }
 
+  // Pre-verify signed manifests exist and stay within MAX_MANIFEST_BYTES
+  // before starting any upload.
+  const manifestRawByOs = new Map();
   for (const os of ["mac", "win"]) {
     const manifestName = DESKTOP_UPDATE_MANIFESTS[os];
-    if (signing[os] === "signed" && !manifestFiles.has(manifestName)) {
+    if (signing[os] !== "signed") continue;
+    const manifestFile = manifestFiles.get(manifestName);
+    if (!manifestFile) {
       throw new Error(
         `Missing signed ${os} update manifest (${manifestName}) for R2 mirror`,
       );
     }
+    const raw = readBoundedManifestFile(manifestFile.path, manifestName);
+    if (sha256Hex(raw) !== manifestFile.digest) {
+      throw new Error(
+        `SHA-256 mismatch reading ${manifestName} before R2 rewrite`,
+      );
+    }
+    manifestRawByOs.set(os, raw);
   }
 
   // Step 1: Upload ALL versioned immutable assets first. Any failure aborts
-  // before any mutable feed is touched.
+  // before any lock is acquired or any mutable feed is touched.
   const uploadedAssets = [];
   const uploadedByName = new Map();
   for (const file of versionedFiles) {
@@ -1014,23 +1280,9 @@ export async function mirrorReleaseToR2({
     uploadedByName.set(file.name, result);
   }
 
-  // Before overwriting mutable feeds, verify we are not downgrading a newer
-  // release that is already live on R2.
-  if (checkLiveDowngrade) {
-    const live = await fetchLiveR2ReleaseMetadata({
-      config: cfg,
-      fetchImpl,
-      now,
-    });
-    if (live && compareDesktopTags(tag, live.tag) < 0) {
-      throw new Error(
-        `Refusing to overwrite mutable R2 feeds with older release ${tag} (live R2 release is ${live.tag})`,
-      );
-    }
-  }
-
-  // Prepare mutable feeds ONLY after all versioned assets are verified uploaded.
-  const plannedFeeds = [];
+  // Validate and render ALL mutable feeds against the exact uploaded bytes
+  // (size, computed base64 SHA-512, and complete platform target set) BEFORE
+  // acquiring the mutable-feed lock or executing any mutable PUT.
   const metadata = buildDesktopReleaseMetadata({
     version,
     tag,
@@ -1040,23 +1292,14 @@ export async function mirrorReleaseToR2({
     publicBaseUrl: cfg.publicBaseUrl,
     uploadedFiles: uploadedByName,
   });
-  plannedFeeds.push({
-    key: "desktop/desktop-release.json",
-    body: `${JSON.stringify(metadata, null, 2)}\n`,
-    contentType: contentTypeForKey("desktop/desktop-release.json"),
-  });
+  const metadataBody = `${JSON.stringify(metadata, null, 2)}\n`;
 
+  /** @type {Array<{ key: string; body: string; contentType: string }>} */
+  const yamlFeeds = [];
   for (const os of ["mac", "win"]) {
     if (signing[os] !== "signed") continue;
     const manifestName = DESKTOP_UPDATE_MANIFESTS[os];
-    const manifestFile = manifestFiles.get(manifestName);
-    const raw = readFileSync(manifestFile.path, "utf8");
-    if (sha256Hex(raw) !== manifestFile.digest) {
-      throw new Error(
-        `SHA-256 mismatch reading ${manifestName} before R2 rewrite`,
-      );
-    }
-    const rewritten = rewriteUpdateManifestForR2(raw, {
+    const rewritten = rewriteUpdateManifestForR2(manifestRawByOs.get(os), {
       os,
       version,
       tag,
@@ -1064,26 +1307,84 @@ export async function mirrorReleaseToR2({
       publicBaseUrl: cfg.publicBaseUrl,
       uploadedFiles: uploadedByName,
     });
-    plannedFeeds.push({
+    yamlFeeds.push({
       key: `desktop/${manifestName}`,
       body: rewritten,
       contentType: contentTypeForKey(`desktop/${manifestName}`),
     });
   }
 
-  // Step 2: Upload mutable feeds (`desktop-release.json` + signed OS feeds).
+  // Step 2: Acquire the conditional R2 CAS lease before reading live metadata
+  // and hold it across ALL mutable writes (`desktop-release.json`, `latest-mac.yml`,
+  // `latest.yml`). Also CAS-guard `desktop/desktop-release.json` directly so even
+  // an expired lease can never clobber a newer release.
+  const lease = await acquireMirrorLock({
+    tag,
+    config: cfg,
+    fetchImpl,
+    now,
+    lockTtlMs,
+  });
   const uploadedFeeds = [];
-  for (const feed of plannedFeeds) {
-    const result = await putObject({
-      key: feed.key,
-      body: feed.body,
-      contentType: feed.contentType,
-      cacheControl: MUTABLE_CACHE_CONTROL,
+  try {
+    let live = null;
+    if (checkLiveDowngrade) {
+      live = await fetchLiveR2ReleaseMetadata({
+        config: cfg,
+        fetchImpl,
+        now,
+      });
+      if (live && compareDesktopTags(tag, live.tag) < 0) {
+        throw new Error(
+          `Refusing to overwrite mutable R2 feeds with older release ${tag} (live R2 release is ${live.tag})`,
+        );
+      }
+    }
+
+    // Write `desktop/desktop-release.json` first with explicit CAS precondition
+    // (If-None-Match: * on initial 404, or If-Match: <liveEtag> on 200) so any
+    // out-of-band concurrent update aborts before touching latest-*.yml.
+    assertLockStillValid(lease, now);
+    const metadataCas = checkLiveDowngrade
+      ? live
+        ? { ifMatch: live.etag }
+        : { ifNoneMatch: "*" }
+      : {};
+    uploadedFeeds.push(
+      await putObject({
+        key: "desktop/desktop-release.json",
+        body: metadataBody,
+        contentType: contentTypeForKey("desktop/desktop-release.json"),
+        cacheControl: MUTABLE_CACHE_CONTROL,
+        ...metadataCas,
+        config: cfg,
+        fetchImpl,
+        now,
+      }),
+    );
+
+    for (const feed of yamlFeeds) {
+      assertLockStillValid(lease, now);
+      uploadedFeeds.push(
+        await putObject({
+          key: feed.key,
+          body: feed.body,
+          contentType: feed.contentType,
+          cacheControl: MUTABLE_CACHE_CONTROL,
+          config: cfg,
+          fetchImpl,
+          now,
+        }),
+      );
+    }
+  } finally {
+    await releaseMirrorLock({
+      lease,
+      tag,
       config: cfg,
       fetchImpl,
       now,
     });
-    uploadedFeeds.push(result);
   }
 
   return { uploadedAssets, uploadedFeeds, metadata };
