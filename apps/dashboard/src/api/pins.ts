@@ -17,8 +17,8 @@ import {
   useMutationState,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect } from "react";
-import { toast } from "../layout/toast";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { dismissToast, toast } from "../layout/toast";
 import { uniqueItems } from "../library/useInfinite";
 import { ApiClientError, api } from "./client";
 import { fk } from "./folders";
@@ -55,14 +55,23 @@ export function usePinnedPages(userId?: string, folderId?: string) {
   const retry = useCallback(() => {
     void (isFetchNextPageError ? fetchNextPage() : refetch());
   }, [isFetchNextPageError, fetchNextPage, refetch]);
+  const retryAsync = useCallback(
+    () => (isFetchNextPageError ? fetchNextPage() : refetch()),
+    [isFetchNextPageError, fetchNextPage, refetch],
+  );
+  const error = enabled && (query.isError || query.isPaused);
+  const isOffline = enabled && (query.isPaused || (query.isError && offline()));
+  const hint = error ? pinErrorHint(query.error, query.isPaused) : undefined;
   return {
     items,
     count: query.hasNextPage ? undefined : items?.length,
     atLimit: (items?.length ?? 0) >= MAX_PINS_PER_FOLDER,
     loading: enabled && query.isPending && !query.isPaused,
-    error: enabled && (query.isError || query.isPaused),
-    offline: enabled && query.isPaused,
+    error,
+    offline: isOffline,
+    hint,
     retry,
+    retryAsync,
     more: enabled && query.hasNextPage,
     loadingMore: query.isFetchingNextPage,
     loadMore: () => void query.fetchNextPage(),
@@ -116,6 +125,24 @@ function changeList(
 
 const offline = () => !onlineManager.isOnline() || !navigator.onLine;
 export const OFFLINE_PINS = "You’re offline. Reconnect to retry.";
+export const NETWORK_PINS_HINT = "Check your connection and try again.";
+export const LOAD_PINS_ERROR = "Couldn’t load pinned pages";
+
+const PIN_LOAD_ERROR_TOAST_ID = "oa-pins-load-error";
+const PIN_ACTION_ERROR_TOAST_ID = "oa-pin-action-error";
+const PIN_LIMIT_TOAST_ID = "oa-pin-limit-reached";
+
+function isConnectivityError(error: unknown): boolean {
+  if (error instanceof ApiClientError) return error.status === 0;
+  if (error instanceof TypeError) return true;
+  return false;
+}
+
+function pinErrorHint(error?: unknown, paused = false): string | undefined {
+  if (paused || offline()) return OFFLINE_PINS;
+  if (isConnectivityError(error)) return NETWORK_PINS_HINT;
+  return undefined;
+}
 
 export function usePinActions(userId?: string) {
   const client = useQueryClient();
@@ -151,10 +178,11 @@ export function usePinActions(userId?: string) {
     mutate(change);
   }
 
-  function failure(change: Change) {
+  function failure(change: Change, error?: unknown) {
     toast({
+      id: PIN_ACTION_ERROR_TOAST_ID,
       title: change.pin.pinned ? "Couldn’t pin" : "Couldn’t unpin",
-      description: offline() ? OFFLINE_PINS : undefined,
+      description: pinErrorHint(error),
       tone: "danger",
       action: {
         label: "Retry",
@@ -258,6 +286,7 @@ export function usePinActions(userId?: string) {
       ) {
         const name = change.location.name;
         toast({
+          id: PIN_LIMIT_TOAST_ID,
           title: `Folder pin limit reached (${MAX_PINS_PER_FOLDER}/${MAX_PINS_PER_FOLDER}).`,
           description: `Unpin an item in “${name}” to pin another.`,
           tone: "neutral",
@@ -266,7 +295,7 @@ export function usePinActions(userId?: string) {
           queryKey: ["artifacts", "pins", userId],
         });
       } else {
-        failure(change);
+        failure(change, error);
       }
     },
   });
@@ -309,29 +338,101 @@ export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
     enabled ? userId : undefined,
     folder?.id ?? PINNED_ROOT,
   );
-  const { error, offline, retry } = pins;
-  useEffect(() => {
-    if (error)
-      toast({
-        title: "Couldn’t load pins",
-        description: offline ? OFFLINE_PINS : undefined,
-        tone: "danger",
-        action: { label: "Retry", onClick: retry },
-      });
-  }, [error, offline, retry]);
   const action = usePinActions(userId);
+  const mountedRef = useRef(true);
+  const retryingRef = useRef(false);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // A page-only grant does not reveal the folder. Never apply the root cap
   // to a shared page unless we know it is an unfiled pin.
-  const root =
-    !folder &&
-    (artifact.access === "owner" ||
-      pins.items?.some((row) => row.id === artifact.id));
+  const locationFor = (
+    items?: ArtifactSummary[],
+    hasNextPage = false,
+  ): PinLocation => {
+    const root =
+      !folder &&
+      (artifact.access === "owner" ||
+        items?.some((row) => row.id === artifact.id));
+    const scoped = Boolean(folder || root);
+    return {
+      id: folder?.id ?? (root ? PINNED_ROOT : undefined),
+      name: folder?.name ?? (root ? "Library" : "Folder"),
+      count: scoped && !hasNextPage ? items?.length : undefined,
+      atLimit: scoped && (items?.length ?? 0) >= MAX_PINS_PER_FOLDER,
+    };
+  };
+
+  function showLoadError(description?: string) {
+    toast({
+      id: PIN_LOAD_ERROR_TOAST_ID,
+      title: LOAD_PINS_ERROR,
+      description,
+      tone: "danger",
+      action: {
+        label: "Retry",
+        onClick: () => {
+          void retryLoad(false);
+        },
+      },
+    });
+  }
+
+  async function retryLoad(proceedAfterLoad: boolean) {
+    if (retryingRef.current) return;
+    if (offline()) {
+      showLoadError(OFFLINE_PINS);
+      return;
+    }
+    retryingRef.current = true;
+    setRetrying(true);
+    try {
+      const res = await pins.retryAsync();
+      if (!mountedRef.current) return;
+      if (res.isError || res.isPaused) {
+        showLoadError(pinErrorHint(res.error, res.isPaused));
+        return;
+      }
+      dismissToast(PIN_LOAD_ERROR_TOAST_ID);
+      if (!proceedAfterLoad) return;
+      const nextItems = res.data ? uniqueItems(res.data.pages) : undefined;
+      const nextHasMore = Boolean(
+        res.data?.pages[res.data.pages.length - 1]?.nextCursor,
+      );
+      const nextLocation = locationFor(nextItems, nextHasMore);
+      if (!artifact.pinned && nextLocation.atLimit) {
+        toast({
+          id: PIN_LIMIT_TOAST_ID,
+          title: `Folder pin limit reached (${MAX_PINS_PER_FOLDER}/${MAX_PINS_PER_FOLDER}).`,
+          description: `Unpin an item in “${nextLocation.name}” to pin another.`,
+          tone: "neutral",
+        });
+        return;
+      }
+      action(artifact, nextLocation).toggle();
+    } finally {
+      retryingRef.current = false;
+      if (mountedRef.current) setRetrying(false);
+    }
+  }
+
+  const base = action(artifact, locationFor(pins.items, pins.more));
   return enabled
-    ? action(artifact, {
-        id: folder?.id ?? (root ? PINNED_ROOT : undefined),
-        name: folder?.name ?? (root ? "Library" : "Folder"),
-        count: folder || root ? pins.count : undefined,
-        atLimit: !!(folder || root) && pins.atLimit,
-      })
+    ? {
+        ...base,
+        pending: base.pending || retrying,
+        toggle: () => {
+          if (pins.error) {
+            void retryLoad(true);
+            return;
+          }
+          base.toggle();
+        },
+      }
     : undefined;
 }

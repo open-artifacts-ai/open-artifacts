@@ -1,7 +1,7 @@
 // #3929 · Studio v3 SfVZrNEeCdcWjEp9, tinted-icon treatment.
 import { MAX_PINS_PER_FOLDER } from "@oa/shared";
 import { Button, DropdownMenuItem, DropdownMenuSeparator } from "@oa/ui/shadcn";
-import { OFFLINE_PINS, type PinAction } from "../api/pins";
+import { LOAD_PINS_ERROR, OFFLINE_PINS, type PinAction } from "../api/pins";
 import type { ContextMenuItemDef } from "./ContextMenu";
 import type { LibraryPins } from "./useLibraryPins";
 import "./pins.css";
@@ -148,12 +148,18 @@ export function PinHeading({
   );
 }
 
-export function PinReadError({ error, offline, retry }: LibraryPins["status"]) {
+export function PinReadError({
+  error,
+  offline,
+  hint,
+  retry,
+}: LibraryPins["status"]) {
   if (!error) return null;
+  const detail = hint ?? (offline ? OFFLINE_PINS : undefined);
   return (
     <div role="alert" className="flex items-center gap-3">
-      <span>Couldn’t load pins</span>
-      {offline && <span>{OFFLINE_PINS}</span>}
+      <span>{LOAD_PINS_ERROR}</span>
+      {detail && <span>{detail}</span>}
       <Button type="button" variant="outline" size="sm" onClick={retry}>
         Retry
       </Button>

@@ -23,6 +23,16 @@ export type ToastOptions = {
 
 const LONG = 8000;
 
+// Map logical dedupe ids to their active Sonner toast id. Clicking an action
+// button tells Sonner to dismiss the current toast after a 200ms exit delay;
+// rotating the underlying id on async re-emits prevents that exit timer from
+// removing a freshly re-shown toast, while preventing default on synchronous
+// re-emits keeps the single toast in place.
+const activeToastIds = new Map<string, string>();
+let nextToastSeq = 0;
+let activeActionId: string | null = null;
+let reemittedActionId = false;
+
 export function toast({
   title,
   description,
@@ -32,14 +42,51 @@ export function toast({
   duration,
   onClose,
 }: ToastOptions) {
+  let sonnerId = id;
+  if (id) {
+    if (id === activeActionId) reemittedActionId = true;
+    const existing = activeToastIds.get(id);
+    if (existing) {
+      sonnerId = existing;
+    } else {
+      sonnerId = `${id}:${++nextToastSeq}`;
+      activeToastIds.set(id, sonnerId);
+    }
+  }
+  const handleClose = () => {
+    if (id && sonnerId && activeToastIds.get(id) === sonnerId) {
+      activeToastIds.delete(id);
+    }
+    onClose?.();
+  };
   const danger = tone === "danger";
   const opts = {
-    id,
+    id: sonnerId,
     description,
     duration: duration ?? (danger || action ? LONG : undefined),
-    action: action && { label: action.label, onClick: () => action.onClick() },
-    onDismiss: onClose,
-    onAutoClose: onClose,
+    action: action && {
+      label: action.label,
+      onClick: (event: { preventDefault(): void }) => {
+        const prevActionId = activeActionId;
+        const prevReemitted = reemittedActionId;
+        activeActionId = id ?? null;
+        reemittedActionId = false;
+        try {
+          action.onClick();
+        } finally {
+          const kept = Boolean(id && reemittedActionId);
+          activeActionId = prevActionId;
+          reemittedActionId = prevReemitted;
+          if (kept) {
+            event.preventDefault();
+          } else if (id && sonnerId && activeToastIds.get(id) === sonnerId) {
+            activeToastIds.delete(id);
+          }
+        }
+      },
+    },
+    onDismiss: handleClose,
+    onAutoClose: handleClose,
   };
   if (danger) return sonner.error(<span role="alert">{title}</span>, opts);
   if (tone === "success") return sonner.success(title, opts);
@@ -49,7 +96,11 @@ export function toast({
 }
 
 /** Close the toast with this id, if it is showing. */
-export const dismissToast = (id: string) => void sonner.dismiss(id);
+export const dismissToast = (id: string) => {
+  const target = activeToastIds.get(id) ?? id;
+  activeToastIds.delete(id);
+  void sonner.dismiss(target);
+};
 
 /** The app's one Toaster. The close button is named "Dismiss", with a 24px
     hit area and the 2px focus ring. */
