@@ -30,7 +30,12 @@ import { desktopRelease, REPO_URL } from "@oa/shared";
 import { parseLiveAgentsRoster } from "../live-agents.ts";
 import { SWIPE_HARDWARE_GATE_MS } from "../preload/swipe-nav.ts";
 import { SignInError } from "../sign-in.ts";
-import { SIGNUP_ORIGIN } from "../signup-origin.ts";
+import {
+  type DesktopSignupTarget,
+  getDesktopSignupTarget,
+  isAllowedSignupExternalUrl,
+  isAnySignupOrigin,
+} from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
 import { buildInPageArtifactJumpScript } from "./artifact-tab-match.ts";
@@ -446,6 +451,8 @@ export interface BootElectronDesktopOptions {
   readonly macSystemVersion?: string;
   readonly createBusSupervisorFn?: typeof createBusSupervisor;
   readonly createWorkspaceBusFn?: typeof createWorkspaceBus;
+  /** Optional process environment override for testing `OA_DESKTOP_ENV`. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 function initialWindowBounds(area?: Rect) {
@@ -620,30 +627,14 @@ export function createFileInstanceConfigStore(
   };
 }
 
-function isAllowedChromeExternalUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.hostname === "signup.open-artifacts.app" &&
-      parsed.port === "" &&
-      (parsed.pathname === "" || parsed.pathname === "/") &&
-      parsed.search === "" &&
-      parsed.hash === "" &&
-      parsed.username === "" &&
-      parsed.password === ""
-    );
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Attaches fail-closed navigation, redirect, popup, and OS permission guards onto
  * the privileged `app://desktop` chrome BrowserWindow.
  *
- * Always denies in-app popups; only the exact `https://signup.open-artifacts.app`
- * link is handed off to the OS browser via `openExternal`.
+ * Always denies in-app popups; only the exact allowlisted signup origin for the
+ * active environment (`https://signup.open-artifacts.app` in production, or
+ * `https://signup.open-artifacts-staging.app` when `OA_DESKTOP_ENV=staging`)
+ * is handed off to the OS browser via `openExternal`.
  */
 type CreateSettingsWindow = (
   options: ConstructorParameters<ElectronModuleLike["WebContentsView"]>[0],
@@ -654,8 +645,10 @@ export function setupChromeWindowGuards(
   opts: {
     openExternal?: (url: string) => void;
     createSettingsWindow?: CreateSettingsWindow;
+    signupTarget?: DesktopSignupTarget;
   } = {},
 ): void {
+  const signupTarget = opts.signupTarget ?? getDesktopSignupTarget();
   const guardNav = (e: unknown, rawUrl: unknown) => {
     const decision = decideNavigation({
       sourceZone: "chrome",
@@ -678,8 +671,8 @@ export function setupChromeWindowGuards(
       webContents.mainFrame?.url === `${APP_SCHEME}//${CHROME_ORIGIN_HOST}/`
     )
       return { action: "allow", createWindow: opts.createSettingsWindow };
-    if (isAllowedChromeExternalUrl(details.url)) {
-      opts.openExternal?.(SIGNUP_ORIGIN);
+    if (isAllowedSignupExternalUrl(details.url, signupTarget)) {
+      opts.openExternal?.(signupTarget.signupOrigin);
     }
     return { action: "deny" };
   });
@@ -742,6 +735,9 @@ export async function bootElectronDesktop(
 
   const platform = opts.platform ?? process.platform;
   const isPackaged = app.isPackaged === true;
+  // Strictly allowlisted two-environment switch (`production` default, or
+  // explicit `OA_DESKTOP_ENV=staging` opt-in for QA on packaged builds).
+  const signupTarget = getDesktopSignupTarget(opts.env);
   // Packaged builds hard-enforce HTTPS-only and ignore all dev/E2E env overrides.
   const allowDevHttp =
     !isPackaged && process.env.OA_DESKTOP_ALLOW_DEV_HTTP === "1";
@@ -1025,6 +1021,7 @@ export async function bootElectronDesktop(
     openExternal: (url) => {
       void shell.openExternal(url);
     },
+    signupTarget,
   });
 
   if (macLights) {
@@ -1673,6 +1670,7 @@ export async function bootElectronDesktop(
   }
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
+    signupTarget,
     onSyncStatus: (status) => logDesktop(busHome, `sync ${status}`),
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
     homeDir,
@@ -2379,8 +2377,8 @@ export async function bootElectronDesktop(
         await previous.cancel().catch(() => {});
       }
       if (runSeq !== signInRunSeq) throw new SignInError("cancelled");
-      if (origin === SIGNUP_ORIGIN) {
-        const signup = startSignupHandoff();
+      if (origin === signupTarget.signupOrigin) {
+        const signup = startSignupHandoff({ target: signupTarget });
         const activeSession = {
           origin,
           reopenUrl: signup.url as string | null,
@@ -2411,6 +2409,9 @@ export async function bootElectronDesktop(
           }
           await signup.cancel();
         }
+      }
+      if (isAnySignupOrigin(origin)) {
+        throw new SignInError("error");
       }
       const session = await startLoopbackSession({
         instanceOrigin: origin,

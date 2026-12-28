@@ -19,7 +19,7 @@ import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { signInFailure, signInFailureOrigin } from "../sign-in.ts";
-import { SIGNUP_ORIGIN } from "../signup-origin.ts";
+import { parseKnownSignupOrigin, SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
   type ConnectorGrantOption,
@@ -167,6 +167,7 @@ function parseAuthStatus(raw: unknown): {
   instanceOrigin?: string;
   issue?: DesktopAuthIssue;
   loadError?: DesktopLoadError;
+  signupOrigin?: string;
 } {
   if (!raw || typeof raw !== "object") {
     return { signedIn: false };
@@ -182,6 +183,7 @@ function parseAuthStatus(raw: unknown): {
     // The main process sends it only while the workspace is unreachable.
     loadError:
       issue === "unreachable" ? parseLoadError(obj.loadError) : undefined,
+    signupOrigin: parseKnownSignupOrigin(obj.signupOrigin),
   };
 }
 
@@ -710,6 +712,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     setQuickCapturePreview(null);
   }, []);
   const [signInMode, setSignInMode] = useState<SignInMode>("input");
+  const [signupOrigin, setSignupOrigin] = useState<string>(SIGNUP_ORIGIN);
   const [workspaceOrigin, setWorkspaceOrigin] = useState("");
   const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
   const [signInWaitingOrigin, setSignInWaitingOrigin] = useState<string | null>(
@@ -848,6 +851,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       if (!bridge) return;
       try {
         const auth = parseAuthStatus(await bridge.auth.status());
+        setSignupOrigin(auth.signupOrigin ?? SIGNUP_ORIGIN);
 
         if (auth.instanceOrigin) {
           setWorkspaceOrigin(auth.instanceOrigin);
@@ -1275,7 +1279,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                 hasEditedWorkspaceInputRef.current = true;
                 setSignInWorkspaceInput(formatted);
               }
-              if (origin === SIGNUP_ORIGIN && failure === "error") {
+              if (origin === signupOrigin && failure === "error") {
                 setSignInServerError(
                   "Your workspace was created, but we couldn’t finish signing in. Try again to connect.",
                 );
@@ -1313,7 +1317,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             signInAttemptRef.current = null;
         });
     },
-    [bridge, refreshState],
+    [bridge, refreshState, signupOrigin],
   );
 
   const handleReopenBrowser = (origin: string) => {
@@ -2444,6 +2448,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         ) : null
       }
       signInMode={signInMode}
+      signupOrigin={signupOrigin}
       signInWorkspaceInput={signInWorkspaceInput}
       signInWaitingOrigin={signInWaitingOrigin}
       signInServerError={signInServerError}

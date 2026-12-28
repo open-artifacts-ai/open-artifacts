@@ -94,6 +94,7 @@ export interface DesktopIpcHandlers {
     isSignedIn(): Promise<boolean> | boolean;
     getInstanceOrigin(): string | null;
     getSavedInstanceOrigin?(): string | null;
+    getSignupOrigin?(): string | undefined;
     onSignOut?(): Promise<void> | void;
   };
   readonly connectors: {
@@ -331,12 +332,14 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       case "auth:status": {
         const signedIn = await opts.auth.isSignedIn();
         const issue = opts.auth.getIssue?.();
+        const signupOrigin = opts.auth.getSignupOrigin?.();
         return {
           signedIn: signedIn && !issue,
           ...(issue ? { issue } : {}),
           ...(issue === "unreachable"
             ? { loadError: opts.auth.getLoadError?.() }
             : {}),
+          ...(signupOrigin ? { signupOrigin } : {}),
           instanceOrigin: signedIn
             ? opts.auth.getInstanceOrigin()
             : (opts.auth.getSavedInstanceOrigin?.() ?? null),

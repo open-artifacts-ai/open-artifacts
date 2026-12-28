@@ -110,3 +110,18 @@ export {
   type IpcRendererLike,
   type QuitDecisionAction,
 } from "./preload/chrome-bridge.ts";
+export {
+  buildProvisionedInstanceOrigin,
+  type DesktopSignupEnv,
+  type DesktopSignupTarget,
+  getDesktopSignupTarget,
+  isAllowedSignupExternalUrl,
+  isSignupOrigin,
+  isTrustedProvisionedInstanceOrigin,
+  PROD_HOSTED_DOMAIN,
+  PROD_SIGNUP_ORIGIN,
+  resolveDesktopSignupEnv,
+  SIGNUP_ORIGIN,
+  STAGING_HOSTED_DOMAIN,
+  STAGING_SIGNUP_ORIGIN,
+} from "./signup-origin.ts";
