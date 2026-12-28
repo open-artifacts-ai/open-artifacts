@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.689.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.688.0...v0.689.0) (2026-12-28)
+
+
+### Features
+
+* **desktop,qa:** Tart macOS staging QA runner, Desktop staging signup override, and staging workspace reset ([#6065](https://github.com/open-artifacts-ai/open-artifacts/issues/6065)) ([#6068](https://github.com/open-artifacts-ai/open-artifacts/issues/6068)) ([c867740](https://github.com/open-artifacts-ai/open-artifacts/commit/c867740b7b5e591b8d5f60ee26373a32d47f7580))
+
 ## [0.688.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.687.0...v0.688.0) (2026-12-28)
 
 

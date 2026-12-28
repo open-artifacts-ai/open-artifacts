@@ -74,11 +74,17 @@ import {
 import type { HostedAiStatusUpdate } from "./loop.js";
 import { generateStep } from "./provider.js";
 import {
+  type ApprovedElicitation,
+  buildElicitationInputResponses,
+  canonicalJson,
+  type ElicitationChallenge,
+  type ElicitationResume,
   type Invocation,
   type OAuthTokens,
   type Remote,
   RemoteClient,
   type RemoteTool,
+  sha256Hex,
 } from "./remote.js";
 import {
   INLINE_CHARS,
@@ -170,6 +176,10 @@ function describeBusFailure(name: string, code: string | undefined): string {
   return `@${name} couldn't be reached right now.`;
 }
 
+type PendingElicitation = Omit<ElicitationChallenge, "options"> & {
+  argsHash: string;
+};
+
 type Pending = Thread & {
   call: Invocation;
   revision: string;
@@ -177,6 +187,8 @@ type Pending = Thread & {
   // A proposal is spent as soon as it leaves "proposal", even on transport
   // failure. Original arguments and status stay in the personal object.
   once?: { host: string; state: ConnectorReview["state"]; started?: number };
+  /** Server-driven MCP form elicitation challenge bound to this exact invocation (#6066). */
+  elicitation?: PendingElicitation;
 };
 
 function safePreview(args: Record<string, unknown>) {
@@ -1756,6 +1768,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       undefined,
       scratch,
       request.allowBrokerRefresh === true,
+      request.thread,
+      request.revision !== undefined,
     );
   }
   // One lookup per comments page. Only the user's personal object holds
@@ -1771,7 +1785,15 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       if (!row?.once || row.expires + 86400000 <= Date.now()) continue;
       const c = this.#kv.get<Stored>(key(connectorId));
       if (!c) continue;
-      const input = safePreview(row.call.args);
+      const input = safePreview(
+        row.elicitation
+          ? {
+              confirmationQuestion: row.elicitation.questionTitle,
+              confirmationPrompt: row.elicitation.message,
+              arguments: row.call.args,
+            }
+          : row.call.args,
+      );
       if (!input) continue;
       let state = row.once.state;
       if (state === "proposal") {
@@ -1803,6 +1825,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
 
   async decideOrRefresh(d: Decision): Promise<{
     notice: string;
+    approval?: Approval;
     brokerRefresh?: {
       connectorId: string;
       presetId: StaticOAuthConnectorPreset;
@@ -1816,6 +1839,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     allowBrokerRefresh: boolean,
   ): Promise<{
     notice: string;
+    approval?: Approval;
     brokerRefresh?: {
       connectorId: string;
       presetId: StaticOAuthConnectorPreset;
@@ -1828,6 +1852,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       (pending.once &&
         (pending.once.state !== "proposal" ||
           d.optionId === "approve_and_allow")) ||
+      (pending.elicitation && d.optionId === "approve_and_allow") ||
       pending.artifactId !== d.artifactId ||
       pending.threadId !== d.threadId ||
       !d.yes
@@ -1835,35 +1860,70 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       return { notice: "Approval unavailable." };
     if (!["approve_once", "approve_and_allow", "cancel"].includes(d.optionId))
       return { notice: "Approval unavailable." };
-    // Consume before external I/O. A retry must never repeat an external write.
-    const record = (state: ConnectorReview["state"], text: string) => {
+    // Consume before external I/O. A retry must never repeat an external write,
+    // and a cancel/decline is terminal (a later accept can never overwrite it).
+    const record = (
+      state: ConnectorReview["state"],
+      text: string,
+      approval?: Approval,
+    ) => {
       // Never recreate an erased connector's receipt after remote I/O.
       if (pending.once && this.#kv.get(k)) {
         pending.once.state = state;
         this.#kv.put(k, pending);
       }
-      return { notice: text };
+      return { notice: text, ...(approval ? { approval } : {}) };
     };
     if (!pending.once) this.#kv.delete(k);
     if (d.optionId === "cancel") return record("cancelled", "Write cancelled.");
     const c = this.#kv.get<Stored>(key(d.connectorId));
+    const isWriteCall = pending.call.access === "write";
     if (
       !c ||
       pending.expires <= Date.now() ||
       pending.revision !== c.revision ||
       !attached(c) ||
       c.status !== "connected" ||
-      c.authType === "none" ||
-      c.writePolicy === "read_only" ||
+      (isWriteCall &&
+        (c.authType === "none" || c.writePolicy === "read_only")) ||
       !c.tools.some(
         (t) =>
-          t.name === pending.call.tool && t.access === "write" && enabled(c, t),
+          t.name === pending.call.tool &&
+          t.access === pending.call.access &&
+          enabled(c, t),
       )
     )
       return record(
         pending.expires <= Date.now() ? "expired" : "changed",
         "Approval expired. Request the write again.",
       );
+    let elicitationResume: ElicitationResume | undefined;
+    let approvedPrompt: ApprovedElicitation | undefined;
+    if (pending.elicitation) {
+      const currentArgsHash = await sha256Hex(canonicalJson(pending.call.args));
+      if (currentArgsHash !== pending.elicitation.argsHash) {
+        return record("changed", "Approval expired. Request the write again.");
+      }
+      if (
+        pending.elicitation.kind !== "approval_choice" ||
+        pending.elicitation.decisionFieldKey !== "approval_choice" ||
+        pending.elicitation.allowChoice !== "ALLOW_ONCE" ||
+        !pending.elicitation.allowedChoices.includes("ALLOW_ONCE")
+      ) {
+        return record("failed", "Approval unavailable.");
+      }
+      elicitationResume = {
+        requestState: pending.elicitation.requestState,
+        inputResponses: buildElicitationInputResponses(
+          pending.elicitation,
+          "ALLOW_ONCE",
+        ),
+      };
+      approvedPrompt = {
+        promptHash: pending.elicitation.promptHash,
+        selectedChoice: "ALLOW_ONCE",
+      };
+    }
     if (d.brokerRefreshFailed) {
       await this.#exclusive(c.id, async () => {
         const current = this.#load(c.id);
@@ -1887,10 +1947,17 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           dispatched = true;
         },
         expires: pending.expires,
-        allowFuture: d.optionId === "approve_and_allow",
+        allowFuture:
+          d.optionId === "approve_and_allow" &&
+          isWriteCall &&
+          !pending.elicitation,
+        elicitationResume,
+        approvedPrompt,
       },
       undefined,
       allowBrokerRefresh,
+      { artifactId: pending.artifactId, threadId: pending.threadId },
+      Boolean(pending.once),
     );
     if (!dispatched && result.brokerRefresh) {
       // Restore untouched proposal so the Worker can refresh the broker token
@@ -1904,6 +1971,15 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         notice: result.error ?? "Reconnect this account.",
         brokerRefresh: result.brokerRefresh,
       };
+    }
+    if (result.approval) {
+      // Keep the consumed parent one-use proposal permanently spent so it can
+      // never be replayed; the new follow-up card owns the server confirmation.
+      return record(
+        "changed",
+        "Confirm the connector's approval prompt to continue.",
+        result.approval,
+      );
     }
     // A lost response cannot establish whether a connector completed its write.
     return record(
@@ -1924,9 +2000,13 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       expires: number;
       allowFuture: boolean;
       beforeCall: () => void;
+      elicitationResume?: ElicitationResume;
+      approvedPrompt?: ApprovedElicitation;
     },
     scratch?: ScratchOwner,
     allowBrokerRefresh = false,
+    thread?: Thread,
+    once = false,
   ): Promise<ToolReply> {
     try {
       return await this.#exclusive(c.id, async () => {
@@ -1949,18 +2029,105 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           return { error: "Connector changed. Search again." };
         let dispatched = false;
         try {
-          const { output } = await this.#remote.request(current, call, {
-            tool,
-            expires: approval?.expires,
-            beforeCall: () => {
-              dispatched = true;
-              approval?.beforeCall();
-              if (!approval?.allowFuture) return;
-              current.writePolicy = "allow_writes";
-              current.revision = newId();
-              this.#save(current);
+          const { output, elicitation } = await this.#remote.request(
+            current,
+            call,
+            {
+              tool,
+              approvedPrompt: approval?.approvedPrompt,
+              elicitationResume: approval?.elicitationResume,
+              expires: approval?.expires,
+              beforeCall: () => {
+                dispatched = true;
+                approval?.beforeCall();
+                if (!approval?.allowFuture) return;
+                current.writePolicy = "allow_writes";
+                current.revision = newId();
+                this.#save(current);
+              },
             },
-          });
+          );
+          if (elicitation) {
+            if (!thread) {
+              return { error: "Request this action in a page thread." };
+            }
+            if (
+              once &&
+              !safePreview({
+                confirmationQuestion: elicitation.questionTitle,
+                confirmationPrompt: elicitation.message,
+                arguments: call.args,
+              })
+            ) {
+              return {
+                error: "Cannot safely show this entire request for review.",
+              };
+            }
+            const argsHash = await sha256Hex(canonicalJson(call.args));
+            const approvalId = newId();
+            const pending: Pending = {
+              ...thread,
+              revision: current.revision,
+              call,
+              expires: Date.now() + 15 * 60_000,
+              ...(once
+                ? {
+                    once: {
+                      host: connectorUrl(current.serverUrl).host,
+                      state: "proposal" as const,
+                    },
+                  }
+                : {}),
+              elicitation: {
+                requestKey: elicitation.requestKey,
+                requestState: elicitation.requestState,
+                promptHash: elicitation.promptHash,
+                message: elicitation.message,
+                questionTitle: elicitation.questionTitle,
+                decisionFieldKey: elicitation.decisionFieldKey,
+                kind: elicitation.kind,
+                allowChoice: elicitation.allowChoice,
+                allowLabel: elicitation.allowLabel,
+                denyChoice: elicitation.denyChoice,
+                denyLabel: elicitation.denyLabel,
+                allowedChoices: elicitation.allowedChoices,
+                argsHash,
+              },
+            };
+            const prefix = `pending:${current.id}:`;
+            for (const [pk, pv] of this.#kv.list<Pending>({ prefix }))
+              if (pv.expires + (pv.once ? 86400000 : 0) < Date.now())
+                this.#kv.delete(pk);
+            this.#kv.put(prefix + approvalId, pending);
+            return {
+              approval: {
+                kind: "connector_write",
+                approvalId,
+                connectorId: current.id,
+                connectorName: current.name,
+                accountLabel: current.accountLabel,
+                toolName: call.tool,
+                callCount: 1,
+                ...(once ? { once: true as const } : {}),
+                argsSummary: once ? {} : argsSummary(call.args),
+                ...(once
+                  ? {}
+                  : {
+                      items: [elicitation.questionTitle, elicitation.message],
+                    }),
+                confirmation: {
+                  question: elicitation.questionTitle,
+                  message: elicitation.message,
+                  allowLabel: elicitation.allowLabel,
+                  denyLabel: elicitation.denyLabel,
+                },
+                options: {
+                  approveOnce: "approve_once",
+                  cancel: "cancel",
+                },
+              },
+            };
+          }
           if (output?.isError)
             return { error: "The connector could not complete this action." };
           return {
@@ -2019,7 +2186,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           throw e;
         }
       });
-    } catch {
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "forbidden")
+        return { error: e.message };
       return { error: "The connector could not complete this action." };
     }
   }

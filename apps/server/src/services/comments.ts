@@ -5089,7 +5089,9 @@ export async function answerAsk(
     }
   }
   const { comment: c, unchanged, decided } = answerResult;
-  let receipt: { agent: AgentAttr; notice: string } | undefined;
+  let receipt:
+    | { agent: AgentAttr; notice: string; approval?: Approval }
+    | undefined;
   if (
     approval &&
     decided &&
@@ -5111,26 +5113,38 @@ export async function answerAsk(
         optionId,
       };
       const stub = assistant(env, author);
-      const notice = await (async () => {
+      const outcome = await (async (): Promise<{
+        notice: string;
+        approval?: Approval;
+      }> => {
         const first = await stub.decideOrRefresh(decision);
-        if (!first.brokerRefresh) return first.notice;
+        if (!first.brokerRefresh) {
+          return { notice: first.notice, approval: first.approval };
+        }
         const refreshed = await refreshBrokerConnectorTokens(
           env,
           author,
           first.brokerRefresh.connectorId,
           first.brokerRefresh.presetId,
         );
-        return stub.decide({
+        const second = await stub.decideOrRefresh({
           ...decision,
           ...(refreshed ? {} : { brokerRefreshFailed: true }),
         });
-      })().catch(
-        () =>
+        return { notice: second.notice, approval: second.approval };
+      })().catch((): { notice: string; approval?: Approval } => ({
+        notice:
           "Could not confirm the write. Check the connector before retrying.",
-      );
+      }));
       // One-use outcomes are private and read in place. A follow-up comment
       // would disclose the decision to other readers of the thread.
-      if (!approval.once) receipt = { agent, notice };
+      if (!approval.once || outcome.approval) {
+        receipt = {
+          agent,
+          notice: outcome.notice,
+          ...(outcome.approval ? { approval: outcome.approval } : {}),
+        };
+      }
     }
   }
   // #2458: a risky decision (a passkey ask, or any option names an action, so
@@ -5172,16 +5186,58 @@ export async function answerAsk(
   const followup = receipt?.notice ?? ownWords;
   if (followup !== undefined && !unchanged)
     try {
+      const nextApproval = receipt?.approval;
+      const confirmation = nextApproval?.confirmation;
+      const replyBody = nextApproval
+        ? nextApproval.once
+          ? "Private request"
+          : (confirmation?.message ?? followup)
+        : followup;
+      const askPayload = nextApproval
+        ? {
+            ask: {
+              question:
+                confirmation?.question ??
+                (nextApproval.once
+                  ? "Allow one connector write?"
+                  : "Confirm this connector action?"),
+              to: [{ key: "me" as const }],
+              options: [
+                {
+                  id: nextApproval.options.approveOnce,
+                  label: confirmation?.allowLabel ?? "Approve once",
+                },
+                ...(!nextApproval.once &&
+                !confirmation &&
+                nextApproval.options.approveAndAllow
+                  ? [
+                      {
+                        id: nextApproval.options.approveAndAllow,
+                        label: "Approve and allow future writes",
+                      },
+                    ]
+                  : []),
+                {
+                  id: nextApproval.options.cancel,
+                  label: confirmation?.denyLabel ?? "Cancel",
+                },
+              ],
+            },
+          }
+        : {};
       await addReply(
         env,
         artifactId,
         threadId,
         receipt ? { kind: "user", id: author, agent: receipt.agent } : who,
         receipt ? { ...viewer, agent: receipt.agent } : viewer,
-        followup,
-        {},
+        replyBody,
+        askPayload,
         {
           moderator: viewer.moderator === true,
+          ...(nextApproval
+            ? { irreversible: true, connectorApproval: nextApproval }
+            : {}),
           ...(receipt ? { after } : decided ? { ownWordsMirror: true } : {}),
         },
       );

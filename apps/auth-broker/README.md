@@ -30,14 +30,14 @@ Failures are generic (`unauthorized`, `exchange_failed`, `rate_limited`,
 `unavailable`, `server_error`). Logs contain route and outcome only: never a
 code, verifier, token, email, nonce, state or key.
 
-## Connector OAuth relay routes (GitHub and Slack MCP, #5474)
+## Connector OAuth relay routes (GitHub, Slack, and Google Workspace MCP, #5474, #6066)
 
-GitHub (`https://api.githubcopilot.com/mcp/`) and Slack (`https://mcp.slack.com/mcp`) do not support OAuth 2.1 Dynamic Client Registration (DCR). The auth broker relays OAuth flows for both presets using fixed callback URIs and the same stateless HMAC state + Ed25519 assertion pattern as `/google/*`. Each preset uses its own HMAC state domain (`oa-connector-github-v1`, `oa-connector-slack-v1`) and path-bound Ed25519 transcript, so states and signatures cannot be replayed across presets or with `/google/*`.
+GitHub (`https://api.githubcopilot.com/mcp/`), Slack (`https://mcp.slack.com/mcp`), Google Drive (`https://drivemcp.googleapis.com/mcp/v1`), Gmail (`https://gmailmcp.googleapis.com/mcp/v1`), and Google Calendar (`https://calendarmcp.googleapis.com/mcp/v1`) do not support OAuth 2.1 Dynamic Client Registration (DCR). The auth broker relays OAuth flows for all five presets using fixed callback URIs and the same stateless HMAC state + Ed25519 assertion pattern as `/google/*`. Each preset uses its own HMAC state domain (`oa-connector-github-v1`, `oa-connector-slack-v1`, `oa-connector-google-drive-v1`, `oa-connector-gmail-v1`, `oa-connector-google-calendar-v1`) and path-bound Ed25519 transcript, so states and signatures cannot be replayed across presets or with `/google/*`.
 
-For `<preset>` in `github`, `slack`:
+For `<preset>` in `github`, `slack`, `google-drive`, `gmail`, `google-calendar`:
 
 - `GET /connectors/<preset>/authorize?install&state&nonce&code_challenge`
-  Checks `BROKER_ORIGIN` and that the preset's client id and secret are bound (returns `503 not_configured` otherwise), charges per-IP and per-install rate limits, looks up `install` in `BROKER_REGISTRY`, and redirects to the preset's OAuth authorize URL with `redirect_uri=${BROKER_ORIGIN}/connectors/<preset>/callback` and the client's S256 PKCE challenge.
+  Checks `BROKER_ORIGIN` and that the preset's client id and secret are bound (redirects to the install callback with `error=not_configured` otherwise), charges per-IP and per-install rate limits, looks up `install` in `BROKER_REGISTRY`, and redirects to the preset's OAuth authorize URL with `redirect_uri=${BROKER_ORIGIN}/connectors/<preset>/callback`, the client's S256 PKCE challenge, and any provider-required extra authorize parameters (Google Workspace presets add `access_type=offline`, `prompt=consent`, `include_granted_scopes=true`).
 - `GET /connectors/<preset>/callback?code&state`
   Verifies the domain-separated broker state and redirects only to `<entry.origin>/api/v1/ai/connectors/oauth/callback` with `state`, plus `code` and `bstate` (or sanitized `error`, never forwarding a code on expired state).
 - `POST /connectors/<preset>/redeem` (headers `X-OA-Kid`, `X-OA-Sig`)
@@ -62,6 +62,8 @@ For `<preset>` in `github`, `slack`:
 | `GITHUB_MCP_CLIENT_SECRET` | secret (optional) | Never leaves the broker |
 | `SLACK_MCP_CLIENT_ID` | var (optional) | Prod/staging Slack App client ID for MCP connector relay (#5474) |
 | `SLACK_MCP_CLIENT_SECRET` | secret (optional) | Never leaves the broker |
+| `GOOGLE_MCP_CLIENT_ID` | var (optional) | Shared prod/staging Google OAuth client ID for Google Drive, Gmail, and Google Calendar MCP connector relay (#6066) |
+| `GOOGLE_MCP_CLIENT_SECRET` | secret (optional) | Never leaves the broker |
 
 Official hosted OAuth app registration values:
 
@@ -69,6 +71,16 @@ Official hosted OAuth app registration values:
 - Staging GitHub OAuth App: Homepage `https://open-artifacts.com`, Callback URL `https://auth.open-artifacts-staging.app/connectors/github/callback`
 - Prod Slack App: Redirect URL `https://auth.open-artifacts.app/connectors/slack/callback`
 - Staging Slack App: Redirect URL `https://auth.open-artifacts-staging.app/connectors/slack/callback`
+- Prod Google Cloud OAuth Client (enable `drivemcp.googleapis.com`, `gmailmcp.googleapis.com`, and `calendarmcp.googleapis.com` via `gcloud services enable`, and enable **"Use this client for an AI-powered agent"** on the OAuth client in Google Cloud Console; Drive uses `drive.readonly` + `drive.file`, Gmail uses `gmail.modify` + `gmail.compose`, Calendar uses `calendar.calendarlist.readonly` + `calendar.events`):
+  - Redirect URIs:
+    - `https://auth.open-artifacts.app/connectors/google-drive/callback`
+    - `https://auth.open-artifacts.app/connectors/gmail/callback`
+    - `https://auth.open-artifacts.app/connectors/google-calendar/callback`
+- Staging Google Cloud OAuth Client (same APIs, scopes, and **"Use this client for an AI-powered agent"** setting):
+  - Redirect URIs:
+    - `https://auth.open-artifacts-staging.app/connectors/google-drive/callback`
+    - `https://auth.open-artifacts-staging.app/connectors/gmail/callback`
+    - `https://auth.open-artifacts-staging.app/connectors/google-calendar/callback`
 
 Config is per env (`wrangler.jsonc` has `env.staging` and `env.prod`, no
 top-level name or `main`): deploy with `--env staging|prod` only, never with a

@@ -34,6 +34,8 @@ export type TenantConfig = {
     | "GITHUB_MCP_CLIENT_SECRET"
     | "SLACK_MCP_CLIENT_ID"
     | "SLACK_MCP_CLIENT_SECRET"
+    | "GOOGLE_MCP_CLIENT_ID"
+    | "GOOGLE_MCP_CLIENT_SECRET"
     | (typeof apnsBindings)[number]
   >;
 };
@@ -134,6 +136,8 @@ export function withTenantEnv(
     GITHUB_MCP_CLIENT_SECRET: undefined,
     SLACK_MCP_CLIENT_ID: undefined,
     SLACK_MCP_CLIENT_SECRET: undefined,
+    GOOGLE_MCP_CLIENT_ID: undefined,
+    GOOGLE_MCP_CLIENT_SECRET: undefined,
     ASSETS: base.ASSETS,
     AI: base.AI,
     ...((vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID)

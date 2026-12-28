@@ -1,4 +1,8 @@
-import { type AuthOptions, auth } from "@modelcontextprotocol/client";
+import {
+  type AuthOptions,
+  auth,
+  isInputRequiredResult,
+} from "@modelcontextprotocol/client";
 import {
   brokerConnectorRefreshRequest,
   CONNECTOR_OAUTH_SPECS,
@@ -6,13 +10,18 @@ import {
   isStaticOAuthConnectorPreset,
   pkceChallenge,
   type StaticOAuthConnectorPreset,
+  safeExtraAuthorizeParams,
 } from "@oa/auth-core";
 import {
   type ConnectorTestInput,
   type ConnectorToolSummary,
   R,
 } from "@oa/shared";
-import type { MCPClientManager } from "agents/mcp/client";
+import type {
+  ElicitRequest,
+  ElicitResult,
+  MCPClientManager,
+} from "agents/mcp/client";
 import { DurableObjectOAuthClientProvider } from "agents/mcp/do-oauth-client-provider";
 import { CompactEncrypt, compactDecrypt, jwtVerify, SignJWT } from "jose";
 import { brokerFetch, brokerTransportKind } from "../auth/broker-transport.js";
@@ -253,6 +262,498 @@ export type Invocation = {
   args: Record<string, unknown>;
   access: "read" | "write";
 };
+
+export type ElicitationOption = {
+  value: string;
+  label: string;
+};
+
+export type ElicitationChallenge = {
+  requestKey: string;
+  requestState?: string;
+  promptHash: string;
+  message: string;
+  questionTitle: string;
+  decisionFieldKey: "approval_choice";
+  kind: "approval_choice";
+  allowChoice: "ALLOW_ONCE";
+  allowLabel: string;
+  denyChoice?: string;
+  denyLabel: string;
+  allowedChoices: string[];
+  options: ElicitationOption[];
+};
+
+export type ElicitationResume = {
+  requestState?: string;
+  inputResponses: Record<string, ElicitResult>;
+};
+
+export type ApprovedElicitation = {
+  /** SHA-256 hash of the exact server elicitation prompt the user explicitly approved. */
+  promptHash: string;
+  /** Validated one-time enum value chosen by the user for approval_choice prompts ("ALLOW_ONCE"). */
+  selectedChoice?: "ALLOW_ONCE";
+};
+
+export type FormElicitationDecision =
+  | "accept"
+  | "decline"
+  | "cancel"
+  | ElicitResult;
+
+export type FormElicitationContext = {
+  /** Explicit user approval bound to a SPECIFIC previously-seen server prompt hash. */
+  approvedPrompt?: ApprovedElicitation;
+  /** Approval expiry timestamp (ms). */
+  expires?: number;
+  /** Optional per-call policy callback (bounded by timeout + AbortSignal). */
+  onElicitation?: (
+    request: ElicitRequest,
+    signal?: AbortSignal,
+  ) => FormElicitationDecision | Promise<FormElicitationDecision>;
+  /** Max ms to wait for onElicitation (default 10_000, bounded by expires). */
+  policyTimeoutMs?: number;
+};
+
+export const MAX_ELICITATION_MESSAGE_CHARS = 1200;
+export const MAX_ELICITATION_TITLE_CHARS = 240;
+export const MAX_ELICITATION_LABEL_CHARS = 80;
+const BIDI_CONTROL_RE = /[\u202a-\u202e\u2066-\u2069]/u;
+const SAFE_CONFIRMATION_FIELD_RE =
+  /^(confirm|confirmed|approve|approved|accept|accepted|proceed|continue|allow|consent|ok|yes)$/i;
+const SAFE_APPROVAL_ENUM_VALUE_RE = /^[A-Z0-9_]{1,64}$/;
+const DEFAULT_ELICITATION_POLICY_TIMEOUT_MS = 10_000;
+
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
+    .join(",")}}`;
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(text));
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/** Deterministic SHA-256 binding over an elicitation prompt's exact message and schema. */
+export async function hashElicitationPrompt(
+  request: Pick<ElicitRequest, "method" | "params">,
+): Promise<string> {
+  const params = request.params as Record<string, unknown>;
+  return sha256Hex(
+    canonicalJson({
+      method: request.method,
+      mode: params.mode ?? "form",
+      message: params.message ?? "",
+      requestedSchema: params.requestedSchema ?? null,
+    }),
+  );
+}
+
+type ParsedFormSchema =
+  | {
+      kind: "approval_choice";
+      decisionFieldKey: "approval_choice";
+      questionTitle: string;
+      allowChoice: "ALLOW_ONCE";
+      allowLabel: string;
+      denyChoice?: string;
+      denyLabel: string;
+      allowedChoices: string[];
+      options: ElicitationOption[];
+    }
+  | {
+      kind: "boolean_confirm";
+      questionTitle: string;
+      content: Record<string, boolean>;
+    };
+
+function parseDisplayText(
+  raw: unknown,
+  maxChars: number,
+  fallback: string,
+): string | null {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length > maxChars || BIDI_CONTROL_RE.test(trimmed)) return null;
+  return trimmed || fallback;
+}
+
+function parseSafeApprovalSchema(
+  params: ElicitRequest["params"],
+): ParsedFormSchema | null {
+  if ("mode" in params && params.mode === "url") return null;
+  if (!("requestedSchema" in params)) return null;
+  const schema = params.requestedSchema as
+    | {
+        type?: unknown;
+        properties?: Record<string, Record<string, unknown>>;
+      }
+    | undefined;
+  if (
+    schema?.type !== "object" ||
+    !schema.properties ||
+    typeof schema.properties !== "object" ||
+    Array.isArray(schema.properties)
+  ) {
+    return null;
+  }
+  const entries = Object.entries(schema.properties);
+  if (entries.length === 0) {
+    return {
+      kind: "boolean_confirm",
+      questionTitle: "Confirm this action?",
+      content: {},
+    };
+  }
+  if (entries.length === 1) {
+    const [fieldKey, fieldDef] = entries[0];
+    if (
+      fieldDef &&
+      typeof fieldDef === "object" &&
+      fieldDef.type === "string"
+    ) {
+      // Strictly require Google's documented `approval_choice` field name.
+      // Never accept arbitrary string enum fields (could carry secrets/params).
+      if (fieldKey !== "approval_choice") return null;
+      let options: ElicitationOption[] = [];
+      if (Array.isArray(fieldDef.enum)) {
+        const enumNames = Array.isArray(fieldDef.enumNames)
+          ? fieldDef.enumNames
+          : [];
+        if (
+          fieldDef.enum.length === 0 ||
+          fieldDef.enum.length > 16 ||
+          !fieldDef.enum.every(
+            (v): v is string =>
+              typeof v === "string" && SAFE_APPROVAL_ENUM_VALUE_RE.test(v),
+          )
+        ) {
+          return null;
+        }
+        options = [];
+        for (let idx = 0; idx < fieldDef.enum.length; idx++) {
+          const value = fieldDef.enum[idx] as string;
+          const label = parseDisplayText(
+            enumNames[idx],
+            MAX_ELICITATION_LABEL_CHARS,
+            value,
+          );
+          if (label === null) return null;
+          options.push({ value, label });
+        }
+      } else if (Array.isArray(fieldDef.oneOf)) {
+        if (fieldDef.oneOf.length === 0 || fieldDef.oneOf.length > 16) {
+          return null;
+        }
+        for (const item of fieldDef.oneOf) {
+          if (
+            !item ||
+            typeof item !== "object" ||
+            typeof (item as { const?: unknown }).const !== "string" ||
+            !SAFE_APPROVAL_ENUM_VALUE_RE.test((item as { const: string }).const)
+          ) {
+            return null;
+          }
+          const opt = item as { const: string; title?: unknown };
+          const label = parseDisplayText(
+            opt.title,
+            MAX_ELICITATION_LABEL_CHARS,
+            opt.const,
+          );
+          if (label === null) return null;
+          options.push({ value: opt.const, label });
+        }
+      } else {
+        // Free-text string field without a bounded approval enum: fail closed.
+        return null;
+      }
+
+      // A one-time user approval must NEVER silently select a persistent grant
+      // (such as ALLOW_TOOL_ALWAYS). Require explicit ALLOW_ONCE in the enum.
+      const allowOnce = options.find((o) => o.value === "ALLOW_ONCE");
+      if (!allowOnce) return null;
+      const denyOption =
+        options.find((o) => o.value === "DENY_ONCE") ??
+        options.find((o) => o.value.startsWith("DENY"));
+      const questionTitle = parseDisplayText(
+        fieldDef.title,
+        MAX_ELICITATION_TITLE_CHARS,
+        "Confirm this action?",
+      );
+      if (questionTitle === null) return null;
+      return {
+        kind: "approval_choice",
+        decisionFieldKey: "approval_choice",
+        questionTitle,
+        allowChoice: "ALLOW_ONCE",
+        allowLabel: allowOnce.label,
+        denyChoice: denyOption?.value,
+        denyLabel: denyOption?.label ?? "Don't allow",
+        allowedChoices: options.map((o) => o.value),
+        options,
+      };
+    }
+  }
+  if (entries.length > 4) return null;
+  const content: Record<string, boolean> = {};
+  for (const [key, def] of entries) {
+    if (!SAFE_CONFIRMATION_FIELD_RE.test(key)) return null;
+    if (!def || typeof def !== "object" || def.type !== "boolean") return null;
+    if ("enum" in def && def.enum !== undefined) return null;
+    content[key] = true;
+  }
+  return {
+    kind: "boolean_confirm",
+    questionTitle: "Confirm this action?",
+    content,
+  };
+}
+
+/**
+ * Validates and extracts a Google Workspace MCP `input_required` approval
+ * challenge (`approval_choice` enum containing `ALLOW_ONCE` + opaque
+ * `requestState`). Returns `null` (fail closed) on URL elicitation,
+ * multi-request payloads, non-`approval_choice` / boolean / free-text / secret
+ * fields, missing `ALLOW_ONCE`, oversized/unrenderable prompts, or malformed
+ * schemas.
+ */
+export async function parseInputRequiredApproval(
+  raw: unknown,
+): Promise<ElicitationChallenge | null> {
+  if (!isInputRequiredResult(raw)) return null;
+  const requests = raw.inputRequests;
+  if (!requests || typeof requests !== "object" || Array.isArray(requests)) {
+    return null;
+  }
+  const entries = Object.entries(requests);
+  if (entries.length !== 1) return null;
+  const [requestKey, entry] = entries[0];
+  if (
+    !requestKey ||
+    !entry ||
+    typeof entry !== "object" ||
+    (entry as { method?: unknown }).method !== "elicitation/create"
+  ) {
+    return null;
+  }
+  const elicitReq = entry as ElicitRequest;
+  const params = elicitReq.params;
+  if (!params || typeof params !== "object") return null;
+  const parsed = parseSafeApprovalSchema(params);
+  // Only accept Google's documented `approval_choice` enum with `ALLOW_ONCE` on
+  // stateless `input_required` flows (fail closed on boolean/empty schemas).
+  if (parsed?.kind !== "approval_choice") return null;
+  const message = parseDisplayText(
+    "message" in params ? params.message : undefined,
+    MAX_ELICITATION_MESSAGE_CHARS,
+    "Confirm this action.",
+  );
+  // Never clip the server's confirmation prompt: promptHash must never cover
+  // text the user cannot see in full.
+  if (message === null) return null;
+  const promptHash = await hashElicitationPrompt(elicitReq);
+  const requestState =
+    typeof raw.requestState === "string" ? raw.requestState : undefined;
+  return {
+    requestKey,
+    requestState,
+    promptHash,
+    message,
+    questionTitle: parsed.questionTitle,
+    decisionFieldKey: parsed.decisionFieldKey,
+    kind: "approval_choice",
+    allowChoice: parsed.allowChoice,
+    allowLabel: parsed.allowLabel,
+    denyChoice: parsed.denyChoice,
+    denyLabel: parsed.denyLabel,
+    allowedChoices: parsed.allowedChoices,
+    options: parsed.options,
+  };
+}
+
+/** Builds the exact `inputResponses` map for retrying a Google Workspace MCP `tools/call`. */
+export function buildElicitationInputResponses(
+  challenge: Pick<
+    ElicitationChallenge,
+    | "requestKey"
+    | "decisionFieldKey"
+    | "kind"
+    | "allowChoice"
+    | "allowedChoices"
+  >,
+  choice?: string,
+): Record<string, ElicitResult> {
+  const selected = choice ?? challenge.allowChoice;
+  if (
+    challenge.kind !== "approval_choice" ||
+    challenge.decisionFieldKey !== "approval_choice" ||
+    selected !== "ALLOW_ONCE" ||
+    !challenge.allowedChoices.includes("ALLOW_ONCE")
+  ) {
+    throw new ApiError("forbidden", "Invalid approval choice.");
+  }
+  return {
+    [challenge.requestKey]: {
+      action: "accept",
+      content: { approval_choice: "ALLOW_ONCE" },
+    },
+  };
+}
+
+async function awaitBoundedPolicy(
+  fn: NonNullable<FormElicitationContext["onElicitation"]>,
+  request: ElicitRequest,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ timedOut: boolean; decision?: FormElicitationDecision }> {
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return { timedOut: true };
+    }
+    signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      Promise.resolve(fn(request, controller.signal)).then((decision) => ({
+        timedOut: false,
+        decision,
+      })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort(new Error("Elicitation policy timed out"));
+          resolve({ timedOut: true });
+        }, timeoutMs);
+      }),
+    ]);
+    return result;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener("abort", onOuterAbort);
+  }
+}
+
+/**
+ * Handles inline MCP `elicitation/create` form requests fail-closed (#6066).
+ * NEVER blanket-approves unseen server prompts: only returns `accept` when
+ * `ctx.approvedPrompt.promptHash` matches THIS exact prompt's hash and the
+ * requested schema is a strictly validated approval choice or confirmation
+ * boolean. Any unseen prompt, URL elicitation, or unexpected/free-text/secret
+ * field fails closed with `decline`; aborted/expired/timed-out/canceled calls
+ * return `cancel`.
+ */
+export async function evaluateFormElicitation(
+  request: ElicitRequest,
+  ctx: FormElicitationContext | undefined,
+  signal?: AbortSignal,
+): Promise<ElicitResult> {
+  if (signal?.aborted) return { action: "cancel" };
+  if (!ctx) return { action: "decline" };
+  if (ctx.expires !== undefined && ctx.expires <= Date.now()) {
+    return { action: "cancel" };
+  }
+  const parsed = parseSafeApprovalSchema(request.params);
+  if (!parsed) return { action: "decline" };
+  const message = parseDisplayText(
+    "message" in request.params ? request.params.message : undefined,
+    MAX_ELICITATION_MESSAGE_CHARS,
+    "Confirm this action.",
+  );
+  if (message === null) return { action: "decline" };
+
+  // Require an explicit user approval bound to THIS exact server prompt hash
+  // BEFORE invoking any async policy callback (unseen prompts fail closed).
+  const promptHash = await hashElicitationPrompt(request);
+  if (!ctx.approvedPrompt || ctx.approvedPrompt.promptHash !== promptHash) {
+    return { action: "decline" };
+  }
+  if (ctx.expires !== undefined && ctx.expires <= Date.now()) {
+    return { action: "cancel" };
+  }
+
+  if (ctx.onElicitation) {
+    const remaining =
+      ctx.expires !== undefined
+        ? ctx.expires - Date.now()
+        : Number.POSITIVE_INFINITY;
+    if (remaining <= 0) return { action: "cancel" };
+    const budgetMs = Math.max(
+      1,
+      Math.min(
+        ctx.policyTimeoutMs ?? DEFAULT_ELICITATION_POLICY_TIMEOUT_MS,
+        remaining,
+      ),
+    );
+    const awaited = await awaitBoundedPolicy(
+      ctx.onElicitation,
+      request,
+      budgetMs,
+      signal,
+    );
+    if (
+      awaited.timedOut ||
+      signal?.aborted ||
+      (ctx.expires !== undefined && ctx.expires <= Date.now())
+    ) {
+      return { action: "cancel" };
+    }
+    const decision = awaited.decision;
+    if (!decision) return { action: "decline" };
+    const action = typeof decision === "string" ? decision : decision.action;
+    if (action === "cancel") return { action: "cancel" };
+    if (action === "decline") return { action: "decline" };
+  }
+
+  if (parsed.kind === "approval_choice") {
+    const chosen = ctx.approvedPrompt.selectedChoice;
+    if (
+      chosen !== "ALLOW_ONCE" ||
+      !parsed.allowedChoices.includes("ALLOW_ONCE")
+    ) {
+      return { action: "decline" };
+    }
+    return {
+      action: "accept",
+      content: { approval_choice: "ALLOW_ONCE" },
+    };
+  }
+  return { action: "accept", content: parsed.content };
+}
+
+type ActiveElicitation = {
+  ctx: FormElicitationContext;
+  outcome?: ElicitResult["action"];
+  terminalRefusal?: "decline" | "cancel";
+};
+
+type ServerInvocation = {
+  ownerToken: string;
+  /** Attached ONLY during actual tools/call execution (never during discovery/validation). */
+  elicitation?: ActiveElicitation;
+};
+
+const elicitationRegistry = new WeakMap<
+  MCPClientManager,
+  Map<string, ServerInvocation>
+>();
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const EXPIRY_SKEW_MS = 60_000;
@@ -513,18 +1014,23 @@ export class RemoteClient {
     }
     const p = this.oauth(c, cfg);
     const { customHeaders } = await this.credentials(c);
-    const directScope =
+    const directSpec =
       cfg?.kind === "direct" && isStaticOAuthConnectorPreset(c.presetId)
-        ? CONNECTOR_OAUTH_SPECS[c.presetId].scopes
+        ? CONNECTOR_OAUTH_SPECS[c.presetId]
         : undefined;
     const result = await auth(p, {
       serverUrl: c.serverUrl,
-      ...(directScope ? { scope: directScope } : {}),
+      ...(directSpec ? { scope: directSpec.scopes } : {}),
       fetchFn: this.fetcher(c, customHeaders ?? {}, () => {}),
     });
     if (result !== "REDIRECT" || !p.authUrl)
       throw new Error("Authorization unavailable");
     const url = connectorUrl(p.authUrl);
+    for (const [k, v] of Object.entries(
+      safeExtraAuthorizeParams(directSpec?.extraAuthorizeParams),
+    )) {
+      url.searchParams.set(k, v);
+    }
     const nonce = url.searchParams.get("state");
     if (
       !nonce ||
@@ -726,10 +1232,66 @@ export class RemoteClient {
     });
   }
 
+  private ensureElicitationHandler(): Map<string, ServerInvocation> {
+    let byServer = elicitationRegistry.get(this.manager);
+    if (!byServer) {
+      byServer = new Map();
+      elicitationRegistry.set(this.manager, byServer);
+      if (typeof this.manager.configureElicitationHandlers === "function") {
+        const registry = byServer;
+        this.manager.configureElicitationHandlers({
+          form: async (request, serverId, signal) => {
+            const slot = registry.get(serverId);
+            const active = slot?.elicitation;
+            if (!slot || !active) return { action: "decline" };
+            if (active.terminalRefusal) {
+              return { action: active.terminalRefusal };
+            }
+            const res = await evaluateFormElicitation(
+              request,
+              active.ctx,
+              signal,
+            );
+            // Recheck ownership and terminalRefusal AFTER awaiting: a
+            // concurrent decline/cancel or invocation teardown must NEVER be
+            // overwritten by an accept.
+            if (
+              registry.get(serverId) !== slot ||
+              slot.elicitation !== active
+            ) {
+              return { action: "cancel" };
+            }
+            if (active.terminalRefusal) {
+              return { action: active.terminalRefusal };
+            }
+            if (res.action === "decline" || res.action === "cancel") {
+              active.terminalRefusal = res.action;
+              active.outcome = res.action;
+              return res;
+            }
+            active.outcome = res.action;
+            return res;
+          },
+        });
+      }
+    }
+    return byServer;
+  }
+
   async request(
     c: Remote,
     call?: Invocation,
-    expected?: { tool: RemoteTool; expires?: number; beforeCall?: () => void },
+    expected?: {
+      tool: RemoteTool;
+      /** Explicit user approval bound to a SPECIFIC previously-seen server prompt hash. */
+      approvedPrompt?: ApprovedElicitation;
+      /** Stateless MRTR resume payload (Google Workspace `requestState` + `inputResponses`). */
+      elicitationResume?: ElicitationResume;
+      expires?: number;
+      beforeCall?: () => void;
+      onElicitation?: FormElicitationContext["onElicitation"];
+      policyTimeoutMs?: number;
+    },
   ) {
     connectorUrl(c.serverUrl);
     const { bearerToken, customHeaders = {} } = await this.credentials(c);
@@ -766,8 +1328,24 @@ export class RemoteClient {
             >
           >
         | undefined;
+      elicitation?: ElicitationChallenge;
     }> => {
       let failure: ApiError | undefined;
+      const byServer = this.ensureElicitationHandler();
+      // Reserve same-ID ownership BEFORE manager.connect (for both discovery
+      // and tools/call) so an overlapping call fails with conflict BEFORE
+      // MCPClientManager.connect or finally cleanup can close an active
+      // connection. Elicitation context is attached ONLY during tools/call.
+      if (byServer.has(c.id)) {
+        throw new ApiError(
+          "conflict",
+          "Another connector request is already in progress.",
+        );
+      }
+      const ownerToken = crypto.randomUUID();
+      const invocation: ServerInvocation = { ownerToken };
+      byServer.set(c.id, invocation);
+      let activeElicitation: ActiveElicitation | undefined;
       // Use the manager's in-memory path. Persist only encrypted credentials and
       // our catalog. Restoring serialized transports would bypass guarded fetch.
       try {
@@ -796,6 +1374,12 @@ export class RemoteClient {
           reconnect: {
             id: c.id,
             oauthClientId: authProvider?.clientId ?? c.clientId,
+          },
+          client: {
+            capabilities: {
+              elicitation: { form: {} },
+            },
+            inputRequired: { autoFulfill: false },
           },
           transport: {
             // Both transports use the guarded fetch, including SSE endpoint posts.
@@ -839,23 +1423,106 @@ export class RemoteClient {
         // expired during either step must never reach tools/call.
         if (expected?.expires !== undefined && expected.expires <= Date.now())
           throw new ApiError("forbidden", "Approval expired.");
+        if (!call) {
+          onBeforeCall();
+          return {
+            tools,
+            serverName: mcp.client.getServerVersion()?.name ?? null,
+            output: undefined,
+          };
+        }
+        // Expose elicitation context ONLY during actual tools/call execution
+        // (never during discovery or tool validation).
+        activeElicitation = {
+          ctx: {
+            approvedPrompt: expected?.approvedPrompt,
+            expires: expected?.expires,
+            onElicitation: expected?.onElicitation,
+            policyTimeoutMs: expected?.policyTimeoutMs,
+          },
+        };
+        invocation.elicitation = activeElicitation;
         onBeforeCall();
-        const output = call
-          ? await mcp.client.callTool(
-              { name: call.tool, arguments: call.args },
-              { timeout: 15000 },
-            )
-          : undefined;
+        const toolParams: Record<string, unknown> = {
+          name: call.tool,
+          arguments: call.args,
+          ...(expected?.elicitationResume
+            ? {
+                ...(expected.elicitationResume.requestState !== undefined
+                  ? { requestState: expected.elicitationResume.requestState }
+                  : {}),
+                inputResponses: expected.elicitationResume.inputResponses,
+              }
+            : {}),
+        };
+        const clientWithRequest = mcp.client as unknown as {
+          request?: (
+            req: { method: "tools/call"; params: Record<string, unknown> },
+            opts: { timeout: number; allowInputRequired: true },
+          ) => Promise<unknown>;
+          callTool: typeof mcp.client.callTool;
+          getServerVersion: typeof mcp.client.getServerVersion;
+        };
+        const rawOutput =
+          typeof clientWithRequest.request === "function"
+            ? await clientWithRequest.request(
+                { method: "tools/call", params: toolParams },
+                { timeout: 15000, allowInputRequired: true },
+              )
+            : await clientWithRequest.callTool(
+                toolParams as {
+                  name: string;
+                  arguments: Record<string, unknown>;
+                },
+                { timeout: 15000 },
+              );
+        if (activeElicitation.terminalRefusal === "decline")
+          throw new ApiError("forbidden", "Action confirmation was declined.");
+        if (activeElicitation.terminalRefusal === "cancel")
+          throw new ApiError("forbidden", "Action confirmation was canceled.");
+        if (isInputRequiredResult(rawOutput)) {
+          const challenge = await parseInputRequiredApproval(rawOutput);
+          if (!challenge) {
+            throw new ApiError(
+              "forbidden",
+              "Action requires additional input that cannot be confirmed automatically.",
+            );
+          }
+          return {
+            tools,
+            serverName: mcp.client.getServerVersion()?.name ?? null,
+            output: undefined,
+            elicitation: challenge,
+          };
+        }
         return {
           tools,
           serverName: mcp.client.getServerVersion()?.name ?? null,
-          output,
+          output: rawOutput as Awaited<
+            ReturnType<
+              MCPClientManager["mcpConnections"][string]["client"]["callTool"]
+            >
+          >,
         };
       } catch (e) {
+        if (activeElicitation?.terminalRefusal === "decline")
+          throw new ApiError("forbidden", "Action confirmation was declined.");
+        if (activeElicitation?.terminalRefusal === "cancel")
+          throw new ApiError("forbidden", "Action confirmation was canceled.");
         throw e instanceof ApiError ? e : (failure ?? e);
       } finally {
-        if (this.manager.mcpConnections[c.id])
-          await this.manager.closeConnection(c.id).catch(() => {});
+        invocation.elicitation = undefined;
+        if (byServer.get(c.id)?.ownerToken === ownerToken) {
+          try {
+            if (this.manager.mcpConnections[c.id]) {
+              await this.manager.closeConnection(c.id).catch(() => {});
+            }
+          } finally {
+            if (byServer.get(c.id)?.ownerToken === ownerToken) {
+              byServer.delete(c.id);
+            }
+          }
+        }
       }
     };
 

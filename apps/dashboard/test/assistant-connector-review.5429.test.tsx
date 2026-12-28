@@ -204,3 +204,129 @@ it.each(["approve_once", "cancel"])(
     read.mockRestore();
   },
 );
+
+it.each([
+  ["Allow once", "approve_once"],
+  ["Don't allow", "cancel"],
+] as const)(
+  "renders private 2-option Google confirmation card with unclipped prompt and supplied label %s (#6066)",
+  async (label, expectedOptionId) => {
+    const createdAt = new Date().toISOString();
+    const tail = "PRIVATE_UNCLIPPED_TAIL_6066";
+    const longPrompt = `${"**Board Sync**\n".repeat(40)}Attendees: dana@example.com\n${tail}`;
+    expect(longPrompt.length).toBeGreaterThan(600);
+    const question =
+      "Allow Open Artifacts to use create_event for dana@example.com?";
+    const reviewPayload = JSON.stringify(
+      {
+        confirmationQuestion: question,
+        confirmationPrompt: longPrompt,
+        arguments: { summary: "Board Sync" },
+      },
+      null,
+      2,
+    );
+
+    lastClient.setQueryData(qk.me, {
+      instance: { name: "Research" },
+      user: { id: "owner", role: "member" },
+      flags: {
+        "agents.hosted_ai": true,
+        "ai.connectors": true,
+        "ai.tool_search": true,
+      },
+    });
+
+    const c: Comment = {
+      id: "c-gcal",
+      createdAt,
+      editedAt: null,
+      body: "Private request",
+      author: { kind: "agent", me: false, name: "Assistant", hosted: true },
+      typed: false,
+      can: { edit: false, delete: false },
+      ask: {
+        closed: false,
+        question,
+        role: "decide",
+        to: [{ kind: "user", me: true, name: "Leo" }],
+        options: [
+          { id: "approve_once", label: "Allow once" },
+          { id: "cancel", label: "Don't allow" },
+        ],
+        connectorApproval: {
+          kind: "connector_write",
+          once: true,
+          approvalId: "gcal-1",
+          connectorId: "gcal",
+          connectorName: "Google Calendar",
+          toolName: "create_event",
+          callCount: 1,
+          argsSummary: {},
+          confirmation: {
+            question,
+            message: longPrompt,
+            allowLabel: "Allow once",
+            denyLabel: "Don't allow",
+          },
+          options: { approveOnce: "approve_once", cancel: "cancel" },
+          review: {
+            host: "calendarmcp.googleapis.com",
+            state: "proposal",
+            input: reviewPayload,
+            expiresAt: Date.now() + 60000,
+          },
+        },
+      },
+    };
+    const thread: CommentThread = {
+      id: "th",
+      status: "open",
+      anchor: { kind: "note" },
+      version: 1,
+      createdAt,
+      resolvedAt: null,
+      resolvedBy: null,
+      comments: [c],
+    };
+
+    const writes: unknown[] = [];
+    server.use(
+      http.post(
+        `*${R.commentAnswer("art", "th", "c-gcal")}`,
+        async ({ request }) => {
+          writes.push(await request.json());
+          return HttpResponse.json({ comment: c });
+        },
+      ),
+    );
+
+    const view = render(
+      <PendingAnswer.Provider value={vi.fn(() => vi.fn())}>
+        <AskBlock thread={thread} c={c} artifactId="art" />
+      </PendingAnswer.Provider>,
+      { wrapper },
+    );
+
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      question,
+    );
+    const pres = Array.from(view.container.querySelectorAll("pre"));
+    expect(pres[0]?.textContent).toBe(longPrompt);
+    expect(pres[0]?.textContent).toContain(tail);
+    expect(pres[1]?.textContent).toBe(reviewPayload);
+
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      "Don't allow",
+      "Allow once",
+    ]);
+    expect(screen.queryByText(/writes automatically/i)).toBeNull();
+    expect(screen.queryByText("Approval unavailable.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() =>
+      expect(writes).toEqual([{ optionId: expectedOptionId }]),
+    );
+  },
+);

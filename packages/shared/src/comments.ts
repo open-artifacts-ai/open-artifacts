@@ -283,6 +283,15 @@ export const ConnectorWriteApprovalMetaSchema = z.object({
   callCount: z.number().int().min(1),
   argsSummary: z.record(z.string(), z.unknown()),
   items: z.array(z.string()).optional(),
+  /** Unclipped server-supplied confirmation prompt (e.g. Google Workspace MCP elicitation, #6066). */
+  confirmation: z
+    .object({
+      question: z.string().min(1),
+      message: z.string().min(1),
+      allowLabel: z.string().min(1),
+      denyLabel: z.string().min(1),
+    })
+    .optional(),
   options: z.object({
     approveOnce: z.string().min(1),
     approveAndAllow: z.string().min(1).optional(),

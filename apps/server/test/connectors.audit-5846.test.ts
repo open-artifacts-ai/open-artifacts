@@ -91,6 +91,8 @@ async function makeBrokerFixture(overrides: Partial<BrokerEnv> = {}): Promise<{
     GITHUB_MCP_CLIENT_SECRET: "broker-gh-secret",
     SLACK_MCP_CLIENT_ID: "broker-sl-id",
     SLACK_MCP_CLIENT_SECRET: "broker-sl-secret",
+    GOOGLE_MCP_CLIENT_ID: "broker-google-id",
+    GOOGLE_MCP_CLIENT_SECRET: "broker-google-secret",
     BROKER_REGISTRY: {
       get: async (k: string) => {
         const v = registry.get(k);
@@ -876,14 +878,22 @@ describe("encryption at rest, plaintext fallback, RFC 7009 revoke, key decouplin
     });
   });
 
-  it.each(["github", "slack"] as const)(
-    "passes spec scopes on self-hosted direct %s OAuth start (#11)",
+  it.each([
+    "github",
+    "slack",
+    "google-drive",
+    "gmail",
+    "google-calendar",
+  ] as const)(
+    "passes spec scopes and extra authorize params on self-hosted direct %s OAuth start (#11, #6066)",
     async (preset: StaticOAuthConnectorPreset) => {
       const spec = CONNECTOR_OAUTH_SPECS[preset];
       const authServerUrl =
         preset === "github"
           ? "https://github.com/login/oauth"
-          : "https://mcp.slack.com";
+          : preset === "slack"
+            ? "https://mcp.slack.com"
+            : "https://accounts.google.com";
       const directEnv: Env = {
         ...baseEnv,
         [spec.clientIdVar]: `${preset}-id`,
@@ -926,6 +936,11 @@ describe("encryption at rest, plaintext fallback, RFC 7009 revoke, key decouplin
         const flow = await remote.start(conn);
         const authUrl = new URL(flow.authorizeUrl);
         expect(authUrl.searchParams.get("scope")).toBe(spec.scopes);
+        if (spec.extraAuthorizeParams) {
+          for (const [k, v] of Object.entries(spec.extraAuthorizeParams)) {
+            expect(authUrl.searchParams.get(k)).toBe(v);
+          }
+        }
         await remote.clear(conn);
       });
     },

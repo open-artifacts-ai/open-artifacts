@@ -76,6 +76,7 @@ export interface DesktopShellProps {
   overlayOpen?: boolean;
   closingTab?: boolean;
   signInMode?: SignInMode;
+  signupOrigin?: string;
   signInServerError?: string | null;
   signInWorkspaceInput?: string;
   signInWaitingOrigin?: string | null;
@@ -205,6 +206,7 @@ export function DesktopShell({
   overlayOpen,
   closingTab,
   signInMode = "input",
+  signupOrigin,
   signInServerError = null,
   signInWorkspaceInput,
   signInWaitingOrigin = null,
@@ -465,6 +467,7 @@ export function DesktopShell({
           os={os}
           theme={theme}
           mode={localSignInMode}
+          signupOrigin={signupOrigin}
           workspaceInput={signInWorkspaceInput}
           waitingOrigin={signInWaitingOrigin}
           serverError={signInServerError}

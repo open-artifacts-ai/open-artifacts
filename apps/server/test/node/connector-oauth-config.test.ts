@@ -36,6 +36,25 @@ describe("connectorOAuthConfig", () => {
       clientId: "sl-id",
       clientSecret: "sl-secret",
     });
+
+    for (const preset of [
+      "google-drive",
+      "gmail",
+      "google-calendar",
+    ] as const) {
+      const g = connectorOAuthConfig(
+        envOf({
+          GOOGLE_MCP_CLIENT_ID: "  google-id  ",
+          GOOGLE_MCP_CLIENT_SECRET: "google-secret",
+        }),
+        preset,
+      );
+      expect(g).toEqual({
+        kind: "direct",
+        clientId: "google-id",
+        clientSecret: "google-secret",
+      });
+    }
   });
 
   it("fails closed with an actionable message when credentials are missing", () => {
@@ -53,6 +72,29 @@ describe("connectorOAuthConfig", () => {
     expect(partial.kind).toBe("unavailable");
     if (partial.kind === "unavailable") {
       expect(partial.reason).toContain("SLACK_MCP_CLIENT_SECRET");
+    }
+
+    for (const preset of [
+      "google-drive",
+      "gmail",
+      "google-calendar",
+    ] as const) {
+      const missing = connectorOAuthConfig(envOf(), preset);
+      expect(missing.kind).toBe("unavailable");
+      if (missing.kind === "unavailable") {
+        expect(missing.reason).toContain("GOOGLE_MCP_CLIENT_ID");
+        expect(missing.reason).toContain("GOOGLE_MCP_CLIENT_SECRET");
+      }
+      const idOnly = connectorOAuthConfig(
+        envOf({ GOOGLE_MCP_CLIENT_ID: "only-id" }),
+        preset,
+      );
+      expect(idOnly.kind).toBe("unavailable");
+      const secretOnly = connectorOAuthConfig(
+        envOf({ GOOGLE_MCP_CLIENT_SECRET: "only-secret" }),
+        preset,
+      );
+      expect(secretOnly.kind).toBe("unavailable");
     }
   });
 
@@ -135,6 +177,16 @@ describe("connectorOAuthConfig", () => {
       unconf.find((p) => p.presetId === "github")?.unavailableReason,
     ).toContain("GITHUB_MCP_CLIENT_ID");
     expect(unconf.find((p) => p.presetId === "slack")?.available).toBe(false);
+    for (const preset of [
+      "google-drive",
+      "gmail",
+      "google-calendar",
+    ] as const) {
+      expect(unconf.find((p) => p.presetId === preset)?.available).toBe(false);
+      expect(
+        unconf.find((p) => p.presetId === preset)?.unavailableReason,
+      ).toContain("GOOGLE_MCP_CLIENT_ID");
+    }
 
     const ghOnly = catalogFor(
       envOf({
@@ -144,6 +196,28 @@ describe("connectorOAuthConfig", () => {
     );
     expect(ghOnly.find((p) => p.presetId === "github")?.available).toBe(true);
     expect(ghOnly.find((p) => p.presetId === "slack")?.available).toBe(false);
+    expect(ghOnly.find((p) => p.presetId === "google-drive")?.available).toBe(
+      false,
+    );
+
+    const googleOnly = catalogFor(
+      envOf({
+        GOOGLE_MCP_CLIENT_ID: "g-id",
+        GOOGLE_MCP_CLIENT_SECRET: "g-secret",
+      }),
+    );
+    expect(
+      googleOnly.find((p) => p.presetId === "google-drive")?.available,
+    ).toBe(true);
+    expect(googleOnly.find((p) => p.presetId === "gmail")?.available).toBe(
+      true,
+    );
+    expect(
+      googleOnly.find((p) => p.presetId === "google-calendar")?.available,
+    ).toBe(true);
+    expect(googleOnly.find((p) => p.presetId === "github")?.available).toBe(
+      false,
+    );
   });
 });
 
@@ -164,5 +238,23 @@ describe("validateHostedEnv connector OAuth guard", () => {
     expect(slackErrs.some((e) => e.includes("SLACK_MCP_CLIENT_SECRET"))).toBe(
       true,
     );
+
+    const googleIdErrs = validateHostedEnv({
+      HOSTED: "1",
+      AUTH_PROVIDERS: "access",
+      GOOGLE_MCP_CLIENT_ID: "g-id",
+    });
+    expect(googleIdErrs.some((e) => e.includes("GOOGLE_MCP_CLIENT_ID"))).toBe(
+      true,
+    );
+
+    const googleSecretErrs = validateHostedEnv({
+      HOSTED: "1",
+      AUTH_PROVIDERS: "access",
+      GOOGLE_MCP_CLIENT_SECRET: "g-secret",
+    });
+    expect(
+      googleSecretErrs.some((e) => e.includes("GOOGLE_MCP_CLIENT_SECRET")),
+    ).toBe(true);
   });
 });

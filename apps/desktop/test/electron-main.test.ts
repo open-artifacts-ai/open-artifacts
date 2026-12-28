@@ -87,7 +87,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
-  function makeMockElectron(opts: { singleInstanceLock?: boolean } = {}) {
+  function makeMockElectron(
+    opts: { singleInstanceLock?: boolean; isPackaged?: boolean } = {},
+  ) {
     const userData = mkdtempSync(join(tmpdir(), "oa-em-userdata-"));
     const home = mkdtempSync(join(tmpdir(), "oa-em-home-"));
     tempDirs.push(userData, home);
@@ -162,6 +164,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
     const electron: ElectronModuleLike = {
       app: {
+        isPackaged: opts.isPackaged,
         requestSingleInstanceLock: vi.fn(() => opts.singleInstanceLock ?? true),
         whenReady: vi.fn(async () => {}),
         getPath: (name) => (name === "userData" ? userData : home),
@@ -2838,6 +2841,174 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
     // With no active session, auth:reopen-browser returns { ok: false }.
     await expect(reopenBrowser?.(ipcEvent, {})).resolves.toEqual({ ok: false });
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+
+  it("switches signup popup allowlist, auth:status signupOrigin, and signup handoff strictly to staging when OA_DESKTOP_ENV=staging (even packaged), while rejecting prod and arbitrary hosts", async () => {
+    const mock = makeMockElectron({
+      singleInstanceLock: true,
+      isPackaged: true,
+    });
+    const openedUrls: string[] = [];
+    let firstOpenedResolve!: () => void;
+    const firstOpened = new Promise<void>((resolve) => {
+      firstOpenedResolve = resolve;
+    });
+
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      openedUrls.push(url);
+      if (url.includes("/#desktop=")) firstOpenedResolve();
+    });
+    mock.electron.session = {
+      fromPartition: () => ({
+        cookies: { set: vi.fn(async () => {}), remove: vi.fn(async () => {}) },
+      }),
+    };
+    const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+      webSessionCookie: {
+        name: "__Host-oa_session",
+        value: "staging-session",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+      } as const,
+      sessionToken: "tok_staging_signup",
+      instanceOrigin,
+    }));
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      env: { OA_DESKTOP_ENV: "staging" },
+      exchangeAuthCode,
+      fetchFn: async () => Response.json({ flags: {} }),
+    });
+    expect(booted).not.toBeNull();
+
+    const winOpen = mock.getChromeWindowOpenHandler();
+    expect(winOpen).not.toBeNull();
+
+    // Staging signup URL opens externally and still returns { action: "deny" }.
+    expect(
+      winOpen?.({ url: "https://signup.open-artifacts-staging.app" }),
+    ).toEqual({ action: "deny" });
+    expect(
+      winOpen?.({ url: "https://signup.open-artifacts-staging.app/" }),
+    ).toEqual({ action: "deny" });
+    expect(openedUrls).toEqual([
+      "https://signup.open-artifacts-staging.app",
+      "https://signup.open-artifacts-staging.app",
+    ]);
+
+    // Production signup URL and non-exact/arbitrary hosts are strictly rejected in staging mode.
+    openedUrls.length = 0;
+    for (const blockedUrl of [
+      "https://signup.open-artifacts.app",
+      "https://signup.open-artifacts.app/",
+      "http://signup.open-artifacts-staging.app",
+      "https://signup.open-artifacts-staging.app/phish",
+      "https://signup.open-artifacts-staging.app/?next=https://evil.example",
+      "https://signup.open-artifacts-staging.app/#frag",
+      "https://signup.open-artifacts-staging.app:8443/",
+      "https://user@signup.open-artifacts-staging.app/",
+      "https://signup.open-artifacts-staging.app.evil.example",
+      "https://evil.open-artifacts-staging.app",
+    ]) {
+      expect(winOpen?.({ url: blockedUrl })).toEqual({ action: "deny" });
+    }
+    expect(openedUrls).toEqual([]);
+
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const authStatus = mock.ipcHandlers.get("auth:status");
+    const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
+    expect(authStatus).toBeDefined();
+    expect(startSignIn).toBeDefined();
+
+    // auth:status propagates the staging signupOrigin to the isolated renderer.
+    await expect(authStatus?.(ipcEvent, {})).resolves.toMatchObject({
+      signedIn: false,
+      signupOrigin: "https://signup.open-artifacts-staging.app",
+    });
+
+    // Attempting production signup while in staging mode fails closed.
+    await expect(
+      startSignIn?.(ipcEvent, {
+        instanceOrigin: "https://signup.open-artifacts.app",
+      }),
+    ).resolves.toEqual({ ok: false, reason: "error" });
+    expect(openedUrls).toEqual([]);
+
+    // Staging signup opens signup.open-artifacts-staging.app and resolves to <slug>.open-artifacts-staging.app.
+    const signupPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://signup.open-artifacts-staging.app",
+    });
+    await firstOpened;
+    const initialUrl = openedUrls[0] ?? "";
+    expect(initialUrl).toMatch(
+      /^https:\/\/signup\.open-artifacts-staging\.app\/#desktop=[\w-]{32}\.[\w-]{43}$/,
+    );
+    const nonce =
+      new URL(initialUrl).hash.slice("#desktop=".length).split(".")[0] ?? "";
+    const mac = createHmac("sha256", nonce)
+      .update("qa-desktop")
+      .digest("base64url");
+    for (const listener of mock.appListeners.get("open-url") ?? []) {
+      listener(
+        { preventDefault() {} },
+        `open-artifacts://auth/callback?code=stage_ok&state=${mac}.qa-desktop`,
+      );
+    }
+    await expect(signupPromise).resolves.toEqual({
+      ok: true,
+      instanceOrigin: "https://qa-desktop.open-artifacts-staging.app",
+    });
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+
+  it("rejects staging signup origin in production mode (invalid or unset OA_DESKTOP_ENV)", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedUrls: string[] = [];
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      openedUrls.push(url);
+    });
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      env: { OA_DESKTOP_ENV: "https://evil.example" },
+      fetchFn: async () => Response.json({ flags: {} }),
+    });
+    expect(booted).not.toBeNull();
+
+    const winOpen = mock.getChromeWindowOpenHandler();
+    expect(
+      winOpen?.({ url: "https://signup.open-artifacts-staging.app" }),
+    ).toEqual({ action: "deny" });
+    expect(openedUrls).toEqual([]);
+
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const authStatus = await mock.ipcHandlers.get("auth:status")?.(
+      ipcEvent,
+      {},
+    );
+    expect(authStatus).not.toHaveProperty("signupOrigin");
+
+    const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
+    await expect(
+      startSignIn?.(ipcEvent, {
+        instanceOrigin: "https://signup.open-artifacts-staging.app",
+      }),
+    ).resolves.toEqual({ ok: false, reason: "error" });
+    expect(openedUrls).toEqual([]);
 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();

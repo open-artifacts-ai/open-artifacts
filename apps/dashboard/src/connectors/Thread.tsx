@@ -95,13 +95,19 @@ export function ConnectorActivity({
 }
 
 function summary(meta: ConnectorWriteApprovalMeta) {
+  const items = meta.items ?? [];
+  const extraConfirmation =
+    meta.confirmation?.message && !items.includes(meta.confirmation.message)
+      ? [meta.confirmation.message]
+      : [];
   return [
     `Connector: ${meta.connectorName} (Personal${meta.accountLabel ? ` · ${meta.accountLabel}` : ""})`,
     `Tool:      ${meta.toolName} (${meta.callCount} ${meta.callCount === 1 ? "call" : "calls"})`,
     ...Object.entries(meta.argsSummary).map(
       ([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`,
     ),
-    ...(meta.items ?? []).map((text, i) => `${i + 1}. ${text}`),
+    ...items.map((text, i) => `${i + 1}. ${text}`),
+    ...extraConfirmation,
   ].join("\n");
 }
 
@@ -124,12 +130,23 @@ export function ConnectorApproval({
   // never offer a future grant the current server refuses.
   const hideGrant = useFlag("ai.tool_search") && !ask.answer && !ask.closed;
   const { approveOnce, approveAndAllow, cancel } = meta.options;
-  const ids = [approveOnce, approveAndAllow, cancel];
-  const options = ids.map((id) => ask.options.find((o) => o.id === id));
-  const visible = hideGrant
-    ? options.filter((opt) => opt?.id !== approveAndAllow)
-    : options;
-  const valid = options.every(Boolean) && new Set(ids).size === 3;
+  const isConfirmation = Boolean(meta.confirmation);
+  const ids = isConfirmation
+    ? [approveOnce, cancel]
+    : [approveOnce, approveAndAllow, cancel];
+  const options = ids.map((id) =>
+    id ? ask.options.find((o) => o.id === id) : undefined,
+  );
+  const visible =
+    hideGrant && !isConfirmation
+      ? options.filter((opt) => opt?.id !== approveAndAllow)
+      : options;
+  const valid = isConfirmation
+    ? !approveAndAllow &&
+      ask.options.length === 2 &&
+      options.every(Boolean) &&
+      new Set(ids).size === 2
+    : options.every(Boolean) && new Set(ids).size === 3;
   return (
     <div className="connectors">
       <div data-ask="" className="ask-box">

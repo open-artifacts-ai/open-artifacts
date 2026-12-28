@@ -9,6 +9,7 @@ export interface SignInViewProps {
   os: DesktopOs;
   theme: DesktopTheme;
   mode: SignInMode;
+  signupOrigin?: string;
   initialWorkspaceInput?: string;
   workspaceInput?: string;
   waitingOrigin?: string | null;
@@ -29,6 +30,7 @@ export function SignInView({
   os,
   theme,
   mode,
+  signupOrigin = SIGNUP_ORIGIN,
   initialWorkspaceInput = "",
   workspaceInput,
   waitingOrigin = null,
@@ -54,7 +56,7 @@ export function SignInView({
   const [existing, setExisting] = useState<boolean>();
   const showForm = existing ?? Boolean(currentInput);
   const input = useRef<HTMLInputElement>(null);
-  const creating = waitingOrigin === SIGNUP_ORIGIN;
+  const creating = waitingOrigin === signupOrigin;
   const waiting = mode === "waiting";
   const opening = mode === "opening";
   const cancelled = mode === "cancelled";
@@ -101,7 +103,7 @@ export function SignInView({
     onClearError?.();
   }
   function create() {
-    onStartSignIn(SIGNUP_ORIGIN);
+    onStartSignIn(signupOrigin);
   }
 
   let title = "Welcome to Open Artifacts";

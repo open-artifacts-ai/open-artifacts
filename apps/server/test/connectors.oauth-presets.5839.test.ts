@@ -389,6 +389,12 @@ describe("GitHub and Slack when the sign-in relay holds no app (#5839)", () => {
         SLACK_MCP_CLIENT_ID: "sl-id",
         SLACK_MCP_CLIENT_SECRET: "sl-secret",
       }),
+      ...((configured["google-drive"] ||
+        configured.gmail ||
+        configured["google-calendar"]) && {
+        GOOGLE_MCP_CLIENT_ID: "google-id",
+        GOOGLE_MCP_CLIENT_SECRET: "google-secret",
+      }),
       BROKER_REGISTRY: {
         get: async (k: string) => {
           const v = registry.get(k);
@@ -416,38 +422,58 @@ describe("GitHub and Slack when the sign-in relay holds no app (#5839)", () => {
     return { hosted, calls, relayEnv };
   }
 
-  it.each(["github", "slack"] as const)(
-    "shows %s as unavailable and starts nothing",
-    async (preset) => {
-      const { hosted, calls } = await relay({});
-      const spy = vi.spyOn(globalThis, "fetch");
-      const catalog = (await list(hosted)).catalog;
-      const item = catalog.find((p) => p.presetId === preset);
-      expect(item?.available).toBe(false);
-      expect(item?.unavailableReason).toBe(
-        `${CONNECTOR_OAUTH_SPECS[preset].name} sign-in isn't set up for this workspace yet. Try again later.`,
-      );
-      expect(catalog.find((p) => p.presetId === "linear")?.available).toBe(
-        true,
-      );
-      expect(calls).toContain(`/connectors/${preset}/status`);
+  it.each([
+    "github",
+    "slack",
+    "google-drive",
+    "gmail",
+    "google-calendar",
+  ] as const)("shows %s as unavailable and starts nothing", async (preset) => {
+    const { hosted, calls } = await relay({});
+    const spy = vi.spyOn(globalThis, "fetch");
+    const catalog = (await list(hosted)).catalog;
+    const item = catalog.find((p) => p.presetId === preset);
+    expect(item?.available).toBe(false);
+    expect(item?.unavailableReason).toBe(
+      `${CONNECTOR_OAUTH_SPECS[preset].name} sign-in isn't set up for this workspace yet. Try again later.`,
+    );
+    expect(catalog.find((p) => p.presetId === "linear")?.available).toBe(true);
+    expect(calls).toContain(`/connectors/${preset}/status`);
 
-      const { res, json } = await start({ presetId: preset }, hosted);
-      expect(res.status).toBe(502);
-      expect((json as Failure).error).toEqual({
-        code: "connector_oauth_unavailable",
-        message: item?.unavailableReason,
-      });
-      expect((await list(hosted)).connectors).toEqual([]);
-      expect(spy).not.toHaveBeenCalled();
-    },
-  );
+    const { res, json } = await start({ presetId: preset }, hosted);
+    expect(res.status).toBe(502);
+    expect((json as Failure).error).toEqual({
+      code: "connector_oauth_unavailable",
+      message: item?.unavailableReason,
+    });
+    expect((await list(hosted)).connectors).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
+  });
 
   it("shows a preset as available once the relay holds its app", async () => {
     const { hosted } = await relay({ github: true });
     const catalog = (await list(hosted)).catalog;
     expect(catalog.find((p) => p.presetId === "github")?.available).toBe(true);
     expect(catalog.find((p) => p.presetId === "slack")?.available).toBe(false);
+    expect(catalog.find((p) => p.presetId === "google-drive")?.available).toBe(
+      false,
+    );
+
+    clearConnectorAvailabilityCache();
+    const { hosted: googleHosted } = await relay({ "google-drive": true });
+    const googleCatalog = (await list(googleHosted)).catalog;
+    expect(
+      googleCatalog.find((p) => p.presetId === "google-drive")?.available,
+    ).toBe(true);
+    expect(googleCatalog.find((p) => p.presetId === "gmail")?.available).toBe(
+      true,
+    );
+    expect(
+      googleCatalog.find((p) => p.presetId === "google-calendar")?.available,
+    ).toBe(true);
+    expect(googleCatalog.find((p) => p.presetId === "github")?.available).toBe(
+      false,
+    );
   });
 
   it("asks the relay once per half minute, not on every page load", async () => {
@@ -559,6 +585,9 @@ describe("GitHub and Slack when the sign-in relay holds no app (#5839)", () => {
   it("lets the status request through the install gate and nothing else new", async () => {
     expect(GATE_ROUTES.auth).toContain("/connectors/github/status");
     expect(GATE_ROUTES.auth).toContain("/connectors/slack/status");
+    expect(GATE_ROUTES.auth).toContain("/connectors/google-drive/status");
+    expect(GATE_ROUTES.auth).toContain("/connectors/gmail/status");
+    expect(GATE_ROUTES.auth).toContain("/connectors/google-calendar/status");
     const { relayEnv, hosted } = await relay({ github: true });
     const gate = {
       fetch: (r: Request) =>

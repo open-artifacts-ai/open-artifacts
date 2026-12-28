@@ -1,20 +1,69 @@
-// Static OAuth connector presets (GitHub and Slack MCP) that do not support
-// OAuth 2.1 Dynamic Client Registration (DCR). Shared by apps/auth-broker and
-// apps/server so endpoints, scopes, state domains, and Ed25519-signed broker
-// requests stay identical on both sides.
+// Static OAuth connector presets (GitHub, Slack, and Google Workspace MCP)
+// that do not support OAuth 2.1 Dynamic Client Registration (DCR). Shared by
+// apps/auth-broker and apps/server so endpoints, scopes, authorize params,
+// state domains, and Ed25519-signed broker requests stay identical on both
+// sides.
 
 import type { BrokerSigner } from "./broker-redeem.js";
 import { pkceChallenge } from "./broker-redeem.js";
 import { flowHash, keyId, publicFromPkcs8, signRequest } from "./ed25519.js";
+import { GOOGLE_AUTHORIZE_URL, GOOGLE_TOKEN_URL } from "./google.js";
 
-export const STATIC_OAUTH_CONNECTOR_PRESETS = ["github", "slack"] as const;
+export const STATIC_OAUTH_CONNECTOR_PRESETS = [
+  "github",
+  "slack",
+  "google-drive",
+  "gmail",
+  "google-calendar",
+] as const;
 export type StaticOAuthConnectorPreset =
   (typeof STATIC_OAUTH_CONNECTOR_PRESETS)[number];
 
 export function isStaticOAuthConnectorPreset(
   id: string | null | undefined,
 ): id is StaticOAuthConnectorPreset {
-  return id === "github" || id === "slack";
+  return (
+    typeof id === "string" &&
+    (STATIC_OAUTH_CONNECTOR_PRESETS as readonly string[]).includes(id)
+  );
+}
+
+export const ALLOWED_EXTRA_AUTHORIZE_PARAMS = [
+  "access_type",
+  "prompt",
+  "include_granted_scopes",
+] as const;
+export type ExtraAuthorizeParamKey =
+  (typeof ALLOWED_EXTRA_AUTHORIZE_PARAMS)[number];
+export type ExtraAuthorizeParams = Readonly<
+  Partial<Record<ExtraAuthorizeParamKey, string>>
+>;
+
+const ALLOWED_EXTRA_AUTHORIZE_PARAM_SET: ReadonlySet<string> = new Set(
+  ALLOWED_EXTRA_AUTHORIZE_PARAMS,
+);
+
+/**
+ * Filters extra OAuth authorize query parameters through a strict allowlist so
+ * they can never overwrite security-critical OAuth parameters (`client_id`,
+ * `redirect_uri`, `state`, `code_challenge`, `code_challenge_method`,
+ * `response_type`, `scope`).
+ */
+export function safeExtraAuthorizeParams(
+  params?: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!params) return out;
+  for (const [k, v] of Object.entries(params)) {
+    if (
+      ALLOWED_EXTRA_AUTHORIZE_PARAM_SET.has(k) &&
+      typeof v === "string" &&
+      v.length > 0
+    ) {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 export type ConnectorOAuthSpec = {
@@ -24,8 +73,21 @@ export type ConnectorOAuthSpec = {
   authorizeUrl: string;
   tokenUrl: string;
   scopes: string;
-  clientIdVar: "GITHUB_MCP_CLIENT_ID" | "SLACK_MCP_CLIENT_ID";
-  clientSecretVar: "GITHUB_MCP_CLIENT_SECRET" | "SLACK_MCP_CLIENT_SECRET";
+  extraAuthorizeParams?: ExtraAuthorizeParams;
+  clientIdVar:
+    | "GITHUB_MCP_CLIENT_ID"
+    | "SLACK_MCP_CLIENT_ID"
+    | "GOOGLE_MCP_CLIENT_ID";
+  clientSecretVar:
+    | "GITHUB_MCP_CLIENT_SECRET"
+    | "SLACK_MCP_CLIENT_SECRET"
+    | "GOOGLE_MCP_CLIENT_SECRET";
+};
+
+const GOOGLE_EXTRA_AUTHORIZE_PARAMS: ExtraAuthorizeParams = {
+  access_type: "offline",
+  prompt: "consent",
+  include_granted_scopes: "true",
 };
 
 export const CONNECTOR_OAUTH_SPECS: Readonly<
@@ -52,6 +114,42 @@ export const CONNECTOR_OAUTH_SPECS: Readonly<
       "channels:history channels:read groups:history groups:read im:history im:read mpim:history mpim:read search:read.public search:read.private search:read.im search:read.mpim search:read.files search:read.users users:read users:read.email files:read canvases:read pins:read reactions:read emoji:read",
     clientIdVar: "SLACK_MCP_CLIENT_ID",
     clientSecretVar: "SLACK_MCP_CLIENT_SECRET",
+  },
+  "google-drive": {
+    presetId: "google-drive",
+    name: "Google Drive",
+    serverUrl: "https://drivemcp.googleapis.com/mcp/v1",
+    authorizeUrl: GOOGLE_AUTHORIZE_URL,
+    tokenUrl: GOOGLE_TOKEN_URL,
+    scopes:
+      "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
+    extraAuthorizeParams: GOOGLE_EXTRA_AUTHORIZE_PARAMS,
+    clientIdVar: "GOOGLE_MCP_CLIENT_ID",
+    clientSecretVar: "GOOGLE_MCP_CLIENT_SECRET",
+  },
+  gmail: {
+    presetId: "gmail",
+    name: "Gmail",
+    serverUrl: "https://gmailmcp.googleapis.com/mcp/v1",
+    authorizeUrl: GOOGLE_AUTHORIZE_URL,
+    tokenUrl: GOOGLE_TOKEN_URL,
+    scopes:
+      "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose",
+    extraAuthorizeParams: GOOGLE_EXTRA_AUTHORIZE_PARAMS,
+    clientIdVar: "GOOGLE_MCP_CLIENT_ID",
+    clientSecretVar: "GOOGLE_MCP_CLIENT_SECRET",
+  },
+  "google-calendar": {
+    presetId: "google-calendar",
+    name: "Google Calendar",
+    serverUrl: "https://calendarmcp.googleapis.com/mcp/v1",
+    authorizeUrl: GOOGLE_AUTHORIZE_URL,
+    tokenUrl: GOOGLE_TOKEN_URL,
+    scopes:
+      "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events",
+    extraAuthorizeParams: GOOGLE_EXTRA_AUTHORIZE_PARAMS,
+    clientIdVar: "GOOGLE_MCP_CLIENT_ID",
+    clientSecretVar: "GOOGLE_MCP_CLIENT_SECRET",
   },
 };
 
