@@ -1199,7 +1199,9 @@ describe("#6058 scroll submitted comments & threads into view", () => {
       viewportH: 200,
       headerH: 44,
       composerH: 120,
-      cardH: 100,
+      // Make p-2 the first visible comment even at the minimum submit scroll.
+      // Its predecessor still grows to 176px when the external replies arrive.
+      cardH: 152,
       rowH: 40,
     });
 
@@ -1224,6 +1226,12 @@ describe("#6058 scroll submitted comments & threads into view", () => {
     expectInView(scroller, settledReply, 44);
     const scrollAfterSettle = scroller.scrollTop;
     expect(scrollAfterSettle).toBeGreaterThan(0);
+    const first = container.querySelector(
+      '[data-comment="c-p-1"]',
+    ) as HTMLElement;
+    expect(first.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      scroller.getBoundingClientRect().top,
+    );
 
     // Now another user replies in p-1 ABOVE p-2: useKeepScroll preserves p-2's position!
     serverThreads = serverThreads.map((t) =>
@@ -1243,6 +1251,7 @@ describe("#6058 scroll submitted comments & threads into view", () => {
     });
     await screen.findByText("External reply 2");
     expect(scroller.scrollTop).toBeGreaterThan(scrollAfterSettle);
+    expectInView(scroller, settledReply, 44);
   });
 
   it("does not let a delayed programmatic scroll event after no-op reconciliation cancel frame position follow (#6058 P1)", async () => {
