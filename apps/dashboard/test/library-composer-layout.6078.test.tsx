@@ -674,6 +674,193 @@ describe("Library @Assistant composer layout v2 (#6078)", () => {
     ).toHaveLength(0);
   });
 
+  it("preserves unrelated WhoIsNotified exclusions when clicking Reply to another agent and only re-enables the clicked agent", async () => {
+    const roles: BusRole[] = [
+      {
+        id: "role-product",
+        namespace: "ns-prod",
+        name: "Product",
+        agentId: "prod-1",
+        holderName: "Product",
+        holderLinked: true,
+        vacant: false,
+        lastHolderName: null,
+        freedAt: null,
+        setAt: nowIso(),
+      },
+      {
+        id: "role-oa-design",
+        namespace: "ns-des",
+        name: "OA Design",
+        agentId: "des-1",
+        holderName: "OA Design",
+        holderLinked: true,
+        vacant: false,
+        lastHolderName: null,
+        freedAt: null,
+        setAt: nowIso(),
+      },
+    ];
+    const agents: BusAgent[] = [
+      {
+        id: "prod-1",
+        namespace: "ns-prod",
+        name: "Product",
+        kind: "opencode",
+        machineId: "mach-1",
+        machineLabel: "MacBook",
+        global: false,
+        state: "live",
+        running: true,
+        since: null,
+        startedAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      {
+        id: "des-1",
+        namespace: "ns-des",
+        name: "OA Design",
+        kind: "opencode",
+        machineId: "mach-1",
+        machineLabel: "MacBook",
+        global: false,
+        state: "live",
+        running: true,
+        since: null,
+        startedAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+    ];
+    const threadWithAgents: LibraryThread = {
+      ...emptyThread(),
+      empty: false,
+      entries: [
+        {
+          id: "ag-prod",
+          seq: 1,
+          role: "agent",
+          agent: "Product",
+          agentNamespace: "ns-prod",
+          body: "Ready for review.",
+          createdAt: nowIso(),
+        },
+        {
+          id: "ag-des",
+          seq: 2,
+          role: "agent",
+          agent: "OA Design",
+          agentNamespace: "ns-des",
+          body: "Layout updated.",
+          createdAt: nowIso(),
+        },
+      ],
+    };
+    const payloads: Record<string, unknown>[] = [];
+    server.use(
+      http.get(`*${R.assistantThread}`, () =>
+        HttpResponse.json(threadWithAgents),
+      ),
+      http.get("*/api/v1/bus/roles", () =>
+        HttpResponse.json({ roles, proposals: [], live: true }),
+      ),
+      http.get("*/api/v1/bus/agents", () =>
+        HttpResponse.json({ agents, live: true, droppedNotices: 0 }),
+      ),
+      http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        payloads.push(body);
+        return HttpResponse.json(
+          { id: `sent-excl-${payloads.length}`, status: "sent" },
+          { status: 202 },
+        );
+      }),
+    );
+
+    lastClient.setQueryData(qk.me, makeMe(false));
+    render(
+      <LibraryAssistant
+        destination={folderDest}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+      { wrapper },
+    );
+
+    const panel = await screen.findByRole("dialog");
+    const ta = (await within(panel).findByLabelText(
+      "Message @Assistant",
+    )) as HTMLTextAreaElement;
+    await waitFor(() =>
+      expect(lastClient.getQueryData(qk.busRoles)).toBeTruthy(),
+    );
+
+    const replyProduct = await within(panel).findByRole("button", {
+      name: "Reply to Product",
+    });
+    const replyDesign = within(panel).getByRole("button", {
+      name: "Reply to OA Design",
+    });
+    const trigger = within(panel).getByRole("button", {
+      name: "Who is notified",
+    });
+    const sendBtn = within(panel).getByRole("button", { name: /^Send/ });
+
+    // 1. Reply to Product, then untick Product in WhoIsNotified -> Send disables.
+    fireEvent.click(replyProduct);
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /Product/ }),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(sendBtn).toBeDisabled();
+
+    // 2. Click Reply to OA Design, add text, and send -> targets MUST contain ONLY OA Design and excluded MUST still retain Product.
+    fireEvent.click(replyDesign);
+    expect(sendBtn).not.toBeDisabled();
+    fireEvent.change(ta, { target: { value: `${ta.value}Check spacing` } });
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => expect(payloads).toHaveLength(1));
+    expect(payloads[0]).toEqual(
+      expect.objectContaining({
+        targets: [{ name: "OA Design", namespace: "ns-des" }],
+        excluded: [{ name: "Product", namespace: "ns-prod" }],
+      }),
+    );
+    await waitFor(() => expect(ta.value).toBe(""));
+
+    // 3. Re-clicking Reply to Product re-enables ONLY Product without clearing OA Design's exclusion.
+    fireEvent.click(replyProduct);
+    fireEvent.click(replyDesign);
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /Product/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /OA Design/ }),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(sendBtn).toBeDisabled();
+
+    fireEvent.click(replyProduct);
+    expect(sendBtn).not.toBeDisabled();
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => expect(payloads).toHaveLength(2));
+    expect(payloads[1]).toEqual(
+      expect.objectContaining({
+        targets: [{ name: "Product", namespace: "ns-prod" }],
+        excluded: [{ name: "OA Design", namespace: "ns-des" }],
+      }),
+    );
+  });
+
   it("also auto-grows the fallback LibraryAssistant composer when thread flag is off", async () => {
     const resizeViewport = mockVisualViewport(window.innerHeight);
     lastClient.setQueryData(qk.me, makeMe(false, false));

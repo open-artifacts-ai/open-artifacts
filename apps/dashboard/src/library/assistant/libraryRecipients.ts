@@ -302,6 +302,28 @@ export function pruneReplyScopes(
 }
 
 /**
+ * Resolves the `WhoIsNotified` / `excluded` key for a "Reply to <Agent>" target
+ * using the exact same lookup rules as `buildEffectiveMentionPool`.
+ */
+export function resolveReplyTargetKey(
+  pool: readonly LibraryRosterEntry[],
+  target: LibraryThreadTarget,
+): string {
+  const lname = target.name.toLowerCase();
+  const rosterMatch = target.namespace
+    ? pool.find(
+        (e) =>
+          e.key !== HOSTED_AI_AGENT_KEY &&
+          e.name.toLowerCase() === lname &&
+          e.namespace === target.namespace,
+      )
+    : pool.find(
+        (e) => e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
+      );
+  return rosterMatch?.key ?? `reply:${target.namespace ?? ""}\0${lname}`;
+}
+
+/**
  * Applies mention-bound `replyScopes` (from clicking "Reply to <Agent>") to the
  * live `pool` ONLY for names actively mentioned in `q`. When a scope specifies
  * `namespace`, it matches ONLY `(name, namespace)` and never falls back across
@@ -319,21 +341,12 @@ export function buildEffectiveMentionPool(
 
   const overridden = new Map<string, LibraryRosterEntry>();
   for (const [lname, scope] of activeScopes) {
-    const rosterMatch = scope.namespace
-      ? pool.find(
-          (e) =>
-            e.key !== HOSTED_AI_AGENT_KEY &&
-            e.name.toLowerCase() === lname &&
-            e.namespace === scope.namespace,
-        )
-      : pool.find(
-          (e) =>
-            e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
-        );
+    const key = resolveReplyTargetKey(pool, scope);
+    const rosterMatch = pool.find((e) => e.key === key);
     overridden.set(
       lname,
       rosterMatch ?? {
-        key: `reply:${scope.namespace ?? ""}\0${lname}`,
+        key,
         name: scope.name,
         ...(scope.namespace ? { namespace: scope.namespace } : {}),
         // If namespace was scoped and the agent is absent from live pool, mark away

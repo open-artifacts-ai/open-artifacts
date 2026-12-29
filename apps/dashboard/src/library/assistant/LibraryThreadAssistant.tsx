@@ -115,6 +115,7 @@ import {
   insertInlineMention,
   pruneReplyScopes,
   resolveComposerRecipients,
+  resolveReplyTargetKey,
 } from "./libraryRecipients";
 import { useComposerAutoGrow } from "./useComposerAutoGrow";
 import "./libraryAssistant.css";
@@ -2072,7 +2073,13 @@ function LibraryThreadAssistantInner({
                   updated.set(target.name.toLowerCase(), target);
                   return updated;
                 });
-                setExcludedRecipients(new Set());
+                const targetKey = resolveReplyTargetKey(mentionPool, target);
+                setExcludedRecipients((prev) => {
+                  if (!prev.has(targetKey)) return prev;
+                  const updated = new Set(prev);
+                  updated.delete(targetKey);
+                  return updated;
+                });
                 if (next !== q) {
                   pendingCaretRef.current = caret;
                   setQ(next);
