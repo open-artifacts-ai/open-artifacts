@@ -1313,6 +1313,7 @@ export async function runHostedAiTurn(
     const images = new TurnImages(
       model,
       activeByok ? byokModelLimits(activeByok).vision : undefined,
+      opts.libraryThread?.messageId ? "library" : "page",
     );
     const ctx: HostedAiToolContext = {
       env,

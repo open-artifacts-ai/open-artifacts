@@ -1,11 +1,12 @@
 import { Buffer } from "node:buffer";
+import { LIBRARY_PICTURES_MAX } from "@oa/shared";
 import { sniffPicture } from "../services/picture-image.js";
 import { isModel, models } from "./models.js";
 import type { AiMessage, AiUserPart } from "./workers-ai.js";
 
 const MAX_IMAGE = 4 * 1024 * 1024;
 const MAX_TOTAL = 8 * 1024 * 1024;
-export const MAX_IMAGES = 4;
+const MAX_IMAGES = 4;
 
 // Never trust a stored length enough to buffer an unbounded stream.
 async function readExact(stream: ReadableStream<Uint8Array>, size: number) {
@@ -32,13 +33,17 @@ export type ImageResult = { mimeType: string; byteLength: number } & (
 
 /** One instance per turn. Only pending parts drain between model steps. */
 export class TurnImages {
+  readonly limit: number;
   private count = 0;
   private total = 0;
   private pending: AiUserPart[] = [];
   constructor(
     private readonly model: string,
     private readonly visionOverride?: boolean,
-  ) {}
+    scope: "library" | "page" = "page",
+  ) {
+    this.limit = scope === "library" ? LIBRARY_PICTURES_MAX : MAX_IMAGES;
+  }
 
   async attach(
     source: string,
@@ -62,8 +67,8 @@ export class TurnImages {
           ? this.visionOverride
           : isModel(this.model) && models[this.model].vision;
       if (!canView) return skip("This model cannot view images.");
-      if (this.count >= MAX_IMAGES)
-        return skip("Four-image turn limit reached.");
+      if (this.count >= this.limit)
+        return skip(`Image limit reached (${this.limit} per turn).`);
       if (
         mimeType !== "image/png" &&
         mimeType !== "image/jpeg" &&

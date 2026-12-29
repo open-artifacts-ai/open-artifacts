@@ -21,6 +21,7 @@ import {
   CommentListSchema,
   CommentSchema,
   CommentThreadSchema,
+  LibraryThreadSendSchema,
   ListQuerySchema,
   NewThreadBodySchema,
   R,
@@ -173,6 +174,24 @@ describe("comment request bodies", () => {
       { ...pin, contentHash: "A".repeat(64) },
     ])
       expect(anchorInputSchema.safeParse(a).success).toBe(false);
+  });
+
+  it("allows five pictures in Library only and keeps comments and replies at four", () => {
+    const pictures = Array.from({ length: 6 }, (_, i) => ({
+      pictureId: `test-picture-${i}`,
+    }));
+    for (const n of [4, 5, 6]) {
+      const refs = pictures.slice(0, n);
+      expect(
+        LibraryThreadSendSchema.safeParse({ pictures: refs }).success,
+      ).toBe(n <= 5);
+      const comment = { body: "", pictures: refs };
+      expect(
+        NewThreadBodySchema.safeParse({ ...comment, anchor: { kind: "note" } })
+          .success,
+      ).toBe(n <= 4);
+      expect(ReplyBodySchema.safeParse(comment).success).toBe(n <= 4);
+    }
   });
 
   it("NewThreadBody trims the body and bounds it and guestName", () => {
