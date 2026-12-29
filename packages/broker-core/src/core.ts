@@ -236,6 +236,39 @@ export const ASSERTION_SKEW_MS = 60_000;
 /** The largest signed body either broker reads. */
 export const MAX_BODY = 4096;
 
+/** The body as UTF-8 text, or null when it is larger than `max` bytes. */
+export async function boundedText(
+  req: Request,
+  max: number,
+): Promise<string | null> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null && !(Number(declared) <= max)) {
+    await req.body?.cancel();
+    return null;
+  }
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(all);
+}
+
 /**
  * The install assertion: `kid` is one of this install's keys AND derives
  * from its public key, and `sig` is its Ed25519 signature over the

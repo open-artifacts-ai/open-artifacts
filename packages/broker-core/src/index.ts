@@ -3,6 +3,7 @@ export {
   type BrokerState,
   b64,
   badFlow,
+  boundedText,
   fixedOrigin,
   hmac,
   installLimited,

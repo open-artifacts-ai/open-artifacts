@@ -1,7 +1,21 @@
-import { normalizeEmail } from "@oa/auth-core";
+import {
+  brokerSignInRedeemRequest,
+  GITHUB_AUTHORIZE_URL,
+  GITHUB_EMAILS_URL,
+  GITHUB_TOKEN_URL,
+  GITHUB_USER_URL,
+  normalizeEmail,
+  parseGithubProfile,
+} from "@oa/auth-core";
 import { AUTH } from "@oa/shared";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin } from "../../http/errors.js";
+import {
+  BrokerGateRefusedError,
+  BrokerGateStaleError,
+  BrokerUnavailableError,
+  brokerFetch,
+} from "../broker-transport.js";
 import { authConfig } from "../config.js";
 import { fail, tag } from "../oidc.js";
 import type { OidcProvider, VerifiedIdentity } from "./types.js";
@@ -10,14 +24,21 @@ import type { OidcProvider, VerifiedIdentity } from "./types.js";
 // Subject is the numeric GitHub user id (stringified; never mutable `login`).
 // Email is read ONLY from GET /user/emails where primary === true && verified
 // === true; profile email (/user.email) and unverified emails are never used.
+// - direct (self-hosted): exchanges code and calls GitHub APIs directly;
+// - broker (hosted): the auth broker holds the shared GitHub client secret,
+//   exchanges the code, fetches /user + /user/emails primary+verified email,
+//   and returns only `{ subject, email, name }` (never an access_token).
 
-export const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
-export const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
-export const GITHUB_USER_URL = "https://api.github.com/user";
-export const GITHUB_EMAILS_URL = "https://api.github.com/user/emails";
+export {
+  GITHUB_AUTHORIZE_URL,
+  GITHUB_EMAILS_URL,
+  GITHUB_TOKEN_URL,
+  GITHUB_USER_URL,
+};
 
 const MAX_NAME = 200;
 const FETCH_TIMEOUT_MS = 10_000;
+const GITHUB_SUBJECT_RE = /^[1-9]\d{0,19}$/;
 
 const redirectUri = (env: Env) => `${appOrigin(env)}${AUTH.callbackGithub}`;
 
@@ -34,21 +55,25 @@ const apiHeaders = (token: string) => ({
   "x-github-api-version": "2022-11-28",
 });
 
-type GithubEmailEntry = {
-  email?: unknown;
-  primary?: unknown;
-  verified?: unknown;
-};
-
 export const githubProvider: OidcProvider = {
   id: "github",
   callbackPath: AUTH.callbackGithub,
 
   authorizeUrl(env, a) {
     const gh = githubConfig(env);
+    if (gh.transport.kind === "broker") {
+      const u = new URL(`${gh.transport.url}/github/authorize`);
+      u.search = new URLSearchParams({
+        install: gh.transport.installId,
+        state: a.state,
+        nonce: a.nonce,
+        code_challenge: a.challenge,
+      }).toString();
+      return u.toString();
+    }
     const u = new URL(GITHUB_AUTHORIZE_URL);
     u.search = new URLSearchParams({
-      client_id: gh.clientId,
+      client_id: gh.transport.clientId,
       redirect_uri: redirectUri(env),
       scope: "read:user user:email",
       state: a.state,
@@ -60,6 +85,66 @@ export const githubProvider: OidcProvider = {
 
   async redeem(env, a): Promise<VerifiedIdentity> {
     const gh = githubConfig(env);
+    if (gh.transport.kind === "broker") {
+      let res: Response;
+      try {
+        const req = await brokerSignInRedeemRequest(gh.transport, "github", a);
+        res = await brokerFetch(env, "auth", req);
+      } catch (e) {
+        if (
+          e instanceof BrokerUnavailableError ||
+          e instanceof BrokerGateStaleError
+        )
+          return fail("broker_unavailable");
+        if (e instanceof BrokerGateRefusedError)
+          return fail("broker_gate_refused");
+        if (e instanceof ApiError) throw e;
+        return fail("token_fetch");
+      }
+      if (!res.ok) {
+        if (res.status === 400) {
+          const errBody = (await res.json().catch(() => null)) as {
+            error?: unknown;
+          } | null;
+          if (errBody?.error === "email_unverified")
+            return fail("email_unverified");
+          return fail("broker_http_400");
+        }
+        await res.body?.cancel();
+        return fail(`broker_http_${res.status}`);
+      }
+      let out: unknown;
+      try {
+        out = await res.json();
+      } catch {
+        return fail("token_bad_json");
+      }
+      const p = out as {
+        subject?: unknown;
+        email?: unknown;
+        name?: unknown;
+      } | null;
+      const subject =
+        typeof p?.subject === "string" && GITHUB_SUBJECT_RE.test(p.subject)
+          ? p.subject
+          : null;
+      const email =
+        typeof p?.email === "string" ? normalizeEmail(p.email) : null;
+      if (!subject || !email) return fail("claims");
+      const name =
+        typeof p?.name === "string" && p.name.trim()
+          ? p.name.trim().slice(0, MAX_NAME)
+          : null;
+      return {
+        provider: "github",
+        subject,
+        email,
+        emailVerified: true,
+        name,
+        tenant: null,
+      };
+    }
+
     let accessToken: string;
     try {
       const res = await fetch(GITHUB_TOKEN_URL, {
@@ -69,8 +154,8 @@ export const githubProvider: OidcProvider = {
           accept: "application/json",
         },
         body: new URLSearchParams({
-          client_id: gh.clientId,
-          client_secret: gh.secret,
+          client_id: gh.transport.clientId,
+          client_secret: gh.transport.secret,
           code: a.code,
           redirect_uri: redirectUri(env),
           code_verifier: a.verifier,
@@ -137,40 +222,15 @@ export const githubProvider: OidcProvider = {
       return fail("token_fetch");
     }
 
-    const user = userJson as { id?: unknown; name?: unknown } | null;
-    if (
-      typeof user?.id !== "number" ||
-      !Number.isSafeInteger(user.id) ||
-      user.id <= 0
-    )
-      return fail("claims");
-
-    if (!Array.isArray(emailsJson)) return fail("claims");
-    const primary = (emailsJson as GithubEmailEntry[]).find(
-      (e) =>
-        e &&
-        typeof e === "object" &&
-        e.primary === true &&
-        e.verified === true &&
-        typeof e.email === "string",
-    );
-    const email =
-      primary && typeof primary.email === "string"
-        ? normalizeEmail(primary.email)
-        : null;
-    if (!email) return fail("email_unverified");
-
-    const name =
-      typeof user.name === "string" && user.name.trim()
-        ? user.name.trim().slice(0, MAX_NAME)
-        : null;
+    const parsed = parseGithubProfile(userJson, emailsJson);
+    if (!parsed.ok) return fail(parsed.reason);
 
     return {
       provider: "github",
-      subject: String(user.id),
-      email,
+      subject: parsed.profile.subject,
+      email: parsed.profile.email,
       emailVerified: true,
-      name,
+      name: parsed.profile.name,
       tenant: null,
     };
   },

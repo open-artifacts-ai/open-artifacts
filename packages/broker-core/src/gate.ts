@@ -14,7 +14,10 @@ import {
   connectorBrokerPaths,
   STATIC_OAUTH_CONNECTOR_PRESETS,
 } from "@oa/auth-core";
+import { boundedText } from "./core.js";
 import { GATE_INSTALL_HEADER } from "./gate-header.js";
+
+export { boundedText };
 
 export type BrokerKind = "auth" | "directory";
 
@@ -36,6 +39,9 @@ export interface BrokerGateEnv {
 export const GATE_ROUTES: Readonly<Record<BrokerKind, readonly string[]>> = {
   auth: [
     "/google/redeem",
+    "/github/redeem",
+    "/microsoft/redeem",
+    "/apple/redeem",
     ...STATIC_OAUTH_CONNECTOR_PRESETS.flatMap((preset) => {
       const p = connectorBrokerPaths(preset);
       return [p.redeem, p.refresh, p.status];
@@ -70,39 +76,6 @@ export type GateRefusal =
 
 const refuse = (status: number, error: GateRefusal) =>
   Response.json({ error }, { status, headers: { [GATE_HEADER]: "1" } });
-
-/** The body as text, or null when it is larger than `max` bytes. */
-export async function boundedText(
-  req: Request,
-  max: number,
-): Promise<string | null> {
-  const declared = req.headers.get("content-length");
-  if (declared !== null && !(Number(declared) <= max)) {
-    await req.body?.cancel();
-    return null;
-  }
-  if (!req.body) return "";
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.byteLength;
-  }
-  return new TextDecoder("utf-8", { fatal: true }).decode(all);
-}
 
 /**
  * One request through the gate. 404 for any method or route the broker kind

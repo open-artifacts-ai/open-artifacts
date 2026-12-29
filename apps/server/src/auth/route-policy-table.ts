@@ -144,6 +144,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /auth/login/github": { public: "sign-in start (GitHub)" },
   "GET /auth/callback/github": { public: "sign-in callback (GitHub)" },
   "GET /auth/login/apple": { public: "sign-in start (Apple)" },
+  "GET /auth/callback/apple": {
+    public: "sign-in callback (Apple broker relay)",
+  },
   "POST /auth/callback/apple": { public: "sign-in callback (Apple form_post)" },
   // #4270: Open Artifacts Desktop system-browser OAuth/PKCE sign-in (gated behind Quonfig desktop.app).
   "GET /auth/desktop/authorize": {

@@ -196,6 +196,36 @@ describe("validateHostedEnv", () => {
     });
   });
 
+  describe("sign-in provider secrets guard under HOSTED=1 (#3087)", () => {
+    it("allows public provider client IDs under HOSTED=1", () => {
+      expect(
+        validateHostedEnv(
+          validHostedEnv({
+            MICROSOFT_CLIENT_ID: "ms-cid",
+            GITHUB_CLIENT_ID: "gh-cid",
+            APPLE_CLIENT_ID: "com.openartifacts.signin",
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    it("forbids direct sign-in provider secrets under HOSTED=1", () => {
+      for (const secretOverride of [
+        { MICROSOFT_CLIENT_SECRET: "ms-sec" },
+        { GITHUB_CLIENT_SECRET: "gh-sec" },
+        { APPLE_CLIENT_SECRET: "ap-sec" },
+        { APPLE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nabc" },
+      ] as Partial<Env>[]) {
+        expect(
+          validateHostedEnv(validHostedEnv(secretOverride)),
+          JSON.stringify(secretOverride),
+        ).toContain(
+          "HOSTED=1 forbids direct sign-in provider secrets (MICROSOFT_CLIENT_SECRET / GITHUB_CLIENT_SECRET / APPLE_CLIENT_SECRET / APPLE_PRIVATE_KEY); use AUTH_BROKER_URL",
+        );
+      }
+    });
+  });
+
   describe("DIRECTORY_BROKER_URL rules", () => {
     it("forbids direct Google directory credentials under HOSTED=1", () => {
       const errsId = validateHostedEnv(

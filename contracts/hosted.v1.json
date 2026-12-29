@@ -1727,6 +1727,9 @@
     "GET /auth/callback": {
       "auth": "public"
     },
+    "GET /auth/callback/apple": {
+      "auth": "public"
+    },
     "GET /auth/callback/github": {
       "auth": "public"
     },

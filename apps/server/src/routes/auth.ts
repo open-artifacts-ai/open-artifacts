@@ -21,6 +21,7 @@ import {
   OidcSilentFallback,
   OidcStateError,
   pickStateCookie,
+  providerResponseMode,
   safeNext,
 } from "../auth/oidc.js";
 import { isGuestRole } from "../auth/policy.js";
@@ -548,9 +549,6 @@ function mountLinkOnlyProvider(
   loginPath: string,
   callbackPath: string,
 ): void {
-  const sameSite: "Lax" | "None" =
-    provider.responseMode === "form_post" ? "None" : "Lax";
-
   app.get(loginPath, async (c) => {
     const cfg = authConfig(c.env);
     if (!cfg[id] || !(await providerGeneration(c.env, id)))
@@ -574,8 +572,11 @@ function mountLinkOnlyProvider(
     const cfg = authConfig(c.env);
     const gen = cfg[id] ? await providerGeneration(c.env, id) : null;
     if (!gen) throw new ApiError("not_found", "Not found");
+    const mode = providerResponseMode(provider, c.env);
+    const sameSite: "Lax" | "None" = mode === "form_post" ? "None" : "Lax";
     let params: URLSearchParams;
-    if (provider.responseMode === "form_post") {
+    if (mode === "form_post") {
+      if (c.req.method !== "POST") throw new ApiError("not_found", "Not found");
       const origin = c.req.header("origin");
       if (origin !== undefined && origin !== APPLE_ISSUER)
         throw new ApiError("forbidden", "Invalid origin");
@@ -585,6 +586,7 @@ function mountLinkOnlyProvider(
       const raw = await readCapped(c, 32_768);
       params = new URLSearchParams(utf8Decoder.decode(raw));
     } else {
+      if (c.req.method !== "GET") throw new ApiError("not_found", "Not found");
       params = new URL(c.req.raw.url).searchParams;
     }
     const picked = await pickStateCookie(
@@ -679,6 +681,12 @@ function mountLinkOnlyProvider(
     }
   };
 
-  if (provider.responseMode === "form_post") app.post(callbackPath, handle);
-  else app.get(callbackPath, handle);
+  if (typeof provider.responseMode === "function") {
+    app.get(callbackPath, handle);
+    app.post(callbackPath, handle);
+  } else if (provider.responseMode === "form_post") {
+    app.post(callbackPath, handle);
+  } else {
+    app.get(callbackPath, handle);
+  }
 }

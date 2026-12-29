@@ -2,6 +2,13 @@
 // per-instance settings, Apple form_post + ES256 client secret + relay linking.
 import { env } from "cloudflare:workers";
 import {
+  brokerNonce,
+  keyId,
+  publicFromPkcs8,
+  verifyRequest,
+} from "@oa/auth-core";
+import { passGate } from "@oa/broker-core/gate";
+import {
   AUTH,
   AuthProvidersSchema,
   LoginSettingsSchema,
@@ -1515,5 +1522,499 @@ describe("security regressions (#3087 review)", () => {
         "delete from directory_state where key = 'sync.state'",
       ).run();
     }
+  });
+});
+
+describe("Hosted (HOSTED=1) auth-broker transport for GitHub, Microsoft, and Apple (#3087)", () => {
+  const BROKER_ORIGIN = "https://auth.hosted.test";
+  const INSTALL_ID = "i00000003087";
+  const BROKER_KEY =
+    "MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+
+  function hostedProvidersEnv(over: Partial<Env> = {}) {
+    const m = mailer();
+    const e = direct({
+      HOSTED: "1",
+      INSTALL_ID,
+      AUTH_BROKER_URL: BROKER_ORIGIN,
+      BROKER_SIGNING_KEY: BROKER_KEY,
+      AUTH_PROVIDERS: "google,microsoft,github,apple,email",
+      AUTH_DOMAINS: "a.com",
+      AUTH_DOMAIN_JOIN: "invite",
+      MICROSOFT_CLIENT_ID: MS_CID,
+      GITHUB_CLIENT_ID: GH_CID,
+      APPLE_CLIENT_ID: APPLE_CID,
+      // Explicitly NO provider client secrets on hosted tenant installs.
+      MICROSOFT_CLIENT_SECRET: undefined,
+      GITHUB_CLIENT_SECRET: undefined,
+      APPLE_CLIENT_SECRET: undefined,
+      APPLE_PRIVATE_KEY: undefined,
+      TURNSTILE_SITE_KEY: "ts-site",
+      TURNSTILE_SECRET: "ts-secret",
+      ...m.env,
+      ...over,
+    });
+    return { e, m };
+  }
+
+  /** Wraps a mock auth-broker behind the real BrokerGate (passGate) passed via ctx.props.AUTH_BROKER. */
+  const fetchViaGate = (
+    e: Env,
+    req: Request,
+    brokerHandler: (req: Request) => Promise<Response> | Response,
+  ) => {
+    const gate = {
+      fetch: (r: Request) =>
+        passGate(
+          r,
+          { installId: INSTALL_ID, kind: "auth" },
+          {
+            AUTH_BROKER: { fetch: brokerHandler } as unknown as Fetcher,
+            DIRECTORY_BROKER: {} as Fetcher,
+            AUTH_BROKER_ORIGIN: BROKER_ORIGIN,
+            DIRECTORY_BROKER_ORIGIN: "https://directory.hosted.test",
+          },
+        ),
+    };
+    return app.fetch(req, e, {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: { AUTH_BROKER: gate },
+    } as never);
+  };
+
+  it("configures Microsoft, GitHub, and Apple via broker transport on HOSTED=1 with zero tenant secrets and fails closed per provider when unconfigured", () => {
+    const { e } = hostedProvidersEnv();
+    const cfg = authConfig(e);
+    expect(cfg.microsoft).toEqual({
+      clientId: MS_CID,
+      transport: {
+        kind: "broker",
+        url: BROKER_ORIGIN,
+        installId: INSTALL_ID,
+        signingKey: BROKER_KEY,
+      },
+    });
+    expect(cfg.github).toEqual({
+      clientId: GH_CID,
+      transport: {
+        kind: "broker",
+        url: BROKER_ORIGIN,
+        installId: INSTALL_ID,
+        signingKey: BROKER_KEY,
+      },
+    });
+    expect(cfg.apple).toEqual({
+      clientId: APPLE_CID,
+      transport: {
+        kind: "broker",
+        url: BROKER_ORIGIN,
+        installId: INSTALL_ID,
+        signingKey: BROKER_KEY,
+      },
+    });
+    expect(cfg.problems).toEqual([]);
+
+    // Partial configuration: only Microsoft configured -> Google + Microsoft work,
+    // GitHub and Apple fail closed without breaking Google or startup.
+    const { e: partial } = hostedProvidersEnv({
+      AUTH_PROVIDERS: "google,microsoft,email",
+      GITHUB_CLIENT_ID: undefined,
+      APPLE_CLIENT_ID: undefined,
+    });
+    const partialCfg = authConfig(partial);
+    expect(partialCfg.google?.transport.kind).toBe("broker");
+    expect(partialCfg.microsoft?.transport.kind).toBe("broker");
+    expect(partialCfg.github).toBeNull();
+    expect(partialCfg.apple).toBeNull();
+    expect(partialCfg.problems).toEqual([]);
+
+    // GitHub in AUTH_PROVIDERS works via broker even without GITHUB_CLIENT_ID on the tenant.
+    const { e: ghNoCid } = hostedProvidersEnv({
+      AUTH_PROVIDERS: "google,github,email",
+      MICROSOFT_CLIENT_ID: undefined,
+      GITHUB_CLIENT_ID: undefined,
+      APPLE_CLIENT_ID: undefined,
+    });
+    expect(authConfig(ghNoCid).github).toEqual({
+      clientId: null,
+      transport: {
+        kind: "broker",
+        url: BROKER_ORIGIN,
+        installId: INSTALL_ID,
+        signingKey: BROKER_KEY,
+      },
+    });
+  });
+
+  it("completes hosted Microsoft sign-in through BrokerGate with brokerNonce verification and email-code linking", async () => {
+    const { e, m } = hostedProvidersEnv();
+    const { kp, jwk } = await msKey();
+    const email = uniq("hosted-ms", "a.com");
+    const uid = await seedUser(email, "member");
+    const oid = `oid-${crypto.randomUUID()}`;
+    const x = await publicFromPkcs8(BROKER_KEY);
+    const expectedKid = await keyId(x);
+
+    const start = await get(e, `${AUTH.loginMicrosoft}?next=/a/hms`);
+    expect(start.status).toBe(302);
+    const authUrl = new URL(loc(start));
+    expect(`${authUrl.origin}${authUrl.pathname}`).toBe(
+      `${BROKER_ORIGIN}/microsoft/authorize`,
+    );
+    expect(authUrl.searchParams.get("install")).toBe(INSTALL_ID);
+    const clientState = authUrl.searchParams.get("state") ?? "";
+    const clientNonce = authUrl.searchParams.get("nonce") ?? "";
+    const stateCookie = cookieOf(start, /oa_oidc_/) ?? "";
+
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input, init);
+      if (req.url === MICROSOFT_JWKS_URL) return Response.json({ keys: [jwk] });
+      if (req.url.includes("turnstile"))
+        return Response.json({
+          success: true,
+          hostname: "app.localhost",
+          action: "code_request",
+        });
+      return realFetch(input, init);
+    });
+
+    const expectNonce = await brokerNonce(INSTALL_ID, clientNonce);
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await new SignJWT({
+      iss: `https://login.microsoftonline.com/${MS_TID}/v2.0`,
+      aud: MS_CID,
+      sub: "ms-sub-hosted",
+      tid: MS_TID,
+      oid,
+      nonce: expectNonce,
+      email,
+      xms_edov: 1,
+      name: "Hosted MS",
+      iat: now,
+      exp: now + 3600,
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "ms1" })
+      .sign(kp.privateKey);
+
+    let sawBrokerRedeem = false;
+    const cb = await fetchViaGate(
+      e,
+      new Request(
+        `${APP}${AUTH.callbackMicrosoft}?state=${encodeURIComponent(clientState)}&code=ms-broker-code&bstate=bs-ms-1`,
+        { headers: { cookie: stateCookie } },
+      ),
+      async (req) => {
+        expect(new URL(req.url).pathname).toBe("/microsoft/redeem");
+        const kid = req.headers.get("x-oa-kid") ?? "";
+        const sig = req.headers.get("x-oa-sig") ?? "";
+        const body = await req.text();
+        expect(kid).toBe(expectedKid);
+        expect(
+          await verifyRequest(x, "/microsoft/redeem", kid, body, sig),
+        ).toBe(true);
+        expect(JSON.parse(body)).toMatchObject({
+          install: INSTALL_ID,
+          code: "ms-broker-code",
+          bstate: "bs-ms-1",
+        });
+        sawBrokerRedeem = true;
+        return Response.json({ id_token: idToken });
+      },
+    );
+    expect(sawBrokerRedeem).toBe(true);
+    expect(cb.status).toBe(302);
+    expect(loc(cb)).toContain(`${SIGN_IN_PAGE}?link=1`);
+    const linkCookie = cookieOf(cb, /oa_glink=/);
+    expect(linkCookie).toBeDefined();
+
+    // Complete email-code linking on hosted.
+    const codeReq = await postJson(
+      e,
+      AUTH.codeRequest,
+      { link: true, turnstileToken: "ok" },
+      linkCookie,
+    );
+    expect(codeReq.status).toBe(202);
+    const pendingCookie = cookieOf(codeReq, /oa_code=/);
+    const verify = await postJson(
+      e,
+      AUTH.codeVerify,
+      { code: m.codeFor(email) },
+      `${linkCookie}; ${pendingCookie}`,
+    );
+    expect(verify.status).toBe(200);
+    const sess = await readSession(
+      e,
+      cookieOf(verify, new RegExp(`${SESSION}=`))?.split("=")[1],
+    );
+    expect(sess).toMatchObject({ uid, p: "microsoft" });
+
+    // Token minted for a DIFFERENT install's brokerNonce MUST be rejected!
+    const start2 = await get(e, `${AUTH.loginMicrosoft}?next=/a/hms2`);
+    const u2 = new URL(loc(start2));
+    const wrongInstallToken = await new SignJWT({
+      iss: `https://login.microsoftonline.com/${MS_TID}/v2.0`,
+      aud: MS_CID,
+      sub: "ms-sub-hosted",
+      tid: MS_TID,
+      oid,
+      nonce: await brokerNonce(
+        "i99999999999",
+        u2.searchParams.get("nonce") ?? "",
+      ),
+      email,
+      xms_edov: 1,
+      iat: now,
+      exp: now + 3600,
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "ms1" })
+      .sign(kp.privateKey);
+    const cbBad = await fetchViaGate(
+      e,
+      new Request(
+        `${APP}${AUTH.callbackMicrosoft}?state=${encodeURIComponent(u2.searchParams.get("state") ?? "")}&code=ms-bad&bstate=bs-ms-2`,
+        { headers: { cookie: cookieOf(start2, /oa_oidc_/) ?? "" } },
+      ),
+      () => Response.json({ id_token: wrongInstallToken }),
+    );
+    expect(cbBad.status).toBe(302);
+    expect(loc(cbBad)).toContain("error=failed");
+    expect(cookieOf(cbBad, new RegExp(`${SESSION}=`))).toBeUndefined();
+  });
+
+  it("completes hosted GitHub sign-in through BrokerGate and enforces uninvited refusal + unverified refusal", async () => {
+    const { e, m } = hostedProvidersEnv();
+    const email = uniq("hosted-gh", "a.com");
+    const uid = await seedUser(email, "member");
+    const x = await publicFromPkcs8(BROKER_KEY);
+
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input, init);
+      if (req.url.includes("turnstile"))
+        return Response.json({
+          success: true,
+          hostname: "app.localhost",
+          action: "code_request",
+        });
+      return realFetch(input, init);
+    });
+
+    const start = await get(e, `${AUTH.loginGithub}?next=/a/hgh`);
+    expect(start.status).toBe(302);
+    const authUrl = new URL(loc(start));
+    expect(`${authUrl.origin}${authUrl.pathname}`).toBe(
+      `${BROKER_ORIGIN}/github/authorize`,
+    );
+    const clientState = authUrl.searchParams.get("state") ?? "";
+    const stateCookie = cookieOf(start, /oa_oidc_/) ?? "";
+
+    const cb = await fetchViaGate(
+      e,
+      new Request(
+        `${APP}${AUTH.callbackGithub}?state=${encodeURIComponent(clientState)}&code=gh-broker-code&bstate=bs-gh-1`,
+        { headers: { cookie: stateCookie } },
+      ),
+      async (req) => {
+        expect(new URL(req.url).pathname).toBe("/github/redeem");
+        const kid = req.headers.get("x-oa-kid") ?? "";
+        const sig = req.headers.get("x-oa-sig") ?? "";
+        const body = await req.text();
+        expect(await verifyRequest(x, "/github/redeem", kid, body, sig)).toBe(
+          true,
+        );
+        return Response.json({
+          subject: "777888",
+          email,
+          name: "Hosted Octo",
+        });
+      },
+    );
+    expect(cb.status).toBe(302);
+    expect(loc(cb)).toContain(`${SIGN_IN_PAGE}?link=1`);
+    const linkCookie = cookieOf(cb, /oa_glink=/);
+    const codeReq = await postJson(
+      e,
+      AUTH.codeRequest,
+      { link: true, turnstileToken: "ok" },
+      linkCookie,
+    );
+    expect(codeReq.status).toBe(202);
+    const pendingCookie = cookieOf(codeReq, /oa_code=/);
+    const verify = await postJson(
+      e,
+      AUTH.codeVerify,
+      { code: m.codeFor(email) },
+      `${linkCookie}; ${pendingCookie}`,
+    );
+    expect(verify.status).toBe(200);
+    const sess = await readSession(
+      e,
+      cookieOf(verify, new RegExp(`${SESSION}=`))?.split("=")[1],
+    );
+    expect(sess).toMatchObject({ uid, p: "github" });
+
+    // Uninvited GitHub account gets the same anti-enumeration ?link=1 redirect,
+    // sends zero code emails, and never creates a user or session (no new way in!).
+    const strangerEmail = uniq("stranger", "evil.example");
+    const startUninv = await get(e, `${AUTH.loginGithub}?next=/a/hgh2`);
+    const uUninv = new URL(loc(startUninv));
+    const cbUninv = await fetchViaGate(
+      e,
+      new Request(
+        `${APP}${AUTH.callbackGithub}?state=${encodeURIComponent(uUninv.searchParams.get("state") ?? "")}&code=gh-uninv&bstate=bs-gh-2`,
+        { headers: { cookie: cookieOf(startUninv, /oa_oidc_/) ?? "" } },
+      ),
+      () =>
+        Response.json({
+          subject: "999111",
+          email: strangerEmail,
+          name: "Stranger",
+        }),
+    );
+    expect(cbUninv.status).toBe(302);
+    expect(loc(cbUninv)).toContain(`${SIGN_IN_PAGE}?link=1`);
+    expect(cookieOf(cbUninv, new RegExp(`${SESSION}=`))).toBeUndefined();
+    const uninvLink = cookieOf(cbUninv, /oa_glink=/);
+    const uninvReq = await postJson(
+      e,
+      AUTH.codeRequest,
+      { link: true, turnstileToken: "ok" },
+      uninvLink,
+    );
+    expect(uninvReq.status).toBe(202);
+    expect(m.sent.filter((x) => x.to === strangerEmail)).toEqual([]);
+    expect(
+      await env.DB.prepare("select id from users where email = ?")
+        .bind(strangerEmail)
+        .first(),
+    ).toBeNull();
+
+    // Broker 400 email_unverified fails cleanly.
+    const startUnver = await get(e, `${AUTH.loginGithub}?next=/a/hgh3`);
+    const uUnver = new URL(loc(startUnver));
+    const cbUnver = await fetchViaGate(
+      e,
+      new Request(
+        `${APP}${AUTH.callbackGithub}?state=${encodeURIComponent(uUnver.searchParams.get("state") ?? "")}&code=gh-unver&bstate=bs-gh-3`,
+        { headers: { cookie: cookieOf(startUnver, /oa_oidc_/) ?? "" } },
+      ),
+      () => Response.json({ error: "email_unverified" }, { status: 400 }),
+    );
+    expect(cbUnver.status).toBe(302);
+    expect(loc(cbUnver)).toContain("error=failed");
+  });
+
+  it("completes hosted Apple sign-in via GET callback relay (303 from broker) + BrokerGate, Hide My Email linking, and rejects POST in broker mode / GET in direct mode", async () => {
+    const { e, m } = hostedProvidersEnv();
+    const { kp, jwk } = await appleKey();
+    const realEmail = uniq("hosted-ap", "a.com");
+    const uid = await seedUser(realEmail, "member");
+    const appleSub = `001234.hosted.${crypto.randomUUID()}`;
+    const relayEmail = `${crypto.randomUUID().slice(0, 8)}@privaterelay.appleid.com`;
+    const x = await publicFromPkcs8(BROKER_KEY);
+
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input, init);
+      if (req.url === APPLE_JWKS_URL) return Response.json({ keys: [jwk] });
+      if (req.url.includes("turnstile"))
+        return Response.json({
+          success: true,
+          hostname: "app.localhost",
+          action: "code_request",
+        });
+      return realFetch(input, init);
+    });
+
+    const start = await get(e, `${AUTH.loginApple}?next=/a/hap`);
+    expect(start.status).toBe(302);
+    const authUrl = new URL(loc(start));
+    expect(`${authUrl.origin}${authUrl.pathname}`).toBe(
+      `${BROKER_ORIGIN}/apple/authorize`,
+    );
+    const clientState = authUrl.searchParams.get("state") ?? "";
+    const clientNonce = authUrl.searchParams.get("nonce") ?? "";
+    const stateCookie = cookieOf(start, /oa_oidc_/) ?? "";
+
+    // In broker mode, POST /auth/callback/apple MUST 404 (broker relays via 303 GET).
+    expect(
+      (
+        await postForm(
+          e,
+          AUTH.callbackApple,
+          { state: clientState, code: "ap-code" },
+          stateCookie,
+        )
+      ).status,
+    ).toBe(404);
+
+    // In direct (self-hosted) mode, GET /auth/callback/apple MUST 404 (direct Apple uses POST form_post).
+    const { e: selfHostEnv } = providersEnv();
+    expect(
+      (await get(selfHostEnv, `${AUTH.callbackApple}?state=x&code=y`)).status,
+    ).toBe(404);
+
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await new SignJWT({
+      iss: APPLE_ISSUER,
+      aud: APPLE_CID,
+      sub: appleSub,
+      nonce: await brokerNonce(INSTALL_ID, clientNonce),
+      email: relayEmail,
+      email_verified: "true",
+      is_private_email: "true",
+      iat: now,
+      exp: now + 3600,
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "ap1" })
+      .sign(kp.privateKey);
+
+    const cb = await fetchViaGate(
+      e,
+      new Request(
+        `${APP}${AUTH.callbackApple}?state=${encodeURIComponent(clientState)}&code=ap-broker-code&bstate=bs-ap-1`,
+        { headers: { cookie: stateCookie } },
+      ),
+      async (req) => {
+        expect(new URL(req.url).pathname).toBe("/apple/redeem");
+        const kid = req.headers.get("x-oa-kid") ?? "";
+        const sig = req.headers.get("x-oa-sig") ?? "";
+        const body = await req.text();
+        expect(await verifyRequest(x, "/apple/redeem", kid, body, sig)).toBe(
+          true,
+        );
+        return Response.json({ id_token: idToken });
+      },
+    );
+    expect(cb.status).toBe(302);
+    expect(loc(cb)).toContain(`${SIGN_IN_PAGE}?link=1`);
+    expect(loc(cb)).toContain("relay=1");
+    const linkCookie = cookieOf(cb, /oa_glink=/);
+    expect(linkCookie).toBeDefined();
+
+    // Confirm real invited address via emailed code to link Apple relay account.
+    const codeReq = await postJson(
+      e,
+      AUTH.codeRequest,
+      { link: true, email: realEmail, turnstileToken: "ok" },
+      linkCookie,
+    );
+    expect(codeReq.status).toBe(202);
+    const pendingCookie = cookieOf(codeReq, /oa_code=/);
+    const verify = await postJson(
+      e,
+      AUTH.codeVerify,
+      { code: m.codeFor(realEmail) },
+      `${linkCookie}; ${pendingCookie}`,
+    );
+    expect(verify.status).toBe(200);
+    const sess = await readSession(
+      e,
+      cookieOf(verify, new RegExp(`${SESSION}=`))?.split("=")[1],
+    );
+    expect(sess).toMatchObject({ uid, p: "apple" });
   });
 });

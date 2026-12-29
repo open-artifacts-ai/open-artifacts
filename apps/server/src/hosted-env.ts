@@ -105,6 +105,17 @@ export function validateHostedEnv(env: Partial<Env>): string[] {
   }
 
   if (
+    nonEmpty(e.MICROSOFT_CLIENT_SECRET) ||
+    nonEmpty(e.GITHUB_CLIENT_SECRET) ||
+    nonEmpty(e.APPLE_CLIENT_SECRET) ||
+    nonEmpty(e.APPLE_PRIVATE_KEY)
+  ) {
+    errors.push(
+      "HOSTED=1 forbids direct sign-in provider secrets (MICROSOFT_CLIENT_SECRET / GITHUB_CLIENT_SECRET / APPLE_CLIENT_SECRET / APPLE_PRIVATE_KEY); use AUTH_BROKER_URL",
+    );
+  }
+
+  if (
     nonEmpty(e.GOOGLE_DIRECTORY_CLIENT_ID) ||
     nonEmpty(e.GOOGLE_DIRECTORY_CLIENT_SECRET)
   ) {

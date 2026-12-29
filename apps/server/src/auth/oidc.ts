@@ -142,6 +142,16 @@ export const clearOidcCookie = (
   sameSite: "Lax" | "None" = "Lax",
 ) => oidcCookie(env, name, "", 0, sameSite);
 
+/** Resolves a provider's active callback delivery mode for `env`. */
+export function providerResponseMode(
+  provider: OidcProvider,
+  env: Env,
+): "query" | "form_post" {
+  if (typeof provider.responseMode === "function")
+    return provider.responseMode(env);
+  return provider.responseMode ?? "query";
+}
+
 /** Per-attempt cookie name for a state value. */
 export async function stateCookieName(
   env: Env,
@@ -212,7 +222,7 @@ export async function buildAuthorizeRedirect(
   };
   const name = await stateCookieName(env, st.state);
   const sameSite: "Lax" | "None" =
-    provider.responseMode === "form_post" ? "None" : "Lax";
+    providerResponseMode(provider, env) === "form_post" ? "None" : "Lax";
   const sign = async () => {
     const p = b64urlEncode(new TextEncoder().encode(JSON.stringify(st)));
     return oidcCookie(
@@ -428,7 +438,8 @@ export async function handleCallback(
   const keys = await stateKeys(env);
   const q =
     params ??
-    (provider.responseMode === "form_post" && req.method === "POST"
+    (providerResponseMode(provider, env) === "form_post" &&
+    req.method === "POST"
       ? new URLSearchParams(await req.text())
       : new URL(req.url).searchParams);
   const state = q.get("state") ?? "";
