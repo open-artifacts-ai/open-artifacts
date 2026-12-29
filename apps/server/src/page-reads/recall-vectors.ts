@@ -26,9 +26,12 @@ type Write = {
 // upsert: retire its ID before permitting the same ID to be used again.
 export const LEASE_MS = 30 * 60 * 1000;
 const CRON_BATCH = 20; // Bounded untargeted background cron pass.
-// Vectorize deleteByIds accepts up to 1,000 IDs/call; 500 keeps getByIds
-// verification to <= 25 RPCs per pass while purging 10,000+ vectors well under
-// Cloudflare Workflows' 1,024-step limit.
+// Cloudflare Vectorize Worker binding deleteByIds() has a hard cap of 100 IDs
+// per call (VECTOR_DELETE_ERROR, code = 40007).
+export const VECTORIZE_DELETE_MAX = 100;
+// Lease/verify up to 500 vectors per targeted purge pass: keeps getByIds
+// verification to <= 25 RPCs and deleteByIds to <= 5 RPCs per pass while
+// purging 10,000+ vectors well under Cloudflare Workflows' 1,024-step limit.
 export const DELETE_BATCH = 500;
 const GET_BATCH = 20; // Vectorize getByIds limit.
 // Tenant-scoped sentinel ID outside real logical prefixes (m:, w:, l:). Deleting
@@ -277,8 +280,8 @@ async function removeBatch(
       await removeBatch(DB, index, token, rows, false);
     return;
   }
-  for (let i = 0; i < send.length; i += DELETE_BATCH) {
-    const chunk = send.slice(i, i + DELETE_BATCH);
+  for (let i = 0; i < send.length; i += VECTORIZE_DELETE_MAX) {
+    const chunk = send.slice(i, i + VECTORIZE_DELETE_MAX);
     const ids = chunk.map((r) => r.vector_id);
     const serialized = JSON.stringify(ids);
     // Persist the physical ID for pre-migration removals too. Mark the
