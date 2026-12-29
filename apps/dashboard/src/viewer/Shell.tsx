@@ -736,6 +736,8 @@ function Viewer({
     slideReport?.state,
     !!slideBlank,
   );
+  const broadcastRef = useRef(broadcast);
+  broadcastRef.current = broadcast;
   const broadcastEnabled =
     canBroadcast &&
     (!broadcast.active ||
@@ -1251,6 +1253,8 @@ function Viewer({
     exited: boolean;
   }>({ eligible: false, frameKey: -1, exited: false });
   const slidesTransitionBusyRef = useRef(false);
+  const presentingTransitionRef = useRef(false);
+  const pendingGoLiveRef = useRef(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset inline-edit auto-entry guard strictly on artifact switch
   useEffect(() => {
     slidesInlineRevokedRef.current = false;
@@ -1260,6 +1264,8 @@ function Viewer({
       exited: false,
     };
     slidesTransitionBusyRef.current = false;
+    presentingTransitionRef.current = false;
+    pendingGoLiveRef.current = false;
   }, [artifact.id]);
   const slidesQc = useQueryClient();
 
@@ -1347,25 +1353,31 @@ function Viewer({
   }, []);
 
   const flushSlidesInlineThen = useCallback(
-    (next: () => void, opts?: { waitForSync?: boolean }) => {
+    (
+      next: () => void,
+      opts?: { waitForSync?: boolean; onFailed?: () => void },
+    ): boolean => {
       const ie = slidesInlineEditRef.current;
       const objects = slideObjectsRef.current;
       if (!ie?.active) {
         if (opts?.waitForSync || objects?.canEdit) {
-          if (slidesTransitionBusyRef.current) return;
+          if (slidesTransitionBusyRef.current) return false;
           slidesTransitionBusyRef.current = true;
           void Promise.resolve(objects?.settle())
             .then(() => slidesEditor.waitForExternalSync())
             .then(next)
+            .catch(() => {
+              opts?.onFailed?.();
+            })
             .finally(() => {
               slidesTransitionBusyRef.current = false;
             });
         } else {
           next();
         }
-        return;
+        return true;
       }
-      if (slidesTransitionBusyRef.current) return;
+      if (slidesTransitionBusyRef.current) return false;
       slidesTransitionBusyRef.current = true;
       slidesInlineAutoRef.current.exited = true;
       void Promise.resolve(objects?.settle())
@@ -1379,13 +1391,68 @@ function Viewer({
           } else {
             // Flush failed: remain in editing mode with the error banner visible.
             slidesInlineAutoRef.current.exited = false;
+            opts?.onFailed?.();
           }
+        })
+        .catch(() => {
+          slidesInlineAutoRef.current.exited = false;
+          opts?.onFailed?.();
         })
         .finally(() => {
           slidesTransitionBusyRef.current = false;
         });
+      return true;
     },
     [slidesEditor.waitForExternalSync],
+  );
+
+  const enterSlidePresentation = useCallback(
+    (goLive: boolean) => {
+      if (presentingSlides) {
+        if (goLive) broadcastRef.current.start();
+        else togglePresentation();
+        return;
+      }
+      if (!slideCanEdit) {
+        togglePresentation();
+        if (goLive) broadcastRef.current.start();
+        return;
+      }
+      if (goLive && presentingTransitionRef.current) {
+        pendingGoLiveRef.current = true;
+        return;
+      }
+      if (slidesTransitionBusyRef.current) return;
+      presentingTransitionRef.current = true;
+      pendingGoLiveRef.current = goLive;
+      const started = flushSlidesInlineThen(
+        () => {
+          const startLive = pendingGoLiveRef.current;
+          presentingTransitionRef.current = false;
+          pendingGoLiveRef.current = false;
+          void slidesEditor.flush();
+          togglePresentation();
+          if (startLive) broadcastRef.current.start();
+        },
+        {
+          onFailed: () => {
+            presentingTransitionRef.current = false;
+            pendingGoLiveRef.current = false;
+          },
+        },
+      );
+      if (!started) {
+        presentingTransitionRef.current = false;
+        pendingGoLiveRef.current = false;
+      }
+    },
+    [
+      presentingSlides,
+      slideCanEdit,
+      flushSlidesInlineThen,
+      slidesEditor.flush,
+      togglePresentation,
+    ],
   );
 
   const flushSlidesInlineAndSync = useCallback(
@@ -4488,16 +4555,8 @@ function Viewer({
                         send={sendSlideCommand}
                         onInteract={markDirty}
                         presenting={presentingSlides}
-                        onPresent={() => {
-                          if (!presentingSlides && slideCanEdit) {
-                            flushSlidesInlineThen(() => {
-                              void slidesEditor.flush();
-                              togglePresentation();
-                            });
-                            return;
-                          }
-                          togglePresentation();
-                        }}
+                        onPresent={() => enterSlidePresentation(false)}
+                        onGoLive={() => enterSlidePresentation(true)}
                         canPresenter={
                           can.edit && typeof BroadcastChannel !== "undefined"
                         }

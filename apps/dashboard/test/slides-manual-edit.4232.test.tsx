@@ -2639,4 +2639,242 @@ describe("Live session lifecycle (#5272)", () => {
     view.unmount();
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
   });
+  it("waits for inline-edit flush before starting a live broadcast when clicking Go live directly", async () => {
+    setupSlidesMock({
+      access: "owner",
+      manualEdit: true,
+      initialHtml:
+        "<!doctype html><html><body><div class='custom-deck'>Custom</div></body></html>",
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+    await screen.findAllByRole(
+      "heading",
+      { name: "The Invisible Architecture of Color" },
+      { timeout: FIRST_LOAD_MS },
+    );
+
+    const iframe = await waitFor(() => {
+      const el = document.querySelector<HTMLIFrameElement>("iframe.oa-vframe");
+      expect(el).not.toBeNull();
+      return el as HTMLIFrameElement;
+    });
+    const nonce = /#oa=([\w-]{22})$/.exec(iframe.src)?.[1];
+    const pendingFlushes: string[] = [];
+    const fakeWin = {
+      postMessage(msg: unknown) {
+        if (
+          msg &&
+          typeof msg === "object" &&
+          (msg as { type?: string }).type === "inlineEdit.flush"
+        ) {
+          pendingFlushes.push((msg as { requestId: string }).requestId);
+        }
+      },
+    } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      value: fakeWin,
+    });
+    const ackFlush = () => {
+      for (const requestId of pendingFlushes.splice(0)) {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: "null",
+            source: fakeWin as unknown as MessageEventSource,
+            data: {
+              oa: 1,
+              nonce,
+              type: "inlineEdit.flushed",
+              requestId,
+              hasError: false,
+            },
+          }),
+        );
+      }
+    };
+
+    // Handshake with PROTOCOL_INLINE_EDIT so slidesInlineEdit activates,
+    // and report slide 1 so Go live is enabled.
+    fireEvent.load(iframe);
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "null",
+        source: fakeWin as unknown as MessageEventSource,
+        data: {
+          oa: 1,
+          nonce,
+          type: "hello",
+          protocol: PROTOCOL_INLINE_EDIT,
+          kind: "slides",
+        },
+      }),
+    );
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: fakeWin as unknown as MessageEventSource,
+          data: {
+            oa: 1,
+            nonce,
+            type: "slides.state",
+            protocol: 1,
+            index: 0,
+            count: 3,
+            step: 0,
+            steps: 0,
+          },
+        }),
+      );
+    });
+
+    const goLive = await screen.findByRole("button", { name: "Go live" });
+    await waitFor(() => expect(goLive).toBeEnabled());
+
+    const send = vi
+      .spyOn(api, "send")
+      .mockResolvedValue({ presentation: initial });
+
+    // Click "Go live" directly from editing mode (without clicking Present first).
+    fireEvent.click(goLive);
+
+    // Inline-edit flush must be requested first, and POST /presentation must NOT
+    // fire until the iframe acknowledges the flush (otherwise broadcast.mine flips
+    // effectiveSlideMode to "viewing" and bridge.ts drops inlineEdit.flushed).
+    await waitFor(() => expect(pendingFlushes.length).toBeGreaterThan(0));
+    expect(send).not.toHaveBeenCalled();
+
+    await act(async () => {
+      ackFlush();
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-presenting]")).toBeTruthy(),
+    );
+    expect(send).toHaveBeenCalledWith(
+      "POST",
+      R.presentation(SLIDE_DECK_ID),
+      { action: "start", index: 0, step: 0, blank: false },
+      expect.anything(),
+    );
+    expect(screen.getByLabelText("Live · 3 watching")).toBeEnabled();
+    expect(
+      screen.queryByText("Couldn't save your last edit. Keep typing or retry."),
+    ).toBeNull();
+  });
+  it("queues Go live behind an in-flight Present inline-edit flush instead of racing", async () => {
+    setupSlidesMock({
+      access: "owner",
+      manualEdit: true,
+      initialHtml:
+        "<!doctype html><html><body><div class='custom-deck'>Custom</div></body></html>",
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+    await screen.findAllByRole(
+      "heading",
+      { name: "The Invisible Architecture of Color" },
+      { timeout: FIRST_LOAD_MS },
+    );
+
+    const iframe = await waitFor(() => {
+      const el = document.querySelector<HTMLIFrameElement>("iframe.oa-vframe");
+      expect(el).not.toBeNull();
+      return el as HTMLIFrameElement;
+    });
+    const nonce = /#oa=([\w-]{22})$/.exec(iframe.src)?.[1];
+    const pendingFlushes: string[] = [];
+    const fakeWin = {
+      postMessage(msg: unknown) {
+        if (
+          msg &&
+          typeof msg === "object" &&
+          (msg as { type?: string }).type === "inlineEdit.flush"
+        ) {
+          pendingFlushes.push((msg as { requestId: string }).requestId);
+        }
+      },
+    } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      value: fakeWin,
+    });
+    fireEvent.load(iframe);
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "null",
+        source: fakeWin as unknown as MessageEventSource,
+        data: {
+          oa: 1,
+          nonce,
+          type: "hello",
+          protocol: PROTOCOL_INLINE_EDIT,
+          kind: "slides",
+        },
+      }),
+    );
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: fakeWin as unknown as MessageEventSource,
+          data: {
+            oa: 1,
+            nonce,
+            type: "slides.state",
+            protocol: 1,
+            index: 0,
+            count: 3,
+            step: 0,
+            steps: 0,
+          },
+        }),
+      );
+    });
+
+    const present = await screen.findByRole("button", { name: "Present" });
+    const goLive = await screen.findByRole("button", { name: "Go live" });
+    await waitFor(() => expect(goLive).toBeEnabled());
+
+    const send = vi
+      .spyOn(api, "send")
+      .mockResolvedValue({ presentation: initial });
+
+    // Click Present, then immediately click Go live before inlineEdit.flushed arrives.
+    fireEvent.click(present);
+    await waitFor(() => expect(pendingFlushes.length).toBeGreaterThan(0));
+    fireEvent.click(goLive);
+    expect(send).not.toHaveBeenCalled();
+
+    await act(async () => {
+      for (const requestId of pendingFlushes.splice(0)) {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: "null",
+            source: fakeWin as unknown as MessageEventSource,
+            data: {
+              oa: 1,
+              nonce,
+              type: "inlineEdit.flushed",
+              requestId,
+              hasError: false,
+            },
+          }),
+        );
+      }
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-presenting]")).toBeTruthy(),
+    );
+    expect(send).toHaveBeenCalledWith(
+      "POST",
+      R.presentation(SLIDE_DECK_ID),
+      { action: "start", index: 0, step: 0, blank: false },
+      expect.anything(),
+    );
+    expect(screen.getByLabelText("Live · 3 watching")).toBeEnabled();
+    expect(
+      screen.queryByText("Couldn't save your last edit. Keep typing or retry."),
+    ).toBeNull();
+  });
 });

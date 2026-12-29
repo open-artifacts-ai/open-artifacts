@@ -781,9 +781,11 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
   if (!bridge.raw && (kind === "html" || kind === "markdown")) {
     let ieMode: boolean | undefined;
+    const pendingFlushes: string[] = [];
     const stopIe = bridge.on((m, o) => {
-      if (m.type === "inlineEdit.mode" && o === bridge.appOrigin)
-        ieMode = m.active;
+      if (o !== bridge.appOrigin) return;
+      if (m.type === "inlineEdit.mode") ieMode = m.active;
+      else if (m.type === "inlineEdit.flush") pendingFlushes.push(m.requestId);
     });
     void loadSchemas()
       .then((s) => {
@@ -803,6 +805,9 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
           loadSnapshot,
         );
         if (ieMode) ie?.setActive(true);
+        for (const requestId of pendingFlushes) {
+          bridge.send({ oa: 1, type: "inlineEdit.flushed", requestId });
+        }
       })
       .catch(stopIe);
   }
