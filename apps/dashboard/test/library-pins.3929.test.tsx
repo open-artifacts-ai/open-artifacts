@@ -214,7 +214,7 @@ it("keeps the ordinary list on a failed pin read and retries", async () => {
     ),
   );
   mount("/");
-  await screen.findByText("Couldn’t load pins");
+  await screen.findByText("Couldn’t load pinned pages");
   expect(order()).toEqual([a.id, b.id]);
   failing = false;
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));

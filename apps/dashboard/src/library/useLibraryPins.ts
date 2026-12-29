@@ -49,6 +49,7 @@ export function usePinIndex(userId?: string, folder?: Folder, unfiled = false) {
     status: {
       error: local.error || global.error,
       offline: local.offline || global.offline,
+      hint: local.hint ?? global.hint,
       retry: () => {
         if (local.error) local.retry();
         if (global.error) global.retry();
