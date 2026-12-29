@@ -193,7 +193,9 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
 }
 
 pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
-    let _ = s.handle_deep_link(url);
+    if s.handle_deep_link(url) {
+        rune_notify::bring_to_front();
+    }
 }
 
 pub fn register_notifications() {
@@ -476,7 +478,9 @@ pub fn start_single_instance_ipc(
             }
             SingleInstanceMessage::OpenDeepLink(url) => {
                 handle.update(move |s: &mut AppState, _| {
-                    let _ = s.handle_deep_link(&url);
+                    if s.handle_deep_link(&url) {
+                        rune_notify::bring_to_front();
+                    }
                 });
             }
         }

@@ -1,4 +1,5 @@
-import { createAuthHandoff } from "@oa/desktop-core";
+import { createHash } from "node:crypto";
+import { createAuthHandoff, DESKTOP_FOCUS_DEEP_LINK } from "@oa/desktop-core";
 import { describe, expect, it } from "vitest";
 import {
   exchangeDesktopAuthCode,
@@ -34,8 +35,22 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
         `${session.redirectUri}?code=attacker_code&state=wrong_state_value`,
       );
       expect(wrongStateRes.status).toBe(400);
+      const wrongStateCsp =
+        wrongStateRes.headers.get("content-security-policy") ?? "";
+      expect(wrongStateCsp).toContain("default-src 'none'");
+      expect(wrongStateCsp).not.toContain("script-src");
+      const wrongStateHtml = await wrongStateRes.text();
+      expect(wrongStateHtml).toContain("Sign-in could not be completed");
+      expect(wrongStateHtml).toContain(
+        `href="${DESKTOP_FOCUS_DEEP_LINK}">Open Open Artifacts</a>`,
+      );
+      expect(wrongStateHtml).not.toContain("<script");
+      expect(wrongStateHtml).not.toContain('http-equiv="refresh"');
+      expect(wrongStateHtml).not.toContain("attacker_code");
+      expect(wrongStateHtml).not.toContain("wrong_state_value");
 
-      // Valid callback completes session, returns static hardened HTML with zero query reflection.
+      // Valid callback completes session, returns static hardened HTML with zero query reflection,
+      // auto-redirect script authorized by strict SHA-256 CSP hash, noscript meta refresh, and fallback button.
       const callbackUrl = `${session.redirectUri}?code=oa_code_xyz&state=${encodeURIComponent(session.state)}`;
       const okRes = await fetch(callbackUrl, {
         headers: { Host: "evil.example.com" },
@@ -43,12 +58,34 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
       expect(okRes.status).toBe(200);
       expect(okRes.headers.get("cache-control")).toContain("no-store");
       expect(okRes.headers.get("x-frame-options")).toBe("DENY");
-      expect(okRes.headers.get("content-security-policy")).toContain(
-        "default-src 'none'",
-      );
+      const okCsp = okRes.headers.get("content-security-policy") ?? "";
+      expect(okCsp).toContain("default-src 'none'");
+      expect(okCsp).toContain("base-uri 'none'");
+      expect(okCsp).toContain("form-action 'none'");
+      expect(okCsp).toContain("frame-ancestors 'none'");
+      expect(okCsp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
       const html = await okRes.text();
+      expect(html).toContain("Sign-in complete");
+      expect(html).toContain(
+        `href="${DESKTOP_FOCUS_DEEP_LINK}">Open Open Artifacts</a>`,
+      );
+      expect(html).toContain(
+        `<noscript><meta http-equiv="refresh" content="0;url=${DESKTOP_FOCUS_DEEP_LINK}"></noscript>`,
+      );
       expect(html).not.toContain("oa_code_xyz");
       expect(html).not.toContain(session.state);
+      expect(html).not.toContain("—");
+
+      const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
+      expect(scriptMatch?.[1]).toBeTruthy();
+      const inlineScript = scriptMatch?.[1] ?? "";
+      expect(inlineScript).toContain(
+        `window.location.replace(${JSON.stringify(DESKTOP_FOCUS_DEEP_LINK)})`,
+      );
+      const expectedHash = createHash("sha256")
+        .update(inlineScript, "utf8")
+        .digest("base64");
+      expect(okCsp).toContain(`script-src 'sha256-${expectedHash}'`);
 
       const result = await session.waitForCallback();
       expect(result.ok).toBe(true);

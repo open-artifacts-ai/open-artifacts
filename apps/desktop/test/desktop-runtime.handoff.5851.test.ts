@@ -318,4 +318,28 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
       payload: { screen: "workspace" },
     });
   });
+
+  it("focuses cleanly on open-artifacts://focus without showing an error notice or disrupting active workspace (#6091)", async () => {
+    const focus = vi.fn();
+    const h = makeHarness({ windowHost: { focus } });
+    const startSignIn = h.ipcHandlers.get("auth:start-sign-in");
+    await startSignIn?.(
+      {
+        sender: h.expectedSender,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      { instanceOrigin: "https://hq.open-artifacts.app" },
+    );
+    const tabsBefore = h.runtime.tabManager.listTabs().map((t) => t.url);
+    focus.mockClear();
+
+    h.runtime.handleWorkspaceLink("open-artifacts://focus");
+    h.runtime.handleWorkspaceLink("open-artifacts://focus/");
+
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(h.notices).toEqual([]);
+    expect(h.runtime.tabManager.listTabs().map((t) => t.url)).toEqual(
+      tabsBefore,
+    );
+  });
 });

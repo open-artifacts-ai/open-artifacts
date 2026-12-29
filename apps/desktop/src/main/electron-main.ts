@@ -17,6 +17,7 @@ import {
   decideWindowOpen,
   type GlobalShortcutLike,
   type HardenedWebPreferences,
+  isDesktopFocusLink,
   isServerPartition,
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
@@ -228,6 +229,7 @@ export interface ElectronModuleLike {
       setIcon?(image: ElectronNativeImageLike): void;
     };
     isActive?(): boolean;
+    focus?(options?: { steal?: boolean }): void;
     requestSingleInstanceLock?(): boolean;
     setAsDefaultProtocolClient?(
       protocol: string,
@@ -277,6 +279,7 @@ export interface ElectronModuleLike {
     close(): void;
     show(): void;
     focus(): void;
+    moveTop?(): void;
     getContentBounds(): { width: number; height: number };
     on(event: string, listener: (...args: unknown[]) => void): void;
     contentView: {
@@ -784,13 +787,21 @@ export async function bootElectronDesktop(
     platform === "win32" ? windowsFileArgument(argv, isPackaged) : undefined;
   let receiveLink: ((url: string) => void) | undefined;
   let focusWindow: (() => void) | undefined;
+  let focusPending = false;
+  const requestFocus = (): void => {
+    if (focusWindow) focusWindow();
+    else focusPending = true;
+  };
   const isProtocolLink = (arg: unknown): arg is string =>
     typeof arg === "string" &&
     arg.toLowerCase().startsWith(`${DEEP_LINK_SCHEME}//`);
   const routeDeepLink = (url: string): void => {
-    if (/^open-artifacts:\/\/auth\/callback(?:[?#]|$)/i.test(url)) {
+    if (isDesktopFocusLink(url)) {
+      // Parameterless focus/return link from browser sign-in completion.
+      requestFocus();
+    } else if (/^open-artifacts:\/\/auth\/callback(?:[?#]|$)/i.test(url)) {
       // OAuth callbacks belong only to the current sign-in attempt.
-      focusWindow?.();
+      requestFocus();
       activeDeepLinkHandler?.(url);
     } else if (receiveLink) {
       receiveLink(url);
@@ -922,9 +933,19 @@ export async function bootElectronDesktop(
     if (headless) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
+    if (platform === "darwin") {
+      app.focus?.({ steal: true });
+    } else {
+      app.focus?.();
+      mainWindow.moveTop?.();
+    }
     mainWindow.focus();
   };
   app.on("activate", focusWindow);
+  if (focusPending) {
+    focusPending = false;
+    focusWindow();
+  }
   let showingNotice = false;
 
   // The trusted chrome renderer owns the portal and all IPC. The authenticated
@@ -2392,6 +2413,7 @@ export async function bootElectronDesktop(
             shell.openExternal(signup.url),
           ]);
           activeSession.reopenUrl = null;
+          focusWindow?.();
           try {
             return await exchangeAuthCode({
               ...callback,
@@ -2466,6 +2488,7 @@ export async function bootElectronDesktop(
             throw new SignInError("denied");
           throw new Error(`Sign-in failed: ${outcome.reason}`);
         }
+        focusWindow?.();
         // Return even a late exchange to the runtime. Its generation check
         // revokes credentials issued while the user was cancelling.
         return await exchangeAuthCode({

@@ -45,6 +45,19 @@ function workspacePath(path: string): boolean {
   }
 }
 
+export const DESKTOP_FOCUS_DEEP_LINK = "open-artifacts://focus";
+
+/**
+ * Strictly matches the parameterless focus/return deep link (`open-artifacts://focus`
+ * or `open-artifacts://focus/`), rejecting any query parameters, fragments, credentials,
+ * ports, extra path segments, or control characters so it can never carry secrets or
+ * act as an open redirect.
+ */
+export function isDesktopFocusLink(link: string): boolean {
+  if (controls.test(link)) return false;
+  return /^open-artifacts:\/\/focus\/?$/i.test(link);
+}
+
 const HANDOFF_CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
 
 export interface DesktopHandoffLink {

@@ -1129,10 +1129,33 @@ fn headless_runtime_settings_add_instance_and_deep_links() {
         })
     );
     assert_eq!(
+        parse_open_artifacts_deep_link("open-artifacts://focus"),
+        Some(DeepLinkTarget::Focus)
+    );
+    assert_eq!(
+        parse_open_artifacts_deep_link("OPEN-ARTIFACTS://FOCUS/"),
+        Some(DeepLinkTarget::Focus)
+    );
+    assert_eq!(
+        parse_open_artifacts_deep_link("open-artifacts://focus?token=leaked"),
+        None
+    );
+    assert_eq!(
+        parse_open_artifacts_deep_link("open-artifacts://focus/extra"),
+        None
+    );
+    assert_eq!(
+        parse_open_artifacts_deep_link("open-artifacts://focus#frag"),
+        None
+    );
+    assert_eq!(
         parse_open_artifacts_deep_link("https://evil.example.com/a/1"),
         None
     );
     assert!(rt.state.handle_deep_link("open-artifacts://a/rune4997"));
+    let screen_before = rt.state.screen.clone();
+    assert!(rt.state.handle_deep_link("open-artifacts://focus"));
+    assert_eq!(rt.state.screen, screen_before);
 }
 
 #[test]
@@ -1464,6 +1487,9 @@ fn live_loopback_oauth_server_handles_forged_requests_and_exchanges_token_with_c
     );
     assert!(resp_forged.starts_with("HTTP/1.1 400"));
     assert!(resp_forged.contains("Cache-Control: no-store"));
+    assert!(!resp_forged.contains("script-src"));
+    assert!(!resp_forged.contains("<script>"));
+    assert!(resp_forged.contains("href=\"open-artifacts://focus\">Open Open Artifacts</a>"));
     let resp_wrong_origin = send_raw(
         addr,
         &format!(
@@ -1482,6 +1508,12 @@ fn live_loopback_oauth_server_handles_forged_requests_and_exchanges_token_with_c
     assert!(resp_ok.starts_with("HTTP/1.1 200"));
     assert!(resp_ok.contains("Sign-in complete"));
     assert!(resp_ok.contains("Content-Security-Policy: default-src 'none'"));
+    assert!(resp_ok.contains("script-src 'sha256-Wog99B+lQQW65v2LSCieAjOJYWwoyyN+YEg/4CgnbSU='"));
+    assert!(resp_ok.contains("window.location.replace(\"open-artifacts://focus\")"));
+    assert!(resp_ok.contains("href=\"open-artifacts://focus\">Open Open Artifacts</a>"));
+    assert!(resp_ok.contains(
+        "<noscript><meta http-equiv=\"refresh\" content=\"0;url=open-artifacts://focus\"></noscript>"
+    ));
 
     let verified = server.wait_for_callback(Duration::from_secs(2)).unwrap();
     assert_eq!(verified.code, "real_code_777");

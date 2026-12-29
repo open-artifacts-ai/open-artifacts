@@ -1503,6 +1503,11 @@ impl AppState {
             DeepLinkTarget::Notification { instance, url } => {
                 self.open_notification(&instance, &url)
             }
+            DeepLinkTarget::Focus => {
+                // Parameterless return/focus link from browser sign-in completion.
+                // Never alters the active screen or workspace navigation.
+                true
+            }
             DeepLinkTarget::Settings => {
                 self.screen = DesktopScreen::Settings;
                 true
@@ -2278,6 +2283,7 @@ pub enum DeepLinkTarget {
         state: String,
     },
     Handoff(DesktopHandoffLink),
+    Focus,
     Settings,
     /// A Windows toast reports its click as a link.
     Notification {
@@ -2352,6 +2358,19 @@ pub fn parse_open_artifacts_deep_link_with_options(
         "handoff" => parse_desktop_handoff_link(trimmed, allow_dev_http)
             .ok()
             .map(DeepLinkTarget::Handoff),
+        "focus" => {
+            if segments.is_empty()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+            {
+                Some(DeepLinkTarget::Focus)
+            } else {
+                None
+            }
+        }
         "settings" => Some(DeepLinkTarget::Settings),
         "notification" => {
             let click = rune_notify::click_from_url_with_scheme(trimmed, DEEP_LINK_SCHEME)?;

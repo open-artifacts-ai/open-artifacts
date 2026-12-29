@@ -51,23 +51,62 @@ const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_COOKIE_VALUE_LENGTH: usize = 2048;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
-const STATIC_SUCCESS_HTML: &str = "<!DOCTYPE html>\n\
-<html lang=\"en\">\n\
-<head><meta charset=\"utf-8\"><title>Open Artifacts Desktop</title></head>\n\
-<body style=\"font-family:system-ui,sans-serif;padding:40px;text-align:center\">\n\
-<h1>Sign-in complete</h1>\n\
-<p>You can close this browser tab and return to Open Artifacts Desktop.</p>\n\
-</body>\n\
-</html>";
+pub const DESKTOP_FOCUS_DEEP_LINK: &str = "open-artifacts://focus";
+const REDIRECT_SCRIPT: &str = "try{window.location.replace(\"open-artifacts://focus\");}catch{}";
+// SHA-256 of REDIRECT_SCRIPT above (verified in unit tests).
+const BASE_STATIC_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SUCCESS_STATIC_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-Wog99B+lQQW65v2LSCieAjOJYWwoyyN+YEg/4CgnbSU='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const STATIC_ERROR_HTML: &str = "<!DOCTYPE html>\n\
+const STATIC_PAGE_STYLE: &str = ":root{color-scheme:light;--bg:#eef0f3;--surface:#fff;--border:#bec4cd;--border-strong:#848b95;--text:#15181c;--text-2:#454c56;--muted:#5f6670;--accent:#2350d0;--shadow:0 1px 0 rgba(20,24,30,.04),0 0 0 1px var(--border)}@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#131518;--surface:#1c1f23;--border:#3b414a;--border-strong:#676e78;--text:#e9ebee;--text-2:#b7bdc6;--muted:#9097a1;--accent:#7f9cff;--shadow:0 0 0 1px var(--border)}}*{box-sizing:border-box}html,body{margin:0}body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px;background:var(--bg);color:var(--text);font:400 14px/1.5 ui-sans-serif,system-ui,-apple-system,\"Segoe UI\",sans-serif;-webkit-font-smoothing:antialiased}main{width:100%;max-width:420px;background:var(--surface);border-radius:8px;box-shadow:var(--shadow);padding:28px;text-align:center}h1{margin:0 0 8px;font-size:20px;line-height:1.25;font-weight:600;letter-spacing:-.02em}p{margin:0 0 20px;color:var(--text-2)}a.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;font-size:14px;font-weight:500;line-height:1;text-decoration:none}a.btn:hover{border-color:var(--border-strong)}a.btn.primary{background:var(--text);border-color:var(--text);color:var(--surface)}a.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.foot{margin:16px 0 0;font-size:12px;color:var(--muted)}@media (max-width:480px){main{padding:20px}a.btn{width:100%}}";
+
+fn static_success_html() -> String {
+    format!(
+        "<!DOCTYPE html>\n\
 <html lang=\"en\">\n\
-<head><meta charset=\"utf-8\"><title>Open Artifacts Desktop</title></head>\n\
-<body style=\"font-family:system-ui,sans-serif;padding:40px;text-align:center\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta name=\"robots\" content=\"noindex, nofollow\">\n\
+<meta name=\"referrer\" content=\"no-referrer\">\n\
+<title>Open Artifacts Desktop</title>\n\
+<noscript><meta http-equiv=\"refresh\" content=\"0;url={DESKTOP_FOCUS_DEEP_LINK}\"></noscript>\n\
+<style>{STATIC_PAGE_STYLE}</style>\n\
+</head>\n\
+<body>\n\
+<main>\n\
+<h1>Sign-in complete</h1>\n\
+<p>Returning you to Open Artifacts Desktop. If the app does not open, use the button below.</p>\n\
+<a class=\"btn primary\" href=\"{DESKTOP_FOCUS_DEEP_LINK}\">Open Open Artifacts</a>\n\
+<p class=\"foot\">You can close this browser tab once the app is open.</p>\n\
+</main>\n\
+<script>{REDIRECT_SCRIPT}</script>\n\
+</body>\n\
+</html>"
+    )
+}
+
+fn static_error_html() -> String {
+    format!(
+        "<!DOCTYPE html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta name=\"robots\" content=\"noindex, nofollow\">\n\
+<meta name=\"referrer\" content=\"no-referrer\">\n\
+<title>Open Artifacts Desktop</title>\n\
+<style>{STATIC_PAGE_STYLE}</style>\n\
+</head>\n\
+<body>\n\
+<main>\n\
 <h1>Sign-in could not be completed</h1>\n\
 <p>Return to Open Artifacts Desktop to try again.</p>\n\
+<a class=\"btn\" href=\"{DESKTOP_FOCUS_DEEP_LINK}\">Open Open Artifacts</a>\n\
+</main>\n\
 </body>\n\
-</html>";
+</html>"
+    )
+}
 
 fn has_control_char(s: &str) -> bool {
     s.bytes().any(|b| b <= 0x1f || b == 0x7f)
@@ -806,6 +845,7 @@ fn send_http_response(
     stream: &mut TcpStream,
     status_line: &str,
     content_type: &str,
+    csp: &str,
     extra_header: Option<&str>,
     body: &str,
 ) {
@@ -815,7 +855,7 @@ fn send_http_response(
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Cache-Control: no-store, no-cache, must-revalidate\r\n\
-         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n\
+         Content-Security-Policy: {csp}\r\n\
          X-Frame-Options: DENY\r\n\
          X-Content-Type-Options: nosniff\r\n\
          Referrer-Policy: no-referrer\r\n\
@@ -922,6 +962,7 @@ fn loopback_accept_loop(
                 &mut stream,
                 "403 Forbidden",
                 "text/plain; charset=utf-8",
+                BASE_STATIC_CSP,
                 None,
                 "Forbidden",
             );
@@ -933,7 +974,14 @@ fn loopback_accept_loop(
         let (method, raw_target) = match read_http_request_target(&stream) {
             Ok(pair) => pair,
             Err((status, body)) => {
-                send_http_response(&mut stream, status, "text/plain; charset=utf-8", None, body);
+                send_http_response(
+                    &mut stream,
+                    status,
+                    "text/plain; charset=utf-8",
+                    BASE_STATIC_CSP,
+                    None,
+                    body,
+                );
                 continue;
             }
         };
@@ -943,6 +991,7 @@ fn loopback_accept_loop(
                 &mut stream,
                 "405 Method Not Allowed",
                 "text/plain; charset=utf-8",
+                BASE_STATIC_CSP,
                 Some("Allow: GET"),
                 "Method Not Allowed",
             );
@@ -953,6 +1002,7 @@ fn loopback_accept_loop(
                 &mut stream,
                 "414 URI Too Long",
                 "text/plain; charset=utf-8",
+                BASE_STATIC_CSP,
                 None,
                 "URI Too Long",
             );
@@ -963,6 +1013,7 @@ fn loopback_accept_loop(
                 &mut stream,
                 "400 Bad Request",
                 "text/plain; charset=utf-8",
+                BASE_STATIC_CSP,
                 None,
                 "Bad Request",
             );
@@ -976,6 +1027,7 @@ fn loopback_accept_loop(
                 &mut stream,
                 "400 Bad Request",
                 "text/plain; charset=utf-8",
+                BASE_STATIC_CSP,
                 None,
                 "Bad Request",
             );
@@ -986,6 +1038,7 @@ fn loopback_accept_loop(
                 &mut stream,
                 "404 Not Found",
                 "text/plain; charset=utf-8",
+                BASE_STATIC_CSP,
                 None,
                 "Not Found",
             );
@@ -1011,22 +1064,31 @@ fn loopback_accept_loop(
                 | AuthError::StateMismatch
                 | AuthError::OriginMismatch { .. })
         ) {
+            let err_html = static_error_html();
             send_http_response(
                 &mut stream,
                 "400 Bad Request",
                 "text/html; charset=utf-8",
+                BASE_STATIC_CSP,
                 None,
-                STATIC_ERROR_HTML,
+                &err_html,
             );
             continue;
         }
 
-        let (status, html) = if outcome.is_ok() {
-            ("200 OK", STATIC_SUCCESS_HTML)
+        let (status, csp, html) = if outcome.is_ok() {
+            ("200 OK", SUCCESS_STATIC_CSP, static_success_html())
         } else {
-            ("400 Bad Request", STATIC_ERROR_HTML)
+            ("400 Bad Request", BASE_STATIC_CSP, static_error_html())
         };
-        send_http_response(&mut stream, status, "text/html; charset=utf-8", None, html);
+        send_http_response(
+            &mut stream,
+            status,
+            "text/html; charset=utf-8",
+            csp,
+            None,
+            &html,
+        );
         let _ = tx.send(outcome);
         return;
     }

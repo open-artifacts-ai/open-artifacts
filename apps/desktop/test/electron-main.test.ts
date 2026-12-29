@@ -3014,4 +3014,217 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       fn();
     }
   });
+
+  it.each(["darwin", "win32"] as const)(
+    "focuses and restores Desktop cleanly on %s for open-artifacts://focus, loopback sign-in, and signup handoff without disturbing workspace (#6091)",
+    async (platform) => {
+      const mock = makeMockElectron({ singleInstanceLock: true });
+      const appFocus = vi.fn();
+      const moveTop = vi.fn();
+      mock.electron.app.focus = appFocus;
+      const BaseWindow = mock.electron.BrowserWindow;
+      mock.electron.BrowserWindow = class FocusTrackingWindow extends (
+        BaseWindow
+      ) {
+        moveTop = moveTop;
+      };
+      mock.electron.session = {
+        fromPartition: () => ({
+          cookies: {
+            set: vi.fn(async () => {}),
+            remove: vi.fn(async () => {}),
+          },
+        }),
+      };
+      const openedUrls: string[] = [];
+      let loopbackOpenedResolve!: () => void;
+      const loopbackOpened = new Promise<void>((resolve) => {
+        loopbackOpenedResolve = resolve;
+      });
+      mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+        openedUrls.push(url);
+        if (url.includes("/auth/desktop/authorize")) loopbackOpenedResolve();
+      });
+      const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+        webSessionCookie: {
+          name: "__Host-oa_session" as const,
+          value: "focus-session",
+          path: "/" as const,
+          secure: true,
+          httpOnly: true as const,
+          sameSite: "lax" as const,
+        },
+        sessionToken: "tok_focus_6091",
+        instanceOrigin,
+      }));
+
+      const booted = await bootElectronDesktop(mock.electron, {
+        platform,
+        exchangeAuthCode,
+        fetchFn: async () => Response.json({ flags: {} }),
+      });
+      expect(booted).not.toBeNull();
+
+      const ipcEvent = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      };
+      const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
+      expect(startSignIn).toBeDefined();
+
+      // 1. Existing workspace loopback sign-in: completion page redirects to open-artifacts://focus
+      //    and Desktop also focuses cleanly when callback arrives.
+      mock.isMinimized.mockReturnValue(true);
+      const signInPromise = startSignIn?.(ipcEvent, {
+        instanceOrigin: "https://team.example.com",
+      });
+      await loopbackOpened;
+      const authorizeUrl = new URL(openedUrls[0] ?? "");
+      const redirectUri = authorizeUrl.searchParams.get("redirect_uri") ?? "";
+      const state = authorizeUrl.searchParams.get("state") ?? "";
+      const callbackRes = await fetch(
+        `${redirectUri}?code=loopback_ok&state=${encodeURIComponent(state)}`,
+      );
+      expect(callbackRes.status).toBe(200);
+      const callbackHtml = await callbackRes.text();
+      expect(callbackHtml).toContain(
+        'href="open-artifacts://focus">Open Open Artifacts</a>',
+      );
+      expect(callbackHtml).toContain(
+        'window.location.replace("open-artifacts://focus")',
+      );
+
+      await expect(signInPromise).resolves.toEqual({
+        ok: true,
+        instanceOrigin: "https://team.example.com",
+      });
+      expect(mock.restore).toHaveBeenCalled();
+      expect(mock.show).toHaveBeenCalled();
+      expect(mock.focus).toHaveBeenCalled();
+      if (platform === "darwin") {
+        expect(appFocus).toHaveBeenCalledWith({ steal: true });
+        expect(moveTop).not.toHaveBeenCalled();
+      } else {
+        expect(appFocus).toHaveBeenCalledWith();
+        expect(moveTop).toHaveBeenCalled();
+      }
+
+      // 2. Subsequent open-artifacts://focus deep link (e.g. from the browser redirect or fallback button)
+      //    is idempotent, restores/focuses cleanly, and never opens an error dialog or changes tabs.
+      const tabsBefore = booted?.runtime.tabManager
+        .listTabs()
+        .map((t) => t.url);
+      mock.restore.mockClear();
+      mock.show.mockClear();
+      mock.focus.mockClear();
+      appFocus.mockClear();
+      moveTop.mockClear();
+
+      if (platform === "darwin") {
+        for (const fn of mock.appListeners.get("open-url") ?? []) {
+          fn({ preventDefault() {} }, "open-artifacts://focus");
+        }
+      } else {
+        for (const fn of mock.appListeners.get("second-instance") ?? []) {
+          fn({}, ["OpenArtifacts.exe", "open-artifacts://focus/"]);
+        }
+      }
+
+      expect(mock.restore).toHaveBeenCalledOnce();
+      expect(mock.show).toHaveBeenCalledOnce();
+      expect(mock.focus).toHaveBeenCalledOnce();
+      if (platform === "darwin") {
+        expect(appFocus).toHaveBeenCalledWith({ steal: true });
+      } else {
+        expect(appFocus).toHaveBeenCalledWith();
+        expect(moveTop).toHaveBeenCalledOnce();
+      }
+      expect(mock.electron.dialog.showMessageBox).not.toHaveBeenCalled();
+      expect(booted?.runtime.tabManager.listTabs().map((t) => t.url)).toEqual(
+        tabsBefore,
+      );
+
+      // 3. New-workspace signup handoff callback also restores and focuses cleanly on both platforms.
+      let signupOpenedResolve!: () => void;
+      const signupOpened = new Promise<void>((resolve) => {
+        signupOpenedResolve = resolve;
+      });
+      mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+        openedUrls.push(url);
+        if (url.includes("/#desktop=")) signupOpenedResolve();
+      });
+      mock.restore.mockClear();
+      mock.show.mockClear();
+      mock.focus.mockClear();
+      appFocus.mockClear();
+      moveTop.mockClear();
+      const signupPromise = startSignIn?.(ipcEvent, {
+        instanceOrigin: "https://signup.open-artifacts.app",
+      });
+      await signupOpened;
+      const signupUrl = openedUrls[openedUrls.length - 1] ?? "";
+      const nonce =
+        new URL(signupUrl).hash.slice("#desktop=".length).split(".")[0] ?? "";
+      const mac = createHmac("sha256", nonce)
+        .update("newteam")
+        .digest("base64url");
+      const signupCallback = `open-artifacts://auth/callback?code=signup_focus_ok&state=${mac}.newteam`;
+      if (platform === "darwin") {
+        for (const fn of mock.appListeners.get("open-url") ?? []) {
+          fn({ preventDefault() {} }, signupCallback);
+        }
+      } else {
+        for (const fn of mock.appListeners.get("second-instance") ?? []) {
+          fn({}, ["OpenArtifacts.exe", signupCallback]);
+        }
+      }
+      await expect(signupPromise).resolves.toEqual({
+        ok: true,
+        instanceOrigin: "https://newteam.open-artifacts.app",
+      });
+      expect(mock.restore).toHaveBeenCalled();
+      expect(mock.show).toHaveBeenCalled();
+      expect(mock.focus).toHaveBeenCalled();
+      if (platform === "darwin") {
+        expect(appFocus).toHaveBeenCalledWith({ steal: true });
+      } else {
+        expect(appFocus).toHaveBeenCalledWith();
+        expect(moveTop).toHaveBeenCalled();
+      }
+
+      // 4. Parameterized or malformed focus links are NOT treated as focus links and fail closed.
+      for (const fn of mock.appListeners.get("open-url") ?? []) {
+        fn({ preventDefault() {} }, "open-artifacts://focus?token=leaked");
+      }
+      expect(mock.electron.dialog.showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "This link couldn’t be opened." }),
+      );
+
+      for (const fn of mock.appListeners.get("will-quit") ?? []) {
+        fn();
+      }
+    },
+  );
+
+  it("buffers cold-start open-artifacts://focus delivered before app.whenReady() without error notices (#6091)", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const appFocus = vi.fn();
+    mock.electron.app.focus = appFocus;
+    mock.isMinimized.mockReturnValue(true);
+
+    const boot = bootElectronDesktop(mock.electron, { platform: "darwin" });
+    for (const fn of mock.appListeners.get("open-url") ?? []) {
+      fn({ preventDefault() {} }, "open-artifacts://focus");
+    }
+    const booted = await boot;
+    try {
+      expect(mock.restore).toHaveBeenCalledOnce();
+      expect(mock.show).toHaveBeenCalledOnce();
+      expect(mock.focus).toHaveBeenCalledOnce();
+      expect(appFocus).toHaveBeenCalledWith({ steal: true });
+      expect(mock.electron.dialog.showMessageBox).not.toHaveBeenCalled();
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
 });
