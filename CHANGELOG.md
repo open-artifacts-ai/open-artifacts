@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.691.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.690.0...v0.691.0) (2026-12-29)
+
+
+### Features
+
+* **settings:** redesign Plan & Invites to mirror landing pricing and remove ← Workspace ([#6077](https://github.com/open-artifacts-ai/open-artifacts/issues/6077)) ([#6079](https://github.com/open-artifacts-ai/open-artifacts/issues/6079)) ([6502e20](https://github.com/open-artifacts-ai/open-artifacts/commit/6502e20b48c4c8bcbd705a3cd228897e856585d4))
+
+
+### Bug Fixes
+
+* **comments:** sort notes, unplaced, and orphans newest-first and scroll submitted comments into view ([#6070](https://github.com/open-artifacts-ai/open-artifacts/issues/6070)) ([1652142](https://github.com/open-artifacts-ai/open-artifacts/commit/1652142f0d1ada66a189aeb1a83775ba336a95f9))
+* **dashboard:** quiet background useViewerPin errors, dedupe toasts, and clarify copy ([#6071](https://github.com/open-artifacts-ai/open-artifacts/issues/6071)) ([#6073](https://github.com/open-artifacts-ai/open-artifacts/issues/6073)) ([c53a699](https://github.com/open-artifacts-ai/open-artifacts/commit/c53a6994dd1e49eacaeff3fde39e172f78e72078))
+* **qa:** avoid pipefail SIGPIPE in tart_vm_exists and grep -q pipes ([#6075](https://github.com/open-artifacts-ai/open-artifacts/issues/6075)) ([a27048c](https://github.com/open-artifacts-ai/open-artifacts/commit/a27048cc997e7e19d048bc69a616828c4e942980))
+* **release:** align version files with latest released tag v0.690.0 ([#6085](https://github.com/open-artifacts-ai/open-artifacts/issues/6085)) ([0b1ec48](https://github.com/open-artifacts-ai/open-artifacts/commit/0b1ec48ac36e4f1af0e953dc33ee5b4499ea7d61))
+* **server:** cap Vectorize deleteByIds calls at 100 IDs (code 40007) ([#6080](https://github.com/open-artifacts-ai/open-artifacts/issues/6080)) ([70e50f4](https://github.com/open-artifacts-ai/open-artifacts/commit/70e50f4df79d858e4feea1b5b6411d9e42fdba4a))
+* **slides:** wait for inline-edit flush before starting live broadcast ([#6081](https://github.com/open-artifacts-ai/open-artifacts/issues/6081)) ([fd4723d](https://github.com/open-artifacts-ai/open-artifacts/commit/fd4723d4571b829239a7535713ed391f65a5e410))
+
 ## [0.690.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.689.0...v0.690.0) (2026-12-28)
 
 
