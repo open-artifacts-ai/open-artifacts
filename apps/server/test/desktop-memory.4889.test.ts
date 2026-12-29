@@ -79,8 +79,19 @@ async function signIn({
     }),
     flags(overrides),
   );
-  expect(approval.status).toBe(302);
-  const callback = new URL(approval.headers.get("location") ?? "");
+  let callbackHref: string;
+  if (client === "desktop" && redirect === "open-artifacts://auth/callback") {
+    expect(approval.status).toBe(200);
+    const completionHtml = await approval.text();
+    callbackHref =
+      /id="oa-open"[^>]*href="([^"]+)"/
+        .exec(completionHtml)?.[1]
+        ?.replaceAll("&amp;", "&") ?? "";
+  } else {
+    expect(approval.status).toBe(302);
+    callbackHref = approval.headers.get("location") ?? "";
+  }
+  const callback = new URL(callbackHref);
   expect([...callback.searchParams.keys()].sort()).toEqual(["code", "state"]);
   const response = await callWorker(
     new Request(tokenUrl, {

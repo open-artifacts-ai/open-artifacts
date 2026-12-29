@@ -111,10 +111,19 @@ async function desktopSignIn(
     },
     FLAG_ON,
   );
-  expect(approve.status).toBe(302);
-  const code =
-    new URL(approve.headers.get("location") ?? "").searchParams.get("code") ??
-    "";
+  let callbackHref: string;
+  if (o.client === "ios") {
+    expect(approve.status).toBe(302);
+    callbackHref = approve.headers.get("location") ?? "";
+  } else {
+    expect(approve.status).toBe(200);
+    const page = await approve.text();
+    callbackHref =
+      /id="oa-open"[^>]*href="([^"]+)"/
+        .exec(page)?.[1]
+        ?.replaceAll("&amp;", "&") ?? "";
+  }
+  const code = new URL(callbackHref).searchParams.get("code") ?? "";
   const res = await req(
     "/auth/desktop/token",
     {

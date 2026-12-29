@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DESKTOP_FOCUS_DEEP_LINK,
+  isDesktopFocusAttempt,
   isDesktopFocusLink,
   parseDesktopHandoffLink,
   resolveWorkspaceLink,
@@ -161,14 +162,17 @@ describe("Desktop single-use auth handoff link (#5851)", () => {
 describe("Desktop focus/return deep link (#6091)", () => {
   it.each([
     DESKTOP_FOCUS_DEEP_LINK,
-    "open-artifacts://focus/",
     "OPEN-ARTIFACTS://FOCUS",
-    "Open-Artifacts://Focus/",
-  ])("accepts parameterless focus deep link (%s)", (link) => {
+    "Open-Artifacts://Focus",
+  ])("accepts exact raw parameterless focus deep link (%s)", (link) => {
     expect(isDesktopFocusLink(link)).toBe(true);
+    expect(isDesktopFocusAttempt(link)).toBe(true);
   });
 
   it.each([
+    "open-artifacts://focus/",
+    "open-artifacts://focus///",
+    "open-artifacts://focus/extra/..",
     "open-artifacts://focus?token=secret",
     "open-artifacts://focus?code=abc",
     "open-artifacts://focus#frag",
@@ -176,11 +180,21 @@ describe("Desktop focus/return deep link (#6091)", () => {
     "open-artifacts://user@focus",
     "open-artifacts://focus:443",
     "open-artifacts://focus\n",
+  ])(
+    "rejects malformed focus variant (%s) and flags it as a focus attempt",
+    (link) => {
+      expect(isDesktopFocusLink(link)).toBe(false);
+      expect(isDesktopFocusAttempt(link)).toBe(true);
+    },
+  );
+
+  it.each([
     "open-artifacts://auth/callback?code=abc&state=xyz",
     "open-artifacts://open?url=https://team.example/",
     "https://focus",
     "",
-  ])("rejects parameterized or malformed focus link (%s)", (link) => {
+  ])("does not classify non-focus link (%s) as focus", (link) => {
     expect(isDesktopFocusLink(link)).toBe(false);
+    expect(isDesktopFocusAttempt(link)).toBe(false);
   });
 });

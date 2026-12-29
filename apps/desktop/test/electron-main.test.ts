@@ -1238,11 +1238,11 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       ),
     ).rejects.toThrow();
 
-    // Second-instance focuses main window; open-url prevents default cleanly.
+    // Unsolicited auth callbacks never steal window focus; plain second-instance focuses cleanly.
     for (const fn of mock.appListeners.get("second-instance") ?? []) {
       fn({}, ["OpenArtifacts", "open-artifacts://auth/callback?code=abc"]);
     }
-    expect(mock.focus).toHaveBeenCalledTimes(1);
+    expect(mock.focus).not.toHaveBeenCalled();
 
     const preventOpenUrl = vi.fn();
     for (const fn of mock.appListeners.get("open-url") ?? []) {
@@ -1252,6 +1252,12 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       );
     }
     expect(preventOpenUrl).toHaveBeenCalledTimes(1);
+    expect(mock.focus).not.toHaveBeenCalled();
+
+    for (const fn of mock.appListeners.get("second-instance") ?? []) {
+      fn({}, ["OpenArtifacts"]);
+    }
+    expect(mock.focus).toHaveBeenCalledTimes(1);
 
     // before-quit (clean) routes through handleCloseAttempt and will-quit stops idempotently.
     const preventCleanQuit = vi.fn();
@@ -3126,7 +3132,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         }
       } else {
         for (const fn of mock.appListeners.get("second-instance") ?? []) {
-          fn({}, ["OpenArtifacts.exe", "open-artifacts://focus/"]);
+          fn({}, ["OpenArtifacts.exe", "open-artifacts://focus"]);
         }
       }
 
@@ -3144,7 +3150,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         tabsBefore,
       );
 
-      // 3. New-workspace signup handoff callback also restores and focuses cleanly on both platforms.
+      // 3. New-workspace signup handoff: wrong-state callback does NOT focus; validated callback
+      //    restores and focuses cleanly on both platforms.
       let signupOpenedResolve!: () => void;
       const signupOpened = new Promise<void>((resolve) => {
         signupOpenedResolve = resolve;
@@ -3162,6 +3169,22 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         instanceOrigin: "https://signup.open-artifacts.app",
       });
       await signupOpened;
+
+      // Forged/wrong-state signup callback must NOT raise focus or settle the active signup.
+      const forgedSignupCallback =
+        "open-artifacts://auth/callback?code=evil&state=forged.newteam";
+      if (platform === "darwin") {
+        for (const fn of mock.appListeners.get("open-url") ?? []) {
+          fn({ preventDefault() {} }, forgedSignupCallback);
+        }
+      } else {
+        for (const fn of mock.appListeners.get("second-instance") ?? []) {
+          fn({}, ["OpenArtifacts.exe", forgedSignupCallback]);
+        }
+      }
+      expect(mock.focus).not.toHaveBeenCalled();
+      expect(appFocus).not.toHaveBeenCalled();
+
       const signupUrl = openedUrls[openedUrls.length - 1] ?? "";
       const nonce =
         new URL(signupUrl).hash.slice("#desktop=".length).split(".")[0] ?? "";
@@ -3192,13 +3215,69 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         expect(moveTop).toHaveBeenCalled();
       }
 
-      // 4. Parameterized or malformed focus links are NOT treated as focus links and fail closed.
-      for (const fn of mock.appListeners.get("open-url") ?? []) {
-        fn({ preventDefault() {} }, "open-artifacts://focus?token=leaked");
+      // 4. Unsolicited auth callbacks (no active sign-in) and malformed focus URLs NEVER raise focus.
+      mock.restore.mockClear();
+      mock.show.mockClear();
+      mock.focus.mockClear();
+      appFocus.mockClear();
+      moveTop.mockClear();
+      for (const rejectedUrl of [
+        "open-artifacts://auth/callback?code=unsolicited&state=xyz",
+        "open-artifacts://focus/",
+        "open-artifacts://focus///",
+        "open-artifacts://focus/extra/..",
+        "open-artifacts://focus?token=leaked",
+        "open-artifacts://focus#frag",
+        "open-artifacts://focus:443",
+        "open-artifacts://user@focus",
+      ]) {
+        for (const fn of mock.appListeners.get("open-url") ?? []) {
+          fn({ preventDefault() {} }, rejectedUrl);
+        }
+        for (const fn of mock.appListeners.get("second-instance") ?? []) {
+          fn({}, ["OpenArtifacts.exe", rejectedUrl]);
+        }
       }
-      expect(mock.electron.dialog.showMessageBox).toHaveBeenCalledWith(
-        expect.objectContaining({ message: "This link couldn’t be opened." }),
-      );
+      expect(mock.restore).not.toHaveBeenCalled();
+      expect(mock.show).not.toHaveBeenCalled();
+      expect(mock.focus).not.toHaveBeenCalled();
+      expect(appFocus).not.toHaveBeenCalled();
+      expect(moveTop).not.toHaveBeenCalled();
+      expect(mock.electron.dialog.showMessageBox).not.toHaveBeenCalled();
+
+      // 5. Validated signup refusal (access_denied with authentic HMAC state) rejects cleanly.
+      let deniedOpenedResolve!: () => void;
+      const deniedOpened = new Promise<void>((resolve) => {
+        deniedOpenedResolve = resolve;
+      });
+      mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+        openedUrls.push(url);
+        if (url.includes("/#desktop=")) deniedOpenedResolve();
+      });
+      const deniedSignup = startSignIn?.(ipcEvent, {
+        instanceOrigin: "https://signup.open-artifacts.app",
+      });
+      await deniedOpened;
+      const deniedUrl = openedUrls[openedUrls.length - 1] ?? "";
+      const deniedNonce =
+        new URL(deniedUrl).hash.slice("#desktop=".length).split(".")[0] ?? "";
+      const deniedMac = createHmac("sha256", deniedNonce)
+        .update("declinedteam")
+        .digest("base64url");
+      const deniedCallback = `open-artifacts://auth/callback?error=access_denied&state=${deniedMac}.declinedteam`;
+      if (platform === "darwin") {
+        for (const fn of mock.appListeners.get("open-url") ?? []) {
+          fn({ preventDefault() {} }, deniedCallback);
+        }
+      } else {
+        for (const fn of mock.appListeners.get("second-instance") ?? []) {
+          fn({}, ["OpenArtifacts.exe", deniedCallback]);
+        }
+      }
+      await expect(deniedSignup).resolves.toEqual({
+        ok: false,
+        reason: "denied",
+      });
 
       for (const fn of mock.appListeners.get("will-quit") ?? []) {
         fn();

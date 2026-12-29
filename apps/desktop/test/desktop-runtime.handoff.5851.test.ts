@@ -319,7 +319,7 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
     });
   });
 
-  it("focuses cleanly on open-artifacts://focus without showing an error notice or disrupting active workspace (#6091)", async () => {
+  it("focuses cleanly on exact open-artifacts://focus and never focuses on malformed focus variants (#6091)", async () => {
     const focus = vi.fn();
     const h = makeHarness({ windowHost: { focus } });
     const startSignIn = h.ipcHandlers.get("auth:start-sign-in");
@@ -334,9 +334,24 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
     focus.mockClear();
 
     h.runtime.handleWorkspaceLink("open-artifacts://focus");
-    h.runtime.handleWorkspaceLink("open-artifacts://focus/");
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(h.notices).toEqual([]);
+    expect(h.runtime.tabManager.listTabs().map((t) => t.url)).toEqual(
+      tabsBefore,
+    );
 
-    expect(focus).toHaveBeenCalledTimes(2);
+    focus.mockClear();
+    for (const malformed of [
+      "open-artifacts://focus/",
+      "open-artifacts://focus/extra/..",
+      "open-artifacts://focus?token=leaked",
+      "open-artifacts://focus#frag",
+      "open-artifacts://focus:443",
+      "open-artifacts://user@focus",
+    ]) {
+      h.runtime.handleWorkspaceLink(malformed);
+    }
+    expect(focus).not.toHaveBeenCalled();
     expect(h.notices).toEqual([]);
     expect(h.runtime.tabManager.listTabs().map((t) => t.url)).toEqual(
       tabsBefore,

@@ -151,6 +151,7 @@ export type {
 export {
   DESKTOP_FOCUS_DEEP_LINK,
   type DesktopHandoffLink,
+  isDesktopFocusAttempt,
   isDesktopFocusLink,
   parseDesktopHandoffLink,
   resolveWorkspaceLink,

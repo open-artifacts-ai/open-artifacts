@@ -357,7 +357,7 @@ fn main() {
                 desktop::start_folder_sync(s, worker_handle);
                 s.start_desktop_feed();
                 if let Some(url) = cold_launch_url {
-                    let _ = s.handle_deep_link(&url);
+                    let _ = desktop::activate_deep_link(s, &url);
                 }
             });
         }

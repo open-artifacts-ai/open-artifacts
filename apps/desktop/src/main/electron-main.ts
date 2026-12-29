@@ -17,6 +17,7 @@ import {
   decideWindowOpen,
   type GlobalShortcutLike,
   type HardenedWebPreferences,
+  isDesktopFocusAttempt,
   isDesktopFocusLink,
   isServerPartition,
   normalizeInstanceOrigin,
@@ -799,9 +800,12 @@ export async function bootElectronDesktop(
     if (isDesktopFocusLink(url)) {
       // Parameterless focus/return link from browser sign-in completion.
       requestFocus();
+    } else if (isDesktopFocusAttempt(url)) {
+      // Malformed/parameterized focus link: fail closed without raising focus.
+      return;
     } else if (/^open-artifacts:\/\/auth\/callback(?:[?#]|$)/i.test(url)) {
-      // OAuth callbacks belong only to the current sign-in attempt.
-      requestFocus();
+      // OAuth callbacks belong only to the current sign-in attempt; window focus
+      // is gated strictly on validated auth outcomes inside signInRunner.
       activeDeepLinkHandler?.(url);
     } else if (receiveLink) {
       receiveLink(url);

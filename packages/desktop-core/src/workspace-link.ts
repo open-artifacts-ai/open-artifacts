@@ -48,14 +48,28 @@ function workspacePath(path: string): boolean {
 export const DESKTOP_FOCUS_DEEP_LINK = "open-artifacts://focus";
 
 /**
- * Strictly matches the parameterless focus/return deep link (`open-artifacts://focus`
- * or `open-artifacts://focus/`), rejecting any query parameters, fragments, credentials,
- * ports, extra path segments, or control characters so it can never carry secrets or
- * act as an open redirect.
+ * Strictly matches the exact raw parameterless focus/return deep link
+ * (`open-artifacts://focus`), rejecting any trailing/extra slashes, normalized
+ * dot-segments, query parameters, fragments, credentials, ports, extra path
+ * segments, whitespace, or control characters so it can never carry secrets
+ * or act as an open redirect.
  */
 export function isDesktopFocusLink(link: string): boolean {
   if (controls.test(link)) return false;
-  return /^open-artifacts:\/\/focus\/?$/i.test(link);
+  return /^open-artifacts:\/\/focus$/i.test(link);
+}
+
+/**
+ * Returns true for any `open-artifacts://` URI targeting the `focus` host
+ * (including malformed variants with trailing slashes, paths, queries,
+ * fragments, credentials, ports, or control chars) so callers can fail closed
+ * silently without focusing the window or falling through to workspace routing.
+ */
+export function isDesktopFocusAttempt(link: string): boolean {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters on focus links
+  return /^open-artifacts:\/\/(?:[^/?#]*@)?focus(?:[:/?#\s\u0000-\u001f\u007f]|$)/i.test(
+    link,
+  );
 }
 
 const HANDOFF_CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;

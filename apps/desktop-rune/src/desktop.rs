@@ -192,10 +192,19 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
     }
 }
 
-pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
-    if s.handle_deep_link(url) {
+/// Dispatches an `open-artifacts://` deep link and brings the window to the front
+/// when the link was accepted. Shared by warm OS events, single-instance IPC, and
+/// cold-launch activation so focus behavior stays consistent across entry points.
+pub fn activate_deep_link(s: &mut AppState, url: &str) -> bool {
+    let handled = s.handle_deep_link(url);
+    if handled {
         rune_notify::bring_to_front();
     }
+    handled
+}
+
+pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
+    let _ = activate_deep_link(s, url);
 }
 
 pub fn register_notifications() {
@@ -478,9 +487,7 @@ pub fn start_single_instance_ipc(
             }
             SingleInstanceMessage::OpenDeepLink(url) => {
                 handle.update(move |s: &mut AppState, _| {
-                    if s.handle_deep_link(&url) {
-                        rune_notify::bring_to_front();
-                    }
+                    let _ = activate_deep_link(s, &url);
                 });
             }
         }

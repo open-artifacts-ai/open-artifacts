@@ -9,6 +9,7 @@ import {
   type DesktopAuthIssue,
   type HardenedWebPreferences,
   type InstanceRecord,
+  isDesktopFocusAttempt,
   isDesktopFocusLink,
   normalizeInstanceOrigin,
   OAuthOriginMismatchError,
@@ -1896,6 +1897,10 @@ export function createDesktopRuntime(
     if (stopped) return;
     if (isDesktopFocusLink(link)) {
       opts.windowHost.focus();
+      return;
+    }
+    if (isDesktopFocusAttempt(link)) {
+      // Malformed/parameterized focus links fail closed without raising focus.
       return;
     }
     const routeGen = ++deepLinkRouteGeneration;

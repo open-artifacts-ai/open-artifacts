@@ -45,12 +45,13 @@ import {
   checkFormCsrf,
   formCsrf,
   messagePage,
+  newNonce,
   pageResponse,
   sessionUser,
 } from "../http/pages.js";
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
 import { desktopMemoryCode } from "../mcp/desktop-memory.js";
-import { fillTemplate } from "../mcp/template.js";
+import { escapeHtml, fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
@@ -371,6 +372,54 @@ export function validateDesktopRedirectUri(
   }
 
   return null;
+}
+
+const DESKTOP_RETURN_STYLE = `:root{color-scheme:light;--bg:#eef0f3;--surface:#fff;--border:#bec4cd;--border-strong:#848b95;--text:#15181c;--text-2:#454c56;--muted:#5f6670;--accent:#2350d0;--shadow:0 1px 0 rgba(20,24,30,.04),0 0 0 1px var(--border)}@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#131518;--surface:#1c1f23;--border:#3b414a;--border-strong:#676e78;--text:#e9ebee;--text-2:#b7bdc6;--muted:#9097a1;--accent:#7f9cff;--shadow:0 0 0 1px var(--border)}}*{box-sizing:border-box}html,body{margin:0}body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px;background:var(--bg);color:var(--text);font:400 14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}main{width:100%;max-width:420px;background:var(--surface);border-radius:8px;box-shadow:var(--shadow);padding:28px;text-align:center}h1{margin:0 0 8px;font-size:20px;line-height:1.25;font-weight:600;letter-spacing:-.02em}p{margin:0 0 20px;color:var(--text-2)}a.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;font-size:14px;font-weight:500;line-height:1;text-decoration:none}a.btn:hover{border-color:var(--border-strong)}a.btn.primary{background:var(--text);border-color:var(--text);color:var(--surface)}a.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.foot{margin:16px 0 0;font-size:12px;color:var(--muted)}@media (max-width:480px){main{padding:20px}a.btn{width:100%}}`;
+
+const DESKTOP_RETURN_SCRIPT =
+  'try{var a=document.getElementById("oa-open");var u=a&&a.getAttribute("href");if(u)window.location.replace(u);}catch{}';
+
+function desktopDeepLinkCompletionPage(
+  callbackUrl: string,
+  outcome: "approved" | "denied",
+): Response {
+  const nonce = newNonce();
+  const escapedHref = escapeHtml(callbackUrl);
+  const heading =
+    outcome === "approved" ? "Sign-in complete" : "Sign-in cancelled";
+  const btnClass = outcome === "approved" ? "btn primary" : "btn";
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Open Artifacts Desktop</title>
+<noscript><meta http-equiv="refresh" content="0;url=${escapedHref}"></noscript>
+<style>${DESKTOP_RETURN_STYLE}</style>
+</head>
+<body>
+<main>
+<h1>${heading}</h1>
+<p>Returning you to Open Artifacts Desktop. If the app does not open, use the button below.</p>
+<a id="oa-open" class="${btnClass}" href="${escapedHref}">Open Open Artifacts</a>
+<p class="foot">You can close this browser tab once the app is open.</p>
+</main>
+<script nonce="${nonce}">${DESKTOP_RETURN_SCRIPT}</script>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      "x-frame-options": "DENY",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
 function redirectNoStore(location: string): Response {
@@ -784,12 +833,17 @@ export function mountDesktopAuth(app: AppType): void {
       );
     }
 
-    const copy = CLIENTS[clientFromStored(pending.client)];
+    const client = clientFromStored(pending.client);
+    const copy = CLIENTS[client];
+    const renderDesktopDeepLinkPage =
+      client === "desktop" &&
+      pending.redirect_uri === "open-artifacts://auth/callback";
 
     if (decision !== "approve") {
-      return redirectNoStore(
-        `${pending.redirect_uri}?error=access_denied&state=${encodeURIComponent(pending.state)}`,
-      );
+      const callbackUrl = `${pending.redirect_uri}?error=access_denied&state=${encodeURIComponent(pending.state)}`;
+      return renderDesktopDeepLinkPage
+        ? desktopDeepLinkCompletionPage(callbackUrl, "denied")
+        : redirectNoStore(callbackUrl);
     }
 
     const freshUser = await getUser(c.env, user.id);
@@ -860,9 +914,10 @@ export function mountDesktopAuth(app: AppType): void {
       )
       .run();
 
-    return redirectNoStore(
-      `${pending.redirect_uri}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(pending.state)}`,
-    );
+    const callbackUrl = `${pending.redirect_uri}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(pending.state)}`;
+    return renderDesktopDeepLinkPage
+      ? desktopDeepLinkCompletionPage(callbackUrl, "approved")
+      : redirectNoStore(callbackUrl);
   });
 
   app.post(DESKTOP_TOKEN_PATH, async (c: Context<AppEnv>) => {

@@ -354,10 +354,26 @@ describe("Desktop OAuth/PKCE server endpoints (#4270)", () => {
         decision: "deny",
       }).toString(),
     });
-    expect(denyRes.status).toBe(302);
-    expect(denyRes.headers.get("location")).toBe(
-      `open-artifacts://auth/callback?error=access_denied&state=${encodeURIComponent(p1.state)}`,
-    );
+    // Desktop custom-scheme handoff renders a hardened 200 completion page with auto-redirect + fallback button.
+    expect(denyRes.status).toBe(200);
+    expect(denyRes.headers.get("cache-control")).toContain("no-store");
+    expect(denyRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(denyRes.headers.get("referrer-policy")).toBe("no-referrer");
+    const denyCsp = denyRes.headers.get("content-security-policy") ?? "";
+    const denyNonce = /script-src 'nonce-([^']+)'/.exec(denyCsp)?.[1] ?? "";
+    expect(denyNonce.length).toBeGreaterThanOrEqual(16);
+    expect(denyCsp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    const denyBody = await denyRes.text();
+    const expectedDenyUrl = `open-artifacts://auth/callback?error=access_denied&state=${encodeURIComponent(p1.state)}`;
+    const denyHref =
+      /id="oa-open"[^>]*href="([^"]+)"/
+        .exec(denyBody)?.[1]
+        ?.replaceAll("&amp;", "&") ?? "";
+    expect(denyHref).toBe(expectedDenyUrl);
+    expect(denyBody).toContain(">Open Open Artifacts</a>");
+    expect(denyBody).toContain(`<script nonce="${denyNonce}">`);
+    expect(denyBody).toContain('http-equiv="refresh"');
+    expect(denyBody).not.toContain("—");
 
     // Wrong code_verifier returns 400 invalid_grant AND burns the single-use code.
     const p2 = await pkcePair();
@@ -384,10 +400,21 @@ describe("Desktop OAuth/PKCE server endpoints (#4270)", () => {
         decision: "approve",
       }).toString(),
     });
-    const code2 =
-      new URL(approve2.headers.get("location") ?? "").searchParams.get(
-        "code",
-      ) ?? "";
+    expect(approve2.status).toBe(200);
+    const approve2Csp = approve2.headers.get("content-security-policy") ?? "";
+    const approve2Nonce =
+      /script-src 'nonce-([^']+)'/.exec(approve2Csp)?.[1] ?? "";
+    expect(approve2Nonce.length).toBeGreaterThanOrEqual(16);
+    expect(approve2Csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    const approve2Html = await approve2.text();
+    expect(approve2Html).toContain("Sign-in complete");
+    expect(approve2Html).toContain(">Open Open Artifacts</a>");
+    expect(approve2Html).toContain(`<script nonce="${approve2Nonce}">`);
+    const approve2Href =
+      /id="oa-open"[^>]*href="([^"]+)"/
+        .exec(approve2Html)?.[1]
+        ?.replaceAll("&amp;", "&") ?? "";
+    const code2 = new URL(approve2Href).searchParams.get("code") ?? "";
     expect(code2.length).toBeGreaterThanOrEqual(32);
 
     const wrongVerifier = await req("/auth/desktop/token", {

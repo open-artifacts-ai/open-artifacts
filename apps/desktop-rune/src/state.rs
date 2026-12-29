@@ -2320,6 +2320,9 @@ pub fn parse_open_artifacts_deep_link_with_options(
     raw: &str,
     allow_dev_http: bool,
 ) -> Option<DeepLinkTarget> {
+    if raw.eq_ignore_ascii_case(crate::auth::DESKTOP_FOCUS_DEEP_LINK) {
+        return Some(DeepLinkTarget::Focus);
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x1f || b == 0x7f) {
         return None;
@@ -2358,19 +2361,6 @@ pub fn parse_open_artifacts_deep_link_with_options(
         "handoff" => parse_desktop_handoff_link(trimmed, allow_dev_http)
             .ok()
             .map(DeepLinkTarget::Handoff),
-        "focus" => {
-            if segments.is_empty()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && url.port().is_none()
-                && url.username().is_empty()
-                && url.password().is_none()
-            {
-                Some(DeepLinkTarget::Focus)
-            } else {
-                None
-            }
-        }
         "settings" => Some(DeepLinkTarget::Settings),
         "notification" => {
             let click = rune_notify::click_from_url_with_scheme(trimmed, DEEP_LINK_SCHEME)?;

@@ -1133,29 +1133,45 @@ fn headless_runtime_settings_add_instance_and_deep_links() {
         Some(DeepLinkTarget::Focus)
     );
     assert_eq!(
-        parse_open_artifacts_deep_link("OPEN-ARTIFACTS://FOCUS/"),
+        parse_open_artifacts_deep_link("OPEN-ARTIFACTS://FOCUS"),
         Some(DeepLinkTarget::Focus)
     );
-    assert_eq!(
-        parse_open_artifacts_deep_link("open-artifacts://focus?token=leaked"),
-        None
-    );
-    assert_eq!(
-        parse_open_artifacts_deep_link("open-artifacts://focus/extra"),
-        None
-    );
-    assert_eq!(
-        parse_open_artifacts_deep_link("open-artifacts://focus#frag"),
-        None
-    );
+    for malformed in [
+        "open-artifacts://focus/",
+        "open-artifacts://focus///",
+        "open-artifacts://focus/extra/..",
+        "open-artifacts://focus?token=leaked",
+        "open-artifacts://focus/extra",
+        "open-artifacts://focus#frag",
+        "open-artifacts://focus:443",
+        "open-artifacts://user@focus",
+        " open-artifacts://focus ",
+    ] {
+        assert_eq!(
+            parse_open_artifacts_deep_link(malformed),
+            None,
+            "expected malformed focus link to be rejected: {malformed}"
+        );
+    }
     assert_eq!(
         parse_open_artifacts_deep_link("https://evil.example.com/a/1"),
         None
     );
     assert!(rt.state.handle_deep_link("open-artifacts://a/rune4997"));
-    let screen_before = rt.state.screen.clone();
-    assert!(rt.state.handle_deep_link("open-artifacts://focus"));
+    let screen_before = rt.state.screen;
+    assert!(crate::desktop::activate_deep_link(
+        &mut rt.state,
+        "open-artifacts://focus"
+    ));
     assert_eq!(rt.state.screen, screen_before);
+    assert!(!crate::desktop::activate_deep_link(
+        &mut rt.state,
+        "open-artifacts://focus/extra/.."
+    ));
+    assert!(!crate::desktop::activate_deep_link(
+        &mut rt.state,
+        "open-artifacts://auth/callback?code=unsolicited&state=xyz"
+    ));
 }
 
 #[test]
@@ -1508,8 +1524,21 @@ fn live_loopback_oauth_server_handles_forged_requests_and_exchanges_token_with_c
     assert!(resp_ok.starts_with("HTTP/1.1 200"));
     assert!(resp_ok.contains("Sign-in complete"));
     assert!(resp_ok.contains("Content-Security-Policy: default-src 'none'"));
-    assert!(resp_ok.contains("script-src 'sha256-Wog99B+lQQW65v2LSCieAjOJYWwoyyN+YEg/4CgnbSU='"));
-    assert!(resp_ok.contains("window.location.replace(\"open-artifacts://focus\")"));
+    let script_start = resp_ok
+        .find("<script>")
+        .expect("completion response must contain inline redirect script")
+        + "<script>".len();
+    let script_end = resp_ok[script_start..]
+        .find("</script>")
+        .expect("completion response script must be closed")
+        + script_start;
+    let inline_script = &resp_ok[script_start..script_end];
+    assert!(inline_script.contains("window.location.replace(\"open-artifacts://focus\")"));
+    let computed_hash = rune_base64::STANDARD.encode(<sha2::Sha256 as sha2::Digest>::digest(
+        inline_script.as_bytes(),
+    ));
+    assert!(resp_ok.contains(&format!("script-src 'sha256-{computed_hash}'")));
+    assert!(!resp_ok.contains("script-src 'unsafe-inline'"));
     assert!(resp_ok.contains("href=\"open-artifacts://focus\">Open Open Artifacts</a>"));
     assert!(resp_ok.contains(
         "<noscript><meta http-equiv=\"refresh\" content=\"0;url=open-artifacts://focus\"></noscript>"
