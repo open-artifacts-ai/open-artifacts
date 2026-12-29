@@ -1,13 +1,5 @@
 # Changelog
 
-## [0.690.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.690.0...v0.690.1) (2026-12-29)
-
-
-### Bug Fixes
-
-* **qa:** avoid pipefail SIGPIPE in tart_vm_exists and grep -q pipes ([#6075](https://github.com/open-artifacts-ai/open-artifacts/issues/6075)) ([a27048c](https://github.com/open-artifacts-ai/open-artifacts/commit/a27048cc997e7e19d048bc69a616828c4e942980))
-* **server:** cap Vectorize deleteByIds calls at 100 IDs (code 40007) ([#6080](https://github.com/open-artifacts-ai/open-artifacts/issues/6080)) ([70e50f4](https://github.com/open-artifacts-ai/open-artifacts/commit/70e50f4df79d858e4feea1b5b6411d9e42fdba4a))
-
 ## [0.690.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.689.0...v0.690.0) (2026-12-28)
 
 
