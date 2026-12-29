@@ -652,6 +652,7 @@ label.oa-lib-access {
 }
 .oa-lib-compose footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding-top: 10px;

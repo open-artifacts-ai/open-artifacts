@@ -4,6 +4,7 @@ import {
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_ASK_PROMPT_MAX,
+  LIBRARY_PICTURES_MAX,
   type LibraryAudience,
   type LibraryDraftFormat,
   type LibrarySource,
@@ -118,9 +119,6 @@ import {
 import { useComposerAutoGrow } from "./useComposerAutoGrow";
 import "./libraryAssistant.css";
 import "./libraryThread.css";
-
-/** #6078: Library @Assistant accepts up to 5 images per message (swaps to `@oa/shared` export once server PR merges). */
-const LIBRARY_PICTURES_MAX = 5;
 
 type OptimisticPicture = {
   id: string;
