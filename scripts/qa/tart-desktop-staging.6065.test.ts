@@ -1779,5 +1779,81 @@ echo "DOUBLE_FAIL_REPORTED"`,
         /surviving backup is '.*\.Claude\.app\.oa-backup\.\d+'/,
       );
     });
+
+    it("tart_vm_exists does not fail with SIGPIPE under pipefail when tart list -q emits many lines after a match", () => {
+      const work = makeTmp("oa-qa-pipefail-grep-q-");
+      const scriptSrc = readFileSync(TART_SCRIPT, "utf8");
+      const cutIdx = scriptSrc.indexOf("\nif [[ $# -eq 0 ]]; then\n");
+      expect(cutIdx).toBeGreaterThan(0);
+      const funcsFile = join(work, "tart-funcs.sh");
+      writeFileSync(funcsFile, scriptSrc.slice(0, cutIdx));
+
+      const stubBin = join(work, "bin");
+      mkdirSync(stubBin, { recursive: true });
+      writeFileSync(
+        join(stubBin, "tart"),
+        `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "list" && "\${2:-}" == "-q" ]]; then
+  case "\${TART_STUB_MODE:-large}" in
+    large)
+      printf 'oa-clean-base\\n'
+      # Emit >128 KiB after the matched line via exec so an early-exiting
+      # \`| grep -Fxq\` reliably delivers SIGPIPE (exit 141) under \`set -o pipefail\`.
+      exec seq -f 'oa-other-vm-%05g' 1 10000
+      ;;
+    empty)
+      exit 0
+      ;;
+    fail)
+      printf 'oa-clean-base\\n'
+      exit 1
+      ;;
+  esac
+fi
+exit 1
+`,
+      );
+      chmodSync(join(stubBin, "tart"), 0o755);
+
+      const res = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail
+export PATH="${stubBin}:$PATH"
+source "${funcsFile}"
+
+TART_STUB_MODE=large tart_vm_exists "oa-clean-base"
+echo "LARGE_MATCH_OK"
+
+if TART_STUB_MODE=large tart_vm_exists "oa-clean-base-extra"; then
+  echo "UNEXPECTED_SUBSTRING_MATCH" >&2
+  exit 1
+fi
+echo "EXACT_MATCH_OK"
+
+if TART_STUB_MODE=empty tart_vm_exists ""; then
+  echo "UNEXPECTED_EMPTY_MATCH" >&2
+  exit 1
+fi
+echo "EMPTY_VM_REJECTED"
+
+if TART_STUB_MODE=fail tart_vm_exists "oa-clean-base"; then
+  echo "UNEXPECTED_FAIL_MATCH" >&2
+  exit 1
+fi
+echo "TART_ERROR_PROPAGATED"
+`,
+        ],
+        { encoding: "utf8" },
+      );
+
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain("LARGE_MATCH_OK");
+      expect(res.stdout).toContain("EXACT_MATCH_OK");
+      expect(res.stdout).toContain("EMPTY_VM_REJECTED");
+      expect(res.stdout).toContain("TART_ERROR_PROPAGATED");
+    });
   });
 });

@@ -275,7 +275,10 @@ require_tart_host() {
 
 tart_vm_exists() {
   local vm="$1"
-  tart list -q 2>/dev/null | grep -Fxq "$vm"
+  [[ -n "$vm" && "$vm" != *$'\n'* ]] || return 1
+  local vms
+  vms="$(tart list -q 2>/dev/null)" || return 1
+  grep -Fxq -- "$vm" <<< "$vms"
 }
 
 sha256_file() {
@@ -947,17 +950,17 @@ install_verified_app_bundle() {
     record_fallback "$app_id" "$fallback_page" "codesign -dv failed for ${expected_bundle}"
     return 1
   fi
-  if ! printf '%s\n' "$sign_info" | grep -Fxq "Identifier=${expected_bundle_id}"; then
+  if ! grep -Fxq -- "Identifier=${expected_bundle_id}" <<< "$sign_info"; then
     rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "codesign Identifier mismatch (expected ${expected_bundle_id})"
     return 1
   fi
-  if ! printf '%s\n' "$sign_info" | grep -Eq '^Authority=Developer ID Application:'; then
+  if ! grep -Eq '^Authority=Developer ID Application:' <<< "$sign_info"; then
     rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "missing Developer ID Application signing authority"
     return 1
   fi
-  if [[ -n "$expected_team_id" ]] && ! printf '%s\n' "$sign_info" | grep -Fxq "TeamIdentifier=${expected_team_id}"; then
+  if [[ -n "$expected_team_id" ]] && ! grep -Fxq -- "TeamIdentifier=${expected_team_id}" <<< "$sign_info"; then
     rm -rf "$staged_app"
     record_fallback "$app_id" "$fallback_page" "codesign TeamIdentifier mismatch (expected ${expected_team_id})"
     return 1
@@ -1033,12 +1036,12 @@ install_from_archive() {
 
   local file_desc
   file_desc="$(file -b "$artifact" 2>/dev/null || true)"
-  if printf '%s' "$file_desc" | grep -qiE 'HTML|ASCII text|UTF-8 text'; then
+  if grep -qiE 'HTML|ASCII text|UTF-8 text' <<< "$file_desc"; then
     record_fallback "$app_id" "$fallback_page" "vendor returned HTML/text instead of a macOS archive"
     return 0
   fi
 
-  if printf '%s' "$file_desc" | grep -qi 'Zip archive'; then
+  if grep -qi 'Zip archive' <<< "$file_desc"; then
     if ! validate_zip_safe "$artifact"; then
       record_fallback "$app_id" "$fallback_page" "zip failed path-traversal/symlink safety check"
       return 0
