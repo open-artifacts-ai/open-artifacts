@@ -485,4 +485,48 @@ describe("Go live flush & lifetime guards (PR #6081 review)", () => {
       expect.anything(),
     );
   });
+
+  it("does not bypass a pending slidesEditor.flush() when a newer version arrives mid-flush and Go live is clicked again", async () => {
+    registerDeckMocks([
+      { id: DECK_A, title: "Deck Alpha", firstSlideId: "alpha-1" },
+    ]);
+    const pendingFlush = deferred<boolean>();
+    const flushSpy = vi.fn(() => pendingFlush.promise);
+    hooks.flushOverride = flushSpy;
+
+    mount(`/a/${DECK_A}`);
+    const goLive = await armIframe("Deck Alpha");
+    const send = vi
+      .spyOn(api, "send")
+      .mockResolvedValue({ presentation: activePresentation });
+
+    // First Go live click starts the deferred slidesEditor.flush() on v1.
+    fireEvent.click(goLive);
+    await waitFor(() => expect(flushSpy).toHaveBeenCalledTimes(1));
+
+    // A newer version arrives while flush is pending, flipping slideCanEdit to false.
+    await waitFor(() => expect(events.connections(DECK_A)).toBeGreaterThan(0));
+    await act(async () => {
+      events.emitVersion(DECK_A, { version: 2 });
+    });
+    await screen.findByRole(
+      "button",
+      { name: "New version" },
+      { timeout: 3_000 },
+    );
+
+    // Clicking Go live again while the pending flush has not settled must NOT bypass it.
+    const goLiveAfter = await screen.findByRole("button", { name: "Go live" });
+    fireEvent.click(goLiveAfter);
+    expect(send).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-presenting]")).toBeNull();
+
+    // Resolving the pending flush with false must leave presentation off with 0 POSTs.
+    await act(async () => {
+      pendingFlush.resolve(false);
+      await pendingFlush.promise;
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-presenting]")).toBeNull();
+  });
 });

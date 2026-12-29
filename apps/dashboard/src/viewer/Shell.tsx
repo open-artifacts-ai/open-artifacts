@@ -1256,7 +1256,7 @@ function Viewer({
   const slidesTransitionGenRef = useRef(0);
   const presentingTransitionRef = useRef(false);
   const pendingGoLiveRef = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset inline-edit auto-entry guard and invalidate in-flight transitions on artifact/version switch or unmount
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset inline-edit auto-entry guard and invalidate in-flight transitions on artifact/version/visibility change or unmount
   useEffect(() => {
     slidesInlineRevokedRef.current = false;
     slidesInlineAutoRef.current = {
@@ -1274,7 +1274,7 @@ function Viewer({
       presentingTransitionRef.current = false;
       pendingGoLiveRef.current = false;
     };
-  }, [artifact.id, explicitVersion]);
+  }, [artifact.id, explicitVersion, shown]);
   const slidesQc = useQueryClient();
 
   const slidesEditor = useSlidesEditor({
@@ -1460,16 +1460,17 @@ function Viewer({
         else togglePresentation();
         return;
       }
+      if (goLive && presentingTransitionRef.current) {
+        pendingGoLiveRef.current = true;
+        return;
+      }
+      if (slidesTransitionBusyRef.current || presentingTransitionRef.current)
+        return;
       if (!slideCanEdit) {
         togglePresentation();
         if (goLive) broadcastRef.current.start();
         return;
       }
-      if (goLive && presentingTransitionRef.current) {
-        pendingGoLiveRef.current = true;
-        return;
-      }
-      if (slidesTransitionBusyRef.current) return;
       const gen = slidesTransitionGenRef.current;
       const alive = () => slidesTransitionGenRef.current === gen;
       presentingTransitionRef.current = true;
@@ -1478,7 +1479,7 @@ function Viewer({
         async () => {
           let flushed = false;
           try {
-            flushed = await slidesEditor.flush();
+            flushed = (await slidesEditor.flush()) === true;
           } catch {
             flushed = false;
           }
@@ -4708,7 +4709,8 @@ function Viewer({
                         send={sendSlideCommand}
                         onInteract={markDirty}
                         presenting={presentingSlides}
-                        onPresent={togglePresentation}
+                        onPresent={() => enterSlidePresentation(false)}
+                        onGoLive={() => enterSlidePresentation(true)}
                         canPresenter={
                           can.edit && typeof BroadcastChannel !== "undefined"
                         }
