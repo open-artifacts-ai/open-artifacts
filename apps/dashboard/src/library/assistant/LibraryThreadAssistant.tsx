@@ -113,9 +113,10 @@ import {
   buildLibraryMentionPool,
   formatInlineMention,
   insertInlineMention,
+  mentionExclusionToken,
   pruneReplyScopes,
+  recipientExclusionToken,
   resolveComposerRecipients,
-  resolveReplyTargetKey,
 } from "./libraryRecipients";
 import { useComposerAutoGrow } from "./useComposerAutoGrow";
 import "./libraryAssistant.css";
@@ -517,14 +518,24 @@ function LibraryThreadAssistantInner({
     ],
   );
   const targetingPeer = composerRecipients.targetingPeer;
-  const toggleRecipient = useCallback((key: string) => {
-    setExcludedRecipients((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
+  const toggleRecipient = useCallback(
+    (key: string) => {
+      const token =
+        key === HOSTED_AI_AGENT_KEY
+          ? HOSTED_AI_AGENT_KEY
+          : (() => {
+              const entry = effectiveMentionPool.find((e) => e.key === key);
+              return entry ? recipientExclusionToken(entry) : key;
+            })();
+      setExcludedRecipients((prev) => {
+        const next = new Set(prev);
+        if (next.has(token)) next.delete(token);
+        else next.add(token);
+        return next;
+      });
+    },
+    [effectiveMentionPool],
+  );
   const [agreed, setAgreed] = useState<string | null>(null);
   const [picked, setPicked] = useState<LibraryDraftFormat | null>(null);
   const nextKey = useRef(0);
@@ -2073,11 +2084,11 @@ function LibraryThreadAssistantInner({
                   updated.set(target.name.toLowerCase(), target);
                   return updated;
                 });
-                const targetKey = resolveReplyTargetKey(mentionPool, target);
+                const targetToken = mentionExclusionToken(target.name);
                 setExcludedRecipients((prev) => {
-                  if (!prev.has(targetKey)) return prev;
+                  if (!prev.has(targetToken)) return prev;
                   const updated = new Set(prev);
-                  updated.delete(targetKey);
+                  updated.delete(targetToken);
                   return updated;
                 });
                 if (next !== q) {

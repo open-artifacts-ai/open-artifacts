@@ -301,11 +301,33 @@ export function pruneReplyScopes(
   return kept;
 }
 
+/** Stable exclusion token for a peer mention name, surviving role/agent/reply key transitions. */
+export function mentionExclusionToken(name: string): string {
+  return `name:${name.trim().toLowerCase()}`;
+}
+
+/** Stable exclusion token for a Library roster entry (keeps @Assistant separate from peer names). */
+export function recipientExclusionToken(
+  entry: Pick<LibraryRosterEntry, "key" | "name">,
+): string {
+  if (entry.key === HOSTED_AI_AGENT_KEY) return HOSTED_AI_AGENT_KEY;
+  return mentionExclusionToken(entry.name);
+}
+
+function isEntryExcluded(
+  entry: LibraryRosterEntry,
+  excluded: ReadonlySet<string>,
+): boolean {
+  return (
+    excluded.has(entry.key) || excluded.has(recipientExclusionToken(entry))
+  );
+}
+
 /**
- * Resolves the `WhoIsNotified` / `excluded` key for a "Reply to <Agent>" target
+ * Resolves the `WhoIsNotified` row key for a "Reply to <Agent>" target
  * using the exact same lookup rules as `buildEffectiveMentionPool`.
  */
-export function resolveReplyTargetKey(
+function resolveReplyTargetKey(
   pool: readonly LibraryRosterEntry[],
   target: LibraryThreadTarget,
 ): string {
@@ -434,7 +456,7 @@ export function resolveComposerRecipients({
     const assistantExcluded = excluded.has(HOSTED_AI_AGENT_KEY);
     return {
       recipients: [LIBRARY_ASSISTANT_RECIPIENT],
-      excluded,
+      excluded: assistantExcluded ? new Set([HOSTED_AI_AGENT_KEY]) : new Set(),
       activePeers: [],
       noRecipient: assistantExcluded,
       targetingPeer: false,
@@ -448,11 +470,11 @@ export function resolveComposerRecipients({
       replyScopes?.has(entry.name.toLowerCase()) ? "replying to" : "mentioned",
     ),
   );
-  const effectiveExcluded = new Set(excluded);
-  const activePeers = matchedPeers.filter((e) => !effectiveExcluded.has(e.key));
+  const activePeers = matchedPeers.filter((e) => !isEntryExcluded(e, excluded));
   const excludedPeers = matchedPeers.filter((e) =>
-    effectiveExcluded.has(e.key),
+    isEntryExcluded(e, excluded),
   );
+  const effectiveExcluded = new Set(excludedPeers.map((e) => e.key));
   const noRecipient = activePeers.length === 0;
   const targetingPeer = activePeers.length > 0;
 
