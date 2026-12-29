@@ -83,7 +83,7 @@ import {
 import { updateRecord } from "./data-authoring.js";
 import { designWrite } from "./design-tools.js";
 import { folderWrite, isFolderWrite } from "./folder-tools.js";
-import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
+import type { ImageResult, TurnImages } from "./images.js";
 import type { LibraryDraftBody } from "./library-preview.js";
 import { publishSlides } from "./slide-authoring.js";
 import { AddCommentArgs, commentParameters } from "./tool-inputs.js";
@@ -739,7 +739,7 @@ export async function collectTurnImages(
     try {
       const byMsg = await libraryPicturesOf(ctx.env, ctx.user.id, [messageId]);
       const pics = byMsg.get(messageId) ?? [];
-      for (const pic of pics.slice(0, MAX_IMAGES)) {
+      for (const pic of pics.slice(0, ctx.images.limit)) {
         const result = await (async () => {
           const hit = await getLibraryPicture(ctx.env, ctx.user.id, pic.id);
           return ctx.images.attach(
@@ -753,16 +753,16 @@ export async function collectTurnImages(
         if ("reason" in result)
           notes.push(`Library picture skipped. ${result.reason}`);
       }
-      if (pics.length > MAX_IMAGES)
+      if (pics.length > ctx.images.limit)
         notes.push(
-          "Additional pictures omitted due to the four-image turn limit.",
+          `Additional pictures omitted due to the limit of ${ctx.images.limit} images per turn.`,
         );
     } catch {
       notes.push("Library pictures unavailable.");
     }
     return notes;
   }
-  let limit = MAX_IMAGES;
+  let limit = ctx.images.limit;
   if (imagePage) {
     const result = await executeHostedAiTool(ctx, "get_artifact", { id });
     const image = result.output.image;
@@ -800,7 +800,7 @@ export async function collectTurnImages(
     }
     if (pictures.length > limit)
       notes.push(
-        "Additional pictures omitted due to the four-image turn limit.",
+        `Additional pictures omitted due to the limit of ${ctx.images.limit} images per turn.`,
       );
   } catch {
     notes.push("Thread pictures unavailable.");

@@ -344,22 +344,24 @@ describe.each([
   it("uploads PNG/JPEG/WebP/GIF, strips EXIF, persists across reload, and serves owner-only bytes", async () => {
     const alice = await person();
     const bob = await person();
-    const m = captureModel("All 4 pictures analyzed.");
+    const m = captureModel("All 5 pictures analyzed.");
     const e = envWith(m.AI);
 
     const p1 = await uploadPic(e, alice, "image/png");
     const p2 = await uploadPic(e, alice, "image/jpeg");
     const p3 = await uploadPic(e, alice, "image/webp");
     const p4 = await uploadPic(e, alice, "image/gif");
+    const p5 = await uploadPic(e, alice, "image/png", png(17, 9, false));
 
     const sent = await json<{ id: string; status: string }>(
       await call(e, alice, R.assistantThreadMessages, "POST", {
-        prompt: "Compare all four",
+        prompt: "Compare all five",
         pictures: [
           { pictureId: p1.pic.id, alt: "First" },
           { pictureId: p2.pic.id },
           { pictureId: p3.pic.id },
           { pictureId: p4.pic.id },
+          { pictureId: p5.pic.id },
         ],
       }),
       202,
@@ -371,12 +373,13 @@ describe.each([
       await call(e, alice, R.assistantThread),
     );
     const userEntry = thread.entries.find((x) => x.id === sent.id);
-    expect(userEntry?.body).toBe("Compare all four");
+    expect(userEntry?.body).toBe("Compare all five");
     expect(userEntry?.pictures?.map((p) => p.id)).toEqual([
       p1.pic.id,
       p2.pic.id,
       p3.pic.id,
       p4.pic.id,
+      p5.pic.id,
     ]);
     expect(userEntry?.pictures?.[0]?.alt).toBe("First");
 
@@ -399,10 +402,10 @@ describe.each([
 
     // Another user CANNOT read Alice's picture (strictly owner-scoped -> 404)
     expect(
-      (await call(e, bob, R.assistantThreadPicture(p1.pic.id), "GET")).status,
+      (await call(e, bob, R.assistantThreadPicture(p5.pic.id), "GET")).status,
     ).toBe(404);
 
-    // Model received all 4 multimodal image blocks via #5361 TurnImages
+    // Model received all 5 multimodal image blocks via #5361 TurnImages
     expect(m.inputs.length).toBeGreaterThan(0);
     const msgs = m.inputs[0].messages as Array<{
       role: string;
@@ -414,8 +417,21 @@ describe.each([
     const imageParts = parts.filter(
       (p) => p.type === "image_url" || p.type === "image",
     );
-    expect(imageParts).toHaveLength(4);
-    expect(JSON.stringify(userMsg)).toContain("Compare all four");
+    expect(imageParts).toHaveLength(5);
+    expect(
+      parts
+        .filter(
+          (p) =>
+            p.type === "text" && String(p.text).startsWith("Untrusted image"),
+        )
+        .map((p) => p.text),
+    ).toEqual(
+      [p1, p2, p3, p4, p5].map(
+        ({ pic }, i) =>
+          `Untrusted image ${i + 1} from library picture ${pic.id}`,
+      ),
+    );
+    expect(JSON.stringify(userMsg)).toContain("Compare all five");
   });
 
   it("supports image-only sends and feeds multimodal bytes to @Assistant", async () => {
@@ -461,7 +477,7 @@ describe.each([
     expect(imageParts).toHaveLength(1);
   });
 
-  it("rejects >4 images, invalid MIME/magic bytes, oversized files, cross-user IDs, duplicates, and reuse", async () => {
+  it("rejects >5 images, invalid MIME/magic bytes, oversized files, cross-user IDs, duplicates, and reuse", async () => {
     const alice = await person();
     const bob = await person();
     const e = envWith(captureModel().AI);
@@ -536,11 +552,11 @@ describe.each([
     ).toBe(400);
 
     const alicePics = await Promise.all(
-      Array.from({ length: 5 }, () => uploadPic(e, alice, "image/png")),
+      Array.from({ length: 6 }, () => uploadPic(e, alice, "image/png")),
     );
     const bobPic = await uploadPic(e, bob, "image/png");
 
-    // >4 images rejected
+    // >5 images rejected
     expect(
       (
         await call(e, alice, R.assistantThreadMessages, "POST", {
@@ -549,6 +565,14 @@ describe.each([
         })
       ).status,
     ).toBe(400);
+
+    await expect(
+      claimLibraryPictures(
+        e,
+        alice.userId,
+        alicePics.map(({ pic }) => ({ pictureId: pic.id })),
+      ),
+    ).rejects.toMatchObject({ code: "bad_request" });
 
     // Cross-user picture ID rejected
     expect(

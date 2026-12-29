@@ -6,7 +6,6 @@ import {
 } from "./byok.js";
 import {
   anchorInputSchema,
-  COMMENT_PICTURES_MAX,
   CommentPictureRefSchema,
   CommentPictureSchema,
 } from "./comments.js";
@@ -128,6 +127,8 @@ export type HostedAiDraftResult = z.infer<typeof HostedAiDraftResultSchema>;
 // #5425: the Library Assistant. One prompt either answers with linked sources
 // or returns a preview. Nothing is saved until the user chooses Create.
 export const LIBRARY_HISTORY_MAX = 12;
+/** #6078: only the persistent Library composer accepts a fifth picture. */
+export const LIBRARY_PICTURES_MAX = 5;
 export const LIBRARY_DRAFT_MAX = 128 * 1024;
 export const LibraryDraftFormatSchema = z.enum(["doc", "html", "slides"]);
 export type LibraryDraftFormat = z.infer<typeof LibraryDraftFormatSchema>;
@@ -226,10 +227,10 @@ export const LibraryThreadSendSchema = z
     prompt: z.string().trim().max(HOSTED_AI_ASK_PROMPT_MAX).default(""),
     model: HostedAiModelSchema.optional(),
     format: LibraryDraftFormatSchema.optional(),
-    /** #6022: up to 4 pictures reserved with R.assistantThreadPictures. */
+    /** #6022: pictures reserved with R.assistantThreadPictures. */
     pictures: z
       .array(CommentPictureRefSchema)
-      .max(COMMENT_PICTURES_MAX)
+      .max(LIBRARY_PICTURES_MAX)
       .optional(),
     /** #6022: retry an owned user entry, preserving its attached pictures. */
     retryEntryId: IdSchema.optional(),
@@ -306,7 +307,7 @@ export const LibraryThreadEntrySchema = z.object({
   error: z.string().optional(),
   sources: z.array(LibraryThreadSourceSchema).optional(),
   steps: z.array(z.string()).optional(),
-  /** #6022: up to 4 pictures attached to a user message. */
+  /** #6022: pictures attached to a user message. */
   pictures: z.array(CommentPictureSchema).optional(),
   /** An answer that can be saved as a page with `promote`. */
   saveable: z.boolean().optional(),
