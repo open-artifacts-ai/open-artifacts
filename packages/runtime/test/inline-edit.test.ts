@@ -1585,3 +1585,184 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     expect(dirtyMsgs.at(-1)?.dirty).toBe(false);
   });
 });
+
+describe("early inlineEdit.flush queue before schema initialization", () => {
+  function deferredSchemas() {
+    let resolve!: (s: typeof schemas) => void;
+    let reject!: (err: unknown) => void;
+    const promise = new Promise<typeof schemas>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  /**
+   * Bridge resolves schemas immediately so it can parse shell messages and invoke
+   * `bridge.on` listeners, while the inline-edit initializer awaits `ieSchemas`.
+   */
+  function makeSplitLoader(ieSchemas: Promise<typeof schemas>) {
+    let calls = 0;
+    return () => {
+      calls += 1;
+      // Call 1: createBridge(), Call 2: createComments(), Call 3: createInlineEdit()
+      return calls >= 3 ? ieSchemas : Promise.resolve(schemas);
+    };
+  }
+
+  it("replays multiple queued requestIds through the initialized editor's real flush handler", async () => {
+    document.body.innerHTML = "<p>Hello</p>";
+    const ieDef = deferredSchemas();
+    const realFlushCalls: Array<string | undefined> = [];
+    createRuntime({
+      loadSchemas: makeSplitLoader(ieDef.promise),
+      signal: ctl.signal,
+      appOrigin: APP_ORIGIN,
+    });
+    await flushMicrotasks();
+
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    await sendShell({ type: "inlineEdit.flush", requestId: "early-1" });
+    await sendShell({ type: "inlineEdit.flush", requestId: "early-2" });
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.flushed")).toEqual(
+      [],
+    );
+
+    // Wrap createInlineEdit so we prove queued IDs flow through ie.flush()
+    // (including propagating real flush errors rather than synthetic ok replies).
+    ieDef.resolve({
+      ...schemas,
+      createInlineEdit: (...args) => {
+        const ie = schemas.createInlineEdit(...args);
+        return {
+          ...ie,
+          flush: (requestId?: string) => {
+            realFlushCalls.push(requestId);
+            if (requestId === "early-2") {
+              args[0].send({
+                oa: 1,
+                type: "inlineEdit.flushed",
+                requestId,
+                hasError: true,
+              });
+              return;
+            }
+            ie.flush(requestId);
+          },
+        };
+      },
+    });
+    await flushMicrotasks();
+
+    expect(realFlushCalls).toEqual(["early-1", "early-2"]);
+    const flushed = inlineMsgs().filter((m) => m.type === "inlineEdit.flushed");
+    expect(flushed).toEqual([
+      { oa: 1, type: "inlineEdit.flushed", requestId: "early-1" },
+      {
+        oa: 1,
+        type: "inlineEdit.flushed",
+        requestId: "early-2",
+        hasError: true,
+      },
+    ]);
+  });
+
+  it("bounds early queue to 8 entries and explicitly fails overflow requests", async () => {
+    document.body.innerHTML = "<p>Overflow test</p>";
+    const ieDef = deferredSchemas();
+    createRuntime({
+      loadSchemas: makeSplitLoader(ieDef.promise),
+      signal: ctl.signal,
+      appOrigin: APP_ORIGIN,
+    });
+    await flushMicrotasks();
+
+    for (let i = 1; i <= 10; i++) {
+      await sendShell({ type: "inlineEdit.flush", requestId: `q-${i}` });
+    }
+
+    // Overflow entries (9 and 10) fail immediately with hasError: true.
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.flushed")).toEqual(
+      [
+        { oa: 1, type: "inlineEdit.flushed", requestId: "q-9", hasError: true },
+        {
+          oa: 1,
+          type: "inlineEdit.flushed",
+          requestId: "q-10",
+          hasError: true,
+        },
+      ],
+    );
+
+    ieDef.resolve(schemas);
+    await flushMicrotasks();
+
+    const flushed = inlineMsgs().filter((m) => m.type === "inlineEdit.flushed");
+    expect(flushed).toHaveLength(10);
+    expect(
+      flushed
+        .slice(2)
+        .map((m) => (m.type === "inlineEdit.flushed" ? m.requestId : "")),
+    ).toEqual(["q-1", "q-2", "q-3", "q-4", "q-5", "q-6", "q-7", "q-8"]);
+  });
+
+  it("explicitly fails queued flush requests when loadSchemas() rejects", async () => {
+    document.body.innerHTML = "<p>Reject test</p>";
+    const ieDef = deferredSchemas();
+    createRuntime({
+      loadSchemas: makeSplitLoader(ieDef.promise),
+      signal: ctl.signal,
+      appOrigin: APP_ORIGIN,
+    });
+    await flushMicrotasks();
+
+    await sendShell({ type: "inlineEdit.flush", requestId: "rej-1" });
+    await sendShell({ type: "inlineEdit.flush", requestId: "rej-2" });
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.flushed")).toEqual(
+      [],
+    );
+
+    ieDef.reject(new Error("chunk failed"));
+    await flushMicrotasks();
+
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.flushed")).toEqual(
+      [
+        {
+          oa: 1,
+          type: "inlineEdit.flushed",
+          requestId: "rej-1",
+          hasError: true,
+        },
+        {
+          oa: 1,
+          type: "inlineEdit.flushed",
+          requestId: "rej-2",
+          hasError: true,
+        },
+      ],
+    );
+  });
+
+  it("discards queued flush requests on runtime abort and never posts inlineEdit.flushed after disposal", async () => {
+    document.body.innerHTML = "<p>Abort test</p>";
+    const ieDef = deferredSchemas();
+    createRuntime({
+      loadSchemas: makeSplitLoader(ieDef.promise),
+      signal: ctl.signal,
+      appOrigin: APP_ORIGIN,
+    });
+    await flushMicrotasks();
+
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    await sendShell({ type: "inlineEdit.flush", requestId: "ab-1" });
+    await sendShell({ type: "inlineEdit.flush", requestId: "ab-2" });
+
+    ctl.abort();
+    ieDef.resolve(schemas);
+    await flushMicrotasks();
+
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.flushed")).toEqual(
+      [],
+    );
+  });
+});
