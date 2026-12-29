@@ -26,8 +26,8 @@ const fits = async (page: Page, width: number) =>
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(width);
 
-/** Each cohort and a line only it shows. */
-const COHORTS: [string, string][] = [
+/** Each cohort and one or more lines only it shows. */
+const COHORTS: [string, string | string[]][] = [
   [
     "price-legacy",
     "Renews Jan 1, 2027 at $1/month. Your rate is protected through Dec 31, 2027. We’ll notify you before it changes.",
@@ -59,7 +59,13 @@ const COHORTS: [string, string][] = [
     "We couldn’t verify your rate. Check billing or try again.",
   ],
   ["price-unavailable,plan-read-hangs", "Verifying your recurring rate…"],
-  ["price-cancel", "$5/month (final cycle)"],
+  [
+    "price-cancel",
+    [
+      "$5/month (final cycle)",
+      "Your plan ends on Jan 31, 2027. After that you can still read everything, but nothing new can be published or edited. To keep it, resume in Manage billing.",
+    ],
+  ],
   ["price-past-due", "$5/month"],
   ["price-team", "$10/creator/month, renews Jan 1, 2027"],
   ["price-team-trial", "Trial ends Jan 15, 2027. Everything in Team is on."],
@@ -81,10 +87,12 @@ for (const width of [1280, 390] as const) {
         });
       });
 
-      for (const [state, line] of COHORTS) {
+      for (const [state, lines] of COHORTS) {
         test(state, async ({ page }) => {
           await open(page, state);
-          await expect(page.getByText(line, { exact: true })).toBeVisible();
+          for (const line of Array.isArray(lines) ? lines : [lines]) {
+            await expect(page.getByText(line, { exact: true })).toBeVisible();
+          }
           await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
           await fits(page, width);
           await shot(
@@ -136,7 +144,14 @@ for (const width of [1280, 390] as const) {
         await expect(
           page.getByRole("heading", { name: "Current plan" }),
         ).toHaveCount(0);
-        await expect(page.getByText("Current offers")).toHaveCount(0);
+        await expect(page.getByRole("heading", { name: "Plans" })).toHaveCount(
+          0,
+        );
+        await expect(
+          page.getByRole("button", { name: /^Review / }),
+        ).toHaveCount(0);
+        await expect(page.getByText("Verified rate")).toHaveCount(0);
+        await expect(page.getByText("Legacy rate")).toHaveCount(0);
         await shot(page, `selfhosted-${width}-${theme}`);
       });
 
@@ -145,7 +160,11 @@ for (const width of [1280, 390] as const) {
           "/settings/plan?hosted=1,price-legacy&flags=agents.hosted_ai",
         );
         await expect(page.getByTestId("plan-card-solo")).toBeVisible();
-        await expect(page.getByText("Current offers")).toHaveCount(0);
+        await expect(
+          page.getByRole("button", { name: /^Review / }),
+        ).toHaveCount(0);
+        await expect(page.getByText("Review your plan change")).toHaveCount(0);
+        await expect(page.getByText("Verified rate")).toHaveCount(0);
         await expect(page.getByText("Legacy rate")).toHaveCount(0);
         await shot(page, `flagoff-${width}-${theme}`);
       });

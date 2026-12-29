@@ -186,6 +186,11 @@ export function PricedPlan({
   const isTeamTrial = b.tier === "trial" && !b.readOnly;
   const offersUnavailable = sells && !unverified && stale;
   const pricingUnavailable = unverified || (offersUnavailable && checked);
+  const hasEligibleYearlyOffers =
+    sells &&
+    !unverified &&
+    !stale &&
+    liveOffers.some((o) => o.interval === "year");
 
   const openReview = (o: PlanOffer, from: HTMLElement) => {
     if (!b.offers) return;
@@ -573,9 +578,7 @@ export function PricedPlan({
           <BillingPeriodToggle
             value={interval}
             onChange={setInterval}
-            saveLabel={
-              pricingUnavailable || offersUnavailable ? null : "2 months free"
-            }
+            saveLabel={hasEligibleYearlyOffers ? "2 months free" : null}
           />
         </div>
 

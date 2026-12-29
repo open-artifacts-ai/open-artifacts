@@ -61,7 +61,10 @@ test("plan pricing follows the install and the flag", async ({ page }) => {
     await expect(
       page.getByRole("heading", { name: "Current plan" }),
     ).toHaveCount(0);
-    await expect(page.getByText("Current offers")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Plans" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Review / })).toHaveCount(0);
+    await expect(page.getByText("Verified rate")).toHaveCount(0);
+    await expect(page.getByText("Legacy rate")).toHaveCount(0);
     expect((await checkout(page, QUOTED)).status()).toBe(404);
     await shot(page, "self-hosted");
     return;
@@ -69,7 +72,10 @@ test("plan pricing follows the install and the flag", async ({ page }) => {
   if (!enabled) {
     expect(me.instance.billing).not.toHaveProperty("offers");
     await expect(page.getByTestId("plan-card-team")).toBeVisible();
-    await expect(page.getByText("Current offers")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Review / })).toHaveCount(0);
+    await expect(page.getByText("Review your plan change")).toHaveCount(0);
+    await expect(page.getByText("Verified rate")).toHaveCount(0);
+    await expect(page.getByText("Legacy rate")).toHaveCount(0);
     expect((await checkout(page, QUOTED)).status()).toBe(400);
     await shot(page, "hosted-off");
     return;

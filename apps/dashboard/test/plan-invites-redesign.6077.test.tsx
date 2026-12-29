@@ -42,9 +42,15 @@ afterEach(() => {
 
 function mountRedesigned(
   billing: PlanView,
-  opts: { invites?: boolean; ai?: boolean; handlers?: HttpHandler[] } = {},
+  opts: {
+    invites?: boolean;
+    ai?: boolean;
+    memberCredits?: boolean;
+    role?: Me["user"]["role"];
+    handlers?: HttpHandler[];
+  } = {},
 ) {
-  mountHosted(
+  return mountHosted(
     "/settings/plan",
     {
       billing,
@@ -53,11 +59,12 @@ function mountRedesigned(
     },
     (m: Me) => ({
       ...m,
-      user: { ...m.user, role: "owner" },
+      user: { ...m.user, role: opts.role ?? "owner" },
       flags: {
         ...m.flags,
         [GRANDFATHERED_PRICING_FLAG]: true,
         [HOSTED_AI_FLAG]: opts.ai ?? true,
+        ...(opts.memberCredits ? { "ai.member_credits": true } : {}),
         [REFERRAL_INVITES_FLAG]: opts.invites ?? true,
       },
       instance: { ...m.instance, billing },
@@ -180,55 +187,127 @@ describe("Settings -> Plan & Invites unified hierarchy (#6077)", () => {
     expect(screen.queryByText("2 months free")).toBeNull();
   });
 
-  it("never sends concurrent checkout POSTs and locks dismiss/edits while a checkout is in flight", async () => {
-    let resolveCheckout!: (res: Response) => void;
-    const held = new Promise<Response>((resolve) => {
-      resolveCheckout = resolve;
-    });
+  it("never sends concurrent checkout POSTs across dialog/page remounts and ignores stale responses or rejections", async () => {
+    const resolvers: Array<(res: Response) => void> = [];
     const posts = calls("POST");
+    const checkoutHandler = http.post(
+      "*/api/v1/billing/checkout",
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    // 1. Hold the first checkout POST and verify local controls lock.
     mountRedesigned(PRICED_BILLING["price-legacy"], {
       invites: false,
-      handlers: [http.post("*/api/v1/billing/checkout", () => held)],
+      handlers: [checkoutHandler],
     });
-
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Review Team $100/creator/year",
       }),
     );
-    const dialog = await screen.findByRole("dialog");
-    const submitBtn = within(dialog).getByRole("button", {
+    const dialog1 = await screen.findByRole("dialog");
+    const submitBtn1 = within(dialog1).getByRole("button", {
       name: "Continue to checkout",
     });
-    const cancelBtn = within(dialog).getByRole("button", { name: "Cancel" });
-    const seatsInput = within(dialog).getByLabelText("Creators");
+    const cancelBtn1 = within(dialog1).getByRole("button", { name: "Cancel" });
+    const seatsInput1 = within(dialog1).getByLabelText("Creators");
 
-    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn1);
     await waitFor(() => {
-      expect(submitBtn).toBeDisabled();
-      expect(cancelBtn).toBeDisabled();
-      expect(seatsInput).toBeDisabled();
+      expect(submitBtn1).toBeDisabled();
+      expect(cancelBtn1).toBeDisabled();
+      expect(seatsInput1).toBeDisabled();
     });
-    // Attempting Escape, Cancel, or a second submit sends zero extra POSTs.
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    fireEvent.click(cancelBtn);
-    fireEvent.click(submitBtn);
+    fireEvent.keyDown(dialog1, { key: "Escape" });
+    fireEvent.click(cancelBtn1);
+    fireEvent.click(submitBtn1);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(
       posts.filter((p) => p.path.endsWith("/billing/checkout")),
     ).toHaveLength(1);
 
-    resolveCheckout(
-      HttpResponse.json({ url: "https://checkout.stripe.com/c/pay/cs_single" }),
+    // 2. Unmount while checkout #1 is still in flight, then remount a fresh PricedPlan
+    // and open a fresh review dialog: shared in-flight guard must keep submit disabled.
+    cleanup();
+    mountRedesigned(PRICED_BILLING["price-legacy"], {
+      invites: false,
+      handlers: [checkoutHandler],
+    });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Review Solo $50/year",
+      }),
+    );
+    const dialog2 = await screen.findByRole("dialog");
+    const submitBtn2 = within(dialog2).getByRole("button", {
+      name: "Continue to checkout",
+    });
+    expect(submitBtn2).toBeDisabled();
+    fireEvent.click(submitBtn2);
+    expect(
+      posts.filter((p) => p.path.endsWith("/billing/checkout")),
+    ).toHaveLength(1);
+
+    // 3. Resolve the stale checkout #1: it must NOT redirect or dismiss dialog #2,
+    // and dialog #2 must re-enable submit cleanly afterward.
+    resolvers[0](
+      HttpResponse.json({ url: "https://checkout.stripe.com/c/pay/cs_stale" }),
+    );
+    await waitFor(() => expect(submitBtn2).toBeEnabled());
+    expect(lastRedirect).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    // 4. Start checkout #2, unmount, remount a fresh PricedPlan, and reject stale #2
+    // with quote_mismatch: dialog #3 must NOT flip to "Offer expired" or dismiss,
+    // and must re-enable submit cleanly and succeed on its own submission.
+    fireEvent.click(submitBtn2);
+    await waitFor(() => expect(submitBtn2).toBeDisabled());
+    expect(
+      posts.filter((p) => p.path.endsWith("/billing/checkout")),
+    ).toHaveLength(2);
+
+    cleanup();
+    mountRedesigned(PRICED_BILLING["price-legacy"], {
+      invites: false,
+      handlers: [checkoutHandler],
+    });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Review Solo $50/year",
+      }),
+    );
+    const dialog3 = await screen.findByRole("dialog");
+    const submitBtn3 = within(dialog3).getByRole("button", {
+      name: "Continue to checkout",
+    });
+    expect(submitBtn3).toBeDisabled();
+
+    resolvers[1](
+      HttpResponse.json(
+        { error: { code: "quote_mismatch", message: "Offer expired" } },
+        { status: 409 },
+      ),
+    );
+    await waitFor(() => expect(submitBtn3).toBeEnabled());
+    expect(within(dialog3).queryByText("Offer expired")).toBeNull();
+    expect(lastRedirect).not.toHaveBeenCalled();
+
+    fireEvent.click(submitBtn3);
+    await waitFor(() => expect(resolvers).toHaveLength(3));
+    resolvers[2](
+      HttpResponse.json({ url: "https://checkout.stripe.com/c/pay/cs_fresh" }),
     );
     await waitFor(() =>
       expect(lastRedirect).toHaveBeenCalledWith(
-        "https://checkout.stripe.com/c/pay/cs_single",
+        "https://checkout.stripe.com/c/pay/cs_fresh",
       ),
     );
     expect(
       posts.filter((p) => p.path.endsWith("/billing/checkout")),
-    ).toHaveLength(1);
+    ).toHaveLength(3);
   });
 
   it("treats active Business with subscriptionPrice: null as unverified and never shows $250 list pricing", async () => {
@@ -331,7 +410,8 @@ describe("Settings -> Plan & Invites unified hierarchy (#6077)", () => {
     ).toBeDisabled();
     cleanup();
 
-    // Only monthly Team offer exists: Yearly view must NOT fall back to monthly on the top shortcut.
+    // Only monthly Team offer exists: Yearly view must NOT fall back to monthly on the top shortcut
+    // and must NOT advertise "2 months free" when no live yearly offer is eligible.
     const monthlyOnlyTrial: PlanView = {
       ...base,
       offers: {
@@ -347,10 +427,26 @@ describe("Settings -> Plan & Invites unified hierarchy (#6077)", () => {
     expect(
       within(cardYearly).queryByRole("button", { name: "Upgrade to Team" }),
     ).toBeNull();
+    expect(screen.queryByText("2 months free")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Monthly" }));
     expect(
       within(cardYearly).getByRole("button", { name: "Upgrade to Team" }),
     ).toBeVisible();
+  });
+
+  it("renders non-owner AI credits explanation without DeepSeek or Stripe vendor names", async () => {
+    mountRedesigned(PRICED_BILLING["price-team"], {
+      invites: false,
+      role: "admin",
+      memberCredits: true,
+    });
+    expect(
+      await screen.findByText(/1 credit = 1 standard model response\./),
+    ).toBeVisible();
+    const aiSection = document
+      .getElementById("ai-credits-card")
+      ?.closest("section") as HTMLElement;
+    expect(aiSection.textContent ?? "").not.toMatch(/\b(DeepSeek|Stripe)\b/i);
   });
 
   it("renders cancelled-scheduled and past_due states with clear recovery CTAs", async () => {
