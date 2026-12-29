@@ -229,33 +229,32 @@ describe("buildLibraryMentionPool & resolveComposerRecipients (#6043)", () => {
     // 1. Resting state: default @Assistant.
     const resting = resolveComposerRecipients({
       q: "",
-      agentTo: null,
       pool,
       excluded: new Set(),
     });
     expect(resting.recipients.map((r) => r.name)).toEqual(["@Assistant"]);
-    expect(resting.explicitTo).toBeUndefined();
     expect(resting.explicitTargets).toBeUndefined();
 
     // 2. Unticking Design from 3 mentions still sends explicit targets [Product, Manager].
     const excludedDesign = resolveComposerRecipients({
       q: "@Product @Design @Manager check release",
-      agentTo: null,
       pool,
       excluded: new Set(["role:role-design"]),
     });
-    expect(excludedDesign.explicitTo).toBeUndefined();
     expect(excludedDesign.explicitTargets).toEqual([
       { name: "Product", namespace: "ns-p" },
       { name: "Manager", namespace: "ns-m" },
     ]);
 
-    // 3. Reply to Product + typing @Design includes BOTH checked peers in explicitTargets.
+    // 3. Inline @Product reply + typing @Design includes BOTH checked peers in explicitTargets.
+    const replyScopes = new Map([
+      ["product", { name: "Product", namespace: "ns-p" }],
+    ]);
     const combined = resolveComposerRecipients({
-      q: "@Design check this too",
-      agentTo: { name: "Product", namespace: "ns-p" },
+      q: "@Design @Product check this too",
       pool,
       excluded: new Set(),
+      replyScopes,
     });
     expect(combined.recipients.map((r) => r.name)).toEqual([
       "Design",
@@ -266,12 +265,12 @@ describe("buildLibraryMentionPool & resolveComposerRecipients (#6043)", () => {
       { name: "Product", namespace: "ns-p" },
     ]);
 
-    // 4. Unticking Product while replying to Product + @Design sends ONLY Design.
+    // 4. Unticking Product while replying to @Product + @Design sends ONLY Design.
     const onlyDesign = resolveComposerRecipients({
-      q: "@Design check this too",
-      agentTo: { name: "Product", namespace: "ns-p" },
+      q: "@Design @Product check this too",
       pool,
       excluded: new Set(["role:role-product"]),
+      replyScopes,
     });
     expect(onlyDesign.explicitTargets).toEqual([
       { name: "Design", namespace: "ns-d" },
@@ -279,10 +278,21 @@ describe("buildLibraryMentionPool & resolveComposerRecipients (#6043)", () => {
     expect(onlyDesign.explicitExcluded).toEqual([
       { name: "Product", namespace: "ns-p" },
     ]);
+
+    // 5. Removing @Product from text drops Product even if replyScopes had it (no hidden mode).
+    const clearedReply = resolveComposerRecipients({
+      q: "just asking assistant",
+      pool,
+      excluded: new Set(),
+      replyScopes,
+    });
+    expect(clearedReply.recipients.map((r) => r.name)).toEqual(["@Assistant"]);
+    expect(clearedReply.targetingPeer).toBe(false);
+    expect(clearedReply.explicitTargets).toBeUndefined();
   });
 
   it("never falls back across projects when Reply-to namespace disappears and never matches shorter prefix of a vacant multi-word role (Blockers 3 & 4)", () => {
-    // Blocker 3: agentTo is Product in "original", live pool only has Product in "other".
+    // Blocker 3: replyScope is Product in "original", live pool only has Product in "other".
     const otherPool = buildLibraryMentionPool(
       [
         makeRole({
@@ -294,15 +304,16 @@ describe("buildLibraryMentionPool & resolveComposerRecipients (#6043)", () => {
       [makeAgent({ id: "prod-other", name: "Product", namespace: "other" })],
     );
     const crossNs = resolveComposerRecipients({
-      q: "Follow up",
-      agentTo: { name: "Product", namespace: "original" },
+      q: "@Product Follow up",
       pool: otherPool,
       excluded: new Set(),
+      replyScopes: new Map([
+        ["product", { name: "Product", namespace: "original" }],
+      ]),
     });
-    expect(crossNs.explicitTo).toEqual({
-      name: "Product",
-      namespace: "original",
-    });
+    expect(crossNs.explicitTargets).toEqual([
+      { name: "Product", namespace: "original" },
+    ]);
     expect(crossNs.recipients[0]).toMatchObject({
       name: "Product",
       away: true,
@@ -333,7 +344,6 @@ describe("buildLibraryMentionPool & resolveComposerRecipients (#6043)", () => {
 
     const resolved = resolveComposerRecipients({
       q: "@Product Ops check",
-      agentTo: null,
       pool,
       excluded: new Set(),
       multiWordCandidates: multiWord,
@@ -652,11 +662,12 @@ describe("LibraryThreadAssistant WhoIsNotified, LibraryMentionMirror, rollback &
       expect(lastClient.getQueryData(qk.busRoles)).toBeTruthy(),
     );
 
-    // Click "Reply to Product" (captures namespace "ns-prod") and send.
+    // Click "Reply to Product" (inserts @Product inline and captures namespace "ns-prod") and send.
     fireEvent.click(
       await panel.findByRole("button", { name: "Reply to Product" }),
     );
-    fireEvent.change(input, { target: { value: "Ship it?" } });
+    expect(input.value).toBe("@Product ");
+    fireEvent.change(input, { target: { value: `${input.value}Ship it?` } });
     fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
 
     // Type a newer draft while the first send is in flight so first send fails as an isolated bubble.
@@ -669,14 +680,14 @@ describe("LibraryThreadAssistant WhoIsNotified, LibraryMentionMirror, rollback &
     await waitFor(() => expect(payloads).toHaveLength(2));
     expect(payloads[0]).toEqual(
       expect.objectContaining({
-        prompt: "Ship it?",
-        to: { name: "Product", namespace: "ns-prod" },
+        prompt: "@Product Ship it?",
+        targets: [{ name: "Product", namespace: "ns-prod" }],
       }),
     );
     expect(payloads[1]).toEqual(
       expect.objectContaining({
-        prompt: "Ship it?",
-        to: { name: "Product", namespace: "ns-prod" },
+        prompt: "@Product Ship it?",
+        targets: [{ name: "Product", namespace: "ns-prod" }],
       }),
     );
   });
@@ -785,18 +796,22 @@ describe("LibraryThreadAssistant WhoIsNotified, LibraryMentionMirror, rollback &
       expect(lastClient.getQueryData(qk.busRoles)).toBeTruthy(),
     );
 
-    // Blocker 3: Clicking "Reply to Product" on an entry from `original` preserves
-    // `namespace: "original"` even though live pool only has Product in `other`.
+    // Blocker 3: Clicking "Reply to Product" on an entry from `original` inserts
+    // `@Product ` inline and preserves `namespace: "original"` even though live pool
+    // only has Product in `other`.
     fireEvent.click(
       await panel.findByRole("button", { name: "Reply to Product" }),
     );
-    fireEvent.change(input, { target: { value: "Stay in original project" } });
+    expect(input.value).toBe("@Product ");
+    fireEvent.change(input, {
+      target: { value: `${input.value}Stay in original project` },
+    });
     fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
     await waitFor(() => expect(payloads).toHaveLength(1));
     expect(payloads[0]).toEqual(
       expect.objectContaining({
-        prompt: "Stay in original project",
-        to: { name: "Product", namespace: "original" },
+        prompt: "@Product Stay in original project",
+        targets: [{ name: "Product", namespace: "original" }],
       }),
     );
 
