@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.692.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.691.0...v0.692.0) (2026-12-29)
+
+
+### Features
+
+* **auth:** add hosted auth-broker transport for GitHub, Microsoft, and Apple sign-in ([#3087](https://github.com/open-artifacts-ai/open-artifacts/issues/3087)) ([#6072](https://github.com/open-artifacts-ai/open-artifacts/issues/6072)) ([2413935](https://github.com/open-artifacts-ai/open-artifacts/commit/2413935c85dcbba139963fab9052fa25cd149aac))
+
 ## [0.691.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.690.0...v0.691.0) (2026-12-29)
 
 
