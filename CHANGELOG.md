@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.693.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.693.0...v0.693.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **library-assistant:** auto-grow composer, attachments below, inline @Name reply ([#6078](https://github.com/open-artifacts-ai/open-artifacts/issues/6078)) ([#6097](https://github.com/open-artifacts-ai/open-artifacts/issues/6097)) ([f20ce32](https://github.com/open-artifacts-ai/open-artifacts/commit/f20ce3250b8c487943b0bde50168580e17f7897e))
+
 ## [0.693.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.692.0...v0.693.0) (2026-12-29)
 
 
