@@ -51,9 +51,20 @@ test("plan pricing follows the install and the flag", async ({ page }) => {
   if (!hosted) {
     expect(me.instance.billing).toBeUndefined();
     await expect(
-      page.getByText("This install has no plan to manage."),
+      page.getByRole("heading", { name: "Self-hosted workspace" }),
     ).toBeVisible();
-    await expect(page.getByText("Current offers")).toHaveCount(0);
+    await expect(
+      page.getByText(
+        "This install has no hosted subscription, no credit packs, and no payment method to manage.",
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Current plan" }),
+    ).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Plans" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Review / })).toHaveCount(0);
+    await expect(page.getByText("Verified rate")).toHaveCount(0);
+    await expect(page.getByText("Legacy rate")).toHaveCount(0);
     expect((await checkout(page, QUOTED)).status()).toBe(404);
     await shot(page, "self-hosted");
     return;
@@ -61,7 +72,10 @@ test("plan pricing follows the install and the flag", async ({ page }) => {
   if (!enabled) {
     expect(me.instance.billing).not.toHaveProperty("offers");
     await expect(page.getByTestId("plan-card-team")).toBeVisible();
-    await expect(page.getByText("Current offers")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Review / })).toHaveCount(0);
+    await expect(page.getByText("Review your plan change")).toHaveCount(0);
+    await expect(page.getByText("Verified rate")).toHaveCount(0);
+    await expect(page.getByText("Legacy rate")).toHaveCount(0);
     expect((await checkout(page, QUOTED)).status()).toBe(400);
     await shot(page, "hosted-off");
     return;
@@ -73,13 +87,17 @@ test("plan pricing follows the install and the flag", async ({ page }) => {
     stripe.push(route.request().url());
     return route.fulfill({ contentType: "text/html", body: "Stripe" });
   });
-  await expect(page.getByText("$1/month", { exact: true })).toBeVisible();
-  await expect(page.getByText("Legacy rate")).toBeVisible();
+  const planCard = page.locator("section[aria-labelledby='plan-card']");
+  await expect(
+    planCard.locator("dd").filter({ hasText: /^\$1\/month/ }),
+  ).toBeVisible();
+  await expect(planCard.getByText("Legacy rate")).toBeVisible();
   await shot(page, "hosted-on");
   const dialog = page.getByRole("dialog");
   const review = page.getByRole("button", { name: "Review Solo $50/year" });
   await review.click();
-  await expect(dialog.getByText("Solo · $50/year")).toBeVisible();
+  await expect(dialog.getByText("Solo · Yearly")).toBeVisible();
+  await expect(dialog.getByText("$50 billed yearly")).toBeVisible();
   await dialog.getByRole("button", { name: "Continue to checkout" }).click();
   await expect(dialog.getByText("Offer expired")).toBeVisible();
   await shot(page, "hosted-expired");
@@ -102,5 +120,9 @@ test("plan pricing follows the install and the flag", async ({ page }) => {
 
   // The verified rate is still there after a reload.
   await page.goto("/settings/plan");
-  await expect(page.getByText("$1/month", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .locator("section[aria-labelledby='plan-card'] dd")
+      .filter({ hasText: /^\$1\/month/ }),
+  ).toBeVisible();
 });

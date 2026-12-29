@@ -93,9 +93,7 @@ describe("flag off", () => {
   it("shows the plain Plan and billing page and tab, no invites, and never asks for them", async () => {
     const seen = calls();
     mountHosted("/settings/plan", { referrals: REFERRALS_PARTIAL });
-    await screen.findByText("Plan and billing", {
-      selector: "[data-slot=card-title], h2, h3, div",
-    });
+    await screen.findByRole("heading", { name: "Current plan" });
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     expect(
       within(nav).getByRole("link", { name: "Plan and billing" }),
@@ -173,17 +171,18 @@ describe("flag on, owner", () => {
     expect(screen.queryByText(/Payments are not open yet/)).toBeNull();
   });
 
-  it("puts invites under the plan card and above the plan comparison", async () => {
+  it("puts invites under plans and above the leaving footer (#6077)", async () => {
     plan(REFERRALS_PARTIAL);
     const h = await hero();
-    const card = document.getElementById("plan-card") as HTMLElement;
-    expect(card).toBeTruthy();
+    const plans = document.getElementById("plans-section") as HTMLElement;
+    expect(plans).toBeTruthy();
     expect(
-      card.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING,
+      plans.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    const compare = screen.getByRole("region", { name: "Compare plans" });
+    const footer = document.getElementById("leaving-card") as HTMLElement;
+    expect(footer).toBeTruthy();
     expect(
-      h.compareDocumentPosition(compare) & Node.DOCUMENT_POSITION_FOLLOWING,
+      h.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
@@ -392,9 +391,7 @@ describe("flag on, not the owner", () => {
   it("an admin sees Plan and billing with no invites and no request", async () => {
     const seen = calls();
     plan(REFERRALS_PARTIAL, flagOn("admin"));
-    await screen.findByText("Plan and billing", {
-      selector: "[data-slot=card-title], h2, h3, div",
-    });
+    await screen.findByRole("heading", { name: "Current plan" });
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     expect(
       within(nav).getByRole("link", { name: "Plan and billing" }),

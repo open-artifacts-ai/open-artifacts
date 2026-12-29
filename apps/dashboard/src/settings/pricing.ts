@@ -94,7 +94,17 @@ export const soloState = (b: PlanView): SoloState | undefined => {
 /** The rate has to be known before anything about it is said or changed. */
 export const rateUnverified = (b: PlanView): boolean => {
   const s = soloState(b);
-  return (s === "committed" || s === "paying") && !verifiedRate(b);
+  if (s === "committed" || s === "paying") return !verifiedRate(b);
+  if (
+    s === undefined &&
+    (b.tier === "team" || b.tier === "business") &&
+    b.status !== "lapsed" &&
+    !b.readOnly &&
+    b.hasCustomer !== false &&
+    b.subscriptionPrice?.basis !== "contract"
+  )
+    return !verifiedRate(b);
+  return false;
 };
 
 /** No offers, or a set whose quotes billing would refuse by now. */

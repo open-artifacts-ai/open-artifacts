@@ -114,7 +114,7 @@ describe("Plan and billing: back from Checkout", () => {
 
   it("reads nothing extra without the parameter", async () => {
     const t = mountReturn("/settings/plan");
-    await screen.findByRole("heading", { name: "Plan and billing" });
+    await screen.findByRole("heading", { name: "Current plan" });
     await settle(20_000);
     expect(t.forced()).toBe(0);
   });

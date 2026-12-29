@@ -18,7 +18,7 @@ const shot = async (page: Page, name: string) => {
 const open = async (page: Page, hosted: string) => {
   await page.goto(`/settings/plan?hosted=1,${hosted}&${FLAGS}`);
   await expect(
-    page.getByRole("heading", { name: "Plan and billing" }),
+    page.getByRole("heading", { name: "Current plan" }),
   ).toBeVisible();
 };
 const fits = async (page: Page, width: number) =>
@@ -26,8 +26,8 @@ const fits = async (page: Page, width: number) =>
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(width);
 
-/** Each cohort and a line only it shows. */
-const COHORTS: [string, string][] = [
+/** Each cohort and one or more lines only it shows. */
+const COHORTS: [string, string | string[]][] = [
   [
     "price-legacy",
     "Renews Jan 1, 2027 at $1/month. Your rate is protected through Dec 31, 2027. We’ll notify you before it changes.",
@@ -53,15 +53,21 @@ const COHORTS: [string, string][] = [
     "price-trial-last-day",
     "Free through Dec 23, 2026. Choose $5/month or $50/year at checkout to continue. Your first payment is due at checkout.",
   ],
-  ["price-paused", "Choose a current offer to restart Solo."],
+  ["price-paused", "Choose a plan below to restart Solo."],
   [
     "price-unavailable",
     "We couldn’t verify your rate. Check billing or try again.",
   ],
   ["price-unavailable,plan-read-hangs", "Verifying your recurring rate…"],
-  ["price-cancel", "Ends Jan 31, 2027 · $5/month"],
+  [
+    "price-cancel",
+    [
+      "$5/month (final cycle)",
+      "Your plan ends on Jan 31, 2027. After that you can still read everything, but nothing new can be published or edited. To keep it, resume in Manage billing.",
+    ],
+  ],
   ["price-past-due", "$5/month"],
-  ["price-team", "$10/creator/month"],
+  ["price-team", "$10/creator/month, renews Jan 1, 2027"],
   ["price-team-trial", "Trial ends Jan 15, 2027. Everything in Team is on."],
   ["price-team-lapsed", "Your Team plan ended. Restart it to edit again."],
 ];
@@ -81,10 +87,12 @@ for (const width of [1280, 390] as const) {
         });
       });
 
-      for (const [state, line] of COHORTS) {
+      for (const [state, lines] of COHORTS) {
         test(state, async ({ page }) => {
           await open(page, state);
-          await expect(page.getByText(line, { exact: true })).toBeVisible();
+          for (const line of Array.isArray(lines) ? lines : [lines]) {
+            await expect(page.getByText(line, { exact: true })).toBeVisible();
+          }
           await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
           await fits(page, width);
           await shot(
@@ -100,7 +108,8 @@ for (const width of [1280, 390] as const) {
         await page
           .getByRole("button", { name: "Review Solo $50/year" })
           .click();
-        await expect(dialog.getByText("Solo · $50/year")).toBeVisible();
+        await expect(dialog.getByText("Solo · Yearly")).toBeVisible();
+        await expect(dialog.getByText("$50 billed yearly")).toBeVisible();
         await shot(page, `dialog-solo-${width}-${theme}`);
         await dialog
           .getByRole("button", { name: "Continue to checkout" })
@@ -114,11 +123,10 @@ for (const width of [1280, 390] as const) {
           .getByRole("button", { name: "Review Team $100/creator/year" })
           .click();
         await dialog.getByLabel("Creators").fill("3");
-        await shot(page, `dialog-count-${width}-${theme}`);
-        await dialog.getByRole("button", { name: "Review total" }).click();
         await expect(
-          dialog.getByText("Team · 3 × $100 = $300/year"),
+          dialog.getByText("3 creators × $100 = $300 a year"),
         ).toBeVisible();
+        await expect(dialog.getByText("$300 billed yearly")).toBeVisible();
         await shot(page, `dialog-team-year-${width}-${theme}`);
         await fits(page, width);
       });
@@ -126,9 +134,24 @@ for (const width of [1280, 390] as const) {
       test("self-hosted has no plan and no price", async ({ page }) => {
         await page.goto(`/settings/plan?${FLAGS}`);
         await expect(
-          page.getByText("This install has no plan to manage."),
+          page.getByRole("heading", { name: "Self-hosted workspace" }),
         ).toBeVisible();
-        await expect(page.getByText("Current offers")).toHaveCount(0);
+        await expect(
+          page.getByText(
+            "This install has no hosted subscription, no credit packs, and no payment method to manage.",
+          ),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("heading", { name: "Current plan" }),
+        ).toHaveCount(0);
+        await expect(page.getByRole("heading", { name: "Plans" })).toHaveCount(
+          0,
+        );
+        await expect(
+          page.getByRole("button", { name: /^Review / }),
+        ).toHaveCount(0);
+        await expect(page.getByText("Verified rate")).toHaveCount(0);
+        await expect(page.getByText("Legacy rate")).toHaveCount(0);
         await shot(page, `selfhosted-${width}-${theme}`);
       });
 
@@ -137,7 +160,11 @@ for (const width of [1280, 390] as const) {
           "/settings/plan?hosted=1,price-legacy&flags=agents.hosted_ai",
         );
         await expect(page.getByTestId("plan-card-solo")).toBeVisible();
-        await expect(page.getByText("Current offers")).toHaveCount(0);
+        await expect(
+          page.getByRole("button", { name: /^Review / }),
+        ).toHaveCount(0);
+        await expect(page.getByText("Review your plan change")).toHaveCount(0);
+        await expect(page.getByText("Verified rate")).toHaveCount(0);
         await expect(page.getByText("Legacy rate")).toHaveCount(0);
         await shot(page, `flagoff-${width}-${theme}`);
       });

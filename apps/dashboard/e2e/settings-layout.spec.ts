@@ -49,33 +49,19 @@ test("hosted: Directory tab appears when settings.directory is on", async ({
   ]);
 });
 
-test("Workspace returns to the original route, scroll and focused link after changing scopes", async ({
+test("Settings header omits the removed ← Workspace button (#6077)", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1280, height: 480 });
-  await page.goto("/agents?mock=bus");
+  await page.goto("/settings/profile?hosted=1");
   await expect(
-    page.getByRole("heading", { name: "Agents", exact: true }),
+    page.getByRole("heading", { name: "Settings", exact: true }),
   ).toBeVisible();
-  const entry = page.getByRole("link", { name: "Settings", exact: true });
-  const main = page.locator("#oa-main");
-  await expect
-    .poll(() => main.evaluate((el) => el.scrollHeight - el.clientHeight))
-    .toBeGreaterThan(32);
-  await main.evaluate((el) => {
-    el.scrollTop = 32;
-  });
-  const url = page.url();
-  await entry.click();
-  const groups = page.getByRole("navigation", { name: "Settings groups" });
-  await groups.getByRole("link", { name: "Workspace" }).click();
-  await page.getByRole("button", { name: "← Workspace" }).click();
-  await expect(page).toHaveURL(url);
-  await expect(entry).toBeFocused();
-  await expect.poll(() => main.evaluate((el) => el.scrollTop)).toBe(32);
+  await expect(page.getByRole("button", { name: "← Workspace" })).toHaveCount(
+    0,
+  );
 });
 
-test("390px keeps the current section and return control reachable", async ({
+test("390px keeps the current section reachable without a ← Workspace button", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 650 });
@@ -85,7 +71,7 @@ test("390px keeps the current section and return control reachable", async ({
   expect(await nav.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
     true,
   );
-  await expect(
-    page.getByRole("button", { name: "← Workspace" }),
-  ).toBeInViewport();
+  await expect(page.getByRole("button", { name: "← Workspace" })).toHaveCount(
+    0,
+  );
 });
