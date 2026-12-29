@@ -8,9 +8,11 @@ import {
 } from "../src/viewer/comments/model";
 import {
   claimNoteReveal,
+  dropPendingActivitySeq,
   isLatestNoteReveal,
   noteSubmitSeq,
   recordNoteSubmitSeq,
+  recordPendingActivitySeq,
   resetNoteSubmitSeqs,
   transferNoteSubmitSeq,
 } from "../src/viewer/comments/tempId";
@@ -458,6 +460,179 @@ describe("arrange", () => {
         "bad-a",
       ]);
     }
+  });
+
+  it("keeps placed threads in page order while sorting notes, unplaced, and orphans newest-activity-first (#6058)", () => {
+    const withActivity = (
+      id: string,
+      anchor: CommentThread["anchor"],
+      createdAt: string,
+      replyAt?: string,
+    ): CommentThread => {
+      const t = thread(id, anchor, { createdAt });
+      const first = t.comments[0];
+      if (!first) return t;
+      return {
+        ...t,
+        comments: [
+          { ...first, createdAt },
+          ...(replyAt
+            ? [{ ...first, id: `c-${id}-reply`, createdAt: replyAt }]
+            : []),
+        ],
+      };
+    };
+    const drawing = {
+      kind: "drawing",
+      version: 1,
+      strokes: [],
+    } as unknown as CommentThread["anchor"];
+
+    const t = [
+      // Notes (newest activity first)
+      withActivity("n-old", { kind: "note" }, "2026-12-28T10:00:00Z"),
+      withActivity(
+        "n-replied",
+        { kind: "note" },
+        "2026-12-28T09:00:00Z",
+        "2026-12-28T13:00:00Z",
+      ),
+      withActivity("n-new", { kind: "note" }, "2026-12-28T12:00:00Z"),
+      // Placed (document/page order; tie on same top breaks by creation age)
+      withActivity("p-bottom", text, "2026-12-28T14:00:00Z"),
+      withActivity("p-tie-later", text, "2026-12-28T11:00:00Z"),
+      withActivity("p-tie-earlier", text, "2026-12-28T08:00:00Z"),
+      withActivity(
+        "p-mid-replied",
+        text,
+        "2026-12-28T07:00:00Z",
+        "2026-12-28T15:00:00Z",
+      ),
+      // Unplaced (newest activity first; pending optimistic beats clock skew)
+      withActivity("u-old", text, "2026-12-28T10:00:00Z"),
+      withActivity("u-new", drawing, "2026-12-28T12:00:00Z"),
+      withActivity(
+        "u-replied",
+        text,
+        "2026-12-28T09:00:00Z",
+        "2026-12-28T13:30:00Z",
+      ),
+      withActivity("tmp-u-pending", text, "2026-12-28T08:00:00Z"),
+      // Orphans (newest activity first)
+      withActivity("o-old", text, "2026-12-28T10:00:00Z"),
+      withActivity("o-new", text, "2026-12-28T12:00:00Z"),
+      withActivity(
+        "o-replied",
+        text,
+        "2026-12-28T08:30:00Z",
+        "2026-12-28T14:30:00Z",
+      ),
+    ];
+
+    const pos = new Map([
+      ["p-bottom", { state: "exact" as const, top: 600 }],
+      ["p-tie-later", { state: "exact" as const, top: 100 }],
+      ["p-tie-earlier", { state: "exact" as const, top: 100 }],
+      ["p-mid-replied", { state: "exact" as const, top: 300 }],
+      ["o-old", { state: "orphan" as const, top: null }],
+      ["o-new", { state: "orphan" as const, top: null }],
+      ["o-replied", { state: "orphan" as const, top: null }],
+    ]);
+
+    const r = arrange(t, pos);
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      // notes: newest activity first
+      "n-replied",
+      "n-new",
+      "n-old",
+      // placed: strict page order (top asc, tie by creation age)
+      "p-tie-earlier",
+      "p-tie-later",
+      "p-mid-replied",
+      "p-bottom",
+      // unplaced: pending optimistic first, then newest activity first
+      "tmp-u-pending",
+      "u-replied",
+      "u-new",
+      "u-old",
+    ]);
+    expect(r.orphans.map((x) => x.id)).toEqual(["o-replied", "o-new", "o-old"]);
+    // Replies inside an individual thread stay in chronological reading order (oldest to newest).
+    const repliedNote = r.ordered.find((x) => x.id === "n-replied");
+    expect(repliedNote?.comments.map((c) => c.id)).toEqual([
+      "c-n-replied",
+      "c-n-replied-reply",
+    ]);
+  });
+
+  it("prioritizes pending replies ahead of settled threads under client/server clock skew across notes, unplaced, and orphans (#6058)", () => {
+    const withReply = (
+      id: string,
+      anchor: CommentThread["anchor"],
+      createdAt: string,
+      reply?: { id: string; at: string },
+    ): CommentThread => {
+      const t = thread(id, anchor, { createdAt });
+      const first = t.comments[0];
+      if (!first) return t;
+      return {
+        ...t,
+        comments: [
+          { ...first, createdAt },
+          ...(reply ? [{ ...first, id: reply.id, createdAt: reply.at }] : []),
+        ],
+      };
+    };
+
+    // Client clock (08:00) is hours behind server clock (12:00).
+    recordPendingActivitySeq("tmp-note-reply-1");
+    recordPendingActivitySeq("tmp-note-reply-2");
+    recordPendingActivitySeq("tmp-unplaced-reply");
+    recordPendingActivitySeq("tmp-orphan-reply");
+
+    const threads = [
+      withReply("n-server-newer", { kind: "note" }, "2026-12-28T12:00:00Z"),
+      withReply("n-pending-1", { kind: "note" }, "2026-12-28T09:00:00Z", {
+        id: "tmp-note-reply-1",
+        at: "2026-12-28T08:00:05Z",
+      }),
+      withReply("n-pending-2", { kind: "note" }, "2026-12-28T09:00:00Z", {
+        id: "tmp-note-reply-2",
+        at: "2026-12-28T08:00:01Z",
+      }),
+      withReply("u-server-newer", text, "2026-12-28T12:00:00Z"),
+      withReply("u-pending", text, "2026-12-28T09:00:00Z", {
+        id: "tmp-unplaced-reply",
+        at: "2026-12-28T08:00:00Z",
+      }),
+      withReply("o-server-newer", text, "2026-12-28T12:00:00Z"),
+      withReply("o-pending", text, "2026-12-28T09:00:00Z", {
+        id: "tmp-orphan-reply",
+        at: "2026-12-28T08:00:00Z",
+      }),
+    ];
+    const pos = new Map([
+      ["o-server-newer", { state: "orphan" as const, top: null }],
+      ["o-pending", { state: "orphan" as const, top: null }],
+    ]);
+
+    const r = arrange(threads, pos);
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      // notes: second pending reply > first pending reply > server-newer settled note
+      "n-pending-2",
+      "n-pending-1",
+      "n-server-newer",
+      // unplaced: pending reply > server-newer settled unplaced
+      "u-pending",
+      "u-server-newer",
+    ]);
+    expect(r.orphans.map((x) => x.id)).toEqual(["o-pending", "o-server-newer"]);
+
+    // Once dropped and settled, normal server timestamps rule.
+    dropPendingActivitySeq("tmp-note-reply-1");
+    dropPendingActivitySeq("tmp-note-reply-2");
+    dropPendingActivitySeq("tmp-unplaced-reply");
+    dropPendingActivitySeq("tmp-orphan-reply");
   });
 });
 

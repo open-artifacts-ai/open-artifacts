@@ -80,11 +80,20 @@ export type PillDir = "up" | "down";
 export function useKeepScroll(
   root: React.RefObject<HTMLElement | null>,
   arrived: readonly string[],
+  opts?: {
+    /** Runs before anchor restoration on commit; return true when it owns scroll positioning for this commit (#6058). */
+    overrideScroll?: (box: HTMLElement) => boolean;
+    /** Fired when the user scrolls the scroller manually (not from an overrideScroll). */
+    onUserScroll?: () => void;
+  },
 ) {
   const scroller = useRef<HTMLElement | null>(null);
   // The same scroller as state: the IntersectionObserver re-roots on a swap.
   const [scrollerEl, setScrollerEl] = useState<HTMLElement | null>(null);
   const anchors = useRef<Anchor[]>([]);
+  const ownScrollTop = useRef<number | null>(null);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
   const [target, setTarget] = useState<string | null>(null);
   const [dir, setDir] = useState<PillDir | null>(null);
   // The floating action row's height: a down pill sits above it.
@@ -100,6 +109,7 @@ export function useKeepScroll(
     if (box !== scroller.current) {
       if (scroller.current) scroller.current.style.scrollPaddingTop = "";
       scroller.current = box;
+      ownScrollTop.current = null;
       setScrollerEl(box);
     }
     // The sticky header covers the scroller's top: scrolled-to elements (a
@@ -117,8 +127,11 @@ export function useKeepScroll(
     const box = scrollerOf(root.current);
     adopt(box);
     if (!box) return;
+    const prevTop = box.scrollTop;
     const held = box.querySelector<HTMLElement>("[data-hold-top]");
-    if (held) {
+    if (optsRef.current?.overrideScroll?.(box)) {
+      if (held) delete held.dataset.holdTop;
+    } else if (held) {
       const delta =
         held.getBoundingClientRect().top - Number(held.dataset.holdTop);
       delete held.dataset.holdTop;
@@ -129,6 +142,12 @@ export function useKeepScroll(
         const delta = contentTop(box, a.el) - a.at;
         if (delta !== 0) box.scrollTop += delta;
       }
+    }
+    // Only update when this commit actually moved scrollTop programmatically;
+    // never wipe an outstanding programmatic target on a no-op commit before
+    // the browser delivers its asynchronous scroll event (#6058).
+    if (box.scrollTop !== prevTop) {
+      ownScrollTop.current = box.scrollTop;
     }
     record();
     // #2239: follow the action row (a composer opening, a wrapped hint).
@@ -166,6 +185,13 @@ export function useKeepScroll(
       const box = scrollerOf(root.current);
       if (box) {
         adopt(box);
+        const prevTop = box.scrollTop;
+        if (
+          optsRef.current?.overrideScroll?.(box) &&
+          box.scrollTop !== prevTop
+        ) {
+          ownScrollTop.current = box.scrollTop;
+        }
         record();
       } else if (++tries < 60) frame = requestAnimationFrame(look);
     };
@@ -188,6 +214,15 @@ export function useKeepScroll(
         if (!(t instanceof HTMLElement) || !t.contains(root.current)) return;
         if (scrollerOf(root.current) !== t) return;
         adopt(t);
+      }
+      if (
+        ownScrollTop.current !== null &&
+        Math.abs((t as HTMLElement).scrollTop - ownScrollTop.current) <= 1
+      ) {
+        ownScrollTop.current = null;
+      } else {
+        ownScrollTop.current = null;
+        optsRef.current?.onUserScroll?.();
       }
       record();
     };
@@ -285,9 +320,12 @@ export function scrollWithin(
       getComputedStyle(el).scrollMarginBottom || el.style.scrollMarginBottom,
     );
     delta = r.bottom - (b.bottom - (Number.isFinite(margin) ? margin : 0));
-  } else if (r.top < top) delta = r.top - top;
-  else if (r.bottom > b.bottom)
-    delta = Math.min(r.bottom - b.bottom, r.top - top);
+  } else {
+    const bottom = b.bottom - (outletOf(box)?.offsetHeight ?? 0);
+    if (r.top < top) delta = r.top - top;
+    else if (r.bottom > bottom)
+      delta = Math.min(r.bottom - bottom, r.top - top);
+  }
   const to = Math.max(0, box.scrollTop + delta);
   if (box.scrollTo) {
     box.scrollTo({
@@ -300,6 +338,45 @@ export function scrollWithin(
             : "auto",
     });
   } else box.scrollTop = to;
+}
+
+/**
+ * Pure single-write scroll helper for submitted comments/threads (#5281, #6058).
+ * Computes the final scrollTop before touching the DOM so an ultra-short
+ * viewport never thrashes `scrollTop` (e.g. 80 -> 0 -> 80) and queues a
+ * spurious browser `scroll` event. When `preferTop` is true (standalone
+ * whole-page notes), evaluates visibility from `scrollTop = 0` so the composer
+ * and new note show together whenever they fit.
+ */
+export function scrollSubmittedWithin(el: HTMLElement, preferTop = false) {
+  const box = scrollerOf(el);
+  if (!box) return;
+  const b = box.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const top = viewTop(box);
+  const bottom = b.bottom - (outletOf(box)?.offsetHeight ?? 0);
+  const cur = box.scrollTop;
+  let to: number;
+  if (preferTop) {
+    const rTopAt0 = r.top + cur;
+    const rBottomAt0 = r.bottom + cur;
+    if (rTopAt0 < top) to = Math.max(0, rTopAt0 - top);
+    else if (rBottomAt0 > bottom)
+      to = Math.max(0, Math.min(rBottomAt0 - bottom, rTopAt0 - top));
+    else to = 0;
+  } else {
+    let delta = 0;
+    if (r.top < top) delta = r.top - top;
+    else if (r.bottom > bottom)
+      delta = Math.min(r.bottom - bottom, r.top - top);
+    to = Math.max(0, cur + delta);
+  }
+  if (Math.abs(to - cur) < 0.5) return;
+  if (box.scrollTo) {
+    box.scrollTo({ top: to, behavior: "auto" });
+  } else {
+    box.scrollTop = to;
+  }
 }
 
 /** Focuses a comment row without scrolling anything. */

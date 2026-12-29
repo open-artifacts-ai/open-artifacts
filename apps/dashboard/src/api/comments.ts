@@ -56,9 +56,15 @@ import {
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
 import {
   bindTentativeNoteSubmitSeq,
+  bindTentativeSubmitScroll,
+  clearSubmitScroll,
   dropNoteSubmitSeq,
+  dropPendingActivitySeq,
   isSending,
+  reconcileSubmitScroll,
   recordNoteSubmitSeq,
+  recordPendingActivitySeq,
+  recordSubmitScroll,
   tmpId,
   transferNoteSubmitSeq,
 } from "../viewer/comments/tempId";
@@ -323,11 +329,17 @@ export function overlayPending(
       if (p.tmpThread?.anchor.kind === "note") {
         bindTentativeNoteSubmitSeq(p.tmpThread.id, hit.id);
       }
+      if (p.tmpThread) {
+        bindTentativeSubmitScroll(p.tmpThread.id, {
+          threadId: hit.id,
+          commentId: hit.comments[0].id,
+        });
+      }
       continue;
     }
     if (p.tmpThread) {
       if (p.tmpThread.anchor.kind === "note") unmatchedNotes.push(p.tmpThread);
-      else unmatchedOther.unshift(p.tmpThread);
+      else unmatchedOther.push(p.tmpThread);
       opened++;
     }
   }
@@ -341,6 +353,10 @@ export function overlayPending(
     const hit = t.comments.find((c) => landed(c, p));
     if (hit) {
       claimed.add(hit.id);
+      bindTentativeSubmitScroll(p.comment.id, {
+        threadId: p.thread,
+        commentId: hit.id,
+      });
       continue;
     }
     threads = threads.map((x) =>
@@ -601,6 +617,19 @@ function landed(
   if (p.thread === null && p.tmpThread?.anchor.kind === "note") {
     transferNoteSubmitSeq(p.tmpThread.id, (server as CommentThread).id);
   }
+  if (p.thread === null && p.tmpThread) {
+    dropPendingActivitySeq(p.tmpThread.id);
+    reconcileSubmitScroll(id, p.tmpThread.id, {
+      threadId: (server as CommentThread).id,
+      commentId: first?.id ?? null,
+    });
+  } else if (p.thread !== null) {
+    dropPendingActivitySeq(p.comment.id);
+    reconcileSubmitScroll(id, p.comment.id, {
+      threadId: p.thread,
+      commentId: (server as Comment).id,
+    });
+  }
   qc.setQueryData<CommentList>(commentsKey(id), (list) => {
     if (!list) return list;
     if (p.thread === null) {
@@ -705,10 +734,36 @@ function usePost<
       const tmpThread = tempThread(v, comment);
       if (tmpThread?.anchor.kind === "note") {
         recordNoteSubmitSeq(tmpThread.id, id);
+      } else if (tmpThread) {
+        recordPendingActivitySeq(tmpThread.id);
+      }
+      const targetThread = threadOf(v);
+      if (tmpThread) {
+        recordSubmitScroll({
+          artifactId: id,
+          kind: "thread",
+          tmpId: tmpThread.id,
+          threadId: tmpThread.id,
+          commentId: comment.id,
+          awaitingPosition:
+            tmpThread.anchor.kind === "text" || tmpThread.anchor.kind === "pin",
+          preferTop:
+            tmpThread.anchor.kind === "note" && !tmpThread.anchor.suggestionId,
+        });
+      } else if (targetThread) {
+        recordPendingActivitySeq(comment.id);
+        recordSubmitScroll({
+          artifactId: id,
+          kind: "reply",
+          tmpId: comment.id,
+          threadId: targetThread,
+          commentId: comment.id,
+          awaitingPosition: false,
+        });
       }
       const p: Pending = {
         tmp: comment.id,
-        thread: threadOf(v),
+        thread: targetThread,
         comment,
         tmpThread,
         ...(hasExplicitVersion
@@ -729,6 +784,9 @@ function usePost<
     onError: (_e, _v, p) => {
       if (!p) return;
       if (p.tmpThread) dropNoteSubmitSeq(p.tmpThread.id);
+      const pendingKey = p.tmpThread ? p.tmpThread.id : p.comment.id;
+      dropPendingActivitySeq(pendingKey);
+      clearSubmitScroll(id, { tmpId: pendingKey });
       setPending(id, (cur) => cur.filter((x) => x.tmp !== p.tmp));
     },
     onSettled: () => qc.invalidateQueries({ queryKey: commentsKey(id) }),

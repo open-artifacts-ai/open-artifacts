@@ -36,7 +36,15 @@ import {
   type Positions,
 } from "./model";
 import { draftBadge, threadBadge } from "./pinBadge";
-import { useNoteSubmitRev } from "./tempId";
+import {
+  claimSubmitScrollSession,
+  clearSubmitScroll,
+  clearSubmitScrollIfOther,
+  getSubmitScrollTarget,
+  releaseSubmitScrollSession,
+  settleSubmitScrollPosition,
+  useNoteSubmitRev,
+} from "./tempId";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -135,6 +143,8 @@ export type CommentsApi = {
   select: (id: string | null, frame?: boolean) => void;
   /** Select, frame and bring the card into view and focus, even when it is already active. */
   reveal: (id: string, commentId?: string) => void;
+  /** Open the comments surface (panel, column, or sheet) if currently closed (#6058). */
+  openSurface?: () => void;
   /** Open the comments surface and reveal a thread (expanding resolved threads if needed). */
   openThread?: (
     id: string,
@@ -390,6 +400,13 @@ export function useCommentsController({
   const [guestName, setGuestName] = useState("");
   const [hello, setHello] = useState(0);
   const [selected, setSelected] = useState(false);
+  // #6058: bind submit-scroll lifetime to this viewer session so layout swaps
+  // preserve it while navigating away clears any stale pending/settled target.
+  useEffect(() => {
+    if (!shown) return;
+    const session = claimSubmitScrollSession(id);
+    return () => releaseSubmitScrollSession(id, session);
+  }, [id, shown]);
 
   const mayComment = !disabled && canComment(artifact, authed, readOnly);
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
@@ -463,20 +480,29 @@ export function useCommentsController({
     // composer takes the page's selection away.
     const quote: SelectionAnchor | undefined =
       (draft && "anchor" in draft ? draft.anchor : heldQuote) ?? undefined;
-    if (enabled)
-      b.setComments?.(
-        frameThreads(
-          threads,
-          active,
-          contentHash,
-          pinFormat === "image" || pinFormat === "pdf"
-            ? threadBadge(!authed || readOnly)
-            : undefined,
-          isAskForMe,
-        ),
-        pin,
-        quote,
+    if (enabled) {
+      const sent = frameThreads(
+        threads,
+        active,
+        contentHash,
+        pinFormat === "image" || pinFormat === "pdf"
+          ? threadBadge(!authed || readOnly)
+          : undefined,
+        isAskForMe,
       );
+      b.setComments?.(sent, pin, quote);
+      // #6058: if a settled anchored thread was genuinely omitted from
+      // comments.set (e.g. COMMENT_THREADS_MAX cap or notesOnly), settle
+      // awaitingPosition so it never waits for a frame position that won't come.
+      const pendingScroll = getSubmitScrollTarget(id);
+      if (
+        pendingScroll?.settled &&
+        pendingScroll.awaitingPosition &&
+        !sent.some((t) => t.id === pendingScroll.threadId)
+      ) {
+        settleSubmitScrollPosition(id, pendingScroll.seq);
+      }
+    }
   }, [
     enabled,
     mayComment,
@@ -559,6 +585,7 @@ export function useCommentsController({
 
   const select = useCallback(
     (tid: string | null, frame = false) => {
+      if (tid) clearSubmitScrollIfOther(id, tid);
       setActive(tid);
       if (!tid || !frame) return;
       const anchor = threads.find((thread) => thread.id === tid)?.anchor;
@@ -568,7 +595,7 @@ export function useCommentsController({
         locateArtboard(anchor.artboardId);
       else getBridge()?.focusComment?.(tid);
     },
-    [getBridge, locateArtboard, locateElement, setActive, threads],
+    [getBridge, id, locateArtboard, locateElement, setActive, threads],
   );
   const [revealed, setRevealed] = useState<CommentsApi["revealed"]>({
     id: null,
@@ -590,6 +617,9 @@ export function useCommentsController({
     },
     [select, setView],
   );
+  const openCommentsSurface = useCallback(() => {
+    surface.current();
+  }, []);
   const openThread = useCallback(
     (tid: string, opts?: { returnFocusTo?: HTMLElement | null }) => {
       reveal(tid);
@@ -621,6 +651,7 @@ export function useCommentsController({
       typed.current = false;
       draftText.current = "";
       if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      clearSubmitScroll(id, undefined, true);
       setView("comments");
       setDraft({ anchor, version });
       surface.current();
@@ -644,6 +675,7 @@ export function useCommentsController({
       typed.current = false;
       draftText.current = "";
       if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      clearSubmitScroll(id, undefined, true);
       setView("comments");
       setDraft({ pin });
       setPinAt(at ?? null);
@@ -671,6 +703,7 @@ export function useCommentsController({
       typed.current = false;
       draftText.current = "";
       if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      clearSubmitScroll(id, undefined, true);
       setView("comments");
       setDraft({ pin });
       setPinAt(null);
@@ -761,6 +794,12 @@ export function useCommentsController({
     for (const p of list)
       if (ids.current.has(p.id))
         next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
+    // Note (#6058): never clear awaitingPosition when a settled thread is
+    // absent from `list` — an in-flight positions report for an earlier
+    // `comments.set` (e.g. carrying the temp id before the server id was
+    // processed) omits the server id. Every frame producer explicitly emits
+    // each known thread (placed, `top: null`, or `orphan`), which settles
+    // awaitingPosition in CommentsBody's overrideScroll once received.
     setPositions((prev) =>
       prev.size === next.size &&
       [...next].every(
@@ -781,6 +820,7 @@ export function useCommentsController({
   const onOpen = useCallback(
     (tid: string) => {
       if (!gates.current.open() || !ids.current.has(tid)) return;
+      clearSubmitScrollIfOther(id, tid);
       const target = allRef.current.find((t) => t.id === tid);
       if (target?.status === "resolved") setShowResolved(true);
       setOpenDecision(null);
@@ -791,7 +831,7 @@ export function useCommentsController({
       setRevealed({ id: tid, tick });
       surface.current();
     },
-    [setActive, setView],
+    [id, setActive, setView],
   );
 
   const noteOrderRev = useNoteSubmitRev();
@@ -841,6 +881,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openSurface: openCommentsSurface,
       openThread,
       revealed,
       revealDone,
@@ -931,6 +972,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openCommentsSurface,
       openThread,
       revealed,
       draft,
