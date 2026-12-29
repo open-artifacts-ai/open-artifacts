@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.693.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.692.0...v0.693.0) (2026-12-29)
+
+
+### Features
+
+* **ai:** accept five pictures in a Library message ([#6078](https://github.com/open-artifacts-ai/open-artifacts/issues/6078) server) ([#6093](https://github.com/open-artifacts-ai/open-artifacts/issues/6093)) ([1a870ab](https://github.com/open-artifacts-ai/open-artifacts/commit/1a870ab6cc0afc8ffee8d78dfac6944c6aac9a3b))
+
 ## [0.692.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.691.0...v0.692.0) (2026-12-29)
 
 
