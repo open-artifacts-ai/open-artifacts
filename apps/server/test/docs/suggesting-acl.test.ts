@@ -406,7 +406,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc, before)));
 
     const closed = await sCommenter.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -432,7 +432,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc, before), 1));
 
     const closed = await sCommenter.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(await roomOf(id).markdown()).toBe("Committed prose.\n");
   });
 
@@ -459,7 +459,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
       });
     });
     s1.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc1, b1)));
-    expect((await s1.closed).code).toBe(1007);
+    expect((await s1.closed).code).toBe(1008);
 
     // Spoof authorKind: "agent".
     const s2 = await openSock(id, commenter.cookie);
@@ -480,7 +480,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
       });
     });
     s2.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc2, b2)));
-    expect((await s2.closed).code).toBe(1007);
+    expect((await s2.closed).code).toBe(1008);
 
     expect(await roomOf(id).markdown()).toBe("Committed prose.\n");
   });
@@ -521,7 +521,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
       ytext.format(0, 6, { [SUGGESTION_INSERT_MARK]: null });
     });
     sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b1)));
-    expect((await sCommenter.closed).code).toBe(1007);
+    expect((await sCommenter.closed).code).toBe(1008);
 
     // Owner's suggestion must still be intact.
     const sVerify = await openSock(id, owner.cookie);
@@ -545,7 +545,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
       cDoc.getMap("evil").set("pwn", true);
     });
     sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b)));
-    expect((await sCommenter.closed).code).toBe(1007);
+    expect((await sCommenter.closed).code).toBe(1008);
   });
 
   it("rejects Commenter attempting to self-accept their own suggestion", async () => {
@@ -592,7 +592,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
       ytext.format(0, 10, { [SUGGESTION_INSERT_MARK]: null });
     });
     sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b2)));
-    expect((await sCommenter.closed).code).toBe(1007);
+    expect((await sCommenter.closed).code).toBe(1008);
 
     // Verify suggestion is still pending (not committed).
     const sVerify = await openSock(id, owner.cookie);
@@ -643,7 +643,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
 
     sCommenter.ws.send(syncUpdateFrame(maliciousPendingDelete));
     const closed = await sCommenter.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -695,7 +695,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
 
     sCommenter.ws.send(syncUpdateFrame(maliciousPendingStruct));
     const closed = await sCommenter.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -764,7 +764,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     });
     sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
     const closed = await sB.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -839,7 +839,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
       frag.insert(frag.length, [p2]);
     });
     s1.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(doc1, b1)));
-    expect((await s1.closed).code).toBe(1007);
+    expect((await s1.closed).code).toBe(1008);
 
     // 2. Inserting a Y.XmlText directly into the root Y.XmlFragment must be rejected.
     const s2 = await openSock(id, commenter.cookie);
@@ -852,7 +852,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
       frag.insert(frag.length, [stray]);
     });
     s2.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(doc2, b2)));
-    expect((await s2.closed).code).toBe(1007);
+    expect((await s2.closed).code).toBe(1008);
   });
 
   it("rejects Commenter Y.XmlText item that inherits a non-null parentSub (map key) during integration", async () => {
@@ -887,7 +887,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
 
     sCommenter.ws.send(syncUpdateFrame(attackUpdate));
     const closed = await sCommenter.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -1000,7 +1000,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     });
     sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
     const closed = await sB.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -1102,7 +1102,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     });
     sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
     const closed = await sB.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -1257,7 +1257,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     });
     sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
     const closed = await sB.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -1397,7 +1397,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     });
     sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, bAttack)));
     const closed = await sCommenter.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);
@@ -1718,7 +1718,7 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
 
     const closed = await sB.closed;
-    expect(closed.code).toBe(1007);
+    expect(closed.code).toBe(1008);
     expect(
       sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
     ).toBe(true);

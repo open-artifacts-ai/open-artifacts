@@ -1722,12 +1722,39 @@ describe("DocEditor", () => {
     it("1007 twice stops and reports; once is only a resync", async () => {
       const { f } = await open();
       act(() => f.close(1007));
-      await settle(20);
+      await waitFor(() => expect(f.connects).toBeGreaterThanOrEqual(2));
       expect(screen.queryByRole("alert")).toBeNull();
       act(() => f.close(1007));
       expect((await screen.findByRole("alert")).textContent).toBe(
-        "This doc can't sync right now. Reload the page to try again. Copy any unsaved changes first.",
+        "This doc can't sync right now. Try again, or copy any unsaved changes before reloading.",
       );
+      expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    });
+
+    it("1007 bad_frame Try again rebuilds a clean room in-place without page reload", async () => {
+      const p = fakeProviders();
+      render(<DocEditor {...base} canEdit makeProvider={p.make} />);
+      act(() => p.made.last?.connect());
+      await screen.findByRole("toolbar");
+      const first = p.made.last as NonNullable<typeof p.made.last>;
+
+      act(() => first.close(1007));
+      await waitFor(() => expect(first.connects).toBeGreaterThanOrEqual(2));
+      act(() => first.close(1007));
+      await screen.findByRole("alert");
+
+      const retryBtn = screen.getByRole("button", { name: "Try again" });
+      act(() => {
+        retryBtn.click();
+      });
+
+      // A fresh room/provider is created in-place; connecting it restores editing cleanly.
+      await waitFor(() => expect(p.made.last).not.toBe(first));
+      expect(first.destroyed).toBe(true);
+      const second = p.made.last as NonNullable<typeof p.made.last>;
+      act(() => second.connect());
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.getByRole("toolbar")).toBeVisible();
     });
 
     it("passes the room's saved and restored events to onVersion", async () => {

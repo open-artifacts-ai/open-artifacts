@@ -498,9 +498,13 @@ export interface AttachOfflineDocPersistenceOptions {
   /**
    * Invoked right after cached updates are applied to `ydoc`. Passes the exact
    * update diff added relative to `ydoc`'s pre-hydration state vector, or `null`
-   * if hydration contributed nothing new.
+   * if hydration contributed nothing new. `meta.hadPriorState` is true when
+   * `ydoc` already contained state before hydration.
    */
-  readonly onHydrated?: (diffFromBefore: Uint8Array | null) => void;
+  readonly onHydrated?: (
+    diffFromBefore: Uint8Array | null,
+    meta?: { hadPriorState: boolean },
+  ) => void;
   /** Invoked when a doc's compacted offline state exceeds `maxDocBytes`. */
   readonly onCapExceeded?: () => void;
 }
@@ -591,6 +595,7 @@ export function attachOfflineDocPersistence(
         return;
       }
       const beforeSv = Y.encodeStateVector(ydoc);
+      const hadPriorState = !(beforeSv.byteLength === 1 && beforeSv[0] === 0);
       ydoc.transact(() => {
         Y.applyUpdate(ydoc, merged, OFFLINE_CACHE_ORIGIN);
       }, OFFLINE_CACHE_ORIGIN);
@@ -598,7 +603,7 @@ export function attachOfflineDocPersistence(
       const diff = bytesEqual(beforeSv, afterSv)
         ? null
         : Y.encodeStateAsUpdate(ydoc, beforeSv);
-      opts.onHydrated?.(diff);
+      opts.onHydrated?.(diff, { hadPriorState });
       if (hadCorruptRow) {
         // Rewrite storage to drop the corrupt row while keeping valid sibling rows intact.
         const repaired = merged;

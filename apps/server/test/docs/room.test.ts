@@ -5,7 +5,7 @@ import { env } from "cloudflare:workers";
 import { docFragment, docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
@@ -53,6 +53,7 @@ interface Client {
   /** A step 1 round trip: all earlier frames of this socket are processed. */
   ping: () => Promise<void>;
   closed: Promise<void>;
+  closeInfo: Promise<{ code: number; reason: string }>;
 }
 
 const widened = new WeakSet<object>();
@@ -97,9 +98,10 @@ async function connect(
   const serverSvs: Uint8Array[] = [];
   const checks = new Set<() => void>();
   let pongs = 0;
-  const closed = new Promise<void>((r) =>
-    ws.addEventListener("close", () => r()),
+  const closeInfo = new Promise<{ code: number; reason: string }>((r) =>
+    ws.addEventListener("close", (e) => r({ code: e.code, reason: e.reason })),
   );
+  const closed = closeInfo.then(() => undefined);
   ws.addEventListener("message", (e) => {
     if (typeof e.data === "string") {
       if (e.data.startsWith('{"type":"hello"')) hellos.push(e.data);
@@ -168,6 +170,7 @@ async function connect(
     until,
     ping,
     closed,
+    closeInfo,
   };
   // Initial sync: our step 1 to the room, then wait for its state.
   await c.until(() => serverSvs.length > 0);
@@ -1406,5 +1409,121 @@ describe("DocRoom.matchesQuote concurrency and rate guard (M-14)", () => {
     expect(res.loadsAfterReject).toBe(res.loadsBeforeReject);
     expect(res.burstAccepted).toBe(MAX_PENDING_QUOTES);
     expect(res.burstRejected).toBe(5);
+  });
+});
+
+describe("DocRoom 1007 bad_frame diagnostics and error separation (#6089)", () => {
+  it("logs structured bad_frame diagnostics without leaking doc content", async () => {
+    const warns: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((s) => {
+      warns.push(String(s));
+    });
+    try {
+      const stub = roomStub();
+      // 1. Truncated sync step 1 frame -> decode_error
+      const a = await connect(stub, { actor: "u:diag-a" });
+      a.ws.send(new Uint8Array([0, 0]));
+      expect(await a.closeInfo).toEqual({ code: 1007, reason: "bad frame" });
+      expect(a.texts.some((t) => t.includes('"code":"bad_update"'))).toBe(true);
+
+      // 2. Unknown message type -> unknown_message_type
+      const b = await connect(stub, { actor: "u:diag-b" });
+      b.ws.send(new Uint8Array([99]));
+      expect(await b.closeInfo).toEqual({ code: 1007, reason: "bad frame" });
+
+      // 3. Padded update with sensitive doc text -> trailing_bytes, zero content leak
+      const secretText = "CONFIDENTIAL_SECRET_PAYLOAD_6089";
+      const secretDoc = new Y.Doc();
+      secretDoc.getText("t").insert(0, secretText);
+      const secretUpdate = Y.encodeStateAsUpdate(secretDoc);
+      secretDoc.destroy();
+      const c = await connect(stub, { actor: "u:diag-c" });
+      const padded = new Uint8Array([
+        ...syncFrame(2, secretUpdate),
+        ...new Uint8Array(8),
+      ]);
+      c.ws.send(padded);
+      expect(await c.closeInfo).toEqual({ code: 1007, reason: "bad frame" });
+
+      const parsed = warns
+        .map((line) => {
+          try {
+            return JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(
+          (entry): entry is Record<string, unknown> =>
+            entry !== null && entry.evt === "doc_room_bad_frame",
+        );
+
+      expect(parsed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            evt: "doc_room_bad_frame",
+            kind: "decode_error",
+            frameType: "sync",
+            syncSub: "step1",
+            role: "edit",
+            bytes: 2,
+          }),
+          expect.objectContaining({
+            evt: "doc_room_bad_frame",
+            kind: "unknown_message_type",
+            frameType: "unknown:99",
+            role: "edit",
+            bytes: 1,
+          }),
+          expect.objectContaining({
+            evt: "doc_room_bad_frame",
+            kind: "trailing_bytes",
+            frameType: "sync",
+            syncSub: "update",
+            role: "edit",
+            bytes: padded.byteLength,
+          }),
+        ]),
+      );
+      expect(warns.join("\n")).not.toContain(secretText);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("closes with 1011 storage_error (not 1007 bad frame) and logs error when storage write fails", async () => {
+    const errors: string[] = [];
+    const errSpy = vi.spyOn(console, "error").mockImplementation((s) => {
+      errors.push(String(s));
+    });
+    try {
+      const stub = roomStub();
+      const a = await connect(stub, { actor: "u:storage-fail" });
+      await inRoom(stub, (r) => {
+        const x = r as unknown as { sql: SqlStorage };
+        const real = x.sql;
+        x.sql = {
+          exec: (q: string, ...args: unknown[]) => {
+            if (/INSERT INTO updates/.test(q)) throw new Error("sqlite_busy");
+            return real.exec(q, ...args);
+          },
+        } as unknown as SqlStorage;
+      });
+      type(a, "unsaved local");
+      expect(await a.closeInfo).toEqual({
+        code: 1011,
+        reason: "storage_error",
+      });
+      expect(a.texts.some((t) => t.includes('"code":"bad_update"'))).toBe(
+        false,
+      );
+      expect(
+        errors.some((line) =>
+          line.includes('"evt":"doc_room_storage_write_failed"'),
+        ),
+      ).toBe(true);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

@@ -1,6 +1,7 @@
 // #4270 Slice D2b-2: Zero-dep IndexedDB offline Yjs Doc persistence behind `desktop.local_sync`.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
+import * as encoding from "lib0/encoding";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -22,6 +23,7 @@ import {
   PERSIST_DEBOUNCE_MS,
 } from "../src/viewer/doc/offlinePersistence";
 import {
+  BAD_FRAME_RETRY_MS,
   createDocRoom,
   DOC_TOO_LARGE_CODE,
   UPDATE_BATCH_MS,
@@ -1064,7 +1066,7 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     const rBad = await seedRoom("art_bad_frame");
     rBad.provider.connect();
     rBad.provider.close(1007);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(BAD_FRAME_RETRY_MS);
     rBad.provider.close(1007);
     await Promise.resolve();
     expect(rBad.room.getSnapshot().ended).toBe("bad_frame");
@@ -1470,5 +1472,100 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     expect(await corruptStorage.readUpdates(mixedKey)).toHaveLength(1);
     mixedHandle.destroy();
     mixedDoc.destroy();
+  });
+
+  it("strips already-held server structs using SYNC_STEP1 state vector on cached hydration (#6089)", async () => {
+    const serverDoc = new Y.Doc();
+    serverDoc.clientID = 424242; // simulates server's clientID (seed / edit_doc)
+    serverDoc.getText("t").insert(0, "Server prose from edit_doc.");
+
+    const syncStep1Frame = (doc: Y.Doc): Uint8Array => {
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, 0); // MSG_SYNC
+      encoding.writeVarUint(enc, 0); // SYNC_STEP1
+      encoding.writeVarUint8Array(enc, Y.encodeStateVector(doc));
+      return encoding.toUint8Array(enc);
+    };
+
+    // Case 1: Cache holds ONLY server's already-stored state -> sends ZERO updates!
+    const memOnlyServer = createMemoryDocStorage();
+    await memOnlyServer.storage.replaceWithSnapshot(
+      offlineDocKey("u_alice", "art_server_only"),
+      Y.encodeStateAsUpdate(serverDoc),
+    );
+    let p1!: FakeProvider;
+    const room1 = createDocRoom(
+      (ydoc) => {
+        p1 = new FakeProvider(ydoc);
+        return p1;
+      },
+      {
+        offlinePersistence: {
+          userId: "u_alice",
+          artifactId: "art_server_only",
+          storage: memOnlyServer.storage,
+        },
+      },
+    );
+    // Hydration completes BEFORE socket connects (normal page reload).
+    await Promise.resolve();
+    await Promise.resolve();
+
+    p1.connect(false);
+    p1.frame(JSON.stringify({ type: "hello", role: "edit", updateAcks: true }));
+    // Must NOT blast pendingHydratedDiff on hello before SYNC_STEP1 + sync!
+    expect(p1.sentUpdates).toHaveLength(0);
+
+    // Server sends SYNC_STEP1(serverSV), then completes sync.
+    p1.ws?.onmessage?.({ data: syncStep1Frame(serverDoc) });
+    p1.completeSync();
+    expect(p1.sentUpdates).toHaveLength(0);
+    expect(room1.getSnapshot().status).toBe("saved");
+    room1.destroy();
+
+    // Case 2: Cache holds server's state PLUS Alice's offline edit -> sends ONLY Alice's clientID!
+    const cachedMixed = new Y.Doc();
+    cachedMixed.clientID = 777777; // Alice's previous offline tab
+    Y.applyUpdate(cachedMixed, Y.encodeStateAsUpdate(serverDoc));
+    cachedMixed.getText("t").insert(27, " Offline addition.");
+    const memMixed = createMemoryDocStorage();
+    await memMixed.storage.replaceWithSnapshot(
+      offlineDocKey("u_alice", "art_server_plus_offline"),
+      Y.encodeStateAsUpdate(cachedMixed),
+    );
+    cachedMixed.destroy();
+
+    let p2!: FakeProvider;
+    const room2 = createDocRoom(
+      (ydoc) => {
+        p2 = new FakeProvider(ydoc);
+        return p2;
+      },
+      {
+        offlinePersistence: {
+          userId: "u_alice",
+          artifactId: "art_server_plus_offline",
+          storage: memMixed.storage,
+        },
+      },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    p2.connect(false);
+    p2.frame(JSON.stringify({ type: "hello", role: "edit", updateAcks: true }));
+    expect(p2.sentUpdates).toHaveLength(0);
+    p2.ws?.onmessage?.({ data: syncStep1Frame(serverDoc) });
+    p2.completeSync();
+
+    expect(p2.sentUpdates).toHaveLength(1);
+    const decoded = Y.decodeUpdate(p2.sentUpdates[0] as Uint8Array);
+    const clients = new Set(decoded.structs.map((s) => s.id.client));
+    expect(clients.has(424242)).toBe(false);
+    expect(clients.has(777777)).toBe(true);
+    p2.frame('{"type":"update_ack"}');
+    expect(room2.getSnapshot().status).toBe("saved");
+    room2.destroy();
+    serverDoc.destroy();
   });
 });

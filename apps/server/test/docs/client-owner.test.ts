@@ -439,3 +439,113 @@ describe("rooms from before ownership existed (#2615)", () => {
     a.ws.close();
   });
 });
+
+describe("concurrent edit_doc and cached offline replay (#6089)", () => {
+  it("handles concurrent edit_doc with live open tab and strips already-held server structs on cached replay", async () => {
+    const room = await fresh("# Plan\n\nShip it on Friday.\n");
+    const a = await connect(room);
+
+    // Concurrent agent edit_doc while browser tab is open and editing.
+    const editRes = await api(app, R.docOps(room.id), ownerPat, {
+      method: "POST",
+      body: { ops: [{ op: "replace", quote: "Friday", with: "Monday" }] },
+    });
+    expect(editRes.status).toBe(200);
+    await a.until(() => mdOf(a).includes("Monday"));
+    expect(a.ws.readyState).toBe(1);
+    expect(a.frames.some((f) => f.code === "bad_update")).toBe(false);
+
+    // Simulate a cached offline client that persisted server structs (seed + edit_doc)
+    // and then added a local offline edit under a fresh clientID before reconnecting.
+    const cached = new Y.Doc();
+    Y.applyUpdate(cached, Y.encodeStateAsUpdate(a.doc));
+    const offlineSnapshot = Y.encodeStateAsUpdate(cached);
+
+    // 1. Pure duplicate cached replay (contains only server's already-held structs)
+    // must NOT trigger 1007 bad frame.
+    const res1 = await room.stub.fetch("https://room/ws?acks=1", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: `u:${owner.userId}`,
+        [DOC_ROLE_HEADER]: "edit",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+      },
+    });
+    const ws1 = res1.webSocket as WebSocket;
+    ws1.accept();
+    const frames1: { type: string; [k: string]: unknown }[] = [];
+    let closed1 = false;
+    ws1.addEventListener("close", () => {
+      closed1 = true;
+    });
+    const gotAck1 = new Promise<void>((resolve) => {
+      ws1.addEventListener("message", (e) => {
+        if (typeof e.data === "string") {
+          const f = JSON.parse(e.data) as {
+            type: string;
+            [k: string]: unknown;
+          };
+          frames1.push(f);
+          if (f.type === "update_ack") resolve();
+        }
+      });
+    });
+    const dupFrame = encoding.createEncoder();
+    encoding.writeVarUint(dupFrame, 0);
+    syncProtocol.writeUpdate(dupFrame, offlineSnapshot);
+    ws1.send(encoding.toUint8Array(dupFrame));
+    await gotAck1;
+    expect(closed1).toBe(false);
+    expect(frames1.some((f) => f.code === "bad_update")).toBe(false);
+
+    // 2. Mixed cached replay (already-held server structs + user's new offline edit)
+    // strips server structs and applies only the user's new edit cleanly.
+    const frag = docFragment(cached);
+    const p = frag.get(1) as Y.XmlElement;
+    const t = p.get(0) as Y.XmlText;
+    t.insert(t.length, " Offline note.");
+    const mixedUpdate = Y.encodeStateAsUpdate(cached);
+
+    const gotAck2 = new Promise<void>((resolve) => {
+      const onMsg = (e: MessageEvent) => {
+        if (typeof e.data === "string") {
+          const f = JSON.parse(e.data) as {
+            type: string;
+            [k: string]: unknown;
+          };
+          if (f.type === "update_ack") {
+            ws1.removeEventListener("message", onMsg);
+            resolve();
+          }
+        }
+      };
+      ws1.addEventListener("message", onMsg);
+    });
+    const mixedFrame = encoding.createEncoder();
+    encoding.writeVarUint(mixedFrame, 0);
+    syncProtocol.writeUpdate(mixedFrame, mixedUpdate);
+    ws1.send(encoding.toUint8Array(mixedFrame));
+    await gotAck2;
+    expect(closed1).toBe(false);
+    expect(frames1.some((f) => f.code === "bad_update")).toBe(false);
+    await a.until(() => mdOf(a).includes("Offline note."));
+    expect(await inRoom(room, (x) => x.markdown())).toContain("Offline note.");
+
+    // 3. Forging NEW clocks past server's state vector is still strictly rejected with 1007.
+    const serverRow = await inRoom(room, (x) =>
+      (x as unknown as { sql: SqlStorage }).sql
+        .exec<{ client: number }>(
+          "SELECT client FROM clients WHERE actor = 'server'",
+        )
+        .one(),
+    );
+    const attacker = await connect(room, { actor: BOB });
+    attacker.ws.send(gcUpdate(serverRow.client, 10_000, 5));
+    await attacker.closed;
+    expect(attacker.frames.some((f) => f.code === "bad_update")).toBe(true);
+
+    cached.destroy();
+    ws1.close();
+    a.ws.close();
+  });
+});
