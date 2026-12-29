@@ -781,13 +781,40 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
   if (!bridge.raw && (kind === "html" || kind === "markdown")) {
     let ieMode: boolean | undefined;
+    const MAX_EARLY_FLUSHES = 8;
+    const pendingFlushes: string[] = [];
+    const failFlush = (requestId: string) =>
+      bridge.send({
+        oa: 1,
+        type: "inlineEdit.flushed",
+        requestId,
+        hasError: true,
+      });
     const stopIe = bridge.on((m, o) => {
-      if (m.type === "inlineEdit.mode" && o === bridge.appOrigin)
-        ieMode = m.active;
+      if (opts.signal?.aborted || !bridge.appOrigin || o !== bridge.appOrigin)
+        return;
+      if (m.type === "inlineEdit.mode") ieMode = m.active;
+      else if (m.type === "inlineEdit.flush") {
+        if (pendingFlushes.length < MAX_EARLY_FLUSHES) {
+          pendingFlushes.push(m.requestId);
+        } else {
+          failFlush(m.requestId);
+        }
+      }
     });
+    const clearEarly = () => {
+      stopIe();
+      pendingFlushes.length = 0;
+    };
+    opts.signal?.addEventListener("abort", clearEarly, { once: true });
     void loadSchemas()
       .then((s) => {
         stopIe();
+        opts.signal?.removeEventListener("abort", clearEarly);
+        if (opts.signal?.aborted) {
+          pendingFlushes.length = 0;
+          return;
+        }
         s.createAskSlots?.(bridge, opts.signal);
         const ie = s.createInlineEdit?.(
           bridge,
@@ -803,8 +830,23 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
           loadSnapshot,
         );
         if (ieMode) ie?.setActive(true);
+        for (const requestId of pendingFlushes.splice(0)) {
+          if (opts.signal?.aborted) break;
+          if (ie) ie.flush(requestId);
+          else failFlush(requestId);
+        }
       })
-      .catch(stopIe);
+      .catch(() => {
+        stopIe();
+        opts.signal?.removeEventListener("abort", clearEarly);
+        if (opts.signal?.aborted) {
+          pendingFlushes.length = 0;
+          return;
+        }
+        for (const requestId of pendingFlushes.splice(0)) {
+          failFlush(requestId);
+        }
+      });
   }
   if (bridge.raw) welcomed();
   // Renderer pages (markdown/code/pdf) send their own hello.

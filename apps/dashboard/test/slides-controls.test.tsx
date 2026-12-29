@@ -324,6 +324,17 @@ it("marks interaction before presenting and going live", () => {
   expect(props.onPresent).toHaveBeenCalledBefore(live.start);
 });
 
+it("delegates Go live to onGoLive after onInteract when provided", () => {
+  const props = footerProps();
+  const live = idleLive();
+  const onGoLive = vi.fn();
+  render(<SlidesControls {...props} live={live} onGoLive={onGoLive} />);
+  fireEvent.click(screen.getByRole("button", { name: "Go live" }));
+  expect(props.onInteract).toHaveBeenCalledBefore(onGoLive);
+  expect(props.onPresent).not.toHaveBeenCalled();
+  expect(live.start).not.toHaveBeenCalled();
+});
+
 it("observes row and label widths and collapses secondary labels before the primary action", () => {
   vi.useFakeTimers();
   const observe = vi.fn();

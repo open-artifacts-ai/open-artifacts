@@ -736,6 +736,8 @@ function Viewer({
     slideReport?.state,
     !!slideBlank,
   );
+  const broadcastRef = useRef(broadcast);
+  broadcastRef.current = broadcast;
   const broadcastEnabled =
     canBroadcast &&
     (!broadcast.active ||
@@ -1251,7 +1253,10 @@ function Viewer({
     exited: boolean;
   }>({ eligible: false, frameKey: -1, exited: false });
   const slidesTransitionBusyRef = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset inline-edit auto-entry guard strictly on artifact switch
+  const slidesTransitionGenRef = useRef(0);
+  const presentingTransitionRef = useRef(false);
+  const pendingGoLiveRef = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset inline-edit auto-entry guard and invalidate in-flight transitions on artifact/version/visibility change or unmount
   useEffect(() => {
     slidesInlineRevokedRef.current = false;
     slidesInlineAutoRef.current = {
@@ -1259,8 +1264,17 @@ function Viewer({
       frameKey: -1,
       exited: false,
     };
+    slidesTransitionGenRef.current += 1;
     slidesTransitionBusyRef.current = false;
-  }, [artifact.id]);
+    presentingTransitionRef.current = false;
+    pendingGoLiveRef.current = false;
+    return () => {
+      slidesTransitionGenRef.current += 1;
+      slidesTransitionBusyRef.current = false;
+      presentingTransitionRef.current = false;
+      pendingGoLiveRef.current = false;
+    };
+  }, [artifact.id, explicitVersion, shown]);
   const slidesQc = useQueryClient();
 
   const slidesEditor = useSlidesEditor({
@@ -1347,45 +1361,159 @@ function Viewer({
   }, []);
 
   const flushSlidesInlineThen = useCallback(
-    (next: () => void, opts?: { waitForSync?: boolean }) => {
+    (
+      next: () => void | Promise<void>,
+      opts?: { waitForSync?: boolean; onFailed?: () => void },
+    ): boolean => {
       const ie = slidesInlineEditRef.current;
       const objects = slideObjectsRef.current;
+      const gen = slidesTransitionGenRef.current;
+      const alive = () => slidesTransitionGenRef.current === gen;
+      const runNext = async () => {
+        if (!alive()) return;
+        try {
+          await next();
+        } catch {
+          if (alive()) opts?.onFailed?.();
+        }
+      };
       if (!ie?.active) {
         if (opts?.waitForSync || objects?.canEdit) {
-          if (slidesTransitionBusyRef.current) return;
+          if (slidesTransitionBusyRef.current) return false;
           slidesTransitionBusyRef.current = true;
-          void Promise.resolve(objects?.settle())
-            .then(() => slidesEditor.waitForExternalSync())
-            .then(next)
-            .finally(() => {
-              slidesTransitionBusyRef.current = false;
-            });
-        } else {
-          next();
+          void (async () => {
+            try {
+              await objects?.settle();
+              if (!alive()) return;
+              await slidesEditor.waitForExternalSync();
+              if (!alive()) return;
+              await runNext();
+            } catch {
+              if (alive()) opts?.onFailed?.();
+            } finally {
+              if (alive()) slidesTransitionBusyRef.current = false;
+            }
+          })();
+          return true;
         }
-        return;
+        if (slidesTransitionBusyRef.current) return false;
+        let maybePromise: void | Promise<void>;
+        try {
+          maybePromise = next();
+        } catch {
+          if (alive()) opts?.onFailed?.();
+          return true;
+        }
+        if (
+          maybePromise &&
+          typeof (maybePromise as Promise<unknown>).then === "function"
+        ) {
+          slidesTransitionBusyRef.current = true;
+          void (maybePromise as Promise<void>)
+            .catch(() => {
+              if (alive()) opts?.onFailed?.();
+            })
+            .finally(() => {
+              if (alive()) slidesTransitionBusyRef.current = false;
+            });
+        }
+        return true;
       }
-      if (slidesTransitionBusyRef.current) return;
+      if (slidesTransitionBusyRef.current) return false;
       slidesTransitionBusyRef.current = true;
       slidesInlineAutoRef.current.exited = true;
-      void Promise.resolve(objects?.settle())
-        .then(() => ie.done())
-        .then(async (ok) => {
+      void (async () => {
+        try {
+          await objects?.settle();
+          if (!alive()) return;
+          const ok = await ie.done();
+          if (!alive()) return;
           if (ok) {
             if (opts?.waitForSync) {
               await slidesEditor.waitForExternalSync();
+              if (!alive()) return;
             }
-            next();
+            await runNext();
           } else {
             // Flush failed: remain in editing mode with the error banner visible.
             slidesInlineAutoRef.current.exited = false;
+            opts?.onFailed?.();
           }
-        })
-        .finally(() => {
-          slidesTransitionBusyRef.current = false;
-        });
+        } catch {
+          if (alive()) {
+            slidesInlineAutoRef.current.exited = false;
+            opts?.onFailed?.();
+          }
+        } finally {
+          if (alive()) slidesTransitionBusyRef.current = false;
+        }
+      })();
+      return true;
     },
     [slidesEditor.waitForExternalSync],
+  );
+
+  const enterSlidePresentation = useCallback(
+    (goLive: boolean) => {
+      if (presentingSlides) {
+        if (goLive) broadcastRef.current.start();
+        else togglePresentation();
+        return;
+      }
+      if (goLive && presentingTransitionRef.current) {
+        pendingGoLiveRef.current = true;
+        return;
+      }
+      if (slidesTransitionBusyRef.current || presentingTransitionRef.current)
+        return;
+      if (!slideCanEdit) {
+        togglePresentation();
+        if (goLive) broadcastRef.current.start();
+        return;
+      }
+      const gen = slidesTransitionGenRef.current;
+      const alive = () => slidesTransitionGenRef.current === gen;
+      presentingTransitionRef.current = true;
+      pendingGoLiveRef.current = goLive;
+      const started = flushSlidesInlineThen(
+        async () => {
+          let flushed = false;
+          try {
+            flushed = (await slidesEditor.flush()) === true;
+          } catch {
+            flushed = false;
+          }
+          if (!alive()) return;
+          const startLive = pendingGoLiveRef.current;
+          presentingTransitionRef.current = false;
+          pendingGoLiveRef.current = false;
+          if (!flushed) {
+            slidesInlineAutoRef.current.exited = false;
+            return;
+          }
+          togglePresentation();
+          if (startLive) broadcastRef.current.start();
+        },
+        {
+          onFailed: () => {
+            if (!alive()) return;
+            presentingTransitionRef.current = false;
+            pendingGoLiveRef.current = false;
+          },
+        },
+      );
+      if (!started && alive()) {
+        presentingTransitionRef.current = false;
+        pendingGoLiveRef.current = false;
+      }
+    },
+    [
+      presentingSlides,
+      slideCanEdit,
+      flushSlidesInlineThen,
+      slidesEditor.flush,
+      togglePresentation,
+    ],
   );
 
   const flushSlidesInlineAndSync = useCallback(
@@ -1397,16 +1525,22 @@ function Viewer({
         return;
       }
       if (slidesTransitionBusyRef.current) return;
+      const gen = slidesTransitionGenRef.current;
+      const alive = () => slidesTransitionGenRef.current === gen;
       slidesTransitionBusyRef.current = true;
       void Promise.resolve(objects?.settle())
-        .then(() => (ie?.active ? ie.flushAndSave() : true))
+        .then(() => {
+          if (!alive()) return false;
+          return ie?.active ? ie.flushAndSave() : true;
+        })
         .then(async (ok) => {
-          if (!ok) return;
+          if (!ok || !alive()) return;
           await slidesEditor.waitForExternalSync();
+          if (!alive()) return;
           mutate();
         })
         .finally(() => {
-          slidesTransitionBusyRef.current = false;
+          if (alive()) slidesTransitionBusyRef.current = false;
         });
     },
     [slidesEditor.waitForExternalSync],
@@ -4488,16 +4622,8 @@ function Viewer({
                         send={sendSlideCommand}
                         onInteract={markDirty}
                         presenting={presentingSlides}
-                        onPresent={() => {
-                          if (!presentingSlides && slideCanEdit) {
-                            flushSlidesInlineThen(() => {
-                              void slidesEditor.flush();
-                              togglePresentation();
-                            });
-                            return;
-                          }
-                          togglePresentation();
-                        }}
+                        onPresent={() => enterSlidePresentation(false)}
+                        onGoLive={() => enterSlidePresentation(true)}
                         canPresenter={
                           can.edit && typeof BroadcastChannel !== "undefined"
                         }
@@ -4583,7 +4709,8 @@ function Viewer({
                         send={sendSlideCommand}
                         onInteract={markDirty}
                         presenting={presentingSlides}
-                        onPresent={togglePresentation}
+                        onPresent={() => enterSlidePresentation(false)}
+                        onGoLive={() => enterSlidePresentation(true)}
                         canPresenter={
                           can.edit && typeof BroadcastChannel !== "undefined"
                         }

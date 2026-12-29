@@ -895,6 +895,10 @@ export function useInlineEdit({
     if (!eligible && activeRef.current) {
       clearTimeout(debounceTimerRef.current);
       teardownWs();
+      for (const resolve of flushWaitersRef.current.values()) {
+        resolve(false, false);
+      }
+      flushWaitersRef.current.clear();
       pendingRef.current.clear();
       pendingWsHistoryRef.current.clear();
       splitPrefixByTailRef.current.clear();
@@ -2196,7 +2200,7 @@ export function useInlineEdit({
     setFlushing(true);
     try {
       const flushRes = await requestFrameFlush();
-      if (unmountedRef.current) return false;
+      if (unmountedRef.current || !eligibleRef.current) return false;
       if (!flushRes.acked) {
         // Flush send failed or timed out: keep edit mode open and surface error
         // banner so no unsent edit in the frame is silently discarded (#4143).

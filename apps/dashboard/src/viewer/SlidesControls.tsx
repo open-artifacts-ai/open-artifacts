@@ -49,6 +49,7 @@ export function SlidesControls({
   onInteract,
   presenting,
   onPresent,
+  onGoLive,
   canPresenter,
   onOpenPresenter,
   presenterError,
@@ -70,6 +71,8 @@ export function SlidesControls({
   dismissLiveMenuRef?: MutableRefObject<(() => boolean) | null>;
   presenting: boolean;
   onPresent: () => void;
+  /** Optional combined handler so editable slides flush before entering presentation and starting broadcast. */
+  onGoLive?: () => void;
   canPresenter?: boolean;
   onOpenPresenter?: () => void;
   presenterError?: string | null;
@@ -366,8 +369,12 @@ export function SlidesControls({
                 disabled={locked || !live.ready || !!live.busy}
                 onClick={() => {
                   onInteract();
-                  if (!presenting) onPresent();
-                  live.start();
+                  if (onGoLive) {
+                    onGoLive();
+                  } else {
+                    if (!presenting) onPresent();
+                    live.start();
+                  }
                 }}
               >
                 <Radio aria-hidden="true" />
