@@ -215,9 +215,7 @@ export type LibraryComposerRecipients = {
   noRecipient: boolean;
   /** True when the message targets at least one peer agent (disables pictures). */
   targetingPeer: boolean;
-  /** Explicit `to` for Reply-to-only sends (no text @mentions) preserving #5948 wire shape. */
-  explicitTo?: LibraryThreadTarget;
-  /** Explicit checked target list for @mention / combined sends (never re-expanded on server). */
+  /** Explicit checked target list for @mention / inline reply sends (never re-expanded on server). */
   explicitTargets?: LibraryThreadTarget[];
   /** Known peer recipients explicitly unticked in WhoIsNotified. */
   explicitExcluded?: LibraryThreadTarget[];
@@ -225,29 +223,186 @@ export type LibraryComposerRecipients = {
   matchedSpans: { start: number; end: number; key: string }[];
 };
 
+const SIMPLE_MENTION_NAME_RE =
+  /^[\p{L}\p{N}](?:[\p{L}\p{N}._-]*[\p{L}\p{N}_-])?$/u;
+
+/** Formats an agent or role name for inline `@Name` insertion in the composer. */
+export function formatInlineMention(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "";
+  if (SIMPLE_MENTION_NAME_RE.test(trimmed)) return `@${trimmed}`;
+  if (!trimmed.includes('"')) return `@"${trimmed}"`;
+  if (!trimmed.includes("'")) return `@'${trimmed}'`;
+  return `@${trimmed}`;
+}
+
+/**
+ * Inserts `@Name ` at the start of `current` unless `name` is already mentioned
+ * in `current`, returning the updated text and ideal caret offset right after
+ * the mention (and its trailing space, if any).
+ */
+export function insertInlineMention(
+  current: string,
+  name: string,
+  multiWordCandidates?: readonly string[],
+): { next: string; caret: number; inserted: boolean } {
+  const trimmed = name.trim();
+  const mention = formatInlineMention(trimmed);
+  if (!mention) {
+    return { next: current, caret: current.length, inserted: false };
+  }
+  const candidates = trimmed.includes(" ")
+    ? [...new Set([...(multiWordCandidates ?? []), trimmed])]
+    : multiWordCandidates;
+  const existing = scanLibraryMentions(current, {
+    multiWordCandidates: candidates,
+    includeAssistant: true,
+  }).find((tok) => tok.name.toLowerCase() === trimmed.toLowerCase());
+  if (existing) {
+    const caret =
+      current[existing.end] === " " ? existing.end + 1 : existing.end;
+    return { next: current, caret, inserted: false };
+  }
+  const token = `${mention} `;
+  const next =
+    current.trim().length === 0
+      ? token
+      : `${token}${current.replace(/^\s+/, "")}`;
+  return { next, caret: token.length, inserted: true };
+}
+
+/**
+ * Drops any reply-scope hints whose `@Name` is no longer present in `q`, so
+ * deleting an inline `@Name` mention immediately cancels its reply scope.
+ */
+export function pruneReplyScopes(
+  q: string,
+  replyScopes: ReadonlyMap<string, LibraryThreadTarget>,
+  multiWordCandidates?: readonly string[],
+): Map<string, LibraryThreadTarget> {
+  if (replyScopes.size === 0) return new Map();
+  const extraMulti = [...replyScopes.values()]
+    .map((s) => s.name)
+    .filter((n) => n.includes(" "));
+  const candidates =
+    extraMulti.length > 0
+      ? [...new Set([...(multiWordCandidates ?? []), ...extraMulti])]
+      : multiWordCandidates;
+  const mentioned = new Set(
+    scanLibraryMentions(q, {
+      multiWordCandidates: candidates,
+      includeAssistant: true,
+    }).map((t) => t.name.toLowerCase()),
+  );
+  const kept = new Map<string, LibraryThreadTarget>();
+  for (const [k, v] of replyScopes) {
+    if (mentioned.has(k)) kept.set(k, v);
+  }
+  return kept;
+}
+
+/**
+ * Applies mention-bound `replyScopes` (from clicking "Reply to <Agent>") to the
+ * live `pool` ONLY for names actively mentioned in `q`. When a scope specifies
+ * `namespace`, it matches ONLY `(name, namespace)` and never falls back across
+ * namespaces (#6043 Blocker 3).
+ */
+export function buildEffectiveMentionPool(
+  pool: readonly LibraryRosterEntry[],
+  q: string,
+  replyScopes?: ReadonlyMap<string, LibraryThreadTarget>,
+  multiWordCandidates?: readonly string[],
+): LibraryRosterEntry[] {
+  if (!replyScopes || replyScopes.size === 0) return [...pool];
+  const activeScopes = pruneReplyScopes(q, replyScopes, multiWordCandidates);
+  if (activeScopes.size === 0) return [...pool];
+
+  const overridden = new Map<string, LibraryRosterEntry>();
+  for (const [lname, scope] of activeScopes) {
+    const rosterMatch = scope.namespace
+      ? pool.find(
+          (e) =>
+            e.key !== HOSTED_AI_AGENT_KEY &&
+            e.name.toLowerCase() === lname &&
+            e.namespace === scope.namespace,
+        )
+      : pool.find(
+          (e) =>
+            e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
+        );
+    overridden.set(
+      lname,
+      rosterMatch ?? {
+        key: `reply:${scope.namespace ?? ""}\0${lname}`,
+        name: scope.name,
+        ...(scope.namespace ? { namespace: scope.namespace } : {}),
+        // If namespace was scoped and the agent is absent from live pool, mark away
+        // so the original `(name, namespace)` is preserved and fails closed on send.
+        online: !scope.namespace,
+        state: scope.namespace ? "away" : "online",
+        away: Boolean(scope.namespace),
+        lastActiveAt: null,
+        machine: null,
+        owner: null,
+      },
+    );
+  }
+
+  const out: LibraryRosterEntry[] = [];
+  const emitted = new Set<string>();
+  for (const entry of pool) {
+    if (entry.key === HOSTED_AI_AGENT_KEY) {
+      out.push(entry);
+      continue;
+    }
+    const lname = entry.name.toLowerCase();
+    const override = overridden.get(lname);
+    if (override) {
+      if (!emitted.has(lname)) {
+        out.push(override);
+        emitted.add(lname);
+      }
+      continue;
+    }
+    out.push(entry);
+  }
+  for (const [lname, entry] of overridden) {
+    if (!emitted.has(lname)) {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 /**
  * Computes the WhoIsNotified recipients, active peer targets, and submit routing
- * for the Library composer from the current text `q`, optional `agentTo` ("Reply to"),
- * the live `pool`, optional `multiWordCandidates` (including vacant/offline names),
- * and the user's `excluded` toggles.
+ * for the Library composer from the current text `q`, the live `pool`, optional
+ * mention-bound `replyScopes` ("Reply to <Agent>"), optional `multiWordCandidates`
+ * (including vacant/offline names), and the user's `excluded` toggles.
  */
 export function resolveComposerRecipients({
   q,
-  agentTo,
   pool,
   excluded,
   multiWordCandidates,
+  replyScopes,
 }: {
   q: string;
-  agentTo: LibraryThreadTarget | null;
   pool: readonly LibraryRosterEntry[];
   excluded: ReadonlySet<string>;
   multiWordCandidates?: readonly string[];
+  replyScopes?: ReadonlyMap<string, LibraryThreadTarget>;
 }): LibraryComposerRecipients {
-  const byKey = new Map(pool.map((e) => [e.key, e]));
+  const effectivePool = buildEffectiveMentionPool(
+    pool,
+    q,
+    replyScopes,
+    multiWordCandidates,
+  );
+  const byKey = new Map(effectivePool.map((e) => [e.key, e]));
   const { matched: matchedSpans } = libraryMentionSpans(
     q,
-    pool,
+    effectivePool,
     multiWordCandidates,
   );
   const matchedPeers: LibraryRosterEntry[] = [];
@@ -261,51 +416,8 @@ export function resolveComposerRecipients({
     }
   }
 
-  // Resolve "Reply to <Agent>" entry:
-  // When `agentTo.namespace` is known, match ONLY by exact `(name, namespace)`
-  // and NEVER fall back to another namespace (prevents cross-project misrouting).
-  let replyEntry: LibraryRosterEntry | null = null;
-  if (agentTo) {
-    const lname = agentTo.name.toLowerCase();
-    const rosterMatch = agentTo.namespace
-      ? pool.find(
-          (e) =>
-            e.key !== HOSTED_AI_AGENT_KEY &&
-            e.name.toLowerCase() === lname &&
-            e.namespace === agentTo.namespace,
-        )
-      : pool.find(
-          (e) =>
-            e.key !== HOSTED_AI_AGENT_KEY && e.name.toLowerCase() === lname,
-        );
-    replyEntry = rosterMatch ?? {
-      key: `reply:${agentTo.namespace ?? ""}\0${lname}`,
-      name: agentTo.name,
-      ...(agentTo.namespace ? { namespace: agentTo.namespace } : {}),
-      // If namespace was scoped and the agent is absent from live pool, mark away
-      // so the original `(name, namespace)` is preserved and fails closed on send.
-      online: !agentTo.namespace,
-      state: agentTo.namespace ? "away" : "online",
-      away: Boolean(agentTo.namespace),
-      lastActiveAt: null,
-      machine: null,
-      owner: null,
-    };
-  }
-
-  const peerEntries: {
-    entry: LibraryRosterEntry;
-    reason: "mentioned" | "replying to";
-  }[] = [];
-  for (const entry of matchedPeers) {
-    peerEntries.push({ entry, reason: "mentioned" });
-  }
-  if (replyEntry && !seenKeys.has(replyEntry.key)) {
-    peerEntries.push({ entry: replyEntry, reason: "replying to" });
-  }
-
   // Resting state: default @Assistant alone (or "No one" if opted out).
-  if (peerEntries.length === 0) {
+  if (matchedPeers.length === 0) {
     const assistantExcluded = excluded.has(HOSTED_AI_AGENT_KEY);
     return {
       recipients: [LIBRARY_ASSISTANT_RECIPIENT],
@@ -317,34 +429,22 @@ export function resolveComposerRecipients({
     };
   }
 
-  const recipients = peerEntries.map(({ entry, reason }) =>
-    entryToRecipient(entry, reason),
+  const recipients = matchedPeers.map((entry) =>
+    entryToRecipient(
+      entry,
+      replyScopes?.has(entry.name.toLowerCase()) ? "replying to" : "mentioned",
+    ),
   );
-  // When "Reply to <Agent>" is active with no text @mentions, keep @Assistant
-  // available in the menu (unchecked by default) so the user can switch back.
   const effectiveExcluded = new Set(excluded);
-  if (replyEntry && matchedPeers.length === 0) {
-    recipients.push(LIBRARY_ASSISTANT_RECIPIENT);
-    effectiveExcluded.add(HOSTED_AI_AGENT_KEY);
-  }
-  const activePeers = peerEntries
-    .map((p) => p.entry)
-    .filter((e) => !effectiveExcluded.has(e.key));
-  const excludedPeers = peerEntries
-    .map((p) => p.entry)
-    .filter((e) => effectiveExcluded.has(e.key));
+  const activePeers = matchedPeers.filter((e) => !effectiveExcluded.has(e.key));
+  const excludedPeers = matchedPeers.filter((e) =>
+    effectiveExcluded.has(e.key),
+  );
   const noRecipient = activePeers.length === 0;
   const targetingPeer = activePeers.length > 0;
 
-  let explicitTo: LibraryThreadTarget | undefined;
-  let explicitTargets: LibraryThreadTarget[] | undefined;
-  if (activePeers.length > 0) {
-    if (replyEntry && matchedPeers.length === 0 && activePeers.length === 1) {
-      explicitTo = entryToTarget(activePeers[0]);
-    } else {
-      explicitTargets = activePeers.map(entryToTarget);
-    }
-  }
+  const explicitTargets =
+    activePeers.length > 0 ? activePeers.map(entryToTarget) : undefined;
   const explicitExcluded =
     excludedPeers.length > 0 ? excludedPeers.map(entryToTarget) : undefined;
 
@@ -354,7 +454,6 @@ export function resolveComposerRecipients({
     activePeers,
     noRecipient,
     targetingPeer,
-    ...(explicitTo ? { explicitTo } : {}),
     ...(explicitTargets ? { explicitTargets } : {}),
     ...(explicitExcluded ? { explicitExcluded } : {}),
     matchedSpans,

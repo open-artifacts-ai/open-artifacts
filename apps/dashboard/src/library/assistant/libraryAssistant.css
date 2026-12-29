@@ -550,30 +550,99 @@ label.oa-lib-access {
 }
 
 .oa-lib-compose {
+  --oa-lib-compose-bg: var(--oa-surface);
   flex: none;
   margin: 0 14px 14px;
-  padding: 10px 12px 14px;
+  padding: 10px 12px 12px;
   border: 1px solid var(--oa-border);
   border-radius: 11px;
+  background: var(--oa-lib-compose-bg);
 }
 .oa-lib-compose:focus-within {
   border-color: var(--oa-accent-fg);
   box-shadow: 0 0 0 2px var(--oa-accent-soft);
 }
+.oa-lib-field-wrap {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.oa-lib-field-wrap::before,
+.oa-lib-field-wrap::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 8px; /* leave native scrollbar track unmasked */
+  height: 22px;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 140ms var(--oa-ease);
+}
+.oa-lib-field-wrap::before {
+  top: 0;
+  background: linear-gradient(
+    to bottom,
+    var(--oa-lib-compose-bg, var(--oa-surface)) 10%,
+    transparent
+  );
+}
+.oa-lib-field-wrap::after {
+  bottom: 0;
+  background: linear-gradient(
+    to top,
+    var(--oa-lib-compose-bg, var(--oa-surface)) 10%,
+    transparent
+  );
+}
+.oa-lib-field-wrap[data-scroll-top="1"]::before {
+  opacity: 1;
+}
+.oa-lib-field-wrap[data-scroll-bottom="1"]::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .oa-lib-field-wrap::before,
+  .oa-lib-field-wrap::after {
+    transition: none;
+  }
+}
+.oa-lib-overflow-hint {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 4px;
+  font: 500 11px / 1.2 var(--oa-font-sans);
+  color: var(--oa-text-muted);
+}
+.oa-lib-field-wrap[data-overflowing="1"] + .oa-lib-overflow-hint {
+  display: flex;
+}
+.oa-lib-overflow-hint svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
 .oa-lib-compose textarea {
   display: block;
   width: 100%;
-  height: 56px;
+  min-height: 44px;
+  max-height: 168px;
   margin: 0;
   padding: 2px 3px;
   border: 0;
   outline: none;
   resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   font: inherit;
   font-size: 14px;
   line-height: 1.5;
   color: var(--oa-text);
   background: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--oa-border) transparent;
 }
 .oa-lib-compose textarea::placeholder {
   color: var(--oa-text-muted);
@@ -585,7 +654,7 @@ label.oa-lib-access {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-top: 12px;
+  padding-top: 10px;
 }
 .oa-lib-compose footer .oa-ai-model-tag {
   max-width: calc(100% - 84px);
@@ -707,7 +776,10 @@ label.oa-lib-access {
   }
   .oa-lib-compose {
     margin: 0 12px 12px;
-    padding: 10px 10px 12px;
+    padding: 10px 10px 10px;
+  }
+  .oa-lib-compose footer {
+    gap: 6px;
   }
   /* 16px keeps iOS from zooming the page on focus. */
   .oa-lib-compose textarea {
@@ -764,4 +836,7 @@ label.oa-lib-access {
 .oa-lib-panel[data-keyboard] .oa-lib-trail {
   flex: 0 1 auto;
   overflow: auto;
+}
+.oa-lib-panel[data-keyboard] .oa-lib-compose textarea {
+  max-height: 132px;
 }

@@ -295,6 +295,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-top: 0;
   margin-bottom: 6px;
 }
 .oa-lib-chips:empty {
@@ -304,7 +305,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: min(100%, 240px);
+  max-width: min(100%, 260px);
   height: 22px;
   padding: 0 2px 0 7px;
   border: 1px solid var(--oa-divider);
@@ -338,6 +339,9 @@
   background: none;
   color: var(--oa-text-muted);
   cursor: pointer;
+}
+.oa-lib-chip button:hover {
+  color: var(--oa-text);
 }
 @media (max-width: 600px) {
   .oa-lib-open[data-above-selection] {
@@ -376,10 +380,6 @@
     inset: -12px -4px;
   }
 }
-.oa-lib-field-wrap {
-  position: relative;
-  isolation: isolate;
-}
 .oa-lib-compose textarea.oa-lib-has-mirror {
   position: relative;
   z-index: 1;
@@ -389,9 +389,6 @@
 }
 .oa-lib-compose textarea.oa-lib-has-mirror::selection {
   background: var(--oa-accent-soft);
-}
-.oa-lib-thread .oa-lib-compose textarea {
-  height: 44px;
 }
 .oa-lib-thread :is(.oa-lib-btn, .oa-lib-suggest) svg {
   flex: none;
@@ -435,18 +432,19 @@
   white-space: pre-wrap;
 }
 .oa-lib-compose.is-drag-active {
+  --oa-lib-compose-bg: var(--oa-accent-soft);
   border-color: var(--oa-accent);
   border-style: dashed;
-  background: var(--oa-accent-soft);
+  background: var(--oa-lib-compose-bg);
 }
 .oa-lib-pic-strip {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-bottom: 8px;
+  margin-top: 10px;
 }
 .oa-lib-pic-notes {
-  margin-bottom: 8px;
+  margin-top: 8px;
 }
 .oa-lib-pic-count {
   flex: none;
