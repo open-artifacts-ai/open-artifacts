@@ -59,7 +59,9 @@ export const NOT_FOUND =
   "This doc was deleted. Its owner can restore it from Trash.";
 /** Product's copy: close 1007 bad_frame, the second time. */
 export const BAD_FRAME =
-  "This doc can't sync right now. Reload the page to try again. Copy any unsaved changes first.";
+  "This doc can't sync right now. Try again, or copy any unsaved changes before reloading.";
+/** Product's copy: the button beside BAD_FRAME (retries or resyncs cleanly). */
+export const BAD_FRAME_RETRY = "Try again";
 /**
  * Product's copy: the session ended (4401, then the cookie no longer signs
  * in) and everything written here had reached the room.
@@ -141,6 +143,8 @@ export const showsNote = (e: VersionEvent): boolean =>
 export const BUSY_BASE_MS = 1000;
 /** The wait before reconnecting after a bare 4403 (an access change). */
 export const ACCESS_RECHECK_MS = 250;
+/** The wait before the single automatic reconnect after a 1007 bad frame. */
+export const BAD_FRAME_RETRY_MS = 250;
 export const BUSY_MAX_MS = 30_000;
 export const BUSY_STABLE_MS = 10_000;
 /**
@@ -210,6 +214,7 @@ export interface DocSnapshot {
  */
 export const holdsUnsaved = (s: DocSnapshot): boolean =>
   (s.ended === "signed_out" && s.endSaved === false) ||
+  (s.ended === "bad_frame" && s.endSaved === false) ||
   s.ended === "save_failed";
 
 /** What to say about the room (not the doc-full alert), or null. */
@@ -230,7 +235,12 @@ export function roomNotice(s: DocSnapshot): {
     return { text: s.reconnecting ? CANT_CONNECT : CONNECTION_DELAYED };
   if (s.ended === "access_removed") return { text: ACCESS_REMOVED };
   if (s.ended === "not_found") return { text: NOT_FOUND };
-  if (s.ended === "bad_frame") return { text: BAD_FRAME };
+  if (s.ended === "bad_frame")
+    return {
+      text: BAD_FRAME,
+      retry: BAD_FRAME_RETRY,
+      ...(s.endSaved === false ? { tone: "warning" as const } : {}),
+    };
   if (s.role === "read" && s.reason === "room_full")
     return { text: ROOM_FULL, retry: ROOM_FULL_RETRY };
   if (s.bytes && s.cap && s.bytes >= s.cap * NEAR_CAP_SHARE && s.bytes < s.cap)
@@ -339,7 +349,50 @@ export const roomShouldReconnect = (e: {
   reason?: string;
 }): boolean =>
   (e.code !== 4403 || retryAfterFromClose(e.reason) !== null) &&
-  e.code !== 4404;
+  e.code !== 4404 &&
+  e.code !== 1008 &&
+  !(e.code === 1007 && e.reason === FORBIDDEN_EDIT_CODE);
+
+const isEmptyYjsUpdate = (u: Uint8Array): boolean =>
+  u.byteLength <= 2 && (u.byteLength < 2 || (u[0] === 0 && u[1] === 0));
+
+/**
+ * Peeks at a binary y-websocket frame from the server and extracts the sync
+ * subtype and payload when it is `MSG_SYNC (0), sub (0|1|2), varUint8Array`.
+ */
+function readSyncFrame(
+  raw: unknown,
+): { sub: 0 | 1 | 2; payload: Uint8Array } | null {
+  let bytes: Uint8Array;
+  if (raw instanceof Uint8Array) bytes = raw;
+  else if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+  else if (ArrayBuffer.isView(raw)) {
+    bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  } else return null;
+  if (bytes.byteLength < 3 || bytes[0] !== 0) return null;
+  const sub = bytes[1];
+  if (sub !== 0 && sub !== 1 && sub !== 2) return null;
+  let pos = 2;
+  let len = 0;
+  let mult = 1;
+  while (pos < bytes.byteLength) {
+    const b = bytes[pos++] as number;
+    len += (b & 0x7f) * mult;
+    if ((b & 0x80) === 0) break;
+    mult *= 128;
+    if (mult > 0x10000000) return null;
+  }
+  if (pos + len !== bytes.byteLength) return null;
+  const payload = bytes.slice(pos, pos + len);
+  if (sub === 0) {
+    try {
+      Y.decodeStateVector(payload);
+    } catch {
+      return null;
+    }
+  }
+  return { sub, payload };
+}
 
 /** Signed in unless GET /me answers 401 (a network failure is not a no). */
 export async function defaultCheckAuth(): Promise<boolean> {
@@ -355,7 +408,7 @@ export function defaultProvider(artifactId: string, ydoc: Y.Doc): RoomProvider {
   // disableBc: other tabs sync through the server, so "Saved" means saved.
   return new WebsocketProvider(roomServerUrl(), roomName(artifactId), ydoc, {
     disableBc: true,
-    params: { acks: "1" },
+    params: { acks: "1", policyClose: "1" },
     shouldReconnect: roomShouldReconnect,
   }) as unknown as RoomProvider;
 }
@@ -371,11 +424,11 @@ export function createDocRoom(
     /** A room that replaces one that hit doc_too_large: starts with that error. */
     error?: string | null;
     /**
-     * Called once, when the server rejects an edit as too large. The server
-     * dropped it and y-protocols will not resend it, but it is still in this
-     * Y.Doc: the owner replaces the room with a fresh one.
+     * Called when the room needs a clean rebuild: once when the server rejects
+     * an edit as too large (`"doc_too_large"`), or when the user retries after
+     * `"bad_frame"` with no unsent local edits (`"bad_frame"`).
      */
-    onResync?: () => void;
+    onResync?: (reason?: "doc_too_large" | "bad_frame") => void;
     /** Is the viewer still signed in? (A seam; default: GET /me is not 401.) */
     checkAuth?: () => Promise<boolean>;
     /** Optional per-user offline Yjs IndexedDB persistence (#4270 Slice D2b). */
@@ -455,6 +508,31 @@ export function createDocRoom(
   let busyCloses = 0;
   let busyTimer: ReturnType<typeof setTimeout> | undefined;
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
+  let badFrameStableTimer: ReturnType<typeof setTimeout> | undefined;
+  // True after a 1007 rejection or bad_frame retry until the room stays synced
+  // cleanly for BUSY_STABLE_MS (or an ACK / server SV confirms all dirty work).
+  let confirmingRetry = false;
+  const armBadFrameReset = () => {
+    clearTimeout(badFrameStableTimer);
+    if (connected && synced) {
+      badFrameStableTimer = setTimeout(() => {
+        badFrames = 0;
+        confirmingRetry = false;
+        if (awaitingAcks === 0) {
+          unackedLocal = false;
+          unconfirmedOfflineLocal = false;
+          dirtyLocalDiff = null;
+          if (
+            pendingHydratedDiff === null &&
+            unacknowledgedHydratedDiff === null
+          ) {
+            dirtyHydratedDiff = null;
+          }
+        }
+        publish();
+      }, BUSY_STABLE_MS);
+    }
+  };
   const versionListeners = new Set<(e: VersionEvent) => void>();
   const agentEditListeners = new Set<(e: AgentEditEvent) => void>();
 
@@ -466,6 +544,12 @@ export function createDocRoom(
   let draining = false;
   let updateAcks = false;
   let awaitingAcks = 0;
+  let unackedLocal = false;
+  // Local edits written while offline or before sync (sent via SYNC_STEP2 on
+  // reconnect, which receives no update_ack): tracked independently until the
+  // server confirms them via SYNC_STEP1/initial frames or BUSY_STABLE_MS.
+  let dirtyLocalDiff: Uint8Array | null = null;
+  let unconfirmedOfflineLocal = false;
   let unsent = false;
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -474,6 +558,18 @@ export function createDocRoom(
   let resynced = !!opts.error;
   let destroyed = false;
 
+  const hasPendingWrites = (): boolean =>
+    Boolean(
+      buffer ||
+        draining ||
+        unsent ||
+        awaitingAcks > 0 ||
+        (dirtyHydratedDiff !== null &&
+          (updateAcks || confirmingRetry || badFrames > 0)) ||
+        (unconfirmedOfflineLocal &&
+          (updateAcks || confirmingRetry || badFrames > 0)) ||
+        (unackedLocal && (updateAcks || confirmingRetry || badFrames > 0)),
+    );
   const compute = (): DocStatus => {
     if (!connected) return sawDisconnect ? "offline" : "connecting";
     return synced && !buffer && !draining && !unsent && awaitingAcks === 0
@@ -483,8 +579,7 @@ export function createDocRoom(
   const publish = () => {
     const next: DocSnapshot = {
       status: compute(),
-      pendingWrites:
-        buffer || draining || unsent || awaitingAcks > 0 ? true : undefined,
+      pendingWrites: hasPendingWrites() ? true : undefined,
       synced,
       error,
       role,
@@ -524,6 +619,7 @@ export function createDocRoom(
       // Written while offline: reconnecting and syncing sends it.
       draining = false;
       unsent = true;
+      unconfirmedOfflineLocal = true;
     } else if ((provider.ws?.bufferedAmount ?? 0) > 0) {
       drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
       return;
@@ -537,15 +633,26 @@ export function createDocRoom(
     const update = buffer;
     buffer = null;
     if (update) {
-      if (updateAcks && connected) awaitingAcks++;
-      sendUpdate?.(update, null);
       if (connected && synced) {
+        if (updateAcks) awaitingAcks++;
+        unackedLocal = true;
+        sendUpdate?.(update, null);
         draining = true;
         clearTimeout(drainTimer);
         drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+        if (!updateAcks && badFrames === 0 && !confirmingRetry) {
+          armBadFrameReset();
+        }
       } else {
-        // Offline or not yet synced: the next sync sends it.
+        // Offline or not yet synced: y-websocket's SYNC_STEP2 sends it on
+        // reconnect (without update_ack), so preserve confirmation tracking
+        // independently of `unsent` until server SV/frames or stable sync.
+        dirtyLocalDiff = dirtyLocalDiff
+          ? Y.mergeUpdates([dirtyLocalDiff, update])
+          : update;
+        unconfirmedOfflineLocal = true;
         unsent = true;
+        sendUpdate?.(update, null);
       }
     }
     publish();
@@ -587,20 +694,85 @@ export function createDocRoom(
 
   let persistence: OfflineDocPersistenceHandle | null = null;
   let boundUserId: string | null = null;
+  let lastServerSv: Uint8Array | null = null;
+  let initialServerUpdates: Uint8Array[] = [];
   let pendingHydratedDiff: Uint8Array | null = null;
   // Cache replay is dirty until its ordered storage ACK. A sync exchange
   // after reconnect is not an acknowledgment of the interrupted send.
   let unacknowledgedHydratedDiff: Uint8Array | null = null;
+  // Independent tracker of hydrated offline edits that have NOT yet been
+  // confirmed saved (by storage ACK, server state/delete-set match, or stable
+  // sync without ACK support). Survives replay-queue clears on 1007 so Retry
+  // never destroys the only remaining in-memory Y.Doc containing offline edits.
+  let dirtyHydratedDiff: Uint8Array | null = null;
   let hydratedAckPosition = 0;
-  const sendHydratedDiff = (diff: Uint8Array) => {
+  const trimHydratedDiff = (
+    diff: Uint8Array,
+    serverUpdates?: readonly Uint8Array[],
+  ): Uint8Array | null => {
+    let trimmed = diff;
+    if (lastServerSv) {
+      try {
+        trimmed = Y.diffUpdate(diff, lastServerSv);
+      } catch {
+        // Keep original diff if state-vector diffing fails.
+      }
+    }
+    if (isEmptyYjsUpdate(trimmed)) return null;
+    if (serverUpdates && serverUpdates.length > 0) {
+      const probe = new Y.Doc({ gc: true });
+      try {
+        probe.transact(() => {
+          for (const u of serverUpdates) Y.applyUpdate(probe, u);
+        });
+        const deltas: Uint8Array[] = [];
+        const capture = (delta: Uint8Array) => deltas.push(delta);
+        probe.on("update", capture);
+        try {
+          Y.applyUpdate(probe, trimmed);
+        } finally {
+          probe.off("update", capture);
+        }
+        if (
+          probe.store.pendingStructs === null &&
+          probe.store.pendingDs === null
+        ) {
+          if (deltas.length === 0) return null;
+          trimmed =
+            deltas.length === 1
+              ? (deltas[0] as Uint8Array)
+              : Y.mergeUpdates(deltas);
+        }
+      } catch {
+        // Keep SV-trimmed diff if probe replay fails.
+      } finally {
+        probe.destroy();
+      }
+    }
+    return isEmptyYjsUpdate(trimmed) ? null : trimmed;
+  };
+  const sendHydratedDiff = (
+    diff: Uint8Array,
+    serverUpdates?: readonly Uint8Array[],
+  ): boolean => {
+    const trimmed = trimHydratedDiff(diff, serverUpdates);
+    if (!trimmed) {
+      if (pendingHydratedDiff === null && unacknowledgedHydratedDiff === null) {
+        dirtyHydratedDiff = null;
+      }
+      unsent =
+        pendingHydratedDiff !== null || unacknowledgedHydratedDiff !== null;
+      return false;
+    }
     if (updateAcks) {
       awaitingAcks++;
       hydratedAckPosition = awaitingAcks;
       unacknowledgedHydratedDiff = unacknowledgedHydratedDiff
-        ? Y.mergeUpdates([unacknowledgedHydratedDiff, diff])
-        : diff;
+        ? Y.mergeUpdates([unacknowledgedHydratedDiff, trimmed])
+        : trimmed;
     }
-    sendUpdate?.(diff, null);
+    sendUpdate?.(trimmed, null);
+    return true;
   };
   const purgeOfflineCache = () => {
     void persistence?.purge();
@@ -626,29 +798,40 @@ export function createDocRoom(
       userId: cfg.userId,
       artifactId: cfg.artifactId,
       storage: cfg.storage,
-      onHydrated: (diff) => {
+      onHydrated: (diff, meta) => {
         if (
           destroyed ||
           ended ||
           !diff ||
-          diff.byteLength <= 2 ||
+          isEmptyYjsUpdate(diff) ||
           role === "read"
         ) {
           return;
         }
+        const effective = lastServerSv ? trimHydratedDiff(diff) : diff;
+        if (!effective) return;
+        dirtyHydratedDiff = dirtyHydratedDiff
+          ? Y.mergeUpdates([dirtyHydratedDiff, effective])
+          : effective;
         unsent = true;
-        if (connected && role !== null) {
-          sendHydratedDiff(diff);
+        if (
+          connected &&
+          role !== null &&
+          (synced || lastServerSv !== null || meta?.hadPriorState)
+        ) {
+          const sent = sendHydratedDiff(effective);
           if (synced) {
             unsent = unacknowledgedHydratedDiff !== null;
-            draining = true;
-            clearTimeout(drainTimer);
-            drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+            if (sent && (provider.ws?.bufferedAmount ?? 0) > 0) {
+              draining = true;
+              clearTimeout(drainTimer);
+              drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+            }
           }
         } else {
           pendingHydratedDiff = pendingHydratedDiff
-            ? Y.mergeUpdates([pendingHydratedDiff, diff])
-            : diff;
+            ? Y.mergeUpdates([pendingHydratedDiff, effective])
+            : effective;
         }
         publish();
       },
@@ -759,14 +942,45 @@ export function createDocRoom(
           },
           busyDelay(busyCloses++, jitterSource),
         );
+      } else if (
+        ev.code === 1008 ||
+        (ev.code === 1007 && ev.reason === FORBIDDEN_EDIT_CODE)
+      ) {
+        // Policy violation (Commenter ACL): never poison badFrames or loop.
+        clearConnectionDelay();
+        error = FORBIDDEN_EDIT_CODE;
+        fullFromHello = false;
+        provider.disconnect?.();
+        publish();
       } else if (ev.code === 1007) {
-        if (++badFrames > 1) stop("bad_frame");
-        else
-          setTimeout(() => {
-            if (destroyed) return;
-            provider.disconnect?.();
-            provider.connect?.();
-          }, 0);
+        // Drop the cached replay queue so reconnect relies on clean
+        // SYNC_STEP1/SYNC_STEP2 diffing instead of re-sending a rejected frame,
+        // while keeping `dirtyHydratedDiff` intact until the server confirms
+        // the offline work is saved.
+        pendingHydratedDiff = null;
+        unacknowledgedHydratedDiff = null;
+        hydratedAckPosition = 0;
+        confirmingRetry = true;
+        const hasLocalUnsent = !!(
+          buffer ||
+          draining ||
+          awaitingAcks > 0 ||
+          unackedLocal ||
+          unconfirmedOfflineLocal ||
+          dirtyHydratedDiff !== null ||
+          unsent
+        );
+        if (++badFrames > 1) {
+          endSaved = !hasLocalUnsent;
+          stop("bad_frame");
+        } else {
+          provider.disconnect?.();
+          clearTimeout(busyTimer);
+          busyTimer = setTimeout(() => {
+            if (!destroyed) provider.connect?.();
+          }, BAD_FRAME_RETRY_MS);
+          publish();
+        }
       } else if (
         ev.code === 1006 &&
         !welcomed.has(ws) &&
@@ -793,7 +1007,22 @@ export function createDocRoom(
       }
     });
     ws.onmessage = (e) => {
-      if (typeof e.data !== "string") return binary?.(e);
+      if (typeof e.data !== "string") {
+        const parsed = readSyncFrame(e.data);
+        if (parsed) {
+          if (parsed.sub === 0) {
+            lastServerSv = parsed.payload;
+          } else if (
+            !synced &&
+            (pendingHydratedDiff !== null ||
+              dirtyHydratedDiff !== null ||
+              dirtyLocalDiff !== null)
+          ) {
+            initialServerUpdates.push(parsed.payload);
+          }
+        }
+        return binary?.(e);
+      }
       try {
         const frame = JSON.parse(e.data) as {
           type?: string;
@@ -864,12 +1093,14 @@ export function createDocRoom(
           }
           if (role === "edit" || role === "suggest") {
             hadEdit = true;
-            if (pendingHydratedDiff && connected && !ended) {
+            if (pendingHydratedDiff && connected && synced && !ended) {
               const queued = pendingHydratedDiff;
               pendingHydratedDiff = null;
-              sendHydratedDiff(queued);
-              if (synced) {
-                unsent = unacknowledgedHydratedDiff !== null;
+              const serverFrames = initialServerUpdates;
+              initialServerUpdates = [];
+              const sent = sendHydratedDiff(queued, serverFrames);
+              unsent = unacknowledgedHydratedDiff !== null;
+              if (sent && (provider.ws?.bufferedAmount ?? 0) > 0) {
                 draining = true;
                 clearTimeout(drainTimer);
                 drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
@@ -877,6 +1108,7 @@ export function createDocRoom(
             }
           } else {
             pendingHydratedDiff = null;
+            if (!hadEdit) dirtyHydratedDiff = null;
           }
           reason =
             frame.reason === "room_full" || frame.reason === "access"
@@ -906,8 +1138,13 @@ export function createDocRoom(
         }
         if (frame.type === "update_ack") {
           awaitingAcks = Math.max(0, awaitingAcks - 1);
+          if (awaitingAcks === 0) {
+            unackedLocal = false;
+            confirmingRetry = false;
+          }
           if (hydratedAckPosition > 0 && --hydratedAckPosition === 0) {
             unacknowledgedHydratedDiff = null;
+            dirtyHydratedDiff = pendingHydratedDiff;
             unsent = pendingHydratedDiff !== null;
           }
           publish();
@@ -970,6 +1207,9 @@ export function createDocRoom(
               unsent = false;
             unacknowledgedHydratedDiff = null;
             pendingHydratedDiff = null;
+            dirtyHydratedDiff = null;
+            dirtyLocalDiff = null;
+            unconfirmedOfflineLocal = false;
           }
           publish();
           // The rejected edit is still in this Y.Doc: ask for a fresh room
@@ -978,7 +1218,7 @@ export function createDocRoom(
             resynced = true;
             purgeOfflineCache();
             setTimeout(() => {
-              if (!destroyed) opts.onResync?.();
+              if (!destroyed) opts.onResync?.("doc_too_large");
             }, 0);
           }
         }
@@ -990,15 +1230,21 @@ export function createDocRoom(
 
   const onStatus = ({ status }: { status: string }) => {
     if (status === "connected") {
+      clearTimeout(busyTimer);
+      busyTimer = undefined;
       connected = true;
       // Up for BUSY_STABLE_MS: the room is not busy any more.
       clearTimeout(stableTimer);
       stableTimer = setTimeout(() => {
         busyCloses = 0;
       }, BUSY_STABLE_MS);
+      armBadFrameReset();
     } else if (status === "disconnected") {
       clearTimeout(stableTimer);
+      clearTimeout(badFrameStableTimer);
       connected = false;
+      lastServerSv = null;
+      initialServerUpdates = [];
       sawDisconnect = true;
       awaitingAcks = 0;
       hydratedAckPosition = 0;
@@ -1016,11 +1262,31 @@ export function createDocRoom(
   };
   const onSync = (state: boolean) => {
     synced = state;
-    if (state) clearConnectionDelay();
+    if (state) {
+      clearConnectionDelay();
+      armBadFrameReset();
+    } else {
+      clearTimeout(badFrameStableTimer);
+    }
     // The sync exchange sends everything written while away, but only an
     // edit socket's edits are kept: a read socket's are dropped by the room
     // (#2490), so they are still unsent.
     if (state && connected) {
+      const serverFrames = initialServerUpdates;
+      initialServerUpdates = [];
+      if (
+        dirtyHydratedDiff &&
+        (lastServerSv !== null || serverFrames.length > 0)
+      ) {
+        dirtyHydratedDiff = trimHydratedDiff(dirtyHydratedDiff, serverFrames);
+      }
+      if (
+        dirtyLocalDiff &&
+        (lastServerSv !== null || serverFrames.length > 0)
+      ) {
+        dirtyLocalDiff = trimHydratedDiff(dirtyLocalDiff, serverFrames);
+        if (dirtyLocalDiff === null) unconfirmedOfflineLocal = false;
+      }
       if (role !== "read") {
         if (
           pendingHydratedDiff &&
@@ -1029,15 +1295,28 @@ export function createDocRoom(
         ) {
           const queued = pendingHydratedDiff;
           pendingHydratedDiff = null;
-          sendHydratedDiff(queued);
-          draining = true;
-          clearTimeout(drainTimer);
-          drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+          const sent = sendHydratedDiff(queued, serverFrames);
+          if (sent && (provider.ws?.bufferedAmount ?? 0) > 0) {
+            draining = true;
+            clearTimeout(drainTimer);
+            drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+          }
         }
         unsent =
           pendingHydratedDiff !== null || unacknowledgedHydratedDiff !== null;
+        if (
+          awaitingAcks === 0 &&
+          badFrames === 0 &&
+          !confirmingRetry &&
+          !unconfirmedOfflineLocal
+        ) {
+          unackedLocal = false;
+        }
       } else if (!hadEdit) {
         pendingHydratedDiff = null;
+        dirtyHydratedDiff = null;
+        dirtyLocalDiff = null;
+        unconfirmedOfflineLocal = false;
         unsent = false;
       }
     }
@@ -1091,8 +1370,35 @@ export function createDocRoom(
         resume();
         return;
       }
+      if (ended === "bad_frame") {
+        // When nothing local or hydrated is unsent, rebuild a clean room
+        // (fresh Y.Doc + socket) so recovery works in-place without a full page
+        // reload. When unsent local or offline edits exist, keep this Y.Doc
+        // intact and reconnect so unsent work is never silently lost.
+        const hasUnsavedWork =
+          endSaved === false ||
+          dirtyHydratedDiff !== null ||
+          unconfirmedOfflineLocal ||
+          unackedLocal;
+        if (!hasUnsavedWork && opts.onResync) {
+          opts.onResync("bad_frame");
+          return;
+        }
+        ended = null;
+        endSaved = null;
+        badFrames = 0;
+        confirmingRetry = hasUnsavedWork;
+        pendingHydratedDiff = null;
+        unacknowledgedHydratedDiff = null;
+        publish();
+        provider.disconnect?.();
+        provider.connect?.();
+        return;
+      }
       ended = null;
+      endSaved = null;
       badFrames = 0;
+      publish();
       provider.disconnect?.();
       provider.connect?.();
     },
@@ -1115,6 +1421,7 @@ export function createDocRoom(
       clearTimeout(drainTimer);
       clearTimeout(busyTimer);
       clearTimeout(stableTimer);
+      clearTimeout(badFrameStableTimer);
       // Send what is still waiting, then leave (unless it is being thrown away).
       if (buffer && !discard) sendUpdate?.(buffer, null);
       buffer = null;
@@ -1132,8 +1439,12 @@ export function createDocRoom(
       versionListeners.clear();
       persistence?.destroy(discard);
       persistence = null;
+      initialServerUpdates = [];
       pendingHydratedDiff = null;
       unacknowledgedHydratedDiff = null;
+      dirtyHydratedDiff = null;
+      dirtyLocalDiff = null;
+      unconfirmedOfflineLocal = false;
       provider.destroy();
       ydoc.destroy();
     },
@@ -1188,12 +1499,14 @@ export function useDocRoom(
       current = createDocRoom((ydoc) => makeProvider(artifactId, ydoc), {
         error,
         checkAuth,
-        onResync: () => {
+        onResync: (reason) => {
           // doc_too_large: the rejected edit is in the local Y.Doc. Rebuild
           // the room (Y.Doc and provider; the editor rebinds to it) so local
           // state is what the server holds. It stays read-only.
+          // bad_frame (with no unsent local edits): rebuild a fresh Y.Doc and
+          // provider in-place so the tab recovers without a full page reload.
           const old = current;
-          open(DOC_TOO_LARGE_CODE);
+          open(reason === "bad_frame" ? null : DOC_TOO_LARGE_CODE);
           old.destroy(true);
         },
       });

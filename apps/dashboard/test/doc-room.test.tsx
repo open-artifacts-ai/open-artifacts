@@ -5,6 +5,8 @@ import * as Y from "yjs";
 import {
   AWARENESS_MS,
   BAD_FRAME,
+  BAD_FRAME_RETRY,
+  BAD_FRAME_RETRY_MS,
   BUSY_STABLE_MS,
   busyDelay,
   CONNECTION_DELAYED,
@@ -12,6 +14,8 @@ import {
   DOC_TOO_LARGE,
   defaultProvider,
   errorCopy,
+  FORBIDDEN_EDIT_CODE,
+  holdsUnsaved,
   NOT_FOUND,
   nearCap,
   ROOM_FULL,
@@ -402,15 +406,20 @@ describe("the wire spec: hello and close codes", () => {
     room.destroy();
   });
 
-  it("1007 bad_frame reconnects once, then stops and reports", () => {
+  it("1007 bad_frame reconnects once after BAD_FRAME_RETRY_MS, then stops and reports with Try again", () => {
     const room = ready();
     fake.close(1007);
+    vi.advanceTimersByTime(BAD_FRAME_RETRY_MS - 1);
+    expect(fake.connects).toBe(1);
     vi.advanceTimersByTime(1);
     expect(room.getSnapshot().ended).toBeNull();
     expect(fake.connects).toBe(2);
     fake.close(1007);
     expect(room.getSnapshot().ended).toBe("bad_frame");
-    expect(roomNotice(room.getSnapshot())?.text).toBe(BAD_FRAME);
+    expect(roomNotice(room.getSnapshot())).toEqual({
+      text: BAD_FRAME,
+      retry: BAD_FRAME_RETRY,
+    });
     vi.advanceTimersByTime(5000);
     expect(fake.connects).toBe(2);
     room.destroy();
@@ -556,13 +565,21 @@ describe("the reconnect policy", () => {
   it("defaultProvider hands the policy to y-websocket, which by default would stop at 4401", () => {
     const doc = new Y.Doc();
     const p = defaultProvider("A1", doc) as unknown as {
-      shouldReconnect: (e: { code: number }) => boolean;
+      params: Record<string, string>;
+      shouldReconnect: (e: { code: number; reason?: string }) => boolean;
       destroy(): void;
     };
     try {
+      expect(p.params).toMatchObject({ acks: "1", policyClose: "1" });
       expect(p.shouldReconnect({ code: 4401 })).toBe(true);
       expect(p.shouldReconnect({ code: 4403 })).toBe(false);
       expect(p.shouldReconnect({ code: 4404 })).toBe(false);
+      expect(p.shouldReconnect({ code: 1008, reason: "forbidden_edit" })).toBe(
+        false,
+      );
+      expect(p.shouldReconnect({ code: 1007, reason: "forbidden_edit" })).toBe(
+        false,
+      );
     } finally {
       p.destroy();
       doc.destroy();
@@ -1175,3 +1192,197 @@ it.each(["doc_too_large", "forbidden"])(
     room.destroy();
   },
 );
+
+describe("1007 bad_frame stability reset, forbidden_edit separation, and safe recovery (#6089)", () => {
+  it("resets badFrames after staying synced for BUSY_STABLE_MS so isolated 1007s never lock the tab", () => {
+    const room = open();
+    fake.connect();
+    fake.close(1007);
+    vi.advanceTimersByTime(BAD_FRAME_RETRY_MS);
+    expect(fake.connects).toBe(2);
+    expect(room.getSnapshot().ended).toBeNull();
+
+    // Staying synced for BUSY_STABLE_MS forgives the earlier 1007.
+    vi.advanceTimersByTime(BUSY_STABLE_MS);
+    fake.close(1007);
+    vi.advanceTimersByTime(BAD_FRAME_RETRY_MS);
+    expect(room.getSnapshot().ended).toBeNull();
+    expect(fake.connects).toBe(3);
+
+    // Dying BEFORE BUSY_STABLE_MS does NOT reset badFrames.
+    vi.advanceTimersByTime(BUSY_STABLE_MS - 1000);
+    fake.close(1007);
+    expect(room.getSnapshot().ended).toBe("bad_frame");
+    room.destroy();
+  });
+
+  it("does not reset badFrames when connected without completing sync", () => {
+    const room = open();
+    fake.connect();
+    fake.close(1007);
+    vi.advanceTimersByTime(BAD_FRAME_RETRY_MS - 1);
+    fake.connect(false); // connected, but synced is false
+    vi.advanceTimersByTime(BUSY_STABLE_MS * 2);
+    fake.close(1007);
+    expect(room.getSnapshot().ended).toBe("bad_frame");
+    room.destroy();
+  });
+
+  it("treats 1008 forbidden_edit and legacy 1007 forbidden_edit as policy denials, never poisoning badFrames", () => {
+    expect(roomShouldReconnect({ code: 1008, reason: "forbidden_edit" })).toBe(
+      false,
+    );
+    expect(roomShouldReconnect({ code: 1007, reason: "forbidden_edit" })).toBe(
+      false,
+    );
+
+    const room = open();
+    fake.connect();
+    fake.close(1008, FORBIDDEN_EDIT_CODE);
+    expect(room.getSnapshot().ended).toBeNull();
+    expect(room.getSnapshot().error).toBe(FORBIDDEN_EDIT_CODE);
+
+    // Even repeated legacy 1007 forbidden_edit closes never trigger bad_frame.
+    fake.connect();
+    fake.close(1007, FORBIDDEN_EDIT_CODE);
+    fake.connect();
+    fake.close(1007, FORBIDDEN_EDIT_CODE);
+    expect(room.getSnapshot().ended).toBeNull();
+    expect(room.getSnapshot().error).toBe(FORBIDDEN_EDIT_CODE);
+    room.destroy();
+  });
+
+  it("triggers clean in-place resync on reconnect after bad_frame when there are no unsent local edits", () => {
+    const onResync = vi.fn();
+    const room = createDocRoom(
+      (ydoc) => {
+        fake = new FakeProvider(ydoc);
+        return fake;
+      },
+      { onResync },
+    );
+    fake.connect();
+    fake.close(1007);
+    vi.advanceTimersByTime(BAD_FRAME_RETRY_MS);
+    fake.close(1007);
+    const snap = room.getSnapshot();
+    expect(snap.ended).toBe("bad_frame");
+    expect(snap.endSaved).toBe(true);
+    expect(holdsUnsaved(snap)).toBe(false);
+    expect(roomNotice(snap)).toEqual({
+      text: BAD_FRAME,
+      retry: BAD_FRAME_RETRY,
+    });
+
+    room.reconnect();
+    expect(onResync).toHaveBeenCalledTimes(1);
+    expect(onResync).toHaveBeenCalledWith("bad_frame");
+    room.destroy();
+  });
+
+  it("preserves unsent local edits on bad_frame, marks holdsUnsaved + warning tone, and reconnects without discarding ydoc", () => {
+    const onResync = vi.fn();
+    const server = new Y.Doc();
+    const room = createDocRoom(
+      (ydoc) => {
+        fake = new FakeProvider(ydoc);
+        fake.autoHello = { role: "edit", updateAcks: true };
+        fake.server = server;
+        return fake;
+      },
+      { onResync },
+    );
+    fake.connect();
+    // Write a local edit whose update_ack has not arrived before 1007 hits.
+    type(room, "important unsent edit");
+    vi.advanceTimersByTime(UPDATE_BATCH_MS);
+    // Simulate the server rejecting it (without applying to serverDoc).
+    server.destroy();
+    const freshServer = new Y.Doc();
+    fake.server = freshServer;
+
+    fake.close(1007);
+    vi.advanceTimersByTime(BAD_FRAME_RETRY_MS);
+    fake.close(1007);
+
+    const snap = room.getSnapshot();
+    expect(snap.ended).toBe("bad_frame");
+    expect(snap.endSaved).toBe(false);
+    expect(holdsUnsaved(snap)).toBe(true);
+    expect(roomNotice(snap)).toEqual({
+      text: BAD_FRAME,
+      retry: BAD_FRAME_RETRY,
+      tone: "warning",
+    });
+
+    // Clicking Try again (reconnect) MUST NOT discard ydoc via onResync.
+    room.reconnect();
+    expect(onResync).not.toHaveBeenCalled();
+    expect(room.getSnapshot().ended).toBeNull();
+    expect(room.ydoc.getText("t").toString()).toBe("important unsent edit");
+    expect(freshServer.getText("t").toString()).toBe("important unsent edit");
+    freshServer.destroy();
+    room.destroy();
+  });
+
+  it.each([true, false])(
+    "preserves offline edits typed while disconnected across sync and 2x bad_update + 1007 on Try again (updateAcks=%s)",
+    (updateAcks) => {
+      const onResync = vi.fn();
+      const server = new Y.Doc();
+      const room = createDocRoom(
+        (ydoc) => {
+          fake = new FakeProvider(ydoc);
+          fake.autoHello = { role: "edit", updateAcks };
+          fake.server = server;
+          return fake;
+        },
+        { onResync },
+      );
+
+      // Connect initially, then go offline and type past UPDATE_BATCH_MS.
+      fake.connect();
+      fake.disconnect();
+      type(room, "offline typed edit");
+      vi.advanceTimersByTime(UPDATE_BATCH_MS + 10);
+
+      // Server will reject SYNC_STEP2 without storing or acknowledging it.
+      fake.server = null;
+      fake.connect();
+      fake.frame('{"type":"error","code":"bad_update"}');
+      fake.close(1007);
+      expect(room.getSnapshot().ended).toBeNull();
+      expect(room.getSnapshot().pendingWrites).toBe(true);
+
+      // 250ms later reconnect & sync, then second bad_update + 1007 (no ACK).
+      vi.advanceTimersByTime(BAD_FRAME_RETRY_MS);
+      fake.frame('{"type":"error","code":"bad_update"}');
+      fake.close(1007);
+
+      const snap = room.getSnapshot();
+      expect(snap.ended).toBe("bad_frame");
+      expect(snap.endSaved).toBe(false);
+      expect(holdsUnsaved(snap)).toBe(true);
+      expect(roomNotice(snap)).toEqual({
+        text: BAD_FRAME,
+        retry: BAD_FRAME_RETRY,
+        tone: "warning",
+      });
+
+      // Clicking Try again MUST keep ydoc intact (no onResync wipe) and deliver the offline edit.
+      const recoveredServer = new Y.Doc();
+      fake.server = recoveredServer;
+      room.reconnect();
+      expect(onResync).not.toHaveBeenCalled();
+      expect(room.getSnapshot().ended).toBeNull();
+      expect(room.ydoc.getText("t").toString()).toBe("offline typed edit");
+      expect(recoveredServer.getText("t").toString()).toBe(
+        "offline typed edit",
+      );
+
+      server.destroy();
+      recoveredServer.destroy();
+      room.destroy();
+    },
+  );
+});

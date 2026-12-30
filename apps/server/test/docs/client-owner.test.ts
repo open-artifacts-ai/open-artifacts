@@ -1,7 +1,12 @@
 // The room binds each Yjs clientID to the actor that first used it (#2177).
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { docFragment, docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
+import {
+  docFragment,
+  docToYXmlFragment,
+  markdownToDoc,
+  SUGGESTION_INSERT_MARK,
+} from "@oa/doc-schema";
 import { type Member, newId, R } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -437,5 +442,490 @@ describe("rooms from before ownership existed (#2615)", () => {
     // Only the room's own seed id, never the person's.
     expect(n.n).toBeLessThanOrEqual(1);
     a.ws.close();
+  });
+});
+
+describe("concurrent edit_doc and cached offline replay (#6089)", () => {
+  it("handles concurrent edit_doc with live open tab and strips already-held server structs on cached replay", async () => {
+    const room = await fresh("# Plan\n\nShip it on Friday.\n");
+    const a = await connect(room);
+
+    // Concurrent agent edit_doc while browser tab is open and editing.
+    const editRes = await api(app, R.docOps(room.id), ownerPat, {
+      method: "POST",
+      body: { ops: [{ op: "replace", quote: "Friday", with: "Monday" }] },
+    });
+    expect(editRes.status).toBe(200);
+    await a.until(() => mdOf(a).includes("Monday"));
+    expect(a.ws.readyState).toBe(1);
+    expect(a.frames.some((f) => f.code === "bad_update")).toBe(false);
+
+    // Simulate a cached offline client that persisted server structs (seed + edit_doc)
+    // and then added a local offline edit under a fresh clientID before reconnecting.
+    const cached = new Y.Doc();
+    Y.applyUpdate(cached, Y.encodeStateAsUpdate(a.doc));
+    const offlineSnapshot = Y.encodeStateAsUpdate(cached);
+
+    // 1. Pure duplicate cached replay (contains only server's already-held structs)
+    // must NOT trigger 1007 bad frame.
+    const res1 = await room.stub.fetch("https://room/ws?acks=1", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: `u:${owner.userId}`,
+        [DOC_ROLE_HEADER]: "edit",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+      },
+    });
+    const ws1 = res1.webSocket as WebSocket;
+    ws1.accept();
+    const frames1: { type: string; [k: string]: unknown }[] = [];
+    let closed1 = false;
+    ws1.addEventListener("close", () => {
+      closed1 = true;
+    });
+    const gotAck1 = new Promise<void>((resolve) => {
+      ws1.addEventListener("message", (e) => {
+        if (typeof e.data === "string") {
+          const f = JSON.parse(e.data) as {
+            type: string;
+            [k: string]: unknown;
+          };
+          frames1.push(f);
+          if (f.type === "update_ack") resolve();
+        }
+      });
+    });
+    const dupFrame = encoding.createEncoder();
+    encoding.writeVarUint(dupFrame, 0);
+    syncProtocol.writeUpdate(dupFrame, offlineSnapshot);
+    ws1.send(encoding.toUint8Array(dupFrame));
+    await gotAck1;
+    expect(closed1).toBe(false);
+    expect(frames1.some((f) => f.code === "bad_update")).toBe(false);
+
+    // 2. Mixed cached replay (already-held server structs + user's new offline edit)
+    // strips server structs and applies only the user's new edit cleanly.
+    const frag = docFragment(cached);
+    const p = frag.get(1) as Y.XmlElement;
+    const t = p.get(0) as Y.XmlText;
+    t.insert(t.length, " Offline note.");
+    const mixedUpdate = Y.encodeStateAsUpdate(cached);
+
+    const gotAck2 = new Promise<void>((resolve) => {
+      const onMsg = (e: MessageEvent) => {
+        if (typeof e.data === "string") {
+          const f = JSON.parse(e.data) as {
+            type: string;
+            [k: string]: unknown;
+          };
+          if (f.type === "update_ack") {
+            ws1.removeEventListener("message", onMsg);
+            resolve();
+          }
+        }
+      };
+      ws1.addEventListener("message", onMsg);
+    });
+    const mixedFrame = encoding.createEncoder();
+    encoding.writeVarUint(mixedFrame, 0);
+    syncProtocol.writeUpdate(mixedFrame, mixedUpdate);
+    ws1.send(encoding.toUint8Array(mixedFrame));
+    await gotAck2;
+    expect(closed1).toBe(false);
+    expect(frames1.some((f) => f.code === "bad_update")).toBe(false);
+    await a.until(() => mdOf(a).includes("Offline note."));
+    expect(await inRoom(room, (x) => x.markdown())).toContain("Offline note.");
+
+    // 3. Forging NEW clocks past server's state vector is still strictly rejected with 1007.
+    const serverRow = await inRoom(room, (x) =>
+      (x as unknown as { sql: SqlStorage }).sql
+        .exec<{ client: number }>(
+          "SELECT client FROM clients WHERE actor = 'server'",
+        )
+        .one(),
+    );
+    const attacker = await connect(room, { actor: BOB });
+    attacker.ws.send(gcUpdate(serverRow.client, 10_000, 5));
+    await attacker.closed;
+    expect(attacker.frames.some((f) => f.code === "bad_update")).toBe(true);
+
+    cached.destroy();
+    ws1.close();
+    a.ws.close();
+    await inRoom(room, async (r) => {
+      await (r as unknown as { chain: Promise<unknown> }).chain;
+    });
+  });
+
+  it("strips historical DeleteSets, enforces cap on post-trim delta, and handles mixed cached replay for edit and suggest roles (#6089)", async () => {
+    const room = await fresh("# Plan\n\nShip it on Friday.\n");
+    const a = await connect(room);
+
+    // edit_doc creates a historical DeleteSet entry ("Friday" deleted, "Monday" inserted).
+    const editRes = await api(app, R.docOps(room.id), ownerPat, {
+      method: "POST",
+      body: { ops: [{ op: "replace", quote: "Friday", with: "Monday" }] },
+    });
+    expect(editRes.status).toBe(200);
+    await a.until(() => mdOf(a).includes("Monday"));
+
+    const cached = new Y.Doc();
+    Y.applyUpdate(cached, Y.encodeStateAsUpdate(a.doc));
+    const pureReplayWithHistDel = Y.encodeStateAsUpdate(cached);
+
+    // Push storedBytes to exactly 60 B below the 2 MB cap so raw
+    // pureReplayWithHistDel and editMixed (> 60 B) would exceed DOC_MAX_BYTES
+    // if checked pre-trim, while a tiny post-trim delta (~27 B) still fits.
+    await inRoom(room, (r) => {
+      const x = r as unknown as {
+        bufferBytes: number;
+        rowBytes: number;
+        snapBytes: number;
+      };
+      x.bufferBytes = Math.max(
+        0,
+        DOC_MAX_BYTES - 60 - x.snapBytes - x.rowBytes,
+      );
+    });
+
+    const rowsBefore = await inRoom(
+      room,
+      (r) =>
+        (r as unknown as { sql: SqlStorage }).sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+    );
+
+    // 1. Pure cached replay with historical DeleteSet at near-cap:
+    // ZERO doc_too_large, ZERO new DB rows, ZERO broadcast, receives update_ack!
+    const res1 = await room.stub.fetch("https://room/ws?acks=1", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: `u:${owner.userId}`,
+        [DOC_ROLE_HEADER]: "edit",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+      },
+    });
+    const ws1 = res1.webSocket as WebSocket;
+    ws1.accept();
+    const frames1: { type: string; [k: string]: unknown }[] = [];
+    const waitAck = (ws: WebSocket) =>
+      new Promise<void>((resolve) => {
+        const onMsg = (e: MessageEvent) => {
+          if (typeof e.data === "string") {
+            const f = JSON.parse(e.data) as {
+              type: string;
+              [k: string]: unknown;
+            };
+            frames1.push(f);
+            if (f.type === "update_ack") {
+              ws.removeEventListener("message", onMsg);
+              resolve();
+            }
+          }
+        };
+        ws.addEventListener("message", onMsg);
+      });
+    const ack1 = waitAck(ws1);
+    const f1 = encoding.createEncoder();
+    encoding.writeVarUint(f1, 0);
+    syncProtocol.writeUpdate(f1, pureReplayWithHistDel);
+    ws1.send(encoding.toUint8Array(f1));
+    await ack1;
+
+    expect(frames1.some((f) => f.code === "doc_too_large")).toBe(false);
+    expect(frames1.some((f) => f.code === "bad_update")).toBe(false);
+    const rowsAfterPure = await inRoom(
+      room,
+      (r) =>
+        (r as unknown as { sql: SqlStorage }).sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+    );
+    expect(rowsAfterPure).toBe(rowsBefore);
+
+    // 2. Editor mixed cached replay near the cap: raw snapshot > 150B remaining,
+    // but post-trim delta is tiny -> fits under DOC_MAX_BYTES and converges!
+    const editCached = new Y.Doc();
+    Y.applyUpdate(editCached, pureReplayWithHistDel);
+    const pEdit = docFragment(editCached).get(1) as Y.XmlElement;
+    const tEdit = pEdit.get(0) as Y.XmlText;
+    tEdit.insert(tEdit.length, " Ok.");
+    const editMixed = Y.encodeStateAsUpdate(editCached);
+    expect(editMixed.byteLength).toBeGreaterThan(60);
+
+    const ack2 = waitAck(ws1);
+    const f2 = encoding.createEncoder();
+    encoding.writeVarUint(f2, 0);
+    syncProtocol.writeUpdate(f2, editMixed);
+    ws1.send(encoding.toUint8Array(f2));
+    await ack2;
+    expect(frames1.some((f) => f.code === "doc_too_large")).toBe(false);
+    await a.until(() => mdOf(a).includes("Ok."));
+
+    // 3. Commenter ("suggest") mixed cached replay: strips server structs +
+    // historical deletes and accepts valid tracked suggestion.
+    await inRoom(room, (r) => {
+      (r as unknown as { bufferBytes: number }).bufferBytes = 0;
+    });
+    const sugCached = new Y.Doc();
+    Y.applyUpdate(sugCached, Y.encodeStateAsUpdate(a.doc));
+    const pSug = docFragment(sugCached).get(1) as Y.XmlElement;
+    const tSug = pSug.get(0) as Y.XmlText;
+    tSug.insert(tSug.length, " Maybe.", {
+      [SUGGESTION_INSERT_MARK]: {
+        suggestionId: `sug_${newId()}`,
+        authorId: viewer.userId,
+        authorName: "Viewer",
+        authorKind: "user",
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const sugMixed = Y.encodeStateAsUpdate(sugCached);
+
+    const resSug = await room.stub.fetch(
+      "https://room/ws?acks=1&policyClose=1",
+      {
+        headers: {
+          Upgrade: "websocket",
+          [ACTOR_HEADER]: `u:${viewer.userId}`,
+          [DOC_ROLE_HEADER]: "suggest",
+          [AUTHZ_AT_HEADER]: String(Date.now()),
+        },
+      },
+    );
+    const wsSug = resSug.webSocket as WebSocket;
+    wsSug.accept();
+    const sugAck = waitAck(wsSug);
+    const fSug = encoding.createEncoder();
+    encoding.writeVarUint(fSug, 0);
+    syncProtocol.writeUpdate(fSug, sugMixed);
+    wsSug.send(encoding.toUint8Array(fSug));
+    await sugAck;
+    await a.until(() => mdOf(a).includes("Maybe."));
+
+    // 4. Mixed-version forbidden_edit close code:
+    // - Updated client (?policyClose=1) receives 1008 "forbidden_edit".
+    // - Legacy client (no policyClose param) receives 1007 "forbidden_edit".
+    const makeForbiddenUpdate = () => {
+      const d = new Y.Doc();
+      Y.applyUpdate(d, Y.encodeStateAsUpdate(a.doc));
+      const before = Y.encodeStateVector(d);
+      const p = docFragment(d).get(1) as Y.XmlElement;
+      (p.get(0) as Y.XmlText).insert(0, "FORGED ");
+      const u = Y.encodeStateAsUpdate(d, before);
+      d.destroy();
+      return u;
+    };
+    const closedUpdated = new Promise<{ code: number; reason: string }>((r) =>
+      wsSug.addEventListener("close", (e) =>
+        r({ code: e.code, reason: e.reason }),
+      ),
+    );
+    const fBad = encoding.createEncoder();
+    encoding.writeVarUint(fBad, 0);
+    syncProtocol.writeUpdate(fBad, makeForbiddenUpdate());
+    wsSug.send(encoding.toUint8Array(fBad));
+    expect(await closedUpdated).toEqual({
+      code: 1008,
+      reason: "forbidden_edit",
+    });
+
+    const resLegacy = await room.stub.fetch("https://room/ws?acks=1", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: `u:${viewer.userId}`,
+        [DOC_ROLE_HEADER]: "suggest",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+      },
+    });
+    const wsLegacy = resLegacy.webSocket as WebSocket;
+    wsLegacy.accept();
+    const closedLegacy = new Promise<{ code: number; reason: string }>((r) =>
+      wsLegacy.addEventListener("close", (e) =>
+        r({ code: e.code, reason: e.reason }),
+      ),
+    );
+    const fBadLegacy = encoding.createEncoder();
+    encoding.writeVarUint(fBadLegacy, 0);
+    syncProtocol.writeUpdate(fBadLegacy, makeForbiddenUpdate());
+    wsLegacy.send(encoding.toUint8Array(fBadLegacy));
+    expect(await closedLegacy).toEqual({
+      code: 1007,
+      reason: "forbidden_edit",
+    });
+
+    cached.destroy();
+    editCached.destroy();
+    sugCached.destroy();
+    ws1.close();
+    a.ws.close();
+    await inRoom(room, async (r) => {
+      await (r as unknown as { chain: Promise<unknown> }).chain;
+    });
+  });
+
+  it("strips delete-only historical replays on SYNC_STEP2 and SYNC_UPDATE at 1 byte under DOC_MAX_BYTES for owner and editor while keeping genuinely new deletes (#6089)", async () => {
+    const room = await fresh("# Plan\n\nShip it on Friday.\n");
+    const a = await connect(room);
+
+    // edit_doc creates a historical DeleteSet entry ("Friday" deleted, "Monday" inserted).
+    const editRes = await api(app, R.docOps(room.id), ownerPat, {
+      method: "POST",
+      body: { ops: [{ op: "replace", quote: "Friday", with: "Monday" }] },
+    });
+    expect(editRes.status).toBe(200);
+    await a.until(() => mdOf(a).includes("Monday"));
+
+    // Build a normal SYNC_STEP2 diff against the server's matching state vector:
+    // Y.encodeStateAsUpdate(cached, serverSV) emits 0 structs + 1 historical delete range.
+    const serverSv = await inRoom(room, (r) =>
+      Y.encodeStateVector((r as unknown as { sv: Map<number, number> }).sv),
+    );
+    const cached = new Y.Doc();
+    Y.applyUpdate(cached, Y.encodeStateAsUpdate(a.doc));
+    const deleteOnlyHistorical = Y.encodeStateAsUpdate(cached, serverSv);
+    const decodedDel = Y.decodeUpdate(deleteOnlyHistorical);
+    expect(decodedDel.structs).toHaveLength(0);
+    expect(decodedDel.ds.clients.size).toBeGreaterThan(0);
+    expect(deleteOnlyHistorical.byteLength).toBeGreaterThan(1);
+
+    // Leave EXACTLY 1 byte remaining under DOC_MAX_BYTES.
+    const beforeState = await inRoom(room, (r) => {
+      const x = r as unknown as {
+        bufferBytes: number;
+        rowBytes: number;
+        snapBytes: number;
+        storedBytes: () => number;
+        sql: SqlStorage;
+      };
+      x.bufferBytes = Math.max(0, DOC_MAX_BYTES - 1 - x.snapBytes - x.rowBytes);
+      return {
+        stored: x.storedBytes(),
+        rows: x.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+      };
+    });
+    expect(beforeState.stored).toBe(DOC_MAX_BYTES - 1);
+
+    let peerBinaryCount = 0;
+    const onPeerMsg = (e: MessageEvent) => {
+      if (e.data instanceof ArrayBuffer) peerBinaryCount++;
+    };
+    a.ws.addEventListener("message", onPeerMsg);
+
+    const openSocket = async (actor: string) => {
+      const res = await room.stub.fetch("https://room/ws?acks=1", {
+        headers: {
+          Upgrade: "websocket",
+          [ACTOR_HEADER]: actor,
+          [DOC_ROLE_HEADER]: "edit",
+          [AUTHZ_AT_HEADER]: String(Date.now()),
+        },
+      });
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      const frames: { type: string; [k: string]: unknown }[] = [];
+      let closed = false;
+      ws.addEventListener("close", () => {
+        closed = true;
+      });
+      ws.addEventListener("message", (e) => {
+        if (typeof e.data === "string") {
+          frames.push(
+            JSON.parse(e.data) as { type: string; [k: string]: unknown },
+          );
+        }
+      });
+      const waitAck = () =>
+        new Promise<void>((resolve) => {
+          const onMsg = (e: MessageEvent) => {
+            if (typeof e.data === "string") {
+              const f = JSON.parse(e.data) as { type: string };
+              if (f.type === "update_ack") {
+                ws.removeEventListener("message", onMsg);
+                resolve();
+              }
+            }
+          };
+          ws.addEventListener("message", onMsg);
+        });
+      return { ws, frames, isClosed: () => closed, waitAck };
+    };
+
+    const wsOwner = await openSocket(`u:${owner.userId}`);
+    const wsEditor = await openSocket(`u:${viewer.userId}`);
+
+    // Send delete-only historical replay as BOTH SYNC_STEP2 (sub=1) and SYNC_UPDATE (sub=2)
+    // from BOTH owner and another editor with only 1 byte left under DOC_MAX_BYTES.
+    for (const sock of [wsOwner, wsEditor]) {
+      const step2 = encoding.createEncoder();
+      encoding.writeVarUint(step2, 0); // messageSync
+      encoding.writeVarUint(step2, 1); // messageYjsSyncStep2
+      encoding.writeVarUint8Array(step2, deleteOnlyHistorical);
+      sock.ws.send(encoding.toUint8Array(step2));
+
+      const ackP = sock.waitAck();
+      const upd = encoding.createEncoder();
+      encoding.writeVarUint(upd, 0); // messageSync
+      syncProtocol.writeUpdate(upd, deleteOnlyHistorical);
+      sock.ws.send(encoding.toUint8Array(upd));
+      await ackP;
+
+      expect(sock.isClosed()).toBe(false);
+      expect(sock.frames.some((f) => f.code === "doc_too_large")).toBe(false);
+      expect(sock.frames.some((f) => f.code === "bad_update")).toBe(false);
+    }
+
+    const afterState = await inRoom(room, (r) => {
+      const x = r as unknown as {
+        storedBytes: () => number;
+        sql: SqlStorage;
+      };
+      return {
+        stored: x.storedBytes(),
+        rows: x.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+      };
+    });
+    expect(afterState).toEqual(beforeState);
+    expect(peerBinaryCount).toBe(0);
+    a.ws.removeEventListener("message", onPeerMsg);
+
+    // Now confirm genuinely new deletes combined with historical deletes in a
+    // delete-only replay ARE retained and broadcast after stripping historical ones.
+    await inRoom(room, (r) => {
+      (r as unknown as { bufferBytes: number }).bufferBytes = 0;
+    });
+    const delDoc = new Y.Doc();
+    Y.applyUpdate(delDoc, Y.encodeStateAsUpdate(cached));
+    const p = docFragment(delDoc).get(1) as Y.XmlElement;
+    const t = p.get(0) as Y.XmlText;
+    const mondayIdx = t.toString().indexOf("Monday");
+    expect(mondayIdx).toBeGreaterThanOrEqual(0);
+    t.delete(mondayIdx, "Monday".length);
+    const mixedDelOnly = Y.encodeStateAsUpdate(delDoc, serverSv);
+    expect(Y.decodeUpdate(mixedDelOnly).structs).toHaveLength(0);
+
+    const editorAck = wsEditor.waitAck();
+    const updNewDel = encoding.createEncoder();
+    encoding.writeVarUint(updNewDel, 0);
+    syncProtocol.writeUpdate(updNewDel, mixedDelOnly);
+    wsEditor.ws.send(encoding.toUint8Array(updNewDel));
+    await editorAck;
+
+    await a.until(() => !mdOf(a).includes("Monday"));
+    expect(await inRoom(room, (x) => x.markdown())).not.toContain("Monday");
+
+    cached.destroy();
+    delDoc.destroy();
+    wsOwner.ws.close();
+    wsEditor.ws.close();
+    a.ws.close();
+    await inRoom(room, async (r) => {
+      await (r as unknown as { chain: Promise<unknown> }).chain;
+    });
   });
 });

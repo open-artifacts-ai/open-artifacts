@@ -1730,4 +1730,45 @@ describe("DocRoom Commenter ACL (#4142)", () => {
 
     sOwner.ws.close();
   });
+
+  it("forwards policyClose=1 through the doc WS route so updated clients get 1008 while legacy clients get 1007 (#6089)", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
+    const id = await mkDoc({ content: "Committed prose.\n" });
+
+    const openWithQuery = async (query: string) => {
+      const r = await api(
+        app,
+        `${R.doc(id)}${query}`,
+        commenter.cookie,
+        { headers: { upgrade: "websocket", "cf-connecting-ip": ip() } },
+        env,
+      );
+      if (!r.webSocket) throw new Error(`expected websocket, got ${r.status}`);
+      return wrap(r.webSocket);
+    };
+
+    const sNew = await openWithQuery("?acks=1&policyClose=1");
+    expect((await sNew.hello).role).toBe("suggest");
+    const yNew = await syncClientDoc(sNew);
+    const bNew = Y.encodeStateVector(yNew);
+    yNew.transact(() => {
+      const para = docFragment(yNew).get(0) as Y.XmlElement;
+      (para.get(0) as Y.XmlText).insert(0, "FORGED ");
+    });
+    sNew.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(yNew, bNew)));
+    expect(await sNew.closed).toEqual({ code: 1008, reason: "forbidden_edit" });
+    yNew.destroy();
+
+    const sOld = await openWithQuery("?acks=1");
+    expect((await sOld.hello).role).toBe("suggest");
+    const yOld = await syncClientDoc(sOld);
+    const bOld = Y.encodeStateVector(yOld);
+    yOld.transact(() => {
+      const para = docFragment(yOld).get(0) as Y.XmlElement;
+      (para.get(0) as Y.XmlText).insert(0, "FORGED ");
+    });
+    sOld.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(yOld, bOld)));
+    expect(await sOld.closed).toEqual({ code: 1007, reason: "forbidden_edit" });
+    yOld.destroy();
+  });
 });

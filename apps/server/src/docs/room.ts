@@ -57,7 +57,7 @@ import * as Y from "yjs";
 import { billingOn } from "../billing/plan.js";
 import { type Env, objectName } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
-import { logError } from "../log.js";
+import { logError, logWarn } from "../log.js";
 import {
   closeMigrationSockets,
   type DoSnapshotPayload,
@@ -272,8 +272,64 @@ function pmPosToRelPosServer(
   return null;
 }
 
+type BadFrameKind =
+  | "frame_size"
+  | "decode_error"
+  | "unknown_message_type"
+  | "trailing_bytes"
+  | "state_vector_size"
+  | "bad_state_vector"
+  | "unknown_sync_message"
+  | "undecodable_update"
+  | "struct_length"
+  | "pending_delete"
+  | "client_id_owned"
+  | "too_many_client_ids";
+
+type DocRoomErrorCategory =
+  | "range_error"
+  | "type_error"
+  | "syntax_error"
+  | "uri_error"
+  | "storage_error"
+  | "flag_error"
+  | "image_check_error"
+  | "internal_error";
+
+/** Maps any thrown value to a strictly bounded category (never logs raw name/message). */
+function classifyRoomError(
+  err: unknown,
+  fallback: DocRoomErrorCategory = "internal_error",
+): DocRoomErrorCategory {
+  if (err instanceof RangeError) return "range_error";
+  if (err instanceof TypeError) return "type_error";
+  if (err instanceof SyntaxError) return "syntax_error";
+  if (err instanceof URIError) return "uri_error";
+  return fallback;
+}
+
+interface BadFrameContext {
+  stage:
+    | "frame"
+    | "sync_header"
+    | "sync_step1"
+    | "sync_update"
+    | "flagged_update";
+  bytes: number;
+  role: DocRole;
+  frameType?: string;
+  syncSub?: string;
+}
+
 /** A frame the room refuses and closes the socket for. */
-class BadFrame extends Error {}
+class BadFrame extends Error {
+  readonly kind: BadFrameKind;
+  constructor(message: string, kind: BadFrameKind) {
+    super(message);
+    this.name = "BadFrame";
+    this.kind = kind;
+  }
+}
 
 const RATE_LIMITED_FRAME =
   '{"type":"error","code":"rate_limited","message":"Too many reconnects. Try again shortly."}';
@@ -288,6 +344,8 @@ interface Attachment {
   /** May write (set once at accept from the trusted route header). */
   write: boolean;
   updateAcks?: boolean;
+  /** Client opted into RFC 6455 1008 close codes for policy denials (`?policyClose=1`). */
+  policyClose?: boolean;
   named?: boolean;
   viewerId?: string;
   /** Granted room role (absent on pre-#4142 hibernated sockets -> write ? edit : read). */
@@ -310,6 +368,161 @@ interface Attachment {
 const EMPTY_UPDATE_LEN = 2;
 const isEmptyUpdate = (u: Uint8Array) =>
   u.byteLength === EMPTY_UPDATE_LEN && u[0] === 0 && u[1] === 0;
+
+/** Sorted, disjoint half-open deleted clock ranges `[start, end)` per clientID. */
+type DeleteRangesMap = Map<number, [number, number][]>;
+
+function mergeDeleteRange(
+  map: DeleteRangesMap,
+  client: number,
+  clock: number,
+  len: number,
+): void {
+  if (len <= 0) return;
+  const start = clock;
+  const end = clock + len;
+  const list = map.get(client);
+  if (!list || list.length === 0) {
+    map.set(client, [[start, end]]);
+    return;
+  }
+  const out: [number, number][] = [];
+  let s = start;
+  let e = end;
+  let inserted = false;
+  for (const [cs, ce] of list) {
+    if (ce < s) {
+      out.push([cs, ce]);
+    } else if (cs > e) {
+      if (!inserted) {
+        out.push([s, e]);
+        inserted = true;
+      }
+      out.push([cs, ce]);
+    } else {
+      if (cs < s) s = cs;
+      if (ce > e) e = ce;
+    }
+  }
+  if (!inserted) out.push([s, e]);
+  map.set(client, out);
+}
+
+function mergeDecodedDs(
+  target: DeleteRangesMap,
+  ds: ReturnType<typeof Y.decodeUpdate>["ds"],
+): void {
+  for (const [client, items] of ds.clients) {
+    for (const item of items) {
+      mergeDeleteRange(target, client, item.clock, item.len);
+    }
+  }
+}
+
+function extractDocDeleteRanges(doc: Y.Doc): DeleteRangesMap {
+  const map: DeleteRangesMap = new Map();
+  for (const [client, structs] of doc.store.clients) {
+    for (const st of structs) {
+      if (st instanceof Y.GC || (st instanceof Y.Item && st.deleted)) {
+        mergeDeleteRange(map, client, st.id.clock, st.length);
+      }
+    }
+  }
+  return map;
+}
+
+function encodeDeleteRanges(map: DeleteRangesMap): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, map.size);
+  for (const [client, list] of map) {
+    encoding.writeVarUint(enc, client);
+    encoding.writeVarUint(enc, list.length);
+    for (const [start, end] of list) {
+      encoding.writeVarUint(enc, start);
+      encoding.writeVarUint(enc, end - start);
+    }
+  }
+  return encoding.toUint8Array(enc);
+}
+
+function decodeDeleteRanges(raw: Uint8Array): DeleteRangesMap {
+  const map: DeleteRangesMap = new Map();
+  const dec = decoding.createDecoder(raw);
+  const clients = decoding.readVarUint(dec);
+  for (let i = 0; i < clients; i++) {
+    const client = decoding.readVarUint(dec);
+    const n = decoding.readVarUint(dec);
+    for (let j = 0; j < n; j++) {
+      const start = decoding.readVarUint(dec);
+      const len = decoding.readVarUint(dec);
+      mergeDeleteRange(map, client, start, len);
+    }
+  }
+  return map;
+}
+
+/** Encodes a canonical Yjs v1 delete-only update (0 structs + given delete ranges). */
+function encodeDeleteOnlyUpdate(ranges: DeleteRangesMap): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, 0); // 0 struct clients
+  encoding.writeVarUint(enc, ranges.size);
+  for (const [client, list] of ranges) {
+    encoding.writeVarUint(enc, client);
+    encoding.writeVarUint(enc, list.length);
+    for (const [start, end] of list) {
+      encoding.writeVarUint(enc, start);
+      encoding.writeVarUint(enc, end - start);
+    }
+  }
+  return encoding.toUint8Array(enc);
+}
+
+/**
+ * Subtracts `knownDs` from `incomingDs`. Reports whether any part of
+ * `incomingDs` was already applied (`hasHistorical`) and returns only the
+ * genuinely new delete sub-ranges (`remaining`).
+ */
+function subtractDeleteRanges(
+  incomingDs: ReturnType<typeof Y.decodeUpdate>["ds"],
+  knownDs: DeleteRangesMap,
+): {
+  hasHistorical: boolean;
+  remaining: DeleteRangesMap;
+  remainingCount: number;
+} {
+  let hasHistorical = false;
+  const remaining: DeleteRangesMap = new Map();
+  let remainingCount = 0;
+  for (const [client, items] of incomingDs.clients) {
+    const known = knownDs.get(client);
+    for (const item of items) {
+      if (item.len <= 0) continue;
+      let cur = item.clock;
+      const end = item.clock + item.len;
+      if (!known || known.length === 0) {
+        mergeDeleteRange(remaining, client, cur, end - cur);
+        remainingCount++;
+        continue;
+      }
+      for (const [ks, ke] of known) {
+        if (ke <= cur) continue;
+        if (ks >= end) break;
+        hasHistorical = true;
+        if (ks > cur) {
+          mergeDeleteRange(remaining, client, cur, ks - cur);
+          remainingCount++;
+        }
+        cur = Math.max(cur, ke);
+        if (cur >= end) break;
+      }
+      if (cur < end) {
+        mergeDeleteRange(remaining, client, cur, end - cur);
+        remainingCount++;
+      }
+    }
+  }
+  return { hasHistorical, remaining, remainingCount };
+}
 
 function awarenessFrame(
   entries: { id: number; clock: number; state: string }[],
@@ -660,6 +873,8 @@ export class DocRoom extends DurableObject<Env> {
   private bufferBytes = 0;
   /** Running state vector of everything stored plus buffered. */
   private sv = new Map<number, number>();
+  /** Running merged DeleteSet intervals of everything stored plus buffered (`null` until hydrated on pre-upgrade rooms). */
+  private ds: DeleteRangesMap | null = new Map();
   private snapBytes = 0;
   private rowCount = 0;
   private rowBytes = 0;
@@ -739,6 +954,18 @@ export class DocRoom extends DurableObject<Env> {
       .one();
     this.rowCount = rows.n;
     this.rowBytes = rows.b;
+    const dsRow = this.sql
+      .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k = 'ds'")
+      .toArray()[0];
+    if (dsRow) {
+      try {
+        this.ds = decodeDeleteRanges(new Uint8Array(dsRow.v));
+      } catch {
+        this.ds = this.storedBytes() === 0 ? new Map() : null;
+      }
+    } else {
+      this.ds = this.storedBytes() === 0 ? new Map() : null;
+    }
     const cursors = this.sql
       .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'agent_cursors'")
       .toArray()[0];
@@ -913,11 +1140,15 @@ export class DocRoom extends DurableObject<Env> {
     }
     const viewerId = req.headers.get(DOC_VIEWER_HEADER);
     const silentPresence = req.headers.get(DOC_SILENT_PRESENCE_HEADER) === "1";
+    const reqParams = new URL(req.url).searchParams;
+    const updateAcks = reqParams.get("acks") === "1";
+    const policyClose = reqParams.get("policyClose") === "1";
     const t = this.now();
     server.serializeAttachment({
       write: granted !== "read",
       role: granted,
-      updateAcks: new URL(req.url).searchParams.get("acks") === "1",
+      updateAcks,
+      ...(policyClose ? { policyClose: true } : {}),
       actor,
       named: req.headers.get(DOC_NAMED_HEADER) === "1",
       ...(viewerId ? { viewerId } : {}),
@@ -964,9 +1195,7 @@ export class DocRoom extends DurableObject<Env> {
     server.send(
       JSON.stringify({
         type: "hello",
-        ...(new URL(req.url).searchParams.get("acks") === "1"
-          ? { updateAcks: true }
-          : {}),
+        ...(updateAcks ? { updateAcks: true } : {}),
         role: granted,
         ...(reason ? { reason } : {}),
         bytes: this.storedBytes(),
@@ -1066,28 +1295,97 @@ export class DocRoom extends DurableObject<Env> {
     if (typeof data === "string") return;
     const att = ws.deserializeAttachment() as Attachment | null;
     if (!att) return;
+    const role: DocRole = att.role ?? (att.write ? "edit" : "read");
+    const logCtx: BadFrameContext = {
+      stage: "frame",
+      bytes: data.byteLength,
+      role,
+    };
     try {
       // Bound the WHOLE frame first: lib0 returns views of the input, so a
       // padded frame would keep its trailer alive past the counted slice.
-      if (data.byteLength > MAX_FRAME_BYTES) throw new BadFrame("frame size");
+      if (data.byteLength > MAX_FRAME_BYTES)
+        throw new BadFrame("frame size", "frame_size");
       const msg = new Uint8Array(data);
       const dec = decoding.createDecoder(msg);
-      const type = decoding.readVarUint(dec);
+      let type: number;
+      try {
+        type = decoding.readVarUint(dec);
+      } catch {
+        throw new BadFrame("malformed message header", "decode_error");
+      }
+      logCtx.frameType =
+        type === MSG_SYNC
+          ? "sync"
+          : type === MSG_AWARENESS
+            ? "awareness"
+            : `unknown:${type}`;
       if (type === MSG_SYNC) {
-        return this.onSync(ws, att, dec);
+        return this.onSync(ws, att, dec, logCtx);
       } else if (type === MSG_AWARENESS) this.onAwareness(ws, att, msg);
-      else throw new BadFrame("unknown message type");
-    } catch {
+      else throw new BadFrame("unknown message type", "unknown_message_type");
+    } catch (e) {
       // Malformed frame (truncated, bad lengths, unknown type): nothing from
-      // it was stored or relayed; tell the sender and close its socket.
-      this.closeBadFrame(ws);
+      // it was stored or relayed; log structured diagnostics, tell the sender
+      // and close its socket.
+      this.closeBadFrame(ws, e, logCtx);
     }
   }
 
-  private closeBadFrame(ws: WebSocket) {
+  private safeArtifactId(): string | undefined {
+    try {
+      return objectName(this.ctx, this.env) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private closeBadFrame(ws: WebSocket, err: unknown, ctx: BadFrameContext) {
+    const kind = err instanceof BadFrame ? err.kind : "unexpected_error";
+    const extra = {
+      kind,
+      stage: ctx.stage,
+      role: ctx.role,
+      bytes: ctx.bytes,
+      ...(ctx.frameType ? { frameType: ctx.frameType } : {}),
+      ...(ctx.syncSub ? { syncSub: ctx.syncSub } : {}),
+      artifactId: this.safeArtifactId(),
+    };
+    if (err instanceof BadFrame) {
+      logWarn("doc_room_bad_frame", undefined, extra);
+    } else {
+      logError("doc_room_message_failed", undefined, {
+        ...extra,
+        errorCategory: classifyRoomError(err),
+      });
+    }
     try {
       ws.send(BAD_UPDATE_FRAME);
       ws.close(1007, "bad frame");
+    } catch {
+      // closing
+    }
+  }
+
+  private closeForbiddenEdit(
+    ws: WebSocket,
+    att: Attachment,
+    role: DocRole,
+    reason: string,
+    bytes: number,
+  ) {
+    logWarn("doc_room_forbidden_edit", undefined, {
+      reason,
+      role,
+      bytes,
+      artifactId: this.safeArtifactId(),
+    });
+    try {
+      ws.send(FORBIDDEN_EDIT_FRAME);
+      // Updated clients (`?policyClose=1`) receive RFC 6455 1008 Policy
+      // Violation; legacy clients without the capability receive 1007 with
+      // reason "forbidden_edit" so they stop cleanly instead of spin-looping.
+      ws.close(att.policyClose ? 1008 : 1007, "forbidden_edit");
     } catch {
       // closing
     }
@@ -1097,16 +1395,39 @@ export class DocRoom extends DurableObject<Env> {
     ws: WebSocket,
     att: Attachment,
     dec: decoding.Decoder,
+    logCtx: BadFrameContext,
   ): void | Promise<void> {
-    const sub = decoding.readVarUint(dec);
+    logCtx.stage = "sync_header";
+    let sub: number;
+    try {
+      sub = decoding.readVarUint(dec);
+    } catch {
+      throw new BadFrame("malformed sync header", "decode_error");
+    }
+    logCtx.syncSub =
+      sub === SYNC_STEP1
+        ? "step1"
+        : sub === SYNC_STEP2
+          ? "step2"
+          : sub === SYNC_UPDATE
+            ? "update"
+            : `unknown:${sub}`;
     if (sub === SYNC_STEP1) {
-      const sv = decoding.readVarUint8Array(dec);
-      if (decoding.hasContent(dec)) throw new BadFrame("trailing bytes");
-      if (sv.byteLength > MAX_SV_BYTES) throw new BadFrame("state vector size");
+      logCtx.stage = "sync_step1";
+      let sv: Uint8Array;
+      try {
+        sv = decoding.readVarUint8Array(dec);
+      } catch {
+        throw new BadFrame("truncated state vector", "decode_error");
+      }
+      if (decoding.hasContent(dec))
+        throw new BadFrame("trailing bytes", "trailing_bytes");
+      if (sv.byteLength > MAX_SV_BYTES)
+        throw new BadFrame("state vector size", "state_vector_size");
       try {
         Y.decodeStateVector(sv);
       } catch {
-        throw new BadFrame("bad state vector");
+        throw new BadFrame("bad state vector", "bad_state_vector");
       }
       if (!this.synced.has(ws) && att.reserved) {
         // The token for this first reply was reserved at admission.
@@ -1127,10 +1448,17 @@ export class DocRoom extends DurableObject<Env> {
       return;
     }
     if (sub !== SYNC_STEP2 && sub !== SYNC_UPDATE)
-      throw new BadFrame("unknown sync message");
+      throw new BadFrame("unknown sync message", "unknown_sync_message");
+    logCtx.stage = "sync_update";
     // The room, not the browser, enforces read-only.
-    const update = decoding.readVarUint8Array(dec);
-    if (decoding.hasContent(dec)) throw new BadFrame("trailing bytes");
+    let update: Uint8Array;
+    try {
+      update = decoding.readVarUint8Array(dec);
+    } catch {
+      throw new BadFrame("truncated sync update", "decode_error");
+    }
+    if (decoding.hasContent(dec))
+      throw new BadFrame("trailing bytes", "trailing_bytes");
     if (!att.write) return;
 
     if (this.isFreePlan() && !this.takeUpdateRate(ws, att.actor)) {
@@ -1153,6 +1481,7 @@ export class DocRoom extends DurableObject<Env> {
         copy,
         sub === SYNC_UPDATE,
         effectiveRole === "suggest",
+        { ...logCtx, stage: "flagged_update", bytes: copy.byteLength },
       );
     }
     this.acceptUpdate(ws, att, update, sub === SYNC_UPDATE);
@@ -1169,43 +1498,73 @@ export class DocRoom extends DurableObject<Env> {
     update: Uint8Array,
     acknowledge: boolean,
     suggesting: boolean,
+    logCtx: BadFrameContext,
   ): Promise<void> {
     const run = this.suggestChain.then(async () => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      const flagUser: FlagUser = att.flagUser ?? {
-        id: att.actor.startsWith("u:") ? att.actor.slice(2) : att.actor,
-        role: "member",
-        email: "",
-      };
-      if (this.isFreePlan()) {
-        const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
-          allowStale: false,
-        });
-        if (!flags["docs.enabled"]) {
-          try {
-            ws.send(FORBIDDEN_EDIT_FRAME);
-            ws.close(4403, "flag_disabled");
-          } catch {
-            // closing
+      let asyncStage: "flag_check" | "image_check" | "accept_update" =
+        "flag_check";
+      try {
+        const flagUser: FlagUser = att.flagUser ?? {
+          id: att.actor.startsWith("u:") ? att.actor.slice(2) : att.actor,
+          role: "member",
+          email: "",
+        };
+        if (this.isFreePlan()) {
+          asyncStage = "flag_check";
+          const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
+            allowStale: false,
+          });
+          if (!flags["docs.enabled"]) {
+            try {
+              ws.send(FORBIDDEN_EDIT_FRAME);
+              ws.close(4403, "flag_disabled");
+            } catch {
+              // closing
+            }
+            return;
           }
+        }
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (suggesting) {
+          asyncStage = "image_check";
+          const imgCheck = await this.suggestImagesOk(update, flagUser);
+          if (!imgCheck.ok) {
+            this.closeForbiddenEdit(
+              ws,
+              att,
+              "suggest",
+              imgCheck.reason,
+              update.byteLength,
+            );
+            return;
+          }
+        }
+        if (ws.readyState !== WebSocket.OPEN) return;
+        asyncStage = "accept_update";
+        this.acceptUpdate(ws, att, update, acknowledge);
+      } catch (e) {
+        if (asyncStage === "accept_update") {
+          this.closeBadFrame(ws, e, logCtx);
           return;
         }
-      }
-      if (ws.readyState !== WebSocket.OPEN) return;
-      if (suggesting && !(await this.suggestImagesOk(update, flagUser))) {
+        logError("doc_room_message_failed", undefined, {
+          kind: "unexpected_error",
+          stage: logCtx.stage,
+          asyncStage,
+          errorCategory:
+            asyncStage === "flag_check" ? "flag_error" : "image_check_error",
+          role: logCtx.role,
+          bytes: update.byteLength,
+          ...(logCtx.frameType ? { frameType: logCtx.frameType } : {}),
+          ...(logCtx.syncSub ? { syncSub: logCtx.syncSub } : {}),
+          artifactId: this.safeArtifactId(),
+        });
         try {
-          ws.send(FORBIDDEN_EDIT_FRAME);
-          ws.close(1007, "forbidden_edit");
+          ws.close(1011, "internal_error");
         } catch {
           // closing
         }
-        return;
-      }
-      if (ws.readyState !== WebSocket.OPEN) return;
-      try {
-        this.acceptUpdate(ws, att, update, acknowledge);
-      } catch {
-        this.closeBadFrame(ws);
       }
     });
     this.suggestChain = run.catch(() => {});
@@ -1435,38 +1794,164 @@ export class DocRoom extends DurableObject<Env> {
 
   /**
    * Refuses (BadFrame, nothing applied or recorded) an update that claims
-   * clocks of a clientID another actor used first, or an implausible clock
-   * range. Returns the clientIDs this update would newly own (#2177).
+   * new clocks of a clientID another actor used first, or an implausible clock
+   * range. Returns the clientIDs this update would newly own (#2177) and
+   * whether any foreign struct is already covered by `this.sv` (e.g. an
+   * offline-cached update replayed before sync) so `acceptUpdate` can strip
+   * already-held structs cleanly via `Y.diffUpdate` without storing or
+   * broadcasting unverified foreign clocks.
    */
   private checkClients(
     ws: WebSocket,
     att: Attachment,
     update: Uint8Array,
     structs: { id: { client: number; clock: number }; length: number }[],
-  ): Set<number> {
+    opts: {
+      allowAlreadyHeldForeign?: boolean;
+      checkMaxStructLength?: boolean;
+    } = {},
+  ): { fresh: Set<number>; hasAlreadyHeldForeign: boolean } {
+    const allowAlreadyHeldForeign = opts.allowAlreadyHeldForeign ?? true;
+    const checkMaxStructLength = opts.checkMaxStructLength ?? true;
     const cap = Math.max(
       MIN_RATIO_LENGTH,
       MAX_LENGTH_PER_BYTE * update.byteLength,
     );
     const owners = this.owners();
     const fresh = new Set<number>();
+    let hasAlreadyHeldForeign = false;
     for (const st of structs) {
-      if (st.length > MAX_STRUCT_LENGTH || st.length > cap)
-        throw new BadFrame("struct length");
+      if (
+        (checkMaxStructLength && st.length > MAX_STRUCT_LENGTH) ||
+        st.length > cap
+      )
+        throw new BadFrame("struct length", "struct_length");
       const c = st.id.client;
       if (fresh.has(c)) continue;
       const owner = owners.get(c);
-      if (owner !== undefined) {
-        if (owner !== att.actor) throw new BadFrame("clientID owned");
-        continue;
+      const foreign =
+        (owner !== undefined && owner !== att.actor) ||
+        (owner === undefined && this.announcedByOther(ws, att.actor, c));
+      if (foreign) {
+        const held = this.sv.get(c) ?? 0;
+        if (allowAlreadyHeldForeign && st.id.clock + st.length <= held) {
+          hasAlreadyHeldForeign = true;
+          continue;
+        }
+        throw new BadFrame("clientID owned", "client_id_owned");
       }
-      if (this.announcedByOther(ws, att.actor, c))
-        throw new BadFrame("clientID owned");
+      if (owner === att.actor) continue;
       fresh.add(c);
     }
     if (fresh.size > MAX_NEW_CLIENTS_PER_UPDATE)
-      throw new BadFrame("too many clientIDs");
-    return fresh;
+      throw new BadFrame("too many clientIDs", "too_many_client_ids");
+    return { fresh, hasAlreadyHeldForeign };
+  }
+
+  /**
+   * Computes the contiguous clock prefix each client would reach after
+   * applying `structs` on top of `this.sv`. Matches the gap/Skip advancement
+   * rules: a gap (`st.id.clock > at`) or non-(Item|GC) Skip struct stops
+   * advancement for that client so missing clocks are never claimed.
+   */
+  private contiguousPrefixEnd(
+    structs: ReturnType<typeof Y.decodeUpdate>["structs"],
+  ): Map<number, number> {
+    const cursor = new Map<number, number>();
+    const stopped = new Set<number>();
+    for (const st of structs) {
+      const c = st.id.client;
+      if (stopped.has(c)) continue;
+      const at = cursor.get(c) ?? this.sv.get(c) ?? 0;
+      const end = st.id.clock + st.length;
+      if (end <= at) continue; // already held
+      const known = st instanceof Y.Item || st instanceof Y.GC;
+      if (!known || st.id.clock > at) {
+        stopped.add(c);
+        continue;
+      }
+      cursor.set(c, end);
+    }
+    return cursor;
+  }
+
+  /**
+   * True when any delete item targets a clock beyond the room's contiguous
+   * prefix after `decoded.structs` (rejects future deletes and deletes across
+   * missing clock gaps).
+   */
+  private hasFutureDelete(decoded: ReturnType<typeof Y.decodeUpdate>): boolean {
+    if (decoded.ds.clients.size === 0) return false;
+    const prefix = this.contiguousPrefixEnd(decoded.structs);
+    for (const [client, items] of decoded.ds.clients) {
+      const bound = prefix.get(client) ?? this.sv.get(client) ?? 0;
+      for (const item of items) {
+        if (
+          !Number.isSafeInteger(item.clock) ||
+          !Number.isSafeInteger(item.len) ||
+          item.clock < 0 ||
+          item.len < 0 ||
+          item.clock + item.len > bound
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Returns the running DeleteSet map, lazily backfilling once on pre-upgrade rooms. */
+  private ensureDs(): DeleteRangesMap {
+    if (this.ds !== null) return this.ds;
+    if (this.storedBytes() === 0) {
+      this.ds = new Map();
+      return this.ds;
+    }
+    const doc = this.loadDoc();
+    try {
+      this.ds = extractDocDeleteRanges(doc);
+    } finally {
+      doc.destroy();
+    }
+    this.sql.exec(
+      "INSERT OR REPLACE INTO meta (k, v) VALUES ('ds', ?)",
+      encodeDeleteRanges(this.ds),
+    );
+    return this.ds;
+  }
+
+  /**
+   * Strips already-applied historical DeleteSet entries from a trimmed replay
+   * update by replaying against a disposable room copy and capturing only the
+   * genuinely new transaction delta. Returns `null` when nothing new remains.
+   */
+  private stripHistoricalDeletes(update: Uint8Array): Uint8Array | null {
+    const probe = this.loadDoc();
+    try {
+      const deltas: Uint8Array[] = [];
+      const capture = (delta: Uint8Array) => deltas.push(delta);
+      probe.on("update", capture);
+      try {
+        Y.applyUpdate(probe, update);
+      } finally {
+        probe.off("update", capture);
+      }
+      // Preserve pending structs/deletes untouched for downstream validation.
+      if (
+        probe.store.pendingStructs !== null ||
+        probe.store.pendingDs !== null
+      ) {
+        return update;
+      }
+      if (deltas.length === 0) return null;
+      const merged =
+        deltas.length === 1
+          ? (deltas[0] as Uint8Array)
+          : Y.mergeUpdates(deltas);
+      return isEmptyUpdate(merged) ? null : merged;
+    } finally {
+      probe.destroy();
+    }
   }
 
   /** The room's own Yjs clientID, made on first use and kept (meta). */
@@ -1513,12 +1998,98 @@ export class DocRoom extends DurableObject<Env> {
     try {
       decoded = Y.decodeUpdate(update);
     } catch {
-      throw new BadFrame("undecodable update");
+      throw new BadFrame("undecodable update", "undecodable_update");
     }
-    const structs = decoded.structs;
-    // The size check first: an update that large is refused as too large (it
-    // would trip the struct-length limit below, and say bad_update instead).
-    if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
+    const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
+    let effectiveUpdate = update;
+    let effectiveDecoded = decoded;
+    // Pass 1: reject forged new foreign clocks and implausible length ratios
+    // before trimming; defer MAX_STRUCT_LENGTH until after the post-trim
+    // DOC_MAX_BYTES cap check so oversized legitimate inserts report doc_too_large.
+    let { fresh, hasAlreadyHeldForeign } = this.checkClients(
+      ws,
+      att,
+      effectiveUpdate,
+      effectiveDecoded.structs,
+      { allowAlreadyHeldForeign: true, checkMaxStructLength: false },
+    );
+    if (hasAlreadyHeldForeign) {
+      // Strip already-held structs (relay-first) so cached offline snapshots
+      // carrying server/peer structs never trigger false 1007 closes or
+      // doc_too_large errors while never storing or relaying unverified clocks.
+      try {
+        effectiveUpdate = Y.diffUpdate(
+          effectiveUpdate,
+          Y.encodeStateVector(this.sv),
+        );
+      } catch {
+        throw new BadFrame("undecodable update", "undecodable_update");
+      }
+      if (isEmptyUpdate(effectiveUpdate)) {
+        if (att.updateAcks && acknowledge) ws.send('{"type":"update_ack"}');
+        return;
+      }
+      try {
+        effectiveDecoded = Y.decodeUpdate(effectiveUpdate);
+      } catch {
+        throw new BadFrame("undecodable update", "undecodable_update");
+      }
+      ({ fresh } = this.checkClients(
+        ws,
+        att,
+        effectiveUpdate,
+        effectiveDecoded.structs,
+        { allowAlreadyHeldForeign: false, checkMaxStructLength: false },
+      ));
+    }
+    // Strip already-applied historical DeleteSet ranges BEFORE storage-cap and
+    // quota checks so delete-only SYNC_STEP2/cached replays never grow storage,
+    // spend quota, or falsely trip doc_too_large (even 1 byte under the cap).
+    if (effectiveDecoded.ds.clients.size > 0) {
+      const hasFuture = this.hasFutureDelete(effectiveDecoded);
+      if (hasFuture && effectiveRole !== "suggest") {
+        throw new BadFrame("pending delete", "pending_delete");
+      }
+      if (!hasFuture) {
+        const knownDs = this.ensureDs();
+        const sub = subtractDeleteRanges(effectiveDecoded.ds, knownDs);
+        if (sub.hasHistorical) {
+          if (
+            effectiveDecoded.structs.length === 0 &&
+            sub.remainingCount === 0
+          ) {
+            if (att.updateAcks && acknowledge) ws.send('{"type":"update_ack"}');
+            return;
+          }
+          if (effectiveDecoded.structs.length === 0) {
+            effectiveUpdate = encodeDeleteOnlyUpdate(sub.remaining);
+          } else {
+            const filtered = this.stripHistoricalDeletes(effectiveUpdate);
+            if (!filtered) {
+              if (att.updateAcks && acknowledge)
+                ws.send('{"type":"update_ack"}');
+              return;
+            }
+            effectiveUpdate = filtered;
+          }
+          try {
+            effectiveDecoded = Y.decodeUpdate(effectiveUpdate);
+          } catch {
+            throw new BadFrame("undecodable update", "undecodable_update");
+          }
+          ({ fresh } = this.checkClients(
+            ws,
+            att,
+            effectiveUpdate,
+            effectiveDecoded.structs,
+            { allowAlreadyHeldForeign: false, checkMaxStructLength: false },
+          ));
+        }
+      }
+    }
+    // Apply the storage cap to the effective post-trim delta so duplicate
+    // cached replays near the cap never falsely trip doc_too_large.
+    if (this.storedBytes() + effectiveUpdate.byteLength > DOC_MAX_BYTES) {
       // Rows and the buffer overcount what a compacted doc holds. Never
       // compact on a socket message (a cold load costs CPU): refuse, and
       // let the alarm squeeze now so a retry sees the real size.
@@ -1530,24 +2101,36 @@ export class DocRoom extends DurableObject<Env> {
       ws.send(DOC_TOO_LARGE_FRAME);
       return;
     }
-    const fresh = this.checkClients(ws, att, update, structs);
+    for (const st of effectiveDecoded.structs) {
+      if (st.length > MAX_STRUCT_LENGTH) {
+        throw new BadFrame("struct length", "struct_length");
+      }
+    }
+    if (effectiveRole !== "suggest" && this.hasFutureDelete(effectiveDecoded)) {
+      throw new BadFrame("pending delete", "pending_delete");
+    }
+    const structs = effectiveDecoded.structs;
     // Server-side Commenter ACL enforcement (#4142): a "suggest" socket may
     // ONLY add/edit/withdraw its own suggestionInsert / suggestionDelete marks
     // and may never mutate committed prose, formatting, block structure, other
     // roots, or another author's marks. Pure editor updates stay zero-doc-load.
-    const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
     const extractedSuggestionAuthors = extractUpdateSuggestionAuthors(structs);
     let updateSuggestionAuthors: [string, string][] =
       extractedSuggestionAuthors.pairs;
     if (effectiveRole === "suggest") {
-      const check = this.validateSuggestUpdate(att, update, decoded);
+      const check = this.validateSuggestUpdate(
+        att,
+        effectiveUpdate,
+        effectiveDecoded,
+      );
       if (!check.ok) {
-        try {
-          ws.send(FORBIDDEN_EDIT_FRAME);
-          ws.close(1007, "forbidden_edit");
-        } catch {
-          // closing
-        }
+        this.closeForbiddenEdit(
+          ws,
+          att,
+          effectiveRole,
+          check.reason,
+          effectiveUpdate.byteLength,
+        );
         return;
       }
       updateSuggestionAuthors = [
@@ -1569,7 +2152,7 @@ export class DocRoom extends DurableObject<Env> {
       if (extractedSuggestionAuthors.needsDocScan) {
         const tmp = this.loadDoc();
         try {
-          Y.applyUpdate(tmp, update);
+          Y.applyUpdate(tmp, effectiveUpdate);
           updateSuggestionAuthors = [
             ...extractedSuggestionAuthors.pairs,
             ...extractDocSuggestionAuthors(tmp),
@@ -1586,21 +2169,7 @@ export class DocRoom extends DurableObject<Env> {
     // claim the clocks in between, or the real author's missing edits would
     // never be requested. Compaction recomputes the vector from the doc.
     // Unknown struct kinds do not advance (the safe direction).
-    const cursor = new Map<number, number>();
-    const stopped = new Set<number>();
-    for (const st of structs) {
-      const c = st.id.client;
-      if (stopped.has(c)) continue;
-      const at = cursor.get(c) ?? this.sv.get(c) ?? 0;
-      const end = st.id.clock + st.length;
-      if (end <= at) continue; // already held
-      const known = st instanceof Y.Item || st instanceof Y.GC;
-      if (!known || st.id.clock > at) {
-        stopped.add(c);
-        continue;
-      }
-      cursor.set(c, end);
-    }
+    const cursor = this.contiguousPrefixEnd(structs);
     // Stored before it is broadcast, in the same step as the ownership of the
     // clientIDs it claims: a restart must never lose structs that a peer holds
     // and an owner is recorded for (that peer's resync would be refused
@@ -1614,8 +2183,27 @@ export class DocRoom extends DurableObject<Env> {
     const svBefore = new Map<number, number | undefined>();
     for (const c of cursor.keys()) svBefore.set(c, this.sv.get(c));
     for (const [c, to] of cursor) this.sv.set(c, to);
-    this.buffer.push(update);
-    this.bufferBytes += update.byteLength;
+    const dsBefore = new Map<number, [number, number][] | undefined>();
+    if (this.ds !== null) {
+      const saveDs = (c: number) => {
+        if (!dsBefore.has(c)) {
+          const prev = this.ds?.get(c);
+          dsBefore.set(c, prev ? prev.map(([s, e]) => [s, e]) : undefined);
+        }
+      };
+      if (effectiveDecoded.ds.clients.size > 0) {
+        for (const c of effectiveDecoded.ds.clients.keys()) saveDs(c);
+        mergeDecodedDs(this.ds, effectiveDecoded.ds);
+      }
+      for (const st of structs) {
+        if (st instanceof Y.GC) {
+          saveDs(st.id.client);
+          mergeDeleteRange(this.ds, st.id.client, st.id.clock, st.length);
+        }
+      }
+    }
+    this.buffer.push(effectiveUpdate);
+    this.bufferBytes += effectiveUpdate.byteLength;
     let claimedSuggestionIds: string[] = [];
     try {
       this.ctx.storage.transactionSync(() => {
@@ -1626,20 +2214,36 @@ export class DocRoom extends DurableObject<Env> {
         this.writeBuffer();
       });
     } catch (e) {
-      // Not stored, so not accepted: undo what memory took, tell nobody. The
-      // socket fails and the client's reconnect resyncs the update.
+      // Not stored, so not accepted: undo what memory took, tell nobody. Close
+      // with 1011 (not 1007 bad frame) so the client reconnects and resyncs.
       for (const [c, was] of svBefore)
         if (was === undefined) this.sv.delete(c);
         else this.sv.set(c, was);
+      if (this.ds !== null) {
+        for (const [c, was] of dsBefore)
+          if (was === undefined) this.ds.delete(c);
+          else this.ds.set(c, was);
+      }
       for (const c of fresh) this.owners().delete(c);
       for (const sid of claimedSuggestionIds)
         this.suggestionAuthorMap?.delete(sid);
-      const i = this.buffer.lastIndexOf(update);
+      const i = this.buffer.lastIndexOf(effectiveUpdate);
       if (i >= 0) {
         this.buffer.splice(i, 1);
-        this.bufferBytes -= update.byteLength;
+        this.bufferBytes -= effectiveUpdate.byteLength;
       }
-      throw e;
+      logError("doc_room_storage_write_failed", undefined, {
+        errorCategory: classifyRoomError(e, "storage_error"),
+        role: effectiveRole,
+        bytes: effectiveUpdate.byteLength,
+        artifactId: this.safeArtifactId(),
+      });
+      try {
+        ws.close(1011, "storage_error");
+      } catch {
+        // closing
+      }
+      return;
     }
     if (this.rowCount > COMPACT_ROWS || this.rowBytes > COMPACT_ROW_BYTES)
       this.compactPending = true;
@@ -1649,7 +2253,7 @@ export class DocRoom extends DurableObject<Env> {
     const out = encoding.createEncoder();
     encoding.writeVarUint(out, MSG_SYNC);
     encoding.writeVarUint(out, SYNC_UPDATE);
-    encoding.writeVarUint8Array(out, update);
+    encoding.writeVarUint8Array(out, effectiveUpdate);
     this.broadcast(encoding.toUint8Array(out), ws);
   }
 
@@ -2163,6 +2767,12 @@ export class DocRoom extends DurableObject<Env> {
       "INSERT OR REPLACE INTO meta (k, v) VALUES ('sv', ?)",
       Y.encodeStateVector(this.sv),
     );
+    if (this.ds !== null) {
+      this.sql.exec(
+        "INSERT OR REPLACE INTO meta (k, v) VALUES ('ds', ?)",
+        encodeDeleteRanges(this.ds),
+      );
+    }
   }
 
   /**
@@ -2200,6 +2810,7 @@ export class DocRoom extends DurableObject<Env> {
       const state = Y.encodeStateAsUpdate(doc);
       const sv = Y.encodeStateVector(doc);
       this.sv = Y.decodeStateVector(sv);
+      this.ds = extractDocDeleteRanges(doc);
       let seededMap: Map<string, string> | null = null;
       this.ctx.storage.transactionSync(() => {
         if (legacyPairs !== null) {
@@ -2692,12 +3303,12 @@ export class DocRoom extends DurableObject<Env> {
   private async suggestImagesOk(
     update: Uint8Array,
     flagUser: FlagUser,
-  ): Promise<boolean> {
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
     let decoded: ReturnType<typeof Y.decodeUpdate>;
     try {
       decoded = Y.decodeUpdate(update);
     } catch {
-      return true; // acceptUpdate refuses it as a bad frame
+      return { ok: true }; // acceptUpdate refuses it as a bad frame
     }
     const touches = decoded.structs.some(
       (st) =>
@@ -2711,7 +3322,7 @@ export class DocRoom extends DurableObject<Env> {
             (st.content instanceof Y.ContentAny ||
               st.content instanceof Y.ContentJSON))),
     );
-    if (!touches) return true;
+    if (!touches) return { ok: true };
     let fresh: string[];
     try {
       const doc = this.loadDoc();
@@ -2725,19 +3336,21 @@ export class DocRoom extends DurableObject<Env> {
         doc.destroy();
       }
     } catch {
-      return false;
+      return { ok: false, reason: "unreadable_image_update" };
     }
-    if (fresh.length === 0) return true;
+    if (fresh.length === 0) return { ok: true };
     const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
       allowStale: false,
     });
-    if (!flags[DOCS_IMAGES_FLAG]) return false;
+    if (!flags[DOCS_IMAGES_FLAG]) {
+      return { ok: false, reason: "images_flag_disabled" };
+    }
     for (const imageId of fresh) {
       if (!(await docImageExists(this.env, this.artifactId(), imageId))) {
-        return false;
+        return { ok: false, reason: "unknown_image_id" };
       }
     }
-    return true;
+    return { ok: true };
   }
 
   /** The last editor socket closed with unsaved edits: save now. */
@@ -3031,6 +3644,7 @@ export class DocRoom extends DurableObject<Env> {
         }
         this.claimSuggestionAuthors(extractDocSuggestionAuthors(doc));
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+        this.ds = extractDocDeleteRanges(doc);
         this.buffer.push(update);
         this.bufferBytes += update.byteLength;
         const out = encoding.createEncoder();
@@ -3383,6 +3997,7 @@ export class DocRoom extends DurableObject<Env> {
           );
         }
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+        this.ds = extractDocDeleteRanges(doc);
         applied = r.applied;
         changes = r.changes;
         if (flags["docs.enabled"] && by.kind === "agent" && r.changedRange) {
@@ -3545,6 +4160,7 @@ export class DocRoom extends DurableObject<Env> {
         }
         update = Y.encodeStateAsUpdate(doc, before);
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+        this.ds = extractDocDeleteRanges(doc);
       } finally {
         doc.destroy();
       }
@@ -3649,6 +4265,7 @@ export class DocRoom extends DurableObject<Env> {
           this.seedSuggestionAuthorsFromPairs(extractDocSuggestionAuthors(doc));
           const update = Y.encodeStateAsUpdate(doc);
           this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+          this.ds = extractDocDeleteRanges(doc);
           this.buffer.push(update);
           this.bufferBytes += update.byteLength;
           const out = encoding.createEncoder();
