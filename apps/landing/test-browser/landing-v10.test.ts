@@ -946,3 +946,178 @@ it("keeps Linux and iPhone browser-first even when desktop-first is enabled (#58
     await page.close();
   }
 });
+
+it.each(["split", "legacy"] as const)(
+  "swaps Hero [data-browser] from btn-white to btn-glass without white-on-white transition flash on delayed %s detection (#6098)",
+  async (mode) => {
+    const page = await browser.newPage({
+      userAgent: "Windows NT 10.0; Win64; x64",
+    });
+    await page.addInitScript(() => {
+      let resolveEntropy:
+        | ((value: { architecture: string; bitness: string }) => void)
+        | undefined;
+      const entropy = new Promise<{ architecture: string; bitness: string }>(
+        (resolve) => {
+          resolveEntropy = resolve;
+        },
+      );
+      (
+        window as unknown as { __resolveEntropy?: () => void }
+      ).__resolveEntropy = () => {
+        resolveEntropy?.({ architecture: "x86", bitness: "64" });
+      };
+      Object.defineProperty(navigator, "userAgentData", {
+        value: {
+          platform: "Windows",
+          getHighEntropyValues: () => entropy,
+        },
+      });
+    });
+    const installers = {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+      "win-x64": "/setup.exe",
+    };
+    if (mode === "legacy") {
+      await mockDesktopFirst(page, {
+        installers,
+        preview: ["mac-arm64", "mac-x64", "win-x64"],
+      });
+    } else {
+      await mockInstallers(page, installers);
+    }
+
+    await page.goto(base.href);
+    await page.evaluate(() => document.fonts.ready);
+
+    // Ensure initial btn-white paint has settled before architecture detection resolves.
+    const initial = await page.evaluate(
+      () =>
+        new Promise<{ cls: string; bg: string; color: string }>((resolve) => {
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const el = document.querySelector<HTMLElement>(
+                ".hero [data-browser]",
+              );
+              if (!el) throw new Error("missing [data-browser]");
+              const style = getComputedStyle(el);
+              resolve({
+                cls: el.className,
+                bg: style.backgroundColor,
+                color: style.color,
+              });
+            }),
+          );
+        }),
+    );
+    expect(initial).toEqual({
+      cls: "btn btn-white",
+      bg: "rgb(255, 255, 255)",
+      color: "rgb(21, 24, 28)",
+    });
+
+    // Observe transitionrun and computed colors across the delayed swap.
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>(".hero [data-browser]");
+      if (!el) throw new Error("missing [data-browser]");
+      const log = {
+        swapTransitions: [] as string[],
+        hoverTransitions: [] as string[],
+        phase: "swap" as "swap" | "hover",
+        samples: [] as Array<{ bg: string; color: string }>,
+      };
+      (window as unknown as { __swapLog?: typeof log }).__swapLog = log;
+      el.addEventListener("transitionrun", (event) => {
+        if (log.phase === "swap") log.swapTransitions.push(event.propertyName);
+        else log.hoverTransitions.push(event.propertyName);
+      });
+      const observer = new MutationObserver(() => {
+        const s = getComputedStyle(el);
+        log.samples.push({ bg: s.backgroundColor, color: s.color });
+      });
+      observer.observe(el, { attributes: true, attributeFilter: ["class"] });
+    });
+
+    await page.evaluate(() => {
+      (
+        window as unknown as { __resolveEntropy?: () => void }
+      ).__resolveEntropy?.();
+    });
+
+    const browserCta = page.locator(".hero [data-browser]");
+    await expect
+      .poll(() => browserCta.getAttribute("class"))
+      .toBe("btn btn-glass");
+
+    // Sample computed style across two frames after activation.
+    const afterSwap = await page.evaluate(
+      () =>
+        new Promise<{
+          swapTransitions: string[];
+          samples: Array<{ bg: string; color: string }>;
+          frameBg: string;
+          frameColor: string;
+          transitionProperty: string;
+          transitionDuration: string;
+        }>((resolve) => {
+          const el = document.querySelector<HTMLElement>(
+            ".hero [data-browser]",
+          );
+          if (!el) throw new Error("missing [data-browser]");
+          const log = (
+            window as unknown as {
+              __swapLog: {
+                swapTransitions: string[];
+                samples: Array<{ bg: string; color: string }>;
+              };
+            }
+          ).__swapLog;
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const s = getComputedStyle(el);
+              resolve({
+                swapTransitions: [...log.swapTransitions],
+                samples: [...log.samples],
+                frameBg: s.backgroundColor,
+                frameColor: s.color,
+                transitionProperty: s.transitionProperty,
+                transitionDuration: s.transitionDuration,
+              });
+            }),
+          );
+        }),
+    );
+
+    expect(afterSwap.swapTransitions).toEqual([]);
+    expect(afterSwap.frameBg).toBe("rgba(255, 255, 255, 0.16)");
+    expect(afterSwap.frameColor).toBe("rgb(255, 255, 255)");
+    for (const sample of afterSwap.samples) {
+      expect(sample.bg).toBe("rgba(255, 255, 255, 0.16)");
+      expect(sample.color).toBe("rgb(255, 255, 255)");
+    }
+    expect(afterSwap.transitionProperty).toContain("background-color");
+    expect(afterSwap.transitionDuration).toContain("0.15s");
+
+    // Hover transition must still be intact after the initial swap.
+    await page.evaluate(() => {
+      (window as unknown as { __swapLog: { phase: string } }).__swapLog.phase =
+        "hover";
+    });
+    await browserCta.hover();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __swapLog: { hoverTransitions: string[] };
+              }
+            ).__swapLog.hoverTransitions,
+        ),
+      )
+      .toContain("background-color");
+
+    await page.close();
+  },
+);

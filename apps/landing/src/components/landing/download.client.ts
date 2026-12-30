@@ -16,6 +16,26 @@ function isMobileBrowser() {
   );
 }
 
+/**
+ * Swaps a button's white/glass variant without animating background-color.
+ * `.btn` transitions `background-color` over 150ms while `color` flips
+ * immediately, which otherwise flashes white text on an opaque white fill
+ * when desktop download detection activates after initial paint.
+ */
+function swapButtonVariant(
+  el: HTMLElement | null,
+  from: "btn-white" | "btn-glass",
+  to: "btn-white" | "btn-glass",
+) {
+  if (!el?.classList.contains(from)) return;
+  const previous = el.style.transition;
+  el.style.transition = "none";
+  el.classList.replace(from, to);
+  void getComputedStyle(el).backgroundColor;
+  if (previous) el.style.transition = previous;
+  else el.style.removeProperty("transition");
+}
+
 function prepareChooser(installers: LandingDownloads, preview: string[]) {
   const dialog = document.querySelector<HTMLDialogElement>("#dl-dialog");
   const list = dialog?.querySelector(".os-list");
@@ -101,12 +121,12 @@ async function offerLegacyDownload(
       });
     }
     text.textContent = label;
-    link.classList.replace("btn-glass", "btn-white");
+    swapButtonVariant(link, "btn-glass", "btn-white");
     link.parentElement?.prepend(link);
     link.hidden = false;
   }
-  browser?.classList.replace("btn-white", "btn-glass");
-  closerBrowser?.classList.replace("btn-white", "btn-glass");
+  swapButtonVariant(browser, "btn-white", "btn-glass");
+  swapButtonVariant(closerBrowser, "btn-white", "btn-glass");
   if (desktopFirst) {
     if (browser) {
       browser.hidden = false;
@@ -268,8 +288,8 @@ async function offerHomeDownload(
   split.hidden = false;
   if (closeLink) closeLink.hidden = false;
   for (const link of phoneLinks) link.hidden = true;
-  browser?.classList.replace("btn-white", "btn-glass");
-  closerBrowser?.classList.replace("btn-white", "btn-glass");
+  swapButtonVariant(browser, "btn-white", "btn-glass");
+  swapButtonVariant(closerBrowser, "btn-white", "btn-glass");
 
   pickBtn.addEventListener("click", () => {
     if (menu.hidden) openMenu();
