@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400" role="img" aria-label="Open Artifacts macOS installer background">
+  <title>Open Artifacts Installer</title>
+  <defs>
+    <linearGradient id="hzBase" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f7f9ff"/>
+      <stop offset="48%" stop-color="#eff3ff"/>
+      <stop offset="76%" stop-color="#dde6ff"/>
+      <stop offset="100%" stop-color="#c3d4ff"/>
+    </linearGradient>
+    <radialGradient id="hzTopGlow" cx="18%" cy="4%" r="58%">
+      <stop offset="0%" stop-color="#82bedf" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#5e83f6" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#5e83f6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hzArcBack" x1="0" y1="0" x2="1" y2="0.35">
+      <stop offset="0%" stop-color="#c9d8ff" stop-opacity="0.92"/>
+      <stop offset="48%" stop-color="#8ba8ff" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#5e83f6" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="hzArcMid" x1="0" y1="0.15" x2="1" y2="0.2">
+      <stop offset="0%" stop-color="#5e83f6"/>
+      <stop offset="44%" stop-color="#385cff"/>
+      <stop offset="100%" stop-color="#2350d0"/>
+    </linearGradient>
+    <linearGradient id="hzArcDeep" x1="0" y1="0" x2="1" y2="0.2">
+      <stop offset="0%" stop-color="#1834d7"/>
+      <stop offset="52%" stop-color="#2350d0"/>
+      <stop offset="100%" stop-color="#1024cf"/>
+    </linearGradient>
+    <radialGradient id="hzCoralBloom" cx="95%" cy="102%" r="48%">
+      <stop offset="0%" stop-color="#ff6237" stop-opacity="0.58"/>
+      <stop offset="36%" stop-color="#ff927a" stop-opacity="0.38"/>
+      <stop offset="62%" stop-color="#ffaac8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#ffaac8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hzLeftDepth" cx="8%" cy="100%" r="48%">
+      <stop offset="0%" stop-color="#040b6d" stop-opacity="0.62"/>
+      <stop offset="55%" stop-color="#1834d7" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#1834d7" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="hzGrid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#2350d0" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <clipPath id="hzBandClip">
+      <path d="M 0,308 C 122,286 248,332 396,314 C 488,302 552,294 600,304 L 600,400 L 0,400 Z"/>
+    </clipPath>
+    <clipPath id="hzMidClip">
+      <path d="M 0,334 C 138,308 264,352 422,326 C 504,312 560,310 600,318 L 600,400 L 0,400 Z"/>
+    </clipPath>
+  </defs>
+
+  <rect width="600" height="400" fill="url(#hzBase)"/>
+  <rect width="600" height="400" fill="url(#hzTopGlow)"/>
+  <rect width="600" height="318" fill="url(#hzGrid)"/>
+
+  <line x1="24" y1="24" x2="36" y2="24" stroke="#2350d0" stroke-opacity="0.18" stroke-width="1"/>
+  <line x1="24" y1="24" x2="24" y2="36" stroke="#2350d0" stroke-opacity="0.18" stroke-width="1"/>
+  <line x1="564" y1="24" x2="576" y2="24" stroke="#2350d0" stroke-opacity="0.18" stroke-width="1"/>
+  <line x1="576" y1="24" x2="576" y2="36" stroke="#2350d0" stroke-opacity="0.18" stroke-width="1"/>
+
+  <path d="M 0,294 C 148,272 288,324 446,300 C 516,289 566,288 600,296 L 600,400 L 0,400 Z" fill="url(#hzArcBack)" opacity="0.58"/>
+
+  <path d="M 0,308 C 122,286 248,332 396,314 C 488,302 552,294 600,304 L 600,400 L 0,400 Z" fill="url(#hzArcMid)"/>
+
+  <g clip-path="url(#hzBandClip)" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1">
+    <ellipse cx="40" cy="455" rx="260" ry="120"/>
+    <ellipse cx="40" cy="455" rx="290" ry="132"/>
+    <ellipse cx="40" cy="455" rx="320" ry="144"/>
+    <ellipse cx="40" cy="455" rx="350" ry="156"/>
+    <ellipse cx="40" cy="455" rx="380" ry="168"/>
+    <ellipse cx="40" cy="455" rx="410" ry="180"/>
+    <ellipse cx="40" cy="455" rx="440" ry="192"/>
+    <ellipse cx="40" cy="455" rx="470" ry="204"/>
+    <ellipse cx="40" cy="455" rx="500" ry="216"/>
+    <ellipse cx="40" cy="455" rx="530" ry="228"/>
+    <ellipse cx="40" cy="455" rx="560" ry="240"/>
+  </g>
+
+  <path d="M 0,334 C 138,308 264,352 422,326 C 504,312 560,310 600,318 L 600,400 L 0,400 Z" fill="url(#hzArcDeep)"/>
+
+  <g clip-path="url(#hzMidClip)">
+    <polygon points="0,330 220,400 0,400" fill="url(#hzLeftDepth)"/>
+    <rect width="600" height="400" fill="url(#hzCoralBloom)"/>
+    <path d="M 0,334 C 138,308 264,352 422,326 C 504,312 560,310 600,318" fill="none" stroke="#dce6ff" stroke-opacity="0.34" stroke-width="1"/>
+  </g>
+
+  <g>
+    <line x1="262" y1="190" x2="336" y2="190" stroke="#2350d0" stroke-width="2.2" stroke-linecap="round"/>
+    <polyline points="326,181 337,190 326,199" fill="none" stroke="#2350d0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <text x="26" y="376" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="10.5" font-weight="500" letter-spacing="0.01em" fill="#dce6ff" fill-opacity="0.88">Drag Open Artifacts to Applications</text>
+</svg>

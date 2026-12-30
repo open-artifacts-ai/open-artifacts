@@ -13,7 +13,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
@@ -21,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasPreloads, stagePreloads } from "./desktop-preloads.mjs";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
 import { ensureElectronBinary } from "./ensure-electron.mjs";
+import { assertMacDmgLayout, createBrandedMacDmg } from "./macos-dmg.mjs";
 import { stageBusRuntime } from "./stage-bus.mjs";
 import { writeUpdateConfig } from "./update-config.mjs";
 
@@ -190,6 +190,11 @@ export function assertMacDmg(dmgPath, arch, mountRoot, expectedIcon) {
     const icon = assertMacAppIcon(app);
     if (sha256File(icon) !== sha256File(expectedIcon))
       throw new Error("DMG app icon differs from the signed app");
+    assertMacDmgLayout(mountPoint, {
+      expectedVolumeIconPath: expectedIcon,
+      volumeName: MAC_APP_NAME,
+      checkFinderInfo: process.platform === "darwin",
+    });
     return assertMacAppArch(app, arch);
   } finally {
     try {
@@ -737,37 +742,19 @@ export async function packageMacApp(opts = {}) {
     { stdio: "inherit" },
   );
 
-  // Create compressed .dmg with /Applications symlink.
+  // Create compressed branded .dmg with Retina background, custom volume icon,
+  // deterministic Finder .DS_Store layout, and /Applications symlink (#6099).
   const dmgName = `Open-Artifacts-${version}-mac-${arch}.dmg`;
   const dmgPath = join(releaseDir, dmgName);
-  const dmgStageDir = join(releaseDir, ".dmg-stage");
-  rmSync(dmgStageDir, { recursive: true, force: true });
-  mkdirSync(dmgStageDir, { recursive: true });
-  try {
-    execFileSync(
-      "/usr/bin/ditto",
-      [appBundlePath, join(dmgStageDir, `${MAC_APP_NAME}.app`)],
-      { stdio: "inherit" },
-    );
-    symlinkSync("/Applications", join(dmgStageDir, "Applications"));
-    execFileSync(
-      "/usr/bin/hdiutil",
-      [
-        "create",
-        "-volname",
-        MAC_APP_NAME,
-        "-srcfolder",
-        dmgStageDir,
-        "-ov",
-        "-format",
-        "UDZO",
-        dmgPath,
-      ],
-      { stdio: "inherit" },
-    );
-  } finally {
-    rmSync(dmgStageDir, { recursive: true, force: true });
-  }
+  const volumeIconIcnsPath = assertMacAppIcon(appBundlePath, desktopRoot);
+  createBrandedMacDmg({
+    appBundlePath,
+    dmgPath,
+    volumeIconIcnsPath,
+    workDir: releaseDir,
+    desktopRoot,
+    volumeName: MAC_APP_NAME,
+  });
 
   if (signing) {
     execFileSync(

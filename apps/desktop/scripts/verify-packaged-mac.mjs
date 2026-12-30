@@ -76,7 +76,7 @@ try {
   rmSync(tmpMountRoot, { recursive: true, force: true });
 }
 console.log(
-  `[verify-packaged-mac] arch: ${arch} (lipo -archs: ${lipoArch}) in the app and in ${dmgs[0]}`,
+  `[verify-packaged-mac] arch: ${arch} (lipo -archs: ${lipoArch}) + branded DMG layout verified in ${dmgs[0]}`,
 );
 
 // 1. Verify bundled oa-bus.mjs executes under ELECTRON_RUN_AS_NODE=1 with empty PATH,
