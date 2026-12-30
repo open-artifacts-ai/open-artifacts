@@ -2043,4 +2043,180 @@ describe("Assistant personalization backend (#6108 Slice 1)", () => {
     });
     expect(r3After?.author.avatar).toBeUndefined();
   });
+
+  it("R3-1: large workspace (101 owners) makes bounded forward progress across calls, converges to 200 for unused handle, and rejects a role in the last batch", async () => {
+    const leo = await makeMember("r3-101-leo", "owner", "Leo");
+    const eOn = makeEnv(FLAGS_ON, fakeAi().AI);
+    const now = Date.now();
+
+    // Seed caller + 100 other distinct machine owners = 101 connected owners total.
+    await stmt(
+      eOn.DB,
+      `insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at)
+       values (?1, ?2, 'mac', ?3, ?4, ?4)`,
+    )
+      .bind(newId(), leo.userId, `tok-leo-${newId()}`, now)
+      .run();
+
+    const otherOwnerIds: string[] = [];
+    for (let i = 0; i < 100; i++) {
+      const uid = newId();
+      otherOwnerIds.push(uid);
+      await stmt(
+        eOn.DB,
+        `insert into users (id, email, name, role, created_at)
+         values (?1, ?2, ?3, 'member', ?4)`,
+      )
+        .bind(uid, `bus101-${i}-${uid.slice(0, 4)}@x.com`, `Owner${i}`, now)
+        .run();
+      await stmt(
+        eOn.DB,
+        `insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at)
+         values (?1, ?2, 'mac', ?3, ?4, ?4)`,
+      )
+        .bind(newId(), uid, `tok-${uid}`, now)
+        .run();
+    }
+
+    // Pick the lexicographically LAST user_id so it is guaranteed to sit in batch 2
+    // (`order by coalesce(s.synced_at, 0) asc, m.user_id asc`)!
+    const allOwnerIds = [leo.userId, ...otherOwnerIds].sort();
+    const lastBatchOwnerId = allOwnerIds[allOwnerIds.length - 1] as string;
+    const lastBatchRole = `Vanguard_${newId().slice(0, 4)}`;
+    const freeHandle = `Zephyr_${newId().slice(0, 4)}`;
+
+    const seenHubs: string[] = [];
+    const env101: Env = {
+      ...eOn,
+      BUS_HUB: {
+        idFromName: (name: string) => name,
+        get: (hubId: unknown) => ({
+          async snapshot() {
+            const idStr = String(hubId);
+            seenHubs.push(idStr);
+            if (idStr.includes(lastBatchOwnerId)) {
+              return {
+                connected: ["m-last"],
+                agents: [],
+                roles: [
+                  {
+                    id: "role-last-batch",
+                    name: lastBatchRole,
+                    namespace: "oa",
+                    autoName: false,
+                  },
+                ],
+              };
+            }
+            return { connected: ["m"], agents: [], roles: [] };
+          },
+        }),
+      } as unknown as Env["BUS_HUB"],
+    };
+
+    try {
+      // Call 1 (PATCH claiming the role in batch 2): MUST sync batch 1 (100 owners) and fail closed (503),
+      // NEVER returning 200 before batch 2 is synced and NEVER making 0 snapshot calls!
+      const p1 = await api(
+        app as never,
+        R.assistantIdentity,
+        leo.cookie,
+        { method: "PATCH", body: { handle: lastBatchRole } },
+        env101,
+      );
+      expect(p1.status).toBe(503);
+      expect(seenHubs.length).toBe(100);
+
+      // Call 2 (PATCH claiming the role in batch 2): syncs the remaining owner (#101), discovers the role,
+      // and rejects with 409 conflict!
+      const p2 = await api(
+        app as never,
+        R.assistantIdentity,
+        leo.cookie,
+        { method: "PATCH", body: { handle: lastBatchRole } },
+        env101,
+      );
+      expect(p2.status).toBe(409);
+      expect(seenHubs.length).toBe(101);
+
+      // GET /handle for the last-batch role now returns unavailable cleanly from D1 with 0 extra hub calls.
+      const gRole = await api(
+        app as never,
+        `${R.assistantIdentityHandle}?handle=${lastBatchRole.toLowerCase()}`,
+        leo.cookie,
+        {},
+        env101,
+      );
+      expect(gRole.status).toBe(200);
+      expect((await gRole.json()) as AssistantHandleCheck).toMatchObject({
+        available: false,
+        reason: "reserved_role",
+      });
+      expect(seenHubs.length).toBe(101);
+
+      // Now that all 101 owners have converged, PATCH for an unused handle succeeds with 200!
+      const pFree = await api(
+        app as never,
+        R.assistantIdentity,
+        leo.cookie,
+        { method: "PATCH", body: { handle: freeHandle } },
+        env101,
+      );
+      expect(pFree.status).toBe(200);
+      expect(((await pFree.json()) as AssistantIdentity).handle).toBe(
+        freeHandle,
+      );
+      expect(seenHubs.length).toBe(101);
+
+      // Also verify direct 2-call convergence from cold state for an unused handle:
+      // Call 1 returns 503 after syncing 100 owners; Call 2 syncs owner #101 and returns 200!
+      for (const uid of allOwnerIds) {
+        await stmt(
+          eOn.DB,
+          "delete from workspace_bus_role_sync where user_id = ?1",
+        )
+          .bind(uid)
+          .run();
+      }
+      seenHubs.length = 0;
+      const freeHandle2 = `Solstice_${newId().slice(0, 4)}`;
+      const cold1 = await api(
+        app as never,
+        R.assistantIdentity,
+        leo.cookie,
+        { method: "PATCH", body: { handle: freeHandle2 } },
+        env101,
+      );
+      expect(cold1.status).toBe(503);
+      expect(seenHubs.length).toBe(100);
+
+      const cold2 = await api(
+        app as never,
+        R.assistantIdentity,
+        leo.cookie,
+        { method: "PATCH", body: { handle: freeHandle2 } },
+        env101,
+      );
+      expect(cold2.status).toBe(200);
+      expect(((await cold2.json()) as AssistantIdentity).handle).toBe(
+        freeHandle2,
+      );
+      expect(seenHubs.length).toBe(101);
+    } finally {
+      for (const uid of allOwnerIds) {
+        await stmt(eOn.DB, "delete from bus_machines where user_id = ?1")
+          .bind(uid)
+          .run();
+        await stmt(
+          eOn.DB,
+          "delete from workspace_bus_role_sync where user_id = ?1",
+        )
+          .bind(uid)
+          .run();
+        await stmt(eOn.DB, "delete from workspace_bus_roles where user_id = ?1")
+          .bind(uid)
+          .run();
+      }
+    }
+  });
 });

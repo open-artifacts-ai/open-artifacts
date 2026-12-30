@@ -38,11 +38,11 @@ const MAX_AVATAR_SIDE = 16_384;
 const MAX_AVATAR_PIXELS = 50_000_000;
 /** Max custom avatar uploads per member per day. */
 const AVATAR_UPLOADS_PER_DAY = 30;
-/** TTL for cached per-owner bus role snapshots on non-authoritative availability checks. */
-const BUS_ROLE_SYNC_TTL_MS = 30_000;
+/** TTL for cached per-owner bus role snapshots (kept fresh on role mutations in services/bus.ts). */
+const BUS_ROLE_SYNC_TTL_MS = 10 * 60_000;
 /** Bounded parallel DO reads per batch when syncing workspace bus roles. */
 const BUS_ROLE_SYNC_CONCURRENCY = 10;
-/** Max live hub RPCs allowed in a single request before failing closed instead of truncating. */
+/** Max live hub RPCs performed in a single request; larger workspaces converge across calls. */
 const BUS_ROLE_MAX_HUB_SYNC_PER_REQ = 100;
 
 const ALLOWED_AVATAR_MIMES = new Set<string>(ASSISTANT_AVATAR_TYPES);
@@ -240,10 +240,13 @@ function busRolesUnavailable(): ApiError {
  * - Backed by D1 `workspace_bus_roles` + `workspace_bus_role_sync` (updated on
  *   role mutations in `services/bus.ts`), eliminating per-keystroke fanout on
  *   repeated `GET /handle` checks while never silently truncating at 50 owners.
- * - On `authoritative: true` (`PATCH`), verifies connected hubs directly (up to
- *   the per-request bound; fails closed if more stale hubs remain than can be
- *   verified) so any throwing/unreachable hub refuses the save instead of
- *   returning 200 or `available: true`.
+ * - Syncs at most `BUS_ROLE_MAX_HUB_SYNC_PER_REQ` owners per request and
+ *   persists each synced owner's roles & timestamp into D1 before returning, so
+ *   large (>100-owner) workspaces make guaranteed forward progress and converge
+ *   in `ceil(N / batch)` calls instead of stalling permanently.
+ * - Fails closed (`503 storage_unavailable`) if any hub throws/returns
+ *   `read: false` OR if any stale owners remain un-synced after this request's
+ *   bounded batch (unless a colliding role was already found).
  */
 async function matchesActiveBusRole(
   env: Env,
@@ -276,7 +279,7 @@ async function matchesActiveBusRole(
          ) m
          join users u on u.id = m.user_id and u.erased_at is null
          left join workspace_bus_role_sync s on s.user_id = m.user_id
-        order by coalesce(s.synced_at, 0) asc`,
+        order by coalesce(s.synced_at, 0) asc, m.user_id asc`,
     ).all<{ user_id: string; synced_at: number | null }>();
     owners = res.results;
   } catch (err) {
@@ -290,19 +293,19 @@ async function matchesActiveBusRole(
   );
   // On PATCH (authoritative): live-verify every connected owner when within the
   // per-request RPC bound so newly created roles or failing hubs are caught
-  // immediately; for huge workspaces, verify all stale owners and fail closed if
-  // even stale owners exceed the bound (never silently truncate).
+  // immediately; for large (>100-owner) workspaces, incrementally sync stale
+  // owners in bounded per-request batches (persisting progress) and fail closed
+  // until all owners are synced.
   const toSync =
     opts.authoritative && owners.length <= BUS_ROLE_MAX_HUB_SYNC_PER_REQ
       ? owners
       : stale;
-  if (toSync.length > BUS_ROLE_MAX_HUB_SYNC_PER_REQ) {
-    throw busRolesUnavailable();
-  }
+  const batchToSync = toSync.slice(0, BUS_ROLE_MAX_HUB_SYNC_PER_REQ);
+  const remainingStale = toSync.length - batchToSync.length;
 
   let matched = false;
-  for (let i = 0; i < toSync.length; i += BUS_ROLE_SYNC_CONCURRENCY) {
-    const batch = toSync.slice(i, i + BUS_ROLE_SYNC_CONCURRENCY);
+  for (let i = 0; i < batchToSync.length; i += BUS_ROLE_SYNC_CONCURRENCY) {
+    const batch = batchToSync.slice(i, i + BUS_ROLE_SYNC_CONCURRENCY);
     const settled = await Promise.allSettled(
       batch.map(async ({ user_id }) => {
         const view = await busView(env, user_id, { roles: true });
@@ -332,7 +335,15 @@ async function matchesActiveBusRole(
   )
     .bind(handleLower)
     .first<{ hit: number }>();
-  return Boolean(hit);
+  if (hit) return true;
+
+  // Progress was persisted above, but un-synced owners remain: fail closed so
+  // an incomplete index never claims availability or lets a save slip through.
+  if (remainingStale > 0) {
+    throw busRolesUnavailable();
+  }
+
+  return false;
 }
 
 /**
