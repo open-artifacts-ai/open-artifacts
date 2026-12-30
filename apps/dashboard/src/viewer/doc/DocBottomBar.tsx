@@ -738,7 +738,7 @@ export function AskAgentComposer({
           setByokFallbackNotice(null);
         }
         setSubmitNotice({
-          text: `${HOSTED_AI_AGENT_NAME} replied.`,
+          text: `${targetAgent?.name || HOSTED_AI_AGENT_NAME} replied.`,
           mentionsAgent: true,
         });
         if (result.threadId) onAskPosted?.(result.threadId);
@@ -880,7 +880,7 @@ export function AskAgentComposer({
                   onMouseDown={(e) => e.preventDefault()}
                 >
                   {isHostedTarget ? (
-                    <HostedAiMark size="xs" />
+                    <HostedAiMark size="xs" avatar={targetAgent.avatar} />
                   ) : (
                     <AppMark
                       product={targetAgent.product}
@@ -890,7 +890,7 @@ export function AskAgentComposer({
                     />
                   )}
                   <span className="oa-ask-target-name">
-                    @{isHostedTarget ? HOSTED_AI_AGENT_NAME : targetAgent.name}
+                    @{targetAgent.name || HOSTED_AI_AGENT_NAME}
                   </span>
                   <span
                     className="oa-ask-dot oa-ask-dot-ok"
@@ -991,7 +991,7 @@ export function AskAgentComposer({
                     }}
                   >
                     {isHostedOpt ? (
-                      <HostedAiMark size="xs" />
+                      <HostedAiMark size="xs" avatar={agent.avatar} />
                     ) : (
                       <AppMark
                         product={agent.product}
@@ -1002,7 +1002,7 @@ export function AskAgentComposer({
                     )}
                     <span className="oa-fb-menu-main">
                       <span className="oa-fb-menu-lbl">
-                        @{isHostedOpt ? HOSTED_AI_AGENT_NAME : agent.name}
+                        @{agent.name || HOSTED_AI_AGENT_NAME}
                       </span>
                       {sub && <span className="oa-fb-menu-sub">{sub}</span>}
                     </span>
@@ -1283,8 +1283,8 @@ export function AskAgentComposer({
           <HostedAiStreamLine
             label={
               livePageAiStatus?.active
-                ? `${HOSTED_AI_AGENT_NAME} · ${livePageAiStatus.label}`
-                : `${HOSTED_AI_AGENT_NAME} · Thinking…`
+                ? `${targetAgent?.name || HOSTED_AI_AGENT_NAME} · ${livePageAiStatus.label}`
+                : `${targetAgent?.name || HOSTED_AI_AGENT_NAME} · Thinking…`
             }
           />
           <button

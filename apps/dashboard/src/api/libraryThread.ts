@@ -30,6 +30,7 @@ import {
   readLibraryThreadCache,
   writeLibraryThreadCache,
 } from "./libraryThreadCache";
+import { qk } from "./queries";
 import { useFlag, useMePassiveQuery } from "./useFlag";
 
 export const libraryThreadQk = LIBRARY_THREAD_QK_PREFIX;
@@ -70,10 +71,16 @@ async function fetchLibraryThread(
   const gen = currentLibraryThreadCacheGeneration();
   const scopeKey = scope?.key ?? null;
   const queryKey = libraryThreadScopeQk(scopeKey);
+  const meErrBefore = qc.getQueryState(qk.me)?.error;
+  if (meErrBefore instanceof ApiClientError && meErrBefore.status === 401) {
+    throw new DOMException("Session expired", "AbortError");
+  }
   try {
     const data = await getThread(signal);
+    const meErrAfter = qc.getQueryState(qk.me)?.error;
     const activeScope = lastScopeByClient.get(qc);
     const stillCurrent =
+      !(meErrAfter instanceof ApiClientError && meErrAfter.status === 401) &&
       gen === currentLibraryThreadCacheGeneration() &&
       (activeScope === undefined ||
         scopeKey === null ||
@@ -156,7 +163,10 @@ export function usePrefetchLibraryThread(active = true) {
 
 export function useLibraryThread(enabled = true, forceBusy = false) {
   const qc = useQueryClient();
-  const me = useMePassiveQuery().data;
+  const meQuery = useMePassiveQuery();
+  const me401 =
+    meQuery.error instanceof ApiClientError && meQuery.error.status === 401;
+  const me = me401 ? undefined : meQuery.data;
   const scope = libraryThreadCacheScope(me);
   const scopeKey = scope?.key ?? null;
   const switched = isScopeSwitch(qc, scope);
@@ -179,11 +189,13 @@ export function useLibraryThread(enabled = true, forceBusy = false) {
 
   const query = useQuery<LibraryThread>({
     queryKey: libraryThreadScopeQk(scopeKey),
-    enabled: enabled && !switched,
+    enabled: enabled && !me401 && !switched,
     retry: false,
     staleTime: THREAD_STALE_MS,
     placeholderData: (): LibraryThread | undefined =>
-      enabled && !switched ? readLibraryThreadCache(scope) : undefined,
+      enabled && !me401 && !switched
+        ? readLibraryThreadCache(scope)
+        : undefined,
     queryFn: ({ signal }) => fetchLibraryThread(qc, scope, signal),
     refetchInterval: (q) =>
       isThreadDeniedError(q.state.error)

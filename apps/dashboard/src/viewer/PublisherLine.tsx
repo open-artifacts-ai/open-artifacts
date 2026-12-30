@@ -10,6 +10,7 @@
 import {
   type ArtifactAgent,
   type ArtifactSummary,
+  type AssistantAvatar,
   HOSTED_AI_AGENT_KEY,
   type PageAgent,
 } from "@oa/shared";
@@ -289,7 +290,14 @@ function AgentIdentity({
     <div className="flex min-w-0 flex-1 items-start gap-[9px]">
       <span className="relative shrink-0 [&>[data-avatar]]:rounded-lg">
         {isHosted ? (
-          <HostedAiMark size="lg" />
+          <HostedAiMark
+            size="lg"
+            avatar={
+              "avatar" in agent
+                ? (agent.avatar as AssistantAvatar | undefined)
+                : undefined
+            }
+          />
         ) : (
           <AgentTile
             size={28}

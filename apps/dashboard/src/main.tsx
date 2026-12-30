@@ -1484,6 +1484,19 @@ async function startMocks() {
       signedOut,
     ),
   );
+  // #6108: per-member Assistant personalization mock handlers (404 when flag off).
+  extra.unshift(
+    ...(
+      await import("./mockAssistantPersonalization")
+    ).assistantPersonalizationHandlers(
+      mainHandlers,
+      params,
+      parseFlagOverrides(params.get("flags") ?? undefined) as Record<
+        string,
+        boolean
+      >,
+    ),
+  );
   worker = setupWorker(...extra, ...mainHandlers, ...events.handlers, seenUrls);
   await worker.start(startOptions);
   workerStarted = true;

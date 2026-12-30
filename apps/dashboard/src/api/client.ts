@@ -215,18 +215,20 @@ export const api = {
     return parse(res, schema);
   },
   /** Same-origin PUT of a raw body (cookie-authed, so it carries the CSRF header). */
-  async putBody(
+  async putBody<T = void>(
     path: string,
-    body: Blob | string,
+    body: Blob | ArrayBuffer | Uint8Array | string,
     contentType: string,
     signal?: AbortSignal,
-  ): Promise<void> {
-    await request(path, {
+    schema?: z.ZodType<T>,
+  ): Promise<T> {
+    const res = await request(path, {
       method: "PUT",
       headers: { "X-OA-Request": "1", "Content-Type": contentType },
-      body,
+      body: body as BodyInit,
       signal,
     });
+    return parse(res, schema);
   },
   /** XHR (not fetch) so upload progress is observable. */
   putRaw(

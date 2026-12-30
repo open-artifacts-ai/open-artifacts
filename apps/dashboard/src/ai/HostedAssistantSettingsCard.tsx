@@ -9,6 +9,7 @@ import {
   modelWeightOf,
   useAiCredits,
 } from "../api/ai";
+import { useAssistantPersonalizationOn } from "../api/assistantIdentity";
 import { byokProviderShortLabel, useByokSettings } from "../api/byok";
 import { useLibraryAvailabilityQuery } from "../api/libraryAssistant";
 import { libraryThreadCacheScope } from "../api/libraryThreadCache";
@@ -19,6 +20,7 @@ import { AssistantConnectors } from "../connectors/AssistantConnectors";
 import { AppLink } from "../library/AppLink";
 import { SettingsCard } from "../settings/ui";
 import { AssistantGithubReads } from "./AssistantGithubReads";
+import { AssistantPersonalizationFrame } from "./AssistantPersonalization";
 import { AssistantThreadErase } from "./AssistantThreadErase";
 import { ByokSettings } from "./ByokSettings";
 import { HostedAiMark } from "./HostedAiBits";
@@ -40,6 +42,7 @@ export function HostedAssistantSettingsCard() {
   const readsOn = useFlag("ai.workspace_reads");
   const byokFlagOn = useFlag(AI_BYOK_FLAG);
   const threadOn = useFlag(LIBRARY_THREAD_FLAG);
+  const personalizationFlagOn = useAssistantPersonalizationOn();
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
@@ -130,15 +133,244 @@ export function HostedAssistantSettingsCard() {
     workspace?.modelCreditWeights,
   );
 
+  const showPersonalization =
+    personalizationFlagOn && me.canConnect === true && me.user.role !== "guest";
+  const previewModelLabel = !hosted
+    ? "Self-hosted AI"
+    : byokActive
+      ? `Workspace ${byokProviderLabel} key`
+      : "Built-in assistant";
+
+  const middleSections = (
+    <>
+      <ByokSettings hosted={hosted} role={me.user.role} userId={me.user.id} />
+
+      {needCredits && personal.enabled && (
+        <PersonalCredits balance={personal.balance} />
+      )}
+      {hosted ? (
+        routing === "checking" ? (
+          isMember ? (
+            <div className="oa-byok" data-byok-settings="loading">
+              <div role="status" className="oa-byok-copy">
+                Checking workspace settings…
+              </div>
+            </div>
+          ) : null
+        ) : routing === "unavailable" ? (
+          isMember ? (
+            <div className="oa-byok" data-byok-settings="error">
+              <div role="alert" className="oa-byok-copy oa-byok-error">
+                Couldn’t load workspace settings.
+              </div>
+              <div className="oa-byok-line">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void libAvail.query.refetch()}
+                >
+                  Retry
+                </Button>
+              </div>
+            </div>
+          ) : null
+        ) : byokActive ? (
+          byokFallbackOn ? (
+            <div className="oa-ai-topup-row" data-byok-fallback-summary="">
+              <div>
+                <div className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+                  Fallback · Open Artifacts credits
+                  {!personal.scoped && typeof creditsLeft === "number" && (
+                    <span className="font-normal text-[var(--oa-text-muted)]">
+                      {" "}
+                      (
+                      <span
+                        style={
+                          exhausted ? { color: "var(--oa-warning)" } : undefined
+                        }
+                      >
+                        {creditsLeft.toLocaleString("en-US")} left
+                      </span>
+                      )
+                    </span>
+                  )}
+                </div>
+                <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+                  Only used if your workspace key hits a rate limit or outage.
+                  Fallback replies run on DeepSeek v4.1 Flash ({fallbackWeight}{" "}
+                  {fallbackWeight === 1 ? "credit" : "credits"} / reply).
+                </div>
+              </div>
+            </div>
+          ) : null
+        ) : (
+          <div>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+                Model{" "}
+                {!personal.scoped && (
+                  <span className="font-normal text-[var(--oa-text-muted)]">
+                    · All models draw from one shared credit pool
+                    {typeof creditsLeft === "number" && (
+                      <>
+                        {" ("}
+                        <span
+                          style={
+                            exhausted
+                              ? { color: "var(--oa-warning)" }
+                              : undefined
+                          }
+                        >
+                          {creditsLeft.toLocaleString("en-US")} left
+                        </span>
+                        {")"}
+                      </>
+                    )}
+                  </span>
+                )}
+              </span>
+              {!isPaidPlan && canManageBilling && (
+                <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+                  Upgrade to Solo, Team, or Business for higher allowances ·{" "}
+                  <AppLink
+                    href="/settings/plan"
+                    className="text-[var(--oa-accent-fg)] hover:underline"
+                  >
+                    Compare plans →
+                  </AppLink>
+                </span>
+              )}
+            </div>
+
+            <div
+              className="oa-ai-model-grid"
+              role="radiogroup"
+              aria-label="Assistant model"
+            >
+              {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
+                const disabled = Boolean(opt.comingSoon);
+                const checked = opt.key === "deepseek";
+                const weight = modelWeightOf(
+                  opt.key,
+                  workspace?.modelCreditWeights,
+                );
+                return (
+                  <label
+                    key={opt.key}
+                    className="oa-ai-model-opt"
+                    data-checked={checked ? "true" : undefined}
+                    data-disabled={disabled ? "true" : undefined}
+                  >
+                    <input
+                      type="radio"
+                      name="oa-assistant-model"
+                      className="sr-only"
+                      value={opt.key}
+                      checked={checked}
+                      disabled={disabled}
+                      onChange={() => {}}
+                    />
+                    <div>
+                      <b>
+                        {opt.name}
+                        {opt.comingSoon && (
+                          <span className="ml-1.5 inline-flex whitespace-nowrap rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
+                            Coming soon
+                          </span>
+                        )}
+                      </b>
+                      <small>{opt.description}</small>
+                    </div>
+                    <span className="oa-ai-credit-pill">
+                      {weight} {weight === 1 ? "credit" : "credits"} / reply
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )
+      ) : (
+        <div className="oa-ai-topup-row" data-selfhosted-ai-info="">
+          <div>
+            <div className="text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)]">
+              Built-in AI (Self-hosted) · DeepSeek v4.1 Flash 1214
+            </div>
+            <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+              {showPersonalization ? "Your assistant" : HOSTED_AI_AGENT_HANDLE}{" "}
+              runs directly on your self-hosted AI provider. Open Artifacts does
+              not meter or bill self-hosted usage.
+            </div>
+          </div>
+          <Button size="sm" variant="outline" asChild>
+            <a
+              href="https://docs.open-artifacts.com/technical-details/self-hosting-run-it#costs"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Self-hosting docs ↗
+            </a>
+          </Button>
+        </div>
+      )}
+
+      {!hosted &&
+      assistantOn &&
+      searchOn &&
+      readsOn &&
+      me.canConnect === true &&
+      me.user.role !== "guest" &&
+      !me.auth?.cap ? (
+        <AssistantGithubReads key={me.user.id} owner={me.user.id} />
+      ) : null}
+
+      {connectorsOn && me.user.role !== "guest" ? (
+        <AssistantConnectors />
+      ) : (
+        <div className="oa-ai-conn-strip" data-hosted-ai-connectors="">
+          <div className="oa-ai-conn-head">
+            <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+              Connectors
+            </span>
+            <span className="oa-ai-model-tag">Coming soon</span>
+          </div>
+          <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+            Outbound app connectors (such as issue trackers and repositories)
+            will appear here soon.
+          </p>
+        </div>
+      )}
+
+      <div className="oa-ai-inst-field">
+        <label htmlFor="oa-assistant-instructions">
+          Instructions (optional)
+        </label>
+        <input
+          id="oa-assistant-instructions"
+          type="text"
+          disabled
+          value=""
+          placeholder="Custom instructions coming soon"
+        />
+      </div>
+    </>
+  );
+
   return (
     <SettingsCard id="oa-assistant-settings" title="Your built-in assistant">
       <div
         className="flex flex-wrap items-start justify-between gap-2"
         data-hosted-ai-settings=""
       >
-        <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-          Each workspace member has their own personal assistant using their own
-          permissions and Private Memory.
+        <p
+          className={`m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]${
+            showPersonalization ? " min-w-[240px] flex-1 max-w-[540px]" : ""
+          }`}
+        >
+          {showPersonalization
+            ? "Each workspace member has their own personal assistant using their own permissions and Private Memory. Customize its handle and avatar below."
+            : "Each workspace member has their own personal assistant using their own permissions and Private Memory."}
         </p>
         {!hosted ? (
           <span className="oa-ai-model-tag ok">Self-hosted AI active</span>
@@ -166,234 +398,31 @@ export function HostedAssistantSettingsCard() {
         )}
       </div>
 
-      <div className="oa-ai-assistant-card">
-        <div className="oa-ai-asst-top">
-          <div className="oa-ai-asst-id">
-            <HostedAiMark size="lg" presenceDot />
-            <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-              Summon with{" "}
-              <b className="font-semibold text-[var(--oa-text)]">
-                {HOSTED_AI_AGENT_HANDLE}
-              </b>
-            </span>
-          </div>
-        </div>
-
-        <ByokSettings hosted={hosted} role={me.user.role} userId={me.user.id} />
-
-        {needCredits && personal.enabled && (
-          <PersonalCredits balance={personal.balance} />
-        )}
-        {hosted ? (
-          routing === "checking" ? (
-            isMember ? (
-              <div className="oa-byok" data-byok-settings="loading">
-                <div role="status" className="oa-byok-copy">
-                  Checking workspace settings…
-                </div>
-              </div>
-            ) : null
-          ) : routing === "unavailable" ? (
-            isMember ? (
-              <div className="oa-byok" data-byok-settings="error">
-                <div role="alert" className="oa-byok-copy oa-byok-error">
-                  Couldn’t load workspace settings.
-                </div>
-                <div className="oa-byok-line">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void libAvail.query.refetch()}
-                  >
-                    Retry
-                  </Button>
-                </div>
-              </div>
-            ) : null
-          ) : byokActive ? (
-            byokFallbackOn ? (
-              <div className="oa-ai-topup-row" data-byok-fallback-summary="">
-                <div>
-                  <div className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
-                    Fallback · Open Artifacts credits
-                    {!personal.scoped && typeof creditsLeft === "number" && (
-                      <span className="font-normal text-[var(--oa-text-muted)]">
-                        {" "}
-                        (
-                        <span
-                          style={
-                            exhausted
-                              ? { color: "var(--oa-warning)" }
-                              : undefined
-                          }
-                        >
-                          {creditsLeft.toLocaleString("en-US")} left
-                        </span>
-                        )
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                    Only used if your workspace key hits a rate limit or outage.
-                    Fallback replies run on DeepSeek v4.1 Flash (
-                    {fallbackWeight}{" "}
-                    {fallbackWeight === 1 ? "credit" : "credits"} / reply).
-                  </div>
-                </div>
-              </div>
-            ) : null
-          ) : (
-            <div>
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-                <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
-                  Model{" "}
-                  {!personal.scoped && (
-                    <span className="font-normal text-[var(--oa-text-muted)]">
-                      · All models draw from one shared credit pool
-                      {typeof creditsLeft === "number" && (
-                        <>
-                          {" ("}
-                          <span
-                            style={
-                              exhausted
-                                ? { color: "var(--oa-warning)" }
-                                : undefined
-                            }
-                          >
-                            {creditsLeft.toLocaleString("en-US")} left
-                          </span>
-                          {")"}
-                        </>
-                      )}
-                    </span>
-                  )}
-                </span>
-                {!isPaidPlan && canManageBilling && (
-                  <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                    Upgrade to Solo, Team, or Business for higher allowances ·{" "}
-                    <AppLink
-                      href="/settings/plan"
-                      className="text-[var(--oa-accent-fg)] hover:underline"
-                    >
-                      Compare plans →
-                    </AppLink>
-                  </span>
-                )}
-              </div>
-
-              <div
-                className="oa-ai-model-grid"
-                role="radiogroup"
-                aria-label="Assistant model"
-              >
-                {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
-                  const disabled = Boolean(opt.comingSoon);
-                  const checked = opt.key === "deepseek";
-                  const weight = modelWeightOf(
-                    opt.key,
-                    workspace?.modelCreditWeights,
-                  );
-                  return (
-                    <label
-                      key={opt.key}
-                      className="oa-ai-model-opt"
-                      data-checked={checked ? "true" : undefined}
-                      data-disabled={disabled ? "true" : undefined}
-                    >
-                      <input
-                        type="radio"
-                        name="oa-assistant-model"
-                        className="sr-only"
-                        value={opt.key}
-                        checked={checked}
-                        disabled={disabled}
-                        onChange={() => {}}
-                      />
-                      <div>
-                        <b>
-                          {opt.name}
-                          {opt.comingSoon && (
-                            <span className="ml-1.5 inline-flex whitespace-nowrap rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
-                              Coming soon
-                            </span>
-                          )}
-                        </b>
-                        <small>{opt.description}</small>
-                      </div>
-                      <span className="oa-ai-credit-pill">
-                        {weight} {weight === 1 ? "credit" : "credits"} / reply
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )
-        ) : (
-          <div className="oa-ai-topup-row" data-selfhosted-ai-info="">
-            <div>
-              <div className="text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)]">
-                Built-in AI (Self-hosted) · DeepSeek v4.1 Flash 1214
-              </div>
-              <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                {HOSTED_AI_AGENT_HANDLE} runs directly on your self-hosted AI
-                provider. Open Artifacts does not meter or bill self-hosted
-                usage.
-              </div>
-            </div>
-            <Button size="sm" variant="outline" asChild>
-              <a
-                href="https://docs.open-artifacts.com/technical-details/self-hosting-run-it#costs"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Self-hosting docs ↗
-              </a>
-            </Button>
-          </div>
-        )}
-
-        {!hosted &&
-        assistantOn &&
-        searchOn &&
-        readsOn &&
-        me.canConnect === true &&
-        me.user.role !== "guest" &&
-        !me.auth?.cap ? (
-          <AssistantGithubReads key={me.user.id} owner={me.user.id} />
-        ) : null}
-
-        {connectorsOn && me.user.role !== "guest" ? (
-          <AssistantConnectors />
-        ) : (
-          <div className="oa-ai-conn-strip" data-hosted-ai-connectors="">
-            <div className="oa-ai-conn-head">
-              <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
-                Connectors
+      {showPersonalization ? (
+        <AssistantPersonalizationFrame
+          key={me.user.id}
+          userId={me.user.id}
+          ownerName={me.user.name ?? me.user.email}
+          modelLabel={previewModelLabel}
+        >
+          {middleSections}
+        </AssistantPersonalizationFrame>
+      ) : (
+        <div className="oa-ai-assistant-card">
+          <div className="oa-ai-asst-top">
+            <div className="oa-ai-asst-id">
+              <HostedAiMark size="lg" presenceDot />
+              <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+                Summon with{" "}
+                <b className="font-semibold text-[var(--oa-text)]">
+                  {HOSTED_AI_AGENT_HANDLE}
+                </b>
               </span>
-              <span className="oa-ai-model-tag">Coming soon</span>
             </div>
-            <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-              Outbound app connectors (such as issue trackers and repositories)
-              will appear here soon.
-            </p>
           </div>
-        )}
-
-        <div className="oa-ai-inst-field">
-          <label htmlFor="oa-assistant-instructions">
-            Instructions (optional)
-          </label>
-          <input
-            id="oa-assistant-instructions"
-            type="text"
-            disabled
-            value=""
-            placeholder="Custom instructions coming soon"
-          />
+          {middleSections}
         </div>
-      </div>
+      )}
 
       {threadOn &&
         assistantOn &&

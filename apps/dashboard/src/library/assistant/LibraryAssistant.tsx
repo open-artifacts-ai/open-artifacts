@@ -1,5 +1,6 @@
 import {
   AI_BYOK_FLAG,
+  type AssistantAvatar,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_ASK_PROMPT_MAX,
   type LibraryAudience,
@@ -15,6 +16,7 @@ import {
   CircleHelp,
   Clock,
   FileText,
+  Pencil,
   Presentation,
   X,
 } from "lucide-react";
@@ -26,8 +28,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
+import {
+  HostedAiMark,
+  type HostedAiMarkSize,
+  HostedAiModelBadge,
+  HostedAiModelPicker,
+} from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
+import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
 import { byokComposerCueText, byokFallbackNoticeText } from "../../api/byok";
 import {
   useForgetLibraryAvailability,
@@ -45,6 +53,7 @@ import {
   trackViewportVar,
   useKeyboardOpen,
 } from "../../viewer/comments/viewport";
+import { AppLink } from "../AppLink";
 import { FORMAT_LABEL, LibraryDraftPreview } from "./LibraryDraftPreview";
 import { useComposerAutoGrow } from "./useComposerAutoGrow";
 import { useLibraryConversation } from "./useLibraryConversation";
@@ -65,7 +74,24 @@ export const AUDIENCE_WORDS: Record<LibraryAudience, [string, string]> = {
   space_folder: ["Shared space and folder", "space and folder"],
 };
 
-export function AssistantMark() {
+export function AssistantMark({
+  avatar,
+  size,
+  presenceDot = false,
+}: {
+  avatar?: AssistantAvatar | null;
+  size?: HostedAiMarkSize;
+  presenceDot?: boolean;
+} = {}) {
+  if ((avatar && avatar.kind !== "default") || presenceDot || size) {
+    return (
+      <HostedAiMark
+        size={size ?? "md"}
+        avatar={avatar}
+        presenceDot={presenceDot}
+      />
+    );
+  }
   return (
     <span className="oa-lib-face" aria-hidden="true">
       <svg viewBox="0 0 32 32" aria-hidden="true">
@@ -85,13 +111,15 @@ export function AssistantMark() {
 
 /** The empty Library's starter: it opens the same panel as the pill. */
 export function LibraryAssistantStarter({ onOpen }: { onOpen: () => void }) {
+  const identity = useEffectiveAssistantIdentity();
+  const label = identity?.handle ? identity.displayHandle : "Assistant";
   return (
     <div className="oa-lib-empty" data-library-assistant-starter="">
-      <AssistantMark />
-      <h3>Start with Assistant</h3>
+      <AssistantMark avatar={identity?.avatar} />
+      <h3>Start with {label}</h3>
       <p>Ask a question or describe a page to create.</p>
       <button type="button" className="oa-lib-btn" onClick={onOpen}>
-        Open Assistant
+        Open {label}
       </button>
     </div>
   );
@@ -199,6 +227,14 @@ export function LibraryAssistant({
   const byokFlagOn = useFlag(AI_BYOK_FLAG);
   const avail = useLibraryAvailability();
   const byok = byokFlagOn ? (avail?.byok ?? null) : null;
+  const identity = useEffectiveAssistantIdentity();
+  const displayHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
+  const ownerFirst = (me?.user.name ?? "").trim().split(/\s+/)[0] || "you";
+  const headerSubLabel = byok
+    ? byokComposerCueText(byok)
+    : hosted
+      ? "Built-in assistant"
+      : "Self-hosted AI";
   const forget = useForgetLibraryAvailability();
   const column = useColumn();
   const recheck = useRecheckLibraryAvailability();
@@ -403,11 +439,16 @@ export function LibraryAssistant({
               type="button"
               className="oa-lib-open"
               aria-haspopup="dialog"
-              aria-label="Open Assistant"
+              aria-label={
+                identity?.handle ? `Open ${displayHandle}` : "Open Assistant"
+              }
               onClick={() => onOpenChange(true)}
             >
-              <AssistantMark />
-              {HOSTED_AI_AGENT_HANDLE}
+              <AssistantMark
+                avatar={identity?.avatar}
+                size={identity ? "22" : undefined}
+              />
+              {displayHandle}
               <ArrowUpRight aria-hidden="true" />
               <span className="oa-lib-rim" aria-hidden="true" />
             </button>
@@ -437,27 +478,76 @@ export function LibraryAssistant({
         >
           <div className="oa-lib-body">
             <header>
-              <AssistantMark />
-              <Dialog.Title asChild>
-                <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
-              </Dialog.Title>
-              <small>Library</small>
-              <Dialog.Close asChild>
-                <button
-                  ref={close}
-                  type="button"
-                  className="oa-lib-quiet oa-lib-push"
-                  aria-label="Close"
-                >
-                  <X aria-hidden="true" />
-                </button>
-              </Dialog.Close>
+              {identity ? (
+                <>
+                  <div className="oa-lib-header-id">
+                    <AssistantMark
+                      avatar={identity.avatar}
+                      size="lg"
+                      presenceDot
+                    />
+                    <div className="oa-lib-header-title">
+                      <Dialog.Title asChild>
+                        <h3>{displayHandle}</h3>
+                      </Dialog.Title>
+                      <small>
+                        for {ownerFirst} · {headerSubLabel}
+                      </small>
+                    </div>
+                  </div>
+                  <div className="oa-lib-header-actions">
+                    <AppLink
+                      href="/settings/agents#assistant"
+                      className="oa-lib-personalize-link"
+                      title="Customize @handle and avatar"
+                      onClick={() => onOpenChange(false)}
+                    >
+                      <Pencil aria-hidden="true" className="size-[11px]" />
+                      <span>Personalize</span>
+                    </AppLink>
+                    <Dialog.Close asChild>
+                      <button
+                        ref={close}
+                        type="button"
+                        className="oa-lib-quiet"
+                        aria-label="Close"
+                      >
+                        <X aria-hidden="true" />
+                      </button>
+                    </Dialog.Close>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <AssistantMark />
+                  <Dialog.Title asChild>
+                    <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
+                  </Dialog.Title>
+                  <small>Library</small>
+                  <Dialog.Close asChild>
+                    <button
+                      ref={close}
+                      type="button"
+                      className="oa-lib-quiet oa-lib-push"
+                      aria-label="Close"
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </Dialog.Close>
+                </>
+              )}
             </header>
             <div className="oa-lib-trail" ref={trail} aria-live="polite">
               {turns.map((t, i) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: turns are only appended
                 <div key={i}>
                   <div className="oa-lib-bubble">{t.request}</div>
+                  {identity && (
+                    <div className="oa-lib-asst-turn-h">
+                      <AssistantMark avatar={identity.avatar} size="sm" />
+                      <b>{displayHandle}</b>
+                    </div>
+                  )}
                   <div className="oa-lib-reply">
                     <Markdown body={t.reply} />
                     {t.sources.map((s) => (
@@ -739,7 +829,11 @@ export function LibraryAssistant({
                     rows={1}
                     aria-label="Prompt"
                     placeholder={
-                      started ? "Ask a follow-up…" : "Ask or create something…"
+                      started
+                        ? "Ask a follow-up…"
+                        : identity
+                          ? `Ask ${displayHandle} or describe a page to create…`
+                          : "Ask or create something…"
                     }
                     maxLength={HOSTED_AI_ASK_PROMPT_MAX}
                     value={q}

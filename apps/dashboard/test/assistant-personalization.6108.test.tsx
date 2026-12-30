@@ -1,0 +1,1418 @@
+import {
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
+  type ArtifactAgent,
+  type AssistantIdentity,
+  type CommentAuthor,
+  type CommentThread,
+  HOSTED_AI_AGENT_HANDLE,
+  HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_FLAG,
+  type Me,
+  R,
+} from "@oa/shared";
+import { fixtures } from "@oa/shared/mocks/fixtures";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostedAiMark } from "../src/ai/HostedAiBits";
+import { HostedAssistantSettingsCard } from "../src/ai/HostedAssistantSettingsCard";
+import {
+  assistantIdentityQk,
+  useUploadAssistantAvatar,
+} from "../src/api/assistantIdentity";
+import { ApiClientError } from "../src/api/client";
+import { qk } from "../src/api/queries";
+import { reportApiError } from "../src/api/queryClient";
+import { LibraryAssistant } from "../src/library/assistant/LibraryAssistant";
+import {
+  buildLibraryMentionPool,
+  libraryMentionSpans,
+  resolveComposerRecipients,
+} from "../src/library/assistant/libraryRecipients";
+import { AuthorFace, PartyFace } from "../src/viewer/comments/AuthorFace";
+import {
+  AskHeader,
+  MentionMenu,
+  matchAgents,
+  mentionSpans,
+  unmatchedMentionSpans,
+  unmatchedMentions,
+} from "../src/viewer/comments/asks";
+import { CommentsBody } from "../src/viewer/comments/CommentsBody";
+import { CommentsProvider } from "../src/viewer/comments/useComments";
+import { installHarness, lastClient, server } from "./harness";
+
+installHarness();
+
+const VENDOR_TERMS_RE = /\b(Cloudflare|Workers AI|D1|R2|KV)\b/i;
+
+function assertCleanCopy(el: HTMLElement) {
+  const txt = el.textContent ?? "";
+  expect(txt).not.toMatch(VENDOR_TERMS_RE);
+  expect(txt).not.toContain("—");
+}
+
+function mockMe(opts: {
+  hosted?: boolean;
+  role?: "owner" | "admin" | "member" | "guest";
+  hostedAiFlag?: boolean;
+  personalizationFlag?: boolean;
+  tier?: "free" | "solo" | "team" | "business";
+}): Me {
+  const hosted = opts.hosted ?? true;
+  const role = opts.role ?? "owner";
+  return {
+    ...fixtures.me,
+    user: {
+      ...fixtures.me.user,
+      id: `user_${role}_${hosted ? "h" : "sh"}`,
+      name: "Leo Urbina",
+      role,
+    },
+    instance: {
+      ...fixtures.me.instance,
+      hosted,
+      plan: hosted ? "paid" : "free",
+      ...(hosted
+        ? {
+            billing: {
+              tier: opts.tier ?? "team",
+              status: "active",
+              trialEndsAt: null,
+              graceUntil: null,
+              readOnly: false,
+              locked: false,
+            },
+          }
+        : {}),
+    },
+    canConnect: role !== "guest",
+    flags: {
+      ...fixtures.me.flags,
+      [HOSTED_AI_FLAG]: opts.hostedAiFlag ?? true,
+      [AI_ASSISTANT_PERSONALIZATION_FLAG]: opts.personalizationFlag ?? true,
+    },
+  } as unknown as Me;
+}
+
+async function renderWithApp(ui: ReactNode, me?: Me) {
+  if (me) lastClient.setQueryData(qk.me, me);
+  const rootRoute = createRootRoute({ component: () => <>{ui}</> });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ["/settings/agents"] }),
+  });
+  await router.load();
+  return render(
+    <QueryClientProvider client={lastClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+const JARVIS_IDENTITY: AssistantIdentity = {
+  handle: "Jarvis",
+  displayHandle: "@Jarvis",
+  fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+  avatar: { kind: "animal", animal: "fox", color: 8 },
+  updatedAt: "2026-12-30T10:00:00.000Z",
+};
+
+const DEFAULT_ID: AssistantIdentity = {
+  handle: null,
+  displayHandle: HOSTED_AI_AGENT_HANDLE,
+  fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+  avatar: { kind: "default" },
+  updatedAt: null,
+};
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("Per-member Assistant personalization UI (#6108)", () => {
+  it("flag OFF renders exact existing Settings UI and makes zero personalization API calls in hosted and self-hosted", async () => {
+    const identityCalls: string[] = [];
+    server.use(
+      http.get(`*${R.assistantIdentity}`, ({ request }) => {
+        identityCalls.push(request.url);
+        return HttpResponse.json(JARVIS_IDENTITY);
+      }),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        identityCalls.push(request.url);
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: "",
+        });
+      }),
+    );
+
+    for (const hosted of [true, false]) {
+      const { container, unmount } = await renderWithApp(
+        <HostedAssistantSettingsCard />,
+        mockMe({ hosted, personalizationFlag: false }),
+      );
+      expect(screen.getByText(/Summon with/)).toBeInTheDocument();
+      expect(
+        container.querySelector("[data-assistant-personalization]"),
+      ).toBeNull();
+      expect(screen.queryByLabelText("Assistant handle")).toBeNull();
+      assertCleanCopy(container);
+      unmount();
+    }
+    expect(identityCalls).toHaveLength(0);
+  });
+
+  it("flag ON renders Settings personalization in hosted and self-hosted with clean copy and live handle validation", async () => {
+    const handleRequests: string[] = [];
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(DEFAULT_ID)),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        handleRequests.push(h);
+        if (h.toLowerCase() === "maya") {
+          return HttpResponse.json({
+            available: false,
+            reason: "taken_member",
+            message: "@Maya is already taken by a teammate in this workspace.",
+          });
+        }
+        if (h.toLowerCase() === "design") {
+          return HttpResponse.json({
+            available: false,
+            reason: "reserved_role",
+            message: "@Design is reserved for a workspace bus role.",
+          });
+        }
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+    );
+
+    // Hosted mode
+    const hostedView = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      mockMe({ hosted: true, personalizationFlag: true }),
+    );
+    await waitFor(() => {
+      expect(
+        hostedView.container.querySelector(
+          '[data-personalization-loaded="true"]',
+        ),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText("for Leo · Built-in assistant")).toBeVisible();
+    const previewEl = hostedView.container.querySelector(
+      "[data-assistant-preview]",
+    ) as HTMLElement;
+    expect(previewEl.textContent ?? "").not.toMatch(
+      /\b(DeepSeek|OpenAI|Anthropic|Gemini|Claude)\b/i,
+    );
+    assertCleanCopy(hostedView.container);
+
+    const input = screen.getByLabelText("Assistant handle");
+
+    // Client-side validation for @Assistant (zero server calls)
+    fireEvent.change(input, { target: { value: "Assistant" } });
+    expect(
+      screen.getByText(/@Assistant is reserved as everyone's fallback alias/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Save identity" }),
+    ).toBeDisabled();
+
+    // Client-side validation for invalid characters
+    fireEvent.change(input, { target: { value: "bad-name!" } });
+    expect(
+      screen.getByText(/Use only letters, numbers, or underscores/),
+    ).toBeVisible();
+    expect(handleRequests).toHaveLength(0);
+
+    // Live server collision: teammate handle
+    fireEvent.change(input, { target: { value: "Maya" } });
+    await waitFor(() => {
+      expect(
+        screen.getByText(/@Maya is already taken by a teammate/),
+      ).toBeVisible();
+    });
+    expect(
+      screen.getByRole("button", { name: "Save identity" }),
+    ).toBeDisabled();
+
+    // Live server collision: reserved bus role
+    fireEvent.change(input, { target: { value: "Design" } });
+    await waitFor(() => {
+      expect(
+        screen.getByText(/@Design is reserved for a workspace bus role/),
+      ).toBeVisible();
+    });
+
+    // Available handle
+    fireEvent.change(input, { target: { value: "Jarvis" } });
+    await waitFor(() => {
+      expect(
+        screen.getByText(/@Jarvis is available\. @Assistant continues to work/),
+      ).toBeVisible();
+    });
+    expect(
+      hostedView.container.querySelector("[data-assistant-preview-handle]"),
+    ).toHaveTextContent("@Jarvis");
+    expect(screen.getByRole("button", { name: "Save identity" })).toBeEnabled();
+
+    hostedView.unmount();
+
+    // Self-hosted mode
+    const shView = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      mockMe({ hosted: false, personalizationFlag: true }),
+    );
+    await waitFor(() => {
+      expect(
+        shView.container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText("for Leo · Self-hosted AI")).toBeVisible();
+    expect(screen.getByText("Self-hosted AI active")).toBeVisible();
+    assertCleanCopy(shView.container);
+  });
+
+  it("saves handle + animal optimistically, reconciles, and rolls back cleanly on 409 conflict race", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let patchCount = 0;
+    let savedOnServer: AssistantIdentity = DEFAULT_ID;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () =>
+        HttpResponse.json(savedOnServer),
+      ),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+      http.patch(`*${R.assistantIdentity}`, async ({ request }) => {
+        patchCount += 1;
+        const body = (await request.json()) as {
+          handle?: string | null;
+          avatar?: AssistantIdentity["avatar"];
+          reset?: boolean;
+        };
+        if (body.handle === "RaceName") {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "conflict",
+                message:
+                  "@RaceName is already taken by a teammate in this workspace.",
+              },
+            },
+            { status: 409 },
+          );
+        }
+        if (body.reset) {
+          savedOnServer = DEFAULT_ID;
+          return HttpResponse.json(savedOnServer);
+        }
+        savedOnServer = {
+          handle: body.handle ?? savedOnServer.handle,
+          displayHandle: body.handle
+            ? `@${body.handle}`
+            : savedOnServer.displayHandle,
+          fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+          avatar: body.avatar ?? savedOnServer.avatar,
+          updatedAt: "2026-12-30T11:00:00.000Z",
+        };
+        return HttpResponse.json(savedOnServer);
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    // Pick Animal + color tab -> Owl + Color 5
+    fireEvent.click(screen.getByRole("tab", { name: "Animal + color" }));
+    fireEvent.click(screen.getByRole("button", { name: "Owl" }));
+    fireEvent.click(screen.getByRole("button", { name: "Color 5" }));
+
+    // Type Jarvis
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Jarvis" },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+
+    // Save -> succeeds and reconciles
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved identity as @Jarvis/)).toBeVisible();
+    });
+    expect(patchCount).toBe(1);
+    const cachedAfterSave = lastClient.getQueryData<AssistantIdentity>(
+      assistantIdentityQk.identity(me.user.id),
+    );
+    expect(cachedAfterSave?.handle).toBe("Jarvis");
+    expect(cachedAfterSave?.avatar).toEqual({
+      kind: "animal",
+      animal: "owl",
+      color: 4,
+    });
+
+    // Now simulate a 409 conflict race on PATCH -> cache rolls back to Jarvis + inline error shown
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "RaceName" },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/@RaceName is already taken by a teammate/),
+      ).toBeVisible();
+    });
+    const cachedAfterRollback = lastClient.getQueryData<AssistantIdentity>(
+      assistantIdentityQk.identity(me.user.id),
+    );
+    expect(cachedAfterRollback?.handle).toBe("Jarvis");
+
+    // Reset to default -> succeeds
+    fireEvent.click(screen.getByRole("button", { name: "Reset to default" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Reset to default @Assistant and Open Artifacts mark/),
+      ).toBeVisible();
+    });
+    const cachedAfterReset = lastClient.getQueryData<AssistantIdentity>(
+      assistantIdentityQk.identity(me.user.id),
+    );
+    expect(cachedAfterReset?.handle).toBeNull();
+    expect(cachedAfterReset?.avatar).toEqual({ kind: "default" });
+  });
+
+  it("validates custom avatar uploads client-side (>2 MB and bad MIME), uploads PNG, handles error rollback, and deletes", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let putCalls = 0;
+    let deleteCalls = 0;
+    let failNextUpload = false;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () =>
+        HttpResponse.json(JARVIS_IDENTITY),
+      ),
+      http.put(`*${R.assistantIdentityAvatar}`, () => {
+        putCalls += 1;
+        if (failNextUpload) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "storage_unavailable",
+                message: "Couldn't store avatar right now.",
+              },
+            },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json({
+          ...JARVIS_IDENTITY,
+          avatar: {
+            kind: "upload",
+            url: `/api/v1/assistant/avatars/${me.user.id}?v=1`,
+            version: 1,
+          },
+        });
+      }),
+      http.delete(`*${R.assistantIdentityAvatar}`, () => {
+        deleteCalls += 1;
+        return HttpResponse.json({
+          ...JARVIS_IDENTITY,
+          avatar: { kind: "default" },
+        });
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Upload photo" }));
+    const fileInput = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    // Reject SVG client-side
+    const svgFile = new File(["<svg></svg>"], "evil.svg", {
+      type: "image/svg+xml",
+    });
+    fireEvent.change(fileInput, { target: { files: [svgFile] } });
+    expect(screen.getByText(/Choose a PNG, JPEG, or WebP image/)).toBeVisible();
+    expect(putCalls).toBe(0);
+
+    // Reject >2 MB PNG client-side
+    const bigBytes = new Uint8Array(2 * 1024 * 1024 + 100);
+    const bigFile = new File([bigBytes], "huge.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [bigFile] } });
+    expect(screen.getByText(/File is 2\.0 MB/)).toBeVisible();
+    expect(putCalls).toBe(0);
+
+    // Valid PNG -> server 503 -> rolls back cache and shows error
+    failNextUpload = true;
+    const goodFile = new File([new Uint8Array([137, 80, 78, 71])], "ok.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [goodFile] } });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Couldn't store avatar right now/)).toBeVisible();
+    });
+    expect(putCalls).toBe(1);
+    expect(
+      lastClient.getQueryData<AssistantIdentity>(
+        assistantIdentityQk.identity(me.user.id),
+      )?.avatar,
+    ).toEqual(JARVIS_IDENTITY.avatar);
+
+    // Retry upload -> succeeds
+    failNextUpload = false;
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(
+        lastClient.getQueryData<AssistantIdentity>(
+          assistantIdentityQk.identity(me.user.id),
+        )?.avatar.kind,
+      ).toBe("upload");
+    });
+    expect(putCalls).toBe(2);
+
+    // Remove photo -> calls DELETE and reverts to default
+    fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+    await waitFor(() => {
+      expect(deleteCalls).toBe(1);
+    });
+    expect(
+      lastClient.getQueryData<AssistantIdentity>(
+        assistantIdentityQk.identity(me.user.id),
+      )?.avatar,
+    ).toEqual({ kind: "default" });
+  });
+
+  it("HostedAiMark falls back gracefully to default OA mark if uploaded image fails to load (404)", () => {
+    const { container } = render(
+      <HostedAiMark
+        size="md"
+        avatar={{
+          kind: "upload",
+          url: "/api/v1/assistant/avatars/user_1?v=99",
+          version: 99,
+        }}
+      />,
+    );
+    const img = container.querySelector("img");
+    expect(img).toBeTruthy();
+    expect(container.querySelector('[data-avatar-kind="upload"]')).toBeTruthy();
+
+    fireEvent.error(img as HTMLImageElement);
+    expect(container.querySelector("img")).toBeNull();
+    expect(
+      container.querySelector('[data-avatar-kind="default"]'),
+    ).toBeTruthy();
+  });
+
+  it("Library assistant pill, drawer header, Personalize link, and mention routing show custom @Jarvis and honor @Assistant fallback", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () =>
+        HttpResponse.json(JARVIS_IDENTITY),
+      ),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          available: true,
+          docs: true,
+          slides: true,
+          assistant: JARVIS_IDENTITY,
+        }),
+      ),
+    );
+
+    const onOpenChange = vi.fn();
+    const { rerender } = await renderWithApp(
+      <LibraryAssistant
+        destination={{ label: "My Library", readOnly: false }}
+        docs
+        slides
+        open={false}
+        onOpenChange={onOpenChange}
+        hidden={false}
+        onCreated={vi.fn()}
+      />,
+      me,
+    );
+
+    // Dock pill shows @Jarvis + fox tile
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Open @Jarvis" }),
+      ).toBeVisible();
+    });
+    expect(
+      document.querySelector('.oa-lib-open [data-animal="fox"]'),
+    ).toBeTruthy();
+
+    // Open drawer -> header shows @Jarvis, for Leo · Built-in assistant, Personalize link, and personalized placeholder
+    const rootRoute = createRootRoute({
+      component: () => (
+        <LibraryAssistant
+          destination={{ label: "My Library", readOnly: false }}
+          docs
+          slides
+          open={true}
+          onOpenChange={onOpenChange}
+          hidden={false}
+          onCreated={vi.fn()}
+        />
+      ),
+    });
+    const router = createRouter({
+      routeTree: rootRoute,
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    await router.load();
+    rerender(
+      <QueryClientProvider client={lastClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "@Jarvis" }),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByText("for Leo · Built-in assistant"),
+    ).toBeVisible();
+    expect(dialog.textContent ?? "").not.toMatch(/\bDeepSeek\b/i);
+    const personalizeLink = within(dialog).getByRole("link", {
+      name: "Personalize",
+    });
+    expect(personalizeLink).toHaveAttribute(
+      "href",
+      "/settings/agents#assistant",
+    );
+    expect(
+      within(dialog).getByPlaceholderText(
+        "Ask @Jarvis or describe a page to create…",
+      ),
+    ).toBeVisible();
+
+    // Library mention pool & recipients resolve BOTH @Jarvis and @Assistant to HOSTED_AI_AGENT_KEY
+    const pool = buildLibraryMentionPool([], [], JARVIS_IDENTITY);
+    expect(libraryMentionSpans("Hey @Jarvis check this", pool).matched).toEqual(
+      [{ start: 4, end: 11, key: HOSTED_AI_AGENT_KEY }],
+    );
+    expect(
+      libraryMentionSpans("Hey @Assistant check this", pool).matched,
+    ).toEqual([{ start: 4, end: 14, key: HOSTED_AI_AGENT_KEY }]);
+    const recips = resolveComposerRecipients({
+      q: "@Jarvis summarize",
+      pool,
+      excluded: new Set(),
+      assistantIdentity: JARVIS_IDENTITY,
+    });
+    expect(recips.targetingPeer).toBe(false);
+    expect(recips.recipients[0]?.name).toBe("@Jarvis");
+    expect(recips.recipients[0]?.a.avatar).toEqual(JARVIS_IDENTITY.avatar);
+  });
+
+  it("Comment mention autocomplete matches both custom @Jarvis and fallback @Assistant, and shared threads/Asks/AuthorFace render distinct per-member avatars", () => {
+    const jarvisAgent: ArtifactAgent = {
+      key: HOSTED_AI_AGENT_KEY,
+      name: "Jarvis",
+      online: true,
+      state: "online",
+      hosted: true,
+      product: "Hosted · DeepSeek v4.1 Flash",
+      model: "deepseek-v4.1-flash",
+      avatar: { kind: "animal", animal: "fox", color: 8 },
+      animal: { id: "fox", color: 8 },
+      fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+    };
+
+    // matchAgents matches both custom handle (@j) and fallback alias (@a / @ass)
+    expect(matchAgents([jarvisAgent], "j")).toHaveLength(1);
+    expect(matchAgents([jarvisAgent], "a")).toHaveLength(1);
+    expect(matchAgents([jarvisAgent], "ass")).toHaveLength(1);
+    expect(matchAgents([jarvisAgent], "Jarvis ")).toBeNull();
+    expect(matchAgents([jarvisAgent], "Assistant ")).toBeNull();
+
+    // mentionSpans recognizes both @Jarvis and @Assistant
+    expect(mentionSpans("Ping @Jarvis please", [jarvisAgent])).toEqual([
+      { key: HOSTED_AI_AGENT_KEY, start: 5, end: 12 },
+    ]);
+    expect(mentionSpans("Ping @Assistant please", [jarvisAgent])).toEqual([
+      { key: HOSTED_AI_AGENT_KEY, start: 5, end: 15 },
+    ]);
+
+    // MentionMenu renders custom avatar + fallback hint for @j and matched-fallback hint for @a
+    const { container: menuJ, unmount: unmountJ } = render(
+      <MentionMenu
+        id="m-j"
+        matches={[jarvisAgent]}
+        all={[jarvisAgent]}
+        active={0}
+        query="j"
+        onPick={vi.fn()}
+        hostedAi
+        hosted
+        assistantCreditWeight={1}
+      />,
+    );
+    expect(menuJ.textContent).toContain("@Jarvis");
+    expect(menuJ.textContent).toContain("Your assistant · also @Assistant");
+    expect(menuJ.textContent).toContain("Personal");
+    expect(menuJ.querySelector('[data-animal="fox"]')).toBeTruthy();
+    unmountJ();
+
+    const { container: menuA, unmount: unmountA } = render(
+      <MentionMenu
+        id="m-a"
+        matches={[jarvisAgent]}
+        all={[jarvisAgent]}
+        active={0}
+        query="a"
+        onPick={vi.fn()}
+        hostedAi
+        hosted
+        assistantCreditWeight={1}
+      />,
+    );
+    expect(menuA.textContent).toContain("@Jarvis");
+    expect(menuA.textContent).toContain("Matched fallback alias @Assistant");
+    expect(menuA.textContent).toContain("Your assistant");
+    unmountA();
+
+    // Shared thread with Leo's @Jarvis (fox) and Maya's @Nova (owl) + guest masked author
+    const jarvisAuthor: CommentAuthor = {
+      kind: "agent",
+      id: "user_leo",
+      name: "Jarvis",
+      for: "Leo",
+      hosted: true,
+      linked: true,
+      product: "Hosted · DeepSeek v4.1 Flash",
+      avatar: { kind: "animal", animal: "fox", color: 8 },
+      animal: { id: "fox", color: 8 },
+      me: true,
+    };
+    const novaAuthor: CommentAuthor = {
+      kind: "agent",
+      id: "user_maya",
+      name: "Nova",
+      for: "Maya",
+      hosted: true,
+      linked: true,
+      product: "Hosted · DeepSeek v4.1 Flash",
+      avatar: { kind: "animal", animal: "owl", color: 4 },
+      animal: { id: "owl", color: 4 },
+      me: false,
+    };
+    const guestMaskedAuthor: CommentAuthor = {
+      kind: "agent",
+      id: "user_leo",
+      name: "Leo's agent",
+      for: "Leo",
+      hosted: true,
+      me: false,
+    };
+
+    const { container: faces } = render(
+      <div>
+        <div data-testid="jarvis">
+          <AuthorFace a={jarvisAuthor} />
+        </div>
+        <div data-testid="nova">
+          <AuthorFace a={novaAuthor} />
+        </div>
+        <div data-testid="guest-masked">
+          <AuthorFace a={guestMaskedAuthor} />
+          <PartyFace p={jarvisAuthor} guest />
+        </div>
+        <AskHeader
+          c={{
+            id: "c_ask",
+            body: "",
+            author: jarvisAuthor,
+            createdAt: "2026-12-30T10:00:00.000Z",
+            editedAt: null,
+            typed: false,
+            can: { edit: false, delete: false },
+            ask: {
+              question: "Publish summary?",
+              options: [
+                { id: "pub", label: "Publish summary" },
+                { id: "draft", label: "Keep as private draft" },
+              ],
+              to: [{ kind: "user", id: "user_leo", name: "Leo", me: true }],
+              closed: false,
+            },
+          }}
+        />
+      </div>,
+    );
+    expect(
+      faces.querySelector('[data-testid="jarvis"] [data-animal="fox"]'),
+    ).toBeTruthy();
+    expect(
+      faces.querySelector('[data-testid="nova"] [data-animal="owl"]'),
+    ).toBeTruthy();
+    // Guest masked view never shows personalized animal/photo and PartyFace returns null for guests
+    expect(
+      faces.querySelector(
+        '[data-testid="guest-masked"] [data-avatar-kind="default"]',
+      ),
+    ).toBeTruthy();
+    expect(
+      faces.querySelector('[data-testid="guest-masked"] [data-animal]'),
+    ).toBeNull();
+    // AskHeader shows Jarvis + fox mark
+    expect(
+      faces.querySelector('[data-ask-head] [data-animal="fox"]'),
+    ).toBeTruthy();
+    expect(faces.querySelector("[data-ask-from]")?.textContent).toContain(
+      "Jarvis",
+    );
+
+    // Full CommentsBody thread check with two distinct personalized assistants
+    const thread: CommentThread = {
+      id: "t_shared_1",
+      anchor: { kind: "note" },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-12-30T10:00:00.000Z",
+      comments: [
+        {
+          id: "c_1",
+          body: "All staging checks are green.",
+          author: jarvisAuthor,
+          createdAt: "2026-12-30T10:01:00.000Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+        },
+        {
+          id: "c_2",
+          body: "Confirmed analytics events are firing.",
+          author: novaAuthor,
+          createdAt: "2026-12-30T10:02:00.000Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+        },
+      ],
+    };
+    lastClient.setQueryData(qk.me, mockMe({ hosted: true }));
+    const { container: bodyEl } = render(
+      <QueryClientProvider client={lastClient}>
+        <CommentsProvider
+          value={
+            {
+              artifactId: "art_1",
+              threads: [thread],
+              ordered: [thread],
+              orphans: [],
+              open: 1,
+              resolvedCount: 0,
+              truncated: false,
+              loading: false,
+              error: null,
+              retry: vi.fn(),
+              active: "t_shared_1",
+              select: vi.fn(),
+              reveal: vi.fn(),
+              revealed: { id: null, commentId: null, tick: 0 },
+              revealDone: { current: 0 },
+              positions: new Map(),
+              canComment: false,
+              canResolve: false,
+              canMention: false,
+              guest: false,
+              outsider: false,
+              capped: false,
+              presence: false,
+              shown: true,
+              showResolved: false,
+              setShowResolved: vi.fn(),
+              live: {
+                tint: new Set(),
+                kept: new Set(),
+                arrived: [],
+                seen: vi.fn(),
+                announce: { text: "", n: 0 },
+                say: vi.fn(),
+                counts: { total: 1, open: 1, resolved: 0 },
+              },
+              query: { isPending: false, isError: false, isSuccess: true },
+              hasNewer: false,
+              version: 1,
+              currentVersion: 1,
+              pending: null,
+              cancelPending: vi.fn(),
+              draft: null,
+              setDraft: vi.fn(),
+              onThreadCreated: vi.fn(),
+              viewerId: "user_leo",
+            } as never
+          }
+        >
+          <CommentsBody />
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+    expect(bodyEl.querySelector('[data-animal="fox"]')).toBeTruthy();
+    expect(bodyEl.querySelector('[data-animal="owl"]')).toBeTruthy();
+    expect(bodyEl.textContent).toContain("Jarvis");
+    expect(bodyEl.textContent).toContain("for Leo");
+    expect(bodyEl.textContent).toContain("Nova");
+    expect(bodyEl.textContent).toContain("for Maya");
+  });
+
+  it("gates Settings controls while loading, recovers on GET error with Retry, and clears empty cache on failed avatar upload (no revoked blob:)", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let resolveInitial!: (res: Response) => void;
+    const initialPromise = new Promise<Response>((resolve) => {
+      resolveInitial = resolve;
+    });
+    let getCount = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return initialPromise;
+        }
+        return HttpResponse.json(JARVIS_IDENTITY);
+      }),
+    );
+
+    const pendingView = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    // While GET is pending: controls disabled, loading status shown, never fake "Saved · using default @Assistant"
+    await waitFor(() => {
+      expect(getCount).toBe(1);
+    });
+    expect(screen.getByLabelText("Assistant handle")).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Save identity" }),
+    ).toBeDisabled();
+    expect(screen.getByText("Loading assistant identity…")).toBeVisible();
+    expect(screen.queryByText(/Saved · using default/)).toBeNull();
+
+    // Resolve initial GET with 503 error -> inline load error banner + Retry
+    resolveInitial(
+      HttpResponse.json(
+        { error: { code: "unavailable", message: "Try again" } },
+        { status: 503 },
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        pendingView.container.querySelector(
+          "[data-personalization-load-error]",
+        ),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText("Assistant identity unavailable")).toBeVisible();
+    expect(screen.queryByText(/Saved · using default/)).toBeNull();
+    expect(screen.getByLabelText("Assistant handle")).toBeDisabled();
+
+    // Click Retry -> recovers and hydrates saved Jarvis identity
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        pendingView.container.querySelector(
+          '[data-personalization-loaded="true"]',
+        ),
+      ).toBeTruthy();
+    });
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Jarvis");
+    expect(screen.getByLabelText("Assistant handle")).toBeEnabled();
+    pendingView.unmount();
+
+    // Failed PUT /avatar when identity cache is empty (prev === undefined) removes optimistic blob: URL
+    const emptyUserId = "user_empty_cache_blob";
+    const createObjSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:https://hq.open-artifacts.app/optimistic-test");
+    const revokeObjSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+
+    server.use(
+      http.put(`*${R.assistantIdentityAvatar}`, () =>
+        HttpResponse.json(
+          { error: { code: "unavailable", message: "Storage offline" } },
+          { status: 503 },
+        ),
+      ),
+    );
+
+    function UploadProbe() {
+      const upload = useUploadAssistantAvatar(emptyUserId);
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            const f = new File([new Uint8Array([137, 80, 78, 71])], "a.png", {
+              type: "image/png",
+            });
+            upload.mutate({ file: f, zoom: 1 });
+          }}
+        >
+          Trigger upload
+        </button>
+      );
+    }
+
+    lastClient.removeQueries({
+      queryKey: assistantIdentityQk.identity(emptyUserId),
+      exact: true,
+    });
+    render(
+      <QueryClientProvider client={lastClient}>
+        <UploadProbe />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Trigger upload" }));
+    await waitFor(() => {
+      expect(revokeObjSpy).toHaveBeenCalledWith(
+        "blob:https://hq.open-artifacts.app/optimistic-test",
+      );
+    });
+    // Cache must be completely cleared (undefined), never left pointing at the revoked blob: URL
+    expect(
+      lastClient.getQueryData(assistantIdentityQk.identity(emptyUserId)),
+    ).toBeUndefined();
+
+    createObjSpy.mockRestore();
+    revokeObjSpy.mockRestore();
+  });
+
+  it("treats fallback @Assistant as matched in unmatchedMentions and unmatchedMentionSpans when renamed", () => {
+    const jarvisAgent: ArtifactAgent = {
+      key: HOSTED_AI_AGENT_KEY,
+      name: "Jarvis",
+      online: true,
+      state: "online",
+      hosted: true,
+      avatar: { kind: "animal", animal: "fox", color: 8 },
+      fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+    };
+
+    expect(unmatchedMentions("@Assistant hello", [jarvisAgent])).toEqual([]);
+    expect(unmatchedMentionSpans("@Assistant hello", [jarvisAgent])).toEqual(
+      [],
+    );
+    expect(unmatchedMentions("@Jarvis hello", [jarvisAgent])).toEqual([]);
+    expect(unmatchedMentions("@Assistant and @Ghost", [jarvisAgent])).toEqual([
+      "Ghost",
+    ]);
+    expect(
+      unmatchedMentionSpans("@Assistant and @Ghost", [jarvisAgent]),
+    ).toHaveLength(1);
+  });
+
+  it("invalidates warm ['comment-agents', id] roster caches on save without touching historical comment caches", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let saved: AssistantIdentity = JARVIS_IDENTITY;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(saved)),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+      http.patch(`*${R.assistantIdentity}`, async ({ request }) => {
+        const body = (await request.json()) as { handle?: string | null };
+        saved = {
+          ...saved,
+          handle: body.handle ?? null,
+          displayHandle: body.handle ? `@${body.handle}` : "@Assistant",
+        };
+        return HttpResponse.json(saved);
+      }),
+    );
+
+    // Warm both comment-agents roster cache and historical comments snapshot cache
+    lastClient.setQueryData(["comment-agents", "art_warm"], {
+      agents: [{ key: HOSTED_AI_AGENT_KEY, name: "Jarvis", online: true }],
+    });
+    const historicalSnapshot = { threads: [{ id: "t_hist_1" }] };
+    lastClient.setQueryData(["comments", "art_warm"], historicalSnapshot);
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Nova" },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved identity as @Nova/)).toBeVisible();
+    });
+
+    const agentsState = lastClient.getQueryState([
+      "comment-agents",
+      "art_warm",
+    ]);
+    const commentsState = lastClient.getQueryState(["comments", "art_warm"]);
+    expect(agentsState?.isInvalidated).toBe(true);
+    expect(commentsState?.isInvalidated).toBe(false);
+    expect(lastClient.getQueryData(["comments", "art_warm"])).toEqual(
+      historicalSnapshot,
+    );
+  });
+
+  it("shows a fallback in the Settings upload crop pane if the saved uploaded photo 404s, while keeping replace and remove available", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let deleteCount = 0;
+    const uploadedIdentity: AssistantIdentity = {
+      ...JARVIS_IDENTITY,
+      avatar: {
+        kind: "upload",
+        url: `/api/v1/assistant/avatars/${me.user.id}?v=7`,
+        version: 7,
+      },
+    };
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () =>
+        HttpResponse.json(uploadedIdentity),
+      ),
+      http.delete(`*${R.assistantIdentityAvatar}`, () => {
+        deleteCount += 1;
+        return HttpResponse.json({
+          ...JARVIS_IDENTITY,
+          avatar: { kind: "default" },
+        });
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    const cropImg = container.querySelector(
+      ".oa-ai-crop-img",
+    ) as HTMLImageElement;
+    expect(cropImg).toBeTruthy();
+
+    fireEvent.error(cropImg);
+    expect(container.querySelector("[data-crop-photo-fallback]")).toBeTruthy();
+    expect(screen.getByText("Photo unavailable")).toBeVisible();
+    expect(container.querySelector(".oa-ai-crop-img")).toBeNull();
+
+    // Both replace ("Choose image" file input) and "Remove photo" remain usable
+    expect(screen.getByLabelText("Choose image")).toBeEnabled();
+    const removeBtn = screen.getByRole("button", { name: "Remove photo" });
+    expect(removeBtn).toBeEnabled();
+    fireEvent.click(removeBtn);
+    await waitFor(() => {
+      expect(deleteCount).toBe(1);
+    });
+  });
+
+  it("shows inline error + Retry on warm background refetch 503 without falsely reporting Saved, and preserves dirty draft on recovery", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let getCount = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 2) {
+          return HttpResponse.json(
+            { error: { code: "unavailable", message: "Upstream busy" } },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json(DEFAULT_ID);
+      }),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    // User types "Nova" -> dirty ("Unsaved changes")
+    const input = screen.getByLabelText("Assistant handle");
+    fireEvent.change(input, { target: { value: "Nova" } });
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+
+    // Trigger a warm background refetch that fails with 503 while cached data remains
+    await lastClient.refetchQueries({
+      queryKey: assistantIdentityQk.identity(me.user.id),
+      exact: true,
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector("[data-personalization-load-error]"),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText("Assistant identity unavailable")).toBeVisible();
+    expect(screen.queryByText(/Saved ·/)).toBeNull();
+    expect(screen.getByLabelText("Assistant handle")).toBeDisabled();
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Nova");
+
+    // Click Retry -> 200 recovery preserves "Nova", re-enables editing, and restores "Unsaved changes"
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+    expect(
+      container.querySelector("[data-personalization-load-error]"),
+    ).toBeNull();
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Nova");
+    expect(screen.getByLabelText("Assistant handle")).toBeEnabled();
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+  });
+
+  it("discards a late in-flight identity GET after /me hits 401 and recovers cleanly once /me succeeds again", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    const identityKey = assistantIdentityQk.identity(me.user.id);
+    let resolveLateGet!: (res: Response) => void;
+    const lateGetPromise = new Promise<Response>((resolve) => {
+      resolveLateGet = resolve;
+    });
+    let getCount = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return lateGetPromise;
+        }
+        return HttpResponse.json(JARVIS_IDENTITY);
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    // Confirm deferred identity GET #1 is in flight for me.user.id
+    await waitFor(() => {
+      expect(getCount).toBe(1);
+    });
+
+    // Simulate /me transitioning to 401 BEFORE the deferred identity GET resolves
+    // (even without reportApiError cancelling the query, fetchAssistantIdentity must reject late data)
+    const direct401 = new ApiClientError(
+      "unauthorized",
+      "Session expired",
+      401,
+    );
+    const meQuery = lastClient.getQueryCache().find({ queryKey: qk.me });
+    meQuery?.setState({
+      status: "error",
+      error: direct401,
+      errorUpdatedAt: Date.now(),
+      fetchStatus: "idle",
+    });
+
+    // Resolve the late GET immediately (before any batched observer switch could hide it)
+    resolveLateGet(HttpResponse.json(JARVIS_IDENTITY));
+    await waitFor(() => {
+      expect(lastClient.isFetching({ queryKey: assistantIdentityQk.all })).toBe(
+        0,
+      );
+    });
+
+    // Original user key MUST remain undefined (never populated with stale post-401 identity)
+    expect(lastClient.getQueryData(identityKey)).toBeUndefined();
+
+    // Recover /me -> clean refetch hydrates Jarvis identity
+    meQuery?.setState({
+      status: "success",
+      data: me,
+      dataUpdatedAt: Date.now(),
+      error: null,
+      errorUpdatedAt: 0,
+      fetchStatus: "idle",
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+    expect(lastClient.getQueryData(identityKey)).toEqual(JARVIS_IDENTITY);
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Jarvis");
+
+    // Subsequent 401 via reportApiError synchronously purges cached assistant identity
+    meQuery?.setState({
+      status: "error",
+      error: direct401,
+      errorUpdatedAt: Date.now(),
+      fetchStatus: "idle",
+    });
+    reportApiError(lastClient, direct401);
+    expect(lastClient.getQueryData(identityKey)).toBeUndefined();
+  });
+
+  it("aborts with zero GET requests if a stale user A observer retries after /me switches to user B", async () => {
+    const meA = {
+      ...mockMe({ hosted: true, personalizationFlag: true }),
+      user: {
+        ...mockMe({ hosted: true, personalizationFlag: true }).user,
+        id: "user_stale_a",
+      },
+    } as Me;
+    const meB = {
+      ...meA,
+      user: {
+        ...meA.user,
+        id: "user_stale_b",
+        name: "Maya Chen",
+      },
+    } as Me;
+
+    let getCount = 0;
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json(
+            { error: { code: "unavailable", message: "Try again" } },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json(JARVIS_IDENTITY);
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      meA,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector("[data-personalization-load-error]"),
+      ).toBeTruthy();
+    });
+    expect(getCount).toBe(1);
+
+    // Switch live /me to user B BEFORE user A's observer updates, then trigger user A's stale Retry query
+    const keyA = assistantIdentityQk.identity(meA.user.id);
+    const staleQueryA = lastClient
+      .getQueryCache()
+      .find({ queryKey: keyA, exact: true });
+    expect(staleQueryA).toBeTruthy();
+
+    const meQuery = lastClient.getQueryCache().find({ queryKey: qk.me });
+    meQuery?.setState({
+      status: "success",
+      data: meB,
+      dataUpdatedAt: Date.now(),
+      error: null,
+      errorUpdatedAt: 0,
+      fetchStatus: "idle",
+    });
+
+    // Directly execute user A's stale observer fetch before React switches the observer to user B
+    const countBeforeStaleRetry = getCount;
+    await expect(staleQueryA?.fetch()).rejects.toThrow(
+      /Stale assistant identity discarded/,
+    );
+    // Zero GET requests were sent under user B's session by user A's stale observer!
+    expect(getCount).toBe(countBeforeStaleRetry);
+    expect(lastClient.getQueryData(keyA)).toBeUndefined();
+  });
+});

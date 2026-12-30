@@ -1,5 +1,6 @@
 import {
   type AnimalId,
+  type AssistantAvatar,
   type CommentAuthor,
   HOSTED_AI_AGENT_KEY,
   PRESENCE_PALETTE_SIZE,
@@ -141,6 +142,7 @@ export function PartyFace({
     hosted?: boolean;
     linked?: boolean;
     animal?: { id: string; color: number };
+    avatar?: AssistantAvatar;
   };
   guest?: boolean;
   medium?: boolean;
@@ -150,7 +152,12 @@ export function PartyFace({
 }) {
   if (guest) return null;
   if (p.hosted === true || p.key === HOSTED_AI_AGENT_KEY) {
-    return <HostedAiMark size={large ? "xl" : medium ? "sm" : "xs"} />;
+    return (
+      <HostedAiMark
+        size={large ? "xl" : medium ? "sm" : "xs"}
+        avatar={p.avatar}
+      />
+    );
   }
   if (p.linked === undefined && !robot) return null;
   return (
@@ -195,7 +202,10 @@ export function AuthorFace({
 }) {
   if (isHostedAiAuthor(a)) {
     return (
-      <HostedAiMark size={large ? "xl" : small ? "xs" : medium ? "sm" : "md"} />
+      <HostedAiMark
+        size={large ? "xl" : small ? "xs" : medium ? "sm" : "md"}
+        avatar={a.avatar}
+      />
     );
   }
   if (a.kind !== "agent") {

@@ -3013,6 +3013,17 @@ export function mentionQuery(before: string): string | null {
   return mentionToken(before)?.query ?? null;
 }
 
+function agentMatchNames(a: ArtifactAgent): string[] {
+  const names = [a.name];
+  if (a.fallbackHandle) {
+    const fb = a.fallbackHandle.replace(/^@/, "");
+    if (fb && fb.toLowerCase() !== a.name.toLowerCase()) {
+      names.push(fb);
+    }
+  }
+  return names;
+}
+
 /**
  * Agents the picker offers for a query; null (no picker) once the query has run past a
  * whole agent name plus a space ("@OA Design " is a finished mention).
@@ -3023,17 +3034,23 @@ export function matchAgents(
 ): ArtifactAgent[] | null {
   const q = query.toLowerCase();
   // A finished mention, unless a longer name still fits ("@OA " with "OA Design").
-  const done = agents.filter((a) => q.startsWith(`${a.name.toLowerCase()} `));
+  const done = agents.filter((a) =>
+    agentMatchNames(a).some((n) => q.startsWith(`${n.toLowerCase()} `)),
+  );
   if (
     done.length &&
     !agents.some(
       (a) =>
-        a.name.toLowerCase().startsWith(q) &&
+        agentMatchNames(a).some((n) => n.toLowerCase().startsWith(q)) &&
         !done.some((d) => d.key === a.key),
     )
   )
     return null;
-  return sortAgents(agents.filter((a) => a.name.toLowerCase().includes(q)));
+  return sortAgents(
+    agents.filter((a) =>
+      agentMatchNames(a).some((n) => n.toLowerCase().includes(q)),
+    ),
+  );
 }
 
 /**
@@ -3064,19 +3081,23 @@ export function mentionSpans(
       y.name.length - x.name.length,
   );
   for (const a of ordered) {
-    const re = new RegExp(
-      `(?<!\\S)@${escapeMention(a.name)}${MENTION_END}`,
-      a.pickedAt === undefined ? "i" : "iy",
-    );
-    re.lastIndex = a.pickedAt ?? 0;
-    const m = re.exec(rest);
-    if (!m) continue;
-    const at = m.index;
-    out.push({ key: a.key, start: at, end: at + a.name.length + 1 });
-    rest =
-      rest.slice(0, at) +
-      " ".repeat(a.name.length + 1) +
-      rest.slice(at + a.name.length + 1);
+    const names = agentMatchNames(a);
+    for (const candidateName of names) {
+      const re = new RegExp(
+        `(?<!\\S)@${escapeMention(candidateName)}${MENTION_END}`,
+        a.pickedAt === undefined ? "i" : "iy",
+      );
+      re.lastIndex = a.pickedAt ?? 0;
+      const m = re.exec(rest);
+      if (!m) continue;
+      const at = m.index;
+      out.push({ key: a.key, start: at, end: at + candidateName.length + 1 });
+      rest =
+        rest.slice(0, at) +
+        " ".repeat(candidateName.length + 1) +
+        rest.slice(at + candidateName.length + 1);
+      break;
+    }
   }
   return out;
 }
@@ -3113,24 +3134,24 @@ export function atomicBackspace(
   return s ? { start: s.start, end: s.end } : null;
 }
 
-/** The text with code spans and every matched `@name` masked by spaces, keeping positions. */
+/** The text with code spans and every matched `@name` (including fallback aliases) masked by spaces, keeping positions. */
 function maskedRest(text: string, agents: readonly ArtifactAgent[]): string {
   let rest = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (m) =>
     " ".repeat(m.length),
   );
-  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(
-      `(^|\\s)@${escapeMention(a.name)}${MENTION_END}`,
-      "i",
-    );
+  const names = [...new Set(agents.flatMap((a) => agentMatchNames(a)))].sort(
+    (x, y) => y.length - x.length,
+  );
+  for (const name of names) {
+    const re = new RegExp(`(^|\\s)@${escapeMention(name)}${MENTION_END}`, "i");
     for (;;) {
       const m = re.exec(rest);
       if (!m) break;
       const at = m.index + (m[1]?.length ?? 0);
       rest =
         rest.slice(0, at) +
-        " ".repeat(a.name.length + 1) +
-        rest.slice(at + a.name.length + 1);
+        " ".repeat(name.length + 1) +
+        rest.slice(at + name.length + 1);
     }
   }
   return rest;
@@ -3648,11 +3669,25 @@ export function MentionMenu({
   };
   const row = (a: MentionEntry, i: number) => {
     if (hostedAi && isHostedAiAgent(a)) {
-      const displayHandle = assistantHandle || a.name;
+      const displayHandle = a.name || assistantHandle || "Assistant";
       const weightLabel =
         assistantCreditWeight === 1
           ? "1 credit / response"
           : `${assistantCreditWeight} credits / response`;
+      const qLower = (query ?? "").trim().toLowerCase();
+      const hasCustomHandle =
+        Boolean(a.fallbackHandle) &&
+        displayHandle.toLowerCase() !== "assistant";
+      const matchedFallback =
+        hasCustomHandle &&
+        qLower.length > 0 &&
+        !displayHandle.toLowerCase().startsWith(qLower) &&
+        "assistant".startsWith(qLower);
+      const subLabel = matchedFallback
+        ? `Matched fallback alias ${a.fallbackHandle}`
+        : hasCustomHandle
+          ? `Your assistant · also ${a.fallbackHandle}${hosted ? ` · ${weightLabel}` : ""}`
+          : `Your personal assistant${hosted ? ` · ${weightLabel}` : ""}`;
       return (
         <div
           key={a.key}
@@ -3667,7 +3702,7 @@ export function MentionMenu({
             onPick(a);
           }}
         >
-          <HostedAiMark size="md" presenceDot />
+          <HostedAiMark size="md" presenceDot avatar={a.avatar} />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <b className="font-semibold text-[var(--oa-text)]">
@@ -3679,10 +3714,14 @@ export function MentionMenu({
               />
             </div>
             <span className={`truncate text-[11.5px] ${MUTED}`}>
-              Your personal assistant
-              {hosted ? ` · ${weightLabel}` : ""}
+              {subLabel}
             </span>
           </div>
+          {hasCustomHandle && (
+            <span className="shrink-0 rounded-full bg-[var(--oa-sunken)] px-1.5 py-px text-[10.5px] font-medium text-[var(--oa-text-muted)]">
+              {matchedFallback ? "Your assistant" : "Personal"}
+            </span>
+          )}
         </div>
       );
     }

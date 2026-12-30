@@ -6,6 +6,7 @@ import {
   isSelfHostedAiLimitError,
   useHostedAiAsk,
 } from "../api/ai";
+import { useEffectiveAssistantIdentity } from "../api/assistantIdentity";
 import { errorCopy } from "../api/errorCopy";
 import { useTurnCredits, useTurnRefusal } from "../api/personalCredits";
 import { useMe } from "../auth/useMe";
@@ -44,6 +45,7 @@ export function BlankDocAssistantPrompt({
 
   const creditsQ = useTurnCredits(me, canManageBilling, visible);
   const ask = useHostedAiAsk(artifactId);
+  const identity = useEffectiveAssistantIdentity(visible);
 
   const [prompt, setPrompt] = useState("");
   const turnRefused = useTurnRefusal(creditsQ, ask, prompt);
@@ -52,7 +54,7 @@ export function BlankDocAssistantPrompt({
 
   if (!visible && !ask.isPending && !exhausted) return null;
 
-  const atHandle = HOSTED_AI_AGENT_HANDLE;
+  const atHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
   const modelKey = "deepseek" as const;
   const knownExhausted =
     hosted &&
@@ -95,7 +97,7 @@ export function BlankDocAssistantPrompt({
           onSubmit={(e) => void submit(e)}
           aria-label="Draft this page with your assistant"
         >
-          <HostedAiMark size="xs" />
+          <HostedAiMark size="xs" avatar={identity?.avatar} />
           <input
             type="text"
             value={prompt}
