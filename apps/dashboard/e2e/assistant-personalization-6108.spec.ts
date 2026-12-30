@@ -277,4 +277,58 @@ test.describe("Assistant personalization (#6108)", () => {
       page.locator('[data-assistant-preview] [data-avatar-kind="upload"] img'),
     ).toBeVisible();
   });
+
+  test("#6138: saving @Monito + photo in Settings tab immediately updates an already-open Library tab without reload", async ({
+    context,
+  }) => {
+    // Tab 1: already-open Library showing default @Assistant (sharedMock=1 shares mock server state via localStorage)
+    const libraryTab = await context.newPage();
+    await libraryTab.addInitScript(() => {
+      if (!window.sessionStorage.getItem("oa:e2e:cleared-shared-mock")) {
+        window.localStorage.removeItem("oa:mock:assistant-identity");
+        window.sessionStorage.setItem("oa:e2e:cleared-shared-mock", "1");
+      }
+    });
+    await libraryTab.goto(`/?${FLAGS_ON}&hosted=plan-team&sharedMock=1`);
+    await expect(
+      libraryTab.getByRole("button", { name: "Open Assistant" }),
+    ).toBeVisible();
+
+    // Tab 2: Settings -> Agents saves @Monito + custom PNG
+    const settingsTab = await context.newPage();
+    await settingsTab.goto(
+      `/settings/agents?${FLAGS_ON}&hosted=plan-team&sharedMock=1`,
+    );
+    await expect(
+      settingsTab.locator('[data-personalization-loaded="true"]'),
+    ).toBeVisible();
+
+    await settingsTab.getByLabel("Assistant handle").fill("Monito");
+    await expect(settingsTab.getByText(/@Monito is available/)).toBeVisible();
+    await settingsTab.getByRole("tab", { name: "Upload photo" }).click();
+    await settingsTab
+      .locator('[data-assistant-personalization] input[type="file"]')
+      .setInputFiles({
+        name: "monito.png",
+        mimeType: "image/png",
+        buffer: TINY_PNG,
+      });
+    await settingsTab.getByRole("button", { name: "Save identity" }).click();
+    await expect(
+      settingsTab.getByText(/Saved identity as @Monito/),
+    ).toBeVisible();
+
+    // Tab 1 (already-open Library) updates to @Monito + uploaded photo WITHOUT reloading!
+    await libraryTab.bringToFront();
+    const monitoPill = libraryTab.getByRole("button", { name: "Open @Monito" });
+    await expect(monitoPill).toBeVisible();
+    await expect(
+      monitoPill.locator(
+        'img[src="/api/v1/assistant/avatars/MockUser00000001?v=1"]',
+      ),
+    ).toBeVisible();
+
+    await settingsTab.close();
+    await libraryTab.close();
+  });
 });

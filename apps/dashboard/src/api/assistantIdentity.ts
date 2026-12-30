@@ -366,6 +366,164 @@ function syncIdentityCaches(
   );
 }
 
+export const ASSISTANT_IDENTITY_SYNC_CHANNEL = "oa:assistant-identity";
+export const ASSISTANT_IDENTITY_SYNC_STORAGE_KEY = "oa:assistant-identity:sync";
+
+type AssistantIdentitySyncSignal = {
+  type: "assistant_identity_updated";
+  userId: string;
+  senderId: string;
+  nonce: string;
+  at: number;
+};
+
+const TAB_SENDER_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+function makeSyncNonce(): string {
+  return typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function parseSyncSignal(raw: unknown): AssistantIdentitySyncSignal | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    obj.type !== "assistant_identity_updated" ||
+    typeof obj.userId !== "string" ||
+    !obj.userId ||
+    typeof obj.senderId !== "string" ||
+    !obj.senderId ||
+    typeof obj.nonce !== "string" ||
+    !obj.nonce ||
+    typeof obj.at !== "number"
+  ) {
+    return null;
+  }
+  return {
+    type: "assistant_identity_updated",
+    userId: obj.userId,
+    senderId: obj.senderId,
+    nonce: obj.nonce,
+    at: obj.at,
+  };
+}
+
+/**
+ * Broadcasts a user-scoped invalidation signal to sibling tabs ONLY after a
+ * confirmed server write succeeds (never on optimistic mutation or error).
+ * Carries no identity payload or PII; receiving tabs refetch authoritatively.
+ */
+export function broadcastAssistantIdentityUpdated(
+  userId: string | undefined,
+): void {
+  if (!userId || isEmbed() || typeof window === "undefined") return;
+  const signal: AssistantIdentitySyncSignal = {
+    type: "assistant_identity_updated",
+    userId,
+    senderId: TAB_SENDER_ID,
+    nonce: makeSyncNonce(),
+    at: Date.now(),
+  };
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const ch = new BroadcastChannel(ASSISTANT_IDENTITY_SYNC_CHANNEL);
+      ch.postMessage(signal);
+      ch.close();
+    } catch {
+      // Fall through to storage event below.
+    }
+  }
+  try {
+    window.localStorage.setItem(
+      ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
+      JSON.stringify(signal),
+    );
+  } catch {
+    // Storage unavailable (private mode / quota).
+  }
+}
+
+/**
+ * Subscribes a QueryClient to cross-tab assistant-identity refresh signals.
+ * Strictly user-scoped: ignores signals for other users, unauthenticated/401
+ * sessions, embeds, guests, or tabs where personalization flags are off.
+ */
+export function installAssistantIdentitySync(client: QueryClient): () => void {
+  if (isEmbed() || typeof window === "undefined") return () => {};
+  const seenNonces: string[] = [];
+  const seenSet = new Set<string>();
+
+  const handleRaw = (raw: unknown) => {
+    const signal = parseSyncSignal(raw);
+    if (!signal || signal.senderId === TAB_SENDER_ID) return;
+    if (seenSet.has(signal.nonce)) return;
+    seenSet.add(signal.nonce);
+    seenNonces.push(signal.nonce);
+    if (seenNonces.length > 32) {
+      const oldest = seenNonces.shift();
+      if (oldest) seenSet.delete(oldest);
+    }
+    if (isEmbed() || isMe401(client)) return;
+    const me = client.getQueryData<Me>(qk.me);
+    if (
+      !me ||
+      me.user.id !== signal.userId ||
+      me.canConnect !== true ||
+      me.user.role === "guest" ||
+      me.flags?.[HOSTED_AI_FLAG] !== true ||
+      me.flags?.[AI_ASSISTANT_PERSONALIZATION_FLAG] !== true
+    ) {
+      return;
+    }
+    void client.invalidateQueries({
+      queryKey: assistantIdentityQk.identity(signal.userId),
+    });
+    void client.invalidateQueries({
+      queryKey: [...libraryAssistantQk, "availability", signal.userId],
+    });
+    invalidateRelatedSurfaces(client);
+  };
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      channel = new BroadcastChannel(ASSISTANT_IDENTITY_SYNC_CHANNEL);
+      channel.addEventListener("message", (event: MessageEvent) => {
+        handleRaw(event.data);
+      });
+    } catch {
+      channel = null;
+    }
+  }
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== ASSISTANT_IDENTITY_SYNC_STORAGE_KEY || !event.newValue) {
+      return;
+    }
+    if (event.storageArea && event.storageArea !== window.localStorage) return;
+    try {
+      handleRaw(JSON.parse(event.newValue));
+    } catch {
+      // Ignore malformed storage values.
+    }
+  };
+  window.addEventListener("storage", onStorage);
+
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    try {
+      channel?.close();
+    } catch {
+      // Ignore close errors.
+    }
+  };
+}
+
 function invalidateRelatedSurfaces(qc: QueryClient) {
   void qc.invalidateQueries({ queryKey: ["comment-agents"] });
   void qc.invalidateQueries({ queryKey: ["artifact"] });
@@ -398,6 +556,22 @@ function applyOptimisticPatch(
   };
 }
 
+function rollbackHostedRosterCaches(
+  qc: QueryClient,
+  fallbackIdentity: AssistantIdentity,
+) {
+  qc.setQueriesData<unknown>(
+    { queryKey: ["comment-agents"] },
+    (cur: unknown) =>
+      Array.isArray(cur)
+        ? (cur as ArtifactAgent[]).map((a) =>
+            patchHostedRosterAgent(a, fallbackIdentity),
+          )
+        : cur,
+  );
+  void qc.invalidateQueries({ queryKey: ["comment-agents"] });
+}
+
 /** Optimistically updates handle, animal/default avatar, or resets to default; reconciles or rolls back cleanly. */
 export function useUpdateAssistantIdentity(userId?: string) {
   const qc = useQueryClient();
@@ -416,12 +590,9 @@ export function useUpdateAssistantIdentity(userId?: string) {
         "availability",
         userId,
       ]);
-      const prevAgents = qc.getQueriesData<unknown>({
-        queryKey: ["comment-agents"],
-      });
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
       syncIdentityCaches(qc, userId, applyOptimisticPatch(base, patch));
-      return { prev, prevLib, prevAgents };
+      return { prev, prevLib, base };
     },
     onError: (_err, _patch, ctx) => {
       if (ctx?.prev !== undefined) {
@@ -438,13 +609,12 @@ export function useUpdateAssistantIdentity(userId?: string) {
           ctx.prevLib,
         );
       }
-      for (const [key, data] of ctx?.prevAgents ?? []) {
-        qc.setQueryData(key, data);
-      }
+      rollbackHostedRosterCaches(qc, ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY);
     },
     onSuccess: (next) => {
       syncIdentityCaches(qc, userId, next);
       invalidateRelatedSurfaces(qc);
+      broadcastAssistantIdentityUpdated(userId);
     },
   });
 }
@@ -486,9 +656,6 @@ export function useUploadAssistantAvatar(userId?: string) {
         "availability",
         userId,
       ]);
-      const prevAgents = qc.getQueriesData<unknown>({
-        queryKey: ["comment-agents"],
-      });
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
       let previewUrl = "";
       if (
@@ -509,7 +676,7 @@ export function useUploadAssistantAvatar(userId?: string) {
           avatar: { kind: "upload", url: previewUrl, version: nextVersion },
         });
       }
-      return { prev, prevLib, prevAgents, previewUrl };
+      return { prev, prevLib, base, previewUrl };
     },
     onError: (_err, _input, ctx) => {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
@@ -527,14 +694,13 @@ export function useUploadAssistantAvatar(userId?: string) {
           ctx.prevLib,
         );
       }
-      for (const [key, data] of ctx?.prevAgents ?? []) {
-        qc.setQueryData(key, data);
-      }
+      rollbackHostedRosterCaches(qc, ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY);
     },
     onSuccess: (next, _input, ctx) => {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
       syncIdentityCaches(qc, userId, next);
       invalidateRelatedSurfaces(qc);
+      broadcastAssistantIdentityUpdated(userId);
     },
   });
 }
@@ -562,15 +728,12 @@ export function useDeleteAssistantAvatar(userId?: string) {
         "availability",
         userId,
       ]);
-      const prevAgents = qc.getQueriesData<unknown>({
-        queryKey: ["comment-agents"],
-      });
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
       syncIdentityCaches(qc, userId, {
         ...base,
         avatar: { kind: "default" },
       });
-      return { prev, prevLib, prevAgents };
+      return { prev, prevLib, base };
     },
     onError: (_err, _v, ctx) => {
       if (ctx?.prev !== undefined) {
@@ -587,13 +750,12 @@ export function useDeleteAssistantAvatar(userId?: string) {
           ctx.prevLib,
         );
       }
-      for (const [key, data] of ctx?.prevAgents ?? []) {
-        qc.setQueryData(key, data);
-      }
+      rollbackHostedRosterCaches(qc, ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY);
     },
     onSuccess: (next) => {
       syncIdentityCaches(qc, userId, next);
       invalidateRelatedSurfaces(qc);
+      broadcastAssistantIdentityUpdated(userId);
     },
   });
 }

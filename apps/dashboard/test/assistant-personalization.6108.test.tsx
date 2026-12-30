@@ -32,7 +32,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostedAiMark } from "../src/ai/HostedAiBits";
 import { HostedAssistantSettingsCard } from "../src/ai/HostedAssistantSettingsCard";
 import {
+  ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
   assistantIdentityQk,
+  installAssistantIdentitySync,
   useUploadAssistantAvatar,
 } from "../src/api/assistantIdentity";
 import { ApiClientError } from "../src/api/client";
@@ -1836,5 +1838,471 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
       (el) => el.textContent,
     );
     expect(chips).toEqual(["@Monito", "@Assistant"]);
+  });
+
+  it("#6138: broadcasts user-scoped cross-tab refresh only after confirmed save, deduplicates signals, and enforces strict user/flag/auth isolation", async () => {
+    const meA = mockMe({ hosted: true, personalizationFlag: true });
+    const meB: Me = {
+      ...meA,
+      user: { ...meA.user, id: "user_other_tab_b", name: "Maya Chen" },
+    };
+    let failSave = true;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(DEFAULT_ID)),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+      http.patch(`*${R.assistantIdentity}`, async ({ request }) => {
+        const body = (await request.json()) as { handle?: string | null };
+        if (failSave) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "conflict",
+                message:
+                  "@Monito is already taken by a teammate in this workspace.",
+              },
+            },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json({
+          ...DEFAULT_ID,
+          handle: body.handle ?? null,
+          displayHandle: body.handle
+            ? `@${body.handle}`
+            : HOSTED_AI_AGENT_HANDLE,
+          updatedAt: "2026-12-30T13:00:00.000Z",
+        });
+      }),
+    );
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      meA,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Monito" },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+
+    // 1. Failed save (409) MUST NOT emit any cross-tab broadcast
+    setItemSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/@Monito is already taken by a teammate/),
+      ).toBeVisible();
+    });
+    expect(
+      setItemSpy.mock.calls.filter(
+        ([k]) => k === ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
+      ),
+    ).toHaveLength(0);
+
+    // 2. Confirmed save (200) emits one user-scoped signal with no handle/avatar PII
+    failSave = false;
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved identity as @Monito/)).toBeVisible();
+    });
+    const syncWrites = setItemSpy.mock.calls.filter(
+      ([k]) => k === ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
+    );
+    expect(syncWrites).toHaveLength(1);
+    const payload = JSON.parse(String(syncWrites[0]?.[1])) as Record<
+      string,
+      unknown
+    >;
+    expect(payload).toMatchObject({
+      type: "assistant_identity_updated",
+      userId: meA.user.id,
+    });
+    expect(JSON.stringify(payload)).not.toContain("Monito");
+    setItemSpy.mockRestore();
+
+    // 3. Receiving sibling tab for SAME user invalidates identity, library availability,
+    //    comment-agents, artifact, and handle checks while leaving historical comments intact
+    const uninstall = installAssistantIdentitySync(lastClient);
+    try {
+      const idKeyA = assistantIdentityQk.identity(meA.user.id);
+      const libKeyA = [...libraryAssistantQk, "availability", meA.user.id];
+      lastClient.setQueryData(qk.me, meA);
+      lastClient.setQueryData(idKeyA, DEFAULT_ID);
+      lastClient.setQueryData(libKeyA, {
+        available: true,
+        docs: true,
+        slides: true,
+        assistant: DEFAULT_ID,
+      });
+      lastClient.setQueryData(["comment-agents", "art_ct"], []);
+      lastClient.setQueryData(["artifact", "art_ct"], { id: "art_ct" });
+      lastClient.setQueryData(["comments", "art_ct"], { threads: [] });
+
+      const invSpy = vi.spyOn(lastClient, "invalidateQueries");
+      const signalJson = JSON.stringify({
+        type: "assistant_identity_updated",
+        userId: meA.user.id,
+        senderId: "remote-tab-1",
+        nonce: "nonce-dedupe-1",
+        at: Date.now(),
+      });
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
+          newValue: signalJson,
+        }),
+      );
+      expect(lastClient.getQueryState(idKeyA)?.isInvalidated).toBe(true);
+      expect(lastClient.getQueryState(libKeyA)?.isInvalidated).toBe(true);
+      expect(
+        lastClient.getQueryState(["comment-agents", "art_ct"])?.isInvalidated,
+      ).toBe(true);
+      expect(
+        lastClient.getQueryState(["artifact", "art_ct"])?.isInvalidated,
+      ).toBe(true);
+      expect(
+        lastClient.getQueryState(["comments", "art_ct"])?.isInvalidated,
+      ).toBe(false);
+
+      // Duplicate nonce is ignored (no double invalidation)
+      const callCountAfterFirst = invSpy.mock.calls.length;
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
+          newValue: signalJson,
+        }),
+      );
+      expect(invSpy.mock.calls.length).toBe(callCountAfterFirst);
+
+      // 4. Different user tab (meB) ignores signal for meA
+      invSpy.mockClear();
+      lastClient.setQueryData(qk.me, meB);
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
+          newValue: JSON.stringify({
+            type: "assistant_identity_updated",
+            userId: meA.user.id,
+            senderId: "remote-tab-2",
+            nonce: "nonce-other-user",
+            at: Date.now(),
+          }),
+        }),
+      );
+      expect(invSpy).not.toHaveBeenCalled();
+
+      // 5. Flag-off tab for same user ignores signal
+      lastClient.setQueryData(
+        qk.me,
+        mockMe({ hosted: true, personalizationFlag: false }),
+      );
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: ASSISTANT_IDENTITY_SYNC_STORAGE_KEY,
+          newValue: JSON.stringify({
+            type: "assistant_identity_updated",
+            userId: meA.user.id,
+            senderId: "remote-tab-3",
+            nonce: "nonce-flag-off",
+            at: Date.now(),
+          }),
+        }),
+      );
+      expect(invSpy).not.toHaveBeenCalled();
+
+      invSpy.mockRestore();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("#6138: combined handle + photo Save reports partial save on upload failure, retries upload cleanly, and Cancel discards only pending photo", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let saved: AssistantIdentity = DEFAULT_ID;
+    let patchCount = 0;
+    let uploadCount = 0;
+    let failUpload = true;
+    let uploadVersion = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(saved)),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+      http.patch(`*${R.assistantIdentity}`, async ({ request }) => {
+        patchCount += 1;
+        const body = (await request.json()) as { handle?: string | null };
+        saved = {
+          ...saved,
+          handle: body.handle ?? null,
+          displayHandle: body.handle
+            ? `@${body.handle}`
+            : HOSTED_AI_AGENT_HANDLE,
+          updatedAt: "2026-12-30T14:00:00.000Z",
+        };
+        return HttpResponse.json(saved);
+      }),
+      http.put(`*${R.assistantIdentityAvatar}`, () => {
+        uploadCount += 1;
+        if (failUpload) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "storage_unavailable",
+                message: "Storage temporarily unavailable",
+              },
+            },
+            { status: 503 },
+          );
+        }
+        uploadVersion += 1;
+        saved = {
+          ...saved,
+          avatar: {
+            kind: "upload",
+            url: `/api/v1/assistant/avatars/${me.user.id}?v=${uploadVersion}`,
+            version: uploadVersion,
+          },
+          updatedAt: "2026-12-30T14:01:00.000Z",
+        };
+        return HttpResponse.json(saved);
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    // 1. Change handle to Monito + choose PNG; PATCH succeeds, PUT /avatar fails 503
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Monito" },
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/@Monito is available/)).toBeVisible();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Upload photo" }));
+    const fileInput = screen.getByLabelText("Choose image") as HTMLInputElement;
+    const png1 = new File([new Uint8Array([137, 80, 78, 71])], "monito.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [png1] } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText("Storage temporarily unavailable")).toBeVisible();
+    });
+    expect(patchCount).toBe(1);
+    expect(uploadCount).toBe(1);
+    const saveStatus = container.querySelector("[data-assistant-save-status]");
+    expect(saveStatus?.textContent).toBe(
+      "Handle saved as @Monito. Photo not uploaded yet.",
+    );
+    expect(saveStatus?.textContent).not.toContain("Unsaved changes");
+    expect(screen.getByRole("button", { name: "Save identity" })).toBeEnabled();
+
+    // 2. Retry Save identity -> sends ONLY PUT /avatar (no redundant PATCH) and succeeds
+    failUpload = false;
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved identity as @Monito/)).toBeVisible();
+    });
+    expect(patchCount).toBe(1);
+    expect(uploadCount).toBe(2);
+    expect(
+      container.querySelector(
+        `[data-assistant-preview] img[src="/api/v1/assistant/avatars/${me.user.id}?v=1"]`,
+      ),
+    ).toBeTruthy();
+
+    // 3. Second partial failure (Koda + new PNG fails 503): Cancel discards ONLY pending photo and keeps @Koda
+    failUpload = true;
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Koda" },
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/@Koda is available/)).toBeVisible();
+    });
+    const png2 = new File([new Uint8Array([137, 80, 78, 71])], "koda.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [png2] } });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector("[data-assistant-save-status]")?.textContent,
+      ).toBe("Handle saved as @Koda. Photo not uploaded yet.");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Koda");
+    expect(screen.queryByText("Storage temporarily unavailable")).toBeNull();
+    expect(
+      container.querySelector("[data-assistant-save-status]")?.textContent,
+    ).toContain("Saved · visible as @Koda (fallback @Assistant)");
+  });
+
+  it("#6138: rollback on failed identity save preserves concurrent roster poll updates to other agents and invalidates comment-agents", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let resolvePatch!: (res: Response) => void;
+    const patchPromise = new Promise<Response>((resolve) => {
+      resolvePatch = resolve;
+    });
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () =>
+        HttpResponse.json(JARVIS_IDENTITY),
+      ),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+      http.patch(`*${R.assistantIdentity}`, () => patchPromise),
+    );
+
+    const initialRoster: ArtifactAgent[] = [
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Jarvis",
+        online: true,
+        state: "online",
+        hosted: true,
+        avatar: JARVIS_IDENTITY.avatar,
+        animal: { id: "fox", color: 8 },
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+      },
+      {
+        key: "role:design",
+        name: "Design",
+        online: false,
+        state: "away",
+        product: "Claude Code",
+      },
+    ];
+    lastClient.setQueryData(["comment-agents", "art_poll"], initialRoster);
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Nova" },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+
+    // Wait for optimistic update to patch hosted entry to Nova
+    await waitFor(() => {
+      const roster = lastClient.getQueryData<ArtifactAgent[]>([
+        "comment-agents",
+        "art_poll",
+      ]);
+      expect(roster?.find((a) => a.key === HOSTED_AI_AGENT_KEY)?.name).toBe(
+        "Nova",
+      );
+    });
+
+    // Simulate a concurrent roster poll updating Design online and adding Security while PATCH is in flight
+    lastClient.setQueryData<ArtifactAgent[]>(
+      ["comment-agents", "art_poll"],
+      (cur = []) => [
+        ...cur.map((a) =>
+          a.key === "role:design"
+            ? { ...a, online: true, state: "online" as const }
+            : a,
+        ),
+        {
+          key: "role:security",
+          name: "Security",
+          online: true,
+          state: "online",
+          product: "Codex",
+        },
+      ],
+    );
+
+    // Reject the in-flight PATCH with 409 conflict
+    resolvePatch(
+      HttpResponse.json(
+        {
+          error: {
+            code: "conflict",
+            message: "@Nova is already taken by a teammate in this workspace.",
+          },
+        },
+        { status: 409 },
+      ),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/@Nova is already taken by a teammate/),
+      ).toBeVisible();
+    });
+
+    // Hosted entry rolls back to Jarvis, while polled Design/Security updates are preserved
+    const afterRoster = lastClient.getQueryData<ArtifactAgent[]>([
+      "comment-agents",
+      "art_poll",
+    ]);
+    expect(
+      afterRoster?.find((a) => a.key === HOSTED_AI_AGENT_KEY),
+    ).toMatchObject({
+      name: "Jarvis",
+      avatar: JARVIS_IDENTITY.avatar,
+    });
+    expect(afterRoster?.find((a) => a.key === "role:design")).toMatchObject({
+      online: true,
+      state: "online",
+    });
+    expect(afterRoster?.find((a) => a.key === "role:security")).toMatchObject({
+      name: "Security",
+      online: true,
+    });
+    expect(
+      lastClient.getQueryState(["comment-agents", "art_poll"])?.isInvalidated,
+    ).toBe(true);
   });
 });

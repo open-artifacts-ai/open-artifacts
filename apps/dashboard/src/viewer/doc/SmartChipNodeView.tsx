@@ -174,6 +174,10 @@ export function SmartChipNodeView({
   const isHostedChip =
     (liveAgent ? isHostedAiAgent(liveAgent) : false) ||
     resolvedAgentKey === HOSTED_AI_AGENT_KEY;
+  const displayName =
+    kind === "agent" && isHostedChip && liveAgent?.name
+      ? cleanChipMentionName(liveAgent.name) || cleanName
+      : cleanName;
 
   const wrapClass = suggestionType
     ? suggestionType === "insert"
@@ -408,9 +412,9 @@ export function SmartChipNodeView({
     if (!canPing || createThread.isPending) return;
     setPingError(null);
     const mentionText =
-      kind === "person" && handle ? `@${handle}` : `@${cleanName}`;
+      kind === "person" && handle ? `@${handle}` : `@${displayName}`;
     const body = `${mentionText} — pinged from doc`;
-    const anchor = anchorForChip(editor, getPos, `@${cleanName}`);
+    const anchor = anchorForChip(editor, getPos, `@${displayName}`);
     const mentions =
       kind === "agent" && resolvedAgentKey
         ? [{ key: resolvedAgentKey }]
@@ -467,11 +471,11 @@ export function SmartChipNodeView({
                 <AppMark
                   product={agentProduct}
                   kind={agentAppKind}
-                  name={agentProduct ?? cleanName}
+                  name={agentProduct ?? displayName}
                   className="size-3 shrink-0 align-middle"
                 />
               )}
-              <span>@{cleanName}</span>
+              <span>@{displayName}</span>
               <span
                 className={`oa-chip-dot ${agentOnline ? "dot-ok" : "dot-muted"}`}
                 aria-hidden="true"
@@ -498,11 +502,11 @@ export function SmartChipNodeView({
                 <AppMark
                   product={agentProduct}
                   kind={agentAppKind}
-                  name={agentProduct ?? cleanName}
+                  name={agentProduct ?? displayName}
                   className="size-3.5 shrink-0 align-middle"
                 />
               )}
-              <span className="oa-chip-pop-name">{cleanName}</span>
+              <span className="oa-chip-pop-name">{displayName}</span>
               <span
                 className={`oa-chip-pill ${agentOnline ? "oa-chip-pill-ok" : "oa-chip-pill-muted"}`}
               >
@@ -515,7 +519,7 @@ export function SmartChipNodeView({
             </div>
             <div className="oa-chip-pop-copy">
               {pinged ? (
-                <>Pinged @{cleanName} in Comments.</>
+                <>Pinged @{displayName} in Comments.</>
               ) : (
                 <>
                   Quiet reference while drafting. Agents read this chip via{" "}
@@ -539,8 +543,8 @@ export function SmartChipNodeView({
                 {createThread.isPending
                   ? "Pinging…"
                   : pinged
-                    ? `Ping @${cleanName} again`
-                    : `Ping @${cleanName} in comment`}
+                    ? `Ping @${displayName} again`
+                    : `Ping @${displayName} in comment`}
               </button>
             )}
           </PopoverContent>

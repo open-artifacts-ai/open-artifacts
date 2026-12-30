@@ -53,9 +53,17 @@ export function assistantPersonalizationHandlers(
 
   const preset = params.get("assistant");
   const failMode = params.get("assistantfail");
+  const sharedMock = params.get("sharedMock") === "1";
+  const SHARED_MOCK_KEY = "oa:mock:assistant-identity";
   const userId = "MockUser00000001";
   let avatarVersion = 0;
   let storedBlob: { bytes: ArrayBuffer; type: string } | null = null;
+  const FALLBACK_PNG_BYTES = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+    ),
+    (c) => c.charCodeAt(0),
+  ).buffer;
 
   let identity: AssistantIdentity =
     preset === "jarvis" || preset === "shared"
@@ -73,6 +81,24 @@ export function assistantPersonalizationHandlers(
           avatar: { kind: "default" },
           updatedAt: null,
         };
+
+  const readIdentity = (): AssistantIdentity => {
+    if (sharedMock && typeof localStorage !== "undefined") {
+      try {
+        const raw = localStorage.getItem(SHARED_MOCK_KEY);
+        if (raw) return JSON.parse(raw) as AssistantIdentity;
+      } catch {}
+    }
+    return identity;
+  };
+  const writeIdentity = (next: AssistantIdentity) => {
+    identity = next;
+    if (sharedMock && typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem(SHARED_MOCK_KEY, JSON.stringify(next));
+      } catch {}
+    }
+  };
 
   const checkHandle = (raw: string) => {
     const fmt = validateAssistantHandleFormat(raw);
@@ -101,7 +127,9 @@ export function assistantPersonalizationHandlers(
   };
 
   return [
-    http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(identity)),
+    http.get(`*${R.assistantIdentity}`, () =>
+      HttpResponse.json(readIdentity()),
+    ),
 
     http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
       if (failMode === "503") {
@@ -156,18 +184,19 @@ export function assistantPersonalizationHandlers(
         );
       }
       const patch = parsed.data;
+      const curIdentity = readIdentity();
       if (patch.reset === true) {
         storedBlob = null;
-        identity = {
+        writeIdentity({
           handle: null,
           displayHandle: HOSTED_AI_AGENT_HANDLE,
           fallbackHandle: HOSTED_AI_AGENT_HANDLE,
           avatar: { kind: "default" },
           updatedAt: new Date().toISOString(),
-        };
-        return HttpResponse.json(identity);
+        });
+        return HttpResponse.json(readIdentity());
       }
-      let nextHandle = identity.handle;
+      let nextHandle = curIdentity.handle;
       if (patch.handle !== undefined) {
         if (patch.handle === null) {
           nextHandle = null;
@@ -197,19 +226,19 @@ export function assistantPersonalizationHandlers(
           nextHandle = patch.handle.trim().replace(/^@/, "");
         }
       }
-      let nextAvatar = identity.avatar;
+      let nextAvatar = curIdentity.avatar;
       if (patch.avatar !== undefined) {
         storedBlob = null;
         nextAvatar = patch.avatar;
       }
-      identity = {
+      writeIdentity({
         handle: nextHandle,
         displayHandle: nextHandle ? `@${nextHandle}` : HOSTED_AI_AGENT_HANDLE,
         fallbackHandle: HOSTED_AI_AGENT_HANDLE,
         avatar: nextAvatar,
         updatedAt: new Date().toISOString(),
-      };
-      return HttpResponse.json(identity);
+      });
+      return HttpResponse.json(readIdentity());
     }),
 
     http.put(`*${R.assistantIdentityAvatar}`, async ({ request }) => {
@@ -244,74 +273,86 @@ export function assistantPersonalizationHandlers(
           { status: 400 },
         );
       }
-      avatarVersion += 1;
+      const curIdentity = readIdentity();
+      avatarVersion =
+        curIdentity.avatar.kind === "upload"
+          ? curIdentity.avatar.version + 1
+          : avatarVersion + 1;
       storedBlob = { bytes: buf, type: contentType };
-      identity = {
-        ...identity,
+      writeIdentity({
+        ...curIdentity,
         avatar: {
           kind: "upload",
           url: R.assistantAvatar(userId, avatarVersion),
           version: avatarVersion,
         },
         updatedAt: new Date().toISOString(),
-      };
-      return HttpResponse.json(identity);
+      });
+      return HttpResponse.json(readIdentity());
     }),
 
     http.delete(`*${R.assistantIdentityAvatar}`, () => {
       storedBlob = null;
-      identity = {
-        ...identity,
+      writeIdentity({
+        ...readIdentity(),
         avatar: { kind: "default" },
         updatedAt: new Date().toISOString(),
-      };
-      return HttpResponse.json(identity);
+      });
+      return HttpResponse.json(readIdentity());
     }),
 
     http.get("*/api/v1/assistant/avatars/:userId", () => {
-      if (!storedBlob) {
+      const curIdentity = readIdentity();
+      if (
+        !storedBlob &&
+        !(sharedMock && curIdentity.avatar.kind === "upload")
+      ) {
         return HttpResponse.json(
           { error: { code: "not_found", message: "Not found" } },
           { status: 404 },
         );
       }
-      return new HttpResponse(storedBlob.bytes, {
-        status: 200,
-        headers: {
-          "content-type": storedBlob.type,
-          "x-content-type-options": "nosniff",
+      return new HttpResponse(
+        storedBlob ? storedBlob.bytes : FALLBACK_PNG_BYTES,
+        {
+          status: 200,
+          headers: {
+            "content-type": storedBlob ? storedBlob.type : "image/png",
+            "x-content-type-options": "nosniff",
+          },
         },
-      });
+      );
     }),
 
     http.get(`*${R.aiLibrary}`, async ({ request }) => {
       const res = await getResponse(baseHandlers, request);
       if (!res?.ok) return res;
       const body = (await res.json()) as Record<string, unknown>;
-      return HttpResponse.json({ ...body, assistant: identity });
+      return HttpResponse.json({ ...body, assistant: readIdentity() });
     }),
 
     http.get("*/api/v1/artifacts/:id/agents", async ({ request }) => {
       const res = await getResponse(baseHandlers, request);
       if (!res?.ok) return res;
+      const curIdentity = readIdentity();
       const list = (await res.json()) as Record<string, unknown>[];
       const next = list.map((a) => {
         if (a.key !== HOSTED_AI_AGENT_KEY && a.hosted !== true) return a;
         return {
           ...a,
-          name: identity.handle ?? HOSTED_AI_AGENT_NAME,
-          ...(identity.avatar.kind !== "default"
-            ? { avatar: identity.avatar }
+          name: curIdentity.handle ?? HOSTED_AI_AGENT_NAME,
+          ...(curIdentity.avatar.kind !== "default"
+            ? { avatar: curIdentity.avatar }
             : {}),
-          ...(identity.avatar.kind === "animal"
+          ...(curIdentity.avatar.kind === "animal"
             ? {
                 animal: {
-                  id: identity.avatar.animal,
-                  color: identity.avatar.color,
+                  id: curIdentity.avatar.animal,
+                  color: curIdentity.avatar.color,
                 },
               }
             : {}),
-          ...(identity.handle
+          ...(curIdentity.handle
             ? { fallbackHandle: HOSTED_AI_AGENT_HANDLE }
             : {}),
         };

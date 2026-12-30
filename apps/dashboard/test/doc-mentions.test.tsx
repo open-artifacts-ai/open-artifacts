@@ -1165,4 +1165,97 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       expect(chip?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
     });
   });
+
+  it("#6138: existing hosted assistant smart chip dynamically renders live handle + avatar and pings current handle without mutating stored node attrs", async () => {
+    const monitoAvatarUrl = "/api/v1/assistant/avatars/usr_leo?v=4";
+    const commentPosts: Array<{ path: string; body: unknown }> = [];
+    mockApis({
+      commentPosts,
+      agents: [
+        ...MOCK_AGENTS,
+        {
+          key: HOSTED_AI_AGENT_KEY,
+          name: "Monito",
+          online: true,
+          state: "online",
+          hosted: true,
+          product: "Hosted · DeepSeek v4.1 Flash",
+          avatar: { kind: "upload", url: monitoAvatarUrl, version: 4 },
+          fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+          askState: "listening",
+        },
+      ],
+    });
+
+    const initialDoc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Owner: " },
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "agent",
+                label: "Jarvis",
+                agentKey: HOSTED_AI_AGENT_KEY,
+                product: "Hosted · DeepSeek v4.1 Flash",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { container } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canComment: true,
+      canMention: true,
+      initialDoc,
+    });
+    const editor = getPmView(container);
+
+    // Chip resolves live hosted assistant handle + uploaded avatar instead of stale stored label "Jarvis"
+    const chip = await waitFor(() => {
+      const el = container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      expect(el?.textContent).toContain("@Monito");
+      expect(el?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+      return el as HTMLButtonElement;
+    });
+
+    // Opening popover shows live handle + avatar and pings @Monito
+    fireEvent.click(chip);
+    const pop = await waitFor(() => {
+      const el = document.querySelector('[data-chip-popover="agent"]');
+      expect(el?.textContent).toContain("Monito");
+      expect(el?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+      return el;
+    });
+    expect(pop).toBeTruthy();
+
+    const pingBtn = await screen.findByRole("button", {
+      name: /Ping @Monito in comment/i,
+    });
+    fireEvent.click(pingBtn);
+
+    await waitFor(() => {
+      expect(commentPosts).toHaveLength(1);
+    });
+    expect(commentPosts[0]?.body).toMatchObject({
+      body: "@Monito — pinged from doc",
+      mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+    });
+
+    // Stored doc node attrs remain untouched ("Jarvis") — live resolution never silently rewrites doc content
+    const storedJson = editor.getJSON();
+    const paragraph = storedJson.content?.[0];
+    const chipNode = paragraph?.content?.find((n) => n.type === "smartChip");
+    expect(
+      chipNode && "attrs" in chipNode ? chipNode.attrs?.label : undefined,
+    ).toBe("Jarvis");
+  });
 });
