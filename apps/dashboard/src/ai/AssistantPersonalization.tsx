@@ -53,7 +53,7 @@ export function AssistantPersonalizationFrame({
   const { query } = useAssistantIdentity(true);
   const loaded = query.isSuccess && query.data !== undefined;
   const loadPending = query.isPending && !query.data;
-  const loadError = query.isError && !query.data;
+  const loadError = query.isError;
   const saved = query.data ?? DEFAULT_ASSISTANT_IDENTITY;
   const updateMut = useUpdateAssistantIdentity(userId);
   const uploadMut = useUploadAssistantAvatar(userId);

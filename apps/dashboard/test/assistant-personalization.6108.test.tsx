@@ -1184,4 +1184,80 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
       expect(deleteCount).toBe(1);
     });
   });
+
+  it("shows inline error + Retry on warm background refetch 503 without falsely reporting Saved, and preserves dirty draft on recovery", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let getCount = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 2) {
+          return HttpResponse.json(
+            { error: { code: "unavailable", message: "Upstream busy" } },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json(DEFAULT_ID);
+      }),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    // User types "Nova" -> dirty ("Unsaved changes")
+    const input = screen.getByLabelText("Assistant handle");
+    fireEvent.change(input, { target: { value: "Nova" } });
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+
+    // Trigger a warm background refetch that fails with 503 while cached data remains
+    await lastClient.refetchQueries({
+      queryKey: assistantIdentityQk.identity(me.user.id),
+      exact: true,
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector("[data-personalization-load-error]"),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText("Assistant identity unavailable")).toBeVisible();
+    expect(screen.queryByText(/Saved ·/)).toBeNull();
+    expect(screen.getByLabelText("Assistant handle")).toBeDisabled();
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Nova");
+
+    // Click Retry -> 200 recovery preserves "Nova", re-enables editing, and restores "Unsaved changes"
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+    expect(
+      container.querySelector("[data-personalization-load-error]"),
+    ).toBeNull();
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Nova");
+    expect(screen.getByLabelText("Assistant handle")).toBeEnabled();
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+  });
 });
