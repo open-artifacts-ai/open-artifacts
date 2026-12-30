@@ -35,7 +35,9 @@ import {
   assistantIdentityQk,
   useUploadAssistantAvatar,
 } from "../src/api/assistantIdentity";
+import { ApiClientError } from "../src/api/client";
 import { qk } from "../src/api/queries";
+import { reportApiError } from "../src/api/queryClient";
 import { LibraryAssistant } from "../src/library/assistant/LibraryAssistant";
 import {
   buildLibraryMentionPool,
@@ -1259,5 +1261,89 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
         screen.getByRole("button", { name: "Save identity" }),
       ).toBeEnabled();
     });
+  });
+
+  it("discards a late in-flight identity GET after /me hits 401 and recovers cleanly once /me succeeds again", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    const identityKey = assistantIdentityQk.identity(me.user.id);
+    let resolveLateGet!: (res: Response) => void;
+    const lateGetPromise = new Promise<Response>((resolve) => {
+      resolveLateGet = resolve;
+    });
+    let getCount = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return lateGetPromise;
+        }
+        return HttpResponse.json(JARVIS_IDENTITY);
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    // Confirm deferred identity GET #1 is in flight for me.user.id
+    await waitFor(() => {
+      expect(getCount).toBe(1);
+    });
+
+    // Simulate /me transitioning to 401 BEFORE the deferred identity GET resolves
+    // (even without reportApiError cancelling the query, fetchAssistantIdentity must reject late data)
+    const direct401 = new ApiClientError(
+      "unauthorized",
+      "Session expired",
+      401,
+    );
+    const meQuery = lastClient.getQueryCache().find({ queryKey: qk.me });
+    meQuery?.setState({
+      status: "error",
+      error: direct401,
+      errorUpdatedAt: Date.now(),
+      fetchStatus: "idle",
+    });
+
+    // Resolve the late GET immediately (before any batched observer switch could hide it)
+    resolveLateGet(HttpResponse.json(JARVIS_IDENTITY));
+    await waitFor(() => {
+      expect(lastClient.isFetching({ queryKey: assistantIdentityQk.all })).toBe(
+        0,
+      );
+    });
+
+    // Original user key MUST remain undefined (never populated with stale post-401 identity)
+    expect(lastClient.getQueryData(identityKey)).toBeUndefined();
+
+    // Recover /me -> clean refetch hydrates Jarvis identity
+    meQuery?.setState({
+      status: "success",
+      data: me,
+      dataUpdatedAt: Date.now(),
+      error: null,
+      errorUpdatedAt: 0,
+      fetchStatus: "idle",
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+    expect(lastClient.getQueryData(identityKey)).toEqual(JARVIS_IDENTITY);
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Jarvis");
+
+    // Subsequent 401 via reportApiError synchronously purges cached assistant identity
+    meQuery?.setState({
+      status: "error",
+      error: direct401,
+      errorUpdatedAt: Date.now(),
+      fetchStatus: "idle",
+    });
+    reportApiError(lastClient, direct401);
+    expect(lastClient.getQueryData(identityKey)).toBeUndefined();
   });
 });

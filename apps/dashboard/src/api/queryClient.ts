@@ -1,5 +1,9 @@
 import { R } from "@oa/shared";
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
+import {
+  assistantIdentityQk,
+  bumpAssistantIdentitySessionGeneration,
+} from "./assistantIdentity";
 import { ApiClientError } from "./client";
 import {
   clearAllLibraryThreadCaches,
@@ -93,6 +97,9 @@ export const reportApiError = (client: QueryClient, error: unknown) => {
   clearAllLibraryThreadCaches();
   void client.cancelQueries({ queryKey: LIBRARY_THREAD_QK_PREFIX });
   client.removeQueries({ queryKey: LIBRARY_THREAD_QK_PREFIX });
+  bumpAssistantIdentitySessionGeneration();
+  void client.cancelQueries({ queryKey: assistantIdentityQk.all });
+  client.removeQueries({ queryKey: assistantIdentityQk.all });
   const me = client.getQueryCache().find({ queryKey: qk.me, exact: true });
   if (!me || me.state.error === error) return;
   // The locked-out owner gets a plain 401 from everything but /me.

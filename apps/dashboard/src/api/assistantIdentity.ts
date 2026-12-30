@@ -12,6 +12,7 @@ import {
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_FLAG,
   type LibraryAvailability,
+  type Me,
   normalizeAssistantHandleInput,
   R,
   validateAssistantHandleFormat,
@@ -29,6 +30,7 @@ import {
   libraryAssistantQk,
   useLibraryAvailabilityQuery,
 } from "./libraryAssistant";
+import { qk } from "./queries";
 import { useFlag, useMePassiveQuery } from "./useFlag";
 
 export const assistantIdentityQk = {
@@ -136,13 +138,53 @@ export function useAssistantPersonalizationOn(): boolean {
   return hostedAiOn && persOn;
 }
 
+let identitySessionGeneration = 0;
+
+/** Invalidates any in-flight assistant-identity GETs on session loss (401). */
+export function bumpAssistantIdentitySessionGeneration(): void {
+  identitySessionGeneration += 1;
+}
+
+function isMe401(qc: QueryClient): boolean {
+  const err = qc.getQueryState(qk.me)?.error;
+  return err instanceof ApiClientError && err.status === 401;
+}
+
+async function fetchAssistantIdentity(
+  qc: QueryClient,
+  expectedUserId: string,
+  signal?: AbortSignal,
+): Promise<AssistantIdentity> {
+  const gen = identitySessionGeneration;
+  if (signal?.aborted || isMe401(qc)) {
+    throw new DOMException("Session expired", "AbortError");
+  }
+  const data = await api.get(
+    R.assistantIdentity,
+    AssistantIdentitySchema,
+    signal,
+  );
+  const currentMe = qc.getQueryData<Me>(qk.me);
+  const stillCurrent =
+    !signal?.aborted &&
+    !isMe401(qc) &&
+    gen === identitySessionGeneration &&
+    (!expectedUserId || currentMe?.user.id === expectedUserId);
+  if (!stillCurrent) {
+    throw new DOMException("Stale assistant identity discarded", "AbortError");
+  }
+  return data;
+}
+
 /** Reads the caller's saved Assistant identity (zero network requests when flag is OFF or ineligible). */
 export function useAssistantIdentity(active = true) {
+  const qc = useQueryClient();
   const flagOn = useAssistantPersonalizationOn();
   const meQuery = useMePassiveQuery();
   const me401 =
     meQuery.error instanceof ApiClientError && meQuery.error.status === 401;
   const me = me401 ? undefined : meQuery.data;
+  const userId = me?.user.id ?? "";
   const eligible =
     active &&
     flagOn &&
@@ -154,8 +196,7 @@ export function useAssistantIdentity(active = true) {
     enabled: eligible,
     retry: false,
     staleTime: 60_000,
-    queryFn: ({ signal }) =>
-      api.get(R.assistantIdentity, AssistantIdentitySchema, signal),
+    queryFn: ({ signal }) => fetchAssistantIdentity(qc, userId, signal),
   });
   return { eligible, query };
 }
