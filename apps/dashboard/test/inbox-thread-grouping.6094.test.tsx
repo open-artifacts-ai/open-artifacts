@@ -157,26 +157,27 @@ describe.each([
       result.current.mutate({ action: "read", itemIds: ["r2"] });
     });
 
-    // Optimistic state: r2 and olderSibling r1 are cleared, newerSibling r3 stays,
-    // and unreadUpdates decrements by 1 (not 2!).
+    // Optimistic state: r2 and olderSibling r1 are cleared, newerSibling r3 stays.
+    // Because r3 keeps thread t_1 unread, /me unreadUpdates and is:unread total stay at 2!
     await waitFor(() =>
-      expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(1),
+      expect(
+        qc
+          .getQueryData<InboxSearchResponse>(searchKey)
+          ?.items.find((i) => i.id === "r2")?.readAt,
+      ).not.toBeNull(),
     );
-    expect(
-      qc
-        .getQueryData<InboxSearchResponse>(searchKey)
-        ?.items.find((i) => i.id === "r2")?.readAt,
-    ).not.toBeNull();
+    expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(2);
     expect(
       qc.getQueryData<InboxSearchResponse>(unreadKey)?.items.map((i) => i.id),
     ).toEqual(["r_other"]);
+    expect(qc.getQueryData<InboxSearchResponse>(unreadKey)?.total).toBe(2);
     expect(
       qc
         .getQueryData<{ pages: Inbox[] }>(inboxUnreadKey)
         ?.pages[0]?.updates.map((i) => i.id),
     ).toEqual(["r3", "r_other"]);
 
-    // Server fails -> rolls back primary r2, olderSibling r1, and unreadUpdates badge.
+    // Server fails -> rolls back primary r2, olderSibling r1, and keeps unreadUpdates at 2.
     gate.resolve();
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(2);
@@ -190,6 +191,82 @@ describe.each([
         .getQueryData<{ pages: Inbox[] }>(inboxUnreadKey)
         ?.pages[0]?.updates.map((i) => i.id),
     ).toEqual(["r3", "r1", "r_other"]);
+  });
+
+  it("successful bulk read with a surviving newer unread sibling keeps /me badge at 2 and invalidates stale searches to reconcile", async () => {
+    const { wrapper } = setupHarness();
+    const olderSibling = makeUpdate({
+      id: "r1",
+      excerpt: "Older reply",
+      createdAt: "2026-12-29T09:00:00.000Z",
+    });
+    const clickedRow = makeUpdate({
+      id: "r2",
+      excerpt: "Clicked reply",
+      createdAt: "2026-12-29T10:00:00.000Z",
+    });
+    const newerSibling = makeUpdate({
+      id: "r3",
+      excerpt: "Newer concurrent reply",
+      createdAt: "2026-12-29T11:00:00.000Z",
+    });
+    const otherThread = makeUpdate({
+      id: "r_other",
+      href: "/a/a_doc?thread=t_2",
+      excerpt: "Other thread",
+      createdAt: "2026-12-29T08:00:00.000Z",
+    });
+
+    qc.setQueryData(qk.me, makeMe(hosted, 2));
+    const searchKey = [...inboxSearchKeys.lists(), "updates-all-ok"];
+    const unreadKey = [...inboxSearchKeys.lists(), "updates-unread-ok"];
+    qc.setQueryData(searchKey, makeSearchPage([clickedRow, otherThread]));
+    qc.setQueryData(
+      unreadKey,
+      makeSearchPage([clickedRow, otherThread], "is:unread"),
+    );
+    qc.setQueryData(inboxUnreadKey, {
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [newerSibling, olderSibling, otherThread],
+          cursor: null,
+          counts: { needsYou: 1, unreadUpdates: 2 },
+        } satisfies Inbox,
+      ],
+      pageParams: [null],
+    });
+
+    server.use(
+      http.post(`*${R.inboxBulk}`, () =>
+        HttpResponse.json({
+          ok: true,
+          action: "read",
+          updated: 1,
+          skipped: 0,
+          updatedAt: "2026-12-29T10:05:00.000Z",
+        }),
+      ),
+    );
+
+    const { result } = renderHook(() => useInboxBulkTriage(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({ action: "read", itemIds: ["r2"] });
+    });
+
+    // Bell still holds [r3, r_other] (2 unread threads), so /me and unread total MUST stay 2.
+    expect(
+      qc
+        .getQueryData<{ pages: Inbox[] }>(inboxUnreadKey)
+        ?.pages[0]?.updates.map((i) => i.id),
+    ).toEqual(["r3", "r_other"]);
+    expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(2);
+    expect(qc.getQueryData<InboxSearchResponse>(unreadKey)?.total).toBe(2);
+    // Stale searches and /me were invalidated on settlement so active views reconcile fresh r3.
+    expect(qc.getQueryState(searchKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(unreadKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.me)?.isInvalidated).toBe(true);
   });
 
   it("bulk done reconciles cleanly when server confirms updated=1 for a thread with cross-cache siblings", async () => {
@@ -315,7 +392,8 @@ describe.each([
           ?.items.find((i) => i.id === "dec_1")?.readAt,
       ).not.toBeNull(),
     );
-    // Share is untouched; newerReply (> seenThrough) stays in bell cache; badge decrements by 1.
+    // Share is untouched; newerReply (> seenThrough) survives in bell cache,
+    // so thread t_dec remains unread and /me unreadUpdates stays at 2.
     expect(
       qc
         .getQueryData<InboxSearchResponse>(searchKey)
@@ -326,10 +404,78 @@ describe.each([
         .getQueryData<{ pages: Inbox[] }>(inboxUnreadKey)
         ?.pages[0]?.updates.map((i) => i.id),
     ).toEqual(["rep_new", "sh_1"]);
-    expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(1);
+    expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(2);
 
     gate.resolve();
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  });
+
+  it("viewer thread receipt with seenCommentIds preserves an unseen same-millisecond reply with a higher ID", async () => {
+    const { wrapper } = setupHarness();
+    const olderRow = makeUpdate({
+      id: "tie_r1",
+      href: "/a/a_doc?thread=t_tie&comment=c1",
+      createdAt: "2026-12-29T09:00:00.000Z",
+    });
+    const renderedRow = makeUpdate({
+      id: "tie_r2",
+      href: "/a/a_doc?thread=t_tie&comment=c2",
+      createdAt: "2026-12-29T10:00:00.000Z",
+    });
+    const unseenSameMs = makeUpdate({
+      id: "tie_r3",
+      href: "/a/a_doc?thread=t_tie&comment=c3",
+      createdAt: "2026-12-29T10:00:00.000Z",
+    });
+    const otherRow = makeUpdate({
+      id: "tie_other",
+      href: "/a/a_doc?thread=t_other&comment=c9",
+      createdAt: "2026-12-29T08:00:00.000Z",
+    });
+
+    qc.setQueryData(qk.me, makeMe(hosted, 2));
+    const searchKey = [...inboxSearchKeys.lists(), "tie-viewer"];
+    qc.setQueryData(searchKey, makeSearchPage([renderedRow, otherRow]));
+    qc.setQueryData(inboxUnreadKey, {
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [unseenSameMs, renderedRow, olderRow, otherRow],
+          cursor: null,
+          counts: { needsYou: 1, unreadUpdates: 2 },
+        } satisfies Inbox,
+      ],
+      pageParams: [null],
+    });
+
+    server.use(
+      http.post(`*${R.meInboxRead}`, () => HttpResponse.json({ read: 2 })),
+    );
+
+    const { result } = renderHook(() => useMarkArtifactUpdatesRead(), {
+      wrapper,
+    });
+    await act(async () => {
+      await result.current.mutateAsync({
+        artifactId: "a_doc",
+        threads: [
+          {
+            threadId: "t_tie",
+            seenThrough: "2026-12-29T10:00:00.000Z",
+            seenCommentIds: ["c2"],
+          },
+        ],
+      });
+    });
+
+    // Older r1 and rendered r2 cleared; unseen same-ms r3 (c3) and otherRow survive, badge stays 2.
+    expect(
+      qc
+        .getQueryData<{ pages: Inbox[] }>(inboxUnreadKey)
+        ?.pages[0]?.updates.map((i) => i.id),
+    ).toEqual(["tie_r3", "tie_other"]);
+    expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(2);
   });
 
   it("useMarkRead optimistically clears thread siblings, decrements badge by 1, and rolls back on failure", async () => {

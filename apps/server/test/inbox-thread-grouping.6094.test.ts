@@ -606,5 +606,144 @@ describe.each([undefined, "1"] as const)(
       expect((await searchUpdates(owner, "is:unread")).total).toBe(0);
       expect((await searchUpdates(owner, "is:read")).total).toBe(2);
     });
+
+    it("viewer receipts with per-thread boundary preserve unseen replies at the exact same millisecond", async () => {
+      const owner = await mk("tie-owner");
+      const alice = await mk("tie-alice");
+      const pageId = await mkPage(owner, [alice], "Same-ms Tie Doc");
+      const olderMs = Date.now() - 10_000;
+      const boundaryMs = olderMs + 1_000;
+
+      // Thread t1: r1 (olderMs), r2 (boundaryMs, rendered), r3 (boundaryMs, UNSEEN with higher ID).
+      // Thread t2: r4 (olderMs, rendered), r5 (olderMs, UNSEEN with higher ID).
+      const actorJson = JSON.stringify({
+        kind: "user",
+        ref: alice.userId,
+        name: "Alice",
+      });
+      await E.DB.batch([
+        E.DB.prepare(
+          `insert into inbox_items (id, user_id, kind, level, key, artifact_id, thread_id, comment_id, actor, excerpt, agent_name, created_at, read_at)
+           values (?, ?, 'comment', 'update', ?, ?, 't1', 'c1', ?, 'Rendered older r1', null, ?, null)`,
+        ).bind(
+          `tie_${tag}_01`,
+          owner.userId,
+          `comment:tie-t1-1`,
+          pageId,
+          actorJson,
+          olderMs,
+        ),
+        E.DB.prepare(
+          `insert into inbox_items (id, user_id, kind, level, key, artifact_id, thread_id, comment_id, actor, excerpt, agent_name, created_at, read_at)
+           values (?, ?, 'reply', 'update', ?, ?, 't1', 'c2', ?, 'Rendered boundary r2', null, ?, null)`,
+        ).bind(
+          `tie_${tag}_02`,
+          owner.userId,
+          `reply:tie-t1-2`,
+          pageId,
+          actorJson,
+          boundaryMs,
+        ),
+        E.DB.prepare(
+          `insert into inbox_items (id, user_id, kind, level, key, artifact_id, thread_id, comment_id, actor, excerpt, agent_name, created_at, read_at)
+           values (?, ?, 'reply', 'update', ?, ?, 't1', 'c3', ?, 'Unseen same-ms r3', null, ?, null)`,
+        ).bind(
+          `tie_${tag}_03`,
+          owner.userId,
+          `reply:tie-t1-3`,
+          pageId,
+          actorJson,
+          boundaryMs,
+        ),
+        E.DB.prepare(
+          `insert into inbox_items (id, user_id, kind, level, key, artifact_id, thread_id, comment_id, actor, excerpt, agent_name, created_at, read_at)
+           values (?, ?, 'comment', 'update', ?, ?, 't2', 'c4', ?, 'Rendered boundary r4', null, ?, null)`,
+        ).bind(
+          `tie_${tag}_04`,
+          owner.userId,
+          `comment:tie-t2-4`,
+          pageId,
+          actorJson,
+          olderMs,
+        ),
+        E.DB.prepare(
+          `insert into inbox_items (id, user_id, kind, level, key, artifact_id, thread_id, comment_id, actor, excerpt, agent_name, created_at, read_at)
+           values (?, ?, 'reply', 'update', ?, ?, 't2', 'c5', ?, 'Unseen same-ms r5', null, ?, null)`,
+        ).bind(
+          `tie_${tag}_05`,
+          owner.userId,
+          `reply:tie-t2-5`,
+          pageId,
+          actorJson,
+          olderMs,
+        ),
+      ]);
+
+      // Single-thread viewer receipt for t1 rendered through (boundaryMs, c2):
+      // r1 and r2 MUST clear ({ read: 2 }), while unseen same-ms r3 MUST stay unread.
+      const r1 = await api(
+        app,
+        R.meInboxRead,
+        owner.cookie,
+        {
+          method: "POST",
+          body: {
+            artifactId: pageId,
+            threadId: "t1",
+            seenThrough: new Date(boundaryMs).toISOString(),
+            seenCommentIds: ["c2"],
+          },
+        },
+        E,
+      );
+      expect(r1.status).toBe(200);
+      expect(await r1.json()).toEqual({ read: 2 });
+
+      const afterSingle = await getInbox(owner, "?unread=1");
+      expect(afterSingle.counts.unreadUpdates).toBe(2);
+      const t1Row = afterSingle.updates.find((u) =>
+        u.href.includes("thread=t1"),
+      );
+      expect(t1Row?.excerpt).toBe("Unseen same-ms r3");
+
+      // Multi-thread viewer receipt with per-thread `threads` boundaries:
+      // t1 now includes c3 (clears r3), t2 renders c4 at olderMs (clears r4, keeps unseen r5).
+      const r2 = await api(
+        app,
+        R.meInboxRead,
+        owner.cookie,
+        {
+          method: "POST",
+          body: {
+            artifactId: pageId,
+            threadIds: ["t1", "t2"],
+            seenThrough: new Date(boundaryMs).toISOString(),
+            threads: [
+              {
+                threadId: "t1",
+                seenThrough: new Date(boundaryMs).toISOString(),
+                seenCommentIds: ["c2", "c3"],
+              },
+              {
+                threadId: "t2",
+                seenThrough: new Date(olderMs).toISOString(),
+                seenCommentIds: ["c4"],
+              },
+            ],
+          },
+        },
+        E,
+      );
+      expect(r2.status).toBe(200);
+      expect(await r2.json()).toEqual({ read: 2 });
+
+      const afterMulti = await getInbox(owner, "?unread=1");
+      expect(afterMulti.counts.unreadUpdates).toBe(1);
+      expect(afterMulti.updates.map((u) => u.excerpt)).toEqual([
+        "Unseen same-ms r5",
+      ]);
+      expect((await getMe(owner)).inbox?.unreadUpdates).toBe(1);
+      expect((await searchUpdates(owner, "is:unread")).total).toBe(1);
+    });
   },
 );

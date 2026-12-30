@@ -152,7 +152,10 @@ async function queryGroupedInboxUpdates(
         inbox_items.done_at as doneAt,
         row_number() over (
           partition by ${THREAD_GROUP_PARTITION_SQL}
-          order by inbox_items.created_at desc, inbox_items.id desc
+          order by
+            inbox_items.created_at desc,
+            case when inbox_items.read_at is null then 0 else 1 end asc,
+            inbox_items.id desc
         ) as rn
       from inbox_items
       inner join artifacts on artifacts.id = inbox_items.artifact_id
@@ -978,7 +981,10 @@ export async function readInboxBulkTargetsByArtifact(
           inbox_items.actor as actor,
           row_number() over (
             partition by ${THREAD_GROUP_PARTITION_SQL}
-            order by inbox_items.created_at desc, inbox_items.id desc
+            order by
+              inbox_items.created_at desc,
+              case when inbox_items.read_at is null then 0 else 1 end asc,
+              inbox_items.id desc
           ) as rn
         from inbox_items
         where ${baseWhere}
@@ -1633,32 +1639,70 @@ export async function markArtifactInboxUpdatesRead(
     artifactId: string;
     threadId?: string;
     threadIds?: readonly string[];
+    threads?: readonly {
+      threadId: string;
+      seenThrough?: string;
+      seenCommentIds?: readonly string[];
+    }[];
     seenThrough?: string;
+    seenCommentIds?: readonly string[];
   },
 ): Promise<number> {
   requestCallerOf(who);
   const fresh = await callerNow(env, who);
   if (!fresh) throw new ApiError("not_found", "Not found");
-  const threads =
-    target.threadId !== undefined || target.threadIds !== undefined
-      ? [
-          ...new Set([
-            ...(target.threadId ? [target.threadId] : []),
-            ...(target.threadIds ?? []),
-          ]),
-        ]
-      : null;
+  const parseMs = (iso?: string): number | null => {
+    if (iso === undefined) return null;
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) {
+      throw new ApiError("bad_request", "Invalid seenThrough timestamp");
+    }
+    return ms;
+  };
+  const fallbackSeenMs = parseMs(target.seenThrough);
+  const hasThreads =
+    target.threadId !== undefined ||
+    target.threadIds !== undefined ||
+    target.threads !== undefined;
+  type ThreadBoundary = {
+    threadId: string;
+    seenThroughMs: number | null;
+    seenCommentIds?: readonly string[];
+  };
+  const boundaries = hasThreads ? new Map<string, ThreadBoundary>() : null;
+  if (boundaries) {
+    for (const id of target.threadIds ?? []) {
+      boundaries.set(id, { threadId: id, seenThroughMs: fallbackSeenMs });
+    }
+    if (target.threadId) {
+      boundaries.set(target.threadId, {
+        threadId: target.threadId,
+        seenThroughMs: fallbackSeenMs,
+        ...(target.seenCommentIds?.length
+          ? { seenCommentIds: [...new Set(target.seenCommentIds)] }
+          : {}),
+      });
+    }
+    for (const entry of target.threads ?? []) {
+      const entryMs =
+        entry.seenThrough !== undefined
+          ? parseMs(entry.seenThrough)
+          : fallbackSeenMs;
+      boundaries.set(entry.threadId, {
+        threadId: entry.threadId,
+        seenThroughMs: entryMs,
+        ...(entry.seenCommentIds?.length
+          ? { seenCommentIds: [...new Set(entry.seenCommentIds)] }
+          : {}),
+      });
+    }
+  }
   await recheck(
     env,
     target.artifactId,
     fresh,
-    threads !== null ? "comments.enabled" : "view",
+    boundaries !== null ? "comments.enabled" : "view",
   );
-  const seenThroughMs =
-    target.seenThrough !== undefined ? Date.parse(target.seenThrough) : null;
-  if (seenThroughMs !== null && Number.isNaN(seenThroughMs)) {
-    throw new ApiError("bad_request", "Invalid seenThrough timestamp");
-  }
   const now = Date.now();
   const db = pageDb(env);
   const readableGuard = sql`exists (
@@ -1671,34 +1715,84 @@ export async function markArtifactInboxUpdatesRead(
       and ${sameUserSql(fresh)}
       and (${eq(inboxItems.kind, "share")} or (${commentsReadableSql(fresh)} and ${eq(artifacts.comments, 1)}))
   )`;
-  const baseCond = and(
+  const commonCond = and(
     eq(inboxItems.userId, who.user.id),
     eq(inboxItems.artifactId, target.artifactId),
     or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
     isNull(inboxItems.doneAt),
     isNull(inboxItems.readAt),
-    threads === null
+    boundaries === null
       ? eq(inboxItems.kind, "share")
       : inArray(inboxItems.kind, ["mention", "comment", "reply", "decision"]),
     readableGuard,
-    seenThroughMs !== null
-      ? lte(inboxItems.createdAt, seenThroughMs)
-      : undefined,
   );
-  if (threads !== null) {
+  if (boundaries !== null) {
+    const list = [...boundaries.values()];
+    if (list.length === 0) return 0;
+    const allUniformWithoutCommentIds = list.every(
+      (b) =>
+        b.seenThroughMs === fallbackSeenMs &&
+        (!b.seenCommentIds || b.seenCommentIds.length === 0),
+    );
     let n = 0;
-    for (let i = 0; i < threads.length; i += 50) {
-      const part = threads.slice(i, i + 50);
-      if (part.length === 0) continue;
-      const r = await db
-        .update(inboxItems)
-        .set({ readAt: now })
-        .where(and(baseCond, inArray(inboxItems.threadId, part)));
-      n += r.meta.changes ?? 0;
+    if (allUniformWithoutCommentIds) {
+      const timeCond =
+        fallbackSeenMs !== null
+          ? lte(inboxItems.createdAt, fallbackSeenMs)
+          : undefined;
+      for (let i = 0; i < list.length; i += 50) {
+        const part = list.slice(i, i + 50).map((b) => b.threadId);
+        const r = await db
+          .update(inboxItems)
+          .set({ readAt: now })
+          .where(and(commonCond, timeCond, inArray(inboxItems.threadId, part)));
+        n += r.meta.changes ?? 0;
+      }
+      return n;
+    }
+    // Per-thread boundary updates: at the exact boundary millisecond, only
+    // items whose `comment_id` was rendered are marked read so unseen
+    // same-millisecond replies are never swallowed.
+    for (let i = 0; i < list.length; i += 25) {
+      const chunk = list.slice(i, i + 25);
+      const stmts = chunk.map((b) => {
+        const timeCond =
+          b.seenThroughMs === null
+            ? undefined
+            : b.seenCommentIds && b.seenCommentIds.length > 0
+              ? or(
+                  lt(inboxItems.createdAt, b.seenThroughMs),
+                  and(
+                    eq(inboxItems.createdAt, b.seenThroughMs),
+                    sql`${inboxItems.commentId} in (select value from json_each(${JSON.stringify(b.seenCommentIds)}))`,
+                  ),
+                )
+              : lte(inboxItems.createdAt, b.seenThroughMs);
+        return db
+          .update(inboxItems)
+          .set({ readAt: now })
+          .where(
+            and(commonCond, eq(inboxItems.threadId, b.threadId), timeCond),
+          );
+      });
+      const results = await db.batch(
+        stmts as [(typeof stmts)[0], ...typeof stmts],
+      );
+      for (const r of results) n += r.meta.changes ?? 0;
     }
     return n;
   }
-  const r = await db.update(inboxItems).set({ readAt: now }).where(baseCond);
+  const r = await db
+    .update(inboxItems)
+    .set({ readAt: now })
+    .where(
+      and(
+        commonCond,
+        fallbackSeenMs !== null
+          ? lte(inboxItems.createdAt, fallbackSeenMs)
+          : undefined,
+      ),
+    );
   return r.meta.changes ?? 0;
 }
 

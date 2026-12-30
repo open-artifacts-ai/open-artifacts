@@ -1359,6 +1359,13 @@ describe("comment updates clear from bell popover after marking read or viewing"
         artifactId: LANDING_ID,
         threadIds: [guestThreadId],
         seenThrough: "2026-12-09T20:00:00.000Z",
+        threads: [
+          {
+            threadId: guestThreadId,
+            seenThrough: "2026-12-09T20:00:00.000Z",
+            seenCommentIds: ["c-guest-view"],
+          },
+        ],
       }),
     );
 
@@ -1906,6 +1913,13 @@ describe("comment updates clear from bell popover after marking read or viewing"
         artifactId: LANDING_ID,
         threadIds: [threadId],
         seenThrough: serverTs,
+        threads: [
+          {
+            threadId,
+            seenThrough: serverTs,
+            seenCommentIds: ["c-server-1"],
+          },
+        ],
       }),
     );
 

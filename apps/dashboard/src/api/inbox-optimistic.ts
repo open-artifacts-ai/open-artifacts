@@ -25,10 +25,23 @@ type Target = Item | InboxSearchItem;
 type Batch = {
   ids: Set<string>;
   targets: Map<string, Target>;
+  /** All unread cached update item IDs per thread key touched by this batch. */
+  cachedUnreadByThread: Map<string, Set<string>>;
   action: InboxBulkBody["action"];
   at: string;
   reconciled?: boolean;
 };
+
+/** True when at least one cached unread update in `threadKey` survives this batch. */
+function threadStillUnread(b: Batch, threadKey: string | null): boolean {
+  if (!threadKey) return false;
+  const unreadIds = b.cachedUnreadByThread.get(threadKey);
+  if (!unreadIds) return false;
+  for (const id of unreadIds) {
+    if (!b.ids.has(id)) return true;
+  }
+  return false;
+}
 
 /** Thread key for thread-scoped updates so siblings across caches collapse to 1 badge unit. */
 function updateThreadKey(item: Target): string | null {
@@ -121,12 +134,14 @@ function counts<T extends List["counts"] & { openDecisions?: number }>(
     if (!b.ids.has(id)) continue;
     if (item.level === "update") {
       if (item.kind === "away") continue;
-      const groupKey = updateThreadKey(item) ?? id;
+      const threadKey = updateThreadKey(item);
+      const groupKey = threadKey ?? id;
       if (seenUpdateGroups.has(groupKey)) continue;
       if (b.action === "unread") {
         seenUpdateGroups.add(groupKey);
         unread++;
       } else if (item.readAt === null && !item.doneAt) {
+        if (threadStillUnread(b, threadKey)) continue;
         seenUpdateGroups.add(groupKey);
         unread--;
       }
@@ -189,12 +204,17 @@ function searchResults(data: Results, b: Batch): Results {
       } else if (item.level === "update") {
         // A receipt leaves active lists and type filters in place. Only
         // the Unread filter loses a row; Done and restore change lists.
-        if (
+        const removesFromView =
           (b.action === "read" && unreadOnly) ||
           (b.action === "done" && !archived) ||
-          (b.action === "unread" && archived)
-        )
-          delta = -1;
+          (b.action === "unread" && archived);
+        if (removesFromView) {
+          removed.add(id);
+          // Only decrement total when no newer unread sibling keeps the thread active/unread.
+          if (b.action === "unread" || !threadStillUnread(b, threadKey)) {
+            delta = -1;
+          }
+        }
       } else if (present || later === snoozed(item)) delta = -1;
       if (delta < 0) removed.add(id);
       if ("liveBucket" in item && item.liveBucket === "away") away += delta;
@@ -419,6 +439,7 @@ export function beginTriage(
   const b: Batch = {
     action: body.action,
     targets,
+    cachedUnreadByThread: new Map(),
     ids: new Set(),
     at:
       body.action === "snooze"
@@ -477,6 +498,40 @@ export function beginTriage(
         targets.set(item.id, { ...item, snoozed: true });
         primaryIds.add(item.id);
       }
+  }
+  const touchedThreads = new Set<string>();
+  for (const item of targets.values()) {
+    const tk = updateThreadKey(item);
+    if (tk) touchedThreads.add(tk);
+  }
+  if (touchedThreads.size) {
+    const recordUnread = (items: Target[]) => {
+      for (const i of items) {
+        if (
+          i.level !== "update" ||
+          i.kind === "away" ||
+          i.doneAt ||
+          i.readAt !== null
+        )
+          continue;
+        const tk = updateThreadKey(i);
+        if (!tk || !touchedThreads.has(tk)) continue;
+        let set = b.cachedUnreadByThread.get(tk);
+        if (!set) {
+          set = new Set();
+          b.cachedUnreadByThread.set(tk, set);
+        }
+        set.add(i.id);
+      }
+    };
+    for (const [, data] of legacyLists) {
+      for (const page of data?.pages ?? []) recordUnread(page.updates);
+    }
+    for (const [, data] of searches) {
+      if (data)
+        for (const page of "pages" in data ? data.pages : [data])
+          recordUnread(page.items);
+    }
   }
   b.ids = new Set(targets.keys());
   // Page opens often have no matching cache entries. Leave pending refreshes alone.
@@ -541,7 +596,15 @@ export function beginTriage(
         b.ids = nextIds;
       }
       if (result?.updatedAt) b.at = result.updatedAt;
+      const hasSurvivingUnread =
+        Boolean(result?.updated) &&
+        b.action !== "unread" &&
+        [...b.ids].some((id) => {
+          const item = targets.get(id);
+          return item ? threadStillUnread(b, updateThreadKey(item)) : false;
+        });
       b.reconciled =
+        !hasSurvivingUnread &&
         (!result || result.updated === confirmedPrimaries) &&
         [...targets.values()].every(
           (item) => item.level === "update" && item.kind !== "away",
