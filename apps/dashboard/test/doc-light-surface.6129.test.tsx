@@ -83,6 +83,7 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     expect(light["--oa-doc-ink-body"]).toBe("#1f242d");
     expect(light["--oa-doc-ink-muted"]).toBe("#4b5563");
     expect(light["--oa-doc-ink-placeholder"]).toBe("#8b95a5");
+    expect(light["--oa-doc-link"]).toBe("#2350d0");
     expect(light["--oa-doc-code-bg"]).toBe("#f3f4f6");
     expect(light["--oa-doc-code-border"]).toBe("#e2e6ec");
     expect(light["--oa-doc-divider"]).toBe("#e5e7eb");
@@ -108,6 +109,7 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     expect(dark["--oa-doc-ink-body"]).toBe("#d5dae2");
     expect(dark["--oa-doc-ink-muted"]).toBe("#9aa3b2");
     expect(dark["--oa-doc-ink-placeholder"]).toBe("#5f697a");
+    expect(dark["--oa-doc-link"]).toBe("#7f9cff");
     expect(dark["--oa-doc-code-bg"]).toBe("#171b22");
     expect(dark["--oa-doc-code-border"]).toBe("#282e38");
     expect(dark["--oa-doc-divider"]).toBe("#252b34");
@@ -165,6 +167,7 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
       ["--oa-doc-ink-h", "--oa-doc-canvas", 12],
       ["--oa-doc-ink-body", "--oa-doc-canvas", 12],
       ["--oa-doc-ink-muted", "--oa-doc-canvas", 7],
+      ["--oa-doc-link", "--oa-doc-canvas", 6.5],
       ["--oa-doc-ink-h", "--oa-doc-code-bg", 12],
       ["--oa-doc-ink-muted", "--oa-doc-tbl-head", 6.5],
       ["--oa-doc-ink-body", "--oa-doc-tbl-cell", 12],
@@ -208,6 +211,16 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     expect(viewerCss).toMatch(
       /\.oa-doc \.oa-float-pill \{[^}]*background: var\(--oa-doc-dock-bg\);/,
     );
+    // Print from dark mode: title and links use screen-gated --oa-doc-* tokens so print keeps light ink on white
+    expect(viewerCss).toMatch(
+      /\.oa-doc-print-title \{[^}]*color: var\(--oa-doc-ink-h\);/,
+    );
+    expect(viewerCss).toMatch(
+      /\.oa-doc-prose a \{[^}]*color: var\(--oa-doc-link\);/,
+    );
+    // Paragraphs inherit prose/cell color so th > p preserves muted, active, read-only, and print header colors
+    const prosePBlock = extractBlock(viewerCss, ".oa-doc-prose p {");
+    expect(prosePBlock).not.toMatch(/\bcolor\s*:/);
   });
 
   it("maintains rendered Markdown parity and leaves non-Doc viewer shells untouched", () => {

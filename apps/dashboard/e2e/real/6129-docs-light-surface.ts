@@ -146,6 +146,10 @@ async function readDocSurfaceColors(page: Page) {
         ".oa-doc-prose .oa-doc-table th:not(.col-active)",
         "backgroundColor",
       ),
+      tblHeadPColor: pick(
+        ".oa-doc-prose .oa-doc-table th:not(.col-active) > p",
+        "color",
+      ),
       tblWrapBg: pick(".oa-doc-prose .oa-table-wrap", "backgroundColor"),
       noteAlertBg: pick(
         '.oa-doc-prose blockquote.oa-alert[data-alert="note"]',
@@ -220,12 +224,21 @@ test("Collaborative Docs light & dark surfaces match approved full_white_canvas 
     inlineCodeBg: "rgb(243, 244, 246)",
     preBg: "rgb(243, 244, 246)",
     tblHeadBg: "rgb(246, 247, 249)",
+    tblHeadPColor: "rgb(75, 85, 99)",
     tblWrapBg: "rgb(255, 255, 255)",
     noteAlertBg: "rgb(238, 244, 255)",
     tipAlertBg: "rgb(236, 249, 240)",
     warnAlertBg: "rgb(255, 247, 230)",
   });
   await capture(page, testInfo, `${install}-doc-1280-light`);
+
+  // Verify th > p inherits active column header color in light mode
+  await page.locator("table.oa-doc-table td").first().click();
+  await expect(page.locator("table.oa-doc-table th.col-active")).toHaveCount(1);
+  const lightActiveThP = await page
+    .locator("table.oa-doc-table th.col-active > p")
+    .evaluate((el) => getComputedStyle(el).color);
+  expect(lightActiveThP).toBe("rgb(29, 69, 184)");
 
   // Scroll to fenced code block, warning alert, and checklist in light mode
   await page.locator(".oa-doc-prose pre").scrollIntoViewIfNeeded();
@@ -243,13 +256,46 @@ test("Collaborative Docs light & dark surfaces match approved full_white_canvas 
     inlineCodeBg: "rgb(23, 27, 34)",
     preBg: "rgb(23, 27, 34)",
     tblHeadBg: "rgb(22, 26, 33)",
+    tblHeadPColor: "rgb(154, 163, 178)",
     tblWrapBg: "rgb(15, 18, 22)",
     noteAlertBg: "rgb(22, 32, 54)",
     tipAlertBg: "rgb(18, 38, 28)",
     warnAlertBg: "rgb(41, 31, 16)",
   });
+  const darkActiveThP = await page
+    .locator("table.oa-doc-table th.col-active > p")
+    .evaluate((el) => getComputedStyle(el).color);
+  expect(darkActiveThP).toBe("rgb(163, 184, 255)");
   await assertNoHorizontalOverflow(page);
   await capture(page, testInfo, `${install}-doc-1280-dark`);
+
+  // Print from dark mode: canvas stays white, title & links keep high-contrast light ink, active th > p resets to muted header color
+  await page.evaluate(() => {
+    document.querySelector(".oa-viewer")?.setAttribute("data-print-doc", "");
+  });
+  await page.emulateMedia({ media: "print" });
+  const printFromDark = await page.evaluate(() => {
+    const pick = (sel: string, prop: "backgroundColor" | "color") => {
+      const el = document.querySelector(sel);
+      return el ? getComputedStyle(el)[prop] : null;
+    };
+    return {
+      canvas: pick(".oa-doc", "backgroundColor"),
+      printTitle: pick(".oa-doc-print-title", "color"),
+      link: pick(".oa-doc-prose a", "color"),
+      activeThP: pick("table.oa-doc-table th.col-active > p", "color"),
+    };
+  });
+  expect(printFromDark).toEqual({
+    canvas: "rgb(255, 255, 255)",
+    printTitle: "rgb(17, 19, 24)",
+    link: "rgb(35, 80, 208)",
+    activeThP: "rgb(75, 85, 99)",
+  });
+  await page.emulateMedia({ media: "screen" });
+  await page.evaluate(() => {
+    document.querySelector(".oa-viewer")?.removeAttribute("data-print-doc");
+  });
 
   await page.locator(".oa-doc-prose pre").scrollIntoViewIfNeeded();
   await capture(page, testInfo, `${install}-doc-code-1280-dark`);
@@ -303,6 +349,7 @@ test("Collaborative Docs light & dark surfaces match approved full_white_canvas 
     const viewerLight = await readDocSurfaceColors(viewerPage);
     expect(viewerLight.canvas).toBe("rgb(255, 255, 255)");
     expect(viewerLight.inlineCodeBg).toBe("rgb(243, 244, 246)");
+    expect(viewerLight.tblHeadPColor).toBe("rgb(75, 85, 99)");
     await capture(viewerPage, testInfo, `${install}-doc-readonly-1280-light`);
 
     // Refusal: viewer cannot mutate artifact via API and data stays unchanged
