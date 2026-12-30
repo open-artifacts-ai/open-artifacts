@@ -344,6 +344,8 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
     for (const malformed of [
       " open-artifacts://focus ",
       "open-artifacts://fo\tcus",
+      "open-artifacts://focus extra",
+      "open-artifacts://focus\textra",
       "open-artifacts://focus\n",
       "open-artifacts://focus/",
       "open-artifacts://focus/extra/..",

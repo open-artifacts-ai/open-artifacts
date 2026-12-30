@@ -59,6 +59,14 @@ export function isDesktopFocusLink(link: string): boolean {
   return /^open-artifacts:\/\/focus$/i.test(link);
 }
 
+const RAW_FOCUS_ATTEMPT_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters on focus links
+  /^open-artifacts:\/\/(?:[^/?#]*@)?focus(?:[:/?#\s\u0000-\u001f\u007f]|$)/i;
+const COMPACT_FOCUS_ATTEMPT_RE =
+  /^open-artifacts:\/\/(?:[^/?#]*@)?focus(?:[:/?#]|$)/i;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strips whitespace and control chars for fail-closed rejection matching
+const FOCUS_COMPACT_STRIP_RE = /[\s\u0000-\u001f\u007f]+/g;
+
 /**
  * Returns true for any `open-artifacts://` URI targeting the `focus` host
  * (including malformed variants with leading/trailing whitespace, embedded
@@ -67,11 +75,15 @@ export function isDesktopFocusLink(link: string): boolean {
  * the window or falling through to workspace routing.
  */
 export function isDesktopFocusAttempt(link: string): boolean {
-  // Strip whitespace and control chars ONLY for fail-closed rejection matching
-  // (acceptance strictly uses raw exact `isDesktopFocusLink` above).
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strips whitespace and control chars for fail-closed rejection matching
-  const compact = link.replace(/[\s\u0000-\u001f\u007f]+/g, "");
-  return /^open-artifacts:\/\/(?:[^/?#]*@)?focus(?:[:/?#]|$)/i.test(compact);
+  // Check both raw (leading-whitespace-stripped) and compacted forms strictly
+  // for fail-closed rejection matching so inputs like "open-artifacts://focus extra",
+  // "open-artifacts://focus\textra", " open-artifacts://focus ", and
+  // "open-artifacts://fo\tcus" all fail closed with zero focus calls.
+  // Acceptance strictly uses raw exact `isDesktopFocusLink` above.
+  if (RAW_FOCUS_ATTEMPT_RE.test(link.trimStart())) return true;
+  return COMPACT_FOCUS_ATTEMPT_RE.test(
+    link.replace(FOCUS_COMPACT_STRIP_RE, ""),
+  );
 }
 
 const HANDOFF_CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;

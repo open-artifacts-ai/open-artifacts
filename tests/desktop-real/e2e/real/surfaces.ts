@@ -227,6 +227,13 @@ export const SURFACES: readonly Surface[] = [
       await expect(
         view.getByRole("button", { name: "← Workspace" }),
       ).toHaveCount(0);
+      const leaveSettings = async () => {
+        if (variant.viewport === "390")
+          await view
+            .getByRole("button", { name: /^Toggle navigation/ })
+            .click();
+        await nav.getByRole("link", { name: "Agents" }).click();
+      };
       const shell = async () =>
         Promise.all([
           heading.boundingBox(),
@@ -275,9 +282,7 @@ export const SURFACES: readonly Surface[] = [
       await expect(
         apps.getByRole("heading", { name: "Connect your AI apps" }),
       ).toBeVisible();
-      if (variant.viewport === "390")
-        await view.getByRole("button", { name: /^Toggle navigation/ }).click();
-      await nav.getByRole("link", { name: "Agents" }).click();
+      await leaveSettings();
       await expect.poll(() => apps.isClosed()).toBe(true);
       await expect(view).toHaveURL(/\/agents/);
       if (variant.viewport === "390")
@@ -315,7 +320,7 @@ export const SURFACES: readonly Surface[] = [
         groups.getByRole("link", { name: "Workspace" }),
       ).toHaveAttribute("aria-current", "page");
       await expect.poll(shell).toEqual(bounds);
-      await back.click();
+      await leaveSettings();
       await expect(view).toHaveURL(/\/agents/);
       await expect(
         desktop.chrome.locator("[data-oa-webview-slot]"),

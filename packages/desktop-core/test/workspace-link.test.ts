@@ -172,6 +172,8 @@ describe("Desktop focus/return deep link (#6091)", () => {
   it.each([
     " open-artifacts://focus ",
     "open-artifacts://fo\tcus",
+    "open-artifacts://focus extra",
+    "open-artifacts://focus\textra",
     "open-artifacts://focus/",
     "open-artifacts://focus///",
     "open-artifacts://focus/extra/..",

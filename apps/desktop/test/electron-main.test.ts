@@ -3225,6 +3225,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         "open-artifacts://auth/callback?code=unsolicited&state=xyz",
         " open-artifacts://focus ",
         "open-artifacts://fo\tcus",
+        "open-artifacts://focus extra",
+        "open-artifacts://focus\textra",
         "open-artifacts://focus\n",
         "open-artifacts://focus/",
         "open-artifacts://focus///",
