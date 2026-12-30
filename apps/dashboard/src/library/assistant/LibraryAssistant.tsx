@@ -10,6 +10,7 @@ import {
   ArrowUp,
   ArrowUpRight,
   BookOpen,
+  ChevronsUpDown,
   CircleAlert,
   CircleHelp,
   Clock,
@@ -18,7 +19,13 @@ import {
   X,
 } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import { byokComposerCueText, byokFallbackNoticeText } from "../../api/byok";
@@ -39,6 +46,7 @@ import {
   useKeyboardOpen,
 } from "../../viewer/comments/viewport";
 import { FORMAT_LABEL, LibraryDraftPreview } from "./LibraryDraftPreview";
+import { useComposerAutoGrow } from "./useComposerAutoGrow";
 import { useLibraryConversation } from "./useLibraryConversation";
 import "./libraryAssistant.css";
 
@@ -256,9 +264,20 @@ export function LibraryAssistant({
 
   const trail = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
+  const [promptShown, setPromptShown] = useState(false);
+  const setPrompt = useCallback((el: HTMLTextAreaElement | null) => {
+    prompt.current = el;
+    setPromptShown(!!el);
+  }, []);
   const close = useRef<HTMLButtonElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
   const keyboard = useKeyboardRoom(open, trail, prompt);
+  const composerAutoGrow = useComposerAutoGrow({
+    textareaRef: prompt,
+    mounted: open && promptShown,
+    value: q,
+    keyboard,
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to the newest part when the conversation changes
   useEffect(() => {
     const el = trail.current;
@@ -666,28 +685,47 @@ export function LibraryAssistant({
                   if (byok || !credits.blocked) void chat.send(q);
                 }}
               >
-                <textarea
-                  ref={prompt}
-                  aria-label="Prompt"
-                  placeholder={
-                    started ? "Ask a follow-up…" : "Ask or create something…"
+                <div
+                  className="oa-lib-field-wrap"
+                  data-scroll-top={
+                    composerAutoGrow.overflow.scrollTop ? "1" : "0"
                   }
-                  maxLength={HOSTED_AI_ASK_PROMPT_MAX}
-                  value={q}
-                  // #5658: iOS can snap a pan back with no event, after the
-                  // tracker's settle window. Typing and focus re-read it.
-                  onFocus={() => syncViewportVar()}
-                  onChange={(e) => {
-                    setQ(e.target.value);
-                    syncViewportVar();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                      e.preventDefault();
-                      e.currentTarget.form?.requestSubmit();
+                  data-scroll-bottom={
+                    composerAutoGrow.overflow.scrollBottom ? "1" : "0"
+                  }
+                  data-overflowing={
+                    composerAutoGrow.overflow.overflowing ? "1" : "0"
+                  }
+                >
+                  <textarea
+                    ref={setPrompt}
+                    rows={1}
+                    aria-label="Prompt"
+                    placeholder={
+                      started ? "Ask a follow-up…" : "Ask or create something…"
                     }
-                  }}
-                />
+                    maxLength={HOSTED_AI_ASK_PROMPT_MAX}
+                    value={q}
+                    // #5658: iOS can snap a pan back with no event, after the
+                    // tracker's settle window. Typing and focus re-read it.
+                    onFocus={() => syncViewportVar()}
+                    onScroll={composerAutoGrow.handleScroll}
+                    onChange={(e) => {
+                      setQ(e.target.value);
+                      syncViewportVar();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        e.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                  />
+                </div>
+                <div className="oa-lib-overflow-hint" aria-live="polite">
+                  <ChevronsUpDown aria-hidden="true" />
+                  <span>{composerAutoGrow.overflow.label}</span>
+                </div>
                 <footer>
                   {byok ? (
                     <span

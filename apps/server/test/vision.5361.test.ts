@@ -79,27 +79,37 @@ it("rejects unsafe inputs before opening storage and checks actual bytes and acc
   expect(messages).toEqual([]);
 });
 
-it("retains count and byte caps across model steps", async () => {
-  for (const size of [bytes.length, 4 * 1024 * 1024]) {
-    const images = new TurnImages(HOSTED_AI_DEFAULT_MODEL);
-    const data = new Uint8Array(size);
-    data.set(bytes);
-    for (let i = 0; i < (size === bytes.length ? 4 : 2); i++) {
+it.each(["page", "library"] as const)(
+  "retains %s count and byte caps across model steps",
+  async (scope) => {
+    const count = scope === "library" ? 5 : 4;
+    for (const size of [bytes.length, 4 * 1024 * 1024]) {
+      const images = new TurnImages(HOSTED_AI_DEFAULT_MODEL, undefined, scope);
+      const data = new Uint8Array(size);
+      data.set(bytes);
+      for (let i = 0; i < (size === bytes.length ? count : 2); i++) {
+        expect(
+          await images.attach("page", "image/png", size, stream(data), allowed),
+        ).toMatchObject({ attached: true });
+        images.flush([]);
+      }
       expect(
-        await images.attach("page", "image/png", size, stream(data), allowed),
-      ).toMatchObject({ attached: true });
-      images.flush([]);
+        await images.attach(
+          "page",
+          "image/png",
+          bytes.length,
+          stream(),
+          allowed,
+        ),
+      ).toMatchObject({
+        attached: false,
+        reason: expect.stringContaining(
+          size === bytes.length ? `${count} per turn` : "8 MiB",
+        ),
+      });
     }
-    expect(
-      await images.attach("page", "image/png", bytes.length, stream(), allowed),
-    ).toMatchObject({
-      attached: false,
-      reason: expect.stringContaining(
-        size === bytes.length ? "Four-image" : "8 MiB",
-      ),
-    });
-  }
-});
+  },
+);
 
 it.each([
   HOSTED_AI_DEFAULT_MODEL,

@@ -49,6 +49,7 @@ export function usePictureAttachments(
   ) => Promise<CommentPictureReserved>,
   words: AttachmentWords = PICTURE_WORDS,
   putHeaders?: Record<string, string>,
+  maxPictures: number = PICTURES_MAX,
 ) {
   const [items, setItems] = useState<Attached[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
@@ -196,7 +197,7 @@ export function usePictureAttachments(
       const next: string[] = [];
       const unsupported = words.notPicture;
       const tooMany = words.tooMany;
-      let room = PICTURES_MAX - count.current;
+      let room = maxPictures - count.current;
       for (const f of files) {
         // OA Product: never ignored silently.
         if (!isPictureType(f.type) && !isHeic(f)) {
@@ -229,7 +230,7 @@ export function usePictureAttachments(
       }
       setNotes(next);
     },
-    [processAndUpload, words],
+    [processAndUpload, words, maxPictures],
   );
 
   const remove = (key: string) => {
@@ -470,13 +471,14 @@ export function AttachButton({
   d,
   disabled,
   title = PICTURE_WORDS.add,
-}: DrawerProps & { title?: string }) {
+  ariaLabel = PICTURE_WORDS.add,
+}: DrawerProps & { title?: string; ariaLabel?: string }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
       <button
         type="button"
-        aria-label={PICTURE_WORDS.add}
+        aria-label={ariaLabel}
         title={title}
         data-attach-picture=""
         disabled={disabled}

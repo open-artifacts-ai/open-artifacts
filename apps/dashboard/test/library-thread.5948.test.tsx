@@ -396,7 +396,11 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
   });
 
   it("keeps a failed agent reply isolated from newly typed text so the next send never targets the wrong agent", async () => {
-    const sentPayloads: Array<{ prompt: string; to?: { name: string } }> = [];
+    const sentPayloads: Array<{
+      prompt: string;
+      to?: { name: string };
+      targets?: Array<{ name: string }>;
+    }> = [];
     const firstGate = deferred();
     const agentThread: LibraryThread = {
       status: "idle",
@@ -437,6 +441,7 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
         const body = (await request.json()) as {
           prompt: string;
           to?: { name: string };
+          targets?: Array<{ name: string }>;
         };
         sentPayloads.push(body);
         if (sentPayloads.length === 1) {
@@ -456,15 +461,18 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
       "Message @Assistant",
     )) as HTMLTextAreaElement;
 
-    // 1. Click Reply to Design -> targets Design in WhoIsNotified (#6043).
+    // 1. Click Reply to Design -> inserts @Design inline and targets Design in WhoIsNotified (#6043, #6078).
     fireEvent.click(
       await panel.findByRole("button", { name: "Reply to Design" }),
     );
+    expect(input.value).toBe("@Design ");
     const trigger = panel.getByRole("button", { name: "Who is notified" });
     expect(trigger.querySelector("[data-avatar='agent']")).toBeTruthy();
 
     // 2. Send A to Design (held in flight).
-    fireEvent.change(input, { target: { value: "Message A for Design" } });
+    fireEvent.change(input, {
+      target: { value: `${input.value}Message A for Design` },
+    });
     fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
     expect(input.value).toBe("");
 
@@ -481,26 +489,27 @@ describe("LibraryThreadAssistant optimistic updates and rollback (#5948)", () =>
         .getByRole("button", { name: "Who is notified" })
         .querySelector("[data-avatar='agent']"),
     ).toBeNull();
-    expect(panel.getByText("Message A for Design")).toBeTruthy();
+    expect(panel.getByText("@Design Message A for Design")).toBeTruthy();
 
-    // 5. Send B -> must NOT carry `to: { name: "Design" }`!
+    // 5. Send B -> must NOT carry `targets` or `to` for Design!
     fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
     await waitFor(() => expect(sentPayloads).toHaveLength(2));
     expect(sentPayloads[0]).toMatchObject({
-      prompt: "Message A for Design",
-      to: { name: "Design" },
+      prompt: "@Design Message A for Design",
+      targets: [{ name: "Design" }],
     });
     expect(sentPayloads[1]).toMatchObject({
       prompt: "Message B for Assistant",
     });
     expect(sentPayloads[1].to).toBeUndefined();
+    expect(sentPayloads[1].targets).toBeUndefined();
 
     // 6. Retrying A explicitly still targets Design.
     fireEvent.click(panel.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(sentPayloads).toHaveLength(3));
     expect(sentPayloads[2]).toMatchObject({
-      prompt: "Message A for Design",
-      to: { name: "Design" },
+      prompt: "@Design Message A for Design",
+      targets: [{ name: "Design" }],
     });
   });
 
@@ -2535,7 +2544,10 @@ describe("LibraryThreadAssistant loading state, cache hydration, and background 
     const input = panel.getByLabelText(
       "Message @Assistant",
     ) as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "Private agent follow-up" } });
+    expect(input.value).toBe("@Design ");
+    fireEvent.change(input, {
+      target: { value: `${input.value}Private agent follow-up` },
+    });
     fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
     expect(input.value).toBe("");
 

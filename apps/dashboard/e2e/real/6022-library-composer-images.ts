@@ -1,5 +1,5 @@
 // #6022: Real-server verification (both self-hosted and HOSTED=1) for
-// attaching images in the Library @Assistant composer (file picker, 4/4 limit,
+// attaching images in the Library @Assistant composer (file picker, 5/5 limit,
 // drag overlay, image-only & image+text sends, reload persistence, lightbox).
 // Run with OA_E2E_FLAG_OVERRIDES=agents.hosted_ai=true,ai.library_thread=true.
 import { mkdirSync } from "node:fs";
@@ -199,7 +199,7 @@ test("Library @Assistant image attachments end-to-end across desktop & 390px, li
       await expect(panel.locator('[data-attached-picture="done"]')).toHaveCount(
         2,
       );
-      await expect(panel.locator("[data-library-pic-count]")).toHaveText("2/4");
+      await expect(panel.locator("[data-library-pic-count]")).toHaveText("2/5");
       if (shotsDir) {
         await page.screenshot({
           path: join(shotsDir, `${install}-${vp.label}-${scheme}-attached.png`),
