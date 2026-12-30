@@ -301,8 +301,28 @@ export function LibraryAssistant({
     (prompt.current ?? close.current)?.focus({ preventScroll: true });
   }, [pending, preview?.draft.id, failure, create]);
 
+  const qRef = useRef(q);
+  qRef.current = q;
+  const starterDraftRef = useRef<{
+    starterText: string;
+    priorDraft: string;
+  } | null>(null);
+  const clearUnsentStarter = useCallback(() => {
+    const active = starterDraftRef.current;
+    if (active !== null && qRef.current === active.starterText) {
+      qRef.current = active.priorDraft;
+      setQ(active.priorDraft);
+    }
+    starterDraftRef.current = null;
+  }, [setQ]);
+
+  useEffect(() => {
+    if (!open) clearUnsentStarter();
+  }, [open, clearUnsentStarter]);
+
   const setOpen = (next: boolean) => {
     if (!next) {
+      clearUnsentStarter();
       chat.dismiss();
       setAgreed(null);
       setPicked(null);
@@ -339,6 +359,20 @@ export function LibraryAssistant({
   // the keyboard and can move the panel out from under the tap (#5709).
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
   const fill = (text: string) => {
+    starterDraftRef.current = null;
+    qRef.current = text;
+    setQ(text);
+    prompt.current?.focus({ preventScroll: true });
+    syncViewportVar();
+  };
+  const fillStarter = (text: string) => {
+    const active = starterDraftRef.current;
+    const priorDraft =
+      active !== null && qRef.current === active.starterText
+        ? active.priorDraft
+        : qRef.current;
+    starterDraftRef.current = { starterText: text, priorDraft };
+    qRef.current = text;
     setQ(text);
     prompt.current?.focus({ preventScroll: true });
     syncViewportVar();
@@ -467,13 +501,13 @@ export function LibraryAssistant({
                   </button>
                 </>
               )}
-              {!started && !q && !failure && !limit && (
+              {!started && !failure && !limit && (
                 <>
                   <button
                     type="button"
                     className="oa-lib-suggest"
                     onMouseDown={keepFocus}
-                    onClick={() => fill("What changed recently?")}
+                    onClick={() => fillStarter("What changed recently?")}
                   >
                     <CircleHelp aria-hidden="true" />
                     <span>What changed recently?</span>
@@ -483,7 +517,7 @@ export function LibraryAssistant({
                     type="button"
                     className="oa-lib-suggest"
                     onMouseDown={keepFocus}
-                    onClick={() => fill(suggestSlides)}
+                    onClick={() => fillStarter(suggestSlides)}
                   >
                     <Presentation aria-hidden="true" />
                     <span>{suggestSlides}</span>
@@ -682,7 +716,10 @@ export function LibraryAssistant({
                 className="oa-lib-compose"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (byok || !credits.blocked) void chat.send(q);
+                  if (byok || !credits.blocked) {
+                    starterDraftRef.current = null;
+                    void chat.send(q);
+                  }
                 }}
               >
                 <div
@@ -711,6 +748,8 @@ export function LibraryAssistant({
                     onFocus={() => syncViewportVar()}
                     onScroll={composerAutoGrow.handleScroll}
                     onChange={(e) => {
+                      starterDraftRef.current = null;
+                      qRef.current = e.target.value;
                       setQ(e.target.value);
                       syncViewportVar();
                     }}
