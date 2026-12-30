@@ -329,6 +329,12 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
 
     await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
     expect(router.state.location.pathname).toBe("/settings/connections");
+    expect(within(card).queryByText("No apps connected yet.")).toBeNull();
+    expect(
+      within(card).queryByText(
+        /Connect any AI agent with the MCP server above/,
+      ),
+    ).toBeNull();
 
     // 2. Server returns 403: stays on /settings/connections, restores row, and shows inline error.
     gateResolve();
@@ -353,6 +359,12 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
 
     await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
     expect(router.state.location.pathname).toBe("/settings/connections");
+    expect(within(card).queryByText("No apps connected yet.")).toBeNull();
+    expect(
+      within(card).queryByText(
+        /Connect any AI agent with the MCP server above/,
+      ),
+    ).toBeNull();
 
     gateResolve();
     await waitFor(() =>

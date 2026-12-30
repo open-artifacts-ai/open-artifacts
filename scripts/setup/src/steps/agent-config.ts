@@ -85,7 +85,7 @@ export function fileSnippets(
     path: null,
     note: tokenFile
       ? `replace ${PLACEHOLDER} with the contents of ${tokenFile} yourself; keep this file out of git`
-      : `replace ${PLACEHOLDER} with a token from Settings → Connections; keep this file out of git`,
+      : `replace ${PLACEHOLDER} with a token from Settings → AI Apps & Tokens; keep this file out of git`,
     text: pretty({
       mcpServers: {
         [name]: {
@@ -143,7 +143,7 @@ export const agentConfig: Step = {
       ...(ci
         ? {
             tokenNote:
-              "create a token in the dashboard (Settings → Connections)",
+              "create a token in the dashboard (Settings → AI Apps & Tokens)",
           }
         : pending
           ? { tokenNote: pendingNote }
@@ -157,7 +157,7 @@ export const agentConfig: Step = {
     ctx.human =
       welcome +
       (ci
-        ? "\n  Token: create a token in the dashboard (Settings → Connections); snippets never embed it."
+        ? "\n  Token: create a token in the dashboard (Settings → AI Apps & Tokens); snippets never embed it."
         : pending
           ? `\n  Sign in with OAuth where the client supports it; ${pendingNote}.`
           : `\n  Sign in with OAuth where the client supports it. A token is saved to ${tokenFile} (don't read or print it); snippets never embed it.`) +

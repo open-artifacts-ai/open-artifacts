@@ -262,13 +262,15 @@ function OAuthClients() {
           Couldn't load connected apps.
         </p>
       ) : q.data && allGrants.length === 0 ? (
-        <div className="grid gap-[var(--oa-space-1)]">
-          <p className="m-0">No apps connected yet.</p>
-          <p className={`m-0 ${muted}`}>
-            Connect any AI agent with the MCP server above. It shows here once
-            you approve it.
-          </p>
-        </div>
+        revokeOnly ? null : (
+          <div className="grid gap-[var(--oa-space-1)]">
+            <p className="m-0">No apps connected yet.</p>
+            <p className={`m-0 ${muted}`}>
+              Connect any AI agent with the MCP server above. It shows here once
+              you approve it.
+            </p>
+          </div>
+        )
       ) : (
         <>
           {directTarget && (
