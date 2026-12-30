@@ -1,29 +1,51 @@
 import {
   type AddCommentInput,
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
+  ASSISTANT_HANDLE_RE,
   type Comment,
   HOSTED_AI_AGENT_NAME,
+  HOSTED_AI_FLAG,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { canCtx, capOfCaller } from "../auth/authz.js";
 import { can, capsReads } from "../auth/policy.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { authorizePage, mintHostedAiJobCaller } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
 import { viewerRosterAgents } from "../services/comment-agents.js";
 import { listThread } from "../services/comments.js";
 import { mentionedHandles } from "../services/person-handles.js";
-import { isHostedAiEnabled } from "./identity.js";
+import {
+  findOtherAssistantHandles,
+  getAssistantIdentity,
+} from "./personalization.js";
 import type { HostedAiToolContext } from "./tools.js";
+
+function assistantPrefixPattern(customHandle?: string | null): string {
+  const clean =
+    customHandle && ASSISTANT_HANDLE_RE.test(customHandle)
+      ? customHandle
+      : null;
+  return clean ? `@(?:assistant|${clean})` : "@assistant";
+}
 
 // A target must come from the current typed request. A tag in a quoted
 // comment, a model-generated body, a page or an earlier request never counts.
-function requestedName(prompt: string) {
-  const match =
-    /^\s*(?:@assistant[,:]?\s+)?(?:please\s+)?(?:mention|tag|notify)\s+@([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)(?=$|[\s,:!]|\.$)/i.exec(
-      prompt,
-    );
+function requestedName(prompt: string, customHandle?: string | null) {
+  const prefix = assistantPrefixPattern(customHandle);
+  const re = new RegExp(
+    `^\\s*(?:${prefix}[,:]?\\s+)?(?:please\\s+)?(?:mention|tag|notify)\\s+@([a-z0-9_-]+(?:\\.[a-z0-9_-]+)*)(?=$|[\\s,:!]|\\.$)`,
+    "i",
+  );
+  const match = re.exec(prompt);
   const name = match?.[1]?.toLowerCase();
-  return name && name !== HOSTED_AI_AGENT_NAME.replace(/^@/, "").toLowerCase()
+  const assistantLower = HOSTED_AI_AGENT_NAME.replace(/^@/, "").toLowerCase();
+  const customLower =
+    customHandle && ASSISTANT_HANDLE_RE.test(customHandle)
+      ? customHandle.toLowerCase()
+      : null;
+  return name && name !== assistantLower && name !== customLower
     ? name
     : undefined;
 }
@@ -31,8 +53,10 @@ function requestedName(prompt: string) {
 // The comment projection canonicalizes the Assistant mention's display case.
 // Match only that prefix case-insensitively. Keep the requested action, target
 // and any additional instructions bound to the exact original wording.
-function canonicalTrigger(text: string) {
-  return text.trim().replace(/^@assistant(?=[,:]?\s)/i, "@Assistant");
+function canonicalTrigger(text: string, customHandle?: string | null) {
+  const prefix = assistantPrefixPattern(customHandle);
+  const re = new RegExp(`^${prefix}(?=[,:]?\\s)`, "i");
+  return text.trim().replace(re, "@Assistant");
 }
 
 type MentionRequest = { triggerId: string; prompt: string };
@@ -41,9 +65,7 @@ export async function resolveRequestedMention(
   request: MentionRequest,
 ) {
   const { env, artifactId, threadId, user, caller } = ctx;
-  const name = requestedName(request.prompt);
   if (
-    !name ||
     !artifactId ||
     !threadId ||
     !busOn(env) ||
@@ -52,12 +74,17 @@ export async function resolveRequestedMention(
   )
     return;
   const fresh = await mintHostedAiJobCaller(env, user.id);
-  if (
-    !fresh ||
-    !canConnect(fresh.user) ||
-    !(await isHostedAiEnabled(env, fresh.user, ctx.exec))
-  )
-    return;
+  if (!fresh || !canConnect(fresh.user)) return;
+  const flags = await runtimeFlags(env, fresh.user, ctx.exec, {
+    allowStale: false,
+  });
+  if (flags[HOSTED_AI_FLAG] !== true) return;
+  const personalizationOn = flags[AI_ASSISTANT_PERSONALIZATION_FLAG] === true;
+  const customHandle = personalizationOn
+    ? (await getAssistantIdentity(env, fresh.user.id)).handle
+    : null;
+  const name = requestedName(request.prompt, customHandle);
+  if (!name) return;
   for (const viewer of [caller, fresh.caller]) {
     const proof = await authorizePage(
       env,
@@ -88,11 +115,18 @@ export async function resolveRequestedMention(
     trigger.editedAt ||
     trigger.author.kind !== "user" ||
     trigger.author.id !== user.id ||
-    canonicalTrigger(trigger.body) !== canonicalTrigger(request.prompt)
+    canonicalTrigger(trigger.body, customHandle) !==
+      canonicalTrigger(request.prompt, customHandle)
   )
     return;
-  // A matching human handle or multiple namespaces require a direct user choice.
+  // A matching human handle, another member's assistant handle, or multiple
+  // namespaces require a direct user choice.
   if (Object.keys(await mentionedHandles(env, [name], artifactId)).length)
+    return;
+  if (
+    personalizationOn &&
+    (await findOtherAssistantHandles(env, user.id, [name])).size > 0
+  )
     return;
   const matches = (await viewerRosterAgents(env, artifactId, user.id)).filter(
     (a) =>

@@ -1,5 +1,6 @@
 import type { AccessLevel } from "@oa/shared";
 import {
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
   ANON_ID_HEADER,
   AnswerBodySchema,
   ASK_SLOT_HOMES_MAX,
@@ -9,6 +10,7 @@ import {
   COMMENTS_FREEHAND_DRAWINGS_FLAG,
   type CommentThread,
   HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_FLAG,
   isId,
   LIVE_ASK_SEEN_MAX,
   MENTIONS_MAX,
@@ -33,6 +35,7 @@ import {
   isHostedAiAgentKey,
   isHostedAiEnabled,
 } from "../ai/identity.js";
+import { getAssistantIdentity } from "../ai/personalization.js";
 import type { Access, ArtifactRow } from "../auth/authz.js";
 import {
   accessCtx,
@@ -875,16 +878,31 @@ export function mountComments(app: AppType): void {
     const explicitHostedMention = (raw.data.mentions ?? []).some((m) =>
       isHostedAiAgentKey(m.key),
     );
+    const hostedFlags =
+      eligibleForHostedAi && user !== null
+        ? await runtimeFlags(c.env, user, execCtx(c), { allowStale: false })
+        : null;
+    const hostedFlagOn = hostedFlags?.[HOSTED_AI_FLAG] === true;
+    // Only the caller's own custom handle (never a teammate's) triggers their assistant.
+    const callerCustomHandle =
+      hostedFlagOn &&
+      hostedFlags?.[AI_ASSISTANT_PERSONALIZATION_FLAG] === true &&
+      !explicitHostedMention &&
+      raw.data.notifyPageAgent !== false &&
+      user !== null &&
+      raw.data.body.includes("@")
+        ? (await getAssistantIdentity(c.env, user.id)).handle
+        : null;
     const bodyHostedMention =
       !explicitHostedMention &&
       eligibleForHostedAi &&
       raw.data.notifyPageAgent !== false &&
-      bodyMentionsHostedAi(raw.data.body);
+      bodyMentionsHostedAi(raw.data.body, callerCustomHandle);
     const hostedAiOn =
       eligibleForHostedAi &&
+      hostedFlagOn &&
       (explicitHostedMention || bodyHostedMention) &&
-      user !== null &&
-      (await isHostedAiEnabled(c.env, user, execCtx(c)));
+      user !== null;
     const canAppendHostedMention =
       (raw.data.mentions?.length ?? 0) + (raw.data.people?.length ?? 0) <
       MENTIONS_MAX;
@@ -990,14 +1008,28 @@ export function mountComments(app: AppType): void {
     const explicitHostedMention = (rawMentions ?? []).some((m) =>
       isHostedAiAgentKey(m.key),
     );
+    const hostedFlags =
+      eligibleForHostedAi && user !== null
+        ? await runtimeFlags(c.env, user, execCtx(c), { allowStale: false })
+        : null;
+    const hostedFlagOn = hostedFlags?.[HOSTED_AI_FLAG] === true;
+    // Only the caller's own custom handle (never a teammate's) triggers their assistant.
+    const callerCustomHandle =
+      hostedFlagOn &&
+      hostedFlags?.[AI_ASSISTANT_PERSONALIZATION_FLAG] === true &&
+      !explicitHostedMention &&
+      user !== null &&
+      raw.data.body.includes("@")
+        ? (await getAssistantIdentity(c.env, user.id)).handle
+        : null;
     const bodyHostedMention =
       !explicitHostedMention &&
       eligibleForHostedAi &&
-      bodyMentionsHostedAi(raw.data.body);
+      bodyMentionsHostedAi(raw.data.body, callerCustomHandle);
     const hostedAiOn =
       eligibleForHostedAi &&
+      hostedFlagOn &&
       user !== null &&
-      (await isHostedAiEnabled(c.env, user, execCtx(c))) &&
       (explicitHostedMention ||
         bodyHostedMention ||
         (await assistantFollowsThread(c.env, proof, threadId, user.id)));

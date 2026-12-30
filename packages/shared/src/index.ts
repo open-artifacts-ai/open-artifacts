@@ -5,6 +5,7 @@ export * from "./agent-run-state.js";
 export * from "./ai.js";
 export * from "./anchor.js";
 export * from "./ask-slots.js";
+export * from "./assistant-identity.js";
 export * from "./bus-notices.js";
 export * from "./byok.js";
 export * from "./chrome-extension.js";

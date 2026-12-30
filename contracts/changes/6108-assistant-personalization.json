@@ -1,0 +1,14 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (assistant-personalization.6108.test.ts, migration-0150.test.ts, flags.test.ts, authz.surface-matrix.test.ts) cover flag-off 404, handle uniqueness, raster-only avatar uploads with EXIF stripping and R2 cleanup, two-member isolation, anti-spoofing, and prompt/continuation parity.",
+  "changes": [
+    "add migrations 0150_assistant_personalization.sql",
+    "add routes DELETE /api/v1/assistant/identity/avatar",
+    "add routes GET /api/v1/assistant/avatars/:userId",
+    "add routes GET /api/v1/assistant/identity",
+    "add routes GET /api/v1/assistant/identity/handle",
+    "add routes PATCH /api/v1/assistant/identity",
+    "add routes PUT /api/v1/assistant/identity/avatar",
+    "add runtimeFlags ai.assistant_personalization"
+  ]
+}

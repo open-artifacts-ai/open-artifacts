@@ -125,6 +125,10 @@ import { z } from "zod";
  * `ai.local_stdio_connectors`: Local stdio MCP connectors relayed through the
  * authenticated Desktop / oa-bus helper (#5309). Off, all local stdio relay
  * routes 404 and no relay RPCs are dispatched (fail closed).
+ * `ai.assistant_personalization`: Per-member Assistant @handle and avatar
+ * personalization (#6108). Off, `/api/v1/assistant/identity*` and
+ * `/api/v1/assistant/avatars/*` 404 and all surfaces fail closed to
+ * `@Assistant` and the default mark.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -204,6 +208,9 @@ export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
 /** #5948: one lasting Library @Assistant conversation per member. Needs `agents.hosted_ai` too. */
 export const LIBRARY_THREAD_FLAG = "ai.library_thread" as const;
+/** #6108: per-member Assistant custom @handle and avatar (animal mark or uploaded photo). Needs `agents.hosted_ai` too. */
+export const AI_ASSISTANT_PERSONALIZATION_FLAG =
+  "ai.assistant_personalization" as const;
 export const AI_CONNECTORS_FLAG = "ai.connectors" as const;
 /** Runtime flag key for local stdio MCP connectors via Desktop helper relay (#5309). */
 export const AI_LOCAL_STDIO_CONNECTORS_FLAG =
@@ -289,6 +296,7 @@ export const RUNTIME_FLAGS = [
   AI_MEMBER_CREDITS_FLAG,
   AI_BYOK_FLAG,
   LIBRARY_THREAD_FLAG,
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
@@ -370,6 +378,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_MEMBER_CREDITS_FLAG]: false,
   [AI_BYOK_FLAG]: false,
   [LIBRARY_THREAD_FLAG]: false,
+  [AI_ASSISTANT_PERSONALIZATION_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
   [ONBOARDING_DESKTOP_FIRST_FLAG]: false,
@@ -439,6 +448,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_MEMBER_CREDITS_FLAG]: z.boolean().default(false),
   [AI_BYOK_FLAG]: z.boolean().default(false),
   [LIBRARY_THREAD_FLAG]: z.boolean().default(false),
+  [AI_ASSISTANT_PERSONALIZATION_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
   [ONBOARDING_DESKTOP_FIRST_FLAG]: z.boolean().default(false),
@@ -601,6 +611,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_MEMBER_CREDITS_FLAG]: { tier: "internal" },
   [AI_BYOK_FLAG]: { tier: "internal" },
   [LIBRARY_THREAD_FLAG]: { tier: "internal" },
+  [AI_ASSISTANT_PERSONALIZATION_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
   [ONBOARDING_DESKTOP_FIRST_FLAG]: { tier: "internal" },

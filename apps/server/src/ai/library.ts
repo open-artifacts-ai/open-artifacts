@@ -1,8 +1,10 @@
 // #5425: the Library Assistant. One prompt reads the member's pages and either
 // answers with sources or returns a preview. Create saves exactly that preview.
 import {
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_BYOK_FLAG,
   HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
   type LibraryAskInput,
   type LibraryAskResult,
   type LibraryAudience,
@@ -40,6 +42,7 @@ import {
   SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "./loop.js";
 import type { HostedAiMeter } from "./meter-types.js";
+import { getAssistantIdentity } from "./personalization.js";
 import { wrapUntrustedContent } from "./tools.js";
 
 const SOURCES_MAX = 5;
@@ -61,6 +64,9 @@ export async function libraryAvailability({ env, user, exec }: Args) {
   requireEligible(env, user);
   const flags = await runtimeFlags(env, user, exec, { allowStale: false });
   const byokFlagOn = flags[AI_BYOK_FLAG] === true;
+  const personalizationOn =
+    flags[HOSTED_AI_FLAG] === true &&
+    flags[AI_ASSISTANT_PERSONALIZATION_FLAG] === true;
   let byokBlocked = false;
   let byokRoute: Awaited<ReturnType<typeof resolveByokRoute>> = null;
   try {
@@ -74,9 +80,15 @@ export async function libraryAvailability({ env, user, exec }: Args) {
   }
   const available =
     !byokBlocked && (typeof env.AI?.run === "function" || byokRoute !== null);
+  const [docs, assistantIdentity] = await Promise.all([
+    docsCreationEnabled(env, user, exec),
+    personalizationOn
+      ? getAssistantIdentity(env, user.id)
+      : Promise.resolve(undefined),
+  ]);
   return {
     available,
-    docs: await docsCreationEnabled(env, user, exec),
+    docs,
     slides: true,
     ...(byokFlagOn
       ? {
@@ -85,6 +97,7 @@ export async function libraryAvailability({ env, user, exec }: Args) {
             : null,
         }
       : {}),
+    ...(assistantIdentity ? { assistant: assistantIdentity } : {}),
   };
 }
 

@@ -661,6 +661,7 @@ export async function setDisplayName(
   env: Env,
   id: string,
   patch: { displayName?: string; commentEmail?: boolean; handle?: string },
+  opts?: { checkAssistantHandles?: boolean },
 ): Promise<{ member: Member; profile: Profile }> {
   const db = getDb(env);
   const update = db
@@ -679,7 +680,9 @@ export async function setDisplayName(
         eq(users.id, id),
         patch.handle === undefined
           ? undefined
-          : sql`not exists (select 1 from users where handle = ${patch.handle} and id <> ${id})`,
+          : opts?.checkAssistantHandles
+            ? sql`not exists (select 1 from users where handle = ${patch.handle} and id <> ${id}) and not exists (select 1 from assistant_prefs where handle_lower = lower(${patch.handle}))`
+            : sql`not exists (select 1 from users where handle = ${patch.handle} and id <> ${id})`,
       ),
     )
     .returning();
@@ -702,7 +705,7 @@ export async function setDisplayName(
     throw new ApiError(
       "conflict",
       `@${patch.handle} is taken`,
-      await handleAvailability(env, id, patch.handle),
+      await handleAvailability(env, id, patch.handle, opts),
     );
   if (!row) throw new Error("user not found");
   return { member: toMember(row), profile: toProfile(row) };

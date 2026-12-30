@@ -6,6 +6,7 @@ import {
   pinAnchorSchema,
   textAnchorSchema,
 } from "./anchor.js";
+import { AssistantAvatarSchema } from "./assistant-identity.js";
 import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
 import {
   CommentReactionEmojiSchema,
@@ -95,6 +96,8 @@ export const CommentAuthorSchema = z.object({
   hosted: z.literal(true).optional(),
   /** Server-verified model identifier for hosted built-in agent replies (#5211). */
   model: z.string().optional(),
+  /** #6108: personalized assistant avatar when ai.assistant_personalization is on (members only). */
+  avatar: AssistantAvatarSchema.optional(),
   me: z.boolean(),
 });
 export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
@@ -436,6 +439,8 @@ const partyFace = {
   animal: z
     .object({ id: z.string(), color: z.number().int().min(0) })
     .optional(),
+  /** #6108: personalized assistant avatar when ai.assistant_personalization is on (members only). */
+  avatar: AssistantAvatarSchema.optional(),
 };
 export const CommentMentionSchema = z.object({
   key,
@@ -924,6 +929,10 @@ export const ArtifactAgentSchema = z.object({
   hosted: z.literal(true).optional(),
   /** Server-verified model identifier for the hosted built-in agent (#5211). */
   model: z.string().optional(),
+  /** #6108: personalized assistant avatar when ai.assistant_personalization is on (members only). */
+  avatar: AssistantAvatarSchema.optional(),
+  /** #6108: universal fallback alias (`@Assistant`) for the caller's personalized assistant. */
+  fallbackHandle: z.literal("@Assistant").optional(),
 });
 export type ArtifactAgent = z.infer<typeof ArtifactAgentSchema>;
 

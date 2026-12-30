@@ -1,8 +1,11 @@
 import {
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_CREDIT_AUTO_RELOAD_DEFAULTS,
+  ASSISTANT_HANDLE_RE,
   type AssistantPrefs,
   CONFIG_OP,
   DisplayNameSchema,
+  HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   type HostedAiModel,
@@ -101,21 +104,29 @@ type AssistantPrefsRow = {
   model: string | null;
   custom_instructions: string;
   updated_at: number;
+  handle?: string | null;
 };
 
 export async function getAssistantPrefs(
   env: Env,
   userId: string,
+  opts?: { personalizationEnabled?: boolean },
 ): Promise<AssistantPrefs> {
   const row = await stmt(
     env.DB,
-    "select user_id, model, custom_instructions, updated_at from assistant_prefs where user_id = ?1",
+    "select user_id, model, custom_instructions, updated_at, handle from assistant_prefs where user_id = ?1",
   )
     .bind(userId)
     .first<AssistantPrefsRow>();
   const parsedModel = HostedAiModelSchema.safeParse(row?.model);
+  const customHandle =
+    opts?.personalizationEnabled === true &&
+    row?.handle &&
+    ASSISTANT_HANDLE_RE.test(row.handle)
+      ? `@${row.handle}`
+      : HOSTED_AI_AGENT_HANDLE;
   return {
-    handle: "@Assistant",
+    handle: customHandle,
     model: parsedModel.success ? parsedModel.data : HOSTED_AI_DEFAULT_MODEL,
     customInstructions: row?.custom_instructions ?? "",
     updatedAt: row ? new Date(row.updated_at).toISOString() : null,
@@ -127,8 +138,9 @@ export async function putAssistantPrefs(
   userId: string,
   patch: { model?: HostedAiModel; customInstructions?: string },
   now = Date.now(),
+  opts?: { personalizationEnabled?: boolean },
 ): Promise<AssistantPrefs> {
-  const current = await getAssistantPrefs(env, userId);
+  const current = await getAssistantPrefs(env, userId, opts);
   const nextModel = patch.model ?? current.model;
   const nextInstructions =
     patch.customInstructions ?? current.customInstructions;
@@ -144,7 +156,7 @@ export async function putAssistantPrefs(
     .bind(userId, nextModel, nextInstructions, now)
     .run();
   return {
-    handle: "@Assistant",
+    handle: current.handle,
     model: nextModel,
     customInstructions: nextInstructions,
     updatedAt: new Date(now).toISOString(),
@@ -715,13 +727,28 @@ export async function applyInstanceConfigOperation(
         patch.displayName !== undefined
           ? parseDisplayName(patch.displayName)
           : undefined;
-      await setDisplayName(env, user.id, {
-        ...(displayName !== undefined ? { displayName } : {}),
-        ...(patch.handle !== undefined ? { handle: patch.handle } : {}),
-        ...(patch.commentEmail !== undefined
-          ? { commentEmail: patch.commentEmail }
-          : {}),
-      });
+      const checkAssistantHandles =
+        patch.handle !== undefined
+          ? await runtimeFlags(env, user, undefined, {
+              allowStale: false,
+            }).then(
+              (flags) =>
+                flags[HOSTED_AI_FLAG] === true &&
+                flags[AI_ASSISTANT_PERSONALIZATION_FLAG] === true,
+            )
+          : false;
+      await setDisplayName(
+        env,
+        user.id,
+        {
+          ...(displayName !== undefined ? { displayName } : {}),
+          ...(patch.handle !== undefined ? { handle: patch.handle } : {}),
+          ...(patch.commentEmail !== undefined
+            ? { commentEmail: patch.commentEmail }
+            : {}),
+        },
+        { checkAssistantHandles },
+      );
       const updated = await getProfile(env, user.id);
       return {
         displayName: updated.displayName ?? null,
@@ -752,12 +779,24 @@ export async function applyInstanceConfigOperation(
       };
     }
     case CONFIG_OP.ASSISTANT_UPDATE: {
-      const saved = await putAssistantPrefs(env, user.id, {
-        ...(patch.model !== undefined ? { model: patch.model } : {}),
-        ...(patch.customInstructions !== undefined
-          ? { customInstructions: patch.customInstructions }
-          : {}),
+      const flags = await runtimeFlags(env, user, undefined, {
+        allowStale: false,
       });
+      const personalizationEnabled =
+        flags[HOSTED_AI_FLAG] === true &&
+        flags[AI_ASSISTANT_PERSONALIZATION_FLAG] === true;
+      const saved = await putAssistantPrefs(
+        env,
+        user.id,
+        {
+          ...(patch.model !== undefined ? { model: patch.model } : {}),
+          ...(patch.customInstructions !== undefined
+            ? { customInstructions: patch.customInstructions }
+            : {}),
+        },
+        Date.now(),
+        { personalizationEnabled },
+      );
       return saved as unknown as Record<string, unknown>;
     }
     case CONFIG_OP.SPACES_CREATE: {

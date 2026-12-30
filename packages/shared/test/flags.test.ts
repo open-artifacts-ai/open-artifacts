@@ -68,6 +68,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.member_credits",
       "ai.byok",
       "ai.library_thread",
+      "ai.assistant_personalization",
       "mcp.instance_config",
       "onboarding.context_bootstrap",
       "onboarding.desktop_first",
@@ -117,6 +118,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.member_credits",
     "ai.byok",
     "ai.library_thread",
+    "ai.assistant_personalization",
     "admin.support_access",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",

@@ -10,6 +10,10 @@ import {
   isHostedAiEnabled,
   isHostedAiIdentity,
 } from "../ai/identity.js";
+import {
+  getAssistantIdentity,
+  isAssistantPersonalizationEnabled,
+} from "../ai/personalization.js";
 import { canConnect } from "../auth/agents.js";
 import { type ArtifactRow, accessLevel, callerOf } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
@@ -53,8 +57,16 @@ async function hostedAiPageAgent(
   )
     return null;
   if (!(await accessLevel(env, callerOf(viewer), a.id))) return null;
+  const personalization =
+    viewer && (await isAssistantPersonalizationEnabled(env, viewer))
+      ? await getAssistantIdentity(env, who.id)
+      : null;
   return {
-    ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
+    ...hostedAiRosterEntry(
+      HOSTED_AI_DEFAULT_MODEL,
+      env.HOSTED === "1",
+      personalization,
+    ),
     linked: true,
     userId: who.id,
     address: {

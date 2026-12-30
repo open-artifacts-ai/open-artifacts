@@ -21,6 +21,7 @@ import {
   workerPlanOf,
 } from "@oa/shared";
 import type { Context } from "hono";
+import { isAssistantPersonalizationEnabled } from "../ai/personalization.js";
 import { canConnect } from "../auth/agents.js";
 import {
   caller,
@@ -555,12 +556,27 @@ export function mountMe(app: AppType): void {
     const user = requireUser(c);
     const parsed = PersonHandleSchema.safeParse(c.req.query("handle"));
     if (!parsed.success) throw new ApiError("bad_request", "Invalid handle");
-    return c.json(await handleAvailability(c.env, user.id, parsed.data));
+    const checkAssistantHandles = await isAssistantPersonalizationEnabled(
+      c.env,
+      user,
+      execCtx(c),
+    );
+    return c.json(
+      await handleAvailability(c.env, user.id, parsed.data, {
+        checkAssistantHandles,
+      }),
+    );
   });
   app.patch(R.me, async (c) => {
     const user = requireUser(c);
     const patch = await jsonBody(c, MePatchSchema);
-    const { member, profile } = await setDisplayName(c.env, user.id, patch);
+    const checkAssistantHandles =
+      patch.handle !== undefined
+        ? await isAssistantPersonalizationEnabled(c.env, user, execCtx(c))
+        : false;
+    const { member, profile } = await setDisplayName(c.env, user.id, patch, {
+      checkAssistantHandles,
+    });
     return c.json(await toMe(c, member, profile));
   });
 

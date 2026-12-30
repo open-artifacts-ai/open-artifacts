@@ -29,6 +29,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { assistant } from "../ai/assistant-stub.js";
+import { deleteAssistantAvatarForUser } from "../ai/personalization.js";
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { signInviteLink } from "../auth/invite-link.js";
@@ -1490,6 +1491,7 @@ export async function eraseMember(
       "erase_in_progress",
       "Erasing this account isn't finished. Erase again to continue.",
     );
+  await deleteAssistantAvatarForUser(env, id);
   await eraseConnectors();
   const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
   const out = await env.DB.batch([

@@ -648,6 +648,23 @@ const LIBRARY_THREAD_ON = {
   ...E,
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},ai.library_thread=true,agents.hosted_ai=true`,
 };
+/**
+ * With ai.assistant_personalization off these answer 404 to everyone (#6108;
+ * assistant-personalization.6108.test.ts proves who may call them when on).
+ */
+const ASSISTANT_PERSONALIZATION_OFF = true;
+const ASSISTANT_PERSONALIZATION_OFF_ROUTES = new Set([
+  "GET /api/v1/assistant/identity",
+  "PATCH /api/v1/assistant/identity",
+  "GET /api/v1/assistant/identity/handle",
+  "PUT /api/v1/assistant/identity/avatar",
+  "DELETE /api/v1/assistant/identity/avatar",
+  "GET /api/v1/assistant/avatars/:userId",
+]);
+const ASSISTANT_PERSONALIZATION_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},ai.assistant_personalization=true,agents.hosted_ai=true`,
+};
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -882,6 +899,11 @@ const switchedOff = (route: string) => {
     return true;
   if (SUPPORT_ACCESS_OFF && SUPPORT_ACCESS_OFF_ROUTES.has(route)) return true;
   if (LIBRARY_THREAD_OFF && LIBRARY_THREAD_OFF_ROUTES.has(route)) return true;
+  if (
+    ASSISTANT_PERSONALIZATION_OFF &&
+    ASSISTANT_PERSONALIZATION_OFF_ROUTES.has(route)
+  )
+    return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };
@@ -1735,9 +1757,19 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
                 )
               : LIBRARY_THREAD_OFF_ROUTES.has(route)
                 ? await fetchAndWait(worker as never, req, LIBRARY_THREAD_ON)
-                : SUPPORT_ACCESS_OFF_ROUTES.has(route)
-                  ? await fetchAndWait(worker as never, req, SUPPORT_ACCESS_ON)
-                  : await io.fetch?.(req);
+                : ASSISTANT_PERSONALIZATION_OFF_ROUTES.has(route)
+                  ? await fetchAndWait(
+                      worker as never,
+                      req,
+                      ASSISTANT_PERSONALIZATION_ON,
+                    )
+                  : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                    ? await fetchAndWait(
+                        worker as never,
+                        req,
+                        SUPPORT_ACCESS_ON,
+                      )
+                    : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };
