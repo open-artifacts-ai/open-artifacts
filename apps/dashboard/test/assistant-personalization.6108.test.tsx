@@ -2617,4 +2617,124 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
       revokeObjSpy.mockRestore();
     }
   });
+
+  it("#6138: failed DELETE /avatar (503) rolls back identity, Library, and comment-agents caches to the uploaded avatar even when refetch is offline", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    const uploadedAvatar: AssistantIdentity["avatar"] = {
+      kind: "upload",
+      url: `/api/v1/assistant/avatars/${me.user.id}?v=7`,
+      version: 7,
+    };
+    const uploadedIdentity: AssistantIdentity = {
+      ...JARVIS_IDENTITY,
+      avatar: uploadedAvatar,
+      updatedAt: "2026-12-30T17:00:00.000Z",
+    };
+    let refetchOffline = false;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        if (refetchOffline) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "storage_unavailable",
+                message: "Offline during refetch",
+              },
+            },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json(uploadedIdentity);
+      }),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "storage_unavailable",
+              message: "Offline during refetch",
+            },
+          },
+          { status: 503 },
+        ),
+      ),
+      http.get(`*${R.artifactAgents("art_del_503")}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "storage_unavailable",
+              message: "Offline during refetch",
+            },
+          },
+          { status: 503 },
+        ),
+      ),
+      http.delete(`*${R.assistantIdentityAvatar}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "storage_unavailable",
+              message: "Storage temporarily unavailable",
+            },
+          },
+          { status: 503 },
+        ),
+      ),
+    );
+
+    const libKey = [...libraryAssistantQk, "availability", me.user.id];
+    lastClient.setQueryData(libKey, {
+      available: true,
+      docs: true,
+      slides: true,
+      assistant: uploadedIdentity,
+    });
+    lastClient.setQueryData<ArtifactAgent[]>(
+      ["comment-agents", "art_del_503"],
+      [
+        {
+          key: HOSTED_AI_AGENT_KEY,
+          name: "Jarvis",
+          online: true,
+          state: "online",
+          hosted: true,
+          avatar: uploadedAvatar,
+          fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        },
+      ],
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    // Cut off all GET refetches so rollback MUST happen synchronously from onError
+    refetchOffline = true;
+    fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+    await waitFor(() => {
+      expect(screen.getByText("Storage temporarily unavailable")).toBeVisible();
+    });
+
+    // Identity, Library, and comment-agents caches all retain the uploaded avatar
+    expect(
+      lastClient.getQueryData<AssistantIdentity>(
+        assistantIdentityQk.identity(me.user.id),
+      )?.avatar,
+    ).toEqual(uploadedAvatar);
+    expect(
+      lastClient.getQueryData<{ assistant?: AssistantIdentity }>(libKey)
+        ?.assistant?.avatar,
+    ).toEqual(uploadedAvatar);
+    expect(
+      lastClient
+        .getQueryData<ArtifactAgent[]>(["comment-agents", "art_del_503"])
+        ?.find((a) => a.key === HOSTED_AI_AGENT_KEY)?.avatar,
+    ).toEqual(uploadedAvatar);
+  });
 });

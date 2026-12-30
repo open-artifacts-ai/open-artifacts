@@ -668,17 +668,15 @@ export function useUploadAssistantAvatar(userId?: string) {
           previewUrl = "";
         }
       }
-      let optimistic: AssistantIdentity | null = null;
       if (previewUrl) {
         const nextVersion =
           base.avatar.kind === "upload" ? base.avatar.version + 1 : 1;
-        optimistic = {
+        syncIdentityCaches(qc, userId, {
           ...base,
           avatar: { kind: "upload", url: previewUrl, version: nextVersion },
-        };
-        syncIdentityCaches(qc, userId, optimistic);
+        });
       }
-      return { prev, prevLib, base, previewUrl, optimistic };
+      return { prev, prevLib, base, previewUrl };
     },
     onError: (_err, _input, ctx) => {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
@@ -763,23 +761,31 @@ export function useDeleteAssistantAvatar(userId?: string) {
         userId,
       ]);
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
-      const optimistic: AssistantIdentity = {
+      syncIdentityCaches(qc, userId, {
         ...base,
         avatar: { kind: "default" },
-      };
-      syncIdentityCaches(qc, userId, optimistic);
-      return { prev, prevLib, base, optimistic };
+      });
+      return { prev, prevLib, base };
     },
     onError: (_err, _v, ctx) => {
       const idKey = assistantIdentityQk.identity(userId);
       const libKey = [...libraryAssistantQk, "availability", userId];
+      // Match by value (not reference) because TanStack Query structural
+      // sharing clones objects written via setQueryData.
+      const hasOptimisticDefault = (id: AssistantIdentity | undefined) =>
+        Boolean(
+          id &&
+            id.avatar.kind === "default" &&
+            id.updatedAt === ctx?.base.updatedAt,
+        );
+
       const cur = qc.getQueryData<AssistantIdentity>(idKey);
       if (ctx?.prev === undefined) {
-        if (!cur || cur === ctx?.optimistic) {
+        if (!cur || hasOptimisticDefault(cur)) {
           qc.removeQueries({ queryKey: idKey, exact: true });
         }
       } else {
-        if (cur === ctx.optimistic) {
+        if (hasOptimisticDefault(cur) && cur) {
           qc.setQueryData<AssistantIdentity>(idKey, {
             ...cur,
             avatar: ctx.base.avatar,
@@ -791,16 +797,12 @@ export function useDeleteAssistantAvatar(userId?: string) {
       }
 
       const curLib = qc.getQueryData<LibraryAvailability>(libKey);
-      if (
-        curLib?.assistant &&
-        ctx?.optimistic &&
-        curLib.assistant === ctx.optimistic
-      ) {
+      if (curLib?.assistant && hasOptimisticDefault(curLib.assistant)) {
         qc.setQueryData<LibraryAvailability>(libKey, {
           ...curLib,
           assistant: {
             ...curLib.assistant,
-            avatar: ctx.base.avatar,
+            avatar: ctx?.base.avatar ?? DEFAULT_ASSISTANT_IDENTITY.avatar,
           },
         });
       }
