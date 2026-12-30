@@ -399,6 +399,14 @@ const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
   // Genuine text/date/number/search inputs & selects (anti-zoom >= 16px)
   {
     file: "apps/dashboard/src/ai/hostedAi.css",
+    selector: ".oa-ai-handle-input-wrap",
+    property: "min-height",
+    category: "input",
+    reason:
+      "Text-input wrapper housing the Assistant @handle input (>= 16px iOS anti-zoom field, DoR GCQ79KA9b5ANE9ZA v2, #6108)",
+  },
+  {
+    file: "apps/dashboard/src/ai/hostedAi.css",
     selector: ".oa-ai-inst-field input",
     property: "min-height",
     category: "input",

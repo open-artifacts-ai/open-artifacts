@@ -139,7 +139,10 @@ export function useAssistantPersonalizationOn(): boolean {
 /** Reads the caller's saved Assistant identity (zero network requests when flag is OFF or ineligible). */
 export function useAssistantIdentity(active = true) {
   const flagOn = useAssistantPersonalizationOn();
-  const me = useMePassiveQuery().data;
+  const meQuery = useMePassiveQuery();
+  const me401 =
+    meQuery.error instanceof ApiClientError && meQuery.error.status === 401;
+  const me = me401 ? undefined : meQuery.data;
   const eligible =
     active &&
     flagOn &&

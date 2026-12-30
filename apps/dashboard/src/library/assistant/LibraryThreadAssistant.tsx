@@ -444,7 +444,7 @@ function LibraryThreadAssistantInner({
       !m.stopped &&
       !knownServerIds.has(m.serverId),
   );
-  const query = useLibraryThread(true, waitingForServerSync);
+  const query = useLibraryThread(me !== null, waitingForServerSync);
   const denied = isThreadDeniedError(query.error);
   const thread = denied ? undefined : query.data;
   const isPlaceholder = !denied && query.isPlaceholderData;
