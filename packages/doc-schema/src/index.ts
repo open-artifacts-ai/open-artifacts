@@ -8,6 +8,8 @@ export {
 } from "./markdown.ts";
 export { resolvePosition } from "./positions.ts";
 export {
+  ALERT_TYPES,
+  type AlertType,
   cleanChipMentionName,
   DOC_IMAGE_NODE,
   DOC_IMAGE_WIDTH_PRESETS,
@@ -16,6 +18,7 @@ export {
   docImageLabel,
   docSchema,
   formatSmartChipDate,
+  isAllowedAlertType,
   isAllowedArtifactId,
   isAllowedAuthorId,
   isAllowedAuthorKind,
@@ -27,10 +30,12 @@ export {
   isAllowedChipToken,
   isAllowedCreatedAt,
   isAllowedDocImageWidth,
+  isAllowedFootnoteLabel,
   isAllowedHref,
   isAllowedIsoDate,
   isAllowedLanguage,
   isAllowedSuggestionId,
+  isAllowedTableAlign,
   isAllowedTitle,
   MAX_DOC_IMAGE_WIDTH_PX,
   MIN_DOC_IMAGE_WIDTH_PX,
@@ -39,6 +44,8 @@ export {
   type SmartChipAttrs,
   type SmartChipKind,
   smartChipText,
+  TABLE_ALIGNS,
+  type TableAlign,
 } from "./schema.ts";
 export {
   applyAcceptSuggestion,

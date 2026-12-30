@@ -846,6 +846,35 @@ function coversWholeBlocks($from: ResolvedPos, $to: ResolvedPos): boolean {
   );
 }
 
+function tableCellStart($pos: ResolvedPos): number | null {
+  for (let d = $pos.depth; d > 0; d--) {
+    const name = $pos.node(d).type.name;
+    if (name === "tableCell" || name === "tableHeader") return $pos.before(d);
+  }
+  return null;
+}
+
+/**
+ * Guard table grid integrity: edits within a single cell or outside tables
+ * return null; edits spanning across table cells are allowed only when they
+ * cover whole blocks outside the table (e.g. the entire table) and otherwise
+ * throw a clean `invalid_op` refusal so the table grid is never corrupted.
+ */
+function guardTableBoundary(
+  $from: ResolvedPos,
+  $to: ResolvedPos,
+): { from: number; to: number } | null {
+  const fromCell = tableCellStart($from);
+  const toCell = tableCellStart($to);
+  if (fromCell === null && toCell === null) return null;
+  if (fromCell !== null && fromCell === toCell) return null;
+  const whole = wholeNodes($from, $to);
+  if (whole) return whole;
+  throw invalid(
+    "This quote spans across table cells without covering the whole table. Edit one cell at a time, or quote the entire table to replace or delete it.",
+  );
+}
+
 function replace(
   { tr, md }: OpContext,
   op: Extract<DocOp, { op: "replace" }>,
@@ -853,6 +882,8 @@ function replace(
   const { from, to } = locate(tr, op.quote, op);
   const $from = tr.doc.resolve(from);
   const $to = tr.doc.resolve(to);
+  const wholeTable = guardTableBoundary($from, $to);
+  const inSingleCell = wholeTable === null && tableCellStart($from) !== null;
   if (inCode($from, $to)) {
     // Code is literal: no Markdown inside a code block.
     if (op.with === "") tr.delete(from, to);
@@ -861,6 +892,22 @@ function replace(
   }
   const parsed = md(op.with);
   const inline = inlineOf(parsed, op.with);
+  if (wholeTable) {
+    if (inline !== null && inline.size === 0) {
+      if (wholeTable.from === 0 && wholeTable.to === tr.doc.content.size) {
+        tr.replaceWith(0, wholeTable.to, nodes.paragraph.create());
+      } else {
+        tr.delete(wholeTable.from, wholeTable.to);
+      }
+      return;
+    }
+    const replacement =
+      inline !== null
+        ? Fragment.from(nodes.paragraph.create(null, inline))
+        : parsed.content;
+    tr.replaceWith(wholeTable.from, wholeTable.to, replacement);
+    return;
+  }
   if (inline !== null) {
     if (inline.size === 0) {
       deleteRange(tr, from, to);
@@ -870,12 +917,26 @@ function replace(
     tr.replaceWith(from, to, withMarks(inline, commonMarks(tr.doc, from, to)));
     return;
   }
+  if (inSingleCell) {
+    let onlyParagraphs = true;
+    parsed.content.forEach((b) => {
+      if (b.type !== nodes.paragraph) onlyParagraphs = false;
+    });
+    if (!onlyParagraphs) {
+      throw invalid(
+        "Table cells hold paragraphs only. Use inline Markdown inside a table cell, or replace the entire table.",
+      );
+    }
+  }
   tr.delete(from, to);
   placeBlocks(tr, from, parsed.content);
 }
 
 function deleteRange(tr: Transform, from: number, to: number): void {
-  const whole = wholeNodes(tr.doc.resolve(from), tr.doc.resolve(to));
+  const $from = tr.doc.resolve(from);
+  const $to = tr.doc.resolve(to);
+  guardTableBoundary($from, $to);
+  const whole = wholeNodes($from, $to);
   if (!whole) {
     tr.delete(from, to);
     return;
@@ -917,6 +978,18 @@ function wholeNodes(
     from = $from.before(d);
     to = $to.after(d);
     d--;
+  }
+  // Inside a table, never delete an individual cell, row, or lone paragraph
+  // inside a cell (which would corrupt the table grid); only delete the whole
+  // table when the quote covers every cell in it.
+  const parentName = $from.node(d).type.name;
+  if (
+    parentName === "tableCell" ||
+    parentName === "tableHeader" ||
+    parentName === "tableRow" ||
+    parentName === "table"
+  ) {
+    return null;
   }
   return { from, to };
 }
@@ -1060,6 +1133,9 @@ function format({ tr }: OpContext, op: Extract<DocOp, { op: "format" }>): void {
     case "heading1":
     case "heading2":
     case "heading3":
+    case "heading4":
+    case "heading5":
+    case "heading6":
       refuseBreaksInHeading(tr.doc, from, to);
       setBlocks(tr, from, to, nodes.heading, {
         level: Number(mark.slice(-1)),

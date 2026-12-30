@@ -114,10 +114,26 @@ describe("schema", () => {
     for (const [name, type] of Object.entries(docSchema.nodes)) {
       const mine = ours.nodes[name];
       expect(mine.spec.content, name).toBe(type.spec.content);
+      expect(mine.spec.tableRole, `${name}.tableRole`).toBe(
+        type.spec.tableRole,
+      );
       for (const attr of Object.keys(type.spec.attrs ?? {}))
         expect(Object.keys(mine.spec.attrs ?? {}), `${name}.${attr}`).toContain(
           attr,
         );
+    }
+    expect(ours.nodes.table.spec.tableRole).toBe("table");
+    expect(ours.nodes.tableRow.spec.tableRole).toBe("row");
+    expect(ours.nodes.tableHeader.spec.tableRole).toBe("header_cell");
+    expect(ours.nodes.tableCell.spec.tableRole).toBe("cell");
+    for (const nonTable of [
+      "doc",
+      "paragraph",
+      "heading",
+      "blockquote",
+      "text",
+    ]) {
+      expect(ours.nodes[nonTable].spec.tableRole, nonTable).toBeUndefined();
     }
     // Links carry exactly href and title; Tiptap's target, rel and class stay out.
     expect(Object.keys(ours.marks.link.spec.attrs ?? {}).sort()).toEqual([

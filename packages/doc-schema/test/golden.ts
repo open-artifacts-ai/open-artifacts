@@ -4,7 +4,8 @@
 export const GOLDEN: Record<string, string> = {
   empty: "",
   paragraphs: "First paragraph.\n\nSecond paragraph, with a comma.\n",
-  headings: "# Heading 1\n\n## Heading 2\n\n### Heading 3\n\nBody.\n",
+  headings:
+    "# Heading 1\n\n## Heading 2\n\n### Heading 3\n\n#### Heading 4\n\n##### Heading 5\n\n###### Heading 6\n\nBody.\n",
   headingWithMarks: "## A **bold** and `code` heading\n",
   marks: "**bold** *italic* ~~strike~~ `code`\n",
   nestedMarks:
@@ -37,6 +38,15 @@ export const GOLDEN: Record<string, string> = {
   startOfLineEscapes:
     "\\# not a heading\n\n\\- not a list\n\n1\\. not a list\n\n2\\) not a list\n\n\\> not a quote\n",
   bangBeforeLink: "Wow\\![link](https://example.com)\n",
+  mixedTaskList: "- [ ] open task\n- plain bullet\n- [x] finished task\n",
+  table:
+    "| Field | Type | Notes |\n| :--- | :---: | ---: |\n| `id` | **string** | Primary key |\n| `rate` | `number` | 100 |\n",
+  tableWithEscapesAndBreaks:
+    "| Expression | Result |\n| --- | --- |\n| a \\| b | `x \\| y`<br>line 2 |\n",
+  alerts:
+    "> [!NOTE]\n> Useful context for readers.\n\n> [!TIP]\n> Run `pnpm test` locally.\n\n> [!IMPORTANT]\n> Verify live state first.\n\n> [!WARNING]\n> Migrations must be additive.\n\n> [!CAUTION]\n> Destructive action ahead.\n",
+  footnotes:
+    "Claim one[^1] and claim two[^note].\n\n[^1]: First note with **bold** and `code`.\n\n[^note]: Second note.\n\n    Second paragraph.\n",
   everything:
     "# Plan\n\nIntro with **bold**, *italic*, ~~strike~~, `code` and [a link](https://example.com).\n\n## Lists\n\n- bullet\n  1. numbered\n     - [x] task\n\n> quoted\n\n---\n\n```sh\necho done\n```\n",
 };

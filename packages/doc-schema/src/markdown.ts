@@ -1,4 +1,8 @@
-import MarkdownIt, { type StateBlock, type Token } from "markdown-it";
+import MarkdownIt, {
+  type StateBlock,
+  type StateInline,
+  type Token,
+} from "markdown-it";
 import {
   defaultMarkdownSerializer,
   MarkdownParser,
@@ -10,24 +14,28 @@ import { type DocJSON, toDocNode } from "./json.ts";
 import {
   cleanChipMentionName,
   docSchema,
+  isAllowedAlertType,
   isAllowedArtifactId,
+  isAllowedFootnoteLabel,
   isAllowedHref,
   isAllowedIsoDate,
   isAllowedLanguage,
+  isAllowedTableAlign,
   isAllowedTitle,
+  type TableAlign,
 } from "./schema.ts";
 
 /** What a Markdown import changed because the doc cannot hold it. */
 export type ImportChangeKind =
   | "html" // raw HTML, block or inline: kept as plain text
-  | "table" // a table: each row kept as a plain-text paragraph
+  | "table" // legacy kind (GFM tables are now imported natively)
   | "image" // an image: kept as its Markdown source in plain text
-  | "footnote" // a footnote definition: kept as plain text
-  | "heading_level" // a heading 4 to 6: kept as a paragraph
+  | "footnote" // a footnote definition with an unsupported label: kept as plain text
+  | "heading_level" // legacy kind (H1-H6 are now imported natively)
   | "link" // a link that isn't http(s) or mailto:: kept as plain text
   | "code_language" // a code fence info string that isn't a plain language name: dropped
   | "heading_break" // a line break inside a heading: became a space
-  | "mixed_task_list"; // a list with some task items: kept as a bullet list, "[ ]" as text
+  | "mixed_task_list"; // legacy kind (mixed task/bullet lists are now imported natively)
 
 export interface ImportChange {
   kind: ImportChangeKind;
@@ -43,8 +51,12 @@ export interface MarkdownImport {
   changes: ImportChange[];
 }
 
-const FOOTNOTE_DEF = /^\[\^[^\]\s]+\]:/;
+const FOOTNOTE_DEF_ANY = /^\[\^[^\]\s]+\]:/;
+const FOOTNOTE_DEF_VALID = /^\[\^([A-Za-z0-9_-]{1,64})\]:(?:[ \t]|$)/;
+const FOOTNOTE_REF_INLINE_RE = /^\[\^([A-Za-z0-9_-]{1,64})\]/;
 const TASK_PREFIX = /^\[([ xX])\](?:[ \t]+|$)/;
+const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i;
+const HTML_BR_RE = /^<br\s*\/?>$/i;
 
 /** Escape inline Markdown metacharacters so chip labels never parse as markup. */
 function escapeMarkdownText(text: string): string {
@@ -56,18 +68,26 @@ function short(text: string): string {
   return one.length > 80 ? `${one.slice(0, 79)}…` : one;
 }
 
-// A footnote definition ("[^1]: note") would otherwise be read as a link
-// reference definition and vanish. Catch it first and keep it as text.
+function dedentFootnoteLine(line: string): string {
+  if (line.startsWith("\t")) return line.slice(1);
+  let i = 0;
+  while (i < 4 && line[i] === " ") i++;
+  return line.slice(i);
+}
+
+// Footnote definitions ("[^1]: note") must run before CommonMark's link
+// reference rule, otherwise they vanish as reference definitions.
 function footnoteDefRule(
   state: StateBlock,
   startLine: number,
   endLine: number,
   silent: boolean,
 ): boolean {
-  if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  if (state.blkIndent > 0 || state.sCount[startLine] - state.blkIndent >= 4)
+    return false;
   const start = state.bMarks[startLine] + state.tShift[startLine];
   const line = state.src.slice(start, state.eMarks[startLine]);
-  if (!FOOTNOTE_DEF.test(line)) return false;
+  if (!FOOTNOTE_DEF_ANY.test(line)) return false;
   if (silent) return true;
   let next = startLine + 1;
   while (next < endLine) {
@@ -84,24 +104,83 @@ function footnoteDefRule(
     if (state.sCount[next] - state.blkIndent < 4) break;
     next++;
   }
+  const raw = state.getLines(startLine, next, state.blkIndent, false);
+  const valid = FOOTNOTE_DEF_VALID.exec(line);
+  if (!valid || !isAllowedFootnoteLabel(valid[1])) {
+    const token = state.push("oa_footnote_invalid", "", 0);
+    token.map = [startLine, next];
+    token.content = raw;
+    token.block = true;
+    state.line = next;
+    return true;
+  }
+  const label = valid[1];
+  const firstRemainder = line.slice(valid[0].length);
+  const bodyLines = [firstRemainder];
+  for (let ln = startLine + 1; ln < next; ln++) {
+    if (state.isEmpty(ln)) {
+      bodyLines.push("");
+    } else {
+      const lStart = state.bMarks[ln] + state.blkIndent;
+      bodyLines.push(
+        dedentFootnoteLine(state.src.slice(lStart, state.eMarks[ln])),
+      );
+    }
+  }
   const token = state.push("oa_footnote_def", "", 0);
   token.map = [startLine, next];
-  token.content = state.getLines(startLine, next, state.blkIndent, false);
+  token.content = bodyLines.join("\n");
+  token.meta = { label };
   token.block = true;
   state.line = next;
   return true;
 }
 
-const md = MarkdownIt("commonmark", { html: true }).enable([
+function footnoteRefRule(state: StateInline, silent: boolean): boolean {
+  if (state.src.charCodeAt(state.pos) !== 0x5b /* [ */) return false;
+  if (state.src.charCodeAt(state.pos + 1) !== 0x5e /* ^ */) return false;
+  const m = FOOTNOTE_REF_INLINE_RE.exec(state.src.slice(state.pos));
+  if (!m) return false;
+  if (!silent) {
+    const token = state.push("oa_footnote_ref", "", 0);
+    token.content = m[0];
+    token.meta = { label: m[1] };
+  }
+  state.pos += m[0].length;
+  return true;
+}
+
+const md = MarkdownIt("commonmark", { html: true, linkify: true }).enable([
   "strikethrough",
   "table",
+  "linkify",
 ]);
+// GFM extended autolink literals: http(s), mailto emails, and www. domains.
+// Disable fuzzyLink/fuzzyIP so filenames like README.md never autolink, and
+// drop ftp: so only safe http(s)/mailto schemes linkify.
+md.linkify.set({ fuzzyLink: false, fuzzyIP: false, fuzzyEmail: true });
+md.linkify.add("ftp:", null);
+md.linkify.add("www.", {
+  validate(text, pos) {
+    if (pos >= 5 && /[A-Za-z0-9._-]/.test(text[pos - 5] ?? "")) return 0;
+    const tail = text.slice(pos);
+    const m = /^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:[:/?#][^\s<>"'`\]})]*)?/.exec(
+      tail,
+    );
+    if (!m) return 0;
+    return m[0].replace(/[?!.,:*_~]+$/, "").length;
+  },
+  normalize(match) {
+    match.url = `https://${match.url}`;
+  },
+});
 // markdown-it silently refuses javascript: and data: links; accept every href
 // here so rewriteInline sees it and reports the link it keeps as plain text.
 md.validateLink = () => true;
 md.block.ruler.before("reference", "oa_footnote_def", footnoteDefRule, {
   alt: ["paragraph", "reference"],
 });
+md.inline.ruler.after("escape", "oa_footnote_ref", footnoteRefRule);
 const TokenCtor = new md.core.State("", md, {}).Token;
 
 function textToken(content: string, level: number): Token {
@@ -109,6 +188,23 @@ function textToken(content: string, level: number): Token {
   t.content = content;
   t.level = level;
   return t;
+}
+
+function emptyParagraphTokens(level: number, map: Token["map"]): Token[] {
+  const open = new TokenCtor("paragraph_open", "p", 1);
+  open.level = level;
+  open.block = true;
+  open.map = map;
+  const inline = new TokenCtor("inline", "", 0);
+  inline.level = level + 1;
+  inline.block = true;
+  inline.content = "";
+  inline.map = map;
+  inline.children = [];
+  const close = new TokenCtor("paragraph_close", "p", -1);
+  close.level = level;
+  close.block = true;
+  return [open, inline, close];
 }
 
 // Plain-text paragraphs, one per non-blank line, at the given block level.
@@ -140,39 +236,24 @@ function lineOf(token: Token): number | null {
   return token.map ? token.map[0] + 1 : null;
 }
 
-// The rows of a table as Markdown source lines, cells unparsed.
-function tableLines(tokens: Token[], from: number, to: number): string[] {
-  const lines: string[] = [];
-  let cells: string[] = [];
-  const aligns: string[] = [];
-  for (let i = from; i <= to; i++) {
-    const t = tokens[i];
-    if (t.type === "thead_close") lines.push(`| ${aligns.join(" | ")} |`);
-    else if (t.type === "tr_open") cells = [];
-    else if (t.type === "tr_close") lines.push(`| ${cells.join(" | ")} |`);
-    else if (t.type === "th_open" || t.type === "td_open") {
-      cells.push(tokens[i + 1]?.type === "inline" ? tokens[i + 1].content : "");
-      if (t.type === "th_open") {
-        const style = t.attrGet("style") ?? "";
-        aligns.push(
-          style.includes("center")
-            ? ":---:"
-            : style.includes("right")
-              ? "---:"
-              : style.includes("left")
-                ? ":---"
-                : "---",
-        );
-      }
-    }
-  }
-  return lines;
+function parseCellAlign(token: Token): TableAlign | null {
+  const style = token.attrGet("style") ?? "";
+  if (style.includes("center")) return "center";
+  if (style.includes("right")) return "right";
+  if (style.includes("left")) return "left";
+  return null;
+}
+
+interface InlineRewriteOpts {
+  inHeading: boolean;
+  inTableCell: boolean;
+  definedFootnotes: ReadonlySet<string>;
 }
 
 function rewriteInline(
   inline: Token,
   changes: ImportChange[],
-  inHeading: boolean,
+  opts: InlineRewriteOpts,
 ): void {
   const children = inline.children;
   if (!children) return;
@@ -196,11 +277,27 @@ function rewriteInline(
       dropClose = false;
       return [];
     }
+    if (child.type === "oa_footnote_ref") {
+      const label = String(child.meta?.label ?? "");
+      if (!opts.inHeading && opts.definedFootnotes.has(label)) {
+        const ref = new TokenCtor("footnote_ref", "", 0);
+        ref.level = child.level;
+        ref.meta = { label };
+        return [ref];
+      }
+      return [textToken(child.content, child.level)];
+    }
     return [rewriteChild(child)];
   });
 
   function rewriteChild(child: Token): Token {
     if (child.type === "html_inline") {
+      // Inside GFM table cells, <br> / <br/> represents an inline line break.
+      if (opts.inTableCell && HTML_BR_RE.test(child.content)) {
+        const br = new TokenCtor("hardbreak", "br", 0);
+        br.level = child.level;
+        return br;
+      }
       changes.push({ kind: "html", line, text: short(child.content) });
       return textToken(child.content, child.level);
     }
@@ -212,7 +309,7 @@ function rewriteInline(
       return textToken(source, child.level);
     }
     // A heading is one line: a break in a (setext) heading becomes a space.
-    if (child.type === "hardbreak" && inHeading) {
+    if (child.type === "hardbreak" && opts.inHeading) {
       changes.push({
         kind: "heading_break",
         line,
@@ -264,11 +361,118 @@ function docImageAttrs(inline: Token): Record<string, unknown> | null {
   return { imageId: m[1], alt, caption };
 }
 
-function rewriteBlocks(tokens: Token[], changes: ImportChange[]): Token[] {
+/**
+ * If a blockquote begins with a GitHub-style alert tag (`[!NOTE]`, `[!TIP]`,
+ * `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), strip the tag from the first
+ * paragraph and return the alert type + whether the first paragraph was tag-only.
+ */
+function extractBlockquoteAlert(
+  tokens: Token[],
+  openIdx: number,
+): { alert: string; dropFirstParagraph: boolean } | null {
+  const pOpen = tokens[openIdx + 1];
+  const inline = tokens[openIdx + 2];
+  const pClose = tokens[openIdx + 3];
+  if (
+    pOpen?.type !== "paragraph_open" ||
+    inline?.type !== "inline" ||
+    pClose?.type !== "paragraph_close"
+  ) {
+    return null;
+  }
+  const children = inline.children ?? [];
+  if (children.length === 0) return null;
+  // Match raw source so an escaped "\[!NOTE]" stays a normal blockquote.
+  const firstRawLine = inline.content.split("\n", 1)[0] ?? "";
+  const match = ALERT_MARKER_RE.exec(firstRawLine);
+  if (!match) return null;
+  let breakIdx = children.length;
+  for (let k = 0; k < children.length; k++) {
+    if (children[k].type === "softbreak" || children[k].type === "hardbreak") {
+      breakIdx = k;
+      break;
+    }
+  }
+  const alert = match[1].toLowerCase();
+  if (!isAllowedAlertType(alert) || alert === null) return null;
+
+  if (breakIdx < children.length) {
+    inline.children = children.slice(breakIdx + 1);
+    const nl = inline.content.indexOf("\n");
+    inline.content = nl >= 0 ? inline.content.slice(nl + 1) : "";
+    return { alert, dropFirstParagraph: false };
+  }
+  // Tag was the entire first paragraph.
+  const nextTok = tokens[openIdx + 4];
+  const hasMoreBlocks =
+    nextTok !== undefined && nextTok.type !== "blockquote_close";
+  if (hasMoreBlocks) {
+    return { alert, dropFirstParagraph: true };
+  }
+  inline.children = [];
+  inline.content = "";
+  return { alert, dropFirstParagraph: false };
+}
+
+function rewriteTable(
+  tokens: Token[],
+  openIdx: number,
+  closeIdx: number,
+  changes: ImportChange[],
+  definedFootnotes: ReadonlySet<string>,
+): Token[] {
+  const out: Token[] = [tokens[openIdx]];
+  for (let j = openIdx + 1; j < closeIdx; j++) {
+    const tok = tokens[j];
+    if (
+      tok.type === "thead_open" ||
+      tok.type === "thead_close" ||
+      tok.type === "tbody_open" ||
+      tok.type === "tbody_close"
+    ) {
+      continue;
+    }
+    if (tok.type === "th_open" || tok.type === "td_open") {
+      tok.meta = { textAlign: parseCellAlign(tok) };
+      out.push(tok);
+      const next = tokens[j + 1];
+      if (next?.type === "inline") {
+        rewriteInline(next, changes, {
+          inHeading: false,
+          inTableCell: true,
+          definedFootnotes,
+        });
+        const pOpen = new TokenCtor("paragraph_open", "p", 1);
+        pOpen.level = tok.level + 1;
+        pOpen.block = true;
+        pOpen.map = next.map;
+        const pClose = new TokenCtor("paragraph_close", "p", -1);
+        pClose.level = tok.level + 1;
+        pClose.block = true;
+        out.push(pOpen, next, pClose);
+        j++;
+      } else {
+        out.push(...emptyParagraphTokens(tok.level + 1, tok.map));
+      }
+      continue;
+    }
+    out.push(tok);
+  }
+  out.push(tokens[closeIdx]);
+  return out;
+}
+
+function rewriteBlocks(
+  tokens: Token[],
+  changes: ImportChange[],
+  definedFootnotes: ReadonlySet<string>,
+  inFootnote: boolean,
+): Token[] {
   const out: Token[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     const attrs =
+      !inFootnote &&
       t.type === "paragraph_open" &&
       t.level === 0 &&
       tokens[i + 1]?.type === "inline" &&
@@ -286,13 +490,39 @@ function rewriteBlocks(tokens: Token[], changes: ImportChange[]): Token[] {
     } else if (t.type === "html_block") {
       changes.push({ kind: "html", line: lineOf(t), text: short(t.content) });
       out.push(...plainParagraphs(t.content, t.level, t.map));
-    } else if (t.type === "oa_footnote_def") {
+    } else if (t.type === "oa_footnote_invalid") {
       changes.push({
         kind: "footnote",
         line: lineOf(t),
         text: short(t.content),
       });
       out.push(...plainParagraphs(t.content, t.level, t.map));
+    } else if (t.type === "oa_footnote_def") {
+      const label = String(t.meta?.label ?? "1");
+      if (inFootnote || !isAllowedFootnoteLabel(label)) {
+        changes.push({
+          kind: "footnote",
+          line: lineOf(t),
+          text: short(t.content),
+        });
+        out.push(...plainParagraphs(t.content, t.level, t.map));
+      } else {
+        const innerRaw = t.content.trim()
+          ? md.parse(t.content, {})
+          : emptyParagraphTokens(0, t.map);
+        const inner = rewriteBlocks(innerRaw, changes, definedFootnotes, true);
+        markTaskLists(inner);
+        const body = inner.length > 0 ? inner : emptyParagraphTokens(0, t.map);
+        const open = new TokenCtor("footnote_def_open", "div", 1);
+        open.block = true;
+        open.level = t.level;
+        open.map = t.map;
+        open.meta = { label };
+        const close = new TokenCtor("footnote_def_close", "div", -1);
+        close.block = true;
+        close.level = t.level;
+        out.push(open, ...body, close);
+      }
     } else if (
       t.type === "fence" &&
       !isAllowedLanguage(t.info.trim() || null)
@@ -306,43 +536,49 @@ function rewriteBlocks(tokens: Token[], changes: ImportChange[]): Token[] {
       out.push(t);
     } else if (t.type === "table_open") {
       const close = matchingClose(tokens, i);
-      const lines = tableLines(tokens, i, close);
-      changes.push({
-        kind: "table",
-        line: lineOf(t),
-        text: short(lines[0] ?? ""),
-      });
-      out.push(...plainParagraphs(lines.join("\n"), t.level, t.map));
+      out.push(...rewriteTable(tokens, i, close, changes, definedFootnotes));
       i = close;
-    } else if (t.type === "heading_open" && Number(t.tag.slice(1)) > 3) {
-      const inline = tokens[i + 1];
-      changes.push({
-        kind: "heading_level",
-        line: lineOf(t),
-        text: short(`${t.markup} ${inline?.content ?? ""}`),
-      });
-      t.type = "paragraph_open";
-      t.tag = "p";
-      const close = matchingClose(tokens, i);
-      tokens[close].type = "paragraph_close";
-      tokens[close].tag = "p";
-      out.push(t);
+    } else if (t.type === "blockquote_open") {
+      const alertInfo = extractBlockquoteAlert(tokens, i);
+      if (alertInfo) {
+        t.meta = { alert: alertInfo.alert };
+        out.push(t);
+        if (alertInfo.dropFirstParagraph) {
+          i += 3;
+        }
+      } else {
+        out.push(t);
+      }
     } else {
-      if (t.type === "inline")
-        rewriteInline(t, changes, tokens[i - 1]?.type === "heading_open");
+      if (t.type === "inline") {
+        rewriteInline(t, changes, {
+          inHeading: tokens[i - 1]?.type === "heading_open",
+          inTableCell: false,
+          definedFootnotes,
+        });
+      }
       out.push(t);
     }
   }
   return out;
 }
 
-// GitHub task lists: a bullet list whose every item starts with "[ ]" or
-// "[x]" becomes a task list.
-function markTaskLists(tokens: Token[], changes: ImportChange[]): void {
+// GitHub task lists: items starting with "[ ]" or "[x]" inside bullet or
+// ordered lists. Pure bullet task lists become `taskList`; mixed bullet lists
+// stay `bulletList` and ordered lists with task items stay `orderedList`
+// (preserving numbering) containing both `taskItem` and `listItem` children.
+function markTaskLists(tokens: Token[]): void {
   for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i].type !== "bullet_list_open") continue;
+    const isBullet = tokens[i].type === "bullet_list_open";
+    const isOrdered = tokens[i].type === "ordered_list_open";
+    if (!isBullet && !isOrdered) continue;
     const close = matchingClose(tokens, i);
-    const items: { open: number; close: number; checked: boolean }[] = [];
+    const items: {
+      open: number;
+      close: number;
+      isTask: boolean;
+      checked: boolean;
+    }[] = [];
     let matched = 0;
     for (let k = i + 1; k < close; k++) {
       const item = tokens[k];
@@ -361,21 +597,17 @@ function markTaskLists(tokens: Token[], changes: ImportChange[]): void {
       items.push({
         open: k,
         close: matchingClose(tokens, k),
+        isTask: !!m,
         checked: m?.[1] !== " " && !!m,
       });
     }
     if (matched === 0) continue;
-    if (matched < items.length) {
-      changes.push({
-        kind: "mixed_task_list",
-        line: lineOf(tokens[i]),
-        text: short(tokens[i + 3]?.content ?? ""),
-      });
-      continue;
+    if (isBullet && matched === items.length) {
+      tokens[i].type = "task_list_open";
+      tokens[close].type = "task_list_close";
     }
-    tokens[i].type = "task_list_open";
-    tokens[close].type = "task_list_close";
     for (const item of items) {
+      if (!item.isTask) continue;
       tokens[item.open].type = "task_item_open";
       tokens[item.open].meta = { checked: item.checked };
       tokens[item.close].type = "task_item_close";
@@ -388,8 +620,15 @@ function markTaskLists(tokens: Token[], changes: ImportChange[]): void {
 }
 
 function tokenize(source: string, changes: ImportChange[]): Token[] {
-  const tokens = rewriteBlocks(md.parse(source, {}), changes);
-  markTaskLists(tokens, changes);
+  const raw = md.parse(source, {});
+  const definedFootnotes = new Set<string>();
+  for (const t of raw) {
+    if (t.type === "oa_footnote_def" && isAllowedFootnoteLabel(t.meta?.label)) {
+      definedFootnotes.add(t.meta.label);
+    }
+  }
+  const tokens = rewriteBlocks(raw, changes, definedFootnotes, false);
+  markTaskLists(tokens);
   return tokens;
 }
 
@@ -398,7 +637,12 @@ function parserFor(changes: ImportChange[]): MarkdownParser {
     parse: (source: string) => tokenize(source, changes),
   } as unknown as MarkdownIt;
   return new MarkdownParser(docSchema, tokenizer, {
-    blockquote: { block: "blockquote" },
+    blockquote: {
+      block: "blockquote",
+      getAttrs: (tok) => ({
+        alert: isAllowedAlertType(tok.meta?.alert) ? tok.meta.alert : null,
+      }),
+    },
     paragraph: { block: "paragraph" },
     list_item: { block: "listItem" },
     bullet_list: { block: "bulletList" },
@@ -410,6 +654,38 @@ function parserFor(changes: ImportChange[]): MarkdownParser {
     task_item: {
       block: "taskItem",
       getAttrs: (tok) => ({ checked: tok.meta?.checked === true }),
+    },
+    table: { block: "table" },
+    tr: { block: "tableRow" },
+    th: {
+      block: "tableHeader",
+      getAttrs: (tok) => ({
+        colspan: 1,
+        rowspan: 1,
+        colwidth: null,
+        textAlign: isAllowedTableAlign(tok.meta?.textAlign)
+          ? tok.meta.textAlign
+          : null,
+      }),
+    },
+    td: {
+      block: "tableCell",
+      getAttrs: (tok) => ({
+        colspan: 1,
+        rowspan: 1,
+        colwidth: null,
+        textAlign: isAllowedTableAlign(tok.meta?.textAlign)
+          ? tok.meta.textAlign
+          : null,
+      }),
+    },
+    footnote_def: {
+      block: "footnoteDef",
+      getAttrs: (tok) => ({ label: String(tok.meta?.label ?? "1") }),
+    },
+    footnote_ref: {
+      node: "footnoteRef",
+      getAttrs: (tok) => ({ label: String(tok.meta?.label ?? "1") }),
     },
     heading: {
       block: "heading",
@@ -442,8 +718,8 @@ function parserFor(changes: ImportChange[]): MarkdownParser {
 }
 
 /**
- * Markdown to a doc. Anything outside the slice-1 content set becomes plain
- * text, and `changes` lists each such spot.
+ * Markdown to a doc. Raw HTML and unsupported schemes become plain text, and
+ * `changes` lists each such spot.
  */
 export function markdownToDoc(source: string): MarkdownImport {
   const changes: ImportChange[] = [];
@@ -502,6 +778,228 @@ const lineStart = (state: unknown) => state as { atBlockStart: boolean };
 
 const marks = defaultMarkdownSerializer.marks;
 
+function renderSmartChip(
+  state: MarkdownSerializerState,
+  node: PMNode,
+  inTableCell: boolean,
+) {
+  const escPipe = (s: string) => (inTableCell ? s.replace(/\|/g, "\\|") : s);
+  const attrs = node.attrs as Record<string, unknown>;
+  const kind = attrs.kind;
+  const label = typeof attrs.label === "string" ? attrs.label.trim() : "";
+  if (kind === "agent") {
+    const name = cleanChipMentionName(
+      label || (typeof attrs.agentKey === "string" ? attrs.agentKey : "Agent"),
+    );
+    state.text(escPipe(`@${escapeMarkdownText(name || "Agent")}`), false);
+    return;
+  }
+  if (kind === "person") {
+    const name = cleanChipMentionName(
+      label || (typeof attrs.handle === "string" ? attrs.handle : "Person"),
+    );
+    state.text(escPipe(`@${escapeMarkdownText(name || "Person")}`), false);
+    return;
+  }
+  if (kind === "artifact") {
+    const rawTitle =
+      label ||
+      (typeof attrs.artifactId === "string" ? attrs.artifactId : "Artifact");
+    const safeTitle = escPipe(escapeMarkdownText(rawTitle));
+    const artifactId =
+      typeof attrs.artifactId === "string" &&
+      isAllowedArtifactId(attrs.artifactId)
+        ? attrs.artifactId
+        : null;
+    if (artifactId) {
+      state.text(`[${safeTitle}](/a/${encodeURIComponent(artifactId)})`, false);
+    } else {
+      state.text(rawTitle, true);
+    }
+    return;
+  }
+  if (kind === "date") {
+    if (typeof attrs.date === "string" && isAllowedIsoDate(attrs.date)) {
+      state.text(attrs.date, false);
+      return;
+    }
+    if (label) state.text(label, true);
+    return;
+  }
+  if (label) state.text(label, true);
+}
+
+/**
+ * CommonMark §6.1 code-span delimiter: choose a backtick fence longer than any
+ * run in `text`, and pad with a single space on each side whenever `text`
+ * contains backticks or has both a leading and trailing space around non-space
+ * content (so CommonMark strips our padding instead of the content's spaces).
+ */
+function codeSpanFence(parent: PMNode, index: number, side: -1 | 1): string {
+  const codeMark = docSchema.marks.code;
+  let start = side < 0 ? index : index - 1;
+  let end = start;
+  while (
+    start > 0 &&
+    parent.child(start - 1).isText &&
+    codeMark.isInSet(parent.child(start - 1).marks)
+  ) {
+    start--;
+  }
+  while (
+    end + 1 < parent.childCount &&
+    parent.child(end + 1).isText &&
+    codeMark.isInSet(parent.child(end + 1).marks)
+  ) {
+    end++;
+  }
+  let text = "";
+  for (let i = start; i <= end; i++) {
+    const child = parent.child(i);
+    if (child.isText) text += child.text ?? "";
+  }
+  const ticks = /`+/g;
+  let len = 0;
+  let m: RegExpExecArray | null = ticks.exec(text);
+  while (m !== null) {
+    len = Math.max(len, m[0].length);
+    m = ticks.exec(text);
+  }
+  const needsBoundaryPad =
+    len > 0 ||
+    (text.length >= 2 &&
+      text.startsWith(" ") &&
+      text.endsWith(" ") &&
+      /[^ ]/.test(text));
+  const fence = "`".repeat(len + 1);
+  if (!needsBoundaryPad) return fence;
+  return side < 0 ? `${fence} ` : ` ${fence}`;
+}
+
+const commonMarks = {
+  link: marks.link,
+  bold: marks.strong,
+  italic: marks.em,
+  strike: {
+    open: "~~",
+    close: "~~",
+    mixable: true,
+    expelEnclosingWhitespace: true,
+  },
+  code: {
+    open(
+      _state: MarkdownSerializerState,
+      _mark: unknown,
+      parent: PMNode,
+      index: number,
+    ) {
+      return codeSpanFence(parent, index, -1);
+    },
+    close(
+      _state: MarkdownSerializerState,
+      _mark: unknown,
+      parent: PMNode,
+      index: number,
+    ) {
+      return codeSpanFence(parent, index, 1);
+    },
+    escape: false,
+  },
+  suggestionInsert: {
+    open: "",
+    close: "",
+    mixable: true,
+  },
+  suggestionDelete: {
+    open: "",
+    close: "",
+    mixable: true,
+  },
+};
+
+// Dedicated inline serializer for GFM table cells: escapes "|" in both prose,
+// links/titles, and code spans, uses `<br>` for line breaks, and keeps cell
+// content single-line.
+const cellSerializer = new MarkdownSerializer(
+  {
+    paragraph(state, node, _parent, index) {
+      if (index > 0) state.write("<br>");
+      state.renderInline(node);
+    },
+    hardBreak(state, node, parent, index) {
+      for (let i = index + 1; i < parent.childCount; i++) {
+        const sib = parent.child(i);
+        if (sib.type !== node.type && !(sib.isText && !sib.text?.trim())) {
+          state.write("<br>");
+          return;
+        }
+      }
+    },
+    footnoteRef(state, node) {
+      state.text(`[^${String(node.attrs.label ?? "1")}]`, false);
+    },
+    smartChip(state, node) {
+      renderSmartChip(state, node, true);
+    },
+    text(state, node, parent, index) {
+      const text = node.text ?? "";
+      const next =
+        index + 1 < parent.childCount ? parent.child(index + 1) : null;
+      const link = docSchema.marks.link;
+      const inAutolink = (state as unknown as { inAutolink?: boolean })
+        .inAutolink;
+      if (docSchema.marks.code.isInSet(node.marks) || inAutolink) {
+        // Inside GFM table cells, "|" in code spans or autolinks must be "\|".
+        state.text(text.replace(/\|/g, "\\|"), false);
+        return;
+      }
+      if (
+        text.endsWith("!") &&
+        next &&
+        link.isInSet(next.marks) &&
+        !link.isInSet(node.marks)
+      ) {
+        state.text(text.slice(0, -1), true);
+        state.text("\\!", false);
+        return;
+      }
+      state.text(text, true);
+    },
+  },
+  {
+    ...commonMarks,
+    code: {
+      ...commonMarks.code,
+      // Let nodes.text handle code runs inside table cells so "|" becomes "\|".
+      escape: true,
+    },
+    link: {
+      ...marks.link,
+      close(state, mark, parent, index) {
+        const out =
+          typeof marks.link.close === "function"
+            ? marks.link.close(state, mark, parent, index)
+            : marks.link.close;
+        return out.replace(/\|/g, "\\|");
+      },
+    },
+  },
+  {
+    escapeExtraCharacters: /<|\||&(?=#?[a-zA-Z0-9]+;)|(?<=^\s*\d+)\)/g,
+  },
+);
+
+function serializeTableCell(cell: PMNode): string {
+  return cellSerializer.serialize(cell).replace(/\r?\n/g, " ").trim();
+}
+
+function delimiterForAlign(align: unknown): string {
+  if (align === "center") return ":---:";
+  if (align === "right") return "---:";
+  if (align === "left") return ":---";
+  return "---";
+}
+
 const serializer = new MarkdownSerializer(
   {
     paragraph(state, node) {
@@ -514,7 +1012,26 @@ const serializer = new MarkdownSerializer(
       state.closeBlock(node);
     },
     blockquote(state, node) {
-      state.wrapBlock("> ", null, node, () => state.renderContent(node));
+      const alert = node.attrs.alert;
+      state.wrapBlock("> ", null, node, () => {
+        if (typeof alert === "string" && isAllowedAlertType(alert)) {
+          const first = node.firstChild;
+          const firstIsEmptyPara =
+            first?.type === docSchema.nodes.paragraph &&
+            first.content.size === 0;
+          if (
+            first &&
+            (first.type !== docSchema.nodes.paragraph ||
+              (firstIsEmptyPara && node.childCount > 1))
+          ) {
+            state.write(`[!${alert.toUpperCase()}]`);
+            state.closeBlock(docSchema.nodes.paragraph.create());
+          } else {
+            state.write(`[!${alert.toUpperCase()}]\n`);
+          }
+        }
+        state.renderContent(node);
+      });
     },
     codeBlock(state, node) {
       const runs = node.textContent.match(/`{3,}/g);
@@ -550,6 +1067,68 @@ const serializer = new MarkdownSerializer(
       state.write(node.attrs.checked ? "[x] " : "[ ] ");
       state.renderContent(node);
     },
+    table(state, node) {
+      const rows: PMNode[] = [];
+      let colCount = 0;
+      for (let r = 0; r < node.childCount; r++) {
+        const row = node.child(r);
+        rows.push(row);
+        if (row.childCount > colCount) colCount = row.childCount;
+      }
+      if (rows.length === 0 || colCount === 0) {
+        state.closeBlock(node);
+        return;
+      }
+      const aligns: string[] = [];
+      for (let c = 0; c < colCount; c++) {
+        let align: unknown = null;
+        for (const row of rows) {
+          if (c < row.childCount && row.child(c).attrs.textAlign) {
+            align = row.child(c).attrs.textAlign;
+            break;
+          }
+        }
+        aligns.push(delimiterForAlign(align));
+      }
+      const formatRow = (row: PMNode): string => {
+        const cells: string[] = [];
+        for (let c = 0; c < colCount; c++) {
+          cells.push(
+            c < row.childCount ? serializeTableCell(row.child(c)) : "",
+          );
+        }
+        return `| ${cells.join(" | ")} |`;
+      };
+      const lines: string[] = [
+        formatRow(rows[0]),
+        `| ${aligns.join(" | ")} |`,
+        ...rows.slice(1).map(formatRow),
+      ];
+      for (let i = 0; i < lines.length; i++) {
+        state.write(lines[i]);
+        if (i + 1 < lines.length) state.write("\n");
+      }
+      state.closeBlock(node);
+    },
+    footnoteDef(state, node) {
+      const label = String(node.attrs.label ?? "1");
+      const first = node.firstChild;
+      if (
+        node.childCount === 1 &&
+        first?.type === docSchema.nodes.paragraph &&
+        first.content.size === 0
+      ) {
+        state.write(`[^${label}]:`);
+        state.closeBlock(node);
+        return;
+      }
+      state.wrapBlock("    ", `[^${label}]: `, node, () =>
+        state.renderContent(node),
+      );
+    },
+    footnoteRef(state, node) {
+      state.text(`[^${String(node.attrs.label ?? "1")}]`, false);
+    },
     hardBreak(state, node, parent, index) {
       // A break with only breaks or whitespace after it is dropped: the empty
       // line would leave a literal backslash.
@@ -575,55 +1154,7 @@ const serializer = new MarkdownSerializer(
       state.closeBlock(node);
     },
     smartChip(state, node) {
-      const attrs = node.attrs as Record<string, unknown>;
-      const kind = attrs.kind;
-      const label = typeof attrs.label === "string" ? attrs.label.trim() : "";
-      if (kind === "agent") {
-        const name = cleanChipMentionName(
-          label ||
-            (typeof attrs.agentKey === "string" ? attrs.agentKey : "Agent"),
-        );
-        state.text(`@${escapeMarkdownText(name || "Agent")}`, false);
-        return;
-      }
-      if (kind === "person") {
-        const name = cleanChipMentionName(
-          label || (typeof attrs.handle === "string" ? attrs.handle : "Person"),
-        );
-        state.text(`@${escapeMarkdownText(name || "Person")}`, false);
-        return;
-      }
-      if (kind === "artifact") {
-        const rawTitle =
-          label ||
-          (typeof attrs.artifactId === "string"
-            ? attrs.artifactId
-            : "Artifact");
-        const safeTitle = escapeMarkdownText(rawTitle);
-        const artifactId =
-          typeof attrs.artifactId === "string" &&
-          isAllowedArtifactId(attrs.artifactId)
-            ? attrs.artifactId
-            : null;
-        if (artifactId) {
-          state.text(
-            `[${safeTitle}](/a/${encodeURIComponent(artifactId)})`,
-            false,
-          );
-        } else {
-          state.text(rawTitle, true);
-        }
-        return;
-      }
-      if (kind === "date") {
-        if (typeof attrs.date === "string" && isAllowedIsoDate(attrs.date)) {
-          state.text(attrs.date, false);
-          return;
-        }
-        if (label) state.text(label, true);
-        return;
-      }
-      if (label) state.text(label, true);
+      renderSmartChip(state, node, false);
     },
     text(state, node, parent, index) {
       const text = node.text ?? "";
@@ -674,28 +1205,7 @@ const serializer = new MarkdownSerializer(
       state.text(text, !inAutolink);
     },
   },
-  {
-    link: marks.link,
-    bold: marks.strong,
-    italic: marks.em,
-    strike: {
-      open: "~~",
-      close: "~~",
-      mixable: true,
-      expelEnclosingWhitespace: true,
-    },
-    code: marks.code,
-    suggestionInsert: {
-      open: "",
-      close: "",
-      mixable: true,
-    },
-    suggestionDelete: {
-      open: "",
-      close: "",
-      mixable: true,
-    },
-  },
+  commonMarks,
   {
     // tightLists is read at runtime but missing from the option types.
     ...({ tightLists: true } as object),

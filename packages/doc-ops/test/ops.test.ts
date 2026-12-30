@@ -466,11 +466,93 @@ describe("a call", () => {
 
   it("reports what a Markdown import changed, by op", () => {
     const result = applyOpsToDoc(markdownToDoc("a\n").doc, [
-      { op: "insert", at: "end", markdown: "#### deep" },
+      { op: "insert", at: "end", markdown: "<div>raw</div>" },
     ]);
     expect(result.ok && result.changes).toEqual([
-      expect.objectContaining({ kind: "heading_level", opIndex: 0 }),
+      expect.objectContaining({ kind: "html", opIndex: 0 }),
     ]);
+  });
+
+  it("imports H4-H6 and edits table cells without corrupting the grid", () => {
+    const inserted = applyOpsToDoc(markdownToDoc("# Title\n").doc, [
+      { op: "insert", at: "end", markdown: "#### Section 4" },
+      {
+        op: "insert",
+        at: "end",
+        markdown:
+          "| Endpoint | Status |\n| :--- | ---: |\n| `/v1/users` | Pending |",
+      },
+    ]);
+    expect(inserted.ok).toBe(true);
+    if (!inserted.ok) return;
+    expect(inserted.changes).toEqual([]);
+    const edited = applyOpsToDoc(inserted.doc, [
+      { op: "replace", quote: "Pending", with: "**Ready**" },
+    ]);
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(docToMarkdown(edited.doc)).toContain("| `/v1/users` | **Ready** |");
+    // Deleting the entire text of one table cell clears that cell rather than
+    // removing the cell node and making the table ragged.
+    const cleared = applyOpsToDoc(edited.doc, [
+      { op: "delete", quote: "Ready" },
+    ]);
+    expect(cleared.ok).toBe(true);
+    if (!cleared.ok) return;
+    expect(docToMarkdown(cleared.doc)).toContain("| `/v1/users` |  |");
+  });
+
+  it("refuses partial cross-cell and cross-row delete/replace without corrupting the table grid, while allowing whole-table replace/delete", () => {
+    const md = [
+      "Before",
+      "",
+      "| alpha | beta | gamma |",
+      "| --- | --- | --- |",
+      "| d | e | f |",
+      "",
+      "After",
+      "",
+    ].join("\n");
+    const doc = markdownToDoc(md).doc;
+
+    // Partial cross-cell & cross-row deletes and replaces must fail atomically.
+    const badOps = [
+      [{ op: "delete", quote: "alpha\nbeta" }],
+      [{ op: "delete", quote: "beta\ngamma\nd" }],
+      [{ op: "replace", quote: "alpha\nbeta", with: "merged" }],
+      [{ op: "replace", quote: "beta\ngamma\nd", with: "merged" }],
+      [{ op: "delete", quote: "Before\nalpha" }],
+      [{ op: "replace", quote: "f\nAfter", with: "tail" }],
+      [{ op: "replace", quote: "beta", with: "## Not allowed in cell" }],
+    ];
+    for (const ops of badOps) {
+      const res = applyOpsToDoc(doc, ops);
+      expect(res.ok, JSON.stringify(ops)).toBe(false);
+      if (!res.ok) expect(res.error.code).toBe("invalid_op");
+    }
+
+    // Replacing or deleting the entire table cleanly succeeds.
+    const replacedWhole = applyOpsToDoc(doc, [
+      {
+        op: "replace",
+        quote: "alpha\nbeta\ngamma\nd\ne\nf",
+        with: "Summary paragraph.",
+      },
+    ]);
+    expect(replacedWhole.ok).toBe(true);
+    if (replacedWhole.ok) {
+      expect(docToMarkdown(replacedWhole.doc)).toBe(
+        "Before\n\nSummary paragraph.\n\nAfter\n",
+      );
+    }
+
+    const deletedWhole = applyOpsToDoc(doc, [
+      { op: "delete", quote: "alpha\nbeta\ngamma\nd\ne\nf" },
+    ]);
+    expect(deletedWhole.ok).toBe(true);
+    if (deletedWhole.ok) {
+      expect(docToMarkdown(deletedWhole.doc)).toBe("Before\n\nAfter\n");
+    }
   });
 });
 
