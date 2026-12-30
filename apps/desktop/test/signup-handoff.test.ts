@@ -92,6 +92,9 @@ describe("Desktop signup", () => {
       "production",
       "prod",
       "STAGING",
+      "staging ",
+      " staging",
+      "  staging  ",
       "staging.evil",
       "https://signup.open-artifacts-staging.app",
       "https://evil.example",
@@ -126,63 +129,57 @@ describe("Desktop signup", () => {
     }
   });
 
-  it("opts into staging strictly for exact trimmed OA_DESKTOP_ENV=staging and rejects prod and arbitrary hosts", async () => {
-    for (const raw of ["staging", "  staging  "]) {
-      expect(resolveDesktopSignupEnv(raw)).toBe("staging");
-      const target = getDesktopSignupTarget({ OA_DESKTOP_ENV: raw });
-      expect(target).toEqual({
-        env: "staging",
-        signupOrigin: "https://signup.open-artifacts-staging.app",
-        signupHost: "signup.open-artifacts-staging.app",
-        hostedBaseDomain: "open-artifacts-staging.app",
-      });
-      expect(isAllowedSignupExternalUrl(STAGING_SIGNUP_ORIGIN, target)).toBe(
-        true,
-      );
-      expect(
-        isAllowedSignupExternalUrl(`${STAGING_SIGNUP_ORIGIN}/`, target),
-      ).toBe(true);
-      for (const denied of [
-        PROD_SIGNUP_ORIGIN,
-        "http://signup.open-artifacts-staging.app",
-        "https://signup.open-artifacts-staging.app/phish",
-        "https://signup.open-artifacts-staging.app/?next=https://evil.example",
-        "https://signup.open-artifacts-staging.app/#frag",
-        "https://signup.open-artifacts-staging.app:8443/",
-        "https://user@signup.open-artifacts-staging.app/",
-        "https://signup.open-artifacts-staging.app.evil.example",
-        "https://evil.example",
-      ]) {
-        expect(isAllowedSignupExternalUrl(denied, target)).toBe(false);
-      }
+  it("opts into staging strictly for exact OA_DESKTOP_ENV=staging and rejects prod and arbitrary hosts", async () => {
+    expect(resolveDesktopSignupEnv("staging")).toBe("staging");
+    const target = getDesktopSignupTarget({ OA_DESKTOP_ENV: "staging" });
+    expect(target).toEqual({
+      env: "staging",
+      signupOrigin: "https://signup.open-artifacts-staging.app",
+      signupHost: "signup.open-artifacts-staging.app",
+      hostedBaseDomain: "open-artifacts-staging.app",
+    });
+    expect(isAllowedSignupExternalUrl(STAGING_SIGNUP_ORIGIN, target)).toBe(
+      true,
+    );
+    expect(
+      isAllowedSignupExternalUrl(`${STAGING_SIGNUP_ORIGIN}/`, target),
+    ).toBe(true);
+    for (const denied of [
+      PROD_SIGNUP_ORIGIN,
+      "http://signup.open-artifacts-staging.app",
+      "https://signup.open-artifacts-staging.app/phish",
+      "https://signup.open-artifacts-staging.app/?next=https://evil.example",
+      "https://signup.open-artifacts-staging.app/#frag",
+      "https://signup.open-artifacts-staging.app:8443/",
+      "https://user@signup.open-artifacts-staging.app/",
+      "https://signup.open-artifacts-staging.app.evil.example",
+      "https://evil.example",
+    ]) {
+      expect(isAllowedSignupExternalUrl(denied, target)).toBe(false);
+    }
 
-      expect(buildProvisionedInstanceOrigin("qa-desktop", target)).toBe(
+    expect(buildProvisionedInstanceOrigin("qa-desktop", target)).toBe(
+      "https://qa-desktop.open-artifacts-staging.app",
+    );
+    expect(() => buildProvisionedInstanceOrigin("signup", target)).toThrow();
+    expect(() => buildProvisionedInstanceOrigin("bad/slug", target)).toThrow();
+    expect(
+      isTrustedProvisionedInstanceOrigin(
         "https://qa-desktop.open-artifacts-staging.app",
-      );
-      expect(() => buildProvisionedInstanceOrigin("signup", target)).toThrow();
-      expect(() =>
-        buildProvisionedInstanceOrigin("bad/slug", target),
-      ).toThrow();
-      expect(
-        isTrustedProvisionedInstanceOrigin(
-          "https://qa-desktop.open-artifacts-staging.app",
-          target,
-        ),
-      ).toBe(true);
-      for (const untrusted of [
-        "https://qa-desktop.open-artifacts.app",
-        "https://signup.open-artifacts-staging.app",
-        "http://qa-desktop.open-artifacts-staging.app",
-        "https://qa-desktop.open-artifacts-staging.app:443",
-        "https://qa-desktop.open-artifacts-staging.app.evil.example",
-        "https://user@qa-desktop.open-artifacts-staging.app",
-        "https://qa-desktop.open-artifacts-staging.app/path",
-        "https://a.b.open-artifacts-staging.app",
-      ]) {
-        expect(isTrustedProvisionedInstanceOrigin(untrusted, target)).toBe(
-          false,
-        );
-      }
+        target,
+      ),
+    ).toBe(true);
+    for (const untrusted of [
+      "https://qa-desktop.open-artifacts.app",
+      "https://signup.open-artifacts-staging.app",
+      "http://qa-desktop.open-artifacts-staging.app",
+      "https://qa-desktop.open-artifacts-staging.app:443",
+      "https://qa-desktop.open-artifacts-staging.app.evil.example",
+      "https://user@qa-desktop.open-artifacts-staging.app",
+      "https://qa-desktop.open-artifacts-staging.app/path",
+      "https://a.b.open-artifacts-staging.app",
+    ]) {
+      expect(isTrustedProvisionedInstanceOrigin(untrusted, target)).toBe(false);
     }
 
     expect(parseKnownSignupOrigin(PROD_SIGNUP_ORIGIN)).toBe(PROD_SIGNUP_ORIGIN);

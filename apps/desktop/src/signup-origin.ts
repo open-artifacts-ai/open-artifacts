@@ -41,14 +41,12 @@ const PROVISIONED_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 
 /**
  * Resolves the Desktop signup environment strictly from `OA_DESKTOP_ENV`.
- * Only the exact trimmed string `"staging"` opts into staging; every other
- * value (unset, empty, `"production"`, arbitrary URLs/hosts) defaults strictly
- * to `"production"`.
+ * Only the exact string `"staging"` opts into staging; every other value
+ * (unset, empty, padded, `"production"`, arbitrary URLs/hosts) defaults
+ * strictly to `"production"`.
  */
 export function resolveDesktopSignupEnv(raw?: string | null): DesktopSignupEnv {
-  return typeof raw === "string" && raw.trim() === "staging"
-    ? "staging"
-    : "production";
+  return raw === "staging" ? "staging" : "production";
 }
 
 function readProcessDesktopEnv(): string | undefined {

@@ -171,6 +171,9 @@ describe("formatSavedWorkspaceInput", () => {
       { OA_DESKTOP_ENV: "" },
       { OA_DESKTOP_ENV: "production" },
       { OA_DESKTOP_ENV: "STAGING" },
+      { OA_DESKTOP_ENV: "staging " },
+      { OA_DESKTOP_ENV: " staging" },
+      { OA_DESKTOP_ENV: "  staging  " },
       { OA_DESKTOP_ENV: "https://evil.example" },
     ]) {
       const domain = getDesktopSignupTarget(env).hostedBaseDomain;

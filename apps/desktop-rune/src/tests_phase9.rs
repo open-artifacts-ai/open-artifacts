@@ -333,6 +333,9 @@ fn workspace_addresses_honor_staging_hosted_domain_strictly() {
         Some(""),
         Some("production"),
         Some("STAGING"),
+        Some("staging "),
+        Some(" staging"),
+        Some("  staging  "),
         Some("staging.evil"),
         Some("https://evil.example"),
     ] {
@@ -344,10 +347,6 @@ fn workspace_addresses_honor_staging_hosted_domain_strictly() {
     }
     assert_eq!(
         hosted_domain_for_env(Some("staging")),
-        STAGING_HOSTED_DOMAIN
-    );
-    assert_eq!(
-        hosted_domain_for_env(Some("  staging  ")),
         STAGING_HOSTED_DOMAIN
     );
 

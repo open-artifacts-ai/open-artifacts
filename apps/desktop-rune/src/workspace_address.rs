@@ -13,10 +13,11 @@ pub enum Address {
 }
 
 /// Resolves the active hosted base domain strictly from `OA_DESKTOP_ENV`.
-/// Only the exact trimmed string `"staging"` opts into staging; every other
-/// value defaults strictly to `"open-artifacts.app"`.
+/// Only the exact string `"staging"` opts into staging; every other value
+/// (unset, empty, padded, `"production"`, arbitrary strings) defaults strictly
+/// to `"open-artifacts.app"`.
 pub fn hosted_domain_for_env(raw: Option<&str>) -> &'static str {
-    if raw.is_some_and(|v| v.trim() == "staging") {
+    if raw == Some("staging") {
         STAGING_HOSTED_DOMAIN
     } else {
         PROD_HOSTED_DOMAIN
