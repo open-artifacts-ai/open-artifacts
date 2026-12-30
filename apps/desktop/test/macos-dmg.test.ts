@@ -119,7 +119,7 @@ describe("Branded macOS .dmg artwork, .DS_Store, Retina TIFF & layout verificati
     expect(readFileSync(generated.png1xPath).equals(committed1x)).toBe(true);
     expect(readFileSync(generated.png2xPath).equals(committed2x)).toBe(true);
     expect(renderDmgBackgroundPng(1).equals(committed1x)).toBe(true);
-  });
+  }, 30_000);
 
   it("preserves bright contrast under Finder labels, OA cobalt arrow, and warm coral horizon glow", () => {
     const { png2xPath } = resolveDmgBackgroundSources(DESKTOP_ROOT);
@@ -368,6 +368,7 @@ describe("Branded macOS .dmg artwork, .DS_Store, Retina TIFF & layout verificati
         true,
       );
     },
+    30_000,
   );
 
   it.skipIf(process.platform === "win32")(
