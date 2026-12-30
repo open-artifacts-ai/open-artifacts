@@ -23,9 +23,13 @@ import {
   PERSIST_DEBOUNCE_MS,
 } from "../src/viewer/doc/offlinePersistence";
 import {
+  BAD_FRAME,
+  BAD_FRAME_RETRY,
   BAD_FRAME_RETRY_MS,
   createDocRoom,
   DOC_TOO_LARGE_CODE,
+  holdsUnsaved,
+  roomNotice,
   UPDATE_BATCH_MS,
   useDocRoom,
 } from "../src/viewer/doc/useDocRoom";
@@ -1566,6 +1570,150 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     p2.frame('{"type":"update_ack"}');
     expect(room2.getSnapshot().status).toBe("saved");
     room2.destroy();
+    serverDoc.destroy();
+  });
+
+  it.each([true, false])(
+    "preserves dirty offline edits and unload guard across 2x 1007 bad_frame and Try again retry (updateAcks=%s)",
+    async (withAcks) => {
+      const mem = createMemoryDocStorage();
+      const seed = new Y.Doc();
+      seed.getText("t").insert(0, "Unacked offline work");
+      await mem.storage.replaceWithSnapshot(
+        offlineDocKey("u_alice", `art_retry_${withAcks}`),
+        Y.encodeStateAsUpdate(seed),
+      );
+      seed.destroy();
+
+      const onResync = vi.fn();
+      const freshServer = new Y.Doc();
+      let provider!: FakeProvider;
+      const room = createDocRoom(
+        (ydoc) => {
+          provider = new FakeProvider(ydoc);
+          provider.autoHello = withAcks
+            ? { role: "edit", updateAcks: true }
+            : { role: "edit" };
+          return provider;
+        },
+        {
+          onResync,
+          offlinePersistence: {
+            userId: "u_alice",
+            artifactId: `art_retry_${withAcks}`,
+            storage: mem.storage,
+          },
+        },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+
+      provider.connect();
+      if (withAcks) {
+        provider.frame(JSON.stringify({ type: "error", code: "bad_update" }));
+      }
+      provider.close(1007);
+      // Unload guard MUST stay active after the first rejection and across reconnect.
+      expect(room.getSnapshot().pendingWrites).toBe(true);
+      await vi.advanceTimersByTimeAsync(BAD_FRAME_RETRY_MS);
+      expect(room.getSnapshot().pendingWrites).toBe(true);
+
+      if (withAcks) {
+        provider.frame(JSON.stringify({ type: "error", code: "bad_update" }));
+      }
+      provider.close(1007);
+      await Promise.resolve();
+
+      const snap = room.getSnapshot();
+      expect(snap.ended).toBe("bad_frame");
+      expect(snap.endSaved).toBe(false);
+      expect(holdsUnsaved(snap)).toBe(true);
+      expect(roomNotice(snap)).toEqual({
+        text: BAD_FRAME,
+        retry: BAD_FRAME_RETRY,
+        tone: "warning",
+      });
+      // Offline text is still in the in-memory Y.Doc even though IDB was purged.
+      expect(room.ydoc.getText("t").toString()).toBe("Unacked offline work");
+
+      // Clicking Try again MUST NOT invoke onResync (which would destroy the only Y.Doc).
+      provider.server = freshServer;
+      room.reconnect();
+      expect(onResync).not.toHaveBeenCalled();
+      expect(room.getSnapshot().ended).toBeNull();
+      expect(room.ydoc.getText("t").toString()).toBe("Unacked offline work");
+      expect(freshServer.getText("t").toString()).toBe("Unacked offline work");
+
+      freshServer.destroy();
+      room.destroy();
+    },
+  );
+
+  it("strips historical DeleteSets client-side using initial server sync frames (#6089)", async () => {
+    const serverDoc = new Y.Doc({ gc: true });
+    serverDoc.clientID = 505050;
+    serverDoc.getText("t").insert(0, "Hello Friday!");
+    serverDoc.getText("t").delete(6, 6);
+    serverDoc.getText("t").insert(6, "Monday");
+
+    const syncFrame = (sub: number, payload: Uint8Array): Uint8Array => {
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, 0);
+      encoding.writeVarUint(enc, sub);
+      encoding.writeVarUint8Array(enc, payload);
+      return encoding.toUint8Array(enc);
+    };
+
+    // Pure cached snapshot with historical delete -> ZERO updates sent after sync!
+    const memPure = createMemoryDocStorage();
+    await memPure.storage.replaceWithSnapshot(
+      offlineDocKey("u_alice", "art_hist_del"),
+      Y.encodeStateAsUpdate(serverDoc),
+    );
+    const onResync = vi.fn();
+    let pPure!: FakeProvider;
+    const rPure = createDocRoom(
+      (ydoc) => {
+        pPure = new FakeProvider(ydoc);
+        return pPure;
+      },
+      {
+        onResync,
+        offlinePersistence: {
+          userId: "u_alice",
+          artifactId: "art_hist_del",
+          storage: memPure.storage,
+        },
+      },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pPure.connect(false);
+    pPure.frame(
+      JSON.stringify({ type: "hello", role: "edit", updateAcks: true }),
+    );
+    pPure.ws?.onmessage?.({
+      data: syncFrame(0, Y.encodeStateVector(serverDoc)),
+    });
+    pPure.ws?.onmessage?.({
+      data: syncFrame(1, Y.encodeStateAsUpdate(serverDoc)),
+    });
+    pPure.completeSync();
+    expect(pPure.sentUpdates).toHaveLength(0);
+    expect(rPure.getSnapshot().status).toBe("saved");
+
+    // Because server frames confirmed zero dirty offline work, a later 2x 1007
+    // cleanly marks endSaved=true and allows Try again to rebuild via onResync.
+    pPure.close(1007);
+    await vi.advanceTimersByTimeAsync(BAD_FRAME_RETRY_MS);
+    pPure.close(1007);
+    expect(rPure.getSnapshot().ended).toBe("bad_frame");
+    expect(rPure.getSnapshot().endSaved).toBe(true);
+    rPure.reconnect();
+    expect(onResync).toHaveBeenCalledWith("bad_frame");
+
+    rPure.destroy();
     serverDoc.destroy();
   });
 });

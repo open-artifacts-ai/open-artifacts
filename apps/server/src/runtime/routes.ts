@@ -859,40 +859,37 @@ export function mountRuntime(app: AppType): void {
         role = "suggest";
       }
     }
+    const roomParams = new URLSearchParams();
+    if (c.req.query("acks") === "1") roomParams.set("acks", "1");
+    if (c.req.query("policyClose") === "1") roomParams.set("policyClose", "1");
+    const roomQuery = roomParams.toString();
     return rooms
       .get(rooms.idFromName(artifactId))
-      .fetch(
-        `https://runtime.invalid/doc${c.req.query("acks") === "1" ? "?acks=1" : ""}`,
-        {
-          headers: {
-            Upgrade: "websocket",
-            [ACTOR_HEADER]: actor,
-            [AUTHZ_AT_HEADER]: String(authzAt),
-            [DOC_ROLE_HEADER]: role,
-            [DOC_NAMED_HEADER]:
-              !hidesAgents(who) &&
-              who.kind === "user" &&
-              namedEvents(
-                who.user,
-                r.level,
-                r.artifact.visibility as Visibility,
-              )
-                ? "1"
-                : "0",
-            ...(who.kind === "user" && !isImpersonated
-              ? {
-                  [DOC_NAME_HEADER]: encodeDocNameHeader(who.user),
-                  [DOC_VIEWER_HEADER]: who.user.id,
-                }
-              : {}),
-            ...(isImpersonated ? { [DOC_SILENT_PRESENCE_HEADER]: "1" } : {}),
-            [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
-            ...(role !== "read" && who.kind === "user" && !isImpersonated
-              ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
-              : {}),
-          },
+      .fetch(`https://runtime.invalid/doc${roomQuery ? `?${roomQuery}` : ""}`, {
+        headers: {
+          Upgrade: "websocket",
+          [ACTOR_HEADER]: actor,
+          [AUTHZ_AT_HEADER]: String(authzAt),
+          [DOC_ROLE_HEADER]: role,
+          [DOC_NAMED_HEADER]:
+            !hidesAgents(who) &&
+            who.kind === "user" &&
+            namedEvents(who.user, r.level, r.artifact.visibility as Visibility)
+              ? "1"
+              : "0",
+          ...(who.kind === "user" && !isImpersonated
+            ? {
+                [DOC_NAME_HEADER]: encodeDocNameHeader(who.user),
+                [DOC_VIEWER_HEADER]: who.user.id,
+              }
+            : {}),
+          ...(isImpersonated ? { [DOC_SILENT_PRESENCE_HEADER]: "1" } : {}),
+          [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+          ...(role !== "read" && who.kind === "user" && !isImpersonated
+            ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
+            : {}),
         },
-      );
+      });
   });
 
   // The doc's live Yjs state over REST (#4270), served by the DocRoom DO: for

@@ -514,7 +514,7 @@ describe("DocRoom & MCP get_artifact smartChip export (#4142 Slice 3)", () => {
         chip.setAttribute("createdAt", "2026-12-09T10:05:00.000Z");
       });
       const closed = await cB.closed;
-      expect(closed.code).toBe(1008);
+      expect(closed.code).toBe(1007);
       expect(closed.reason).toBe("forbidden_edit");
       cB.ydoc.destroy();
 
@@ -719,7 +719,7 @@ describe("DocRoom & MCP get_artifact smartChip export (#4142 Slice 3)", () => {
         chip.setAttribute("createdAt", "2026-12-09T10:05:00.000Z");
       });
       const closed = await cB.closed;
-      expect(closed.code).toBe(1008);
+      expect(closed.code).toBe(1007);
       expect(closed.reason).toBe("forbidden_edit");
       cB.ydoc.destroy();
 

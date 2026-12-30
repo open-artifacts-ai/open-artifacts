@@ -565,13 +565,21 @@ describe("the reconnect policy", () => {
   it("defaultProvider hands the policy to y-websocket, which by default would stop at 4401", () => {
     const doc = new Y.Doc();
     const p = defaultProvider("A1", doc) as unknown as {
-      shouldReconnect: (e: { code: number }) => boolean;
+      params: Record<string, string>;
+      shouldReconnect: (e: { code: number; reason?: string }) => boolean;
       destroy(): void;
     };
     try {
+      expect(p.params).toMatchObject({ acks: "1", policyClose: "1" });
       expect(p.shouldReconnect({ code: 4401 })).toBe(true);
       expect(p.shouldReconnect({ code: 4403 })).toBe(false);
       expect(p.shouldReconnect({ code: 4404 })).toBe(false);
+      expect(p.shouldReconnect({ code: 1008, reason: "forbidden_edit" })).toBe(
+        false,
+      );
+      expect(p.shouldReconnect({ code: 1007, reason: "forbidden_edit" })).toBe(
+        false,
+      );
     } finally {
       p.destroy();
       doc.destroy();

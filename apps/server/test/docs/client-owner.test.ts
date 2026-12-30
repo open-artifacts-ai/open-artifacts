@@ -1,7 +1,12 @@
 // The room binds each Yjs clientID to the actor that first used it (#2177).
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { docFragment, docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
+import {
+  docFragment,
+  docToYXmlFragment,
+  markdownToDoc,
+  SUGGESTION_INSERT_MARK,
+} from "@oa/doc-schema";
 import { type Member, newId, R } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -545,6 +550,211 @@ describe("concurrent edit_doc and cached offline replay (#6089)", () => {
     expect(attacker.frames.some((f) => f.code === "bad_update")).toBe(true);
 
     cached.destroy();
+    ws1.close();
+    a.ws.close();
+  });
+
+  it("strips historical DeleteSets, enforces cap on post-trim delta, and handles mixed cached replay for edit and suggest roles (#6089)", async () => {
+    const room = await fresh("# Plan\n\nShip it on Friday.\n");
+    const a = await connect(room);
+
+    // edit_doc creates a historical DeleteSet entry ("Friday" deleted, "Monday" inserted).
+    const editRes = await api(app, R.docOps(room.id), ownerPat, {
+      method: "POST",
+      body: { ops: [{ op: "replace", quote: "Friday", with: "Monday" }] },
+    });
+    expect(editRes.status).toBe(200);
+    await a.until(() => mdOf(a).includes("Monday"));
+
+    const cached = new Y.Doc();
+    Y.applyUpdate(cached, Y.encodeStateAsUpdate(a.doc));
+    const pureReplayWithHistDel = Y.encodeStateAsUpdate(cached);
+
+    // Push storedBytes to exactly 60 B below the 2 MB cap so raw
+    // pureReplayWithHistDel and editMixed (> 60 B) would exceed DOC_MAX_BYTES
+    // if checked pre-trim, while a tiny post-trim delta (~27 B) still fits.
+    await inRoom(room, (r) => {
+      const x = r as unknown as {
+        bufferBytes: number;
+        rowBytes: number;
+        snapBytes: number;
+      };
+      x.bufferBytes = Math.max(
+        0,
+        DOC_MAX_BYTES - 60 - x.snapBytes - x.rowBytes,
+      );
+    });
+
+    const rowsBefore = await inRoom(
+      room,
+      (r) =>
+        (r as unknown as { sql: SqlStorage }).sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+    );
+
+    // 1. Pure cached replay with historical DeleteSet at near-cap:
+    // ZERO doc_too_large, ZERO new DB rows, ZERO broadcast, receives update_ack!
+    const res1 = await room.stub.fetch("https://room/ws?acks=1", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: `u:${owner.userId}`,
+        [DOC_ROLE_HEADER]: "edit",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+      },
+    });
+    const ws1 = res1.webSocket as WebSocket;
+    ws1.accept();
+    const frames1: { type: string; [k: string]: unknown }[] = [];
+    const waitAck = (ws: WebSocket) =>
+      new Promise<void>((resolve) => {
+        const onMsg = (e: MessageEvent) => {
+          if (typeof e.data === "string") {
+            const f = JSON.parse(e.data) as {
+              type: string;
+              [k: string]: unknown;
+            };
+            frames1.push(f);
+            if (f.type === "update_ack") {
+              ws.removeEventListener("message", onMsg);
+              resolve();
+            }
+          }
+        };
+        ws.addEventListener("message", onMsg);
+      });
+    const ack1 = waitAck(ws1);
+    const f1 = encoding.createEncoder();
+    encoding.writeVarUint(f1, 0);
+    syncProtocol.writeUpdate(f1, pureReplayWithHistDel);
+    ws1.send(encoding.toUint8Array(f1));
+    await ack1;
+
+    expect(frames1.some((f) => f.code === "doc_too_large")).toBe(false);
+    expect(frames1.some((f) => f.code === "bad_update")).toBe(false);
+    const rowsAfterPure = await inRoom(
+      room,
+      (r) =>
+        (r as unknown as { sql: SqlStorage }).sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+    );
+    expect(rowsAfterPure).toBe(rowsBefore);
+
+    // 2. Editor mixed cached replay near the cap: raw snapshot > 150B remaining,
+    // but post-trim delta is tiny -> fits under DOC_MAX_BYTES and converges!
+    const editCached = new Y.Doc();
+    Y.applyUpdate(editCached, pureReplayWithHistDel);
+    const pEdit = docFragment(editCached).get(1) as Y.XmlElement;
+    const tEdit = pEdit.get(0) as Y.XmlText;
+    tEdit.insert(tEdit.length, " Ok.");
+    const editMixed = Y.encodeStateAsUpdate(editCached);
+    expect(editMixed.byteLength).toBeGreaterThan(60);
+
+    const ack2 = waitAck(ws1);
+    const f2 = encoding.createEncoder();
+    encoding.writeVarUint(f2, 0);
+    syncProtocol.writeUpdate(f2, editMixed);
+    ws1.send(encoding.toUint8Array(f2));
+    await ack2;
+    expect(frames1.some((f) => f.code === "doc_too_large")).toBe(false);
+    await a.until(() => mdOf(a).includes("Ok."));
+
+    // 3. Commenter ("suggest") mixed cached replay: strips server structs +
+    // historical deletes and accepts valid tracked suggestion.
+    await inRoom(room, (r) => {
+      (r as unknown as { bufferBytes: number }).bufferBytes = 0;
+    });
+    const sugCached = new Y.Doc();
+    Y.applyUpdate(sugCached, Y.encodeStateAsUpdate(a.doc));
+    const pSug = docFragment(sugCached).get(1) as Y.XmlElement;
+    const tSug = pSug.get(0) as Y.XmlText;
+    tSug.insert(tSug.length, " Maybe.", {
+      [SUGGESTION_INSERT_MARK]: {
+        suggestionId: `sug_${newId()}`,
+        authorId: viewer.userId,
+        authorName: "Viewer",
+        authorKind: "user",
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const sugMixed = Y.encodeStateAsUpdate(sugCached);
+
+    const resSug = await room.stub.fetch(
+      "https://room/ws?acks=1&policyClose=1",
+      {
+        headers: {
+          Upgrade: "websocket",
+          [ACTOR_HEADER]: `u:${viewer.userId}`,
+          [DOC_ROLE_HEADER]: "suggest",
+          [AUTHZ_AT_HEADER]: String(Date.now()),
+        },
+      },
+    );
+    const wsSug = resSug.webSocket as WebSocket;
+    wsSug.accept();
+    const sugAck = waitAck(wsSug);
+    const fSug = encoding.createEncoder();
+    encoding.writeVarUint(fSug, 0);
+    syncProtocol.writeUpdate(fSug, sugMixed);
+    wsSug.send(encoding.toUint8Array(fSug));
+    await sugAck;
+    await a.until(() => mdOf(a).includes("Maybe."));
+
+    // 4. Mixed-version forbidden_edit close code:
+    // - Updated client (?policyClose=1) receives 1008 "forbidden_edit".
+    // - Legacy client (no policyClose param) receives 1007 "forbidden_edit".
+    const makeForbiddenUpdate = () => {
+      const d = new Y.Doc();
+      Y.applyUpdate(d, Y.encodeStateAsUpdate(a.doc));
+      const before = Y.encodeStateVector(d);
+      const p = docFragment(d).get(1) as Y.XmlElement;
+      (p.get(0) as Y.XmlText).insert(0, "FORGED ");
+      const u = Y.encodeStateAsUpdate(d, before);
+      d.destroy();
+      return u;
+    };
+    const closedUpdated = new Promise<{ code: number; reason: string }>((r) =>
+      wsSug.addEventListener("close", (e) =>
+        r({ code: e.code, reason: e.reason }),
+      ),
+    );
+    const fBad = encoding.createEncoder();
+    encoding.writeVarUint(fBad, 0);
+    syncProtocol.writeUpdate(fBad, makeForbiddenUpdate());
+    wsSug.send(encoding.toUint8Array(fBad));
+    expect(await closedUpdated).toEqual({
+      code: 1008,
+      reason: "forbidden_edit",
+    });
+
+    const resLegacy = await room.stub.fetch("https://room/ws?acks=1", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: `u:${viewer.userId}`,
+        [DOC_ROLE_HEADER]: "suggest",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+      },
+    });
+    const wsLegacy = resLegacy.webSocket as WebSocket;
+    wsLegacy.accept();
+    const closedLegacy = new Promise<{ code: number; reason: string }>((r) =>
+      wsLegacy.addEventListener("close", (e) =>
+        r({ code: e.code, reason: e.reason }),
+      ),
+    );
+    const fBadLegacy = encoding.createEncoder();
+    encoding.writeVarUint(fBadLegacy, 0);
+    syncProtocol.writeUpdate(fBadLegacy, makeForbiddenUpdate());
+    wsLegacy.send(encoding.toUint8Array(fBadLegacy));
+    expect(await closedLegacy).toEqual({
+      code: 1007,
+      reason: "forbidden_edit",
+    });
+
+    cached.destroy();
+    editCached.destroy();
+    sugCached.destroy();
     ws1.close();
     a.ws.close();
   });

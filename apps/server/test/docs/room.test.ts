@@ -1491,7 +1491,7 @@ describe("DocRoom 1007 bad_frame diagnostics and error separation (#6089)", () =
     }
   });
 
-  it("closes with 1011 storage_error (not 1007 bad frame) and logs error when storage write fails", async () => {
+  it("closes with 1011 storage_error (not 1007 bad frame) and logs bounded errorCategory without leaking free text", async () => {
     const errors: string[] = [];
     const errSpy = vi.spyOn(console, "error").mockImplementation((s) => {
       errors.push(String(s));
@@ -1499,12 +1499,18 @@ describe("DocRoom 1007 bad_frame diagnostics and error separation (#6089)", () =
     try {
       const stub = roomStub();
       const a = await connect(stub, { actor: "u:storage-fail" });
+      const leakedName = "SENSITIVE_SQL_ERR_NAME_6089";
+      const leakedMsg = "private user prose inside sqlite note 6089";
       await inRoom(stub, (r) => {
         const x = r as unknown as { sql: SqlStorage };
         const real = x.sql;
         x.sql = {
           exec: (q: string, ...args: unknown[]) => {
-            if (/INSERT INTO updates/.test(q)) throw new Error("sqlite_busy");
+            if (/INSERT INTO updates/.test(q)) {
+              const err = new Error(leakedMsg);
+              err.name = leakedName;
+              throw err;
+            }
             return real.exec(q, ...args);
           },
         } as unknown as SqlStorage;
@@ -1517,13 +1523,158 @@ describe("DocRoom 1007 bad_frame diagnostics and error separation (#6089)", () =
       expect(a.texts.some((t) => t.includes('"code":"bad_update"'))).toBe(
         false,
       );
+      const parsed = errors
+        .map((line) => {
+          try {
+            return JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(
+          (entry): entry is Record<string, unknown> =>
+            entry !== null && entry.evt === "doc_room_storage_write_failed",
+        );
+      expect(parsed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            evt: "doc_room_storage_write_failed",
+            errorCategory: "storage_error",
+            role: "edit",
+          }),
+        ]),
+      );
+      expect(errors.join("\n")).not.toContain(leakedName);
+      expect(errors.join("\n")).not.toContain(leakedMsg);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("logs bounded errorCategory on unexpected sync and async handleFlaggedUpdate failures without leaking free text", async () => {
+    const errors: string[] = [];
+    const errSpy = vi.spyOn(console, "error").mockImplementation((s) => {
+      errors.push(String(s));
+    });
+    try {
+      // 1. Unexpected error thrown synchronously in acceptUpdate -> doc_room_message_failed
+      const stub1 = roomStub();
+      const a = await connect(stub1, { actor: "u:sync-unexpected" });
+      const syncName = "SECRET_SYNC_ERR_NAME_6089";
+      const syncMsg = "secret sync exception free text 6089";
+      await inRoom(stub1, (r) => {
+        (r as unknown as { acceptUpdate: () => void }).acceptUpdate = () => {
+          const err = new Error(syncMsg);
+          err.name = syncName;
+          throw err;
+        };
+      });
+      type(a, "trigger sync err");
+      expect(await a.closeInfo).toEqual({ code: 1007, reason: "bad frame" });
+
+      // 2. Async rejection inside handleFlaggedUpdate (image_check) -> 1011 internal_error + bounded category
+      const stub2 = roomStub();
+      const res = await stub2.fetch("https://room/ws", {
+        headers: {
+          Upgrade: "websocket",
+          [ACTOR_HEADER]: "u:async-suggest",
+          "X-OA-Doc-Named": "1",
+          [DOC_ROLE_HEADER]: "suggest",
+          [AUTHZ_AT_HEADER]: String(Date.now()),
+        },
+      });
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      const closeInfo = new Promise<{ code: number; reason: string }>((r) =>
+        ws.addEventListener("close", (e) =>
+          r({ code: e.code, reason: e.reason }),
+        ),
+      );
+      const asyncName = "SECRET_ASYNC_IMG_ERR_NAME_6089";
+      const asyncMsg = "secret async image check text 6089";
+      await inRoom(stub2, (r) => {
+        (
+          r as unknown as { suggestImagesOk: () => Promise<never> }
+        ).suggestImagesOk = async () => {
+          const err = new Error(asyncMsg);
+          err.name = asyncName;
+          throw err;
+        };
+      });
+      ws.send(syncFrame(2, textUpdate("hello")));
+      expect(await closeInfo).toEqual({
+        code: 1011,
+        reason: "internal_error",
+      });
+
+      const parsed = errors
+        .map((line) => {
+          try {
+            return JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(
+          (entry): entry is Record<string, unknown> =>
+            entry !== null && entry.evt === "doc_room_message_failed",
+        );
+      expect(parsed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            evt: "doc_room_message_failed",
+            kind: "unexpected_error",
+            errorCategory: "internal_error",
+          }),
+          expect.objectContaining({
+            evt: "doc_room_message_failed",
+            kind: "unexpected_error",
+            stage: "flagged_update",
+            asyncStage: "image_check",
+            errorCategory: "image_check_error",
+          }),
+        ]),
+      );
+      const allLogs = errors.join("\n");
+      expect(allLogs).not.toContain(syncName);
+      expect(allLogs).not.toContain(syncMsg);
+      expect(allLogs).not.toContain(asyncName);
+      expect(allLogs).not.toContain(asyncMsg);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("rejects future-clock DeleteSet smuggling from editors with 1007 pending_delete", async () => {
+    const warns: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((s) => {
+      warns.push(String(s));
+    });
+    try {
+      const stub = roomStub();
+      const a = await connect(stub, { actor: "u:future-del" });
+      type(a, "hello");
+      await a.ping();
+      // Craft an update with 0 structs and a DeleteSet targeting future clock 500..505.
+      const u = encoding.createEncoder();
+      encoding.writeVarUint(u, 0); // 0 struct clients
+      encoding.writeVarUint(u, 1); // 1 delete client
+      encoding.writeVarUint(u, a.doc.clientID);
+      encoding.writeVarUint(u, 1); // 1 delete range
+      encoding.writeVarUint(u, 500); // clock beyond current sv (5)
+      encoding.writeVarUint(u, 5); // len
+      a.ws.send(syncFrame(2, encoding.toUint8Array(u)));
+      expect(await a.closeInfo).toEqual({ code: 1007, reason: "bad frame" });
+      expect(a.texts.some((t) => t.includes('"code":"bad_update"'))).toBe(true);
       expect(
-        errors.some((line) =>
-          line.includes('"evt":"doc_room_storage_write_failed"'),
+        warns.some(
+          (line) =>
+            line.includes('"evt":"doc_room_bad_frame"') &&
+            line.includes('"kind":"pending_delete"'),
         ),
       ).toBe(true);
     } finally {
-      errSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 });
