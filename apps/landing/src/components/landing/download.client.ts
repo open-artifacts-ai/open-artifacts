@@ -16,6 +16,26 @@ function isMobileBrowser() {
   );
 }
 
+/**
+ * Swaps a button's white/glass variant without animating background-color.
+ * `.btn` transitions `background-color` over 150ms while `color` flips
+ * immediately, which otherwise flashes white text on an opaque white fill
+ * when desktop download detection activates after initial paint.
+ */
+function swapButtonVariant(
+  el: HTMLElement | null,
+  from: "btn-white" | "btn-glass",
+  to: "btn-white" | "btn-glass",
+) {
+  if (!el?.classList.contains(from)) return;
+  const previous = el.style.transition;
+  el.style.transition = "none";
+  el.classList.replace(from, to);
+  void getComputedStyle(el).backgroundColor;
+  if (previous) el.style.transition = previous;
+  else el.style.removeProperty("transition");
+}
+
 function prepareChooser(installers: LandingDownloads, preview: string[]) {
   const dialog = document.querySelector<HTMLDialogElement>("#dl-dialog");
   const list = dialog?.querySelector(".os-list");
@@ -69,7 +89,6 @@ async function offerLegacyDownload(
       ? prepareChooser(installers, preview)
       : undefined;
   if (!url && !chooser) return;
-  const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");
   const browser = document.querySelector<HTMLElement>("[data-browser]");
   const closerBrowser =
     document.querySelector<HTMLAnchorElement>("#get [data-signup]");
@@ -102,13 +121,13 @@ async function offerLegacyDownload(
       });
     }
     text.textContent = label;
-    link.classList.replace("btn-glass", "btn-white");
+    swapButtonVariant(link, "btn-glass", "btn-white");
     link.parentElement?.prepend(link);
     link.hidden = false;
   }
-  closerBrowser?.classList.replace("btn-white", "btn-glass");
+  swapButtonVariant(browser, "btn-white", "btn-glass");
+  swapButtonVariant(closerBrowser, "btn-white", "btn-glass");
   if (desktopFirst) {
-    if (demo) demo.hidden = true;
     if (browser) {
       browser.hidden = false;
       browser.textContent = "Get started in browser";
@@ -119,15 +138,12 @@ async function offerLegacyDownload(
         ? "Unsigned preview. Windows will ask you to confirm before it opens."
         : "Unsigned preview. Your Mac will ask you to confirm before it opens.";
     }
-  } else {
-    demo?.classList.replace("btn-white", "btn-glass");
-    if (browser) browser.hidden = true;
   }
 }
 
 /**
  * Home page split download button + architecture menu + closer CTA
- * (design of record U4ZEWQENDoKtB8th v1).
+ * (design of record U4ZEWQENDoKtB8th v2).
  */
 async function offerHomeDownload(
   split: HTMLElement,
@@ -154,7 +170,6 @@ async function offerHomeDownload(
   const menu = split.querySelector<HTMLElement>(".dl-menu");
   const mainLinks = document.querySelectorAll<HTMLAnchorElement>("[data-main]");
   const closeLink = document.querySelector<HTMLAnchorElement>("[data-close]");
-  const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");
   const browser = document.querySelector<HTMLElement>("[data-browser]");
   const closerBrowser =
     document.querySelector<HTMLAnchorElement>("#get [data-signup]");
@@ -273,9 +288,8 @@ async function offerHomeDownload(
   split.hidden = false;
   if (closeLink) closeLink.hidden = false;
   for (const link of phoneLinks) link.hidden = true;
-  if (browser) browser.hidden = true;
-  demo?.classList.replace("btn-white", "btn-glass");
-  closerBrowser?.classList.replace("btn-white", "btn-glass");
+  swapButtonVariant(browser, "btn-white", "btn-glass");
+  swapButtonVariant(closerBrowser, "btn-white", "btn-glass");
 
   pickBtn.addEventListener("click", () => {
     if (menu.hidden) openMenu();

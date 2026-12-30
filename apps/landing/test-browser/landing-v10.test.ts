@@ -26,7 +26,10 @@ it("keeps the board intact without a published video URL", async () => {
     "/",
   ).toBe(0);
   expect(await page.locator("#pause").isVisible()).toBe(true);
-  expect(await page.locator("[data-demo]").getAttribute("href")).toBe("#asks");
+  expect(await page.locator("[data-demo]").count()).toBe(0);
+  expect(await page.locator("[data-browser]").getAttribute("href")).toMatch(
+    /^https:\/\//,
+  );
   await page.close();
 });
 
@@ -373,8 +376,10 @@ it("keeps Home and Pricing browser-first without signed installers", async () =>
     const closer = page.locator("#get .cta a:visible");
     expect(await closer.allInnerTexts()).toEqual(["Open in your browser"]);
     if (path === "/") {
-      expect(await page.locator("[data-demo]").isVisible()).toBe(true);
-      expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+      expect(await page.locator("[data-demo]").count()).toBe(0);
+      const heroCta = page.locator(".hero .cta a:visible");
+      expect(await heroCta.allInnerTexts()).toEqual(["Open in your browser"]);
+      expect(await heroCta.first().getAttribute("class")).toBe("btn btn-white");
     }
   }
   await page.close();
@@ -413,7 +418,6 @@ it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
       if (path === "/") {
         const heroCta = page.locator(".hero .cta a:visible");
         expect(await heroCta.allInnerTexts()).toEqual([
-          "Try the demo",
           "Open in your browser",
           "Download Desktop",
         ]);
@@ -426,8 +430,7 @@ it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
             ]),
           ),
         ).toEqual([
-          ["btn btn-white", "#asks", null],
-          ["btn btn-glass", expect.stringMatching(/^https:\/\//), null],
+          ["btn btn-white", expect.stringMatching(/^https:\/\//), null],
           ["btn btn-glass", "/download/", null],
         ]);
       }
@@ -518,7 +521,7 @@ it("defaults hidden-chip Macs to Apple silicon on Home and keeps the chooser dia
   await page.close();
 });
 
-it("shows quiet Download Desktop after demo and browser buttons on phones and unsupported desktops", async () => {
+it("shows quiet Download Desktop after browser button on phones and unsupported desktops", async () => {
   for (const [
     label,
     userAgent,
@@ -595,7 +598,6 @@ it("shows quiet Download Desktop after demo and browser buttons on phones and un
       if (path === "/") {
         const heroCta = page.locator(".hero .cta a:visible");
         expect(await heroCta.allInnerTexts(), label).toEqual([
-          "Try the demo",
           "Open in your browser",
           "Download Desktop",
         ]);
@@ -609,8 +611,7 @@ it("shows quiet Download Desktop after demo and browser buttons on phones and un
           ),
           label,
         ).toEqual([
-          ["btn btn-white", "#asks", null],
-          ["btn btn-glass", expect.stringMatching(/^https:\/\//), null],
+          ["btn btn-white", expect.stringMatching(/^https:\/\//), null],
           ["btn btn-glass", "/download/", null],
         ]);
       }
@@ -658,7 +659,7 @@ it("offers matching split installers on Home and preserves Pricing closer", asyn
     ).toEqual(Array(2).fill(`/${homeFile}`));
     expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
       homeLabel,
-      "Try the demo",
+      "Open in your browser",
     ]);
     expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
       chip,
@@ -672,8 +673,11 @@ it("offers matching split installers on Home and preserves Pricing closer", asyn
         .locator("#get .cta a:visible")
         .evaluateAll((els) => els.map((e) => e.className)),
     ).toEqual(["btn btn-white", "btn btn-glass"]);
-    expect(await page.locator("[data-demo]").isVisible()).toBe(true);
-    expect(await page.locator("[data-browser]").isHidden()).toBe(true);
+    expect(await page.locator("[data-demo]").count()).toBe(0);
+    expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+    expect(await page.locator("[data-browser]").getAttribute("class")).toBe(
+      "btn btn-glass",
+    );
     expect(await homeLinks.first().isVisible()).toBe(true);
     if (platform === "Windows") {
       await page.evaluate(() => document.fonts.ready);
@@ -868,10 +872,11 @@ it("shows Download for Mac/Windows + Get started in browser + unsigned preview c
 
     const browserCta = page.locator(".hero [data-browser]");
     expect(await browserCta.isVisible()).toBe(true);
+    expect(await browserCta.getAttribute("class")).toBe("btn btn-glass");
     expect((await browserCta.innerText()).trim()).toBe(
       "Get started in browser",
     );
-    expect(await page.locator(".hero [data-demo]").isHidden()).toBe(true);
+    expect(await page.locator(".hero [data-demo]").count()).toBe(0);
     expect((await page.locator(".hero .plat").innerText()).trim()).toBe(note);
     await page.close();
   }
@@ -932,9 +937,187 @@ it("keeps Linux and iPhone browser-first even when desktop-first is enabled (#58
     expect((await dl.innerText()).trim()).toBe("Download Desktop");
     expect(await dl.getAttribute("class")).toContain("btn-glass");
     expect(await page.locator(".hero [data-browser]").isVisible()).toBe(true);
+    expect(
+      await page.locator(".hero [data-browser]").getAttribute("class"),
+    ).toBe("btn btn-white");
     expect((await page.locator(".hero .plat").innerText()).trim()).toBe(
       "Open source. Works with any agent.",
     );
     await page.close();
   }
 });
+
+it.each(["split", "legacy"] as const)(
+  "swaps Hero [data-browser] from btn-white to btn-glass without white-on-white transition flash on delayed %s detection (#6098)",
+  async (mode) => {
+    const page = await browser.newPage({
+      userAgent: "Windows NT 10.0; Win64; x64",
+    });
+    await page.addInitScript(() => {
+      let resolveEntropy:
+        | ((value: { architecture: string; bitness: string }) => void)
+        | undefined;
+      const entropy = new Promise<{ architecture: string; bitness: string }>(
+        (resolve) => {
+          resolveEntropy = resolve;
+        },
+      );
+      (
+        window as unknown as { __resolveEntropy?: () => void }
+      ).__resolveEntropy = () => {
+        resolveEntropy?.({ architecture: "x86", bitness: "64" });
+      };
+      Object.defineProperty(navigator, "userAgentData", {
+        value: {
+          platform: "Windows",
+          getHighEntropyValues: () => entropy,
+        },
+      });
+    });
+    const installers = {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+      "win-x64": "/setup.exe",
+    };
+    if (mode === "legacy") {
+      await mockDesktopFirst(page, {
+        installers,
+        preview: ["mac-arm64", "mac-x64", "win-x64"],
+      });
+    } else {
+      await mockInstallers(page, installers);
+    }
+
+    await page.goto(base.href);
+    await page.evaluate(() => document.fonts.ready);
+
+    // Ensure initial btn-white paint has settled before architecture detection resolves.
+    const initial = await page.evaluate(
+      () =>
+        new Promise<{ cls: string; bg: string; color: string }>((resolve) => {
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const el = document.querySelector<HTMLElement>(
+                ".hero [data-browser]",
+              );
+              if (!el) throw new Error("missing [data-browser]");
+              const style = getComputedStyle(el);
+              resolve({
+                cls: el.className,
+                bg: style.backgroundColor,
+                color: style.color,
+              });
+            }),
+          );
+        }),
+    );
+    expect(initial).toEqual({
+      cls: "btn btn-white",
+      bg: "rgb(255, 255, 255)",
+      color: "rgb(21, 24, 28)",
+    });
+
+    // Observe transitionrun and computed colors across the delayed swap.
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>(".hero [data-browser]");
+      if (!el) throw new Error("missing [data-browser]");
+      const log = {
+        swapTransitions: [] as string[],
+        hoverTransitions: [] as string[],
+        phase: "swap" as "swap" | "hover",
+        samples: [] as Array<{ bg: string; color: string }>,
+      };
+      (window as unknown as { __swapLog?: typeof log }).__swapLog = log;
+      el.addEventListener("transitionrun", (event) => {
+        if (log.phase === "swap") log.swapTransitions.push(event.propertyName);
+        else log.hoverTransitions.push(event.propertyName);
+      });
+      const observer = new MutationObserver(() => {
+        const s = getComputedStyle(el);
+        log.samples.push({ bg: s.backgroundColor, color: s.color });
+      });
+      observer.observe(el, { attributes: true, attributeFilter: ["class"] });
+    });
+
+    await page.evaluate(() => {
+      (
+        window as unknown as { __resolveEntropy?: () => void }
+      ).__resolveEntropy?.();
+    });
+
+    const browserCta = page.locator(".hero [data-browser]");
+    await expect
+      .poll(() => browserCta.getAttribute("class"))
+      .toBe("btn btn-glass");
+
+    // Sample computed style across two frames after activation.
+    const afterSwap = await page.evaluate(
+      () =>
+        new Promise<{
+          swapTransitions: string[];
+          samples: Array<{ bg: string; color: string }>;
+          frameBg: string;
+          frameColor: string;
+          transitionProperty: string;
+          transitionDuration: string;
+        }>((resolve) => {
+          const el = document.querySelector<HTMLElement>(
+            ".hero [data-browser]",
+          );
+          if (!el) throw new Error("missing [data-browser]");
+          const log = (
+            window as unknown as {
+              __swapLog: {
+                swapTransitions: string[];
+                samples: Array<{ bg: string; color: string }>;
+              };
+            }
+          ).__swapLog;
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const s = getComputedStyle(el);
+              resolve({
+                swapTransitions: [...log.swapTransitions],
+                samples: [...log.samples],
+                frameBg: s.backgroundColor,
+                frameColor: s.color,
+                transitionProperty: s.transitionProperty,
+                transitionDuration: s.transitionDuration,
+              });
+            }),
+          );
+        }),
+    );
+
+    expect(afterSwap.swapTransitions).toEqual([]);
+    expect(afterSwap.frameBg).toBe("rgba(255, 255, 255, 0.16)");
+    expect(afterSwap.frameColor).toBe("rgb(255, 255, 255)");
+    for (const sample of afterSwap.samples) {
+      expect(sample.bg).toBe("rgba(255, 255, 255, 0.16)");
+      expect(sample.color).toBe("rgb(255, 255, 255)");
+    }
+    expect(afterSwap.transitionProperty).toContain("background-color");
+    expect(afterSwap.transitionDuration).toContain("0.15s");
+
+    // Hover transition must still be intact after the initial swap.
+    await page.evaluate(() => {
+      (window as unknown as { __swapLog: { phase: string } }).__swapLog.phase =
+        "hover";
+    });
+    await browserCta.hover();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __swapLog: { hoverTransitions: string[] };
+              }
+            ).__swapLog.hoverTransitions,
+        ),
+      )
+      .toContain("background-color");
+
+    await page.close();
+  },
+);

@@ -4714,7 +4714,7 @@ a.sr:focus-visible {
   margin: 0;
 }
 
-/* Split download button on Home (design of record U4ZEWQENDoKtB8th v1). */
+/* Split download button on Home (design of record U4ZEWQENDoKtB8th v2). */
 .dl-split {
   position: relative;
   display: inline-flex;
@@ -4860,7 +4860,7 @@ a.sr:focus-visible {
     width: 100%;
     grid-column: 1 / -1;
   }
-  .hero .cta:has(.dl-split:not([hidden])) [data-demo] {
+  .hero .cta:has(.dl-split:not([hidden])) [data-browser] {
     width: 100%;
   }
   .get-side,
