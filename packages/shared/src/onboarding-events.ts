@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  OnboardingCompanySizeSchema,
+  OnboardingRoleSchema,
+  OnboardingUseCaseSchema,
+  OnboardingWizardStepSchema,
+} from "./onboarding-wizard.js";
 
 // #5032. This is the entire client-to-instance wire format. No identifiers,
 // free text, URLs, exception messages or arbitrary PostHog properties.
@@ -77,6 +83,42 @@ export const OnboardingEventSchema = z
     z.strictObject({
       event: z.literal("onboarding_first_comment_nudge_clicked"),
       surface,
+    }),
+    // #6109: 5-screen onboarding wizard fixed-enum funnel telemetry (zero PII).
+    z.strictObject({
+      event: z.literal("onboarding_wizard_step_viewed"),
+      surface,
+      step: OnboardingWizardStepSchema,
+    }),
+    z.strictObject({
+      event: z.literal("onboarding_wizard_step_completed"),
+      surface,
+      step: OnboardingWizardStepSchema,
+      role: OnboardingRoleSchema.optional(),
+      use_case: OnboardingUseCaseSchema.optional(),
+      company_size: OnboardingCompanySizeSchema.optional(),
+      bg_memory_opt_in: z.boolean().optional(),
+    }),
+    z.strictObject({
+      event: z.literal("onboarding_wizard_step_skipped"),
+      surface,
+      step: OnboardingWizardStepSchema,
+    }),
+    z.strictObject({
+      event: z.literal("onboarding_wizard_dismissed"),
+      surface,
+      step: OnboardingWizardStepSchema,
+    }),
+    z.strictObject({
+      event: z.literal("onboarding_wizard_starter_published"),
+      surface,
+      role: OnboardingRoleSchema,
+      bg_memory_opt_in: z.boolean().optional(),
+    }),
+    z.strictObject({
+      event: z.literal("onboarding_wizard_completed"),
+      surface,
+      bg_memory_opt_in: z.boolean().optional(),
     }),
   ])
   .brand<"OnboardingEvent">();

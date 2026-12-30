@@ -3,6 +3,9 @@ import {
   GITHUB_FOLLOW_KINDS,
   GITHUB_REPO_VISIBILITIES,
   MEMORY_LIMITS,
+  ONBOARDING_COMPANY_SIZES,
+  ONBOARDING_ROLES,
+  ONBOARDING_USE_CASES,
   RoleSchema,
   SpaceKindSchema,
   SpaceRoleSchema,
@@ -3022,3 +3025,45 @@ export const chromeExtensionPrefs = sqliteTable("chrome_extension_prefs", {
   offerDismissedAt: integer("offer_dismissed_at"),
   updatedAt: integer("updated_at").notNull(),
 });
+
+/** #6109: per-member 5-screen onboarding wizard progress & profile (behind `onboarding.wizard_v1`). */
+export const userOnboarding = sqliteTable(
+  "user_onboarding",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role"),
+    useCase: text("use_case"),
+    companySize: text("company_size"),
+    currentStep: integer("current_step").notNull().default(1),
+    completedStepsJson: text("completed_steps_json").notNull().default("[]"),
+    starterArtifactId: text("starter_artifact_id"),
+    bgMemoryOptIn: integer("bg_memory_opt_in").notNull().default(0),
+    completedAt: integer("completed_at"),
+    dismissedAt: integer("dismissed_at"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    check(
+      "user_onboarding_role_check",
+      sql`${t.role} is null or ${inList("role", ONBOARDING_ROLES)}`,
+    ),
+    check(
+      "user_onboarding_use_case_check",
+      sql`${t.useCase} is null or ${inList("use_case", ONBOARDING_USE_CASES)}`,
+    ),
+    check(
+      "user_onboarding_company_size_check",
+      sql`${t.companySize} is null or ${inList("company_size", ONBOARDING_COMPANY_SIZES)}`,
+    ),
+    check(
+      "user_onboarding_current_step_check",
+      sql`${t.currentStep} >= 1 and ${t.currentStep} <= 5`,
+    ),
+    check(
+      "user_onboarding_bg_memory_opt_in_check",
+      sql`${t.bgMemoryOptIn} in (0, 1)`,
+    ),
+  ],
+);

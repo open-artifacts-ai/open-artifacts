@@ -113,6 +113,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
       "onboarding.desktop_first": false,
+      "onboarding.wizard_v1": false,
       "search.semantic_library": false,
       "capture.email": false,
       "capture.url": false,

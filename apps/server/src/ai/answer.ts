@@ -8,6 +8,7 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   HOSTED_AI_IDENTITY_ID,
+  ONBOARDING_WIZARD_V1_FLAG,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
@@ -73,7 +74,11 @@ export async function executeAnswer(
     const flags = await runtimeFlags(env, auth.user, exec, {
       allowStale: false,
     });
-    if (!flags[HOSTED_AI_FLAG] || !flags[AI_ASK_RESUME_FLAG]) return null;
+    const resumeAllowed =
+      flags[AI_ASK_RESUME_FLAG] === true ||
+      (Boolean(task.starterPrompt) &&
+        flags[ONBOARDING_WIZARD_V1_FLAG] === true);
+    if (!flags[HOSTED_AI_FLAG] || !resumeAllowed) return null;
     const proof = await authorizePage(
       env,
       auth.caller,

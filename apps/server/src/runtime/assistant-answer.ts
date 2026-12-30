@@ -21,6 +21,13 @@ export type AnswerTask = {
   expiresAt: number;
   tokensLeft: number;
   microUsdLeft: number;
+  /**
+   * #6109: Server-seeded prompt for an onboarding starter Ask thread (which
+   * starts directly with the personalized Assistant's Ask card without a
+   * preceding human comment). Only written by server-side onboarding starter
+   * creation; never client-supplied.
+   */
+  starterPrompt?: string;
 };
 
 export function ordinaryAssistantAsk(c: StoredComment, owner: string) {
@@ -106,25 +113,37 @@ export function answerContext(sql: SqlStorage, task: AnswerTask) {
     active = !!legacyCanonical && !legacyCanonical.removed;
   }
   if (!active) return null;
-  const prompt = t.comments
-    .slice(0, i)
-    .reverse()
-    .find(
-      (p) =>
-        (!task.requestId || p.id === task.requestId) &&
-        !p.deleted &&
-        isTyped(p.author) &&
-        p.author.ref === task.userId &&
-        !p.author.ownWordsMirror,
-    );
-  if (!prompt || prompt.editedAt || !prompt.body.trim()) return null;
+  const starterPrompt =
+    typeof task.starterPrompt === "string" ? task.starterPrompt.trim() : "";
+  let requestId = "";
+  let promptText = "";
+  if (starterPrompt) {
+    if (task.requestId) return null;
+    requestId = "";
+    promptText = starterPrompt;
+  } else {
+    const prompt = t.comments
+      .slice(0, i)
+      .reverse()
+      .find(
+        (p) =>
+          (!task.requestId || p.id === task.requestId) &&
+          !p.deleted &&
+          isTyped(p.author) &&
+          p.author.ref === task.userId &&
+          !p.author.ownWordsMirror,
+      );
+    if (!prompt || prompt.editedAt || !prompt.body.trim()) return null;
+    requestId = prompt.id;
+    promptText = prompt.body;
+  }
   const ask = c.ask;
   if (!ask) return null;
   const answer = ask.answer;
   if (!answer)
     return {
-      requestId: prompt.id,
-      prompt: prompt.body,
+      requestId,
+      prompt: promptText,
       question: ask.question,
       answer: null,
     };
@@ -140,8 +159,8 @@ export function answerContext(sql: SqlStorage, task: AnswerTask) {
     answer.ownWords ?? ask.options.find((o) => o.id === answer.optionId)?.label;
   if (!choice) return null;
   return {
-    requestId: prompt.id,
-    prompt: prompt.body,
+    requestId,
+    prompt: promptText,
     question: ask.question,
     answer: { at: answer.at, choice, optionId: answer.optionId },
   };

@@ -665,6 +665,20 @@ const ASSISTANT_PERSONALIZATION_ON = {
   ...E,
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},ai.assistant_personalization=true,agents.hosted_ai=true`,
 };
+/**
+ * With onboarding.wizard_v1 off these answer 404 to everyone (#6109;
+ * onboarding-wizard.6109.test.ts proves who may call them when on).
+ */
+const ONBOARDING_WIZARD_OFF = true;
+const ONBOARDING_WIZARD_OFF_ROUTES = new Set([
+  "GET /api/v1/onboarding/wizard",
+  "PATCH /api/v1/onboarding",
+  "POST /api/v1/onboarding/starter",
+]);
+const ONBOARDING_WIZARD_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},onboarding.wizard_v1=true`,
+};
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -903,6 +917,8 @@ const switchedOff = (route: string) => {
     ASSISTANT_PERSONALIZATION_OFF &&
     ASSISTANT_PERSONALIZATION_OFF_ROUTES.has(route)
   )
+    return true;
+  if (ONBOARDING_WIZARD_OFF && ONBOARDING_WIZARD_OFF_ROUTES.has(route))
     return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
@@ -1763,13 +1779,19 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
                       req,
                       ASSISTANT_PERSONALIZATION_ON,
                     )
-                  : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                  : ONBOARDING_WIZARD_OFF_ROUTES.has(route)
                     ? await fetchAndWait(
                         worker as never,
                         req,
-                        SUPPORT_ACCESS_ON,
+                        ONBOARDING_WIZARD_ON,
                       )
-                    : await io.fetch?.(req);
+                    : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                      ? await fetchAndWait(
+                          worker as never,
+                          req,
+                          SUPPORT_ACCESS_ON,
+                        )
+                      : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };
