@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import {
   addReply,
@@ -159,15 +160,13 @@ describe.each([undefined, "1"])(
       );
       expect(facets.facets).toEqual([]);
 
-      // A page owner's own comment generates no self-notification.
+      // A page owner's own comment generates no self-notification; the thread
+      // collapses its comment + mention rows into one row (the latest comment).
       const by = { kind: "user", id: owner.userId, typed: true } as const;
       const human = await reply(t.id, by, "Thanks");
-      expect((await inbox()).updates.map((i) => i.kind).sort()).toEqual([
-        "comment",
-        "mention",
-      ]);
-      expect((await search()).total).toBe(2);
-      expect(((await call(R.me)) as Me).inbox?.unreadUpdates).toBe(2);
+      expect((await inbox()).updates.map((i) => i.kind)).toEqual(["comment"]);
+      expect((await search()).total).toBe(1);
+      expect(((await call(R.me)) as Me).inbox?.unreadUpdates).toBe(1);
       await deleteComment(e, id, t.id, human.id, by, false);
       expect((await inbox()).updates).toEqual([]);
     });
@@ -186,22 +185,15 @@ describe.each([undefined, "1"])(
       ]);
       expect(other.id).not.toBe(t.id);
       const shown = (await inbox()).updates;
-      expect(shown.map((i) => i.excerpt).sort()).toEqual([
-        "Follow-up",
-        "Root",
-        "Your call",
-      ]);
-      expect(shown.find((i) => i.kind === "mention")?.text).toContain(
-        "mentioned you",
-      );
+      expect(shown.map((i) => i.excerpt)).toEqual(["Follow-up"]);
       // Filtering the mention out of this slice must not hide sibling rows.
       await e.DB.prepare(
         "update inbox_items set level='needs_you', read_at=1, done_at=1 where artifact_id=? and user_id=? and kind='mention'",
       )
         .bind(id, owner.userId)
         .run();
-      expect((await inbox("?unread=1")).counts.unreadUpdates).toBe(2);
-      expect((await search("is:unread")).total).toBe(2);
+      expect((await inbox("?unread=1")).counts.unreadUpdates).toBe(1);
+      expect((await search("is:unread")).total).toBe(1);
       expect((await search("is:done")).items).toMatchObject([
         { kind: "mention" },
       ]);
@@ -227,11 +219,8 @@ describe.each([undefined, "1"])(
       expect(data.needsYou).toMatchObject([
         { kind: "ask", id: `ask:${card.id}` },
       ]);
-      expect(data.updates.map((i) => i.excerpt).sort()).toEqual([
-        "Decision",
-        "Root",
-      ]);
-      expect((await search()).total).toBe(2);
+      expect(data.updates.map((i) => i.excerpt)).toEqual(["Decision"]);
+      expect((await search()).total).toBe(1);
       const res = await api(
         app,
         R.commentAnswer(id, t.id, card.id),
@@ -244,17 +233,17 @@ describe.each([undefined, "1"])(
       );
       expect(res.status).toBe(200);
       expect((await inbox()).needsYou).toEqual([]);
-      expect((await search()).total).toBe(2);
+      expect((await search()).total).toBe(1);
 
       // Withdrawal takes the Ask out of Needs You, but the comment still
-      // addresses the person. The other messages in the thread stay visible.
+      // addresses the person. The other thread stays visible too.
       const another = await thread("New question");
       const written = await reply(another.id, reviewer, "Another decision", {
         ask: ask(owner.userId),
       });
       await withdrawAsk(e, id, another.id, written.id, reviewer, null);
       expect((await inbox()).needsYou).toEqual([]);
-      expect((await search()).total).toBe(4);
+      expect((await search()).total).toBe(2);
     });
 
     it("never hides an owner's reply behind a failed word-index update", async () => {
@@ -294,10 +283,7 @@ describe.each([undefined, "1"])(
       );
       expect((await inbox()).updates.map((i) => i.excerpt).sort()).toEqual([
         "Answer",
-        "Feedback",
         "Guest reply",
-        "Question",
-        "Review",
       ]);
     });
 
@@ -340,7 +326,9 @@ describe.each([undefined, "1"])(
       });
       expect((await inbox("?unread=1")).updates).toHaveLength(30);
       expect((await search()).total).toBe(31);
-      const caller = callerOf(await getUser(e, owner.userId));
+      const caller = mintRequestCaller(
+        callerOf(await getUser(e, owner.userId)),
+      );
       if (caller.kind !== "user") throw new Error("Missing owner");
       expect(await awayCount(e, caller, now - 120_000, now + 1)).toEqual({
         count: 31,

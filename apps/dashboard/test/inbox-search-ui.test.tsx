@@ -2537,7 +2537,8 @@ it("keeps a viewed thread in Updates, clears Unread and the bell, and rolls back
     },
     { ...MENTION_ITEM, id: "share", kind: "share", href: "/a/a_edit" },
   ];
-  const counts = { needsYou: 3, unreadUpdates: 4, openDecisions: 2 };
+  // Three distinct unread items: thread t_edit (two cached entries), thread other, and share.
+  const counts = { needsYou: 3, unreadUpdates: 3, openDecisions: 2 };
   lastClient.setQueryData(qk.me, { ...fixtures.me, inbox: counts });
   const key = (q: string) => [...inboxSearchKeys.lists(), q];
   const bell = [...inboxKey, "unread"];
@@ -2584,6 +2585,7 @@ it("keeps a viewed thread in Updates, clears Unread and the bell, and rolls back
     result.current.mutate({ artifactId: "a_edit", threadId: "t_edit" }),
   );
   await waitFor(() => expect(unread()).toEqual(["other", "share"]));
+  // Viewing thread t_edit decrements the unread badge by 1 (per thread, not per message).
   expect(me()).toEqual({ ...counts, unreadUpdates: 2 });
   expect(resultFor()?.items.map((i) => i.id)).toEqual(items.map((i) => i.id));
   expect(resultFor()?.items.map((i) => !!i.readAt)).toEqual([
@@ -2602,7 +2604,7 @@ it("keeps a viewed thread in Updates, clears Unread and the bell, and rolls back
   expect(me()?.unreadUpdates).toBe(1);
   release();
   await waitFor(() => expect(unread()).toEqual(["m_1", "reply", "other"]));
-  expect(me()).toEqual({ ...counts, unreadUpdates: 3 });
+  expect(me()).toEqual({ ...counts, unreadUpdates: 2 });
   expect(resultFor("is:unread")?.total).toBe(3);
   expect(resultFor()?.items.map((i) => !!i.readAt)).toEqual([
     false,

@@ -813,7 +813,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
   "services/inbox-items.ts": {
     tag: "not yet moved",
     units: {
-      "<imports>": 3,
+      "<imports>": 1,
       writeInboxItems: 2,
       deliverSharedMentions: 4,
       deliverGroupMentions: 3,
@@ -823,12 +823,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       refreshCommentItems: 3,
       recordShareItem: 2,
       recordDecisionItems: 3,
-      mineOn: 2,
-      cols: 11,
-      awayCount: 10,
-      unreadUpdateCount: 8,
-      updatesPage: 13,
-      markRead: 2,
       markAllRead: 2,
     },
   },

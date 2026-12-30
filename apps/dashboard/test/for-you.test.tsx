@@ -1359,6 +1359,13 @@ describe("comment updates clear from bell popover after marking read or viewing"
         artifactId: LANDING_ID,
         threadIds: [guestThreadId],
         seenThrough: "2026-12-09T20:00:00.000Z",
+        threads: [
+          {
+            threadId: guestThreadId,
+            seenThrough: "2026-12-09T20:00:00.000Z",
+            seenCommentIds: ["c-guest-view"],
+          },
+        ],
       }),
     );
 
@@ -1906,6 +1913,13 @@ describe("comment updates clear from bell popover after marking read or viewing"
         artifactId: LANDING_ID,
         threadIds: [threadId],
         seenThrough: serverTs,
+        threads: [
+          {
+            threadId,
+            seenThrough: serverTs,
+            seenCommentIds: ["c-server-1"],
+          },
+        ],
       }),
     );
 
@@ -1914,11 +1928,14 @@ describe("comment updates clear from bell popover after marking read or viewing"
 
   it("reconciles qk.me and inbox queries when optimistic decrement from stale cache gets read: 0 from server", async () => {
     const staleThreadId = "th-already-read-elsewhere";
-    const staleItem = mkGuestUpdate(
-      "itm:stale-read-elsewhere",
-      staleThreadId,
-      "Already read on phone",
-    );
+    const staleItem = {
+      ...mkGuestUpdate(
+        "itm:stale-read-elsewhere",
+        staleThreadId,
+        "Already read on phone",
+      ),
+      href: `/a/${LANDING_ID}?thread=${staleThreadId}&comment=c-stale-1`,
+    };
     const otherUnread: InboxItem = {
       id: "itm:still-unread-other-page",
       level: "update",

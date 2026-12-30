@@ -538,6 +538,20 @@ export type DesktopFeedQuery = z.infer<typeof DesktopFeedQuerySchema>;
 /** Matches COMMENTS_MAX_THREADS so viewing a busy page never truncates threads. */
 export const INBOX_READ_MAX_THREADS = 500;
 
+/** Per-thread rendered boundary for viewer read receipts. */
+export const InboxReadThreadSeenSchema = z.object({
+  threadId: z.string().min(1).max(64),
+  /** Watermark of the latest rendered comment/decision timestamp in this thread. */
+  seenThrough: Iso.optional(),
+  /**
+   * Server-assigned comment IDs rendered at `seenThrough`. At the exact boundary
+   * millisecond, only items whose `comment_id` is in this set are marked read,
+   * so unseen same-millisecond replies are never swallowed.
+   */
+  seenCommentIds: z.array(z.string().min(1).max(64)).min(1).max(100).optional(),
+});
+export type InboxReadThreadSeen = z.infer<typeof InboxReadThreadSeenSchema>;
+
 export const InboxReadBodySchema = z.union([
   z.object({
     ids: z.array(z.string()).max(200),
@@ -553,16 +567,35 @@ export const InboxReadBodySchema = z.union([
         .max(INBOX_READ_MAX_THREADS)
         .optional(),
       /**
+       * Optional per-thread rendered boundaries (`seenThrough` + `seenCommentIds`
+       * at that timestamp) so unseen same-millisecond replies are never swallowed.
+       */
+      threads: z
+        .array(InboxReadThreadSeenSchema)
+        .min(1)
+        .max(INBOX_READ_MAX_THREADS)
+        .optional(),
+      /**
        * Watermark of the latest rendered comment/decision timestamp.
        * Prevents marking a brand-new reply arriving between render and POST as read.
        */
       seenThrough: Iso.optional(),
+      /**
+       * Rendered comment IDs at `seenThrough` for single-thread (`threadId`)
+       * receipts; overridden per thread when `threads` is provided.
+       */
+      seenCommentIds: z
+        .array(z.string().min(1).max(64))
+        .min(1)
+        .max(100)
+        .optional(),
     })
     .refine(
       (b) => {
-        if (!b.threadId || !b.threadIds) return true;
-        const combined = new Set(b.threadIds);
-        combined.add(b.threadId);
+        const combined = new Set<string>();
+        if (b.threadId) combined.add(b.threadId);
+        for (const id of b.threadIds ?? []) combined.add(id);
+        for (const t of b.threads ?? []) combined.add(t.threadId);
         return combined.size <= INBOX_READ_MAX_THREADS;
       },
       {

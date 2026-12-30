@@ -245,22 +245,46 @@ function loginReturnPath(
   );
 }
 
-function threadSeenThroughMs(t: CommentThread): number {
-  if (isSending(t.id)) return 0;
+function threadSeenBoundary(t: CommentThread): {
+  seenThroughMs: number;
+  seenCommentIds: string[];
+} {
+  if (isSending(t.id)) return { seenThroughMs: 0, seenCommentIds: [] };
   let max = Date.parse(t.createdAt);
   if (Number.isNaN(max)) max = 0;
+  const atMax = new Set<string>();
   for (const c of t.comments) {
     if (isSending(c.id)) continue;
     const created = Date.parse(c.createdAt);
-    if (!Number.isNaN(created) && created > max) max = created;
+    if (!Number.isNaN(created)) {
+      if (created > max) {
+        max = created;
+        atMax.clear();
+        atMax.add(c.id);
+      } else if (created === max) {
+        atMax.add(c.id);
+      }
+    }
     const answer = c.ask?.answer;
     const answered =
       answer?.at && !isSendingAnswer(answer)
         ? Date.parse(answer.at)
         : Number.NaN;
-    if (!Number.isNaN(answered) && answered > max) max = answered;
+    if (!Number.isNaN(answered)) {
+      if (answered > max) {
+        max = answered;
+        atMax.clear();
+        atMax.add(c.id);
+      } else if (answered === max) {
+        atMax.add(c.id);
+      }
+    }
   }
-  return max;
+  return { seenThroughMs: max, seenCommentIds: [...atMax].slice(0, 100) };
+}
+
+function threadSeenThroughMs(t: CommentThread): number {
+  return threadSeenBoundary(t).seenThroughMs;
 }
 
 function maxThreadsSeenThroughMs(threads: readonly CommentThread[]): number {
@@ -283,7 +307,10 @@ function serverCommentCount(t: CommentThread): number {
 function displayedThreadsSig(threads: readonly CommentThread[]): string {
   return threads
     .filter((t) => !isSending(t.id))
-    .map((t) => `${t.id}:${serverCommentCount(t)}:${threadSeenThroughMs(t)}`)
+    .map((t) => {
+      const { seenThroughMs, seenCommentIds } = threadSeenBoundary(t);
+      return `${t.id}:${serverCommentCount(t)}:${seenThroughMs}:${seenCommentIds.join(".")}`;
+    })
     .join(",");
 }
 
@@ -3344,12 +3371,22 @@ function Viewer({
         ) {
           const chunk = orderedThreads.slice(i, i + INBOX_READ_MAX_THREADS);
           const seenThroughMs = maxThreadsSeenThroughMs(chunk);
+          const threads = chunk.map((t) => {
+            const { seenThroughMs: tMs, seenCommentIds } =
+              threadSeenBoundary(t);
+            return {
+              threadId: t.id,
+              ...(tMs > 0 ? { seenThrough: new Date(tMs).toISOString() } : {}),
+              ...(seenCommentIds.length > 0 ? { seenCommentIds } : {}),
+            };
+          });
           await markThreadsReadAsync({
             artifactId: artifact.id,
             threadIds: chunk.map((t) => t.id),
             ...(seenThroughMs > 0
               ? { seenThrough: new Date(seenThroughMs).toISOString() }
               : {}),
+            threads,
           });
         }
         if (markReqId.current === reqId) {

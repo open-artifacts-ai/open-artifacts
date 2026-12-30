@@ -2930,6 +2930,7 @@ describe("Safe multi-select and background triage", () => {
     const older = {
       ...(updates[0] as InboxSearchItem),
       id: "older",
+      href: "/a/a_notes?thread=t_older",
       createdAt: "2020-01-01T00:00:00.000Z",
     };
     const items = [...updates, older];

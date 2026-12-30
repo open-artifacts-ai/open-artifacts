@@ -753,9 +753,10 @@ describe("inbox updates: reads", () => {
     )
       .bind(pageOwner.userId)
       .run();
+    // Three distinct unread threads (t1 collapses its comment + mention into 1).
     expect((await inbox(pageOwner, "?unread=1")).counts).toEqual({
       needsYou: 0,
-      unreadUpdates: 4,
+      unreadUpdates: 3,
     });
 
     // Another user cannot mark pageOwner's updates read.
@@ -765,7 +766,7 @@ describe("inbox updates: reads", () => {
     });
     expect(foreign.status).toBe(200);
     expect(await foreign.json()).toEqual({ read: 0 });
-    expect((await inbox(pageOwner, "?unread=1")).counts.unreadUpdates).toBe(4);
+    expect((await inbox(pageOwner, "?unread=1")).counts.unreadUpdates).toBe(3);
 
     // Viewing thread t1 marks both t1 updates read and leaves t2 and t3 alone.
     const r1 = await api(app, R.meInboxRead, pageOwner.cookie, {
@@ -893,7 +894,8 @@ describe("inbox updates: reads", () => {
       },
     ]);
 
-    expect((await inbox(watcher, "?unread=1")).counts.unreadUpdates).toBe(2);
+    // Both replies belong to the same thread, so they collapse to 1 unread thread.
+    expect((await inbox(watcher, "?unread=1")).counts.unreadUpdates).toBe(1);
 
     // Mark read through seenAtMs: only the older reply clears; the newer reply stays unread.
     const r1 = await api(app, R.meInboxRead, watcher.cookie, {
@@ -1432,16 +1434,16 @@ describe("#4676 interactive receipts", () => {
         })
       ).json();
     expect((await api(app, R.artifact(id), u.cookie)).status).toBe(200);
-    expect((await inbox(u)).counts.unreadUpdates).toBe(10);
+    // 2 pages x (1 share + 1 collapsed thread) = 4 unread updates.
+    expect((await inbox(u)).counts.unreadUpdates).toBe(4);
     expect(await read()).toEqual({ read: 1 });
     expect(await read()).toEqual({ read: 0 });
     expect(
       (await ups(u, id)).filter((i) => i.readAt).map((i) => i.kind),
     ).toEqual(["share"]);
-    expect(await read("shared-thread")).toEqual({ read: 3 });
-    expect(
-      (await ups(u, id)).filter((i) => !i.readAt).map((i) => i.kind),
-    ).toEqual(["decision"]);
+    // Viewing the thread clears all 4 thread-scoped updates (reply, comment, mention, decision).
+    expect(await read("shared-thread")).toEqual({ read: 4 });
+    expect((await ups(u, id)).filter((i) => !i.readAt)).toEqual([]);
     expect((await ups(u, second)).every((i) => !i.readAt)).toBe(true);
   });
 
@@ -1462,8 +1464,12 @@ describe("#4676 interactive receipts", () => {
     expect(
       (await post((await createPat(E, u.userId, "reader")).token)).status,
     ).toBe(201);
-    // The PAT response is a new own-agent reply. Neither original row was read.
-    expect(await count()).toBe(3);
+    // The PAT response is a new own-agent reply on thread a. Neither original
+    // row was read, and thread a stays collapsed as 1 unread thread (total 2).
+    expect(await count()).toBe(2);
+    expect((await inbox(u, "?unread=1")).updates[0]?.excerpt).toBe(
+      "My response",
+    );
     expect((await post(u.cookie)).status).toBe(201);
     expect((await inbox(u, "?unread=1")).updates.map((i) => i.href)).toEqual([
       `/a/${id}?thread=${b.id}`,
