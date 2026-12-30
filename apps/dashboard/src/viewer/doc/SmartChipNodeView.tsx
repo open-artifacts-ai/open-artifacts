@@ -4,11 +4,17 @@ import {
   isAllowedIsoDate,
   type SmartChipKind,
 } from "@oa/doc-schema";
-import { ANCHOR_LIMITS, type AnchorInput } from "@oa/shared";
+import {
+  ANCHOR_LIMITS,
+  type AnchorInput,
+  HOSTED_AI_AGENT_KEY,
+} from "@oa/shared";
 import { Popover, PopoverContent, PopoverTrigger } from "@oa/ui/shadcn";
 import { type NodeViewProps, NodeViewWrapper } from "@tiptap/react";
 import { Calendar, Code2, File, FileText } from "lucide-react";
 import { useContext, useMemo, useState } from "react";
+import { HostedAiMark } from "../../ai/HostedAiBits";
+import { isHostedAiAgent } from "../../api/ai";
 import { useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
 import { AppMark } from "../../bus/AgentApp";
@@ -165,6 +171,9 @@ export function SmartChipNodeView({
   const agentAppKind = liveAgent?.appKind ?? appKind ?? undefined;
   const agentMachine = liveAgent?.machine ?? undefined;
   const resolvedAgentKey = liveAgent?.key ?? agentKey;
+  const isHostedChip =
+    (liveAgent ? isHostedAiAgent(liveAgent) : false) ||
+    resolvedAgentKey === HOSTED_AI_AGENT_KEY;
 
   const wrapClass = suggestionType
     ? suggestionType === "insert"
@@ -452,12 +461,16 @@ export function SmartChipNodeView({
                 }
               }}
             >
-              <AppMark
-                product={agentProduct}
-                kind={agentAppKind}
-                name={agentProduct ?? cleanName}
-                className="size-3 shrink-0 align-middle"
-              />
+              {isHostedChip ? (
+                <HostedAiMark size="xs" avatar={liveAgent?.avatar} />
+              ) : (
+                <AppMark
+                  product={agentProduct}
+                  kind={agentAppKind}
+                  name={agentProduct ?? cleanName}
+                  className="size-3 shrink-0 align-middle"
+                />
+              )}
               <span>@{cleanName}</span>
               <span
                 className={`oa-chip-dot ${agentOnline ? "dot-ok" : "dot-muted"}`}
@@ -479,12 +492,16 @@ export function SmartChipNodeView({
             }}
           >
             <div className="oa-chip-pop-head">
-              <AppMark
-                product={agentProduct}
-                kind={agentAppKind}
-                name={agentProduct ?? cleanName}
-                className="size-3.5 shrink-0 align-middle"
-              />
+              {isHostedChip ? (
+                <HostedAiMark size="xs" avatar={liveAgent?.avatar} />
+              ) : (
+                <AppMark
+                  product={agentProduct}
+                  kind={agentAppKind}
+                  name={agentProduct ?? cleanName}
+                  className="size-3.5 shrink-0 align-middle"
+                />
+              )}
               <span className="oa-chip-pop-name">{cleanName}</span>
               <span
                 className={`oa-chip-pill ${agentOnline ? "oa-chip-pill-ok" : "oa-chip-pill-muted"}`}

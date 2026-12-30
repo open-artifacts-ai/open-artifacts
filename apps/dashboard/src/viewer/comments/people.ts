@@ -3,6 +3,8 @@ import {
   type ArtifactAgent,
   type CommentAuthor,
   type CommentMention,
+  HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_AGENT_NAME,
   MENTION_CANDIDATES_Q_MAX,
   type MentionCandidate,
   MentionCandidatesSchema,
@@ -47,13 +49,20 @@ type MentionRoster = {
 export type PostedMention = CommentMention & {
   person?: CommentAuthor;
   token?: string;
+  /** Additional case-insensitive token aliases (e.g. fallback `@Assistant` when renamed). */
+  aliases?: readonly string[];
 };
 
 /** Match what was written, including old names and handles. The chip always
  * uses the person's current public token. Never turn an alias into a second
  * recipient just because its case differs. */
 export const mentionsWithPeople = (c: MentionRoster): PostedMention[] => [
-  ...(c.mentions ?? []),
+  ...(c.mentions ?? []).map((m) =>
+    (m.hosted === true || m.key === HOSTED_AI_AGENT_KEY) &&
+    m.name.toLowerCase() !== HOSTED_AI_AGENT_NAME.toLowerCase()
+      ? { ...m, aliases: [HOSTED_AI_AGENT_NAME] }
+      : m,
+  ),
   ...(c.people ?? []).flatMap((p) => {
     const { name, handle, token, inviteAddress } = mentionIdentity(p);
     const person = { ...p, name: inviteAddress ?? name, handle };
@@ -85,7 +94,9 @@ export function mentionParts(
   mentions: readonly PostedMention[],
 ): MentionPart[][] {
   if (!mentions.length) return [];
-  const names = [...new Set(mentions.map((m) => m.name))]
+  const names = [
+    ...new Set(mentions.flatMap((m) => [m.name, ...(m.aliases ?? [])])),
+  ]
     .sort((x, y) => y.length - x.length)
     .map(escapeMention);
   const re = new RegExp(`(^|\\s)@(${names.join("|")})${MENTION_END}`, "gi");
@@ -101,7 +112,11 @@ export function mentionParts(
       // The chip is text, so it has only a name: two agents sharing it are
       // ambiguous and get no face rather than the wrong one.
       const label = (m[2] ?? "").toLowerCase();
-      const same = mentions.filter((x) => x.name.toLowerCase() === label);
+      const same = mentions.filter(
+        (x) =>
+          x.name.toLowerCase() === label ||
+          (x.aliases?.some((a) => a.toLowerCase() === label) ?? false),
+      );
       // A person's display-name alias shouldn't shadow an actual agent or handle.
       const primary = same.filter(
         (x) =>

@@ -556,12 +556,17 @@ function viewerAuthor(qc: QueryClient, guest: boolean, guestName?: string) {
 
 /** The face fields a roster or page agent shows while a post is in flight. */
 const pendingFace = (
-  a: Pick<ArtifactAgent, "linked" | "product" | "appKind" | "animal">,
+  a: Pick<
+    ArtifactAgent,
+    "hosted" | "linked" | "product" | "appKind" | "animal" | "avatar"
+  >,
 ) => ({
+  ...(a.hosted ? { hosted: a.hosted } : {}),
   ...(a.linked !== undefined ? { linked: a.linked } : {}),
   ...(a.product ? { product: a.product } : {}),
   ...(a.appKind ? { appKind: a.appKind } : {}),
   ...(a.animal ? { animal: a.animal } : {}),
+  ...(a.avatar ? { avatar: a.avatar } : {}),
 });
 
 /** The mentions a post carries, named from the @ picker's list, each "queued" so it reads "sending" (HELD_AFTER_MS). */
@@ -579,7 +584,6 @@ function pendingMentions(
       name: a?.name ?? key,
       ...(a?.owner ? { for: a.owner } : {}),
       ...(a ? pendingFace(a) : {}),
-      ...(a?.hosted ? { hosted: a.hosted } : {}),
       delivery: "queued" as const,
     };
   });

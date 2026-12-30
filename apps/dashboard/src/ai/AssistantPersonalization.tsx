@@ -34,10 +34,10 @@ function firstNameOf(name: string): string {
 }
 
 /**
- * #6108 Settings -> Agents personalization frame (ported from DoR GCQ79KA9b5ANE9ZA v2).
- * Wraps the middle sections of `.oa-ai-assistant-card` so Live Identity Preview,
- * Handle input, and Avatar picker sit above Model/Connectors/Instructions and the
- * Save bar sits at the bottom. Only rendered when `ai.assistant_personalization` is ON.
+ * #6108/#6138 Settings -> Agents personalization frame (ported from DoR GCQ79KA9b5ANE9ZA v3).
+ * Places Live Identity Preview, Handle input, Avatar picker, inline save error, and
+ * Save bar together above Model/BYOK/Connectors/Instructions. Only rendered when
+ * `ai.assistant_personalization` is ON.
  */
 export function AssistantPersonalizationFrame({
   userId,
@@ -292,15 +292,18 @@ export function AssistantPersonalizationFrame({
     setUploadError(null);
     setJustSavedMsg(null);
     setResetNotice(null);
+    let failedStep: "handle" | "upload" | "patch" = "patch";
     try {
       let latest = saved;
       // If switching to upload with a new pending file:
       if (avatarTab === "upload" && pendingFile) {
         if (handleChanged) {
+          failedStep = "handle";
           latest = await updateMut.mutateAsync({
             handle: cleanDraftHandle === "" ? null : cleanDraftHandle,
           });
         }
+        failedStep = "upload";
         latest = await uploadMut.mutateAsync({
           file: pendingFile,
           zoom: cropZoom,
@@ -337,7 +340,7 @@ export function AssistantPersonalizationFrame({
       setJustSavedMsg(`Saved identity as ${latest.displayHandle}`);
     } catch (err) {
       const msg = assistantIdentityErrorCopy(err);
-      if (avatarTab === "upload" && pendingFile) {
+      if (failedStep === "upload") {
         setUploadError(msg);
       } else {
         setSaveError(msg);
@@ -711,9 +714,6 @@ export function AssistantPersonalizationFrame({
         )}
       </div>
 
-      {/* Existing BYOK / Model / Self-hosted / Connectors / Instructions blocks */}
-      {children}
-
       {/* Inline save error banner (rolls back optimistic state on server refusal/error) */}
       {saveError && (
         <div className="oa-ai-error-banner" role="alert">
@@ -724,8 +724,8 @@ export function AssistantPersonalizationFrame({
         </div>
       )}
 
-      {/* Save bar */}
-      <div className="oa-ai-save-bar">
+      {/* Save bar directly under Handle + Avatar, above Model/BYOK/Connectors/Instructions (DoR v3, #6138) */}
+      <div className="oa-ai-save-bar" data-assistant-save-bar="">
         <span
           className={`oa-ai-save-status${
             dirty ? " dirty" : justSavedMsg ? " saved" : ""
@@ -766,6 +766,9 @@ export function AssistantPersonalizationFrame({
           </button>
         </div>
       </div>
+
+      {/* Existing BYOK / Model / Self-hosted / Connectors / Instructions blocks */}
+      {children}
     </div>
   );
 }

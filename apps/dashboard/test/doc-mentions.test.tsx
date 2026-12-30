@@ -4,7 +4,12 @@ import {
   docFromJSON,
   docToYXmlFragment,
 } from "@oa/doc-schema";
-import type { ArtifactAgent, CommentThread } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  type CommentThread,
+  HOSTED_AI_AGENT_HANDLE,
+  HOSTED_AI_AGENT_KEY,
+} from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -194,6 +199,7 @@ function simulateKey(editor: import("@tiptap/core").Editor, key: string) {
 }
 
 function mockApis(opts?: {
+  agents?: ArtifactAgent[];
   artifactsImpl?: (url: string) => Promise<unknown>;
   commentPosts?: Array<{ path: string; body: unknown }>;
 }) {
@@ -202,7 +208,7 @@ function mockApis(opts?: {
     path: string,
   ) => {
     if (path.includes("/agents")) {
-      return Promise.resolve(MOCK_AGENTS);
+      return Promise.resolve(opts?.agents ?? MOCK_AGENTS);
     }
     if (path.startsWith("/api/v1/artifacts")) {
       if (opts?.artifactsImpl) return opts.artifactsImpl(path);
@@ -1059,5 +1065,104 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       expect(dateChip?.getAttribute("data-chip-date")).toBe(todayIso);
     });
     expect(container.querySelector('[data-chip-kind="artifact"]')).toBeNull();
+  });
+
+  it("#6138: Doc @mention menu prioritizes personalized @Monito with custom avatar, matches fallback @Assistant, and inserts personalized smart chip", async () => {
+    const monitoAvatarUrl = "/api/v1/assistant/avatars/usr_leo?v=2";
+    const personalizedAgents: ArtifactAgent[] = [
+      ...MOCK_AGENTS,
+      {
+        key: "role:design",
+        name: "Design",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        appKind: "claude",
+        askState: "listening",
+      },
+      {
+        key: "role:security",
+        name: "Security",
+        online: true,
+        state: "online",
+        product: "Codex",
+        appKind: "codex",
+        askState: "listening",
+      },
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Monito",
+        online: true,
+        state: "online",
+        hosted: true,
+        product: "Hosted · DeepSeek v4.1 Flash",
+        model: "deepseek-v4.1-flash",
+        avatar: { kind: "upload", url: monitoAvatarUrl, version: 2 },
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        askState: "listening",
+      },
+    ];
+    mockApis({ agents: personalizedAgents });
+
+    const { container } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canMention: true,
+      initialDoc: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Review " }] },
+        ],
+      },
+    });
+    const editor = getPmView(container);
+
+    // 1. Bare `@` keeps personalized @Monito first in Agents even with 3+ live roles
+    act(() => {
+      editor.commands.focus("end");
+      simulateTypeText(editor, "@");
+    });
+
+    await waitFor(() => {
+      const opt = document.querySelector("[data-hosted-ai-option]");
+      expect(opt).toBeTruthy();
+      expect(opt?.textContent).toContain("Monito");
+      expect(opt?.textContent).toContain("Your assistant · also @Assistant");
+      expect(opt?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+    });
+
+    // 2. Typing fallback `@Ass` surfaces @Monito with matched-fallback copy
+    act(() => {
+      simulateTypeText(editor, "Ass");
+    });
+    await waitFor(() => {
+      const opt = document.querySelector("[data-hosted-ai-option]");
+      expect(opt?.textContent).toContain("Monito");
+      expect(opt?.textContent).toContain("Matched fallback alias @Assistant");
+    });
+
+    // 3. Clearing back to `@Mo` matches @Monito and pressing Enter inserts a smart chip with custom photo
+    act(() => {
+      const { from } = editor.state.selection;
+      editor.view.dispatch(editor.state.tr.delete(from - 3, from));
+      simulateTypeText(editor, "Mo");
+    });
+    await waitFor(() => {
+      const opt = document.querySelector("[data-hosted-ai-option]");
+      expect(opt?.textContent).toContain("Monito");
+      expect(opt?.getAttribute("aria-selected")).toBe("true");
+    });
+
+    act(() => {
+      simulateKey(editor, "Enter");
+    });
+
+    await waitFor(() => {
+      const chip = container.querySelector('[data-chip-kind="agent"]');
+      expect(chip).toBeTruthy();
+      expect(chip?.getAttribute("data-agent-key")).toBe(HOSTED_AI_AGENT_KEY);
+      expect(chip?.textContent).toContain("@Monito");
+      expect(chip?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+    });
   });
 });

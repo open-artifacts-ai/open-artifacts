@@ -1,5 +1,6 @@
 import {
   AI_ASSISTANT_PERSONALIZATION_FLAG,
+  type ArtifactAgent,
   ASSISTANT_AVATAR_MAX_BYTES,
   ASSISTANT_AVATAR_TYPES,
   type AssistantAvatar,
@@ -10,6 +11,8 @@ import {
   type AssistantIdentityPatch,
   AssistantIdentitySchema,
   HOSTED_AI_AGENT_HANDLE,
+  HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_AGENT_NAME,
   HOSTED_AI_FLAG,
   type LibraryAvailability,
   type Me,
@@ -120,7 +123,10 @@ export async function cropAvatarImage(
         canvas.toBlob(resolve, contentType, 0.92),
       );
       if (blob && blob.size > 0 && blob.size <= ASSISTANT_AVATAR_MAX_BYTES) {
-        return { blob, contentType };
+        const outType = isAllowedAvatarFileType(blob.type)
+          ? blob.type
+          : contentType;
+        return { blob, contentType: outType };
       }
       return { blob: file, contentType };
     } finally {
@@ -321,6 +327,23 @@ export function useCheckAssistantHandle(
   return { status: "checking", message: "Checking availability…" };
 }
 
+function patchHostedRosterAgent(
+  agent: ArtifactAgent,
+  next: AssistantIdentity,
+): ArtifactAgent {
+  if (agent.key !== HOSTED_AI_AGENT_KEY && agent.hosted !== true) return agent;
+  const { avatar: _a, animal: _an, fallbackHandle: _fb, ...rest } = agent;
+  return {
+    ...rest,
+    name: next.handle ?? HOSTED_AI_AGENT_NAME,
+    ...(next.avatar.kind !== "default" ? { avatar: next.avatar } : {}),
+    ...(next.avatar.kind === "animal"
+      ? { animal: { id: next.avatar.animal, color: next.avatar.color } }
+      : {}),
+    ...(next.handle ? { fallbackHandle: HOSTED_AI_AGENT_HANDLE } : {}),
+  };
+}
+
 function syncIdentityCaches(
   qc: QueryClient,
   userId: string | undefined,
@@ -334,10 +357,21 @@ function syncIdentityCaches(
     [...libraryAssistantQk, "availability", userId],
     (cur) => (cur ? { ...cur, assistant: next } : cur),
   );
+  qc.setQueriesData<unknown>(
+    { queryKey: ["comment-agents"] },
+    (cur: unknown) =>
+      Array.isArray(cur)
+        ? (cur as ArtifactAgent[]).map((a) => patchHostedRosterAgent(a, next))
+        : cur,
+  );
 }
 
 function invalidateRelatedSurfaces(qc: QueryClient) {
   void qc.invalidateQueries({ queryKey: ["comment-agents"] });
+  void qc.invalidateQueries({ queryKey: ["artifact"] });
+  void qc.invalidateQueries({
+    queryKey: ["ai", "assistant-identity", "handle"],
+  });
 }
 
 function applyOptimisticPatch(
@@ -382,9 +416,12 @@ export function useUpdateAssistantIdentity(userId?: string) {
         "availability",
         userId,
       ]);
+      const prevAgents = qc.getQueriesData<unknown>({
+        queryKey: ["comment-agents"],
+      });
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
       syncIdentityCaches(qc, userId, applyOptimisticPatch(base, patch));
-      return { prev, prevLib };
+      return { prev, prevLib, prevAgents };
     },
     onError: (_err, _patch, ctx) => {
       if (ctx?.prev !== undefined) {
@@ -400,6 +437,9 @@ export function useUpdateAssistantIdentity(userId?: string) {
           [...libraryAssistantQk, "availability", userId],
           ctx.prevLib,
         );
+      }
+      for (const [key, data] of ctx?.prevAgents ?? []) {
+        qc.setQueryData(key, data);
       }
     },
     onSuccess: (next) => {
@@ -446,6 +486,9 @@ export function useUploadAssistantAvatar(userId?: string) {
         "availability",
         userId,
       ]);
+      const prevAgents = qc.getQueriesData<unknown>({
+        queryKey: ["comment-agents"],
+      });
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
       let previewUrl = "";
       if (
@@ -466,7 +509,7 @@ export function useUploadAssistantAvatar(userId?: string) {
           avatar: { kind: "upload", url: previewUrl, version: nextVersion },
         });
       }
-      return { prev, prevLib, previewUrl };
+      return { prev, prevLib, prevAgents, previewUrl };
     },
     onError: (_err, _input, ctx) => {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
@@ -483,6 +526,9 @@ export function useUploadAssistantAvatar(userId?: string) {
           [...libraryAssistantQk, "availability", userId],
           ctx.prevLib,
         );
+      }
+      for (const [key, data] of ctx?.prevAgents ?? []) {
+        qc.setQueryData(key, data);
       }
     },
     onSuccess: (next, _input, ctx) => {
@@ -516,12 +562,15 @@ export function useDeleteAssistantAvatar(userId?: string) {
         "availability",
         userId,
       ]);
+      const prevAgents = qc.getQueriesData<unknown>({
+        queryKey: ["comment-agents"],
+      });
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
       syncIdentityCaches(qc, userId, {
         ...base,
         avatar: { kind: "default" },
       });
-      return { prev, prevLib };
+      return { prev, prevLib, prevAgents };
     },
     onError: (_err, _v, ctx) => {
       if (ctx?.prev !== undefined) {
@@ -537,6 +586,9 @@ export function useDeleteAssistantAvatar(userId?: string) {
           [...libraryAssistantQk, "availability", userId],
           ctx.prevLib,
         );
+      }
+      for (const [key, data] of ctx?.prevAgents ?? []) {
+        qc.setQueryData(key, data);
       }
     },
     onSuccess: (next) => {

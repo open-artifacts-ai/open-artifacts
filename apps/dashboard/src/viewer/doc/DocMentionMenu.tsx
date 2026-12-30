@@ -26,6 +26,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { HostedAiMark } from "../../ai/HostedAiBits";
+import { isHostedAiAgent } from "../../api/ai";
 import { api } from "../../api/client";
 import { AppMark } from "../../bus/AgentApp";
 import {
@@ -306,7 +308,7 @@ export function DocMentionMenu({
     return trackViewportVar();
   }, [open]);
 
-  // Data source 1: Agents (synchronous filter over live oa-bus artifact agents).
+  // Data source 1: Agents (synchronous filter over live oa-bus artifact agents + personalized assistant).
   const matchedAgents = useMemo(() => {
     if (!open || !canMention) return [];
     const q = typed.toLowerCase();
@@ -314,15 +316,19 @@ export function DocMentionMenu({
       .filter((a) => a.askState !== "off")
       .filter((a) => {
         if (!q) return true;
+        const fallback = a.fallbackHandle?.replace(/^@/, "").toLowerCase();
         return (
           a.name.toLowerCase().includes(q) ||
+          (fallback ? fallback.includes(q) : false) ||
+          (isHostedAiAgent(a) && "assistant".includes(q)) ||
           (a.product?.toLowerCase().includes(q) ?? false) ||
           (a.appKind?.toLowerCase().includes(q) ?? false) ||
           (a.machine?.toLowerCase().includes(q) ?? false)
         );
       });
-    // Roles first, live before idle/away, matching #3933 & #3984.
+    // Built-in assistant first, then roles, then sessions; live before idle/away (#3933, #3984, #6138).
     const score = (a: ArtifactAgent) => {
+      if (isHostedAiAgent(a)) return -1;
       const live = a.online && a.state !== "away" && a.vacant !== true ? 0 : 1;
       const role = isRoleKey(a.key) ? 0 : 2;
       return live + role;
@@ -831,14 +837,31 @@ export function DocMentionMenu({
               {agentOptions.map(({ opt, idx }) => {
                 const active = idx === activeIdx;
                 const a = opt.agent;
+                const isHosted = isHostedAiAgent(a);
                 const statusText = opt.isLive
                   ? "Live"
                   : a.vacant
                     ? "Vacant"
                     : "Idle";
-                const sub = a.product
-                  ? `${a.product} · ${statusText}`
-                  : statusText;
+                const qLower = typed.toLowerCase();
+                const hasCustomHandle =
+                  isHosted &&
+                  Boolean(a.fallbackHandle) &&
+                  a.name.toLowerCase() !== "assistant";
+                const matchedFallback =
+                  hasCustomHandle &&
+                  qLower.length > 0 &&
+                  !a.name.toLowerCase().startsWith(qLower) &&
+                  "assistant".startsWith(qLower);
+                const sub = isHosted
+                  ? matchedFallback
+                    ? `Matched fallback alias ${a.fallbackHandle}`
+                    : hasCustomHandle
+                      ? `Your assistant · also ${a.fallbackHandle}`
+                      : "Your assistant"
+                  : a.product
+                    ? `${a.product} · ${statusText}`
+                    : statusText;
                 return (
                   <button
                     key={opt.id}
@@ -848,15 +871,20 @@ export function DocMentionMenu({
                     className={`oa-mp-item${active ? " active" : ""}`}
                     data-mention-item="agent"
                     data-mention-idx={idx}
+                    data-hosted-ai-option={isHosted ? "" : undefined}
                     onMouseEnter={() => setActiveKey(opt.id)}
                     onClick={() => selectOption(opt)}
                   >
-                    <AppMark
-                      product={a.product}
-                      kind={a.appKind}
-                      name={a.product ?? a.name}
-                      className="size-3.5 shrink-0 align-middle"
-                    />
+                    {isHosted ? (
+                      <HostedAiMark size="xs" avatar={a.avatar} />
+                    ) : (
+                      <AppMark
+                        product={a.product}
+                        kind={a.appKind}
+                        name={a.product ?? a.name}
+                        className="size-3.5 shrink-0 align-middle"
+                      />
+                    )}
                     <span className="oa-mp-item-main">
                       <span className="oa-mp-item-lbl">{a.name}</span>
                       <span
