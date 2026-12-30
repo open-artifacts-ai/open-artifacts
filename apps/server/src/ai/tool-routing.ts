@@ -253,16 +253,36 @@ function localCatalog(
     if (t.name === "publish_artifact") {
       const summary =
         "Create privately in your personal space. For revisions send id and expectedVersion. Prefer unique edits to the entry with only those fields and optional message. Read again after conflicts. No settings, sharing, automatic filing or imports.";
-      if (flags[AI_GUARDED_AUTHORING_FLAG])
+      if (flags[AI_GUARDED_AUTHORING_FLAG]) {
+        const guardedSummary =
+          summary +
+          " For a complete replacement preserve paths, entry and format. Inline text or base64 only." +
+          (slidesOn(flags) ? slideDescription : "");
         return [
           {
             ...t,
-            summary:
-              summary +
-              " For a complete replacement preserve paths, entry and format. Inline text or base64 only." +
-              (slidesOn(flags) ? slideDescription : ""),
+            summary: guardedSummary,
+            description: guardedSummary,
+            // Hosted Assistant executes through executePublish's strict
+            // allowlist and has no disk upload transport; keep the MCP-only
+            // typed aliases (#6131) out of its advertised schema.
+            schema: () => {
+              const base = t.schema();
+              const baseProps = base.properties as
+                | Record<string, unknown>
+                | undefined;
+              if (!baseProps) return base;
+              const {
+                fileEntries: _fe,
+                uploadId: _uid,
+                presenterNotesEntries: _pne,
+                ...rest
+              } = baseProps;
+              return { ...base, properties: rest };
+            },
           },
         ];
+      }
       const fn = handlers.get(t.name);
       if (!fn) return [];
       const properties = fn.parameters.properties as Record<string, unknown>;

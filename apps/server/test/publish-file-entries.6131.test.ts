@@ -1,16 +1,32 @@
 import { env } from "cloudflare:workers";
 import type { Client } from "@modelcontextprotocol/client";
-import { INLINE_TOO_LARGE_MESSAGE, LIMITS, newId, R } from "@oa/shared";
+import {
+  HOSTED_AI_DEFAULT_MODEL,
+  INLINE_TOO_LARGE_MESSAGE,
+  LIMITS,
+  newId,
+  R,
+} from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
+import { executePublish } from "../src/ai/mcp-publish.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
+import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
+import { runtimeFlags } from "../src/flags/index.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { isSettingsOnly } from "../src/services/artifacts.js";
+import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import {
   APP,
   callWorker,
   close,
   connect,
+  E,
   type ToolResult,
   textOf,
   tool,
@@ -156,6 +172,35 @@ describe("#6131: MCP publish_artifact with fileEntries", () => {
     });
     expect(reserved.isError).toBe(true);
     expect(textOf(reserved)).toContain("reserved");
+
+    // Reserved names after normalization (e.g. ./constructor, ././constructor, ./__proto__, ./prototype)
+    // are refused as reserved_name in both fileEntries and legacy files; traversal forms fail earlier.
+    for (const badPath of [
+      "./constructor",
+      "././constructor",
+      "./__proto__",
+      "./prototype",
+    ]) {
+      const rEntries = await tool(client, "publish_artifact", {
+        title: "Normalized reserved",
+        fileEntries: [{ path: badPath, content: "nope" }],
+      });
+      expect(rEntries.isError, `fileEntries ${badPath}`).toBe(true);
+      expect(textOf(rEntries), `fileEntries ${badPath}`).toContain("reserved");
+
+      const rFiles = await tool(client, "publish_artifact", {
+        title: "Normalized reserved legacy",
+        files: { [badPath]: "nope" },
+      });
+      expect(rFiles.isError, `files ${badPath}`).toBe(true);
+      expect(textOf(rFiles), `files ${badPath}`).toContain("reserved");
+    }
+    const travEntries = await tool(client, "publish_artifact", {
+      title: "Traversal reserved",
+      fileEntries: [{ path: "a/../constructor", content: "nope" }],
+    });
+    expect(travEntries.isError).toBe(true);
+    expect(textOf(travEntries)).toContain("traversal");
 
     const docRes = await tool(client, "publish_artifact", {
       title: "Bad doc",
@@ -331,6 +376,62 @@ describe("#6131: MCP publish_artifact with top-level uploadId", () => {
     });
     expect(stolenWithId.isError).toBe(true);
     expect(textOf(stolenWithId)).toContain("not_found");
+  });
+
+  it("enforces 24-hour upload TTL at publish before cleanup sweep runs", async () => {
+    const expiredAt = Date.now() - (LIMITS.uploadTtlHours + 1) * 3600 * 1000;
+    const makeExpiredUpload = async (path: string) => {
+      const up = sc<{ uploadId: string; artifactId: string; url: string }>(
+        await tool(client, "create_upload", {
+          path,
+          contentType: "text/plain",
+        }),
+      );
+      // Finalize PUT before aging created_at to 25h ago (distinct from PUT URL expiry).
+      await putUploadBytes(up.url, "aged but finalized bytes");
+      await env.DB.prepare("update uploads set created_at = ? where id = ?")
+        .bind(expiredAt, up.uploadId)
+        .run();
+      return up;
+    };
+
+    // 1. Top-level uploadId with id (omitted entry)
+    const up1 = await makeExpiredUpload("aged1.txt");
+    const r1 = await tool(client, "publish_artifact", {
+      id: up1.artifactId,
+      title: "Expired 1",
+      uploadId: up1.uploadId,
+    });
+    expect(r1.isError).toBe(true);
+    expect(textOf(r1)).toContain("already used or has expired");
+
+    // 2. Top-level uploadId without id (fresh reservation adoption)
+    const r1NoId = await tool(client, "publish_artifact", {
+      title: "Expired 1 no id",
+      uploadId: up1.uploadId,
+    });
+    expect(r1NoId.isError).toBe(true);
+    expect(textOf(r1NoId)).toContain("already used or has expired");
+
+    // 3. fileEntries with expired uploadId
+    const up2 = await makeExpiredUpload("aged2.txt");
+    const r2 = await tool(client, "publish_artifact", {
+      id: up2.artifactId,
+      title: "Expired 2",
+      fileEntries: [{ path: "aged2.txt", uploadId: up2.uploadId }],
+    });
+    expect(r2.isError).toBe(true);
+    expect(textOf(r2)).toContain("already used or has expired");
+
+    // 4. Legacy files map with expired uploadId
+    const up3 = await makeExpiredUpload("aged3.txt");
+    const r3 = await tool(client, "publish_artifact", {
+      id: up3.artifactId,
+      title: "Expired 3",
+      files: { "aged3.txt": { uploadId: up3.uploadId } },
+    });
+    expect(r3.isError).toBe(true);
+    expect(textOf(r3)).toContain("already used or has expired");
   });
 });
 
@@ -528,4 +629,70 @@ describe("#6131: REST API parity & MCP tools/list schema", () => {
     expect(pub?.description).toContain("uploadId");
     expect(pub?.description).toContain("presenterNotesEntries");
   });
+
+  it.each([true, false])(
+    "excludes fileEntries, uploadId, and presenterNotesEntries from hosted Assistant schema and rejects them at runtime (hosted=%s)",
+    async (hosted) => {
+      const member = await getUser(env, owner.userId);
+      expect(member).not.toBeNull();
+      if (!member) return;
+      const hostedEnv = E({
+        HOSTED: hosted ? "1" : undefined,
+        PLAN: "paid",
+        TIER: hosted ? "team" : undefined,
+        FLAG_OVERRIDES:
+          "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,slides.enabled=true",
+      });
+      const flags = await runtimeFlags(hostedEnv, member);
+      const ctx: HostedAiToolContext = {
+        env: hostedEnv,
+        user: member,
+        caller: mintRequestCaller(callerOf(member)),
+        agent: hostedAiAgentAttr(),
+        images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+        effects: {
+          postedComments: [],
+          published: [],
+          editedDocs: [],
+          savedMemories: 0,
+        },
+      };
+
+      const catalog = turnCatalog(ctx, flags, []);
+      const assistantPublish = catalog.tools.find(
+        (t) => t.function.name === "publish_artifact",
+      );
+      expect(assistantPublish).toBeDefined();
+      const props = assistantPublish?.function.parameters.properties as Record<
+        string,
+        unknown
+      >;
+      expect(Object.hasOwn(props, "fileEntries")).toBe(false);
+      expect(Object.hasOwn(props, "uploadId")).toBe(false);
+      expect(Object.hasOwn(props, "presenterNotesEntries")).toBe(false);
+      expect(Object.hasOwn(props, "files")).toBe(true);
+
+      // Runtime executePublish rejects all three aliases (including uploadId reservations)
+      for (const args of [
+        {
+          title: "Blocked entries",
+          fileEntries: [{ path: "index.html", content: "<p>no</p>" }],
+        },
+        {
+          title: "Blocked uploadId",
+          uploadId: newId(),
+        },
+        {
+          title: "Blocked notes entries",
+          format: "slides",
+          entry: "index.html",
+          files: { "index.html": "<p>no</p>" },
+          presenterNotesEntries: [{ slideId: "s1", notes: "nope" }],
+        },
+      ]) {
+        const outcome = await executePublish(ctx, args);
+        expect(outcome.ok).toBe(false);
+      }
+    },
+  );
 });

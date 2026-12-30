@@ -11,6 +11,7 @@ import {
   designHtmlInlineBytes,
   type Format,
   type InlineFile,
+  LIMITS,
   type Member,
   newId,
   normalizePresenterNotes,
@@ -569,6 +570,8 @@ export async function publishNative(
     };
   }
   const db = env.DB;
+  const now = Date.now();
+  const uploadCutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
   const asDoc = input.format === "doc";
   if (!design && input.uploadId !== undefined && !asDoc) {
     if (
@@ -585,7 +588,7 @@ export async function publishNative(
     if (input.id === undefined) {
       const row = await db
         .prepare(
-          `select u.artifact_id, u.path, u.consumed,
+          `select u.artifact_id, u.path, u.consumed, u.created_at,
              exists(select 1 from reserved_artifacts r where r.id = u.artifact_id and r.user_id = u.user_id) as reserved,
              exists(select 1 from artifacts a where a.id = u.artifact_id) as has_artifact
            from uploads u where u.id = ? and u.user_id = ?`,
@@ -595,10 +598,16 @@ export async function publishNative(
           artifact_id: string;
           path: string;
           consumed: number;
+          created_at: number;
           reserved: number;
           has_artifact: number;
         }>();
-      if (row?.consumed !== 0 || row.reserved !== 1 || row.has_artifact === 1)
+      if (
+        row?.consumed !== 0 ||
+        row.created_at < uploadCutoff ||
+        row.reserved !== 1 ||
+        row.has_artifact === 1
+      )
         throw badFile(input.entry ?? "uploadId", "invalid_upload");
       const path = input.entry ?? row.path;
       const files = Object.create(null) as Record<string, InlineFile>;
@@ -622,7 +631,6 @@ export async function publishNative(
     (input.edits || asDoc || input.uploadId !== undefined
       ? null
       : planFiles(input));
-  const now = Date.now();
   // Wall ms per step (D1 checks, R2, the batch, the DO calls): hosted
   // publishes stall at low CPU and the step must be visible. Ids and ms only.
   const at: number[] = [now];
@@ -633,7 +641,7 @@ export async function publishNative(
     if (plan || input.uploadId === undefined || asDoc) return;
     const row = await db
       .prepare(
-        "select artifact_id, user_id, path, consumed from uploads where id = ?",
+        "select artifact_id, user_id, path, consumed, created_at from uploads where id = ?",
       )
       .bind(input.uploadId)
       .first<{
@@ -641,12 +649,14 @@ export async function publishNative(
         user_id: string;
         path: string;
         consumed: number;
+        created_at: number;
       }>();
     if (
       !row ||
       row.artifact_id !== id ||
       row.user_id !== user.id ||
-      row.consumed !== 0
+      row.consumed !== 0 ||
+      row.created_at < uploadCutoff
     )
       throw badFile("uploadId", "invalid_upload");
     const files = Object.create(null) as Record<string, InlineFile>;

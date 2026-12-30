@@ -114,7 +114,9 @@ function norm(p: unknown): string {
   const r = normalizePath(p);
   if (!r.ok) throw bad(p, r.error);
   // The content host answers `{prefix}__view` itself; a root file there is unreachable.
-  if (r.path === "__view") throw bad(p, "reserved_name");
+  // Reserved JS prototype keys are also refused after normalization (e.g. ./constructor).
+  if (r.path === "__view" || RESERVED_KEYS.has(r.path))
+    throw bad(p, "reserved_name");
   return r.path;
 }
 
@@ -573,6 +575,7 @@ type UploadRow = {
   content_type: string;
   path: string;
   consumed: number;
+  created_at: number;
   received_at: number | null;
   digest: string | null;
   expected_sha256: string | null;
@@ -688,6 +691,7 @@ export async function materialize(
       .all<UploadRow>();
     for (const row of r.results) rows.set(row.id, row);
   }
+  const cutoff = Date.now() - LIMITS.uploadTtlHours * 3600 * 1000;
   let total = 0;
   for (const f of plan.files) {
     if ("keep" in f.source) {
@@ -704,6 +708,7 @@ export async function materialize(
       row.artifact_id !== artifactId ||
       row.user_id !== userId ||
       row.consumed !== 0 ||
+      row.created_at < cutoff ||
       row.path !== f.path
     )
       throw bad(f.path, "invalid_upload");

@@ -377,16 +377,21 @@ const DEFAULT_ENTRY = {
  */
 function formatRefusal(
   rawInput: z.infer<typeof PublishInputSchema>,
+  resolvedUploadPath?: string,
 ): Response | null {
+  const uploadPath = rawInput.entry ?? resolvedUploadPath;
   const input: z.infer<typeof PublishInputSchema> = {
     ...rawInput,
     files:
       rawInput.files ??
       (rawInput.fileEntries
         ? fileEntriesToFiles(rawInput.fileEntries)
-        : rawInput.uploadId !== undefined && rawInput.entry !== undefined
-          ? { [rawInput.entry]: { uploadId: rawInput.uploadId } }
+        : rawInput.uploadId !== undefined && uploadPath !== undefined
+          ? { [uploadPath]: { uploadId: rawInput.uploadId } }
           : undefined),
+    entry:
+      rawInput.entry ??
+      (rawInput.uploadId !== undefined ? uploadPath : undefined),
     presenterNotes: normalizePresenterNotes(rawInput),
   };
   if (
@@ -765,6 +770,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }
   const files = new Map(Object.entries(f.files));
   const presenterNotes = new Map<string, PresenterNotes>();
+  const uploadRecords = new Map<string, { artifactId: string; path: string }>();
   const shares = f.shares;
   // ?mock=welcome is a fresh instance: nobody invited yet, and no agent token
   // until the connect tick is on (#2478).
@@ -1058,19 +1064,24 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     a: ArtifactSummary,
     rawInput: z.infer<typeof PublishInputSchema>,
   ): Response => {
+    const uploadPath =
+      rawInput.uploadId !== undefined
+        ? (rawInput.entry ??
+          uploadRecords.get(rawInput.uploadId)?.path ??
+          "index.html")
+        : undefined;
     const input: z.infer<typeof PublishInputSchema> = {
       ...rawInput,
       files:
         rawInput.files ??
         (rawInput.fileEntries
           ? fileEntriesToFiles(rawInput.fileEntries)
-          : rawInput.uploadId !== undefined
-            ? {
-                [rawInput.entry ?? "index.html"]: {
-                  uploadId: rawInput.uploadId,
-                },
-              }
+          : rawInput.uploadId !== undefined && uploadPath !== undefined
+            ? { [uploadPath]: { uploadId: rawInput.uploadId } }
             : undefined),
+      entry:
+        rawInput.entry ??
+        (rawInput.uploadId !== undefined ? uploadPath : undefined),
       presenterNotes: normalizePresenterNotes(rawInput),
     };
     const bodies = new Map<string, string>();
@@ -1965,14 +1976,24 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.post("*/api/v1/artifacts", async ({ request }) => {
       const r = await body(request, PublishInputSchema);
       if (r.error) return r.error;
-      const refused = formatRefusal(r.data);
+      const uploadRec =
+        r.data.uploadId !== undefined
+          ? uploadRecords.get(r.data.uploadId)
+          : undefined;
+      const data =
+        r.data.id === undefined &&
+        uploadRec &&
+        reserved.has(uploadRec.artifactId)
+          ? { ...r.data, id: uploadRec.artifactId }
+          : r.data;
+      const refused = formatRefusal(data, uploadRec?.path);
       if (refused) return refused;
       // A page the caller cannot see answers like a missing id (the server's
       // create mode: no oracle for ids, with or without a spaceId or folderId).
-      const existing = r.data.id
-        ? artifacts.find((a) => a.id === r.data.id && !h?.hidden(a.id))
+      const existing = data.id
+        ? artifacts.find((a) => a.id === data.id && !h?.hidden(a.id))
         : undefined;
-      const placed = h?.checkPublish(r.data, existing);
+      const placed = h?.checkPublish(data, existing);
       if (placed instanceof Response) return placed;
       if (h && !existing) {
         const refused = h.refuseCappedCreate();
@@ -1980,19 +2001,19 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }
       const noPublic = h?.refusePublic(
         existing ? existing.space : placed?.space,
-        r.data.visibility,
+        data.visibility,
         existing?.visibility,
       );
       if (noPublic) return noPublic;
       // An id that is neither an artifact nor reserved by R.uploads: 400
       // not_reserved, as on the server (a new version is POST /versions).
-      if (!existing && r.data.id && !reserved.has(r.data.id))
+      if (!existing && data.id && !reserved.has(data.id))
         return err(
           "bad_request",
           "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
           { path: "id", reason: "not_reserved" },
         );
-      if (!existing && r.data.id && r.data.title === undefined)
+      if (!existing && data.id && data.title === undefined)
         return badRequest(
           "title is required when creating an artifact. Add a title and publish again.",
         );
@@ -2006,11 +2027,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         );
       const now = iso();
       const a: ArtifactSummary = {
-        id: r.data.id ?? newId(),
-        title: r.data.title ?? "Untitled",
-        description: r.data.description ?? null,
-        format: r.data.format ?? "html",
-        visibility: r.data.visibility ?? me.instance.defaultVisibility,
+        id: data.id ?? newId(),
+        title: data.title ?? "Untitled",
+        description: data.description ?? null,
+        format: data.format ?? "html",
+        visibility: data.visibility ?? me.instance.defaultVisibility,
         owner: userRef(me.user),
         currentVersion: 0,
         createdAt: now,
@@ -2024,22 +2045,22 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           db: false,
           viewer: false,
           storage: false,
-          ...r.data.capabilities,
+          ...data.capabilities,
         },
-        allowAnonymousWrites: r.data.allowAnonymousWrites ?? false,
+        allowAnonymousWrites: data.allowAnonymousWrites ?? false,
         dataWriters:
           resolveDataWriters(
-            r.data,
-            r.data.visibility ?? me.instance.defaultVisibility,
+            data,
+            data.visibility ?? me.instance.defaultVisibility,
           ) ?? "viewers",
       };
       artifacts.unshift(a);
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
       if (placed?.folderId) folders.file(a.id, placed.folderId);
-      else if (!h && r.data.folderId) folders.file(a.id, r.data.folderId);
+      else if (!h && data.folderId) folders.file(a.id, data.folderId);
       versions[a.id] = [];
-      return publishTo(a, r.data);
+      return publishTo(a, data);
     }),
     http.get(
       A,
@@ -2341,7 +2362,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       withArt(async (a, { request }) => {
         const r = await body(request, PublishInputSchema, { id: a.id });
         if (r.error) return r.error;
-        const badFormat = formatRefusal(r.data);
+        const uploadRec =
+          r.data.uploadId !== undefined
+            ? uploadRecords.get(r.data.uploadId)
+            : undefined;
+        const badFormat = formatRefusal(r.data, uploadRec?.path);
         if (badFormat) return badFormat;
         const placed = h?.checkPublish(r.data, a);
         if (placed instanceof Response) return placed;
@@ -2591,6 +2616,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.error) return r.error;
       const uploadId = newId();
       const artifactId = r.data.artifactId ?? newId();
+      uploadRecords.set(uploadId, { artifactId, path: r.data.path });
       // A new artifact's id is reserved for a later create, as on the server.
       if (!artifacts.some((a) => a.id === artifactId)) reserved.add(artifactId);
       return HttpResponse.json(
