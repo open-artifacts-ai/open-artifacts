@@ -458,19 +458,31 @@ if ! command -v hdiutil >/dev/null 2>&1; then
   exit 0
 fi
 
-DMG_STAGE="${TMP_WORK}/dmg-stage"
-rm -rf "${DMG_STAGE}" "${DMG_PATH}" "${DMG_PATH}.sha256"
-mkdir -p "${DMG_STAGE}"
+BRANDED_DMG_SCRIPT="${REPO_ROOT}/apps/desktop/scripts/macos-dmg.mjs"
+rm -rf "${DMG_PATH}" "${DMG_PATH}.sha256"
 
-ditto "${APP_BUNDLE}" "${DMG_STAGE}/${APP_NAME}.app"
-ln -s /Applications "${DMG_STAGE}/Applications"
+if command -v node >/dev/null 2>&1 && [[ -f "${BRANDED_DMG_SCRIPT}" && -f "${RESOURCES_DIR}/AppIcon.icns" ]]; then
+  node "${BRANDED_DMG_SCRIPT}" \
+    --app "${APP_BUNDLE}" \
+    --out "${DMG_PATH}" \
+    --icon "${RESOURCES_DIR}/AppIcon.icns" \
+    --work-dir "${TMP_WORK}" \
+    --volname "${APP_NAME}"
+else
+  DMG_STAGE="${TMP_WORK}/dmg-stage"
+  rm -rf "${DMG_STAGE}"
+  mkdir -p "${DMG_STAGE}"
 
-hdiutil create \
-  -volname "${APP_NAME}" \
-  -srcfolder "${DMG_STAGE}" \
-  -ov \
-  -format UDZO \
-  "${DMG_PATH}"
+  ditto "${APP_BUNDLE}" "${DMG_STAGE}/${APP_NAME}.app"
+  ln -s /Applications "${DMG_STAGE}/Applications"
+
+  hdiutil create \
+    -volname "${APP_NAME}" \
+    -srcfolder "${DMG_STAGE}" \
+    -ov \
+    -format UDZO \
+    "${DMG_PATH}"
+fi
 
 if [[ "${IS_SIGNED}" == "true" ]]; then
   codesign --force --timestamp --sign "${SIGN_IDENTITY}" "${DMG_PATH}"
