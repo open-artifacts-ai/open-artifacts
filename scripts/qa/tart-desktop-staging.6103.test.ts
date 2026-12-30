@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -682,15 +683,38 @@ extract_next_link_url "${hdrFile}"`,
   });
 
   describe("init-golden CLT diagnostics (verify-golden-clean.sh & provision-golden-apps.sh)", () => {
-    it("verify-golden-clean.sh passes on clean VM, and fails with accurate diagnostics on full CLT, empty stub, populated non-git dir, and xcode_select_link", () => {
+    // Shipped scripts MUST keep canonical CLT paths fixed (no env-var bypasses);
+    // tests substitute fixture paths only in disposable copies of the rendered scripts.
+    function writeTestCopyWithCltPaths(
+      srcScript: string,
+      destScript: string,
+      cltDir: string,
+      xcodeSelectLink: string,
+    ): void {
+      const src = readFileSync(srcScript, "utf8");
+      const cltNeedle =
+        'readonly CLT_DIR="/Library/Developer/CommandLineTools"';
+      const linkNeedle =
+        'readonly XCODE_SELECT_LINK="/var/db/xcode_select_link"';
+      expect(src).toContain(cltNeedle);
+      expect(src).toContain(linkNeedle);
+      expect(src).not.toContain("OA_QA_CLT_DIR");
+      expect(src).not.toContain("OA_QA_XCODE_SELECT_LINK");
+      const patched = src
+        .replace(cltNeedle, `readonly CLT_DIR="${cltDir}"`)
+        .replace(linkNeedle, `readonly XCODE_SELECT_LINK="${xcodeSelectLink}"`);
+      writeFileSync(destScript, patched);
+      chmodSync(destScript, 0o755);
+    }
+
+    it("verify-golden-clean.sh keeps canonical CLT paths mandatory, passes on clean VM, and fails without writing marker on full CLT, empty stub, populated non-git dir, and dangling xcode_select_link", () => {
       const work = makeTmp("oa-qa-6103-verify-clt-");
       const outDir = join(work, "golden-scripts");
       expect(
         runBash(TART_SCRIPT, ["render-scripts", "golden", "--out-dir", outDir])
           .status,
       ).toBe(0);
-      const verifyScript = join(outDir, "verify-golden-clean.sh");
-      const markerFile = join(outDir, "golden-verified.ok");
+      const renderedVerifyScript = join(outDir, "verify-golden-clean.sh");
       const fakeHome = join(work, "clean-home");
       mkdirSync(fakeHome);
 
@@ -710,33 +734,57 @@ extract_next_link_url "${hdrFile}"`,
       );
       chmodSync(join(binActive, "xcode-select"), 0o755);
 
-      // 1. Clean VM (no CLT dir, no link, xcode-select -p fails) -> PASS + marker written.
-      const cleanRes = runBash(verifyScript, [], {
-        ...process.env,
-        HOME: fakeHome,
-        PATH: `${binAbsent}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: join(work, "clt-absent"),
-        OA_QA_XCODE_SELECT_LINK: join(work, "link-absent"),
-      });
-      expect(cleanRes.status, cleanRes.stderr).toBe(0);
-      expect(existsSync(markerFile)).toBe(true);
-      expect(readFileSync(markerFile, "utf8")).toMatch(/^PASSED /);
+      function runVerifyCase(
+        caseName: string,
+        cltDir: string,
+        linkPath: string,
+        xsBinDir: string,
+      ) {
+        const caseDir = join(work, `case-${caseName}`);
+        mkdirSync(caseDir, { recursive: true });
+        const scriptCopy = join(caseDir, "verify-golden-clean.sh");
+        writeTestCopyWithCltPaths(
+          renderedVerifyScript,
+          scriptCopy,
+          cltDir,
+          linkPath,
+        );
+        const res = runBash(scriptCopy, [], {
+          ...process.env,
+          HOME: fakeHome,
+          PATH: `${xsBinDir}:${process.env.PATH ?? ""}`,
+        });
+        return {
+          ...res,
+          markerFile: join(caseDir, "golden-verified.ok"),
+        };
+      }
 
-      // 2. Full CLT (like Cirrus macos-sequoia-vanilla) -> FAIL + full-clt diagnostic + strip command.
+      // 1. Clean VM (no CLT dir, no link, xcode-select -p fails) -> PASS + marker written.
+      const cleanRes = runVerifyCase(
+        "clean",
+        join(work, "clt-absent"),
+        join(work, "link-absent"),
+        binAbsent,
+      );
+      expect(cleanRes.status, cleanRes.stderr).toBe(0);
+      expect(existsSync(cleanRes.markerFile)).toBe(true);
+      expect(readFileSync(cleanRes.markerFile, "utf8")).toMatch(/^PASSED /);
+
+      // 2. Full CLT (like Cirrus macos-sequoia-vanilla) -> FAIL + full-clt diagnostic + strip command, no marker.
       const fullCltDir = join(work, "clt-full");
       mkdirSync(join(fullCltDir, "usr/bin"), { recursive: true });
       writeFileSync(join(fullCltDir, "usr/bin/git"), "#!/bin/sh\n");
       chmodSync(join(fullCltDir, "usr/bin/git"), 0o755);
 
-      const fullRes = runBash(verifyScript, [], {
-        ...process.env,
-        HOME: fakeHome,
-        PATH: `${binActive}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: fullCltDir,
-        OA_QA_XCODE_SELECT_LINK: join(work, "link-absent"),
-      });
+      const fullRes = runVerifyCase(
+        "full-clt",
+        fullCltDir,
+        join(work, "link-absent"),
+        binActive,
+      );
       expect(fullRes.status).not.toBe(0);
-      expect(existsSync(markerFile)).toBe(false);
+      expect(existsSync(fullRes.markerFile)).toBe(false);
       expect(fullRes.stderr).toContain("xcode-select -p succeeded");
       expect(fullRes.stderr).toContain("full-clt (clt git binary present)");
       expect(fullRes.stderr).toContain("macos-sequoia-vanilla");
@@ -744,52 +792,65 @@ extract_next_link_url "${hdrFile}"`,
         "sudo rm -rf /Library/Developer/CommandLineTools /var/db/xcode_select_link && sudo xcode-select --reset",
       );
 
-      // 3. Empty stub /Library/Developer/CommandLineTools -> STILL FAILS (never weakens #6057 guarantee!).
+      // 3. Empty stub CLT dir with failing xcode-select -p -> STILL FAILS, no marker.
       const emptyCltDir = join(work, "clt-empty");
       mkdirSync(emptyCltDir);
-      const emptyRes = runBash(verifyScript, [], {
-        ...process.env,
-        HOME: fakeHome,
-        PATH: `${binAbsent}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: emptyCltDir,
-        OA_QA_XCODE_SELECT_LINK: join(work, "link-absent"),
-      });
+      const emptyRes = runVerifyCase(
+        "empty-stub",
+        emptyCltDir,
+        join(work, "link-absent"),
+        binAbsent,
+      );
       expect(emptyRes.status).not.toBe(0);
-      expect(existsSync(markerFile)).toBe(false);
+      expect(existsSync(emptyRes.markerFile)).toBe(false);
       expect(emptyRes.stderr).toContain(
         "empty-stub (0 entries, no clt git binary)",
       );
 
-      // 4. Populated directory without git -> STILL FAILS and reports entry count.
+      // 4. Populated directory without git -> STILL FAILS and reports entry count, no marker.
       const populatedCltDir = join(work, "clt-populated");
       mkdirSync(join(populatedCltDir, "SDKs"), { recursive: true });
-      const popRes = runBash(verifyScript, [], {
-        ...process.env,
-        HOME: fakeHome,
-        PATH: `${binAbsent}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: populatedCltDir,
-        OA_QA_XCODE_SELECT_LINK: join(work, "link-absent"),
-      });
+      const popRes = runVerifyCase(
+        "populated",
+        populatedCltDir,
+        join(work, "link-absent"),
+        binAbsent,
+      );
       expect(popRes.status).not.toBe(0);
+      expect(existsSync(popRes.markerFile)).toBe(false);
       expect(popRes.stderr).toContain(
         "populated (1 entries, no clt git binary)",
       );
 
-      // 5. xcode_select_link present -> FAILS.
-      const linkPath = join(work, "xcode_select_link");
-      writeFileSync(linkPath, "stub");
-      const linkRes = runBash(verifyScript, [], {
-        ...process.env,
-        HOME: fakeHome,
-        PATH: `${binAbsent}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: join(work, "clt-absent"),
-        OA_QA_XCODE_SELECT_LINK: linkPath,
-      });
+      // 5. Dangling xcode_select_link symlink with failing xcode-select -p -> STILL FAILS, no marker.
+      const danglingLinkPath = join(work, "dangling_xcode_select_link");
+      symlinkSync(join(work, "nonexistent-dev-dir"), danglingLinkPath);
+      const linkRes = runVerifyCase(
+        "dangling-link",
+        join(work, "clt-absent"),
+        danglingLinkPath,
+        binAbsent,
+      );
       expect(linkRes.status).not.toBe(0);
-      expect(linkRes.stderr).toContain(`${linkPath} exists`);
+      expect(existsSync(linkRes.markerFile)).toBe(false);
+      expect(linkRes.stderr).toContain(`${danglingLinkPath} exists`);
+
+      // 6. Both empty CLT dir AND dangling selector link with failing xcode-select -p -> FAILS both, no marker.
+      const bothRes = runVerifyCase(
+        "empty-and-dangling",
+        emptyCltDir,
+        danglingLinkPath,
+        binAbsent,
+      );
+      expect(bothRes.status).not.toBe(0);
+      expect(existsSync(bothRes.markerFile)).toBe(false);
+      expect(bothRes.stderr).toContain(
+        "empty-stub (0 entries, no clt git binary)",
+      );
+      expect(bothRes.stderr).toContain(`${danglingLinkPath} exists`);
     });
 
-    it("provision-golden-apps.sh logs baseline + per-step CLT status, distinguishes base-image CLT from step-introduced CLT, and honors --strict on offending step", () => {
+    it("provision-golden-apps.sh logs baseline + per-step CLT status, distinguishes base-image CLT from step-introduced CLT, and captures CLT changes on failed --strict installs", () => {
       const work = makeTmp("oa-qa-6103-provision-clt-");
 
       // Render non-strict and strict scripts for 3 apps (antigravity, claude-code, codex).
@@ -817,10 +878,18 @@ extract_next_link_url "${hdrFile}"`,
         ]).status,
       ).toBe(0);
 
-      const provisionNormal = join(outNormal, "provision-golden-apps.sh");
-      const provisionStrict = join(outStrict, "provision-golden-apps.sh");
+      const renderedNormal = join(outNormal, "provision-golden-apps.sh");
+      const renderedStrict = join(outStrict, "provision-golden-apps.sh");
+      expect(existsSync(renderedStrict)).toBe(true);
 
-      function setupMockHome(name: string, triggerCltOnPkg?: string) {
+      function setupMockHome(
+        name: string,
+        opts?: {
+          triggerCltOnPkg?: string;
+          createEmptyStubOnly?: boolean;
+          npmExitCode?: number;
+        },
+      ) {
         const fakeHome = join(work, `home-${name}`);
         const nodeBinDir = join(fakeHome, ".local/node/bin");
         const stubBin = join(work, `bin-${name}`);
@@ -829,6 +898,10 @@ extract_next_link_url "${hdrFile}"`,
         const linkPath = join(work, `link-${name}`);
         mkdirSync(nodeBinDir, { recursive: true });
         mkdirSync(stubBin, { recursive: true });
+
+        const triggerPkg = opts?.triggerCltOnPkg ?? "";
+        const emptyOnly = opts?.createEmptyStubOnly ? "1" : "0";
+        const exitCode = opts?.npmExitCode ?? 0;
 
         // Pre-seed standalone node/npm so install_npm_cli runs our stub npm without network access.
         writeFileSync(
@@ -839,12 +912,16 @@ extract_next_link_url "${hdrFile}"`,
           join(nodeBinDir, "npm"),
           `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "${npmLog}"
-if [[ -n "${triggerCltOnPkg ?? ""}" && "$*" == *"${triggerCltOnPkg ?? ""}"* ]]; then
-  mkdir -p "${cltDir}/usr/bin"
-  printf '#!/bin/sh\\n' > "${cltDir}/usr/bin/git"
-  chmod +x "${cltDir}/usr/bin/git"
+if [[ -n "${triggerPkg}" && "$*" == *"${triggerPkg}"* ]]; then
+  if [[ "${emptyOnly}" == "1" ]]; then
+    mkdir -p "${cltDir}"
+  else
+    mkdir -p "${cltDir}/usr/bin"
+    printf '#!/bin/sh\\n' > "${cltDir}/usr/bin/git"
+    chmod +x "${cltDir}/usr/bin/git"
+  fi
 fi
-exit 0
+exit ${exitCode}
 `,
         );
         chmodSync(join(nodeBinDir, "node"), 0o755);
@@ -869,15 +946,28 @@ exit 2
         return { fakeHome, stubBin, npmLog, cltDir, linkPath };
       }
 
+      function runProvisionCase(
+        srcScript: string,
+        name: string,
+        mock: ReturnType<typeof setupMockHome>,
+      ) {
+        const scriptCopy = join(work, `provision-${name}.sh`);
+        writeTestCopyWithCltPaths(
+          srcScript,
+          scriptCopy,
+          mock.cltDir,
+          mock.linkPath,
+        );
+        return runBash(scriptCopy, [], {
+          ...process.env,
+          HOME: mock.fakeHome,
+          PATH: `${mock.stubBin}:${process.env.PATH ?? ""}`,
+        });
+      }
+
       // Case 1: Clean baseline and no step introduces CLT -> logs per-step ABSENT and PASSES.
       const c1 = setupMockHome("clean");
-      const r1 = runBash(provisionNormal, [], {
-        ...process.env,
-        HOME: c1.fakeHome,
-        PATH: `${c1.stubBin}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: c1.cltDir,
-        OA_QA_XCODE_SELECT_LINK: c1.linkPath,
-      });
+      const r1 = runProvisionCase(renderedNormal, "clean", c1);
       expect(r1.status, `${r1.stdout}\n${r1.stderr}`).toBe(0);
       expect(r1.stdout).toContain("CLT check [baseline]: ABSENT");
       expect(r1.stdout).toContain("CLT check [after antigravity]: ABSENT");
@@ -891,13 +981,7 @@ exit 2
       mkdirSync(join(c2.cltDir, "usr/bin"), { recursive: true });
       writeFileSync(join(c2.cltDir, "usr/bin/git"), "#!/bin/sh\n");
       chmodSync(join(c2.cltDir, "usr/bin/git"), 0o755);
-      const r2 = runBash(provisionNormal, [], {
-        ...process.env,
-        HOME: c2.fakeHome,
-        PATH: `${c2.stubBin}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: c2.cltDir,
-        OA_QA_XCODE_SELECT_LINK: c2.linkPath,
-      });
+      const r2 = runProvisionCase(renderedNormal, "base-clt", c2);
       expect(r2.status).not.toBe(0);
       expect(r2.stdout).toContain("CLT check [baseline]: PRESENT(");
       expect(r2.stdout).toContain("CLT check [after claude-code]: unchanged");
@@ -910,14 +994,10 @@ exit 2
       );
 
       // Case 3: Clean baseline, then claude-code introduces CLT -> pinpoints 'claude-code' as offending step!
-      const c3 = setupMockHome("step-introduces", "@anthropic-ai/claude-code");
-      const r3 = runBash(provisionNormal, [], {
-        ...process.env,
-        HOME: c3.fakeHome,
-        PATH: `${c3.stubBin}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: c3.cltDir,
-        OA_QA_XCODE_SELECT_LINK: c3.linkPath,
+      const c3 = setupMockHome("step-introduces", {
+        triggerCltOnPkg: "@anthropic-ai/claude-code",
       });
+      const r3 = runProvisionCase(renderedNormal, "step-introduces", c3);
       expect(r3.status).not.toBe(0);
       expect(r3.stdout).toContain("CLT check [baseline]: ABSENT");
       expect(r3.stdout).toContain("CLT check [after antigravity]: ABSENT");
@@ -944,17 +1024,14 @@ exit 2
           outStrictNpm,
         ]).status,
       ).toBe(0);
-      const c4 = setupMockHome(
-        "strict-introduces",
-        "@anthropic-ai/claude-code",
-      );
-      const r4 = runBash(join(outStrictNpm, "provision-golden-apps.sh"), [], {
-        ...process.env,
-        HOME: c4.fakeHome,
-        PATH: `${c4.stubBin}:${process.env.PATH ?? ""}`,
-        OA_QA_CLT_DIR: c4.cltDir,
-        OA_QA_XCODE_SELECT_LINK: c4.linkPath,
+      const c4 = setupMockHome("strict-introduces", {
+        triggerCltOnPkg: "@anthropic-ai/claude-code",
       });
+      const r4 = runProvisionCase(
+        join(outStrictNpm, "provision-golden-apps.sh"),
+        "strict-introduces",
+        c4,
+      );
       expect(r4.status).not.toBe(0);
       expect(r4.stderr).toContain(
         "ERROR: Step 'claude-code' introduced Xcode Command Line Tools!",
@@ -962,7 +1039,38 @@ exit 2
       const npmCalls4 = readFileSync(c4.npmLog, "utf8");
       expect(npmCalls4).toContain("@anthropic-ai/claude-code");
       expect(npmCalls4).not.toContain("@openai/codex");
-      expect(existsSync(provisionStrict)).toBe(true);
+
+      // Case 5: Strict mode failed install (--strict --apps codex where mock npm creates a CLT stub
+      // and exits 1) MUST attribute 'codex' in the CLT log BEFORE exiting non-zero!
+      const outStrictCodex = join(work, "scripts-strict-codex");
+      expect(
+        runBash(TART_SCRIPT, [
+          "render-scripts",
+          "golden",
+          "--apps",
+          "codex",
+          "--strict",
+          "--out-dir",
+          outStrictCodex,
+        ]).status,
+      ).toBe(0);
+      const c5 = setupMockHome("strict-codex-fail-clt", {
+        triggerCltOnPkg: "@openai/codex",
+        createEmptyStubOnly: true,
+        npmExitCode: 1,
+      });
+      const r5 = runProvisionCase(
+        join(outStrictCodex, "provision-golden-apps.sh"),
+        "strict-codex-fail-clt",
+        c5,
+      );
+      expect(r5.status).not.toBe(0);
+      expect(r5.stdout).toContain("CLT check [baseline]: ABSENT");
+      expect(r5.stderr).toContain("[MANUAL FALLBACK] codex:");
+      expect(r5.stderr).toContain(
+        "ERROR: Step 'codex' introduced Xcode Command Line Tools!",
+      );
+      expect(r5.stderr).toContain("empty-stub(0)");
     });
   });
 });

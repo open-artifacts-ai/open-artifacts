@@ -706,8 +706,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MARKER_FILE="${SCRIPT_DIR}/golden-verified.ok"
 rm -f "$MARKER_FILE"
 
-CLT_DIR="${OA_QA_CLT_DIR:-/Library/Developer/CommandLineTools}"
-XCODE_SELECT_LINK="${OA_QA_XCODE_SELECT_LINK:-/var/db/xcode_select_link}"
+readonly CLT_DIR="/Library/Developer/CommandLineTools"
+readonly XCODE_SELECT_LINK="/var/db/xcode_select_link"
 
 FAILURES=0
 CLT_FAILURES=0
@@ -907,8 +907,8 @@ mkdir -p "$LOCAL_BIN" "${HOME}/Applications"
 
 INSTALLED=()
 FALLBACKS=()
-CLT_DIR="${OA_QA_CLT_DIR:-/Library/Developer/CommandLineTools}"
-XCODE_SELECT_LINK="${OA_QA_XCODE_SELECT_LINK:-/var/db/xcode_select_link}"
+readonly CLT_DIR="/Library/Developer/CommandLineTools"
+readonly XCODE_SELECT_LINK="/var/db/xcode_select_link"
 CLT_BASELINE_STATE=""
 CLT_LAST_STATE=""
 CLT_INTRODUCED_BY=""
@@ -1027,6 +1027,7 @@ record_fallback() {
   FALLBACKS+=("${app}: ${page} (${reason})")
   printf '[MANUAL FALLBACK] %s: %s\n  Download manually from: %s\n' "$app" "$reason" "$page" >&2
   if [[ "$STRICT_MODE" -eq 1 ]]; then
+    check_clt_after_step "$app"
     exit 1
   fi
 }
