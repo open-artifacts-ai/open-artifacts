@@ -556,16 +556,49 @@ function applyOptimisticPatch(
   };
 }
 
+function avatarsEqual(
+  a: AssistantAvatar | undefined,
+  b: AssistantAvatar,
+): boolean {
+  const left: AssistantAvatar = a ?? { kind: "default" };
+  if (left.kind !== b.kind) return false;
+  if (left.kind === "default") return true;
+  if (left.kind === "animal" && b.kind === "animal") {
+    return left.animal === b.animal && left.color === b.color;
+  }
+  if (left.kind === "upload" && b.kind === "upload") {
+    return left.url === b.url && left.version === b.version;
+  }
+  return false;
+}
+
+function patchHostedRosterAvatarOnly(
+  agent: ArtifactAgent,
+  avatar: AssistantAvatar,
+): ArtifactAgent {
+  if (agent.key !== HOSTED_AI_AGENT_KEY && agent.hosted !== true) return agent;
+  const { avatar: _a, animal: _an, ...rest } = agent;
+  return {
+    ...rest,
+    ...(avatar.kind !== "default" ? { avatar } : {}),
+    ...(avatar.kind === "animal"
+      ? { animal: { id: avatar.animal, color: avatar.color } }
+      : {}),
+  };
+}
+
 function rollbackHostedRosterCaches(
   qc: QueryClient,
-  fallbackIdentity: AssistantIdentity,
+  rollbackEntry: (agent: ArtifactAgent) => ArtifactAgent,
 ) {
   qc.setQueriesData<unknown>(
     { queryKey: ["comment-agents"] },
     (cur: unknown) =>
       Array.isArray(cur)
         ? (cur as ArtifactAgent[]).map((a) =>
-            patchHostedRosterAgent(a, fallbackIdentity),
+            a.key === HOSTED_AI_AGENT_KEY || a.hosted === true
+              ? rollbackEntry(a)
+              : a,
           )
         : cur,
   );
@@ -591,8 +624,9 @@ export function useUpdateAssistantIdentity(userId?: string) {
         userId,
       ]);
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
-      syncIdentityCaches(qc, userId, applyOptimisticPatch(base, patch));
-      return { prev, prevLib, base };
+      const optimistic = applyOptimisticPatch(base, patch);
+      syncIdentityCaches(qc, userId, optimistic);
+      return { prev, prevLib, base, optimistic };
     },
     onError: (_err, _patch, ctx) => {
       if (ctx?.prev !== undefined) {
@@ -609,7 +643,16 @@ export function useUpdateAssistantIdentity(userId?: string) {
           ctx.prevLib,
         );
       }
-      rollbackHostedRosterCaches(qc, ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY);
+      const base = ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY;
+      const optimistic = ctx?.optimistic;
+      const optimisticName = optimistic?.handle ?? HOSTED_AI_AGENT_NAME;
+      rollbackHostedRosterCaches(qc, (a) =>
+        optimistic &&
+        a.name === optimisticName &&
+        avatarsEqual(a.avatar, optimistic.avatar)
+          ? patchHostedRosterAgent(a, base)
+          : a,
+      );
     },
     onSuccess: (next) => {
       syncIdentityCaches(qc, userId, next);
@@ -722,11 +765,15 @@ export function useUploadAssistantAvatar(userId?: string) {
         void qc.invalidateQueries({ queryKey: libKey });
       }
 
-      const rosterFallback =
-        qc.getQueryData<AssistantIdentity>(idKey) ??
-        ctx?.base ??
-        DEFAULT_ASSISTANT_IDENTITY;
-      rollbackHostedRosterCaches(qc, rosterFallback);
+      const fallbackAvatar =
+        ctx?.base.avatar ?? DEFAULT_ASSISTANT_IDENTITY.avatar;
+      rollbackHostedRosterCaches(qc, (a) =>
+        ctx?.previewUrl &&
+        a.avatar?.kind === "upload" &&
+        a.avatar.url === ctx.previewUrl
+          ? patchHostedRosterAvatarOnly(a, fallbackAvatar)
+          : a,
+      );
     },
     onSuccess: (next, _input, ctx) => {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
@@ -810,11 +857,13 @@ export function useDeleteAssistantAvatar(userId?: string) {
         void qc.invalidateQueries({ queryKey: libKey });
       }
 
-      const rosterFallback =
-        qc.getQueryData<AssistantIdentity>(idKey) ??
-        ctx?.base ??
-        DEFAULT_ASSISTANT_IDENTITY;
-      rollbackHostedRosterCaches(qc, rosterFallback);
+      const base = ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY;
+      const optimisticName = base.handle ?? HOSTED_AI_AGENT_NAME;
+      rollbackHostedRosterCaches(qc, (a) =>
+        a.name === optimisticName && (!a.avatar || a.avatar.kind === "default")
+          ? patchHostedRosterAvatarOnly(a, base.avatar)
+          : a,
+      );
     },
     onSuccess: (next) => {
       syncIdentityCaches(qc, userId, next);

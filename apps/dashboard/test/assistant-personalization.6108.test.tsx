@@ -2548,13 +2548,25 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
         expect(putStarted).toBe(true);
       });
 
-      // 2. While PUT /avatar is still in flight, remote tab renames Monito -> Koda and this tab refetches
+      // 2. While PUT /avatar is still in flight, remote tab renames Monito -> Koda and this tab + roster refetch
       saved = {
         ...saved,
         handle: "Koda",
         displayHandle: "@Koda",
         updatedAt: "2026-12-30T16:01:00.000Z",
       };
+      lastClient.setQueryData<ArtifactAgent[]>(
+        ["comment-agents", "art_mid_put"],
+        [
+          {
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Koda",
+            online: true,
+            state: "online",
+            hosted: true,
+          },
+        ],
+      );
       await lastClient.invalidateQueries({
         queryKey: assistantIdentityQk.identity(me.user.id),
       });
@@ -2736,5 +2748,168 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
         .getQueryData<ArtifactAgent[]>(["comment-agents", "art_del_503"])
         ?.find((a) => a.key === HOSTED_AI_AGENT_KEY)?.avatar,
     ).toEqual(uploadedAvatar);
+  });
+
+  it("#6138: mid-DELETE comment-agents refetch (Koda + v8) is preserved on DELETE 503 while un-refetched caches still roll back", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    const v7Avatar: AssistantIdentity["avatar"] = {
+      kind: "upload",
+      url: `/api/v1/assistant/avatars/${me.user.id}?v=7`,
+      version: 7,
+    };
+    const v8Avatar: AssistantIdentity["avatar"] = {
+      kind: "upload",
+      url: `/api/v1/assistant/avatars/${me.user.id}?v=8`,
+      version: 8,
+    };
+    const jarvisV7: AssistantIdentity = {
+      ...JARVIS_IDENTITY,
+      avatar: v7Avatar,
+      updatedAt: "2026-12-30T18:00:00.000Z",
+    };
+
+    let refetchOffline = false;
+    let deleteStarted = false;
+    let resolveDelete!: (res: Response) => void;
+    const deletePromise = new Promise<Response>((resolve) => {
+      resolveDelete = resolve;
+    });
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        if (refetchOffline) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "storage_unavailable",
+                message: "Offline during refetch",
+              },
+            },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json(jarvisV7);
+      }),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "storage_unavailable",
+              message: "Offline during refetch",
+            },
+          },
+          { status: 503 },
+        ),
+      ),
+      http.delete(`*${R.assistantIdentityAvatar}`, () => {
+        deleteStarted = true;
+        return deletePromise;
+      }),
+    );
+
+    const libKey = [...libraryAssistantQk, "availability", me.user.id];
+    lastClient.setQueryData(libKey, {
+      available: true,
+      docs: true,
+      slides: true,
+      assistant: jarvisV7,
+    });
+    const baseRoster: ArtifactAgent[] = [
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Jarvis",
+        online: true,
+        state: "online",
+        hosted: true,
+        avatar: v7Avatar,
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+      },
+    ];
+    lastClient.setQueryData<ArtifactAgent[]>(
+      ["comment-agents", "art_refetched"],
+      baseRoster,
+    );
+    lastClient.setQueryData<ArtifactAgent[]>(
+      ["comment-agents", "art_stale"],
+      baseRoster,
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    // Cut off GET refetches and start DELETE /avatar (held in flight)
+    refetchOffline = true;
+    fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+    await waitFor(() => {
+      expect(deleteStarted).toBe(true);
+    });
+
+    // Intervening roster refetch updates art_refetched to Koda + v8 while art_stale remains at optimistic default
+    lastClient.setQueryData<ArtifactAgent[]>(
+      ["comment-agents", "art_refetched"],
+      [
+        {
+          key: HOSTED_AI_AGENT_KEY,
+          name: "Koda",
+          online: true,
+          state: "online",
+          hosted: true,
+          avatar: v8Avatar,
+          fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        },
+      ],
+    );
+
+    // Held DELETE /avatar fails with 503 while GETs remain offline
+    resolveDelete(
+      HttpResponse.json(
+        {
+          error: {
+            code: "storage_unavailable",
+            message: "Storage temporarily unavailable",
+          },
+        },
+        { status: 503 },
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Storage temporarily unavailable")).toBeVisible();
+    });
+
+    // Refetched roster retains Koda + v8 (never clobbered back to Jarvis + v7)
+    expect(
+      lastClient
+        .getQueryData<ArtifactAgent[]>(["comment-agents", "art_refetched"])
+        ?.find((a) => a.key === HOSTED_AI_AGENT_KEY),
+    ).toMatchObject({
+      name: "Koda",
+      avatar: v8Avatar,
+    });
+
+    // Un-refetched roster, identity, and Library caches all roll back cleanly to Jarvis + v7
+    expect(
+      lastClient
+        .getQueryData<ArtifactAgent[]>(["comment-agents", "art_stale"])
+        ?.find((a) => a.key === HOSTED_AI_AGENT_KEY),
+    ).toMatchObject({
+      name: "Jarvis",
+      avatar: v7Avatar,
+    });
+    expect(
+      lastClient.getQueryData<AssistantIdentity>(
+        assistantIdentityQk.identity(me.user.id),
+      )?.avatar,
+    ).toEqual(v7Avatar);
+    expect(
+      lastClient.getQueryData<{ assistant?: AssistantIdentity }>(libKey)
+        ?.assistant?.avatar,
+    ).toEqual(v7Avatar);
   });
 });
