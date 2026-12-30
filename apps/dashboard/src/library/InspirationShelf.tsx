@@ -1,7 +1,7 @@
 import { PublishResultSchema, R } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 
@@ -24,14 +24,48 @@ import { PreviewModal, useExamplePreview } from "./PreviewModal";
 import { PromptCard, type PromptClipboard } from "./PromptCard";
 import { useExamples } from "./useExamples";
 
-function readQuest(): QuestState {
+/**
+ * Reconcile persisted FirstRunQuest progress when rendering an empty Library:
+ * stale completion bits (for example from a deleted artifact or another session
+ * in the same browser) must not hide the quest or mark steps done, while an
+ * explicit user dismissal is preserved.
+ */
+function reconcileEmptyLibraryQuest(raw: string | null): {
+  quest: QuestState;
+  changed: boolean;
+} {
+  if (!raw) return { quest: { ...INITIAL_QUEST_STATE }, changed: false };
   try {
-    const raw = localStorage.getItem(QUEST_STORAGE_KEY);
-    if (raw) return { ...INITIAL_QUEST_STATE, ...JSON.parse(raw) };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { quest: { ...INITIAL_QUEST_STATE }, changed: true };
+    }
+    const stored = parsed as Partial<Record<keyof QuestState, unknown>>;
+    const dismissed = stored.dismissed === true;
+    const quest: QuestState = {
+      connect: false,
+      create: false,
+      share: false,
+      dismissed,
+    };
+    const changed =
+      stored.connect !== false ||
+      stored.create !== false ||
+      stored.share !== false ||
+      stored.dismissed !== dismissed;
+    return { quest, changed };
+  } catch {
+    return { quest: { ...INITIAL_QUEST_STATE }, changed: true };
+  }
+}
+
+function readQuest(): { quest: QuestState; changed: boolean } {
+  try {
+    return reconcileEmptyLibraryQuest(localStorage.getItem(QUEST_STORAGE_KEY));
   } catch {
     /* ignore */
   }
-  return { ...INITIAL_QUEST_STATE };
+  return { quest: { ...INITIAL_QUEST_STATE }, changed: false };
 }
 
 function writeQuest(s: QuestState) {
@@ -52,7 +86,8 @@ export function InspirationShelf({
   onUploadFiles?: () => void;
 }) {
   const [role, setRole] = useState<RoleId>("all");
-  const [quest, setQuestRaw] = useState(readQuest);
+  const [{ quest, changed: questNeedsSync }, setQuestState] =
+    useState(readQuest);
   const [previewEx, setPreviewEx] = useExamplePreview();
   const track = useOnboardingEvents();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
@@ -61,8 +96,14 @@ export function InspirationShelf({
   const navigate = useNavigate();
   const qc = useQueryClient();
 
+  useEffect(() => {
+    if (questNeedsSync) {
+      writeQuest(quest);
+    }
+  }, [questNeedsSync, quest]);
+
   const setQuest = useCallback((next: QuestState) => {
-    setQuestRaw(next);
+    setQuestState({ quest: next, changed: false });
     writeQuest(next);
   }, []);
 

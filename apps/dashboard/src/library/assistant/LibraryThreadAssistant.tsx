@@ -551,6 +551,7 @@ function LibraryThreadAssistantInner({
   const allEntriesRef = useRef<LibraryThreadEntry[]>([]);
   const hadRetainedRef = useRef(false);
   const stalledRowRef = useRef<HTMLDivElement | null>(null);
+  const starterFilledRef = useRef<string | null>(null);
   const composerRef = useRef({
     q: "",
     replyScopeCount: 0,
@@ -633,6 +634,7 @@ function LibraryThreadAssistantInner({
     stopPromiseRef.current = null;
     allEntriesRef.current = [];
     hadRetainedRef.current = false;
+    starterFilledRef.current = null;
     composerRef.current = {
       q: "",
       replyScopeCount: 0,
@@ -909,6 +911,7 @@ function LibraryThreadAssistantInner({
       },
     ]);
     if (fromComposer) {
+      starterFilledRef.current = null;
       setQ("");
       setReplyScopes(new Map());
       setExcludedRecipients(new Set());
@@ -1774,7 +1777,32 @@ function LibraryThreadAssistantInner({
     void readThreadUpTo(newest).catch(() => {});
   }, [open, unread, newest, qc, scopeKey]);
 
+  const clearUnsentStarter = useCallback(() => {
+    if (
+      starterFilledRef.current !== null &&
+      composerRef.current.q === starterFilledRef.current
+    ) {
+      setQ("");
+      composerRef.current = {
+        ...composerRef.current,
+        q: "",
+      };
+    }
+    starterFilledRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!open) clearUnsentStarter();
+  }, [open, clearUnsentStarter]);
+
   const fill = (text: string) => {
+    starterFilledRef.current = null;
+    setQ(text);
+    prompt.current?.focus({ preventScroll: true });
+    syncViewportVar();
+  };
+  const fillStarter = (text: string) => {
+    starterFilledRef.current = text;
     setQ(text);
     prompt.current?.focus({ preventScroll: true });
     syncViewportVar();
@@ -2505,6 +2533,7 @@ function LibraryThreadAssistantInner({
       open={open}
       onOpenChange={(next) => {
         if (!next) {
+          clearUnsentStarter();
           setAgreed(null);
           setPicked(null);
         }
@@ -2933,13 +2962,13 @@ function LibraryThreadAssistantInner({
                   </button>
                 </div>
               )}
-              {empty && !q && pics.items.length === 0 && !failure && (
+              {empty && pics.items.length === 0 && !failure && (
                 <>
                   <button
                     type="button"
                     className="oa-lib-suggest"
                     onMouseDown={keepFocus}
-                    onClick={() => fill("What changed recently?")}
+                    onClick={() => fillStarter("What changed recently?")}
                   >
                     <CircleHelp aria-hidden="true" />
                     <span>What changed recently?</span>
@@ -2949,7 +2978,7 @@ function LibraryThreadAssistantInner({
                     type="button"
                     className="oa-lib-suggest"
                     onMouseDown={keepFocus}
-                    onClick={() => fill(suggestSlides)}
+                    onClick={() => fillStarter(suggestSlides)}
                   >
                     <Presentation aria-hidden="true" />
                     <span>{suggestSlides}</span>
@@ -3049,6 +3078,7 @@ function LibraryThreadAssistantInner({
                   onScroll={composerAutoGrow.handleScroll}
                   onChange={(e) => {
                     const nextVal = e.target.value;
+                    starterFilledRef.current = null;
                     setQ(nextVal);
                     if (replyScopes.size > 0) {
                       setReplyScopes((prev) =>
