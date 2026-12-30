@@ -57,8 +57,9 @@ const STEPS = 20000;
 const MAX_INLINE_DEPTH = 4;
 const MAX_QUOTE_DEPTH = 3;
 export const MAX_LIST_DEPTH = 6;
+export const MAX_TABLE_CELLS = 1000;
 
-type Ctx = { steps: number };
+type Ctx = { steps: number; tableCells: number };
 
 // Control, bidi, zero-width and other invisible formatting characters.
 const INVISIBLE_RANGES: [number, number][] = [
@@ -356,11 +357,17 @@ function leadingIndent(line: string): number {
 /**
  * Splits a GFM pipe table row into raw cell strings.
  * Preserves `\\` for inline parsing and unescapes `\|` to literal `|`.
- * Returns null if the line contains no unescaped pipe.
+ * When `requirePipe` is true (header/separator rows), returns null if the line
+ * contains no unescaped pipe. Body rows allow short lines with no pipe (GFM).
  */
-function splitTableRow(line: string, ctx: Ctx): string[] | null {
+function splitTableRow(
+  line: string,
+  ctx: Ctx,
+  requirePipe = true,
+): string[] | null {
   const trimmed = line.trim();
-  if (!trimmed.includes("|")) return null;
+  if (!trimmed) return null;
+  if (requirePipe && !trimmed.includes("|")) return null;
   if (--ctx.steps < 0) return null;
 
   let start = 0;
@@ -407,7 +414,7 @@ function splitTableRow(line: string, ctx: Ctx): string[] | null {
       cur += ch;
     }
   }
-  if (!hasPipe) return null;
+  if (requirePipe && !hasPipe) return null;
   cells.push(cur.trim());
   return cells;
 }
@@ -430,12 +437,17 @@ function parseTableSeparator(line: string, ctx: Ctx): TableAlign[] | null {
 
 function isBlockInterrupt(line: string): boolean {
   if (!line.trim()) return true;
+  if (leadingIndent(line) >= 4) return true;
   if (FENCE_OPEN.test(line)) return true;
   if (isHorizontalRule(line)) return true;
   if (HEADING.test(line)) return true;
   if (QUOTE.test(line)) return true;
   const lm = LIST_LINE.exec(line);
-  if (lm && indentWidth(lm[1] ?? "") <= 3 && (lm[3] ?? "").trim().length > 0)
+  if (
+    lm &&
+    indentWidth(lm[1] ?? "") <= 3 &&
+    ((lm[3] ?? "").trim().length > 0 || TASK_PREFIX.test(lm[3] ?? ""))
+  )
     return true;
   return false;
 }
@@ -587,23 +599,44 @@ function parseBlocks(lines: string[], ctx: Ctx, qd: number): Block[] {
       continue;
     }
     // GFM pipe table: header row + matching delimiter row.
-    if (line.includes("|") && i + 1 < lines.length && ctx.steps > 0) {
+    if (
+      line.includes("|") &&
+      leadingIndent(line) < 4 &&
+      i + 1 < lines.length &&
+      ctx.steps > 0 &&
+      ctx.tableCells > 0
+    ) {
       const nextLine = lines[i + 1] as string;
-      const align = nextLine.includes("|")
-        ? parseTableSeparator(nextLine, ctx)
-        : null;
-      const headerCells = align ? splitTableRow(line, ctx) : null;
-      if (align && headerCells && headerCells.length === align.length) {
+      const align =
+        leadingIndent(nextLine) < 4 && nextLine.includes("|")
+          ? parseTableSeparator(nextLine, ctx)
+          : null;
+      const headerCells = align ? splitTableRow(line, ctx, true) : null;
+      if (
+        align &&
+        headerCells &&
+        headerCells.length === align.length &&
+        align.length <= ctx.tableCells &&
+        align.length <= ctx.steps
+      ) {
         flushPara();
         const cols = align.length;
+        ctx.tableCells -= cols;
+        ctx.steps -= cols;
         const header = headerCells.map((cell) => parseInline(cell, ctx, 0));
         const rows: Inline[][][] = [];
         i += 2;
-        while (i < lines.length && ctx.steps > 0) {
+        while (
+          i < lines.length &&
+          ctx.steps >= cols &&
+          ctx.tableCells >= cols
+        ) {
           const rowLine = lines[i] as string;
-          if (!rowLine.includes("|") || isBlockInterrupt(rowLine)) break;
-          const cells = splitTableRow(rowLine, ctx);
+          if (isBlockInterrupt(rowLine)) break;
+          const cells = splitTableRow(rowLine, ctx, false);
           if (!cells) break;
+          ctx.tableCells -= cols;
+          ctx.steps -= cols;
           const parsedRow: Inline[][] = [];
           for (let col = 0; col < cols; col++) {
             const rawCell = cells[col] ?? "";
@@ -695,7 +728,7 @@ function parseBlocks(lines: string[], ctx: Ctx, qd: number): Block[] {
 }
 
 export function parseMarkdown(body: string): Block[] {
-  const ctx: Ctx = { steps: STEPS };
+  const ctx: Ctx = { steps: STEPS, tableCells: MAX_TABLE_CELLS };
   const head = body.slice(0, MAX_INPUT);
   const blocks = parseBlocks(head.replace(/\r\n?/g, "\n").split("\n"), ctx, 0);
   if (body.length > MAX_INPUT)
@@ -705,7 +738,7 @@ export function parseMarkdown(body: string): Block[] {
 
 /** Inline markup only (no lists, quotes or fences), for text inside a button. */
 export function parseInlineOnly(body: string): Inline[] {
-  const ctx: Ctx = { steps: STEPS };
+  const ctx: Ctx = { steps: STEPS, tableCells: MAX_TABLE_CELLS };
   const out = parseInline(body.slice(0, MAX_INPUT), ctx, 0);
   if (body.length > MAX_INPUT)
     out.push({ t: "text", s: body.slice(MAX_INPUT) });

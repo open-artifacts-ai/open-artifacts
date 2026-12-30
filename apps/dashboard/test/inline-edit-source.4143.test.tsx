@@ -12,10 +12,12 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseMarkdown as parseCommentMarkdown } from "../src/viewer/comments/mdparse";
 import { InlineEditBanner } from "../src/viewer/InlineEditBanner";
 import {
   buildHtmlPreviewDoc,
   buildMarkdownPreviewDoc,
+  MAX_PREVIEW_TABLE_CELLS,
 } from "../src/viewer/source/preview";
 import { useEditSource } from "../src/viewer/useEditSource";
 import { installHarness, mount, server } from "./harness";
@@ -175,6 +177,74 @@ describe("Edit Source preview builders (#4143 Slice 4)", () => {
     }
     expect(doc).not.toContain("<img src=x");
     expect(doc).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+
+  it("matches @oa/render and comment parser on table short-row continuation, list interruption, escaped formatting, and bounded table cell padding (#6118 R2)", () => {
+    const parseHtml = (html: string) => {
+      const el = document.createElement("div");
+      el.innerHTML = html;
+      return el;
+    };
+
+    // 1. Short row continuation ("Bob" without pipe continues table row 2 with empty Status)
+    const shortRowMd = "Name | Status\n--- | ---\nAlice | done\nBob";
+    const prevShort = parseHtml(buildMarkdownPreviewDoc(shortRowMd, "light"));
+    const commentShort = parseCommentMarkdown(shortRowMd);
+    expect(prevShort.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(
+      [
+        ...(prevShort.querySelectorAll("tbody tr")[1]?.querySelectorAll("td") ??
+          []),
+      ].map((td) => td.textContent),
+    ).toEqual(["Bob", ""]);
+    expect(prevShort.querySelector("article > p")).toBeNull();
+    expect(commentShort).toHaveLength(1);
+    expect(commentShort[0]?.t).toBe("table");
+    if (commentShort[0]?.t === "table") {
+      expect(commentShort[0].rows).toHaveLength(2);
+    }
+
+    // 2. List interruption ("- [ ] review | publish" ends table and renders a task list)
+    const listInterruptMd =
+      "Name | Status\n--- | ---\nAlice | done\n- [ ] review | publish";
+    const prevList = parseHtml(
+      buildMarkdownPreviewDoc(listInterruptMd, "light"),
+    );
+    const commentList = parseCommentMarkdown(listInterruptMd);
+    expect(prevList.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(prevList.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+    expect(prevList.querySelector("li.task-list-item")?.textContent).toContain(
+      "review | publish",
+    );
+    expect(commentList.map((b) => b.t)).toEqual(["table", "list"]);
+
+    // 3. Escaped punctuation in table cells and prose
+    const escapedMd = [
+      "Name | Status",
+      "--- | ---",
+      "A | \\*literal\\* and \\~\\~plain\\~\\~ and `\\*code\\*` and \\\\*italic*",
+    ].join("\n");
+    const prevEsc = parseHtml(buildMarkdownPreviewDoc(escapedMd, "light"));
+    const prevCell = prevEsc.querySelectorAll("tbody td")[1];
+    expect(prevCell?.textContent).toBe(
+      "*literal* and ~~plain~~ and \\*code\\* and \\italic",
+    );
+    expect(prevCell?.querySelector("em")?.textContent).toBe("italic");
+    expect(prevCell?.querySelector("code")?.textContent).toBe("\\*code\\*");
+    expect(prevCell?.querySelector("del")).toBeNull();
+
+    // 4. Bounded total generated table cells including padding (quadratic DoS guard)
+    const cols = 200;
+    const header = Array.from({ length: cols }, (_, i) => `c${i}`).join("|");
+    const sep = Array.from({ length: cols }, () => "-").join("|");
+    const rows = Array.from({ length: 100 }, (_, i) => `tailrow${i}`);
+    const bigMd = [header, sep, ...rows].join("\n");
+    const bigPrev = parseHtml(buildMarkdownPreviewDoc(bigMd, "light"));
+    expect(bigPrev.querySelectorAll("th, td").length).toBeLessThanOrEqual(
+      MAX_PREVIEW_TABLE_CELLS,
+    );
+    // Remaining source lines past the cell cap are preserved cleanly.
+    expect(bigPrev.textContent).toContain("tailrow99");
   });
 });
 

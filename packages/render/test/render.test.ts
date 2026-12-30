@@ -144,6 +144,45 @@ describe("renderMarkdown", () => {
     expect(plainQuotes[0]?.textContent).toContain("[!NOTE]");
   });
 
+  it("matches GFM table short-row continuation, list interruption, and escaped formatting (#6118 R2)", () => {
+    const shortRow = dom(
+      renderMarkdown("Name | Status\n--- | ---\nAlice | done\nBob"),
+    );
+    expect(shortRow.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(
+      [
+        ...(shortRow.querySelectorAll("tbody tr")[1]?.querySelectorAll("td") ??
+          []),
+      ].map((td) => td.textContent),
+    ).toEqual(["Bob", ""]);
+
+    const listInterrupt = dom(
+      renderMarkdown(
+        "Name | Status\n--- | ---\nAlice | done\n- [ ] review | publish",
+      ),
+    );
+    expect(listInterrupt.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(
+      listInterrupt.querySelectorAll('input[type="checkbox"]'),
+    ).toHaveLength(1);
+    expect(listInterrupt.querySelector("li")?.textContent).toContain(
+      "review | publish",
+    );
+
+    const escaped = dom(
+      renderMarkdown(
+        "Name | Status\n--- | ---\nA | \\*literal\\* and \\~\\~plain\\~\\~ and `\\*code\\*` and \\\\*italic*",
+      ),
+    );
+    const cell = escaped.querySelectorAll("tbody td")[1];
+    expect(cell?.textContent).toBe(
+      "*literal* and ~~plain~~ and \\*code\\* and \\italic",
+    );
+    expect(cell?.querySelector("em")?.textContent).toBe("italic");
+    expect(cell?.querySelector("code")?.textContent).toBe("\\*code\\*");
+    expect(cell?.querySelector("s")).toBeNull();
+  });
+
   it("highlights fences with shiki once languages are prepared", async () => {
     const src = "```ts\nconst a = 1\n```";
     await prepareMarkdown(src);

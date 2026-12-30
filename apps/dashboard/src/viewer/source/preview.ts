@@ -134,14 +134,17 @@ const TASK_PREFIX = /^\[([ xX])\](?:[ \t]+(.*)|[ \t]*)$/;
 const SEP_CELL = /^:?-{1,}:?$/;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FOOTNOTE_DEF = /^ {0,3}\[\^([^\s\]]+)\]:[ \t]*(.*)$/;
+const ASCII_PUNCT = new Set(Array.from("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"));
 const MAX_LIST_DEPTH = 6;
 const MAX_QUOTE_DEPTH = 4;
+export const MAX_PREVIEW_TABLE_CELLS = 5000;
 
-interface FootnoteState {
+interface PreviewState {
   defs: Map<string, string>;
   order: string[];
   indexByKey: Map<string, number>;
   refCounts: Map<string, number>;
+  tableCells: number;
 }
 
 function isHorizontalRule(line: string): boolean {
@@ -177,9 +180,10 @@ function leadingIndent(line: string): number {
   return indentWidth(line.slice(0, i));
 }
 
-function splitTableRow(line: string): string[] | null {
+function splitTableRow(line: string, requirePipe = true): string[] | null {
   const trimmed = line.trim();
-  if (!trimmed.includes("|")) return null;
+  if (!trimmed) return null;
+  if (requirePipe && !trimmed.includes("|")) return null;
   let start = 0;
   let end = trimmed.length;
   let hasPipe = false;
@@ -218,13 +222,14 @@ function splitTableRow(line: string): string[] | null {
       cur += ch;
     }
   }
-  if (!hasPipe) return null;
+  if (requirePipe && !hasPipe) return null;
   cells.push(cur.trim());
   return cells;
 }
 
 function parseTableSeparator(line: string): TableAlign[] | null {
-  const cells = splitTableRow(line);
+  if (leadingIndent(line) >= 4) return null;
+  const cells = splitTableRow(line, true);
   if (!cells || cells.length === 0) return null;
   const align: TableAlign[] = [];
   for (const cell of cells) {
@@ -238,13 +243,41 @@ function parseTableSeparator(line: string): TableAlign[] | null {
   return align;
 }
 
-function isTableStart(lines: string[], idx: number): boolean {
+function isTableTerminator(line: string): boolean {
+  if (!line.trim()) return true;
+  if (leadingIndent(line) >= 4) return true;
+  if (FENCE_OPEN.test(line)) return true;
+  if (isHorizontalRule(line)) return true;
+  if (/^ {0,3}#{1,6}[ \t]+/.test(line)) return true;
+  if (/^ {0,3}>/.test(line)) return true;
+  const lm = LIST_LINE.exec(line);
+  if (
+    lm &&
+    indentWidth(lm[1] ?? "") <= 3 &&
+    ((lm[3] ?? "").trim().length > 0 || TASK_PREFIX.test(lm[3] ?? ""))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isTableStart(
+  lines: string[],
+  idx: number,
+  state: PreviewState,
+): boolean {
   const headerLine = lines[idx] ?? "";
   const sepLine = lines[idx + 1] ?? "";
-  if (!headerLine.includes("|") || !sepLine.includes("|")) return false;
+  if (
+    leadingIndent(headerLine) >= 4 ||
+    !headerLine.includes("|") ||
+    !sepLine.includes("|")
+  ) {
+    return false;
+  }
   const align = parseTableSeparator(sepLine);
-  if (!align) return false;
-  const headers = splitTableRow(headerLine);
+  if (!align || align.length > state.tableCells) return false;
+  const headers = splitTableRow(headerLine, true);
   return headers !== null && headers.length === align.length;
 }
 
@@ -277,22 +310,38 @@ function trimTrailingUrlPunct(raw: string): string {
   return s;
 }
 
-function renderInlineMarkdown(raw: string, fn: FootnoteState): string {
+function renderInlineMarkdown(raw: string, fn: PreviewState): string {
   let sentinel = "OATOKENSPAN";
   while (raw.includes(sentinel)) sentinel += "X";
 
   const slots: string[] = [];
-  const stash = (html: string): string => {
+  const rawEscapes = new Map<number, string>();
+  const stash = (html: string, rawEscapedChar?: string): string => {
     const idx = slots.length;
     slots.push(html);
+    if (rawEscapedChar !== undefined) rawEscapes.set(idx, rawEscapedChar);
     return `${sentinel}${idx}END`;
   };
+  const restoreRe = new RegExp(`${sentinel}(\\d+)END`, "g");
 
-  // 1. Extract code spans (handles multi-backtick runs) before escaping.
+  // 1. Extract code spans and CommonMark backslash-escaped ASCII punctuation
+  // in a single left-to-right pass so escapes work outside code spans and
+  // backslashes inside code spans stay verbatim.
   let out = "";
   let i = 0;
   while (i < raw.length) {
-    if (raw[i] === "`") {
+    const ch = raw[i];
+    if (
+      ch === "\\" &&
+      i + 1 < raw.length &&
+      ASCII_PUNCT.has(raw[i + 1] ?? "")
+    ) {
+      const next = raw[i + 1] as string;
+      out += stash(escHtml(next), next);
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
       let n = 0;
       while (raw[i + n] === "`") n++;
       let j = i + n;
@@ -326,7 +375,7 @@ function renderInlineMarkdown(raw: string, fn: FootnoteState): string {
       i += n;
       continue;
     }
-    out += raw[i];
+    out += ch;
     i++;
   }
 
@@ -384,8 +433,10 @@ function renderInlineMarkdown(raw: string, fn: FootnoteState): string {
       continue;
     }
     const label = out.slice(open + 1, closeBracket);
-    const href = out.slice(closeBracket + 2, k);
-    const clean = safeHref(href);
+    const rawHref = out
+      .slice(closeBracket + 2, k)
+      .replace(restoreRe, (m, idx: string) => rawEscapes.get(Number(idx)) ?? m);
+    const clean = rawHref.includes(sentinel) ? null : safeHref(rawHref);
     if (!clean) {
       linked += escHtml(label);
     } else {
@@ -431,8 +482,7 @@ function renderInlineMarkdown(raw: string, fn: FootnoteState): string {
   // 6. Emphasis & strikethrough
   text = formatMarks(text);
 
-  // 7. Restore stashed inline code spans, links, and footnote refs.
-  const restoreRe = new RegExp(`${sentinel}(\\d+)END`, "g");
+  // 7. Restore stashed inline code spans, escaped punctuation, links, and footnote refs.
   for (let pass = 0; pass < 3 && text.includes(sentinel); pass++) {
     text = text.replace(
       restoreRe,
@@ -476,7 +526,7 @@ function renderListBlock(
   baseIndent: number,
   ordered: boolean,
   startNum: number,
-  fn: FootnoteState,
+  fn: PreviewState,
   depth: number,
 ): [string, number] {
   const items: Array<{ text: string; checked?: boolean; children: string[] }> =
@@ -570,7 +620,7 @@ function renderListBlock(
 
 function renderBlocks(
   lines: string[],
-  fn: FootnoteState,
+  fn: PreviewState,
   quoteDepth: number,
 ): string[] {
   const out: string[] = [];
@@ -613,26 +663,21 @@ function renderBlocks(
     }
 
     // Pipe table (header + separator row)
-    if (isTableStart(lines, i)) {
-      const headers = splitTableRow(line) ?? [];
+    if (isTableStart(lines, i, fn)) {
+      const headers = splitTableRow(line, true) ?? [];
       const align = parseTableSeparator(lines[i + 1] ?? "") ?? [];
       const cols = align.length;
+      fn.tableCells -= cols;
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length) {
+      while (i < lines.length && fn.tableCells >= cols) {
         const cur = lines[i] ?? "";
-        if (
-          !cur.includes("|") ||
-          /^\s*$/.test(cur) ||
-          FENCE_OPEN.test(cur) ||
-          isHorizontalRule(cur) ||
-          /^\s{0,3}#{1,6}\s+/.test(cur) ||
-          /^\s{0,3}>/.test(cur)
-        ) {
+        if (isTableTerminator(cur)) {
           break;
         }
-        const cells = splitTableRow(cur);
+        const cells = splitTableRow(cur, false);
         if (!cells) break;
+        fn.tableCells -= cols;
         const padded: string[] = [];
         for (let c = 0; c < cols; c++) padded.push(cells[c] ?? "");
         rows.push(padded);
@@ -732,7 +777,7 @@ function renderBlocks(
       !LIST_LINE.test(lines[i] ?? "") &&
       !FENCE_OPEN.test(lines[i] ?? "") &&
       !isHorizontalRule(lines[i] ?? "") &&
-      !isTableStart(lines, i)
+      !isTableStart(lines, i, fn)
     ) {
       para.push(lines[i] ?? "");
       i++;
@@ -784,11 +829,12 @@ export function buildMarkdownPreviewDoc(
   }
 
   // Extract footnote definitions outside fenced code blocks.
-  const fn: FootnoteState = {
+  const fn: PreviewState = {
     defs: new Map(),
     order: [],
     indexByKey: new Map(),
     refCounts: new Map(),
+    tableCells: MAX_PREVIEW_TABLE_CELLS,
   };
   const bodyLines: string[] = [];
   let inFenceMarker: string | null = null;

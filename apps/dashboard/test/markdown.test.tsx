@@ -5,6 +5,7 @@ import { Markdown } from "../src/viewer/comments/Markdown";
 import {
   type Block,
   type Inline,
+  MAX_TABLE_CELLS,
   parseInlineOnly,
   parseMarkdown,
 } from "../src/viewer/comments/mdparse";
@@ -211,6 +212,53 @@ describe("blocks", () => {
       const c = html(s);
       expect(c.querySelector("table")).toBeNull();
     }
+  });
+  it("matches GFM table short-row continuation and list interruption", () => {
+    const shortRow = html("Name | Status\n--- | ---\nAlice | done\nBob");
+    expect(shortRow.querySelectorAll("table tbody tr")).toHaveLength(2);
+    const row2 = [
+      ...(shortRow
+        .querySelectorAll("table tbody tr")[1]
+        ?.querySelectorAll("td") ?? []),
+    ];
+    expect(row2.map((td) => td.textContent)).toEqual(["Bob", ""]);
+    expect(shortRow.querySelector("p")).toBeNull();
+
+    const listInterrupt = html(
+      "Name | Status\n--- | ---\nAlice | done\n- [ ] review | publish",
+    );
+    expect(listInterrupt.querySelectorAll("table tbody tr")).toHaveLength(1);
+    const taskBox = listInterrupt.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    );
+    expect(taskBox).toBeTruthy();
+    expect(taskBox?.checked).toBe(false);
+    expect(listInterrupt.querySelector("li")?.textContent).toContain(
+      "review | publish",
+    );
+  });
+  it("bounds total generated table cells including padding and preserves trailing text", () => {
+    // Wide header (200 cols) + 100 short rows would otherwise generate 20,200 cells.
+    const cols = 200;
+    const header = Array.from({ length: cols }, (_, i) => `c${i}`).join("|");
+    const sep = Array.from({ length: cols }, () => "-").join("|");
+    const rows = Array.from({ length: 100 }, (_, i) => `row${i}`);
+    const body = [header, sep, ...rows].join("\n");
+    const blocks = parseMarkdown(body);
+    let cells = 0;
+    for (const b of blocks) {
+      if (b.t === "table") {
+        cells += b.header.length;
+        for (const r of b.rows) cells += r.length;
+      }
+    }
+    expect(cells).toBeLessThanOrEqual(MAX_TABLE_CELLS);
+    // Remaining source lines past the cell cap are preserved as text.
+    const rendered = html(body);
+    expect(rendered.querySelectorAll("th, td").length).toBeLessThanOrEqual(
+      MAX_TABLE_CELLS,
+    );
+    expect(rendered.textContent).toContain("row99");
   });
   it("task lists with read-only disabled checkboxes", () => {
     const c = html("- [x] shipped **v1**\n- [ ] pending `v2`\n- [X] upper");
