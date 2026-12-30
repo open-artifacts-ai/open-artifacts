@@ -35,6 +35,7 @@ import {
   pauseHostedAi,
   publishOrdinary,
   type RequestCaller,
+  reserveLibraryPage,
 } from "../page-reads/index.js";
 import { analyticsOn, trackOnboardingEvent } from "./analytics.js";
 import { userActor } from "./audit.js";
@@ -67,9 +68,13 @@ type StarterClaim = {
   templateId: string;
   claimedAt: number;
   inFlight: boolean;
-  artifactId: string | null;
-  threadId: string | null;
-  commentId: string | null;
+  /** Pre-allocated artifact ID persisted BEFORE publishOrdinary runs. */
+  artifactId: string;
+  /** Pre-allocated thread & root comment IDs persisted BEFORE addThread runs. */
+  threadId: string;
+  commentId: string;
+  published: boolean;
+  askSeeded: boolean;
   armed: boolean;
 };
 
@@ -144,7 +149,10 @@ function parseStarterClaim(
     if (
       typeof v.claimId !== "string" ||
       typeof v.templateId !== "string" ||
-      typeof v.claimedAt !== "number"
+      typeof v.claimedAt !== "number" ||
+      typeof v.artifactId !== "string" ||
+      typeof v.threadId !== "string" ||
+      typeof v.commentId !== "string"
     ) {
       return null;
     }
@@ -153,9 +161,11 @@ function parseStarterClaim(
       templateId: v.templateId,
       claimedAt: v.claimedAt,
       inFlight: v.inFlight === true,
-      artifactId: typeof v.artifactId === "string" ? v.artifactId : null,
-      threadId: typeof v.threadId === "string" ? v.threadId : null,
-      commentId: typeof v.commentId === "string" ? v.commentId : null,
+      artifactId: v.artifactId,
+      threadId: v.threadId,
+      commentId: v.commentId,
+      published: v.published === true,
+      askSeeded: v.askSeeded === true,
       armed: v.armed === true,
     };
   } catch {
@@ -643,9 +653,12 @@ function buildStarterPrompt(title: string, question: string): string {
 }
 
 export interface OnboardingStarterDeps {
+  reserve?: typeof reserveLibraryPage;
   publish?: typeof publishOrdinary;
   addThread?: typeof addThread;
   pauseHostedAi?: typeof pauseHostedAi;
+  listComments?: typeof listComments;
+  authorizePage?: typeof authorizePage;
 }
 
 async function readClaimRow(
@@ -659,57 +672,61 @@ async function readClaimRow(
   return { raw, claim: parseStarterClaim(raw) };
 }
 
-async function findExistingStarterAsk(
+/**
+ * Strictly checks whether the exact pre-allocated starter Ask comment exists on
+ * `artifactId`. Propagates any read/storage failure instead of treating read
+ * errors as Ask absence (which would duplicate the Ask).
+ */
+async function findExactSeededAsk(
   env: Env,
   caller: RequestCaller,
   userId: string,
   artifactId: string,
-): Promise<{ threadId: string | null; commentId: string | null }> {
-  try {
-    const readProof = await authorizePage(
-      env,
-      caller,
-      artifactId,
-      "comments.read",
-    );
-    const listed = await listComments(env, readProof, "all", {
-      userId,
-      short: null,
-      agent: null,
-      caller,
-      moderator: true,
-      guest: false,
-      capped: false,
-    });
-    if ("threads" in listed) {
-      for (const t of listed.threads) {
-        const askComment = t.comments.find((c) => c.ask != null);
-        if (askComment) {
-          return { threadId: t.id, commentId: askComment.id };
-        }
-      }
-    }
-  } catch {
-    // Non-fatal fallback; callers handle null thread/comment IDs.
+  expected: { threadId: string; commentId: string; question: string },
+  deps?: OnboardingStarterDeps,
+): Promise<{ threadId: string; commentId: string } | null> {
+  const authFn = deps?.authorizePage ?? authorizePage;
+  const listFn = deps?.listComments ?? listComments;
+  const readProof = await authFn(env, caller, artifactId, "comments.read");
+  const listed = await listFn(env, readProof, "all", {
+    userId,
+    short: null,
+    agent: null,
+    caller,
+    moderator: true,
+    guest: false,
+    capped: false,
+  });
+  if (!("threads" in listed)) return null;
+  const thread = listed.threads.find((t) => t.id === expected.threadId);
+  if (!thread) return null;
+  const comment = thread.comments.find((c) => c.id === expected.commentId);
+  if (
+    !comment ||
+    comment.author.kind !== "agent" ||
+    comment.author.hosted !== true ||
+    comment.ask?.question !== expected.question
+  ) {
+    return null;
   }
-  return { threadId: null, commentId: null };
+  return { threadId: thread.id, commentId: comment.id };
 }
 
 async function resolveOwnedLiveArtifact(
   env: Env,
   caller: RequestCaller,
   artifactId: string | null,
+  deps?: OnboardingStarterDeps,
 ) {
   if (!artifactId) return null;
-  const proof = await authorizePage(
-    env,
-    caller,
-    artifactId,
-    "comments.write",
-  ).catch((err: unknown) => {
-    if (err instanceof ApiError) return null;
-    throw err;
-  });
+  const authFn = deps?.authorizePage ?? authorizePage;
+  const proof = await authFn(env, caller, artifactId, "comments.write").catch(
+    (err: unknown) => {
+      if (err instanceof ApiError && err.code === "not_found") return null;
+      if (err instanceof ApiError && err.code === "forbidden") return null;
+      throw err;
+    },
+  );
   if (!proof || !meetsLevel(proof.level, "owner")) return null;
   return proof;
 }
@@ -739,19 +756,32 @@ async function saveClaimCas(
   return { ok: (res.meta.changes ?? 0) > 0, raw: nextRaw };
 }
 
+function claimConflictError(): ApiError {
+  return new ApiError(
+    "conflict",
+    "Starter artifact creation is already in progress. Try again in a moment.",
+  );
+}
+
 /**
  * Publishes the chosen role-matched private starter artifact, posts a live
  * Ask card authored by the member's personalized Assistant (#6108), confirms
- * `pauseHostedAi` registration (`live_assistant_reply`), and marks wizard
- * completion.
+ * explicit `pauseHostedAi` registration (`live_assistant_reply`), and marks
+ * wizard completion atomically.
  *
  * Guarantees:
- * - Atomic per-member claim prevents duplicate publishes under concurrent submits.
- * - Intermediate checkpoints (`artifactId`, `threadId`, `commentId`) persist
- *   durably so retries after partial failure reuse the exact artifact and Ask.
- * - `pauseHostedAi` failures are never swallowed and never mark completion;
- *   retrying re-arms the exact same Ask before reporting success.
- * - If the user deletes their starter artifact, a subsequent call replaces it cleanly.
+ * - Pre-allocated `{ artifactId, threadId, commentId }` are persisted in the
+ *   atomic per-member claim BEFORE any publish or Ask write so retries and
+ *   stale takeovers converge on the exact same artifact and Ask.
+ * - Every checkpoint and final write is CAS-fenced on the active claim token;
+ *   a stale writer that lost ownership to a takeover aborts with 409 without
+ *   modifying `user_onboarding`, `settings`, or re-arming hooks.
+ * - `pauseHostedAi` must explicitly confirm registration (`true`); refusals
+ *   or errors map to `503 storage_unavailable` without marking completion.
+ * - Claim release (`armed: true, inFlight: false`) and `user_onboarding`
+ *   completion commit together in one atomic D1 batch, and replay repairs
+ *   any incomplete `user_onboarding` completion row without re-publishing or
+ *   re-arming.
  */
 export async function createOnboardingStarter(
   env: Env,
@@ -772,9 +802,11 @@ export async function createOnboardingStarter(
   }
   const now = opts?.now ?? Date.now();
   const forceNew = input.forceNew === true;
+  const reserveFn = opts?.deps?.reserve ?? reserveLibraryPage;
   const publishFn = opts?.deps?.publish ?? publishOrdinary;
   const addThreadFn = opts?.deps?.addThread ?? addThread;
   const pauseFn = opts?.deps?.pauseHostedAi ?? pauseHostedAi;
+  const authFn = opts?.deps?.authorizePage ?? authorizePage;
 
   const [{ raw: prevClaimRaw, claim: prevClaim }, existingRow] =
     await Promise.all([
@@ -798,9 +830,12 @@ export async function createOnboardingStarter(
     env,
     caller,
     candidateArtifactId,
+    opts?.deps,
   );
 
   // Idempotent replay: live owned starter already exists AND Ask hook is armed.
+  // Repair user_onboarding completion if a prior partial crash left it unset,
+  // without re-publishing or re-arming.
   if (
     liveProof &&
     candidateArtifactId &&
@@ -808,17 +843,41 @@ export async function createOnboardingStarter(
     (prevClaim?.armed === true ||
       (prevClaim === null && existingRow?.completed_at != null))
   ) {
-    let threadId = prevClaim?.threadId ?? null;
-    let commentId = prevClaim?.commentId ?? null;
-    if (!threadId || !commentId) {
-      const found = await findExistingStarterAsk(
-        env,
-        caller,
-        user.id,
-        candidateArtifactId,
-      );
-      threadId = found.threadId;
-      commentId = found.commentId;
+    const replayTpl =
+      (prevClaim?.templateId
+        ? getOnboardingStarterById(prevClaim.templateId)
+        : null) ?? tpl;
+    if (
+      existingRow?.completed_at == null ||
+      existingRow.starter_artifact_id !== candidateArtifactId
+    ) {
+      const completedSteps = normalizeSteps([
+        ...parseCompletedSteps(existingRow?.completed_steps_json),
+        5,
+      ]);
+      await stmt(
+        env.DB,
+        `insert into user_onboarding (
+           user_id, role, use_case, company_size, current_step,
+           completed_steps_json, starter_artifact_id, bg_memory_opt_in,
+           completed_at, dismissed_at, updated_at
+         ) values (?1, ?2, null, null, 5, ?3, ?4, 0, ?5, null, ?5)
+         on conflict (user_id) do update set
+           current_step = 5,
+           completed_steps_json = excluded.completed_steps_json,
+           starter_artifact_id = excluded.starter_artifact_id,
+           completed_at = coalesce(user_onboarding.completed_at, excluded.completed_at),
+           dismissed_at = null,
+           updated_at = excluded.updated_at`,
+      )
+        .bind(
+          user.id,
+          replayTpl.role,
+          JSON.stringify(completedSteps),
+          candidateArtifactId,
+          now,
+        )
+        .run();
     }
     const onboarding = await getOnboardingWizardState(env, user, {
       excludeMemory: opts?.excludeMemory,
@@ -826,61 +885,66 @@ export async function createOnboardingStarter(
     return {
       artifactId: candidateArtifactId,
       url: `/a/${candidateArtifactId}`,
-      threadId,
-      commentId,
+      threadId: prevClaim?.threadId ?? null,
+      commentId: prevClaim?.commentId ?? null,
       created: false,
       onboarding,
     };
   }
 
   // Concurrent in-flight guard: refuse duplicate creation while another
-  // non-stale claim is actively running (zero cross-request promise sharing).
+  // non-stale claim is actively running.
   if (
     prevClaim?.inFlight === true &&
     now - prevClaim.claimedAt < STARTER_CLAIM_STALE_MS
   ) {
-    throw new ApiError(
-      "conflict",
-      "Starter artifact creation is already in progress. Try again in a moment.",
-    );
+    throw claimConflictError();
   }
 
-  // Recoverable checkpoint: if a live owned starter exists from a prior
-  // partial failure (unarmed), resume from it instead of publishing a duplicate.
-  const recoverableArtifactId =
-    !forceNew && liveProof && candidateArtifactId ? candidateArtifactId : null;
-  const recoverableTemplateId =
-    recoverableArtifactId && prevClaim?.templateId
-      ? prevClaim.templateId
-      : tpl.id;
-  const activeTpl = getOnboardingStarterById(recoverableTemplateId) ?? tpl;
+  // Determine whether we are resuming a recoverable/stale claim or starting fresh.
+  // - If a previous claim was NEVER armed and is not a deleted starter (either live
+  //   OR publish may have been attempted before a settings-write failure / stale takeover),
+  //   keep its exact pre-allocated `{ artifactId, threadId, commentId, templateId }`!
+  // - If the previous claim WAS armed (or completed) and its artifact is now deleted
+  //   (liveProof === null), or `forceNew` is set, allocate fresh IDs for a replacement.
+  const previousWasDeletedStarter =
+    !forceNew &&
+    liveProof === null &&
+    (prevClaim?.armed === true ||
+      prevClaim?.published === true ||
+      (prevClaim === null && existingRow?.starter_artifact_id != null));
+
+  const resumePreviousIds =
+    !forceNew && prevClaim !== null && !previousWasDeletedStarter;
+
+  const activeTpl =
+    resumePreviousIds && prevClaim
+      ? (getOnboardingStarterById(prevClaim.templateId) ?? tpl)
+      : tpl;
 
   let claim: StarterClaim = {
     claimId: newId(),
     templateId: activeTpl.id,
     claimedAt: now,
     inFlight: true,
-    artifactId: recoverableArtifactId,
-    threadId:
-      recoverableArtifactId && prevClaim?.artifactId === recoverableArtifactId
-        ? prevClaim.threadId
-        : null,
-    commentId:
-      recoverableArtifactId && prevClaim?.artifactId === recoverableArtifactId
-        ? prevClaim.commentId
-        : null,
+    artifactId: resumePreviousIds && prevClaim ? prevClaim.artifactId : newId(),
+    threadId: resumePreviousIds && prevClaim ? prevClaim.threadId : newId(),
+    commentId: resumePreviousIds && prevClaim ? prevClaim.commentId : newId(),
+    published: Boolean(liveProof) && resumePreviousIds,
+    askSeeded:
+      Boolean(liveProof) && resumePreviousIds && prevClaim?.askSeeded === true,
     armed: false,
   };
 
   const acquired = await saveClaimCas(env, user.id, prevClaimRaw, claim);
   if (!acquired.ok) {
-    // Lost race to a concurrent request: return settled starter if armed, else 409.
     const latest = await readClaimRow(env, user.id);
-    if (latest.claim?.armed && latest.claim.artifactId && !forceNew) {
+    if (latest.claim?.armed && !forceNew) {
       const latestLive = await resolveOwnedLiveArtifact(
         env,
         caller,
         latest.claim.artifactId,
+        opts?.deps,
       );
       if (latestLive) {
         const onboarding = await getOnboardingWizardState(env, user, {
@@ -896,41 +960,59 @@ export async function createOnboardingStarter(
         };
       }
     }
-    throw new ApiError(
-      "conflict",
-      "Starter artifact creation is already in progress. Try again in a moment.",
-    );
+    throw claimConflictError();
   }
   let currentClaimRaw = acquired.raw;
+  let lostClaim = false;
 
-  const persistClaim = async (next: StarterClaim) => {
+  /**
+   * Fenced CAS checkpoint: MUST observe `changes === 1` against `currentClaimRaw`.
+   * If a takeover replaced our claim, marks `lostClaim = true` and aborts immediately
+   * so this stale writer never writes `user_onboarding`, never seeds/re-arms, and
+   * never clobbers the winner's claim.
+   */
+  const persistClaimOrAbort = async (next: StarterClaim): Promise<void> => {
     const updated = await saveClaimCas(env, user.id, currentClaimRaw, next);
-    if (updated.ok) {
-      claim = next;
-      currentClaimRaw = updated.raw;
+    if (!updated.ok) {
+      lostClaim = true;
+      throw claimConflictError();
     }
+    claim = next;
+    currentClaimRaw = updated.raw;
   };
 
+  /**
+   * Releases `inFlight` via fenced CAS WITHOUT ever deleting the claim row
+   * (so pre-allocated `{ artifactId, threadId, commentId }` stay recoverable on retry).
+   * If this writer already lost ownership (`lostClaim` or CAS `changes === 0`),
+   * touches nothing.
+   */
   const releaseClaimOnError = async () => {
-    if (!claim.artifactId) {
-      await stmt(env.DB, "delete from settings where key = ?1 and value = ?2")
-        .bind(starterClaimKey(user.id), currentClaimRaw)
-        .run()
-        .catch(() => {});
-    } else {
-      await persistClaim({ ...claim, inFlight: false }).catch(() => {});
-    }
+    if (lostClaim) return;
+    await saveClaimCas(env, user.id, currentClaimRaw, {
+      ...claim,
+      inFlight: false,
+    }).catch(() => {});
   };
 
   try {
-    let artifactId = claim.artifactId;
-    let version = liveProof?.artifact.currentVersion ?? 1;
+    // 1. Check whether the pre-allocated artifact already exists (e.g. published by a
+    // prior attempt whose post-publish settings write failed, or by a stale writer).
+    const live = await resolveOwnedLiveArtifact(
+      env,
+      caller,
+      claim.artifactId,
+      opts?.deps,
+    );
+    let version = live?.artifact.currentVersion ?? 1;
 
-    if (!artifactId) {
+    if (!live) {
+      await reserveFn(env, user.id, claim.artifactId);
       const published = await publishFn(
         env,
         user,
         {
+          id: claim.artifactId,
           title: activeTpl.title,
           description: activeTpl.description,
           format: activeTpl.format,
@@ -941,48 +1023,77 @@ export async function createOnboardingStarter(
         opts?.ctx,
         "create",
       );
-      artifactId = published.id;
       version = published.version;
 
-      await persistClaim({ ...claim, artifactId });
-      // Persist starter_artifact_id durably without overwriting profile fields or marking complete yet.
-      await stmt(
-        env.DB,
-        `insert into user_onboarding (
-           user_id, role, use_case, company_size, current_step,
-           completed_steps_json, starter_artifact_id, bg_memory_opt_in,
-           completed_at, dismissed_at, updated_at
-         ) values (?1, ?2, null, null, 5, '[]', ?3, 0, null, null, ?4)
-         on conflict (user_id) do update set
-           starter_artifact_id = excluded.starter_artifact_id,
-           updated_at = excluded.updated_at`,
-      )
-        .bind(user.id, activeTpl.role, artifactId, now)
-        .run();
+      // Atomically checkpoint `published: true` AND record `starter_artifact_id`
+      // fenced on our claim token so a stale writer that lost a takeover NEVER
+      // overwrites `user_onboarding`!
+      const nextPublished: StarterClaim = {
+        ...claim,
+        artifactId: published.id,
+        published: true,
+      };
+      const nextPublishedRaw = JSON.stringify(nextPublished);
+      const key = starterClaimKey(user.id);
+      const [pubClaimRes] = await env.DB.batch([
+        stmt(
+          env.DB,
+          "update settings set value = ?2 where key = ?1 and value = ?3",
+        ).bind(key, nextPublishedRaw, currentClaimRaw),
+        stmt(
+          env.DB,
+          `insert into user_onboarding (
+             user_id, role, use_case, company_size, current_step,
+             completed_steps_json, starter_artifact_id, bg_memory_opt_in,
+             completed_at, dismissed_at, updated_at
+           )
+           select ?1, ?2, null, null, 5, '[]', ?3, 0, null, null, ?4
+            where exists (select 1 from settings where key = ?5 and value = ?6)
+           on conflict (user_id) do update set
+             starter_artifact_id = excluded.starter_artifact_id,
+             updated_at = excluded.updated_at`,
+        ).bind(
+          user.id,
+          activeTpl.role,
+          published.id,
+          now,
+          key,
+          nextPublishedRaw,
+        ),
+      ]);
+      if ((pubClaimRes?.meta.changes ?? 0) === 0) {
+        lostClaim = true;
+        throw claimConflictError();
+      }
+      claim = nextPublished;
+      currentClaimRaw = nextPublishedRaw;
+    } else if (!claim.published) {
+      await persistClaimOrAbort({ ...claim, published: true });
     }
 
+    const artifactId = claim.artifactId;
     const model = HOSTED_AI_DEFAULT_MODEL;
     const agent = hostedAiAgentAttr(model);
-    let threadId = claim.threadId;
-    let commentId = claim.commentId;
 
-    // Recover an Ask already seeded on the artifact if a previous crash
-    // happened between `addThread` and saving the claim.
-    if (!threadId || !commentId) {
-      const found = await findExistingStarterAsk(
-        env,
-        caller,
-        user.id,
-        artifactId,
-      );
-      if (found.threadId && found.commentId) {
-        threadId = found.threadId;
-        commentId = found.commentId;
-        await persistClaim({ ...claim, threadId, commentId });
-      }
-    }
+    // 2. Strictly verify whether our EXACT pre-allocated starter Ask already exists
+    // on `artifactId`. Propagate read errors rather than duplicating the Ask.
+    const existingAsk = await findExactSeededAsk(
+      env,
+      caller,
+      user.id,
+      artifactId,
+      {
+        threadId: claim.threadId,
+        commentId: claim.commentId,
+        question: activeTpl.ask.question,
+      },
+      opts?.deps,
+    );
 
-    if (!threadId || !commentId) {
+    if (!existingAsk) {
+      // Re-verify claim ownership right before seeding the Ask thread.
+      await persistClaimOrAbort({ ...claim, published: true });
+
       const thread = await addThreadFn(
         env,
         { id: artifactId, format: activeTpl.format, currentVersion: version },
@@ -1011,23 +1122,41 @@ export async function createOnboardingStarter(
         },
         {
           moderator: true,
+          preallocatedIds: {
+            threadId: claim.threadId,
+            commentId: claim.commentId,
+          },
           after: { version, ctx: opts?.ctx },
         },
       );
-      threadId = thread.id;
-      commentId = thread.comments[0]?.id ?? null;
-      if (!threadId || !commentId) {
+      const seededThreadId = thread.id;
+      const seededCommentId = thread.comments[0]?.id ?? null;
+      if (!seededThreadId || !seededCommentId) {
         throw new ApiError(
           "storage_unavailable",
           "Couldn't seed the starter Ask card. Try again in a moment.",
         );
       }
-      await persistClaim({ ...claim, threadId, commentId });
+      await persistClaimOrAbort({
+        ...claim,
+        threadId: seededThreadId,
+        commentId: seededCommentId,
+        askSeeded: true,
+      });
+    } else if (!claim.askSeeded) {
+      await persistClaimOrAbort({ ...claim, askSeeded: true });
     }
 
-    // Require confirmed `pauseHostedAi` registration before marking complete.
+    const threadId = claim.threadId;
+    const commentId = claim.commentId;
+
+    // 3. Re-verify claim ownership before arming `pauseHostedAi`, and require
+    // explicit `true` confirmation from the DO for this exact Ask.
+    await persistClaimOrAbort({ ...claim, askSeeded: true });
+
+    let registered = false;
     try {
-      const writeProof = await authorizePage(
+      const writeProof = await authFn(
         env,
         caller,
         artifactId,
@@ -1037,7 +1166,7 @@ export async function createOnboardingStarter(
         activeTpl.title,
         activeTpl.ask.question,
       );
-      await pauseFn(
+      registered = await pauseFn(
         env,
         writeProof,
         {
@@ -1062,17 +1191,19 @@ export async function createOnboardingStarter(
         "Couldn't arm the starter Ask reply right now. Try again in a moment.",
       );
     }
+    if (registered !== true) {
+      logWarn("onboarding_starter_ask_hook_refused", undefined, {
+        reason: "not_registered",
+      });
+      throw new ApiError(
+        "storage_unavailable",
+        "Couldn't arm the starter Ask reply right now. Try again in a moment.",
+      );
+    }
 
-    await persistClaim({
-      ...claim,
-      inFlight: false,
-      armed: true,
-      artifactId,
-      threadId,
-      commentId,
-    });
-
-    // Atomically mark completion while preserving any concurrently written profile columns.
+    // 4. Commit armed claim release AND user_onboarding completion together in
+    // ONE atomic, CAS-fenced D1 batch transaction so completion cannot lag or
+    // be written by a stale writer that lost the claim.
     const latestRow = await stmt(
       env.DB,
       "select completed_steps_json, bg_memory_opt_in from user_onboarding where user_id = ?1",
@@ -1084,29 +1215,54 @@ export async function createOnboardingStarter(
       5,
     ]);
 
-    await stmt(
-      env.DB,
-      `insert into user_onboarding (
-         user_id, role, use_case, company_size, current_step,
-         completed_steps_json, starter_artifact_id, bg_memory_opt_in,
-         completed_at, dismissed_at, updated_at
-       ) values (?1, ?2, null, null, 5, ?3, ?4, 0, ?5, null, ?5)
-       on conflict (user_id) do update set
-         current_step = 5,
-         completed_steps_json = excluded.completed_steps_json,
-         starter_artifact_id = excluded.starter_artifact_id,
-         completed_at = coalesce(user_onboarding.completed_at, excluded.completed_at),
-         dismissed_at = null,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(
+    const finalClaim: StarterClaim = {
+      ...claim,
+      inFlight: false,
+      published: true,
+      askSeeded: true,
+      armed: true,
+    };
+    const finalClaimRaw = JSON.stringify(finalClaim);
+    const key = starterClaimKey(user.id);
+
+    const [claimRes] = await env.DB.batch([
+      stmt(
+        env.DB,
+        "update settings set value = ?2 where key = ?1 and value = ?3",
+      ).bind(key, finalClaimRaw, currentClaimRaw),
+      stmt(
+        env.DB,
+        `insert into user_onboarding (
+           user_id, role, use_case, company_size, current_step,
+           completed_steps_json, starter_artifact_id, bg_memory_opt_in,
+           completed_at, dismissed_at, updated_at
+         )
+         select ?1, ?2, null, null, 5, ?3, ?4, 0, ?5, null, ?5
+          where exists (select 1 from settings where key = ?6 and value = ?7)
+         on conflict (user_id) do update set
+           current_step = 5,
+           completed_steps_json = excluded.completed_steps_json,
+           starter_artifact_id = excluded.starter_artifact_id,
+           completed_at = coalesce(user_onboarding.completed_at, excluded.completed_at),
+           dismissed_at = null,
+           updated_at = excluded.updated_at`,
+      ).bind(
         user.id,
         activeTpl.role,
         JSON.stringify(completedSteps),
         artifactId,
         now,
-      )
-      .run();
+        key,
+        finalClaimRaw,
+      ),
+    ]);
+
+    if ((claimRes?.meta.changes ?? 0) === 0) {
+      lostClaim = true;
+      throw claimConflictError();
+    }
+    claim = finalClaim;
+    currentClaimRaw = finalClaimRaw;
 
     if (analyticsOn(env)) {
       const surface = safeSurface(opts?.surface);

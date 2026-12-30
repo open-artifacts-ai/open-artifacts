@@ -291,7 +291,7 @@ export async function pauseHostedAi(
   proof: PageProof<"comments.write">,
   task: AnswerTask,
   prompt: string,
-) {
+): Promise<boolean> {
   const id = pageOf(proof, "comments.write");
   if (
     proof.sealed ||
@@ -299,6 +299,6 @@ export async function pauseHostedAi(
     proof.caller.kind !== "user" ||
     proof.caller.user.id !== task.userId
   )
-    return;
-  await runtimeStub(env, id).pauseHostedAi(task, prompt);
+    return false;
+  return runtimeStub(env, id).pauseHostedAi(task, prompt);
 }

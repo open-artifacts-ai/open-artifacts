@@ -21,12 +21,17 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
-import { pauseHostedAi, publishOrdinary } from "../src/page-reads/index.js";
+import {
+  authorizePage,
+  pauseHostedAi,
+  publishOrdinary,
+} from "../src/page-reads/index.js";
 import { addThread } from "../src/services/comments.js";
 import {
   createOnboardingStarter,
   patchOnboardingWizard,
   STARTER_ASK_MICRO_USD_BUDGET,
+  starterClaimKey,
 } from "../src/services/onboarding-wizard.js";
 import { getUser } from "../src/services/users.js";
 import { direct, TEST_BROKER_KEY } from "./auth-helpers.js";
@@ -1400,5 +1405,428 @@ describe("5-Screen Onboarding Wizard backend (#6109 Slice 1)", () => {
     expect(
       memQueries.some((q) => q.toLowerCase().includes("memory_proposals")),
     ).toBe(false);
+  });
+
+  it("R3-1: stale writer after 30,001 ms takeover is CAS-fenced and never corrupts user_onboarding or arms a second hook", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r3-fence-${tag()}@example.com`, "owner");
+    const member = (await getUser(env, o.userId)) as Member;
+    const reqCaller = mintRequestCaller(callerOf(member));
+    const onEnv = wizardOnEnv();
+    const t0 = 1_800_000_000_000;
+
+    const gateA = deferred<void>();
+    const enteredA = deferred<void>();
+    let aThreads = 0;
+    let aPauses = 0;
+    let bPublishes = 0;
+    let bPauses = 0;
+
+    const reqA = createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "adr" },
+      {
+        now: t0,
+        deps: {
+          publish: async (e, u, input, ...rest) => {
+            enteredA.resolve();
+            await gateA.promise;
+            return {
+              id: input.id ?? newId(),
+              version: 1,
+              format: "markdown",
+              url: `/a/${input.id ?? "x"}`,
+              ...(await Promise.resolve({
+                title: input.title,
+                visibility: "private" as const,
+                createdAt: new Date(t0).toISOString(),
+              })),
+            } as unknown as Awaited<ReturnType<typeof publishOrdinary>>;
+          },
+          addThread: async (...args) => {
+            aThreads++;
+            return addThread(...args);
+          },
+          pauseHostedAi: async (...args) => {
+            aPauses++;
+            return pauseHostedAi(...args);
+          },
+        },
+      },
+    );
+
+    await enteredA.promise;
+
+    // Request B takes over stale claim at t0 + 30_001 and finishes completely.
+    const resB = await createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "adr" },
+      {
+        now: t0 + 30_001,
+        deps: {
+          publish: async (...args) => {
+            bPublishes++;
+            return publishOrdinary(...args);
+          },
+          pauseHostedAi: async (...args) => {
+            bPauses++;
+            return pauseHostedAi(...args);
+          },
+        },
+      },
+    );
+    expect(bPublishes).toBe(1);
+    expect(bPauses).toBe(1);
+    expect(resB.created).toBe(true);
+    expect(resB.onboarding.starterArtifactId).toBe(resB.artifactId);
+
+    // Release stale writer A -> MUST abort with 409 conflict without touching user_onboarding, settings, or arming.
+    gateA.resolve();
+    await expect(reqA).rejects.toMatchObject({ code: "conflict" });
+    expect(aThreads).toBe(0);
+    expect(aPauses).toBe(0);
+
+    // Final DB state agrees 100% with winner B.
+    const claimRow = await env.DB.prepare(
+      "select value from settings where key = ?1",
+    )
+      .bind(starterClaimKey(o.userId))
+      .first<{ value: string }>();
+    const storedClaim = JSON.parse(claimRow?.value ?? "{}") as {
+      artifactId: string;
+      armed: boolean;
+      inFlight: boolean;
+    };
+    expect(storedClaim.artifactId).toBe(resB.artifactId);
+    expect(storedClaim.armed).toBe(true);
+    expect(storedClaim.inFlight).toBe(false);
+
+    const obRow = await env.DB.prepare(
+      "select starter_artifact_id, completed_at from user_onboarding where user_id = ?1",
+    )
+      .bind(o.userId)
+      .first<{
+        starter_artifact_id: string | null;
+        completed_at: number | null;
+      }>();
+    expect(obRow?.starter_artifact_id).toBe(resB.artifactId);
+    expect(obRow?.completed_at).toBe(t0 + 30_001);
+  });
+
+  it("R3-2: post-publish settings write failure preserves pre-allocated artifactId so retry never publishes twice", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r3-postpub-${tag()}@example.com`, "owner");
+    const member = (await getUser(env, o.userId)) as Member;
+    const reqCaller = mintRequestCaller(callerOf(member));
+    const onEnv = wizardOnEnv();
+
+    let publishCalls = 0;
+    let publishedId = "";
+    let failNextBatch = false;
+    const origBatch = env.DB.batch.bind(env.DB);
+    const batchSpy = vi
+      .spyOn(env.DB, "batch")
+      .mockImplementation(async (stmts) => {
+        if (failNextBatch) {
+          failNextBatch = false;
+          throw new Error("simulated post-publish settings batch failure");
+        }
+        return origBatch(stmts);
+      });
+
+    try {
+      await expect(
+        createOnboardingStarter(
+          onEnv,
+          member,
+          reqCaller,
+          { templateId: "adr" },
+          {
+            deps: {
+              publish: async (...args) => {
+                publishCalls++;
+                const out = await publishOrdinary(...args);
+                publishedId = out.id;
+                // Arm failure for the immediate post-publish settings+onboarding batch.
+                failNextBatch = true;
+                return out;
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow("simulated post-publish settings batch failure");
+    } finally {
+      batchSpy.mockRestore();
+    }
+
+    expect(publishCalls).toBe(1);
+    expect(publishedId).toBeTruthy();
+
+    // Claim row MUST still exist with the pre-allocated artifactId (NOT deleted!).
+    const claimAfterFail = await env.DB.prepare(
+      "select value from settings where key = ?1",
+    )
+      .bind(starterClaimKey(o.userId))
+      .first<{ value: string }>();
+    expect(claimAfterFail?.value).toContain(publishedId);
+
+    // Retry discovers the already-published artifact and completes WITHOUT calling publish again!
+    const recovered = await createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "adr" },
+      {
+        deps: {
+          publish: async (...args) => {
+            publishCalls++;
+            return publishOrdinary(...args);
+          },
+        },
+      },
+    );
+    expect(publishCalls).toBe(1);
+    expect(recovered.created).toBe(true);
+    expect(recovered.artifactId).toBe(publishedId);
+    expect(recovered.onboarding.status).toBe("completed");
+    expect(recovered.onboarding.starterArtifactId).toBe(publishedId);
+  });
+
+  it("R3-3: completion write failure rolls back claim atomically, and replay repairs missing completed_at without re-publishing or re-arming", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r3-complete-${tag()}@example.com`, "owner");
+    const member = (await getUser(env, o.userId)) as Member;
+    const reqCaller = mintRequestCaller(callerOf(member));
+    const onEnv = wizardOnEnv();
+
+    // Part A: fail the final atomic completion batch right after pauseHostedAi confirms.
+    let failFinalBatch = false;
+    let publishCalls = 0;
+    let pauseCalls = 0;
+    const origBatch = env.DB.batch.bind(env.DB);
+    const batchSpy = vi
+      .spyOn(env.DB, "batch")
+      .mockImplementation(async (stmts) => {
+        if (failFinalBatch) {
+          failFinalBatch = false;
+          throw new Error("simulated completion batch failure");
+        }
+        return origBatch(stmts);
+      });
+
+    try {
+      await expect(
+        createOnboardingStarter(
+          onEnv,
+          member,
+          reqCaller,
+          { templateId: "spec" },
+          {
+            deps: {
+              publish: async (...args) => {
+                publishCalls++;
+                return publishOrdinary(...args);
+              },
+              pauseHostedAi: async (...args) => {
+                pauseCalls++;
+                const ok = await pauseHostedAi(...args);
+                failFinalBatch = true;
+                return ok;
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow("simulated completion batch failure");
+    } finally {
+      batchSpy.mockRestore();
+    }
+
+    // Because claim release + completion share one batch, claim stays unarmed & completed_at stays null.
+    const claimMid = await env.DB.prepare(
+      "select value from settings where key = ?1",
+    )
+      .bind(starterClaimKey(o.userId))
+      .first<{ value: string }>();
+    expect(JSON.parse(claimMid?.value ?? "{}").armed).toBe(false);
+
+    // Retry finishes cleanly without re-publishing.
+    const done = await createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "spec" },
+      {
+        deps: {
+          publish: async (...args) => {
+            publishCalls++;
+            return publishOrdinary(...args);
+          },
+          pauseHostedAi: async (...args) => {
+            pauseCalls++;
+            return pauseHostedAi(...args);
+          },
+        },
+      },
+    );
+    expect(publishCalls).toBe(1);
+    expect(done.created).toBe(true);
+    expect(done.onboarding.completedAt).toBeTruthy();
+
+    // Part B: simulate an already-armed claim with user_onboarding.completed_at unexpectedly NULL ->
+    // replay MUST repair completed_at without re-publishing or re-arming!
+    await env.DB.prepare(
+      "update user_onboarding set completed_at = null where user_id = ?1",
+    )
+      .bind(o.userId)
+      .run();
+
+    const pausesBeforeReplay = pauseCalls;
+    const repaired = await createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "spec" },
+      {
+        deps: {
+          publish: async (...args) => {
+            publishCalls++;
+            return publishOrdinary(...args);
+          },
+          pauseHostedAi: async (...args) => {
+            pauseCalls++;
+            return pauseHostedAi(...args);
+          },
+        },
+      },
+    );
+    expect(repaired.created).toBe(false);
+    expect(repaired.artifactId).toBe(done.artifactId);
+    expect(repaired.onboarding.status).toBe("completed");
+    expect(repaired.onboarding.completedAt).toBeTruthy();
+    expect(publishCalls).toBe(1);
+    expect(pauseCalls).toBe(pausesBeforeReplay);
+  });
+
+  it("R3-4: refused pauseHostedAi (incl. closed thread) returns 503 without armed=true, and recovery propagates read errors", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r3-refuse-${tag()}@example.com`, "owner");
+    const member = (await getUser(env, o.userId)) as Member;
+    const reqCaller = mintRequestCaller(callerOf(member));
+    const onEnv = wizardOnEnv();
+
+    // Part A: pauseHostedAi returns false (refused) -> 503 storage_unavailable, armed stays false, completed_at stays null.
+    await expect(
+      createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        {
+          deps: {
+            pauseHostedAi: async () => false,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "storage_unavailable" });
+
+    const claimAfterRefusal = await env.DB.prepare(
+      "select value from settings where key = ?1",
+    )
+      .bind(starterClaimKey(o.userId))
+      .first<{ value: string }>();
+    const parsedClaim = JSON.parse(claimAfterRefusal?.value ?? "{}") as {
+      artifactId: string;
+      threadId: string;
+      commentId: string;
+      armed: boolean;
+    };
+    expect(parsedClaim.armed).toBe(false);
+
+    const obAfterRefusal = await env.DB.prepare(
+      "select completed_at from user_onboarding where user_id = ?1",
+    )
+      .bind(o.userId)
+      .first<{ completed_at: number | null }>();
+    expect(obAfterRefusal?.completed_at).toBeNull();
+
+    // Part B: Recovery read error in listComments MUST propagate (never treated as absence / never posts a duplicate Ask).
+    let addThreadCalls = 0;
+    await expect(
+      createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        {
+          deps: {
+            listComments: async () => {
+              throw new Error("DO comments read failed");
+            },
+            addThread: async (...args) => {
+              addThreadCalls++;
+              return addThread(...args);
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("DO comments read failed");
+    expect(addThreadCalls).toBe(0);
+
+    // Part C: Real DO refuses pauseHostedAi on a closed/resolved thread (returns false -> 503 without armed=true).
+    const resolveRes = await api(
+      app,
+      `${R.comments(parsedClaim.artifactId)}/${parsedClaim.threadId}`,
+      o.cookie,
+      { method: "PATCH", body: { status: "resolved" } },
+      onEnv,
+    );
+    expect(resolveRes.status).toBe(200);
+
+    const writeProof = await authorizePage(
+      onEnv,
+      reqCaller,
+      parsedClaim.artifactId,
+      "comments.write",
+    );
+    const directConfirm = await pauseHostedAi(
+      onEnv,
+      writeProof,
+      {
+        threadId: parsedClaim.threadId,
+        requestId: "",
+        userId: o.userId,
+        commentId: parsedClaim.commentId,
+        model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+        expiresAt: Date.now() + 60_000,
+        tokensLeft: 20_000,
+        microUsdLeft: MICRO_USD_PER_AI_CREDIT,
+        starterPrompt: "test prompt",
+      },
+      "test prompt",
+    );
+    expect(directConfirm).toBe(false);
+
+    // Reopen the thread -> retry now confirms registration and completes cleanly!
+    const reopenRes = await api(
+      app,
+      `${R.comments(parsedClaim.artifactId)}/${parsedClaim.threadId}`,
+      o.cookie,
+      { method: "PATCH", body: { status: "open" } },
+      onEnv,
+    );
+    expect(reopenRes.status).toBe(200);
+
+    const finished = await createOnboardingStarter(onEnv, member, reqCaller, {
+      templateId: "adr",
+    });
+    expect(finished.created).toBe(true);
+    expect(finished.artifactId).toBe(parsedClaim.artifactId);
+    expect(finished.threadId).toBe(parsedClaim.threadId);
+    expect(finished.commentId).toBe(parsedClaim.commentId);
+    expect(finished.onboarding.status).toBe("completed");
   });
 });
