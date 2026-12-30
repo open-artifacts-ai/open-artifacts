@@ -37,6 +37,7 @@ const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
 interface UndoBannerEntry {
   tableIndex: number;
   pos: number;
+  node: PMNode | null;
 }
 
 interface DeletedTableBannerState {
@@ -114,7 +115,112 @@ function mapUndoStackPositions(
   return stack.map((entry) => ({
     tableIndex: entry.tableIndex,
     pos: clampMappedPos(entry.pos, tr, doc, assoc),
+    node: entry.node,
   }));
+}
+
+interface TopBlockEntry {
+  start: number;
+  end: number;
+  node: PMNode;
+}
+
+function collectTopBlocks(doc: PMNode): TopBlockEntry[] {
+  const blocks: TopBlockEntry[] = [];
+  let offset = 0;
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    blocks.push({ start: offset, end: offset + child.nodeSize, node: child });
+    offset += child.nodeSize;
+  }
+  return blocks;
+}
+
+function matchTopBlocksLcs(
+  oldBlocks: readonly TopBlockEntry[],
+  newBlocks: readonly TopBlockEntry[],
+): Array<number | null> {
+  const m = oldBlocks.length;
+  const n = newBlocks.length;
+  const result: Array<number | null> = new Array(m).fill(null);
+  if (m === 0 || n === 0) return result;
+  const dp: number[][] = Array.from({ length: m + 1 }, () =>
+    new Array<number>(n + 1).fill(0),
+  );
+  for (let a = m - 1; a >= 0; a--) {
+    for (let b = n - 1; b >= 0; b--) {
+      if (oldBlocks[a].node.eq(newBlocks[b].node)) {
+        dp[a][b] = dp[a + 1][b + 1] + 1;
+      } else {
+        dp[a][b] = Math.max(dp[a + 1][b], dp[a][b + 1]);
+      }
+    }
+  }
+  let a = 0;
+  let b = 0;
+  while (a < m && b < n) {
+    if (oldBlocks[a].node.eq(newBlocks[b].node)) {
+      result[a] = b;
+      a++;
+      b++;
+    } else if (dp[a + 1][b] >= dp[a][b + 1]) {
+      a++;
+    } else {
+      b++;
+    }
+  }
+  return result;
+}
+
+/**
+ * Map a top-level gap position (e.g. a deleted-table site or banner anchor) across
+ * an external/non-history transaction. Uses ProseMirror StepMap when the position is
+ * untouched, and falls back to top-level block LCS when a spanning bulk ReplaceStep
+ * (such as a single Yjs update modifying both ends of the doc) swallows the gap.
+ */
+function mapGapPosAcrossExternalTr(
+  oldPos: number,
+  oldDoc: PMNode,
+  newDoc: PMNode,
+  tr: Transaction,
+  cachedBlocks?: {
+    oldBlocks: TopBlockEntry[];
+    newBlocks: TopBlockEntry[];
+    oldToNew: Array<number | null>;
+  },
+): number {
+  const res = tr.mapping.mapResult(oldPos, 1);
+  if (!res.deleted && !res.deletedBefore && !res.deletedAfter) {
+    return Math.max(0, Math.min(res.pos, newDoc.content.size));
+  }
+
+  const oldBlocks = cachedBlocks?.oldBlocks ?? collectTopBlocks(oldDoc);
+  const newBlocks = cachedBlocks?.newBlocks ?? collectTopBlocks(newDoc);
+  const oldToNew =
+    cachedBlocks?.oldToNew ?? matchTopBlocksLcs(oldBlocks, newBlocks);
+
+  // Anchor to the end of the nearest unchanged preceding block when available.
+  for (let i = oldBlocks.length - 1; i >= 0; i--) {
+    const mappedIdx = oldToNew[i];
+    if (mappedIdx !== null && oldBlocks[i].end <= oldPos) {
+      return Math.max(
+        0,
+        Math.min(newBlocks[mappedIdx].end, newDoc.content.size),
+      );
+    }
+  }
+  // Otherwise anchor to the start of the nearest unchanged following block.
+  for (let i = 0; i < oldBlocks.length; i++) {
+    const mappedIdx = oldToNew[i];
+    if (mappedIdx !== null && oldBlocks[i].start >= oldPos) {
+      return Math.max(
+        0,
+        Math.min(newBlocks[mappedIdx].start, newDoc.content.size),
+      );
+    }
+  }
+
+  return Math.max(0, Math.min(res.pos, newDoc.content.size));
 }
 
 /**
@@ -228,12 +334,43 @@ function rebaseStacksForExternalTr(
   oldTables: readonly TableEntry[],
   newTables: readonly TableEntry[],
   tr: Transaction,
+  oldDoc: PMNode,
   newDoc: PMNode,
 ): DeletedTableBannerState {
-  const visiblePos =
-    prev.visiblePos !== null
-      ? clampMappedPos(prev.visiblePos, tr, newDoc, 1)
-      : null;
+  let blockCache:
+    | {
+        oldBlocks: TopBlockEntry[];
+        newBlocks: TopBlockEntry[];
+        oldToNew: Array<number | null>;
+      }
+    | undefined;
+  const getBlockCache = () => {
+    if (!blockCache) {
+      const oldBlocks = collectTopBlocks(oldDoc);
+      const newBlocks = collectTopBlocks(newDoc);
+      blockCache = {
+        oldBlocks,
+        newBlocks,
+        oldToNew: matchTopBlocksLcs(oldBlocks, newBlocks),
+      };
+    }
+    return blockCache;
+  };
+  const mapGap = (oldPos: number) => {
+    const res = tr.mapping.mapResult(oldPos, 1);
+    if (!res.deleted && !res.deletedBefore && !res.deletedAfter) {
+      return Math.max(0, Math.min(res.pos, newDoc.content.size));
+    }
+    return mapGapPosAcrossExternalTr(
+      oldPos,
+      oldDoc,
+      newDoc,
+      tr,
+      getBlockCache(),
+    );
+  };
+
+  const visiblePos = prev.visiblePos !== null ? mapGap(prev.visiblePos) : null;
 
   if (prev.undoStack.length === 0 && prev.redoStack.length === 0) {
     return { visiblePos, undoStack: prev.undoStack, redoStack: prev.redoStack };
@@ -254,7 +391,7 @@ function rebaseStacksForExternalTr(
   }
 
   const undoStack: UndoBannerEntry[] = prev.undoStack.map((entry) => {
-    const mappedPos = clampMappedPos(entry.pos, tr, newDoc, 1);
+    const mappedPos = mapGap(entry.pos);
     let removedBefore = 0;
     for (let i = 0; i < oldTables.length; i++) {
       if (oldToNew[i] === null && oldTables[i].pos < entry.pos) {
@@ -270,6 +407,7 @@ function rebaseStacksForExternalTr(
     return {
       tableIndex: Math.max(0, entry.tableIndex + addedBefore - removedBefore),
       pos: mappedPos,
+      node: entry.node,
     };
   });
 
@@ -282,6 +420,7 @@ function findAddedTableIndex(
   tr: Transaction,
   newDoc: PMNode,
   preferredIndex: number,
+  expectedNode: PMNode | null = null,
 ): number {
   const mappedOld = new Set(
     oldTables.map((t) => clampMappedPos(t.pos, tr, newDoc, 1)),
@@ -313,7 +452,14 @@ function findAddedTableIndex(
     rightNew--;
   }
   if (preferredIndex >= left && preferredIndex <= rightNew) {
-    return preferredIndex;
+    if (!expectedNode || newTables[preferredIndex].node.eq(expectedNode)) {
+      return preferredIndex;
+    }
+  }
+  if (expectedNode) {
+    for (let i = left; i <= rightNew; i++) {
+      if (newTables[i].node.eq(expectedNode)) return i;
+    }
   }
   return left;
 }
@@ -902,6 +1048,7 @@ export function deleteCurrentTable(editor: Editor): boolean {
   } catch {
     return false;
   }
+  const deletedTable = state.doc.nodeAt(tablePos);
   const ok = deleteTable(state, (tr) => {
     const mappedPos = Math.max(
       0,
@@ -913,6 +1060,7 @@ export function deleteCurrentTable(editor: Editor): boolean {
     tr.setMeta(DOC_TABLE_DELETED_META, {
       pos: mappedPos,
       tableIndex: Math.max(0, tableIndex),
+      node: deletedTable?.type.name === "table" ? deletedTable : null,
     });
     dispatchStructuralTableTr(editor, tr.scrollIntoView());
   });
@@ -1430,7 +1578,7 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
           init: () => EMPTY_BANNER_STATE,
           apply(tr, prev, oldState, newState) {
             const deletedMeta = tr.getMeta(DOC_TABLE_DELETED_META) as
-              | { pos: number; tableIndex: number }
+              | { pos: number; tableIndex: number; node: PMNode | null }
               | null
               | undefined;
             if (deletedMeta !== undefined) {
@@ -1447,6 +1595,7 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                   {
                     tableIndex: deletedMeta.tableIndex,
                     pos: deletedMeta.pos,
+                    node: deletedMeta.node,
                   },
                 ],
                 redoStack: [],
@@ -1471,6 +1620,7 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                 oldTables,
                 newTables,
                 tr,
+                oldState.doc,
                 newState.doc,
               );
             }
@@ -1500,6 +1650,7 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                 oldTables,
                 newTables,
                 tr,
+                oldState.doc,
                 newState.doc,
               );
             }
@@ -1516,8 +1667,15 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                   tr,
                   newState.doc,
                   expected.tableIndex,
+                  expected.node,
                 );
-                if (restoredIndex === expected.tableIndex) {
+                const restoredTable = newTables[restoredIndex];
+                if (
+                  restoredTable &&
+                  (restoredIndex === expected.tableIndex ||
+                    (expected.node !== null &&
+                      restoredTable.node.eq(expected.node)))
+                ) {
                   return {
                     visiblePos: null,
                     undoStack: mapUndoStackPositions(
@@ -1570,7 +1728,11 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                         newState.doc,
                         -1,
                       ),
-                      { tableIndex: removedIndex, pos: delPos },
+                      {
+                        tableIndex: removedIndex,
+                        pos: delPos,
+                        node: removedTable.node,
+                      },
                     ],
                     redoStack: prev.redoStack.slice(0, -1),
                   };

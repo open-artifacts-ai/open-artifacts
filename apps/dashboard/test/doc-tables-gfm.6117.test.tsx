@@ -1388,6 +1388,158 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
     },
   );
 
+  it.each(["before-first-undo", "after-first-undo"] as const)(
+    "preserves banner gap position and redo recovery across a single spanning peer Y.applyUpdate (prepend 2 + EOF append) %s (#6117 R5)",
+    (timing) => {
+      const { editor, ydoc } = createCollabEditor(
+        [
+          "Hello",
+          "",
+          "| Endpoint | Status |",
+          "| :--- | :---: |",
+          "| `GET /v2/accounts` | Stable |",
+          "",
+          "Footer",
+        ].join("\n"),
+      );
+
+      const applySingleSpanningPeerUpdate = () => {
+        const peerDoc = new Y.Doc();
+        Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(ydoc));
+        const svBefore = Y.encodeStateVector(peerDoc);
+        const makeYTable = (header: string, cell: string) => {
+          const tbl = new Y.XmlElement("table");
+          const hRow = new Y.XmlElement("tableRow");
+          const th = new Y.XmlElement("tableHeader");
+          const hp = new Y.XmlElement("paragraph");
+          hp.insert(0, [new Y.XmlText(header)]);
+          th.insert(0, [hp]);
+          hRow.insert(0, [th]);
+
+          const bRow = new Y.XmlElement("tableRow");
+          const td = new Y.XmlElement("tableCell");
+          const bp = new Y.XmlElement("paragraph");
+          bp.insert(0, [new Y.XmlText(cell)]);
+          td.insert(0, [bp]);
+          bRow.insert(0, [td]);
+
+          tbl.insert(0, [hRow, bRow]);
+          return tbl;
+        };
+        // Prepend 2 tables AND append 1 table at true EOF in ONE Yjs transaction.
+        peerDoc.transact(() => {
+          const frag = docFragment(peerDoc);
+          frag.insert(0, [makeYTable("Pre1", "V1"), makeYTable("Pre2", "V2")]);
+          frag.insert(frag.length, [makeYTable("EofCol", "EofVal")]);
+        }, "peer-remote");
+        const delta = Y.encodeStateAsUpdate(peerDoc, svBefore);
+        Y.applyUpdate(ydoc, delta, "peer-remote");
+      };
+
+      const assertBannerBetweenHelloAndFooter = () => {
+        const bannerEl = editor.view.dom.querySelector(
+          "[data-table-deleted-banner]",
+        );
+        const paras = Array.from(editor.view.dom.querySelectorAll("p"));
+        const helloP = paras.find((p) => p.textContent === "Hello world");
+        const footerP = paras.find((p) => p.textContent === "Footer");
+        expect(bannerEl).not.toBeNull();
+        expect(helloP).toBeDefined();
+        expect(footerP).toBeDefined();
+        if (!bannerEl || !helloP || !footerP) return;
+        expect(
+          (helloP.compareDocumentPosition(bannerEl) &
+            globalThis.Node.DOCUMENT_POSITION_FOLLOWING) !==
+            0,
+        ).toBe(true);
+        expect(
+          (bannerEl.compareDocumentPosition(footerP) &
+            globalThis.Node.DOCUMENT_POSITION_FOLLOWING) !==
+            0,
+        ).toBe(true);
+      };
+
+      // Edit paragraph before the only table ("Hello" -> "Hello world")
+      editor.view.dispatch(
+        closeHistory(editor.state.tr.insertText(" world", 6)),
+      );
+
+      // Delete the table
+      let tablePos = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === "table") {
+          tablePos = pos;
+          return false;
+        }
+        return true;
+      });
+      expect(tablePos).toBeGreaterThan(0);
+      editor.view.dispatch(
+        editor.state.tr.setSelection(
+          TextSelection.near(editor.state.doc.resolve(tablePos + 4)),
+        ),
+      );
+      expect(deleteCurrentTable(editor)).toBe(true);
+      assertBannerBetweenHelloAndFooter();
+
+      if (timing === "before-first-undo") {
+        applySingleSpanningPeerUpdate();
+        // Banner stays anchored between "Hello world" and "Footer" (not jumped to EOF)
+        assertBannerBetweenHelloAndFooter();
+      }
+
+      // Undo #1 via banner button -> restores target table
+      const undoBtn1 = editor.view.dom.querySelector<HTMLButtonElement>(
+        "[data-table-undo-delete]",
+      );
+      if (!undoBtn1) throw new Error("Missing first Undo delete button");
+      fireEvent.click(undoBtn1);
+      expect(
+        editor.view.dom.querySelector("[data-table-deleted-banner]"),
+      ).toBeNull();
+
+      if (timing === "after-first-undo") {
+        applySingleSpanningPeerUpdate();
+      }
+
+      const postSyncJson = editor.getJSON();
+      expect(
+        editor.view.dom.querySelectorAll("table.oa-doc-table").length,
+      ).toBe(4);
+
+      // Undo #2 -> reverts paragraph back to "Hello"
+      expect(editor.commands.undo()).toBe(true);
+      expect(
+        editor.view.dom.querySelector("[data-table-deleted-banner]"),
+      ).toBeNull();
+
+      // Redo #1 -> re-applies paragraph ("Hello world"), banner stays hidden
+      expect(editor.commands.redo()).toBe(true);
+      expect(editor.getJSON()).toEqual(postSyncJson);
+      expect(
+        editor.view.dom.querySelector("[data-table-deleted-banner]"),
+      ).toBeNull();
+
+      // Redo #2 -> re-deletes target table (ordinal 2) AND restores recovery banner at the right gap
+      expect(editor.commands.redo()).toBe(true);
+      expect(
+        editor.view.dom.querySelectorAll("table.oa-doc-table").length,
+      ).toBe(3);
+      assertBannerBetweenHelloAndFooter();
+
+      // Clicking "Undo delete" restores exact JSON with all 4 tables preserved
+      const redoUndoBtn = editor.view.dom.querySelector<HTMLButtonElement>(
+        "[data-table-undo-delete]",
+      );
+      if (!redoUndoBtn) throw new Error("Missing Redo Undo delete button");
+      fireEvent.click(redoUndoBtn);
+      expect(editor.getJSON()).toEqual(postSyncJson);
+      expect(
+        editor.view.dom.querySelector("[data-table-deleted-banner]"),
+      ).toBeNull();
+    },
+  );
+
   it("preserves redo recovery banner in Yjs even when the doc ends directly on a table with no trailing paragraph (#6117 R3)", () => {
     const { editor } = createCollabEditor(
       [
