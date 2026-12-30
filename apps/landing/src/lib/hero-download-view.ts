@@ -65,7 +65,7 @@ export type HeroDownloadView =
 
 /**
  * Pure view model for the landing page's hero split download button and closer
- * download CTA (design of record U4ZEWQENDoKtB8th v1).
+ * download CTA (design of record U4ZEWQENDoKtB8th v2).
  *
  * - Phones, Linux, unsupported desktops, and computers whose platform has no
  *   matching installer in the release return `active: false` (fallback buttons).

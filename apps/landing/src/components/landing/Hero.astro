@@ -28,8 +28,7 @@ const { signup, hasDownloads = true } = Astro.props;
           </button>
           <div class="dl-menu" id="hero-dl-menu" role="menu" aria-label="Choose your computer" hidden></div>
         </div>
-        <a class="btn btn-white" data-demo href="#asks"><svg class="i" viewBox="0 0 24 24" fill="currentColor"><path d="M6 3.8v16.4L20 12z"/></svg>Try the demo</a>
-        <a class="btn btn-glass" data-browser href={signup} target="_blank" rel="noopener">Open in your browser</a>
+        <a class="btn btn-white" data-browser href={signup} target="_blank" rel="noopener">Open in your browser</a>
         <Download hidden={!hasDownloads} />
       </div>
 <p class="plat" data-note>Open source. Works with any agent.</p>

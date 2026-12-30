@@ -502,7 +502,13 @@ describe("homepage entry", () => {
       expect(
         await page.locator("#get [data-note] [data-all]").getAttribute("href"),
       ).toBe("/download/");
-      expect(await page.locator(".hero [data-browser]").isHidden()).toBe(true);
+      const heroBrowser = page.locator(".hero [data-browser]");
+      expect(await heroBrowser.isVisible()).toBe(true);
+      expect(await heroBrowser.getAttribute("class")).toBe("btn btn-glass");
+      expect(await heroBrowser.getAttribute("href")).toBe(
+        "https://signup.open-artifacts.app/",
+      );
+      expect(await page.locator(".hero [data-demo]").count()).toBe(0);
       expect(await page.locator(".hero [data-phone]").isHidden()).toBe(true);
       await page.close();
     },
@@ -685,10 +691,12 @@ describe("homepage entry", () => {
     await page.goto(`${sites.unsigned.base}/`);
     expect(await page.locator(".hero [data-split]").isHidden()).toBe(true);
     expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
-      "Try the demo",
       "Open in your browser",
       "Download Desktop",
     ]);
+    expect(
+      await page.locator(".hero [data-browser]").getAttribute("class"),
+    ).toBe("btn btn-white");
     expect(await page.locator(".hero [data-phone]").getAttribute("href")).toBe(
       "/download/",
     );
@@ -705,10 +713,12 @@ describe("homepage entry", () => {
     await page.goto(`${sites.unsigned.base}/`);
     expect(await page.locator(".hero [data-split]").isHidden()).toBe(true);
     expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
-      "Try the demo",
       "Open in your browser",
       "Download Desktop",
     ]);
+    expect(
+      await page.locator(".hero [data-browser]").getAttribute("class"),
+    ).toBe("btn btn-white");
     expect(await page.locator(".hero [data-phone]").getAttribute("href")).toBe(
       "/download/",
     );

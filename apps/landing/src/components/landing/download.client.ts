@@ -69,7 +69,6 @@ async function offerLegacyDownload(
       ? prepareChooser(installers, preview)
       : undefined;
   if (!url && !chooser) return;
-  const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");
   const browser = document.querySelector<HTMLElement>("[data-browser]");
   const closerBrowser =
     document.querySelector<HTMLAnchorElement>("#get [data-signup]");
@@ -106,9 +105,9 @@ async function offerLegacyDownload(
     link.parentElement?.prepend(link);
     link.hidden = false;
   }
+  browser?.classList.replace("btn-white", "btn-glass");
   closerBrowser?.classList.replace("btn-white", "btn-glass");
   if (desktopFirst) {
-    if (demo) demo.hidden = true;
     if (browser) {
       browser.hidden = false;
       browser.textContent = "Get started in browser";
@@ -119,15 +118,12 @@ async function offerLegacyDownload(
         ? "Unsigned preview. Windows will ask you to confirm before it opens."
         : "Unsigned preview. Your Mac will ask you to confirm before it opens.";
     }
-  } else {
-    demo?.classList.replace("btn-white", "btn-glass");
-    if (browser) browser.hidden = true;
   }
 }
 
 /**
  * Home page split download button + architecture menu + closer CTA
- * (design of record U4ZEWQENDoKtB8th v1).
+ * (design of record U4ZEWQENDoKtB8th v2).
  */
 async function offerHomeDownload(
   split: HTMLElement,
@@ -154,7 +150,6 @@ async function offerHomeDownload(
   const menu = split.querySelector<HTMLElement>(".dl-menu");
   const mainLinks = document.querySelectorAll<HTMLAnchorElement>("[data-main]");
   const closeLink = document.querySelector<HTMLAnchorElement>("[data-close]");
-  const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");
   const browser = document.querySelector<HTMLElement>("[data-browser]");
   const closerBrowser =
     document.querySelector<HTMLAnchorElement>("#get [data-signup]");
@@ -273,8 +268,7 @@ async function offerHomeDownload(
   split.hidden = false;
   if (closeLink) closeLink.hidden = false;
   for (const link of phoneLinks) link.hidden = true;
-  if (browser) browser.hidden = true;
-  demo?.classList.replace("btn-white", "btn-glass");
+  browser?.classList.replace("btn-white", "btn-glass");
   closerBrowser?.classList.replace("btn-white", "btn-glass");
 
   pickBtn.addEventListener("click", () => {

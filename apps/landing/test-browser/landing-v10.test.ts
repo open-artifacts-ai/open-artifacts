@@ -26,7 +26,10 @@ it("keeps the board intact without a published video URL", async () => {
     "/",
   ).toBe(0);
   expect(await page.locator("#pause").isVisible()).toBe(true);
-  expect(await page.locator("[data-demo]").getAttribute("href")).toBe("#asks");
+  expect(await page.locator("[data-demo]").count()).toBe(0);
+  expect(await page.locator("[data-browser]").getAttribute("href")).toMatch(
+    /^https:\/\//,
+  );
   await page.close();
 });
 
@@ -373,8 +376,10 @@ it("keeps Home and Pricing browser-first without signed installers", async () =>
     const closer = page.locator("#get .cta a:visible");
     expect(await closer.allInnerTexts()).toEqual(["Open in your browser"]);
     if (path === "/") {
-      expect(await page.locator("[data-demo]").isVisible()).toBe(true);
-      expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+      expect(await page.locator("[data-demo]").count()).toBe(0);
+      const heroCta = page.locator(".hero .cta a:visible");
+      expect(await heroCta.allInnerTexts()).toEqual(["Open in your browser"]);
+      expect(await heroCta.first().getAttribute("class")).toBe("btn btn-white");
     }
   }
   await page.close();
@@ -413,7 +418,6 @@ it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
       if (path === "/") {
         const heroCta = page.locator(".hero .cta a:visible");
         expect(await heroCta.allInnerTexts()).toEqual([
-          "Try the demo",
           "Open in your browser",
           "Download Desktop",
         ]);
@@ -426,8 +430,7 @@ it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
             ]),
           ),
         ).toEqual([
-          ["btn btn-white", "#asks", null],
-          ["btn btn-glass", expect.stringMatching(/^https:\/\//), null],
+          ["btn btn-white", expect.stringMatching(/^https:\/\//), null],
           ["btn btn-glass", "/download/", null],
         ]);
       }
@@ -518,7 +521,7 @@ it("defaults hidden-chip Macs to Apple silicon on Home and keeps the chooser dia
   await page.close();
 });
 
-it("shows quiet Download Desktop after demo and browser buttons on phones and unsupported desktops", async () => {
+it("shows quiet Download Desktop after browser button on phones and unsupported desktops", async () => {
   for (const [
     label,
     userAgent,
@@ -595,7 +598,6 @@ it("shows quiet Download Desktop after demo and browser buttons on phones and un
       if (path === "/") {
         const heroCta = page.locator(".hero .cta a:visible");
         expect(await heroCta.allInnerTexts(), label).toEqual([
-          "Try the demo",
           "Open in your browser",
           "Download Desktop",
         ]);
@@ -609,8 +611,7 @@ it("shows quiet Download Desktop after demo and browser buttons on phones and un
           ),
           label,
         ).toEqual([
-          ["btn btn-white", "#asks", null],
-          ["btn btn-glass", expect.stringMatching(/^https:\/\//), null],
+          ["btn btn-white", expect.stringMatching(/^https:\/\//), null],
           ["btn btn-glass", "/download/", null],
         ]);
       }
@@ -658,7 +659,7 @@ it("offers matching split installers on Home and preserves Pricing closer", asyn
     ).toEqual(Array(2).fill(`/${homeFile}`));
     expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
       homeLabel,
-      "Try the demo",
+      "Open in your browser",
     ]);
     expect((await page.locator(".hero [data-chip]").innerText()).trim()).toBe(
       chip,
@@ -672,8 +673,11 @@ it("offers matching split installers on Home and preserves Pricing closer", asyn
         .locator("#get .cta a:visible")
         .evaluateAll((els) => els.map((e) => e.className)),
     ).toEqual(["btn btn-white", "btn btn-glass"]);
-    expect(await page.locator("[data-demo]").isVisible()).toBe(true);
-    expect(await page.locator("[data-browser]").isHidden()).toBe(true);
+    expect(await page.locator("[data-demo]").count()).toBe(0);
+    expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+    expect(await page.locator("[data-browser]").getAttribute("class")).toBe(
+      "btn btn-glass",
+    );
     expect(await homeLinks.first().isVisible()).toBe(true);
     if (platform === "Windows") {
       await page.evaluate(() => document.fonts.ready);
@@ -868,10 +872,11 @@ it("shows Download for Mac/Windows + Get started in browser + unsigned preview c
 
     const browserCta = page.locator(".hero [data-browser]");
     expect(await browserCta.isVisible()).toBe(true);
+    expect(await browserCta.getAttribute("class")).toBe("btn btn-glass");
     expect((await browserCta.innerText()).trim()).toBe(
       "Get started in browser",
     );
-    expect(await page.locator(".hero [data-demo]").isHidden()).toBe(true);
+    expect(await page.locator(".hero [data-demo]").count()).toBe(0);
     expect((await page.locator(".hero .plat").innerText()).trim()).toBe(note);
     await page.close();
   }
@@ -932,6 +937,9 @@ it("keeps Linux and iPhone browser-first even when desktop-first is enabled (#58
     expect((await dl.innerText()).trim()).toBe("Download Desktop");
     expect(await dl.getAttribute("class")).toContain("btn-glass");
     expect(await page.locator(".hero [data-browser]").isVisible()).toBe(true);
+    expect(
+      await page.locator(".hero [data-browser]").getAttribute("class"),
+    ).toBe("btn btn-white");
     expect((await page.locator(".hero .plat").innerText()).trim()).toBe(
       "Open source. Works with any agent.",
     );
