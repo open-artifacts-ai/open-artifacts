@@ -18,7 +18,10 @@ function useRead<T>(body: (input: T) => InboxReadBody) {
       const target = body(input);
       const lists = inboxSearchKeys.lists();
       if ("ids" in target)
-        return beginTriage(qc, lists, { action: "read", itemIds: target.ids });
+        return {
+          edit: beginTriage(qc, lists, { action: "read", itemIds: target.ids }),
+          ambiguous: false,
+        };
       const fallbackCutoff = target.seenThrough
         ? Date.parse(target.seenThrough)
         : Infinity;
@@ -48,7 +51,8 @@ function useRead<T>(body: (input: T) => InboxReadBody) {
             : {}),
         });
       }
-      return beginTriage(
+      let ambiguous = false;
+      const edit = beginTriage(
         qc,
         lists,
         { action: "read", artifactId: target.artifactId },
@@ -67,16 +71,21 @@ function useRead<T>(body: (input: T) => InboxReadBody) {
           if (itemAt > bound.cutoff) return false;
           if (!bound.seenCommentIds) return true;
           const commentId = url.searchParams.get("comment");
-          return commentId === null || bound.seenCommentIds.has(commentId);
+          if (commentId === null) {
+            ambiguous = true;
+            return false;
+          }
+          return bound.seenCommentIds.has(commentId);
         },
       );
+      return { edit, ambiguous };
     },
-    onError: (error, input, edit) => {
-      edit?.reconcile();
+    onError: (error, input, ctx) => {
+      ctx?.edit.reconcile();
       if ("ids" in body(input)) failedToast(error);
     },
-    onSettled: (res, _error, _input, edit) =>
-      edit?.finish(!res || res.read > 0),
+    onSettled: (res, _error, _input, ctx) =>
+      ctx?.edit.finish(!res || res.read > 0 || ctx.ambiguous),
   });
 }
 

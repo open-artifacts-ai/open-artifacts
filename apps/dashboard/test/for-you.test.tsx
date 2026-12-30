@@ -1928,11 +1928,14 @@ describe("comment updates clear from bell popover after marking read or viewing"
 
   it("reconciles qk.me and inbox queries when optimistic decrement from stale cache gets read: 0 from server", async () => {
     const staleThreadId = "th-already-read-elsewhere";
-    const staleItem = mkGuestUpdate(
-      "itm:stale-read-elsewhere",
-      staleThreadId,
-      "Already read on phone",
-    );
+    const staleItem = {
+      ...mkGuestUpdate(
+        "itm:stale-read-elsewhere",
+        staleThreadId,
+        "Already read on phone",
+      ),
+      href: `/a/${LANDING_ID}?thread=${staleThreadId}&comment=c-stale-1`,
+    };
     const otherUnread: InboxItem = {
       id: "itm:still-unread-other-page",
       level: "update",

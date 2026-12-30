@@ -478,6 +478,120 @@ describe.each([
     expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(2);
   });
 
+  it("viewer thread receipt with seenCommentIds preserves ambiguous equal-ms thread-only URLs (permalinks off) and reconciles on settle", async () => {
+    const { wrapper } = setupHarness();
+    // With comments.permalinks OFF (default), grouped bell items carry thread-only hrefs
+    // without &comment=. An unseen same-ms row (tie_r3) MUST NOT be optimistically evicted.
+    const unseenSameMs = makeUpdate({
+      id: "tie_r3",
+      href: "/a/a_doc?thread=t_tie",
+      createdAt: "2026-12-29T10:00:00.000Z",
+    });
+    const otherRow = makeUpdate({
+      id: "tie_other",
+      href: "/a/a_doc?thread=t_other",
+      createdAt: "2026-12-29T08:00:00.000Z",
+    });
+
+    qc.setQueryData(qk.me, makeMe(hosted, 2));
+    const searchKey = [...inboxSearchKeys.lists(), "tie-viewer-no-permalinks"];
+    qc.setQueryData(searchKey, makeSearchPage([unseenSameMs, otherRow]));
+    qc.setQueryData(inboxUnreadKey, {
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [unseenSameMs, otherRow],
+          cursor: null,
+          counts: { needsYou: 1, unreadUpdates: 2 },
+        } satisfies Inbox,
+      ],
+      pageParams: [null],
+    });
+
+    server.use(
+      http.post(`*${R.meInboxRead}`, () => HttpResponse.json({ read: 2 })),
+    );
+
+    const { result } = renderHook(() => useMarkArtifactUpdatesRead(), {
+      wrapper,
+    });
+    await act(async () => {
+      await result.current.mutateAsync({
+        artifactId: "a_doc",
+        threads: [
+          {
+            threadId: "t_tie",
+            seenThrough: "2026-12-29T10:00:00.000Z",
+            seenCommentIds: ["c2"],
+          },
+        ],
+      });
+    });
+
+    // Grouped bell keeps [tie_r3, tie_other] and /me badge stays 2 (not 1!),
+    // while invalidating caches on settle so read equal-ms rows clear from server truth.
+    expect(
+      qc
+        .getQueryData<{ pages: Inbox[] }>(inboxUnreadKey)
+        ?.pages[0]?.updates.map((i) => i.id),
+    ).toEqual(["tie_r3", "tie_other"]);
+    expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(2);
+    expect(qc.getQueryState(inboxUnreadKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(searchKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.me)?.isInvalidated).toBe(true);
+  });
+
+  it("viewer thread receipt without seenCommentIds keeps inclusive equal-ms fallback", async () => {
+    const { wrapper } = setupHarness();
+    const equalRow = makeUpdate({
+      id: "legacy_eq",
+      href: "/a/a_doc?thread=t_legacy",
+      createdAt: "2026-12-29T10:00:00.000Z",
+    });
+    const otherRow = makeUpdate({
+      id: "legacy_other",
+      href: "/a/a_doc?thread=t_other",
+      createdAt: "2026-12-29T08:00:00.000Z",
+    });
+
+    qc.setQueryData(qk.me, makeMe(hosted, 2));
+    qc.setQueryData(inboxUnreadKey, {
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [equalRow, otherRow],
+          cursor: null,
+          counts: { needsYou: 1, unreadUpdates: 2 },
+        } satisfies Inbox,
+      ],
+      pageParams: [null],
+    });
+
+    server.use(
+      http.post(`*${R.meInboxRead}`, () => HttpResponse.json({ read: 1 })),
+    );
+
+    const { result } = renderHook(() => useMarkArtifactUpdatesRead(), {
+      wrapper,
+    });
+    await act(async () => {
+      await result.current.mutateAsync({
+        artifactId: "a_doc",
+        threadId: "t_legacy",
+        seenThrough: "2026-12-29T10:00:00.000Z",
+      });
+    });
+
+    expect(
+      qc
+        .getQueryData<{ pages: Inbox[] }>(inboxUnreadKey)
+        ?.pages[0]?.updates.map((i) => i.id),
+    ).toEqual(["legacy_other"]);
+    expect(qc.getQueryData<Me>(qk.me)?.inbox?.unreadUpdates).toBe(1);
+  });
+
   it("useMarkRead optimistically clears thread siblings, decrements badge by 1, and rolls back on failure", async () => {
     const { wrapper } = setupHarness();
     const row = makeUpdate({
