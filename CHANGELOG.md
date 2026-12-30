@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.698.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.698.0...v0.698.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **mcp:** add typed fileEntries, uploadId, and presenterNotesEntries to publish_artifact ([#6133](https://github.com/open-artifacts-ai/open-artifacts/issues/6133)) ([87df049](https://github.com/open-artifacts-ai/open-artifacts/commit/87df049784f39c30a7d2ca15a359196a0a58b903))
+
 ## [0.698.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.697.0...v0.698.0) (2026-12-30)
 
 
