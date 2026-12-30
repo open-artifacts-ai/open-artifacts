@@ -12,7 +12,9 @@ readonly DEFAULT_BASE_VM="oa-clean-base"
 readonly DEFAULT_GOLDEN_VM="oa-qa-golden"
 readonly DEFAULT_RUN_VM="oa-qa-run"
 readonly DESKTOP_RELEASE_JSON_URL="https://downloads.open-artifacts.com/desktop/desktop-release.json"
-readonly GITHUB_RELEASES_API_URL="https://api.github.com/repos/open-artifacts-ai/open-artifacts/releases?per_page=30"
+readonly GITHUB_RELEASES_PER_PAGE=100
+readonly GITHUB_RELEASES_MAX_PAGES=5
+readonly GITHUB_RELEASES_API_URL="https://api.github.com/repos/open-artifacts-ai/open-artifacts/releases?per_page=${GITHUB_RELEASES_PER_PAGE}"
 readonly STAGING_SUFFIX=".open-artifacts-staging.app"
 
 readonly RESERVED_STAGING_SLUGS_REGEX='^(www|api|admin|app|mail|status|docs|staging|content|auth|broker|login|sso|directory|signup|billing|provisioning|provisioner|admins|administrator|root|superuser|sysadmin|owner|team|staff|official|support|help|helpdesk|contact|security|abuse|trust|safety|legal|privacy|compliance|postmaster|hostmaster|webmaster|noreply|no-reply|info|smtp|imap|pop|mx|account|accounts|signin|sign-in|register|password|verify|oauth|id|identity|open-artifacts|openartifacts|artifacts|dashboard|console|cdn|assets|static|files|health|test|dev|internal|ns1|ns2|hq|oa)$'
@@ -80,8 +82,10 @@ Line Tools and NO Homebrew installed.
 
 Subcommands:
   init-base [options]
-    Pull a clean vanilla macOS Tart image (without Xcode Command Line Tools)
-    into the base VM (default: oa-clean-base).
+    Pull a vanilla macOS Tart image into the base VM (default: oa-clean-base).
+    Note: ghcr.io/cirruslabs/macos-sequoia-vanilla:latest pre-installs Xcode
+    CLT during its Cirrus Packer build; init-golden reports CLT state and shows
+    how to strip it before sealing oa-qa-golden.
       --image <ref>         OCI image (default: ghcr.io/cirruslabs/macos-sequoia-vanilla:latest)
       --vm <name>           Base VM name (default: oa-clean-base)
       --force               Replace existing base VM
@@ -336,6 +340,7 @@ fetch_allowlisted_release_file() {
   local out_file="$2"
   local allow_query="${3:-0}"
   local extra_accept="${4:-}"
+  local out_headers_file="${5:-}"
   local max_hops=5
   local hop=0
   local current="$url"
@@ -369,6 +374,9 @@ fetch_allowlisted_release_file() {
 
     case "$status" in
       200)
+        if [[ -n "$out_headers_file" ]]; then
+          cp "$hdr_file" "$out_headers_file"
+        fi
         rm -f "$hdr_file"
         return 0
         ;;
@@ -395,20 +403,146 @@ fetch_allowlisted_release_file() {
   die "Too many redirects fetching '${url}'"
 }
 
+validate_github_releases_page_url() {
+  local url="$1"
+  validate_release_url "$url" 1
+  if [[ ! "$url" =~ ^https://api\.github\.com/(repos/open-artifacts-ai/open-artifacts|repositories/[0-9]+)/releases(\?[A-Za-z0-9._=&%-]+)?$ ]]; then
+    die "Refusing untrusted GitHub Releases pagination URL '${url}'"
+  fi
+}
+
+has_http_link_header() {
+  local hdr_file="$1"
+  awk 'BEGIN { found = 0 } tolower($0) ~ /^link:[[:space:]]*/ { found = 1 } END { exit(found ? 0 : 1) }' "$hdr_file"
+}
+
+# Extracts the URL for rel="next" from an HTTP response headers file
+# (POSIX-portable awk: handles HTTP/2 lowercase `link:`, CRLF, and multi-link headers).
+extract_next_link_url() {
+  local hdr_file="$1"
+  awk '
+    tolower($0) ~ /^link:[[:space:]]*/ {
+      line = $0
+      sub(/^[^:]+:[[:space:]]*/, "", line)
+      sub(/\r$/, "", line)
+      n = split(line, parts, ",")
+      for (i = 1; i <= n; i++) {
+        part = parts[i]
+        if (tolower(part) ~ /;[[:space:]]*rel="next"([[:space:]]*;|[[:space:]]*$)/ || tolower(part) ~ /;[[:space:]]*rel=next([[:space:]]*;|[[:space:]]*$)/) {
+          if (match(part, /<[^>]+>/)) {
+            url = substr(part, RSTART + 1, RLENGTH - 2)
+            found = 1
+          }
+        }
+      }
+    }
+    END {
+      if (found) print url
+    }
+  ' "$hdr_file"
+}
+
+resolve_json_tool() {
+  if [[ -n "${OA_QA_JSON_TOOL:-}" ]]; then
+    case "$OA_QA_JSON_TOOL" in
+      node|python3)
+        command -v "$OA_QA_JSON_TOOL" >/dev/null 2>&1 || die "Requested OA_QA_JSON_TOOL='${OA_QA_JSON_TOOL}' not found in PATH"
+        printf '%s' "$OA_QA_JSON_TOOL"
+        return 0
+        ;;
+      *)
+        die "Invalid OA_QA_JSON_TOOL '${OA_QA_JSON_TOOL}': must be 'node' or 'python3'"
+        ;;
+    esac
+  fi
+  if command -v node >/dev/null 2>&1; then
+    printf 'node'
+  elif command -v python3 >/dev/null 2>&1; then
+    printf 'python3'
+  else
+    die "Either node or python3 is required for --fetch-latest"
+  fi
+}
+
+# Parses one page of GitHub Releases API JSON for the newest non-draft `-desktop`
+# release containing BOTH `Open-Artifacts-<ver>-mac-arm64.dmg` AND `<dmg>.sha256`.
+# Emits `FOUND\t<dmg_url>\t<dmg_name>\t<sha_url>` or `NONE\t<page_item_count>`.
+parse_github_releases_page() {
+  local json_tool="$1"
+  local gh_file="$2"
+  if [[ "$json_tool" == "node" ]]; then
+    node -e '
+      const fs = require("node:fs");
+      const rels = JSON.parse(fs.readFileSync(0, "utf8"));
+      if (!Array.isArray(rels)) process.exit(2);
+      const tagRe = /^v\d+\.\d+\.\d+-desktop(?:\.\d+)?$/;
+      const dmgRe = /^Open-Artifacts-\d+\.\d+\.\d+-mac-arm64\.dmg$/;
+      for (const r of rels) {
+        if (!r || typeof r !== "object" || r.draft || !tagRe.test(r.tag_name || "")) continue;
+        const assets = Array.isArray(r.assets) ? r.assets : [];
+        const dmg = assets.find(
+          (x) => x && typeof x.name === "string" && dmgRe.test(x.name) && typeof x.browser_download_url === "string" && x.browser_download_url.length > 0
+        );
+        if (!dmg) continue;
+        const sha = assets.find(
+          (x) => x && x.name === dmg.name + ".sha256" && typeof x.browser_download_url === "string" && x.browser_download_url.length > 0
+        );
+        if (!sha) continue;
+        process.stdout.write(["FOUND", dmg.browser_download_url, dmg.name, sha.browser_download_url].join("\t"));
+        process.exit(0);
+      }
+      process.stdout.write(["NONE", String(rels.length)].join("\t"));
+    ' < "$gh_file"
+  else
+    python3 -c '
+import json, re, sys
+rels = json.loads(sys.stdin.read())
+if not isinstance(rels, list):
+    sys.exit(2)
+tag_re = re.compile(r"^v\d+\.\d+\.\d+-desktop(?:\.\d+)?$")
+dmg_re = re.compile(r"^Open-Artifacts-\d+\.\d+\.\d+-mac-arm64\.dmg$")
+for r in rels:
+    if not isinstance(r, dict) or r.get("draft") or not tag_re.match(r.get("tag_name") or ""):
+        continue
+    assets = r.get("assets")
+    if not isinstance(assets, list):
+        continue
+    dmg = None
+    for a in assets:
+        if not isinstance(a, dict):
+            continue
+        name = a.get("name")
+        url = a.get("browser_download_url")
+        if isinstance(name, str) and dmg_re.match(name) and isinstance(url, str) and url:
+            dmg = (name, url)
+            break
+    if not dmg:
+        continue
+    sha_name = dmg[0] + ".sha256"
+    sha_url = None
+    for a in assets:
+        if not isinstance(a, dict):
+            continue
+        if a.get("name") == sha_name and isinstance(a.get("browser_download_url"), str) and a.get("browser_download_url"):
+            sha_url = a.get("browser_download_url")
+            break
+    if not sha_url:
+        continue
+    sys.stdout.write("\t".join(["FOUND", dmg[1], dmg[0], sha_url]))
+    sys.exit(0)
+sys.stdout.write("\t".join(["NONE", str(len(rels))]))
+' < "$gh_file"
+  fi
+}
+
 # Downloads into a private staging temp dir, verifies SHA-256 completely, and
 # only moves the verified .dmg into `dest_dir` on success.
 fetch_latest_dmg() {
   local dest_dir="$1"
   command -v curl >/dev/null 2>&1 || die "curl is required for --fetch-latest"
 
-  local json_tool=""
-  if command -v node >/dev/null 2>&1; then
-    json_tool="node"
-  elif command -v python3 >/dev/null 2>&1; then
-    json_tool="python3"
-  else
-    die "Either node or python3 is required for --fetch-latest"
-  fi
+  local json_tool
+  json_tool="$(resolve_json_tool)"
 
   local dl_work=""
   make_private_temp_dir dl_work "oa-qa-dl"
@@ -416,6 +550,8 @@ fetch_latest_dmg() {
   local dmg_url=""
   local dmg_name=""
   local expected_sha=""
+  local gh_sha_url=""
+  local pages_checked=0
 
   log "Fetching latest Desktop release metadata from ${DESKTOP_RELEASE_JSON_URL}..."
   if fetch_allowlisted_release_file "$DESKTOP_RELEASE_JSON_URL" "$meta_file" 0; then
@@ -445,45 +581,66 @@ if isinstance(u, str) and isinstance(f, str) and isinstance(s, str):
   fi
 
   if [[ -z "$dmg_url" ]]; then
-    log "Falling back to GitHub Releases API (${GITHUB_RELEASES_API_URL})..."
-    local gh_file="${dl_work}/gh-releases.json"
-    fetch_allowlisted_release_file "$GITHUB_RELEASES_API_URL" "$gh_file" 1 "application/vnd.github+json" \
-      || die "Failed fetching Desktop releases from R2 and GitHub API"
-    local parsed=""
-    if [[ "$json_tool" == "node" ]]; then
-      parsed="$(node -e '
-        const fs = require("node:fs");
-        const rels = JSON.parse(fs.readFileSync(0, "utf8"));
-        const tagRe = /^v\d+\.\d+\.\d+-desktop(?:\.\d+)?$/;
-        const dmgRe = /^Open-Artifacts-\d+\.\d+\.\d+-mac-arm64\.dmg$/;
-        for (const r of Array.isArray(rels) ? rels : []) {
-          if (!r || r.draft || !tagRe.test(r.tag_name || "")) continue;
-          const a = (r.assets || []).find((x) => x && typeof x.name === "string" && dmgRe.test(x.name));
-          if (a && typeof a.browser_download_url === "string") {
-            process.stdout.write([a.browser_download_url, a.name, ""].join("\t"));
-            break;
-          }
-        }
-      ' < "$gh_file")"
-    else
-      parsed="$(python3 -c '
-import json, re, sys
-rels = json.loads(sys.stdin.read())
-for r in (rels if isinstance(rels, list) else []):
-    if not isinstance(r, dict) or r.get("draft") or not re.match(r"^v\d+\.\d+\.\d+-desktop(?:\.\d+)?$", r.get("tag_name") or ""):
-        continue
-    for a in r.get("assets") or []:
-        name = a.get("name") or ""
-        url = a.get("browser_download_url") or ""
-        if re.match(r"^Open-Artifacts-\d+\.\d+\.\d+-mac-arm64\.dmg$", name) and url:
-            sys.stdout.write("\t".join([url, name, ""]))
-            sys.exit(0)
-' < "$gh_file")"
-    fi
-    IFS=$'\t' read -r dmg_url dmg_name expected_sha <<<"$parsed"
+    log "Falling back to GitHub Releases API (${GITHUB_RELEASES_API_URL}, up to ${GITHUB_RELEASES_MAX_PAGES} pages)..."
+    local page=1
+    local page_url="$GITHUB_RELEASES_API_URL"
+    while (( page <= GITHUB_RELEASES_MAX_PAGES )); do
+      local gh_file="${dl_work}/gh-releases-p${page}.json"
+      local gh_hdr="${dl_work}/gh-releases-p${page}.hdr"
+      validate_github_releases_page_url "$page_url"
+      log "Scanning GitHub Releases page ${page}/${GITHUB_RELEASES_MAX_PAGES}..."
+      fetch_allowlisted_release_file "$page_url" "$gh_file" 1 "application/vnd.github+json" "$gh_hdr" \
+        || die "Failed fetching Desktop releases from R2 and GitHub API (page ${page})"
+      pages_checked="$page"
+
+      local parsed=""
+      if ! parsed="$(parse_github_releases_page "$json_tool" "$gh_file")"; then
+        die "Invalid GitHub Releases API JSON response on page ${page}"
+      fi
+
+      local status_tag="" f1="" f2="" f3=""
+      IFS=$'\t' read -r status_tag f1 f2 f3 <<<"$parsed"
+      if [[ "$status_tag" == "FOUND" ]]; then
+        dmg_url="$f1"
+        dmg_name="$f2"
+        gh_sha_url="$f3"
+        break
+      fi
+
+      if (( page >= GITHUB_RELEASES_MAX_PAGES )); then
+        break
+      fi
+
+      local has_link=0
+      if has_http_link_header "$gh_hdr"; then
+        has_link=1
+      fi
+
+      local next_url=""
+      next_url="$(extract_next_link_url "$gh_hdr")"
+      if [[ -n "$next_url" ]]; then
+        validate_github_releases_page_url "$next_url"
+        page_url="$next_url"
+        page=$((page + 1))
+      elif [[ "$has_link" -eq 1 ]]; then
+        # Link header present without rel="next" means we reached the last page.
+        break
+      elif [[ "$f1" =~ ^[0-9]+$ ]] && (( f1 >= GITHUB_RELEASES_PER_PAGE )); then
+        # No Link header (e.g. stripped by proxy) on a full page -> request next ?page=N.
+        page=$((page + 1))
+        page_url="${GITHUB_RELEASES_API_URL}&page=${page}"
+      else
+        break
+      fi
+    done
   fi
 
-  [[ -n "$dmg_url" && -n "$dmg_name" ]] || die "Could not resolve latest mac-arm64.dmg release asset"
+  if [[ -z "$dmg_url" || -z "$dmg_name" ]]; then
+    if (( pages_checked > 0 )); then
+      die "Could not resolve latest mac-arm64.dmg + .sha256 Desktop release asset after checking R2 and ${pages_checked} GitHub Releases page(s) (max ${GITHUB_RELEASES_MAX_PAGES})"
+    fi
+    die "Could not resolve latest mac-arm64.dmg release asset"
+  fi
   if [[ ! "$dmg_name" =~ ^Open-Artifacts-[0-9]+\.[0-9]+\.[0-9]+-mac-arm64\.dmg$ ]]; then
     die "Refusing unexpected Desktop installer filename '${dmg_name}'"
   fi
@@ -493,6 +650,9 @@ for r in (rels if isinstance(rels, list) else []):
   validate_release_url "$dmg_url" 0
 
   local sha_url="${dmg_url}.sha256"
+  if [[ -n "$gh_sha_url" && "$gh_sha_url" != "$sha_url" ]]; then
+    die "Refusing mismatched SHA-256 asset URL '${gh_sha_url}' (expected '${sha_url}')"
+  fi
   local sha_file="${dl_work}/${dmg_name}.sha256"
   log "Fetching SHA-256 checksum (${sha_url})..."
   fetch_allowlisted_release_file "$sha_url" "$sha_file" 0 \
@@ -546,7 +706,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MARKER_FILE="${SCRIPT_DIR}/golden-verified.ok"
 rm -f "$MARKER_FILE"
 
+readonly CLT_DIR="/Library/Developer/CommandLineTools"
+readonly XCODE_SELECT_LINK="/var/db/xcode_select_link"
+
 FAILURES=0
+CLT_FAILURES=0
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
   FAILURES=$((FAILURES + 1))
@@ -555,25 +719,64 @@ pass() {
   printf 'OK:   %s\n' "$*"
 }
 
+describe_clt_dir() {
+  local dir="$1"
+  if [[ -L "$dir" ]]; then
+    printf 'symlink'
+  elif [[ -d "$dir" ]]; then
+    local clt_bin_dir="${dir}/usr/bin"
+    if [[ -x "${clt_bin_dir}/git" || -e "${clt_bin_dir}/git" ]]; then
+      printf 'full-clt (clt git binary present)'
+    else
+      local entry_count
+      entry_count="$(find "$dir" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+      if [[ "$entry_count" == "0" ]]; then
+        printf 'empty-stub (0 entries, no clt git binary)'
+      else
+        printf 'populated (%s entries, no clt git binary)' "$entry_count"
+      fi
+    fi
+  elif [[ -e "$dir" ]]; then
+    printf 'non-directory'
+  else
+    printf 'absent'
+  fi
+}
+
 # 1. Assert Xcode Command Line Tools remain absent (catches #6057 CLT stub regressions).
 # `xcode-select -p` prints an error and exits non-zero when CLT is absent without
 # triggering the macOS install dialog. Never run `xcode-select --install` or `/usr/bin/git`.
-if xcode-select -p >/dev/null 2>&1; then
-  fail "xcode-select -p succeeded; Xcode Command Line Tools must NOT be installed in oa-qa-golden"
+xcode_select_path=""
+if xcode_select_path="$(xcode-select -p 2>/dev/null)"; then
+  fail "xcode-select -p succeeded ('${xcode_select_path}'); Xcode Command Line Tools must NOT be installed in oa-qa-golden"
+  CLT_FAILURES=$((CLT_FAILURES + 1))
 else
   pass "xcode-select -p failed as expected (no CLT active)"
 fi
 
-if [[ -d "/Library/Developer/CommandLineTools" ]]; then
-  fail "/Library/Developer/CommandLineTools exists; golden VM must stay CLT-free"
+clt_dir_state="$(describe_clt_dir "$CLT_DIR")"
+if [[ "$clt_dir_state" != "absent" ]]; then
+  fail "${CLT_DIR} exists [${clt_dir_state}]; golden VM must stay strictly CLT-free for #6057 testing"
+  CLT_FAILURES=$((CLT_FAILURES + 1))
 else
-  pass "/Library/Developer/CommandLineTools absent"
+  pass "${CLT_DIR} absent"
 fi
 
-if [[ -e "/var/db/xcode_select_link" ]]; then
-  fail "/var/db/xcode_select_link exists; golden VM must stay CLT-free"
+if [[ -L "$XCODE_SELECT_LINK" || -e "$XCODE_SELECT_LINK" ]]; then
+  fail "${XCODE_SELECT_LINK} exists; golden VM must stay CLT-free"
+  CLT_FAILURES=$((CLT_FAILURES + 1))
 else
-  pass "/var/db/xcode_select_link absent"
+  pass "${XCODE_SELECT_LINK} absent"
+fi
+
+if [[ "$CLT_FAILURES" -gt 0 ]]; then
+  cat <<'CLT_NOTE_EOF' >&2
+NOTE: ghcr.io/cirruslabs/macos-sequoia-vanilla:latest pre-installs Xcode Command
+Line Tools during its Cirrus Packer build (for Ansible system-updater).
+To make oa-qa-golden genuinely CLT-free for #6057 testing, run inside this VM:
+  sudo rm -rf /Library/Developer/CommandLineTools /var/db/xcode_select_link && sudo xcode-select --reset
+Then re-run verify-golden-clean.sh.
+CLT_NOTE_EOF
 fi
 
 # 2. Assert Homebrew is absent.
@@ -704,9 +907,112 @@ mkdir -p "$LOCAL_BIN" "${HOME}/Applications"
 
 INSTALLED=()
 FALLBACKS=()
+readonly CLT_DIR="/Library/Developer/CommandLineTools"
+readonly XCODE_SELECT_LINK="/var/db/xcode_select_link"
+CLT_BASELINE_STATE=""
+CLT_LAST_STATE=""
+CLT_INTRODUCED_BY=""
+CLT_CHANGED_STEPS=()
 
 log() {
   printf '[golden-provision] %s\n' "$*"
+}
+
+describe_clt_dir() {
+  local dir="$1"
+  if [[ -L "$dir" ]]; then
+    printf 'symlink'
+  elif [[ -d "$dir" ]]; then
+    local clt_bin_dir="${dir}/usr/bin"
+    if [[ -x "${clt_bin_dir}/git" || -e "${clt_bin_dir}/git" ]]; then
+      printf 'full-clt(clt-git)'
+    else
+      local entry_count
+      entry_count="$(find "$dir" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+      if [[ "$entry_count" == "0" ]]; then
+        printf 'empty-stub(0)'
+      else
+        printf 'populated(%s)' "$entry_count"
+      fi
+    fi
+  elif [[ -e "$dir" ]]; then
+    printf 'non-directory'
+  else
+    printf 'absent'
+  fi
+}
+
+# Read-only CLT state snapshot (never triggers CLT installation or git).
+clt_state_snapshot() {
+  local xs_state="absent"
+  local xs_path=""
+  if xs_path="$(xcode-select -p 2>/dev/null)"; then
+    xs_state="active:${xs_path}"
+  fi
+
+  local dir_state
+  dir_state="$(describe_clt_dir "$CLT_DIR")"
+
+  local link_state="absent"
+  if [[ -L "$XCODE_SELECT_LINK" || -e "$XCODE_SELECT_LINK" ]]; then
+    link_state="present"
+  fi
+
+  if [[ "$xs_state" == "absent" && "$dir_state" == "absent" && "$link_state" == "absent" ]]; then
+    printf 'ABSENT'
+  else
+    printf 'PRESENT(xcode-select=%s, clt_dir=%s, xcode_select_link=%s)' "$xs_state" "$dir_state" "$link_state"
+  fi
+}
+
+record_clt_baseline() {
+  CLT_BASELINE_STATE="$(clt_state_snapshot)"
+  CLT_LAST_STATE="$CLT_BASELINE_STATE"
+  if [[ "$CLT_BASELINE_STATE" == "ABSENT" ]]; then
+    log "CLT check [baseline]: ABSENT (clean base VM)"
+  else
+    log "CLT check [baseline]: ${CLT_BASELINE_STATE}"
+    printf 'WARNING: Xcode Command Line Tools are ALREADY present in the base VM before provisioning (%s).\n' "$CLT_BASELINE_STATE" >&2
+    printf '  Note: ghcr.io/cirruslabs/macos-sequoia-vanilla:latest pre-installs CLT during its Cirrus Packer build.\n' >&2
+    printf '  To make this VM genuinely CLT-free for #6057 testing before sealing, run inside the VM:\n' >&2
+    printf '    sudo rm -rf /Library/Developer/CommandLineTools /var/db/xcode_select_link && sudo xcode-select --reset\n' >&2
+  fi
+}
+
+check_clt_after_step() {
+  local step_name="$1"
+  local current_state
+  current_state="$(clt_state_snapshot)"
+  if [[ -z "$CLT_LAST_STATE" ]]; then
+    CLT_BASELINE_STATE="$current_state"
+    CLT_LAST_STATE="$current_state"
+    log "CLT check [after ${step_name}]: ${current_state}"
+    return 0
+  fi
+
+  if [[ "$current_state" == "$CLT_LAST_STATE" ]]; then
+    if [[ "$current_state" == "ABSENT" ]]; then
+      log "CLT check [after ${step_name}]: ABSENT"
+    else
+      log "CLT check [after ${step_name}]: unchanged (${current_state})"
+    fi
+    return 0
+  fi
+
+  local transition="${step_name}: ${CLT_LAST_STATE} -> ${current_state}"
+  CLT_CHANGED_STEPS+=("$transition")
+  if [[ "$CLT_LAST_STATE" == "ABSENT" && "$current_state" != "ABSENT" && -z "$CLT_INTRODUCED_BY" ]]; then
+    CLT_INTRODUCED_BY="$step_name"
+    printf 'ERROR: Step '\''%s'\'' introduced Xcode Command Line Tools! (%s -> %s)\n' \
+      "$step_name" "$CLT_LAST_STATE" "$current_state" >&2
+  else
+    printf 'WARNING: Step '\''%s'\'' changed Xcode Command Line Tools state! (%s -> %s)\n' \
+      "$step_name" "$CLT_LAST_STATE" "$current_state" >&2
+  fi
+  CLT_LAST_STATE="$current_state"
+  if [[ "$STRICT_MODE" -eq 1 && "$current_state" != "ABSENT" ]]; then
+    exit 1
+  fi
 }
 
 record_ok() {
@@ -721,6 +1027,7 @@ record_fallback() {
   FALLBACKS+=("${app}: ${page} (${reason})")
   printf '[MANUAL FALLBACK] %s: %s\n  Download manually from: %s\n' "$app" "$reason" "$page" >&2
   if [[ "$STRICT_MODE" -eq 1 ]]; then
+    check_clt_after_step "$app"
     exit 1
   fi
 }
@@ -1129,6 +1436,7 @@ ensure_standalone_node() {
   tar -xzf "$tar_path" -C "$NODE_DIR" --strip-components=1
   ensure_path_in_zshrc
   log "Installed standalone Node.js ${node_ver} into ${NODE_DIR}"
+  check_clt_after_step "standalone-node"
 }
 
 install_windsurf() {
@@ -1169,6 +1477,7 @@ install_npm_cli() {
 }
 
 ensure_path_in_zshrc
+record_clt_baseline
 
 IFS=',' read -r -a APPS <<<"$SELECTED_APPS_CSV"
 for app in "${APPS[@]}"; do
@@ -1205,13 +1514,11 @@ for app in "${APPS[@]}"; do
       exit 1
       ;;
   esac
+  check_clt_after_step "$app"
 done
 
 # Post-install CLT-absent assertion before sign-in & sealing.
-if xcode-select -p >/dev/null 2>&1 || [[ -d "/Library/Developer/CommandLineTools" ]]; then
-  printf 'ERROR: Xcode Command Line Tools were unexpectedly installed during golden provisioning!\n' >&2
-  exit 1
-fi
+CLT_FINAL_STATE="$(clt_state_snapshot)"
 
 printf '\n=== Golden Provisioning Summary ===\n'
 printf 'Installed (%d): %s\n' "${#INSTALLED[@]}" "${INSTALLED[*]:-none}"
@@ -1221,7 +1528,32 @@ if [[ "${#FALLBACKS[@]}" -gt 0 ]]; then
     printf '  - %s\n' "$entry"
   done
 fi
-printf 'CLT check: PASSED (xcode-select -p failed and /Library/Developer/CommandLineTools absent)\n'
+printf 'CLT baseline: %s\n' "$CLT_BASELINE_STATE"
+printf 'CLT final:    %s\n' "$CLT_FINAL_STATE"
+if [[ "${#CLT_CHANGED_STEPS[@]}" -gt 0 ]]; then
+  printf 'CLT state changes (%d):\n' "${#CLT_CHANGED_STEPS[@]}"
+  for change in "${CLT_CHANGED_STEPS[@]}"; do
+    printf '  - %s\n' "$change"
+  done
+fi
+
+if [[ "$CLT_FINAL_STATE" != "ABSENT" ]]; then
+  if [[ -n "$CLT_INTRODUCED_BY" ]]; then
+    printf 'ERROR: Xcode Command Line Tools were introduced during golden provisioning by step '\''%s'\'' (%s)!\n' \
+      "$CLT_INTRODUCED_BY" "$CLT_FINAL_STATE" >&2
+  elif [[ "$CLT_BASELINE_STATE" != "ABSENT" ]]; then
+    printf 'ERROR: Xcode Command Line Tools were already present in the base VM before provisioning (%s).\n' \
+      "$CLT_FINAL_STATE" >&2
+    printf '  Strip pre-installed CLT before sealing oa-qa-golden:\n' >&2
+    printf '    sudo rm -rf /Library/Developer/CommandLineTools /var/db/xcode_select_link && sudo xcode-select --reset\n' >&2
+  else
+    printf 'ERROR: Xcode Command Line Tools are present after golden provisioning (%s)!\n' \
+      "$CLT_FINAL_STATE" >&2
+  fi
+  exit 1
+fi
+
+printf 'CLT check: PASSED (xcode-select -p failed, %s absent, %s absent)\n' "$CLT_DIR" "$XCODE_SELECT_LINK"
 printf 'Next: sign into each installed app, then run verify-golden-clean.sh before shutting down.\n'
 EOF
   chmod +x "$dest"
@@ -1371,8 +1703,23 @@ list_mcp_server_names() {
   fi
 
   section "Command Line Tools (filesystem-only check)"
-  if [[ -d "/Library/Developer/CommandLineTools" ]]; then
-    printf 'CommandLineTools directory: PRESENT\n'
+  clt_dir="/Library/Developer/CommandLineTools"
+  if [[ -L "$clt_dir" ]]; then
+    printf 'CommandLineTools directory: PRESENT (symlink)\n'
+  elif [[ -d "$clt_dir" ]]; then
+    clt_bin_dir="${clt_dir}/usr/bin"
+    if [[ -x "${clt_bin_dir}/git" || -e "${clt_bin_dir}/git" ]]; then
+      printf 'CommandLineTools directory: PRESENT (full CLT: clt git binary present)\n'
+    else
+      clt_entries="$(find "$clt_dir" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+      if [[ "$clt_entries" == "0" ]]; then
+        printf 'CommandLineTools directory: PRESENT (empty directory / stub, 0 entries)\n'
+      else
+        printf 'CommandLineTools directory: PRESENT (populated directory, %s entries, no clt git binary)\n' "$clt_entries"
+      fi
+    fi
+  elif [[ -e "$clt_dir" ]]; then
+    printf 'CommandLineTools directory: PRESENT (non-directory)\n'
   else
     printf 'CommandLineTools directory: ABSENT\n'
   fi
@@ -1516,9 +1863,9 @@ cmd_init_base() {
     fi
   fi
 
-  log "Pulling clean vanilla macOS image '${image}' -> '${vm}'..."
+  log "Pulling vanilla macOS image '${image}' -> '${vm}'..."
   tart clone "$image" "$vm"
-  log "Base VM '${vm}' ready (no Xcode Command Line Tools installed)."
+  log "Base VM '${vm}' ready (note: macos-sequoia-vanilla pre-installs Xcode CLT during Cirrus Packer build; strip it during init-golden before sealing)."
 }
 
 cmd_init_golden() {
@@ -1641,7 +1988,9 @@ Inside the macOS VM Terminal:
 EOF
   if [[ "$skip_apps" -eq 0 ]]; then
     cat <<EOF
-  1. Pre-install selected apps (${SELECTED_APPS[*]}) without Homebrew or CLT:
+  0. If the base image pre-installed Xcode CLT (ghcr.io/cirruslabs/macos-sequoia-vanilla:latest does), strip it first so every app step is verified CLT-free:
+       sudo rm -rf /Library/Developer/CommandLineTools /var/db/xcode_select_link && sudo xcode-select --reset
+  1. Pre-install selected apps (${SELECTED_APPS[*]}) without Homebrew or CLT (logs baseline + per-step CLT status):
        bash "/Volumes/My Shared Files/oa-qa/provision-golden-apps.sh"
   2. Open and sign into your test accounts (Antigravity, Claude Desktop, ChatGPT Desktop, etc.).
   3. Verify the VM is clean and CLT-free before sealing:
@@ -1650,10 +1999,12 @@ EOF
 EOF
   else
     cat <<EOF
+  0. If the base image pre-installed Xcode CLT (ghcr.io/cirruslabs/macos-sequoia-vanilla:latest does), strip it first:
+       sudo rm -rf /Library/Developer/CommandLineTools /var/db/xcode_select_link && sudo xcode-select --reset
   1. Manually install & sign into your AI/editor apps (do NOT install Homebrew or Xcode CLT).
   2. Verify the VM is clean and CLT-free before sealing:
        bash "/Volumes/My Shared Files/oa-qa/verify-golden-clean.sh"
-  3. Shut down macOS inside the VM. On exit, '${staging_vm}' will be promoted to '${golden_vm}' ONLY if step 3 passed.
+  3. Shut down macOS inside the VM. On exit, '${staging_vm}' will be promoted to '${golden_vm}' ONLY if step 2 passed.
 EOF
   fi
 
