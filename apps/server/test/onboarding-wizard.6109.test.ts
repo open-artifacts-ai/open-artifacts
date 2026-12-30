@@ -2129,4 +2129,87 @@ describe("5-Screen Onboarding Wizard backend (#6109 Slice 1)", () => {
     expect(obRow?.starter_artifact_id).toBe(replacement.artifactId);
     expect(obRow?.completed_at).not.toBeNull();
   });
+
+  it.each([true, false])(
+    "R5: replay paused in authorizePage returns 409 conflict when concurrent forceNew is in-flight before publish (needsRepair=%s)",
+    async (needsRepair) => {
+      resetFlagsMemoryCache();
+      const o = await login(
+        `wiz-r5-inflight-${needsRepair ? "rep" : "norep"}-${tag()}@example.com`,
+        "owner",
+      );
+      const member = (await getUser(env, o.userId)) as Member;
+      const reqCaller = mintRequestCaller(callerOf(member));
+      const onEnv = wizardOnEnv();
+
+      const first = await createOnboardingStarter(onEnv, member, reqCaller, {
+        templateId: "adr",
+      });
+      expect(first.created).toBe(true);
+
+      if (needsRepair) {
+        await env.DB.prepare(
+          "update user_onboarding set completed_at = null where user_id = ?1",
+        )
+          .bind(o.userId)
+          .run();
+      }
+
+      // 1. Start replay and pause it inside authorizePage(first.artifactId).
+      const replayAuthEntered = deferred<void>();
+      const replayAuthRelease = deferred<void>();
+      const replayPromise = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        {
+          deps: {
+            authorizePage: async (e, c, id, action) => {
+              if (id === first.artifactId) {
+                replayAuthEntered.resolve();
+                await replayAuthRelease.promise;
+              }
+              return authorizePage(e, c, id, action);
+            },
+          },
+        },
+      );
+      await replayAuthEntered.promise;
+
+      // 2. Start concurrent forceNew and hold it right before publishOrdinary
+      // (after it has written its pre-allocated in-flight claim to settings).
+      const forcePubEntered = deferred<void>();
+      const forcePubRelease = deferred<void>();
+      const forcePromise = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "postmortem", forceNew: true },
+        {
+          deps: {
+            publish: async (...args) => {
+              forcePubEntered.resolve();
+              await forcePubRelease.promise;
+              return publishOrdinary(...args);
+            },
+          },
+        },
+      );
+      await forcePubEntered.promise;
+
+      // 3. Release replay FIRST -> MUST reject with 409 conflict (never return unpublished pre-allocated ID!).
+      replayAuthRelease.resolve();
+      await expect(replayPromise).rejects.toMatchObject({ code: "conflict" });
+
+      // 4. Release forceNew -> completes cleanly with the new replacement artifact.
+      forcePubRelease.resolve();
+      const replacement = await forcePromise;
+      expect(replacement.created).toBe(true);
+      expect(replacement.artifactId).not.toBe(first.artifactId);
+      expect(replacement.onboarding.starterArtifactId).toBe(
+        replacement.artifactId,
+      );
+    },
+  );
 });

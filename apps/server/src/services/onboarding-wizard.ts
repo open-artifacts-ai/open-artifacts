@@ -848,10 +848,45 @@ export async function createOnboardingStarter(
       (prevClaim?.templateId
         ? getOnboardingStarterById(prevClaim.templateId)
         : null) ?? tpl;
-    let replayArtifactId = candidateArtifactId;
-    let replayThreadId = prevClaim?.threadId ?? null;
-    let replayCommentId = prevClaim?.commentId ?? null;
+    const replayArtifactId = candidateArtifactId;
+    const replayThreadId = prevClaim?.threadId ?? null;
+    const replayCommentId = prevClaim?.commentId ?? null;
     const key = starterClaimKey(user.id);
+
+    const resolveSupersededReplay =
+      async (): Promise<OnboardingStarterResponse> => {
+        const latest = await readClaimRow(env, user.id);
+        if (
+          !latest.claim ||
+          latest.claim.armed !== true ||
+          latest.claim.inFlight === true
+        ) {
+          throw claimConflictError();
+        }
+        const latestLive = await resolveOwnedLiveArtifact(
+          env,
+          caller,
+          latest.claim.artifactId,
+          opts?.deps,
+        );
+        if (!latestLive) {
+          throw claimConflictError();
+        }
+        const onboarding = await getOnboardingWizardState(env, user, {
+          excludeMemory: opts?.excludeMemory,
+        });
+        if (onboarding.starterArtifactId !== latest.claim.artifactId) {
+          throw claimConflictError();
+        }
+        return {
+          artifactId: latest.claim.artifactId,
+          url: `/a/${latest.claim.artifactId}`,
+          threadId: latest.claim.threadId,
+          commentId: latest.claim.commentId,
+          created: false,
+          onboarding,
+        };
+      };
 
     if (
       existingRow?.completed_at == null ||
@@ -918,33 +953,14 @@ export async function createOnboardingStarter(
               .run();
 
       if ((repairRes.meta.changes ?? 0) === 0) {
-        // Concurrent replacement/takeover modified settings while replay was
-        // authorizing: re-read live state instead of overwriting it.
-        const latest = await readClaimRow(env, user.id);
-        const onboarding = await getOnboardingWizardState(env, user, {
-          excludeMemory: opts?.excludeMemory,
-        });
-        const liveId =
-          latest.claim?.artifactId ??
-          onboarding.starterArtifactId ??
-          candidateArtifactId;
-        return {
-          artifactId: liveId,
-          url: `/a/${liveId}`,
-          threadId: latest.claim?.threadId ?? null,
-          commentId: latest.claim?.commentId ?? null,
-          created: false,
-          onboarding,
-        };
+        return resolveSupersededReplay();
       }
-    } else if (prevClaimRaw !== null) {
+    } else {
       // Even when no repair write was needed, check if a concurrent replacement
       // superseded the claim while authorizePage was in flight.
       const latest = await readClaimRow(env, user.id);
-      if (latest.raw !== prevClaimRaw && latest.claim?.artifactId) {
-        replayArtifactId = latest.claim.artifactId;
-        replayThreadId = latest.claim.threadId;
-        replayCommentId = latest.claim.commentId;
+      if (latest.raw !== prevClaimRaw) {
+        return resolveSupersededReplay();
       }
     }
     const onboarding = await getOnboardingWizardState(env, user, {
