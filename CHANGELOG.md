@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.696.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.695.1...v0.696.0) (2026-12-30)
+
+
+### Features
+
+* **landing:** replace Hero 'Try the demo' with 'Open in your browser' ([#6098](https://github.com/open-artifacts-ai/open-artifacts/issues/6098)) ([#6119](https://github.com/open-artifacts-ai/open-artifacts/issues/6119)) ([efc600d](https://github.com/open-artifacts-ai/open-artifacts/commit/efc600d075a0ce5480e680389f15cfb658584a4b))
+
 ## [0.695.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.695.0...v0.695.1) (2026-12-30)
 
 
