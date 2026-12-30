@@ -1,16 +1,21 @@
 import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
 
-// The fixed slice-1 content set for collaborative docs (#1100). Node and mark
-// names, content expressions and attributes follow Tiptap 3 (StarterKit plus
-// TaskList and TaskItem from @tiptap/extension-list), so a Tiptap editor and
-// this schema read the same Yjs document. The editor must configure Tiptap to
-// match the choices made here; test/tiptap.test.ts pins them. y-prosemirror
-// deletes a Yjs element this schema cannot read, so drift loses text:
+// The content set for collaborative docs (#1100, #6117). Node and mark names,
+// content expressions and attributes follow Tiptap 3 (StarterKit plus TaskList,
+// TaskItem, and GFM tables/alerts/footnotes), so a Tiptap editor and this
+// schema read the same Yjs document. The editor must configure Tiptap to match
+// the choices made here; test/tiptap.test.ts pins them. y-prosemirror deletes a
+// Yjs element this schema cannot read, so drift loses text:
 //
 // - StarterKit without underline (not in the content set); hardBreak is in it.
-// - Heading levels [1, 2, 3].
+// - Heading levels [1, 2, 3, 4, 5, 6].
+// - BulletList holds (listItem | taskItem)+ for mixed GFM task lists.
+// - Blockquote carries an optional GFM alert attribute (note|tip|important|warning|caution).
 // - TaskItem.configure({ nested: true }): task items hold nested blocks, as in
 //   GitHub Markdown.
+// - Tables (table, tableRow, tableHeader, tableCell) follow prosemirror-tables
+//   roles/attrs plus GFM column alignment (`textAlign`).
+// - Footnotes (footnoteDef block, footnoteRef inline atom).
 // - Code.extend({ excludes: "" }): inline code keeps its link or bold, so
 //   [`api`](https://x) survives a round trip.
 //
@@ -25,7 +30,12 @@ const nodes: Record<string, NodeSpec> = {
       level: {
         default: 1,
         validate: (value: unknown) => {
-          if (value !== 1 && value !== 2 && value !== 3)
+          if (
+            typeof value !== "number" ||
+            !Number.isInteger(value) ||
+            value < 1 ||
+            value > 6
+          )
             throw new RangeError(`Unsupported heading level ${String(value)}`);
         },
       },
@@ -37,7 +47,14 @@ const nodes: Record<string, NodeSpec> = {
     group: "block",
     defining: true,
   },
-  blockquote: { content: "block+", group: "block", defining: true },
+  blockquote: {
+    attrs: {
+      alert: { default: null, validate: validateAlertType },
+    },
+    content: "block+",
+    group: "block",
+    defining: true,
+  },
   codeBlock: {
     attrs: { language: { default: null, validate: validateLanguage } },
     content: "text*",
@@ -47,7 +64,7 @@ const nodes: Record<string, NodeSpec> = {
     defining: true,
   },
   horizontalRule: { group: "block" },
-  bulletList: { content: "listItem+", group: "block list" },
+  bulletList: { content: "(listItem | taskItem)+", group: "block list" },
   orderedList: {
     attrs: { start: { default: 1, validate: "number" } },
     content: "listItem+",
@@ -59,6 +76,55 @@ const nodes: Record<string, NodeSpec> = {
     attrs: { checked: { default: false, validate: "boolean" } },
     content: "paragraph block*",
     defining: true,
+  },
+  table: {
+    content: "tableRow+",
+    group: "block",
+    tableRole: "table",
+    isolating: true,
+  },
+  tableRow: {
+    content: "(tableCell | tableHeader)+",
+    tableRole: "row",
+  },
+  tableHeader: {
+    content: "paragraph+",
+    tableRole: "header_cell",
+    isolating: true,
+    attrs: {
+      colspan: { default: 1, validate: validateTableSpan },
+      rowspan: { default: 1, validate: validateTableSpan },
+      colwidth: { default: null, validate: validateColwidth },
+      textAlign: { default: null, validate: validateTableAlign },
+    },
+  },
+  tableCell: {
+    content: "paragraph+",
+    tableRole: "cell",
+    isolating: true,
+    attrs: {
+      colspan: { default: 1, validate: validateTableSpan },
+      rowspan: { default: 1, validate: validateTableSpan },
+      colwidth: { default: null, validate: validateColwidth },
+      textAlign: { default: null, validate: validateTableAlign },
+    },
+  },
+  footnoteDef: {
+    attrs: {
+      label: { default: "1", validate: validateFootnoteLabel },
+    },
+    content: "block+",
+    group: "block",
+    defining: true,
+  },
+  footnoteRef: {
+    inline: true,
+    group: "inline",
+    atom: true,
+    selectable: true,
+    attrs: {
+      label: { default: "1", validate: validateFootnoteLabel },
+    },
   },
   text: { group: "inline" },
   // Tiptap's HardBreak (Shift+Enter): an inline line break. Wherever inline
@@ -162,6 +228,87 @@ function validateTitle(title: unknown): void {
 }
 
 const LANGUAGE = /^[A-Za-z0-9_+#.-]{1,32}$/;
+
+/** Supported GFM alert callout types on a blockquote node (#6117). */
+export const ALERT_TYPES = [
+  "note",
+  "tip",
+  "important",
+  "warning",
+  "caution",
+] as const;
+export type AlertType = (typeof ALERT_TYPES)[number];
+
+/** Whether a blockquote `alert` attribute is null or a supported GFM alert type. */
+export function isAllowedAlertType(value: unknown): value is AlertType | null {
+  return (
+    value === null ||
+    (typeof value === "string" &&
+      (ALERT_TYPES as readonly string[]).includes(value))
+  );
+}
+
+function validateAlertType(value: unknown): void {
+  if (!isAllowedAlertType(value)) {
+    throw new RangeError(`Invalid blockquote alert type ${String(value)}`);
+  }
+}
+
+/** Supported GFM table column alignments (#6117). */
+export const TABLE_ALIGNS = ["left", "center", "right"] as const;
+export type TableAlign = (typeof TABLE_ALIGNS)[number];
+
+/** Whether a table cell `textAlign` attribute is null or a supported GFM alignment. */
+export function isAllowedTableAlign(
+  value: unknown,
+): value is TableAlign | null {
+  return (
+    value === null ||
+    (typeof value === "string" &&
+      (TABLE_ALIGNS as readonly string[]).includes(value))
+  );
+}
+
+function validateTableAlign(value: unknown): void {
+  if (!isAllowedTableAlign(value)) {
+    throw new RangeError(`Invalid table cell alignment ${String(value)}`);
+  }
+}
+
+function validateTableSpan(value: unknown): void {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > 100
+  ) {
+    throw new RangeError(`Invalid table span ${String(value)}`);
+  }
+}
+
+function validateColwidth(value: unknown): void {
+  if (value === null) return;
+  if (
+    !Array.isArray(value) ||
+    value.length > 100 ||
+    value.some((v) => typeof v !== "number" || !Number.isFinite(v) || v <= 0)
+  ) {
+    throw new RangeError("Invalid table colwidth");
+  }
+}
+
+const FOOTNOTE_LABEL_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Whether a footnote label is a safe identifier token (#6117). */
+export function isAllowedFootnoteLabel(value: unknown): value is string {
+  return typeof value === "string" && FOOTNOTE_LABEL_RE.test(value);
+}
+
+function validateFootnoteLabel(value: unknown): void {
+  if (!isAllowedFootnoteLabel(value)) {
+    throw new RangeError(`Invalid footnote label ${String(value)}`);
+  }
+}
 
 /** A code block language: null, or a short plain name like "ts" or "c++". */
 export function isAllowedLanguage(

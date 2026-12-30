@@ -49,23 +49,75 @@ const smartChipAttrs = {
 
 // The Tiptap setup the editor must use to read and write the same docs. Kept
 // here so a Tiptap upgrade that drifts from the schema fails this test.
+const tableCellAttrs = {
+  colspan: { default: 1 },
+  rowspan: { default: 1 },
+  colwidth: { default: null },
+  textAlign: { default: null },
+};
+
 const tiptapSchema = getSchema([
   StarterKit.configure({
     underline: false,
-    heading: { levels: [1, 2, 3] },
+    heading: { levels: [1, 2, 3, 4, 5, 6] },
   }).extend({
     addExtensions() {
-      return (this.parent?.() ?? []).map((ext) =>
-        ext.name === "code"
-          ? ext.extend({ excludes: "" })
-          : ext.name === "heading"
-            ? ext.extend({ content: "text*" })
-            : ext,
-      );
+      return (this.parent?.() ?? []).map((ext) => {
+        if (ext.name === "code") return ext.extend({ excludes: "" });
+        if (ext.name === "heading") return ext.extend({ content: "text*" });
+        if (ext.name === "blockquote")
+          return ext.extend({
+            addAttributes: () => ({ alert: { default: null } }),
+          });
+        if (ext.name === "bulletList")
+          return ext.extend({ content: "(listItem | taskItem)+" });
+        return ext;
+      });
     },
   }),
   TaskList,
   TaskItem.configure({ nested: true }),
+  Node.create({
+    name: "table",
+    group: "block",
+    content: "tableRow+",
+    isolating: true,
+    extendNodeSchema: () => ({ tableRole: "table" }),
+  }),
+  Node.create({
+    name: "tableRow",
+    content: "(tableCell | tableHeader)+",
+    extendNodeSchema: () => ({ tableRole: "row" }),
+  }),
+  Node.create({
+    name: "tableHeader",
+    content: "paragraph+",
+    isolating: true,
+    extendNodeSchema: () => ({ tableRole: "header_cell" }),
+    addAttributes: () => tableCellAttrs,
+  }),
+  Node.create({
+    name: "tableCell",
+    content: "paragraph+",
+    isolating: true,
+    extendNodeSchema: () => ({ tableRole: "cell" }),
+    addAttributes: () => tableCellAttrs,
+  }),
+  Node.create({
+    name: "footnoteDef",
+    group: "block",
+    content: "block+",
+    defining: true,
+    addAttributes: () => ({ label: { default: "1" } }),
+  }),
+  Node.create({
+    name: "footnoteRef",
+    inline: true,
+    group: "inline",
+    atom: true,
+    selectable: true,
+    addAttributes: () => ({ label: { default: "1" } }),
+  }),
   Mark.create({
     name: "suggestionInsert",
     inclusive: false,

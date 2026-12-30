@@ -1,4 +1,4 @@
-import type { DocJSON } from "@oa/doc-schema";
+import { type DocJSON, markdownToDoc } from "@oa/doc-schema";
 import { describe, expect, it } from "vitest";
 import { docToHtml } from "../../src/docs/render.js";
 
@@ -121,5 +121,114 @@ describe("doc render images (#4400)", () => {
     expect(cap).toContain(
       '<figcaption><del class="oa-sug-del">Old</del> <ins class="oa-sug-ins">New &lt;b&gt;</ins></figcaption>',
     );
+  });
+});
+
+describe("doc render full GFM (#6117)", () => {
+  it("renders tables with thead/tbody, alignment, inline code, links, and escapes raw HTML", () => {
+    const md = [
+      "| Field | Align | Value |",
+      "| :--- | :---: | ---: |",
+      "| `id` | **ok** | [link](https://example.com) |",
+      "| `<script>x</script>` | line 1<br>line 2 | 42 |",
+      "",
+    ].join("\n");
+    const { json } = markdownToDoc(md);
+    const out = docToHtml(json, "GFM Table");
+    expect(out).toContain('<div class="oa-table-wrap"><table><thead>');
+    expect(out).toContain(
+      '<th data-align="left" style="text-align:left"><p>Field</p></th>',
+    );
+    expect(out).toContain(
+      '<th data-align="center" style="text-align:center"><p>Align</p></th>',
+    );
+    expect(out).toContain(
+      '<th data-align="right" style="text-align:right"><p>Value</p></th>',
+    );
+    expect(out).toContain("<code>id</code>");
+    expect(out).toContain("<code>&lt;script&gt;x&lt;/script&gt;</code>");
+    expect(out).toContain("line 1<br>line 2");
+    expect(out).not.toContain("<script>");
+  });
+
+  it("renders H4-H6, GitHub alerts, footnotes, and mixed task lists safely", () => {
+    const md = [
+      "#### Heading Four",
+      "",
+      "###### Heading Six",
+      "",
+      "> [!WARNING]",
+      "> Check `config` before shipping.",
+      "",
+      "- [x] Done",
+      "- Plain bullet",
+      "",
+      "See note[^1].",
+      "",
+      "[^1]: Footnote body.",
+      "",
+    ].join("\n");
+    const { json } = markdownToDoc(md);
+    const out = docToHtml(json, "Full GFM");
+    expect(out).toContain("<h4>Heading Four</h4>");
+    expect(out).toContain("<h6>Heading Six</h6>");
+    expect(out).toContain(
+      '<blockquote class="oa-alert oa-alert-warning" data-alert="warning"><p class="oa-alert-title">Warning</p><p>Check <code>config</code> before shipping.</p></blockquote>',
+    );
+    expect(out).toContain(
+      '<ul><li class="oa-task-item"><input type="checkbox" disabled checked> <p>Done</p></li><li><p>Plain bullet</p></li></ul>',
+    );
+    expect(out).toContain(
+      '<sup class="oa-footnote-ref"><a href="#fn-1" id="fnref-1">1</a></sup>',
+    );
+    expect(out).toContain(
+      '<div class="oa-footnote-def" id="fn-1" data-footnote-def="1">',
+    );
+  });
+
+  it("drops hostile table alignment, alert type, and footnote label attributes", () => {
+    const hostile: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "blockquote",
+          attrs: { alert: 'note"><script>alert(1)</script>' },
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "q" }] },
+          ],
+        },
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  attrs: { textAlign: 'left"><img src=x onerror=1>' },
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        {
+                          type: "footnoteRef",
+                          attrs: { label: '"><script>1</script>' },
+                        },
+                        { type: "text", text: "safe" },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const out = docToHtml(hostile, "Hostile");
+    expect(out).not.toContain("<script>");
+    expect(out).not.toContain("onerror=");
+    expect(out).toContain("<blockquote><p>q</p></blockquote>");
+    expect(out).toContain("<td><p>safe</p></td>");
   });
 });

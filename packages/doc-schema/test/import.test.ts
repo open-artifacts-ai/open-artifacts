@@ -66,30 +66,11 @@ const CASES: {
     kinds: ["image"],
   },
   {
-    name: "table",
-    md: "Before\n\n| a | b |\n|:--|--:|\n| 1 | 2 |\n",
-    out: "Before\n\n| a | b |\n\n| :--- | ---: |\n\n| 1 | 2 |\n",
-    kinds: ["table"],
-    lines: [3],
-  },
-  {
-    name: "footnote",
-    md: "Note[^1]\n\n[^1]: The note\n    continues\n",
-    out: "Note\\[^1\\]\n\n\\[^1\\]: The note\n\ncontinues\n",
+    name: "invalid footnote label",
+    md: "Note[^a/b]\n\n[^a/b]: Unsupported label\n",
+    out: "Note\\[^a/b\\]\n\n\\[^a/b\\]: Unsupported label\n",
     kinds: ["footnote"],
     lines: [3],
-  },
-  {
-    name: "heading 4 to 6",
-    md: "#### Four\n\n###### Six\n",
-    out: "Four\n\nSix\n",
-    kinds: ["heading_level", "heading_level"],
-  },
-  {
-    name: "mixed task list",
-    md: "- [ ] task\n- plain\n",
-    out: "- \\[ \\] task\n- plain\n",
-    kinds: ["mixed_task_list"],
   },
   {
     name: "html inside a quote and a list",

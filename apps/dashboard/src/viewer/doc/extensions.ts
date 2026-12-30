@@ -1,5 +1,11 @@
-import { isAllowedHref, resolvePosition } from "@oa/doc-schema";
-import { Extension, type Extensions } from "@tiptap/core";
+import {
+  isAllowedAlertType,
+  isAllowedFootnoteLabel,
+  isAllowedHref,
+  isAllowedTableAlign,
+  resolvePosition,
+} from "@oa/doc-schema";
+import { Extension, type Extensions, Node } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
@@ -187,6 +193,119 @@ function caretFlags(
   });
 }
 
+// Minimal schema-parity nodes mirroring @oa/doc-schema's GFM nodes (#6117 Slice 1)
+// so y-prosemirror never drops Yjs table/footnote elements before Slice 2 UI lands.
+const tableCellSchemaAttrs = () => ({
+  colspan: { default: 1 },
+  rowspan: { default: 1 },
+  colwidth: { default: null },
+  textAlign: {
+    default: null,
+    parseHTML: (el: HTMLElement) => {
+      const v = (
+        el.getAttribute("data-align") ||
+        el.getAttribute("align") ||
+        el.style.textAlign ||
+        ""
+      )
+        .trim()
+        .toLowerCase();
+      return isAllowedTableAlign(v) ? v : null;
+    },
+    renderHTML: (attrs: Record<string, unknown>) =>
+      typeof attrs.textAlign === "string" &&
+      isAllowedTableAlign(attrs.textAlign)
+        ? { style: `text-align: ${attrs.textAlign}` }
+        : {},
+  },
+});
+
+const SchemaTable = Node.create({
+  name: "table",
+  group: "block",
+  content: "tableRow+",
+  isolating: true,
+  extendNodeSchema: () => ({ tableRole: "table" }),
+  parseHTML: () => [{ tag: "table" }],
+  renderHTML: () => ["table", ["tbody", 0]],
+});
+
+const SchemaTableRow = Node.create({
+  name: "tableRow",
+  content: "(tableCell | tableHeader)+",
+  extendNodeSchema: () => ({ tableRole: "row" }),
+  parseHTML: () => [{ tag: "tr" }],
+  renderHTML: () => ["tr", 0],
+});
+
+const SchemaTableHeader = Node.create({
+  name: "tableHeader",
+  content: "paragraph+",
+  isolating: true,
+  extendNodeSchema: () => ({ tableRole: "header_cell" }),
+  addAttributes: tableCellSchemaAttrs,
+  parseHTML: () => [{ tag: "th" }],
+  renderHTML: ({ HTMLAttributes }) => ["th", HTMLAttributes, 0],
+});
+
+const SchemaTableCell = Node.create({
+  name: "tableCell",
+  content: "paragraph+",
+  isolating: true,
+  extendNodeSchema: () => ({ tableRole: "cell" }),
+  addAttributes: tableCellSchemaAttrs,
+  parseHTML: () => [{ tag: "td" }],
+  renderHTML: ({ HTMLAttributes }) => ["td", HTMLAttributes, 0],
+});
+
+const SchemaFootnoteDef = Node.create({
+  name: "footnoteDef",
+  group: "block",
+  content: "block+",
+  defining: true,
+  addAttributes: () => ({
+    label: {
+      default: "1",
+      parseHTML: (el: HTMLElement) => {
+        const v = el.getAttribute("data-footnote-def") ?? "1";
+        return isAllowedFootnoteLabel(v) ? v : "1";
+      },
+      renderHTML: (attrs: Record<string, unknown>) => {
+        const v = String(attrs.label ?? "1");
+        return { "data-footnote-def": isAllowedFootnoteLabel(v) ? v : "1" };
+      },
+    },
+  }),
+  parseHTML: () => [{ tag: "div[data-footnote-def]" }],
+  renderHTML: ({ HTMLAttributes }) => ["div", HTMLAttributes, 0],
+});
+
+const SchemaFootnoteRef = Node.create({
+  name: "footnoteRef",
+  inline: true,
+  group: "inline",
+  atom: true,
+  selectable: true,
+  addAttributes: () => ({
+    label: {
+      default: "1",
+      parseHTML: (el: HTMLElement) => {
+        const v = el.getAttribute("data-footnote-ref") ?? "1";
+        return isAllowedFootnoteLabel(v) ? v : "1";
+      },
+      renderHTML: (attrs: Record<string, unknown>) => {
+        const v = String(attrs.label ?? "1");
+        return { "data-footnote-ref": isAllowedFootnoteLabel(v) ? v : "1" };
+      },
+    },
+  }),
+  parseHTML: () => [{ tag: "sup[data-footnote-ref]" }],
+  renderHTML: ({ node, HTMLAttributes }) => {
+    const v = String(node.attrs.label ?? "1");
+    return ["sup", HTMLAttributes, isAllowedFootnoteLabel(v) ? v : "1"];
+  },
+});
+
 /**
  * The content extensions: exactly the set @oa/doc-schema mirrors (see its
  * test/tiptap.test.ts). Change one and the schema-equality test fails.
@@ -201,7 +320,7 @@ export function contentExtensions(opts?: {
       underline: false,
       // Collaboration brings its own undo/redo.
       undoRedo: false,
-      heading: { levels: [1, 2, 3] },
+      heading: { levels: [1, 2, 3, 4, 5, 6] },
       link: {
         openOnClick: false,
         autolink: true,
@@ -217,6 +336,31 @@ export function contentExtensions(opts?: {
       addExtensions() {
         return (this.parent?.() ?? []).map((ext) => {
           if (ext.name === "code") return ext.extend({ excludes: "" });
+          if (ext.name === "blockquote")
+            return ext.extend({
+              addAttributes() {
+                return {
+                  alert: {
+                    default: null,
+                    parseHTML: (el: HTMLElement) => {
+                      const v = el.getAttribute("data-alert");
+                      return typeof v === "string" && isAllowedAlertType(v)
+                        ? v
+                        : null;
+                    },
+                    renderHTML: (attrs: Record<string, unknown>) => {
+                      const v = attrs.alert;
+                      if (typeof v === "string" && isAllowedAlertType(v)) {
+                        return { "data-alert": v };
+                      }
+                      return {};
+                    },
+                  },
+                };
+              },
+            });
+          if (ext.name === "bulletList")
+            return ext.extend({ content: "(listItem | taskItem)+" });
           // A heading takes no break, so Shift+Enter there does nothing (the
           // default would split the heading and lead the new paragraph with a
           // break).
@@ -260,6 +404,12 @@ export function contentExtensions(opts?: {
     }),
     TaskList,
     TaskItem.configure({ nested: true }),
+    SchemaTable,
+    SchemaTableRow,
+    SchemaTableHeader,
+    SchemaTableCell,
+    SchemaFootnoteDef,
+    SchemaFootnoteRef,
     DocImage,
     SmartChip.configure({ renderStyled }),
     SuggestionInsert.configure({ renderStyled }),

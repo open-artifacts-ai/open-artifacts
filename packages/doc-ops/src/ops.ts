@@ -918,6 +918,18 @@ function wholeNodes(
     to = $to.after(d);
     d--;
   }
+  // Inside a table, never delete an individual cell, row, or lone paragraph
+  // inside a cell (which would corrupt the table grid); only delete the whole
+  // table when the quote covers every cell in it.
+  const parentName = $from.node(d).type.name;
+  if (
+    parentName === "tableCell" ||
+    parentName === "tableHeader" ||
+    parentName === "tableRow" ||
+    parentName === "table"
+  ) {
+    return null;
+  }
   return { from, to };
 }
 
@@ -1060,6 +1072,9 @@ function format({ tr }: OpContext, op: Extract<DocOp, { op: "format" }>): void {
     case "heading1":
     case "heading2":
     case "heading3":
+    case "heading4":
+    case "heading5":
+    case "heading6":
       refuseBreaksInHeading(tr.doc, from, to);
       setBlocks(tr, from, to, nodes.heading, {
         level: Number(mark.slice(-1)),

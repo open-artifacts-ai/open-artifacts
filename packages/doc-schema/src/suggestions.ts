@@ -422,6 +422,17 @@ function isFullyMarkedSubtree(
       allMatch = false;
       return false;
     }
+    if (child.type.name === "footnoteRef") {
+      allMatch = false;
+      return false;
+    }
+    if (
+      (child.type.name === "tableCell" || child.type.name === "tableHeader") &&
+      !hasMarkableCellContent(child)
+    ) {
+      allMatch = false;
+      return false;
+    }
     if ((child.isBlock && child.isLeaf) || child.type.spec.code) {
       allMatch = false;
       return false;
@@ -429,6 +440,22 @@ function isFullyMarkedSubtree(
     return true;
   });
   return matched && allMatch;
+}
+
+function hasMarkableCellContent(cell: PMNode): boolean {
+  let found = false;
+  cell.descendants((n) => {
+    if (found) return false;
+    if (
+      (n.isText && (n.text?.length ?? 0) > 0) ||
+      n.type.name === SMART_CHIP_NODE
+    ) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
 }
 
 const LIST_NODE_NAMES = new Set(["bulletList", "orderedList", "taskList"]);

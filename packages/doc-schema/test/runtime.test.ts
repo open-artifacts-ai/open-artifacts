@@ -98,7 +98,13 @@ describe("Yjs helpers", () => {
     expect(() =>
       docFromJSON({
         type: "doc",
-        content: [{ type: "heading", attrs: { level: 4 } }],
+        content: [{ type: "heading", attrs: { level: 7 } }],
+      }),
+    ).toThrow(/heading level/);
+    expect(() =>
+      docFromJSON({
+        type: "doc",
+        content: [{ type: "heading", attrs: { level: 0 } }],
       }),
     ).toThrow(/heading level/);
   });

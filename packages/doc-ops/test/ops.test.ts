@@ -466,11 +466,40 @@ describe("a call", () => {
 
   it("reports what a Markdown import changed, by op", () => {
     const result = applyOpsToDoc(markdownToDoc("a\n").doc, [
-      { op: "insert", at: "end", markdown: "#### deep" },
+      { op: "insert", at: "end", markdown: "<div>raw</div>" },
     ]);
     expect(result.ok && result.changes).toEqual([
-      expect.objectContaining({ kind: "heading_level", opIndex: 0 }),
+      expect.objectContaining({ kind: "html", opIndex: 0 }),
     ]);
+  });
+
+  it("imports H4-H6 and edits table cells without corrupting the grid", () => {
+    const inserted = applyOpsToDoc(markdownToDoc("# Title\n").doc, [
+      { op: "insert", at: "end", markdown: "#### Section 4" },
+      {
+        op: "insert",
+        at: "end",
+        markdown:
+          "| Endpoint | Status |\n| :--- | ---: |\n| `/v1/users` | Pending |",
+      },
+    ]);
+    expect(inserted.ok).toBe(true);
+    if (!inserted.ok) return;
+    expect(inserted.changes).toEqual([]);
+    const edited = applyOpsToDoc(inserted.doc, [
+      { op: "replace", quote: "Pending", with: "**Ready**" },
+    ]);
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(docToMarkdown(edited.doc)).toContain("| `/v1/users` | **Ready** |");
+    // Deleting the entire text of one table cell clears that cell rather than
+    // removing the cell node and making the table ragged.
+    const cleared = applyOpsToDoc(edited.doc, [
+      { op: "delete", quote: "Ready" },
+    ]);
+    expect(cleared.ok).toBe(true);
+    if (!cleared.ok) return;
+    expect(docToMarkdown(cleared.doc)).toContain("| `/v1/users` |  |");
   });
 });
 
