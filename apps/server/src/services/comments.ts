@@ -9,6 +9,7 @@ import {
   type AskInput,
   AskInputSchema,
   type AskOption,
+  type AssistantIdentity,
   anchorInputSchema,
   askPictureSummary,
   type BusAddress,
@@ -26,6 +27,7 @@ import {
   DRAWING_LIMITS,
   drawingPayloadBytes,
   HELD_LAPSE_MS,
+  HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_DEFAULT_MODEL,
@@ -40,6 +42,7 @@ import {
   type MentionDelivery,
   type PageAgent,
   type PassAskBody,
+  R,
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
@@ -59,6 +62,11 @@ import {
   isHostedAiIdentity,
   isHostedAiParticipantKey,
 } from "../ai/identity.js";
+import {
+  getAssistantIdentitiesForUsers,
+  getAssistantIdentity,
+  isAssistantPersonalizationEnabled,
+} from "../ai/personalization.js";
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
@@ -394,6 +402,47 @@ const actorOf = (w: CommentWho, author?: StoredParticipant): StoredActor =>
       }
     : { kind: "guest", ref: w.short, name: cleanGuestName(w.name) };
 
+/**
+ * #6108: Snapshots the owner's current personalized Assistant handle and avatar
+ * mark onto `StoredActor.agent.personalization` at write time when
+ * `ai.assistant_personalization` is enabled for the owner, keeping canonical
+ * `agent.name` / `identity` unchanged so historical authorship never mutates
+ * on later renames or avatar switches while flag-off still masks cleanly.
+ */
+async function actorOfWithPersonalization(
+  env: Env,
+  w: CommentWho,
+  author?: StoredParticipant,
+): Promise<StoredActor> {
+  const actor = actorOf(w, author);
+  if (
+    actor.kind !== "user" ||
+    !actor.agent ||
+    !(actor.agent.hosted === true || isHostedAiIdentity(actor.agent.identity))
+  ) {
+    return actor;
+  }
+  const owner = await getUser(env, actor.ref);
+  if (!owner || !(await isAssistantPersonalizationEnabled(env, owner))) {
+    return actor;
+  }
+  const id = await getAssistantIdentity(env, actor.ref);
+  actor.agent.personalization = {
+    handle: id.handle,
+    avatar:
+      id.avatar.kind === "animal"
+        ? {
+            kind: "animal",
+            animal: id.avatar.animal,
+            color: id.avatar.color,
+          }
+        : id.avatar.kind === "upload"
+          ? { kind: "upload", version: id.avatar.version }
+          : { kind: "default" },
+  };
+  return actor;
+}
+
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 
 /** 400 invalid_body: empty after trim, or over 2,000 characters. */
@@ -691,6 +740,10 @@ type Ctx = {
   roleMisses: Set<string>;
   /** Whether this install runs in hosted SaaS mode (`env.HOSTED === "1"`). */
   hosted?: boolean;
+  /** #6108: per-owner personalized assistant identity when ai.assistant_personalization is on for the viewer. */
+  assistantIdentities: Map<string, AssistantIdentity>;
+  /** #6108: true only when ai.assistant_personalization is enabled for this non-outsider viewer. */
+  personalizationEnabled: boolean;
 };
 
 const intervalAt = (
@@ -759,17 +812,70 @@ const currentName = (
     name: string;
     identity?: { identityId: string };
   },
-  ctx: Pick<Ctx, "names" | "roleFaces">,
+  ctx: Pick<Ctx, "names" | "roleFaces" | "assistantIdentities">,
 ): string => {
   if (
     isHostedAiIdentity(p.identity) ||
     (p.key !== undefined && isHostedAiParticipantKey(p.key))
   ) {
-    return HOSTED_AI_AGENT_NAME;
+    return (
+      (p.owner ? ctx.assistantIdentities.get(p.owner)?.handle : null) ??
+      HOSTED_AI_AGENT_NAME
+    );
   }
   const rf = roleFaceOf(p, ctx);
   if (rf) return rf.name;
   return p.identity ? (ctx.names.get(p.identity.identityId) ?? p.name) : p.name;
+};
+
+/**
+ * #6108: Resolves author-time Assistant personalization for a stored comment/ask
+ * actor. Returns null whenever personalization is OFF for the viewer (flag off
+ * or guest/outsider) or when the comment was authored without personalization.
+ * For uploaded avatars, falls back gracefully to default if the historical
+ * R2 object was deleted or replaced by a newer version.
+ */
+const historicalAssistantIdentity = (
+  a: StoredActor,
+  ctx: Ctx,
+): AssistantIdentity | null => {
+  if (!ctx.personalizationEnabled) return null;
+  if (
+    a.kind !== "user" ||
+    !a.agent ||
+    !(a.agent.hosted === true || isHostedAiIdentity(a.agent.identity))
+  ) {
+    return null;
+  }
+  const snap = a.agent.personalization;
+  if (!snap) return null;
+  let avatar: AssistantIdentity["avatar"] = { kind: "default" };
+  if (snap.avatar.kind === "animal") {
+    avatar = {
+      kind: "animal",
+      animal: snap.avatar.animal,
+      color: snap.avatar.color,
+    };
+  } else if (snap.avatar.kind === "upload") {
+    const live = ctx.assistantIdentities.get(a.ref);
+    if (
+      live?.avatar.kind === "upload" &&
+      live.avatar.version === snap.avatar.version
+    ) {
+      avatar = {
+        kind: "upload",
+        url: R.assistantAvatar(a.ref, snap.avatar.version),
+        version: snap.avatar.version,
+      };
+    }
+  }
+  return {
+    handle: snap.handle,
+    displayHandle: snap.handle ? `@${snap.handle}` : HOSTED_AI_AGENT_HANDLE,
+    fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+    avatar,
+    updatedAt: null,
+  };
 };
 
 const authorView = (
@@ -789,6 +895,7 @@ const authorView = (
   // A stored comment with an agent (written over MCP or with a token, or
   // before #1789) reads as the agent at read time; no row is migrated. A
   // linked one shows its current name (#1889), renamed before any masking.
+  // Hosted Assistant comments preserve author-time personalization (#6108).
   if (a.agent)
     return withRole(
       agentFace(
@@ -809,6 +916,7 @@ const authorView = (
         faceViewer(viewer, ctx.hosted),
         u,
         clash,
+        historicalAssistantIdentity(a, ctx),
       ),
       a.agent.identity?.identityId,
       a.ref,
@@ -904,6 +1012,53 @@ const hasAgent = (c: StoredComment): boolean =>
   !!c.ask?.to.some((p) => p.kind === "agent") ||
   hasAgentReaction(c.reactions);
 
+function collectHostedOwnerIds(shown: {
+  comments: StoredComment[];
+  actors?: (StoredActor | null)[];
+  agents?: { key?: string; owner: string; identity?: StoredIdentity }[];
+}): Set<string> {
+  const owners = new Set<string>();
+  const checkActor = (a: StoredActor | null | undefined) => {
+    if (
+      a?.kind === "user" &&
+      a.agent &&
+      (a.agent.hosted === true || isHostedAiIdentity(a.agent.identity))
+    ) {
+      owners.add(a.ref);
+    }
+  };
+  for (const a of shown.actors ?? []) checkActor(a);
+  for (const p of shown.agents ?? []) {
+    if (
+      isHostedAiIdentity(p.identity) ||
+      (p.key !== undefined && isHostedAiParticipantKey(p.key))
+    ) {
+      owners.add(p.owner);
+    }
+  }
+  for (const c of shown.comments) {
+    checkActor(c.author);
+    if (c.ask?.answer) checkActor(c.ask.answer.by);
+    for (const p of c.ask?.to ?? []) {
+      if (
+        p.kind === "agent" &&
+        (isHostedAiIdentity(p.identity) || isHostedAiParticipantKey(p.key))
+      ) {
+        owners.add(p.owner);
+      }
+    }
+    for (const m of [...(c.mentions ?? []), ...(c.notified ?? [])]) {
+      if (
+        m.owner &&
+        (isHostedAiIdentity(m.identity) || isHostedAiParticipantKey(m.key))
+      ) {
+        owners.add(m.owner);
+      }
+    }
+  }
+  return owners;
+}
+
 async function ctxFor(
   env: Env,
   ids: Set<string>,
@@ -915,8 +1070,12 @@ async function ctxFor(
   } = {
     comments: [],
   },
+  viewer?: CommentViewer,
 ): Promise<Ctx> {
   const roleMisses = new Set<string>();
+  const hostedOwners = agents
+    ? collectHostedOwnerIds(shown)
+    : new Set<string>();
   const [users, clash, faces, roleFaces] = await Promise.all([
     usersById(env, ids),
     agents ? allClashes(env) : Promise.resolve(new Map() as NameClashes),
@@ -927,6 +1086,26 @@ async function ctxFor(
       ? currentRoleFaces(env, shown, roleMisses)
       : Promise.resolve(new Map<string, RoleFaceRow>()),
   ]);
+  let assistantIdentities = new Map<string, AssistantIdentity>();
+  let personalizationEnabled = false;
+  if (
+    hostedOwners.size > 0 &&
+    viewer &&
+    !outsider(viewer) &&
+    viewer.userId !== null
+  ) {
+    const viewerUser = await getUser(env, viewer.userId);
+    if (
+      viewerUser &&
+      (await isAssistantPersonalizationEnabled(env, viewerUser))
+    ) {
+      personalizationEnabled = true;
+      assistantIdentities = await getAssistantIdentitiesForUsers(
+        env,
+        hostedOwners,
+      );
+    }
+  }
   const names = new Map<string, string>();
   const roles: Ctx["roles"] = new Map();
   for (const [id, f] of faces) {
@@ -941,6 +1120,8 @@ async function ctxFor(
     roleFaces,
     roleMisses,
     hosted: env.HOSTED === "1",
+    assistantIdentities,
+    personalizationEnabled,
   };
 }
 
@@ -1323,6 +1504,7 @@ async function threadViews(
       actors: threads.map((t) => t.resolvedBy),
       agents: threads.flatMap(rows),
     },
+    viewer,
   );
   // #2921: the viewer's agent mutes, only for participants they can mute.
   const viewerId = viewer.userId;
@@ -1893,7 +2075,7 @@ const identityFace = (
   users: Ctx,
 ): Pick<
   CommentAuthor,
-  "linked" | "product" | "appKind" | "animal" | "hosted"
+  "linked" | "product" | "appKind" | "animal" | "hosted" | "avatar"
 > => {
   if (!p.owner || outsider(viewer) || viewer.userId === null) return {};
   const rf = roleFaceOf(p, users);
@@ -1914,18 +2096,41 @@ const identityFace = (
   const isHosted =
     isHostedAiIdentity(id) ||
     (p.key !== undefined && isHostedAiParticipantKey(p.key));
-  if (!id) return isHosted ? { hosted: true as const } : {};
+  const personalization = isHosted
+    ? users.assistantIdentities.get(p.owner)
+    : undefined;
+  if (!id) {
+    if (!isHosted) return {};
+    const canPersonalize = !(
+      faceViewer(viewer).guest && viewer.userId !== p.owner
+    );
+    const customAvatar =
+      canPersonalize &&
+      personalization &&
+      personalization.avatar.kind !== "default"
+        ? personalization.avatar
+        : undefined;
+    return {
+      hosted: true as const,
+      ...(customAvatar ? { avatar: customAvatar } : {}),
+      ...(customAvatar?.kind === "animal"
+        ? { animal: { id: customAvatar.animal, color: customAvatar.color } }
+        : {}),
+    };
+  }
   const f = partyIdentityFace(
     { name: p.name, owner: p.owner, identity: id },
     faceViewer(viewer, users.hosted),
     users.users.get(p.owner),
     users.clash,
+    personalization,
   );
   return {
     linked: f.linked,
     ...(f.product ? { product: f.product } : {}),
     ...(f.appKind ? { appKind: f.appKind } : {}),
     ...(f.animal ? { animal: f.animal } : {}),
+    ...(f.avatar ? { avatar: f.avatar } : {}),
     ...(f.hosted || isHosted ? { hosted: true as const } : {}),
   };
 };
@@ -2178,9 +2383,26 @@ const commentOfRaw = (
   const notified = c.notified?.filter(
     (m) => !isHostedAiParticipantKey(m.key) && !isHostedAiIdentity(m.identity),
   );
+  const historicalMentionName = (p: {
+    key?: string;
+    owner?: string;
+    name: string;
+    identity?: { identityId: string };
+  }): string => {
+    if (
+      isHostedAiIdentity(p.identity) ||
+      (p.key !== undefined && isHostedAiParticipantKey(p.key))
+    ) {
+      if (!users.personalizationEnabled) return HOSTED_AI_AGENT_NAME;
+      return p.name.toLowerCase() === "assistant"
+        ? HOSTED_AI_AGENT_NAME
+        : p.name;
+    }
+    return currentName(p, users);
+  };
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
-      currentName(m, users),
+      historicalMentionName(m),
       m.owner ? users.users.get(m.owner) : undefined,
       viewer,
       users.clash,
@@ -2192,7 +2414,7 @@ const commentOfRaw = (
           [
             p.name,
             agentName(
-              currentName(p, users),
+              historicalMentionName(p),
               users.users.get(p.owner),
               viewer,
               users.clash,
@@ -2425,7 +2647,7 @@ async function commentView(
   const out = commentOf(
     c,
     viewer,
-    await ctxFor(env, ids, hasAgent(c), { comments: [c] }),
+    await ctxFor(env, ids, hasAgent(c), { comments: [c] }, viewer),
   );
   await withDecisionRouting(env, viewer, [c], [out]);
   await fillReplacedTitles(env, [out], viewer);
@@ -2886,6 +3108,7 @@ export async function askerFaces(
     ids,
     actors.some((a) => a.agent),
     { comments: [], actors },
+    viewer,
   );
   return actors.map((a, i) => authorView(a, viewer, ctx, at?.[i]));
 }
@@ -3448,12 +3671,20 @@ async function resolveExtras(
       const u = await getUser(env, viewerId);
       if (!isEligibleForHostedAi(env, u) || !(await isHostedAiEnabled(env, u)))
         return;
+      const personalization =
+        u && (await isAssistantPersonalizationEnabled(env, u))
+          ? await getAssistantIdentity(env, viewerId)
+          : null;
       return {
-        ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
+        ...hostedAiRosterEntry(
+          HOSTED_AI_DEFAULT_MODEL,
+          env.HOSTED === "1",
+          personalization,
+        ),
         userId: viewerId,
         address: {
           namespace: HOSTED_AI_IDENTITY_NAMESPACE,
-          name: "assistant",
+          name: personalization?.handle ?? HOSTED_AI_AGENT_NAME,
         },
         identityId: HOSTED_AI_IDENTITY_ID,
       };
@@ -4136,6 +4367,7 @@ async function addThreadInner(
   );
   let t: Awaited<ReturnType<ReturnType<typeof stub>["commentsAdd"]>>;
   try {
+    const actor = await actorOfWithPersonalization(env, who, author);
     t = await call(() =>
       stub(env, a.id).commentsAdd({
         mobile: opts.mobile,
@@ -4145,7 +4377,7 @@ async function addThreadInner(
               commentId: opts.preallocatedIds.commentId,
             }
           : {}),
-        actor: actorOf(who, author),
+        actor,
         rate: rateKeyOf(who),
         counted: true,
         anchor,
@@ -4716,7 +4948,7 @@ async function addReplyInner(
   );
   let c: StoredComment & { replayed?: true };
   try {
-    const actor = actorOf(who, me);
+    const actor = await actorOfWithPersonalization(env, who, me);
     c = await call(() =>
       stub(env, artifactId).commentsReply({
         mobile: opts.mobile,
@@ -5684,14 +5916,21 @@ export async function artifactAgents(
       ...(st ? { askState: st } : {}),
     });
   }
-  if (
-    opts?.includeHostedAi &&
-    !masked &&
-    viewerId !== null &&
-    !outside &&
-    isEligibleForHostedAi(env, await getUser(env, viewerId))
-  ) {
-    out.push(hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"));
+  if (opts?.includeHostedAi && !masked && viewerId !== null && !outside) {
+    const viewerUser = await getUser(env, viewerId);
+    if (isEligibleForHostedAi(env, viewerUser)) {
+      const personalization =
+        viewerUser && (await isAssistantPersonalizationEnabled(env, viewerUser))
+          ? await getAssistantIdentity(env, viewerId)
+          : null;
+      out.push(
+        hostedAiRosterEntry(
+          HOSTED_AI_DEFAULT_MODEL,
+          env.HOSTED === "1",
+          personalization,
+        ),
+      );
+    }
   }
   return out;
 }

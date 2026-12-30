@@ -4291,6 +4291,25 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  // #6108: 404 here, as ai.assistant_personalization is off (ASSISTANT_PERSONALIZATION_OFF_ROUTES).
+  "PATCH /api/v1/assistant/identity": {
+    real: {
+      req: () => ({ path: "", body: { handle: "Jarvis" } }),
+      allow: ok(200),
+    },
+  },
+  "PUT /api/v1/assistant/identity/avatar": {
+    real: {
+      req: () => ({ path: "", body: new Uint8Array(0) }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/assistant/identity/avatar": {
+    real: {
+      req: () => ({ path: "" }),
+      allow: ok(200),
+    },
+  },
   // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access.
   "POST /api/v1/me/support-access": {
     real: {
@@ -4679,6 +4698,13 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
     org("mcp.connect"),
     [200],
   ],
+  // #6108: per-member Assistant personalization; flag-gated, browser session only.
+  ["GET /api/v1/assistant/identity", org("mcp.connect"), [200]],
+  ["PATCH /api/v1/assistant/identity", org("mcp.connect")],
+  ["GET /api/v1/assistant/identity/handle", org("mcp.connect"), [200]],
+  ["PUT /api/v1/assistant/identity/avatar", org("mcp.connect")],
+  ["DELETE /api/v1/assistant/identity/avatar", org("mcp.connect")],
+  ["GET /api/v1/assistant/avatars/:userId", org("mcp.connect"), [200]],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

@@ -246,9 +246,21 @@ export function scanLibraryMentions(
   opts: {
     multiWordCandidates?: readonly string[];
     includeAssistant?: boolean;
+    /** #6108: caller's own custom assistant handle (without `@`), treated as `isAssistant: true` alongside `@Assistant`. */
+    assistantHandle?: string | null;
   } = {},
 ): LibraryMentionToken[] {
   if (!text.includes("@")) return [];
+  const customAssistantLower = opts.assistantHandle
+    ? opts.assistantHandle.trim().replace(/^@/, "").toLowerCase()
+    : "";
+  const isAssistantName = (name: string): boolean => {
+    const lower = name.toLowerCase();
+    return (
+      lower === ASSISTANT_LNAME ||
+      (customAssistantLower.length > 0 && lower === customAssistantLower)
+    );
+  };
   const masked = maskLibraryCodeSpans(text);
   const multiWord = opts.multiWordCandidates?.length
     ? [...new Set(opts.multiWordCandidates)]
@@ -269,7 +281,7 @@ export function scanLibraryMentions(
       const end = start + 1 + quoted[0].length;
       i = end - 1;
       if (!name) continue;
-      const isAssistant = name.toLowerCase() === ASSISTANT_LNAME;
+      const isAssistant = isAssistantName(name);
       if (isAssistant && !opts.includeAssistant) continue;
       out.push({ kind: "quoted", start, end, name, rest, isAssistant });
       continue;
@@ -279,7 +291,7 @@ export function scanLibraryMentions(
       const multi = matchMultiWordCandidate(rest, multiWord);
       if (multi) {
         const end = i + 1 + multi.length;
-        const isAssistant = multi.toLowerCase() === ASSISTANT_LNAME;
+        const isAssistant = isAssistantName(multi);
         if (!isAssistant || opts.includeAssistant) {
           out.push({
             kind: "unquoted",
@@ -303,7 +315,7 @@ export function scanLibraryMentions(
     const end = start + 1 + name.length;
     i = start + rawToken.length;
     if (!name) continue;
-    const isAssistant = name.toLowerCase() === ASSISTANT_LNAME;
+    const isAssistant = isAssistantName(name);
     if (isAssistant && !opts.includeAssistant) continue;
     out.push({ kind: "unquoted", start, end, name, rest, isAssistant });
   }

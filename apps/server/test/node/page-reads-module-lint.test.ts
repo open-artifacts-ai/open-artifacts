@@ -447,6 +447,10 @@ const API = [
   "reserveLibraryPicture",
   "signLibraryPicture",
   "sweepLibraryPictures",
+  // #6108 Per-member Assistant avatar blobs
+  "deleteAssistantAvatarBlob",
+  "getAssistantAvatarBlob",
+  "putAssistantAvatarBlob",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

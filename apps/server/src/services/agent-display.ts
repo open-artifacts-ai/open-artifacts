@@ -7,6 +7,7 @@
 import {
   type AgentRef,
   ANIMALS,
+  type AssistantIdentity,
   type CommentAuthor,
   HOSTED_AI_ATTRIBUTION_PRODUCT,
   HOSTED_AI_DEFAULT_MODEL,
@@ -529,6 +530,7 @@ export function agentFace(
   v: FaceViewer,
   owner: Member | undefined,
   c: NameClashes,
+  personalization?: AssistantIdentity | null,
 ): CommentAuthor {
   const a = actor.agent;
   const me = v.userId !== null && v.userId === actor.ref;
@@ -554,10 +556,24 @@ export function agentFace(
             : HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT
           : `${v.hostedInstall ? "Hosted" : "Self-hosted"} · ${resolvedModel.split("/").pop() || resolvedModel}`
         : undefined;
+    const canPersonalize = isHosted && !v.outsider && !(v.guest && !me);
+    const customName = canPersonalize
+      ? (personalization?.handle ?? null)
+      : null;
+    const customAvatar =
+      canPersonalize &&
+      personalization &&
+      personalization.avatar.kind !== "default"
+        ? personalization.avatar
+        : undefined;
     return {
       ...base,
-      name: v.guest && !me ? agentOwnedBy(owner, c) : bus,
+      name: v.guest && !me ? agentOwnedBy(owner, c) : (customName ?? bus),
       ...linkedFields(a.identity, v.outsider),
+      ...(customAvatar?.kind === "animal"
+        ? { animal: { id: customAvatar.animal, color: customAvatar.color } }
+        : {}),
+      ...(customAvatar ? { avatar: customAvatar } : {}),
       ...(hostedProduct ? { product: hostedProduct } : {}),
       ...(isHosted && !v.outsider
         ? {
@@ -608,6 +624,7 @@ export const partyIdentityFace = (
   v: FaceViewer,
   owner: Member | undefined,
   c: NameClashes,
+  personalization?: AssistantIdentity | null,
 ): CommentAuthor =>
   agentFace(
     {
@@ -621,6 +638,7 @@ export const partyIdentityFace = (
     v,
     owner,
     c,
+    personalization,
   );
 
 type StoredActorAgent = {
@@ -628,5 +646,12 @@ type StoredActorAgent = {
   via: string | null;
   hosted?: true;
   model?: string;
+  personalization?: {
+    handle: string | null;
+    avatar:
+      | { kind: "default" }
+      | { kind: "animal"; animal: string; color: number }
+      | { kind: "upload"; version: number };
+  };
   identity?: { identityId: string; name: string; kind: string };
 };

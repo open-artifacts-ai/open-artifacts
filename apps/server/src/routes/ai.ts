@@ -42,6 +42,7 @@ import {
 } from "../page-reads/index.js";
 import { mountAiByok } from "./ai-byok.js";
 import { mountAssistantGithub } from "./ai-github.js";
+import { mountAssistantIdentity } from "./ai-identity.js";
 import type { AppType } from "./index.js";
 
 const ARTIFACT_AI_ASK = "/api/v1/artifacts/:id/ai/ask";
@@ -216,6 +217,7 @@ function mountLibraryThread(app: AppType): void {
  */
 export function mountAi(app: AppType): void {
   mountAssistantGithub(app);
+  mountAssistantIdentity(app);
   mountAiByok(app);
   mountLibraryAssistant(app);
   mountLibraryThread(app);

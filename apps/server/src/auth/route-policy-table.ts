@@ -1,6 +1,7 @@
 import {
   ADMIN_SUPPORT_ACCESS_FLAG,
   AGENT_ACTIONS_FLAG,
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
   AI_LOCAL_STDIO_CONNECTORS_FLAG,
@@ -781,6 +782,31 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
   },
+  // #6108: per-member Assistant personalization (404 while ai.assistant_personalization or agents.hosted_ai is off).
+  "GET /api/v1/assistant/identity": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_ASSISTANT_PERSONALIZATION_FLAG, HOSTED_AI_FLAG],
+  },
+  "PATCH /api/v1/assistant/identity": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_ASSISTANT_PERSONALIZATION_FLAG, HOSTED_AI_FLAG],
+  },
+  "GET /api/v1/assistant/identity/handle": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_ASSISTANT_PERSONALIZATION_FLAG, HOSTED_AI_FLAG],
+  },
+  "PUT /api/v1/assistant/identity/avatar": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_ASSISTANT_PERSONALIZATION_FLAG, HOSTED_AI_FLAG],
+  },
+  "DELETE /api/v1/assistant/identity/avatar": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_ASSISTANT_PERSONALIZATION_FLAG, HOSTED_AI_FLAG],
+  },
+  "GET /api/v1/assistant/avatars/:userId": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_ASSISTANT_PERSONALIZATION_FLAG, HOSTED_AI_FLAG],
+  },
   "POST /api/v1/design": { org: "artifact.create" },
   [`GET ${ARTS}/design`]: art("version.file"),
   [`POST ${ARTS}/design`]: art("publish", signedIn),
@@ -1427,6 +1453,12 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/assistant/thread/pictures",
   "PUT /api/v1/assistant/thread/pictures/:pictureId",
   "GET /api/v1/assistant/thread/pictures/:pictureId",
+  "GET /api/v1/assistant/identity",
+  "PATCH /api/v1/assistant/identity",
+  "GET /api/v1/assistant/identity/handle",
+  "PUT /api/v1/assistant/identity/avatar",
+  "DELETE /api/v1/assistant/identity/avatar",
+  "GET /api/v1/assistant/avatars/:userId",
   "GET /api/v1/ai/github-reads",
   "PATCH /api/v1/ai/github-reads",
   "GET /api/v1/ai/byok",

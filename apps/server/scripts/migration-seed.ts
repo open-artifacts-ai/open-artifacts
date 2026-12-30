@@ -107,6 +107,8 @@ export const SHAPE = {
   agent_grants: 50_000,
   bus_machines: 20_000,
   bus_machine_updates: 10_000,
+  workspace_bus_roles: 5_000, // #6108: explicit workspace bus roles indexed for handle uniqueness
+  workspace_bus_role_sync: 5_000, // #6108: per-owner bus role sync timestamps
   bus_device_codes: 500,
   desktop_auth_codes: 500,
   desktop_connections: 2_000, // #4746: one configured app per sampled token
@@ -1459,6 +1461,33 @@ export const RULES: Record<string, Rule> = {
         created_at: c.time(),
         last_used_at: c.rand() < 0.7 ? c.time() : null,
         revoked_at: c.rand() < 0.2 ? c.time() : null,
+      };
+    },
+  },
+  // #6108: workspace-wide explicit bus role cache and per-owner sync watermarks.
+  workspace_bus_roles: {
+    rows: (c) => c.count("workspace_bus_roles"),
+    row(i, c) {
+      const u = c.users[(i * 11) % c.users.length];
+      if (!u) return null;
+      const name = `Role_${i}`;
+      return {
+        user_id: u.id,
+        role_id: c.id("br"),
+        role_name: name,
+        role_name_lower: name.toLowerCase(),
+        updated_at: c.time(),
+      };
+    },
+  },
+  workspace_bus_role_sync: {
+    rows: (c) => Math.min(c.count("workspace_bus_role_sync"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        user_id: u.id,
+        synced_at: c.time(),
       };
     },
   },

@@ -342,7 +342,7 @@ export const ADMIN_CONFIG_SCOPE = "admin:config" as const;
 
 /** Safe, non-secret assistant preferences stored per user. */
 export const AssistantPrefsSchema = z.object({
-  handle: z.literal("@Assistant"),
+  handle: z.string().regex(/^@[A-Za-z0-9_]{2,24}$/),
   model: HostedAiModelSchema,
   customInstructions: z.string().max(ASSISTANT_INSTRUCTIONS_MAX),
   updatedAt: z.string().nullable(),

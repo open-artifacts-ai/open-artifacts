@@ -72,6 +72,11 @@ import {
   SYNC_HTTP_TOKEN_BUDGET,
   SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "./loop.js";
+import {
+  findOtherAssistantHandles,
+  getAssistantIdentity,
+  isAssistantPersonalizationEnabled,
+} from "./personalization.js";
 import { wrapUntrustedContent } from "./tools.js";
 import { estimateTokens } from "./turn-accounting.js";
 
@@ -941,6 +946,14 @@ export async function sendLibraryMessage(
 }> {
   const { env, user, input, exec } = who;
   requireEligible(env, user);
+  const personalizationOn = await isAssistantPersonalizationEnabled(
+    env,
+    user,
+    exec,
+  );
+  const assistantHandle = personalizationOn
+    ? (await getAssistantIdentity(env, user.id)).handle
+    : null;
   const id = newId();
   if (input.to) {
     return sendToExplicitTargets(
@@ -949,6 +962,7 @@ export async function sendLibraryMessage(
       [input.to],
       input.prompt,
       input.excluded,
+      { personalizationOn, assistantHandle },
     );
   }
   if (input.targets?.length) {
@@ -958,11 +972,34 @@ export async function sendLibraryMessage(
       input.targets,
       input.prompt,
       input.excluded,
+      { personalizationOn, assistantHandle },
     );
   }
   if (!input.retryEntryId && input.prompt.length > 0) {
-    const sites = extractLibraryMentionSites(input.prompt);
+    const sites = extractLibraryMentionSites(input.prompt, undefined, {
+      assistantHandle,
+    });
     if (sites.length > 0) {
+      const otherAssistantHandles = personalizationOn
+        ? await findOtherAssistantHandles(
+            env,
+            user.id,
+            sites.map((s) => s.name),
+          )
+        : undefined;
+      // Refuse another member's personalized assistant handle before checking bus availability
+      // so a teammate typing that alias never wakes its owner or silently routes locally.
+      if (otherAssistantHandles && otherAssistantHandles.size > 0) {
+        const hit = sites
+          .map((s) => otherAssistantHandles.get(s.name.toLowerCase()))
+          .find(Boolean);
+        if (hit) {
+          throw new ApiError(
+            "conflict",
+            `@${hit} is another member's personal assistant and can't be messaged directly.`,
+          );
+        }
+      }
       if (input.format) {
         throw new ApiError(
           "bad_request",
@@ -982,7 +1019,10 @@ export async function sendLibraryMessage(
         );
       }
       const view = await busView(env, user.id, { away: true, roles: true });
-      const targets = resolveLibraryMentions(sites, view);
+      const targets = resolveLibraryMentions(sites, view, {
+        assistantHandle,
+        otherAssistantHandles,
+      });
       return sendToAgents(who, id, targets);
     }
   }
@@ -1014,7 +1054,10 @@ export async function sendLibraryMessage(
         "Retry must match the original message.",
       );
     }
-    if (extractLibraryMentionSites(source.body).length > 0) {
+    if (
+      extractLibraryMentionSites(source.body, undefined, { assistantHandle })
+        .length > 0
+    ) {
       throw new ApiError(
         "bad_request",
         "Retry peer agent messages directly instead of resending to @Assistant.",
@@ -1117,6 +1160,10 @@ async function sendToExplicitTargets(
   requested: readonly NonNullable<LibraryThreadSend["to"]>[],
   promptForUnknownCheck?: string,
   excluded?: readonly NonNullable<LibraryThreadSend["to"]>[],
+  personalization?: {
+    personalizationOn: boolean;
+    assistantHandle: string | null;
+  },
 ): Promise<{
   id: string;
   status: "sent";
@@ -1128,6 +1175,31 @@ async function sendToExplicitTargets(
   }[];
 }> {
   const { env, user } = who;
+  const bodySites = promptForUnknownCheck
+    ? extractLibraryMentionSites(promptForUnknownCheck, undefined, {
+        assistantHandle: personalization?.assistantHandle,
+      })
+    : [];
+  const otherAssistantHandles = personalization?.personalizationOn
+    ? await findOtherAssistantHandles(env, user.id, [
+        ...requested.map((t) => t.name),
+        ...bodySites.map((s) => s.name),
+      ])
+    : undefined;
+  if (otherAssistantHandles && otherAssistantHandles.size > 0) {
+    const blocked = [
+      ...requested.map((t) => t.name),
+      ...bodySites.map((s) => s.name),
+    ]
+      .map((n) => otherAssistantHandles.get(n.toLowerCase()))
+      .find(Boolean);
+    if (blocked) {
+      throw new ApiError(
+        "conflict",
+        `@${blocked} is another member's personal assistant and can't be messaged directly.`,
+      );
+    }
+  }
   if (!env.ASSISTANT_AGENT || !busOn(env) || !canConnect(user)) {
     throw new ApiError(
       "conflict",
@@ -1142,6 +1214,10 @@ async function sendToExplicitTargets(
     view,
     promptForUnknownCheck,
     excluded,
+    {
+      assistantHandle: personalization?.assistantHandle,
+      otherAssistantHandles,
+    },
   );
   return sendToAgents(who, id, targets);
 }

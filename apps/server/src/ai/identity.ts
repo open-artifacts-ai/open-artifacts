@@ -1,5 +1,8 @@
 import {
   type ArtifactAgent,
+  ASSISTANT_HANDLE_RE,
+  type AssistantIdentity,
+  HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_ATTRIBUTION_PRODUCT,
@@ -92,10 +95,19 @@ export function isHostedAiIdentity(
 export function hostedAiRosterEntry(
   model: string = HOSTED_AI_DEFAULT_MODEL,
   hosted = true,
+  personalization?: AssistantIdentity | null,
 ): ArtifactAgent {
+  const customHandle =
+    personalization?.handle && ASSISTANT_HANDLE_RE.test(personalization.handle)
+      ? personalization.handle
+      : null;
+  const avatar =
+    personalization && personalization.avatar.kind !== "default"
+      ? personalization.avatar
+      : undefined;
   return {
     key: HOSTED_AI_AGENT_KEY,
-    name: HOSTED_AI_AGENT_NAME,
+    name: customHandle ?? HOSTED_AI_AGENT_NAME,
     online: true,
     state: "online",
     hosted: true,
@@ -107,6 +119,11 @@ export function hostedAiRosterEntry(
     startedAt: null,
     owner: null,
     askState: "listening",
+    ...(avatar ? { avatar } : {}),
+    ...(avatar?.kind === "animal"
+      ? { animal: { id: avatar.animal, color: avatar.color } }
+      : {}),
+    ...(customHandle ? { fallbackHandle: HOSTED_AI_AGENT_HANDLE } : {}),
   };
 }
 
@@ -122,7 +139,20 @@ export async function isHostedAiEnabled(
 
 const AT_ASSISTANT_RE = /(?:^|[\s([{"'])@assistant(?=$|[\s.,!?;:)\]}"'])/i;
 
-/** True when a comment body explicitly mentions `@Assistant`. */
-export function bodyMentionsHostedAi(body: string): boolean {
-  return AT_ASSISTANT_RE.test(body);
+/**
+ * True when a comment body explicitly mentions `@Assistant` or (when
+ * `customHandle` is provided for the caller's own personalized assistant)
+ * `@<customHandle>` (case-insensitive).
+ */
+export function bodyMentionsHostedAi(
+  body: string,
+  customHandle?: string | null,
+): boolean {
+  if (AT_ASSISTANT_RE.test(body)) return true;
+  if (!customHandle || !ASSISTANT_HANDLE_RE.test(customHandle)) return false;
+  const re = new RegExp(
+    `(?:^|[\\s([{"'])@${customHandle}(?=$|[\\s.,!?;:)\\]}"'])`,
+    "i",
+  );
+  return re.test(body);
 }

@@ -36,10 +36,12 @@ export type ResolvedLibraryTarget = {
 export function extractLibraryMentionSites(
   prompt: string,
   multiWordCandidates?: readonly string[],
+  opts?: { assistantHandle?: string | null },
 ): MentionSite[] {
   return scanLibraryMentions(prompt, {
     multiWordCandidates,
     includeAssistant: false,
+    ...(opts?.assistantHandle ? { assistantHandle: opts.assistantHandle } : {}),
   }).map(({ kind, name, rest }) => ({ kind, name, rest }));
 }
 
@@ -223,11 +225,32 @@ function dedupeAndCapTargets(
  *    clear 409 ApiError (never silently dropped or sent to @Assistant).
  * 4. Duplicate mentions pointing to the same target/agent are deduplicated cleanly.
  */
+function assertNotOtherAssistant(
+  queryName: string,
+  otherAssistantHandles?: ReadonlyMap<string, string>,
+): void {
+  if (!otherAssistantHandles || otherAssistantHandles.size === 0) return;
+  const hit = otherAssistantHandles.get(queryName.toLowerCase());
+  if (hit) {
+    throw new ApiError(
+      "conflict",
+      `@${hit} is another member's personal assistant and can't be messaged directly.`,
+    );
+  }
+}
+
 export function resolveLibraryMentions(
   sites: readonly MentionSite[],
   view: Pick<BusView, "agents" | "roles" | "live">,
+  opts?: {
+    assistantHandle?: string | null;
+    otherAssistantHandles?: ReadonlyMap<string, string>;
+  },
 ): ResolvedLibraryTarget[] {
   if (sites.length === 0) return [];
+  for (const site of sites) {
+    assertNotOtherAssistant(site.name, opts?.otherAssistantHandles);
+  }
   if (!view.live) {
     throw new ApiError(
       "conflict",
@@ -242,7 +265,11 @@ export function resolveLibraryMentions(
         : (scanLibraryMentions(`@${site.rest}`, {
             multiWordCandidates: roster.multiWordCandidates,
             includeAssistant: true,
+            ...(opts?.assistantHandle
+              ? { assistantHandle: opts.assistantHandle }
+              : {}),
           })[0]?.name ?? site.name);
+    assertNotOtherAssistant(queryName, opts?.otherAssistantHandles);
     return resolveSingleTarget(queryName, undefined, roster);
   });
   return dedupeAndCapTargets(resolved);
@@ -266,8 +293,15 @@ export function resolveExplicitLibraryTargets(
   view: Pick<BusView, "agents" | "roles" | "live">,
   prompt?: string,
   excluded?: readonly LibraryThreadTarget[],
+  opts?: {
+    assistantHandle?: string | null;
+    otherAssistantHandles?: ReadonlyMap<string, string>;
+  },
 ): ResolvedLibraryTarget[] {
   if (requested.length === 0) return [];
+  for (const t of requested) {
+    assertNotOtherAssistant(t.name, opts?.otherAssistantHandles);
+  }
   if (!view.live) {
     throw new ApiError(
       "conflict",
@@ -303,8 +337,10 @@ export function resolveExplicitLibraryTargets(
     const sites = extractLibraryMentionSites(
       prompt,
       roster.multiWordCandidates,
+      { assistantHandle: opts?.assistantHandle },
     );
     for (const site of sites) {
+      assertNotOtherAssistant(site.name, opts?.otherAssistantHandles);
       const lname = site.name.toLowerCase();
 
       // 1. Explicit roles FIRST (Role ALWAYS wins on collision, even if vacant/away/disconnected).

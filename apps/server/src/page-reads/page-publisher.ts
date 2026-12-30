@@ -1,5 +1,6 @@
 import {
   BusAddressSchema,
+  HOSTED_AI_AGENT_NAME,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_NAMESPACE,
@@ -10,6 +11,10 @@ import {
   isHostedAiEnabled,
   isHostedAiIdentity,
 } from "../ai/identity.js";
+import {
+  getAssistantIdentity,
+  isAssistantPersonalizationEnabled,
+} from "../ai/personalization.js";
 import { canConnect } from "../auth/agents.js";
 import { type ArtifactRow, accessLevel, callerOf } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
@@ -53,13 +58,21 @@ async function hostedAiPageAgent(
   )
     return null;
   if (!(await accessLevel(env, callerOf(viewer), a.id))) return null;
+  const personalization =
+    viewer && (await isAssistantPersonalizationEnabled(env, viewer))
+      ? await getAssistantIdentity(env, who.id)
+      : null;
   return {
-    ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
+    ...hostedAiRosterEntry(
+      HOSTED_AI_DEFAULT_MODEL,
+      env.HOSTED === "1",
+      personalization,
+    ),
     linked: true,
     userId: who.id,
     address: {
       namespace: HOSTED_AI_IDENTITY_NAMESPACE,
-      name: "assistant",
+      name: personalization?.handle ?? HOSTED_AI_AGENT_NAME,
     },
     identityId: HOSTED_AI_IDENTITY_ID,
   };

@@ -914,6 +914,18 @@ export const R = {
   assistantThreadPromote: "/api/v1/assistant/thread/promote",
   assistantThreadDraft: "/api/v1/assistant/thread/draft",
   assistantThreadRead: "/api/v1/assistant/thread/read",
+  /** #6108: per-member Assistant personalization (404 while `ai.assistant_personalization` or `agents.hosted_ai` is off). */
+  assistantIdentity: "/api/v1/assistant/identity",
+  assistantIdentityHandle: "/api/v1/assistant/identity/handle",
+  assistantIdentityAvatar: "/api/v1/assistant/identity/avatar",
+  assistantAvatar: (userId: string, version?: number) => {
+    if (
+      version !== undefined &&
+      !(Number.isSafeInteger(version) && version >= 1)
+    )
+      throw new RangeError(`version must be a positive integer: ${version}`);
+    return `/api/v1/assistant/avatars/${seg(userId)}${version !== undefined ? `?v=${version}` : ""}`;
+  },
   /** POST HostedAiAskInput -> 200 HostedAiAskResult (#5211): invoke the hosted built-in agent on an artifact or Live Doc (gated behind agents.hosted_ai). */
   artifactAiAsk: (id: string) => `${A}/${seg(id)}/ai/ask`,
 } as const;

@@ -340,7 +340,8 @@
     "0146_assistant_library_threads.sql": "additive-reviewed",
     "0147_chrome_extension_prefs.sql": "additive-reviewed",
     "0148_assistant_thread_pictures.sql": "additive-reviewed",
-    "0149_gateway_grants_client_name.sql": "additive-reviewed"
+    "0149_gateway_grants_client_name.sql": "additive-reviewed",
+    "0150_assistant_personalization.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -830,6 +831,15 @@
       "anon401": true,
       "auth": "artifact"
     },
+    "DELETE /api/v1/assistant/identity/avatar": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_personalization"
+      ]
+    },
     "DELETE /api/v1/assistant/thread": {
       "action": "mcp.connect",
       "auth": "org",
@@ -1300,6 +1310,33 @@
     "GET /api/v1/artifacts/:id/versions/:v/presenter-notes": {
       "action": "presenter.notes",
       "auth": "artifact"
+    },
+    "GET /api/v1/assistant/avatars/:userId": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_personalization"
+      ]
+    },
+    "GET /api/v1/assistant/identity": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_personalization"
+      ]
+    },
+    "GET /api/v1/assistant/identity/handle": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_personalization"
+      ]
     },
     "GET /api/v1/assistant/thread": {
       "action": "mcp.connect",
@@ -1896,6 +1933,15 @@
         "knowledge.graph"
       ],
       "signedIn": true
+    },
+    "PATCH /api/v1/assistant/identity": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_personalization"
+      ]
     },
     "PATCH /api/v1/billing/ai-credits/auto-reload": {
       "action": "billing.manage",
@@ -2951,6 +2997,15 @@
       "auth": "artifact",
       "signedIn": true
     },
+    "PUT /api/v1/assistant/identity/avatar": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_personalization"
+      ]
+    },
     "PUT /api/v1/assistant/thread/pictures/:pictureId": {
       "action": "mcp.connect",
       "auth": "org",
@@ -3095,6 +3150,10 @@
       "tier": "internal"
     },
     "ai.ask_resume": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.assistant_personalization": {
       "defaultEnabled": false,
       "tier": "internal"
     },

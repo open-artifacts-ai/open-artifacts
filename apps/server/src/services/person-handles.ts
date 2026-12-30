@@ -8,11 +8,24 @@ export async function handleAvailability(
   env: Env,
   userId: string,
   handle: string,
+  opts?: { checkAssistantHandles?: boolean },
 ) {
-  const taken = (candidate: string) =>
-    stmt(env.DB, "select 1 from users where handle = ? and id <> ?")
+  const taken = async (candidate: string) => {
+    const userHit = await stmt(
+      env.DB,
+      "select 1 from users where lower(handle) = lower(?) and id <> ?",
+    )
       .bind(candidate, userId)
       .first<number>("1");
+    if (userHit) return userHit;
+    if (!opts?.checkAssistantHandles) return null;
+    return stmt(
+      env.DB,
+      "select 1 from assistant_prefs where handle_lower = lower(?1)",
+    )
+      .bind(candidate)
+      .first<number>("1");
+  };
   if (!(await taken(handle))) return { available: true, suggestion: null };
   // Try a readable suffix first, then a longer suffix on a crowded name.
   for (let n = 2; ; n++) {

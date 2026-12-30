@@ -1,11 +1,13 @@
 import {
   ADMIN_CONFIG_SCOPE,
+  AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_CONNECTORS_FLAG,
   CONFIG_SECTION,
   CONNECTOR_HANDOFF_TTL_MS,
   type ConnectorHandoffComplete,
   ConnectorHandoffTokenSchema,
   HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_FLAG,
   type InspectInstanceConfigInput,
   type InstanceConfigDiff,
   type ManageConnectorsInput,
@@ -238,7 +240,15 @@ export async function inspectInstanceConfig(
       };
     }
     case "assistant": {
-      const prefs = await getAssistantPrefs(env, user.id);
+      const flags = await runtimeFlags(env, user, opts.exec, {
+        allowStale: false,
+      });
+      const personalizationEnabled =
+        flags[HOSTED_AI_FLAG] === true &&
+        flags[AI_ASSISTANT_PERSONALIZATION_FLAG] === true;
+      const prefs = await getAssistantPrefs(env, user.id, {
+        personalizationEnabled,
+      });
       return {
         section: "assistant",
         data: {

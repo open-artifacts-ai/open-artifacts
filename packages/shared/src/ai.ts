@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AssistantIdentitySchema } from "./assistant-identity.js";
 import {
   AiTurnPayerSchema,
   ByokFallbackReasonSchema,
@@ -194,6 +195,8 @@ export const LibraryAvailabilitySchema = z.object({
   slides: z.boolean(),
   /** Non-secret workspace BYOK summary when ai.byok is on. Never contains endpoint or key info. */
   byok: ByokPublicSummarySchema.nullable().optional(),
+  /** Caller's personalized assistant identity when ai.assistant_personalization is on (#6108). */
+  assistant: AssistantIdentitySchema.optional(),
 });
 export type LibraryAvailability = z.infer<typeof LibraryAvailabilitySchema>;
 
