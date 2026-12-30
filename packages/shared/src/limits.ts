@@ -91,7 +91,7 @@ export const AUDIT_RETENTION_MS = 400 * 86_400_000;
 export const QUERY_TOO_LARGE_MESSAGE = `This collection holds more than ${LIMITS.queryCollectionBytes / 1024 / 1024} MB, too much for query() with where or orderBy. Use list() and filter in the page, or split the data into smaller collections (for example, one per day).`;
 
 /** The 413 too_large message for inline publish content over LIMITS.inlineBytes (REST and MCP). */
-export const INLINE_TOO_LARGE_MESSAGE = `Inline content is limited to ${LIMITS.inlineBytes / 1024} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, files: { "<path>": { uploadId } } }).`;
+export const INLINE_TOO_LARGE_MESSAGE = `Inline content is limited to ${LIMITS.inlineBytes / 1024} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, uploadId }).`;
 
 /** The instance's Workers plan (env PLAN): "paid" (trimmed, any case), else "free" (unset or anything else). */
 export type Plan = "free" | "paid";
@@ -164,7 +164,7 @@ export const mcpTooLargeMessage = (
   docBytes: number = dataDocLimit(plan),
 ): string => {
   const hint = paidHint(plan, docBytes);
-  return `Request body exceeds ${formatKb(mcpBodyLimit(plan, docBytes))} on this instance. Large files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, files: { "<path>": { uploadId } } }). Data docs on this instance are limited to ${formatKb(docBytes)}; clients that escape non-ASCII as \\u inflate the request, so send UTF-8 or use the REST data API.${hint ? ` ${hint[0]?.toUpperCase()}${hint.slice(1)}` : ""}`;
+  return `Request body exceeds ${formatKb(mcpBodyLimit(plan, docBytes))} on this instance. Large files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, uploadId }). Data docs on this instance are limited to ${formatKb(docBytes)}; clients that escape non-ASCII as \\u inflate the request, so send UTF-8 or use the REST data API.${hint ? ` ${hint[0]?.toUpperCase()}${hint.slice(1)}` : ""}`;
 };
 
 /**

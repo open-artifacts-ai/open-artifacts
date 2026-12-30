@@ -142,7 +142,6 @@ it.each([true, false])(
       if (inlineTool)
         expect(first.inputSchema, name).toEqual(inlineTool.function.parameters);
       if (
-        name === "publish_artifact" ||
         name === "design_inspect" ||
         graphReads.includes(name) ||
         name === "save_memory"
@@ -151,6 +150,42 @@ it.each([true, false])(
         expect(first.inputSchema, name).toEqual(toWireSchema(full));
       }
       if (name === "publish_artifact") {
+        // Hosted Assistant omits the MCP-only typed aliases (#6131) from both
+        // inline and search schemas while preserving them on the full MCP schema.
+        const full = registry.find((t) => t.name === name)?.schema() as {
+          properties: Record<string, unknown>;
+        };
+        for (const alias of [
+          "fileEntries",
+          "uploadId",
+          "presenterNotesEntries",
+        ]) {
+          expect(full.properties).toHaveProperty(alias);
+          expect(first.inputSchema.properties).not.toHaveProperty(alias);
+          expect(
+            (
+              inlineTool?.function.parameters.properties as Record<
+                string,
+                unknown
+              >
+            )?.[alias],
+          ).toBeUndefined();
+        }
+        const {
+          fileEntries: _fe,
+          uploadId: _uid,
+          presenterNotesEntries: _pne,
+          ...projectedProps
+        } = full.properties;
+        const expected = toWireSchema({ ...full, properties: projectedProps });
+        expect(first.inputSchema, name).toEqual(expected);
+        expect(inlineTool?.function.parameters, name).toEqual(expected);
+        expect(first.summary).not.toMatch(
+          /\b(fileEntries|uploadId|presenterNotesEntries)\b/,
+        );
+        expect(inlineTool?.function.description).not.toMatch(
+          /\b(fileEntries|uploadId|presenterNotesEntries)\b/,
+        );
         expect(
           first.inputSchema.properties.presenterNotes.description,
         ).toContain("Keys match ^[a-zA-Z0-9][a-zA-Z0-9_-]*$.");

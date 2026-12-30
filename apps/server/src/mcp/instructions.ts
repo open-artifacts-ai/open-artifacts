@@ -91,7 +91,7 @@ export function docFormatLine(docs: boolean, creation = true): string {
 
 /** Formats section bullet for Native Slides. */
 export const SLIDES_FORMAT_LINE =
-  "- slides: native presentation decks for talks, pitch decks and walkthroughs (progressive builds and private editor-only presenter notes) instead of hand-rolling raw HTML decks. Pass explicit format: slides with the exported .html entry, root slides.json and its relative assets. slides.json is {schemaVersion:1,assets:string[],slides:[{id,title,text,alt:string[]}]}; slide array order determines deck order. At most 250 slides, 64 KiB for slides.json and 48,000 characters of slide title, text and alt combined. All bundle files are downloadable by viewers. Omit private data from them. Optional top-level presenterNotes maps slide IDs to speaker-note text; it is stored separately per version, readable by editors only, and never included in the bundle or search. Limit: 64 KiB total and 8,000 characters per note. Slides support whole-deck note comments.\n";
+  "- slides: native presentation decks for talks, pitch decks and walkthroughs (progressive builds and private editor-only presenter notes) instead of hand-rolling raw HTML decks. Pass explicit format: slides with the exported .html entry, root slides.json and its relative assets. slides.json is {schemaVersion:1,assets:string[],slides:[{id,title,text,alt:string[]}]}; slide array order determines deck order. At most 250 slides, 64 KiB for slides.json and 48,000 characters of slide title, text and alt combined. All bundle files are downloadable by viewers. Omit private data from them. Optional presenterNotesEntries ([{ slideId, notes }]; or legacy presenterNotes map) stores speaker-note text separately per version, readable by editors only, and never included in the bundle or search. Limit: 64 KiB total and 8,000 characters per note. Slides support whole-deck note comments.\n";
 
 /**
  * Compact format-selection & folder habits for core /skill.md (keeps worst-case
@@ -198,15 +198,15 @@ ${SLIDES_FORMAT_LINE}- The entry's content must fit its format: code, markdown a
 - A file already on disk (a page you wrote with a file tool, a build output, a report): publish it by upload, so its text never passes through you. Do not read or print the file, and skip extra checks (ls, wc, get_artifact): run only the three steps below. Never paste it as content. Upload only a file you wrote for this or were asked to publish, never credentials, keys or .env files; a path outside your working folder needs the user's yes. Any size up to ${FILE_MB}, three short steps:
   1. create_upload { path: "index.html" } returns { uploadId, artifactId, url }. To republish, add artifactId: the artifact's id.
   2. Run this command with these exact flags, each value as one single-quoted argument: curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'. Go on only on 204.
-  3. publish_artifact { id: artifactId, entry: "index.html", files: { "index.html": { "uploadId": "<uploadId>" } }, message } (add title for a new artifact).
+  3. publish_artifact { id: artifactId, uploadId, message } (add title for a new artifact; entry defaults to the upload's path).
 - Text you are writing in this turn, with no file on disk, goes inline as content when it is under ${INLINE}. To change a few lines of a published page, use edits.
-- Several files: publish_artifact { title, entry: "index.html", files: { "index.html": "...", "app.js": "...", "img/logo.png": { "base64": "..." } } }.
+- Several files: publish_artifact { title, entry: "index.html", fileEntries: [{ path: "index.html", content: "..." }, { path: "app.js", content: "..." }, { path: "img/logo.png", base64: "..." }] } (each item carries path plus one of content, base64, or uploadId; legacy files map also supported).
 - Paths are relative, use "/" and are case-sensitive; link between files with relative URLs.
 - ${LINK_RULE}
 - Artifacts can link to each other: use the other artifact's view URL (<origin>/a/<id>, the url publish_artifact returns, also shown by get_artifact) with target="_blank" rel="noopener". It opens in a new tab in the viewer, where live data works. Whether a visitor can open it depends on that artifact's own visibility.
-- Text files are plain strings; binary files are { "base64": "..." }.
+- In fileEntries, text files use { path, content }, binary files use { path, base64 }, and uploaded files use { path, uploadId }.
 - To publish a new version, pass the artifact's id; every publish creates a version and the URL stays the same.
-- To change only settings (title, description, visibility, capabilities, dataWriters), pass the id with those and no content or files: they update in place and no version is created.
+- To change only settings (title, description, visibility, capabilities, dataWriters), pass the id with those and no content, files, fileEntries, or uploadId: they update in place and no version is created.
 - Add a short message describing the change. New artifacts get the instance's default visibility (private unless an admin chose team).${
       p.spaces === false
         ? ""
@@ -217,7 +217,7 @@ ${SLIDES_FORMAT_LINE}- The entry's content must fit its format: code, markdown a
   },
   largeFiles: {
     title: "Uploads",
-    body: () => `- Inline content (content, text files and base64 together) is limited to ${INLINE} per call; over it, publish_artifact fails with too_large. Uploads take any file up to ${FILE_MB}; publish several in one publish_artifact, one create_upload each, reusing the returned artifactId. Small files can stay inline next to uploaded ones.
+    body: () => `- Inline content (content, text files and base64 together) is limited to ${INLINE} per call; over it, publish_artifact fails with too_large. Uploads take any file up to ${FILE_MB}; pass top-level uploadId for one file, or publish several in one publish_artifact via fileEntries (one create_upload each, reusing the returned artifactId). Small files can stay inline next to uploaded ones.
 - The upload url is valid 1 hour and needs no other credential: send only the file's bytes to it, and never print or share it.
 - size is optional: if you pass it, it is the exact byte count (measure it, for example wc -c), never an estimate. sha256 is optional: the hex SHA-256 of the exact bytes (shasum -a 256 file); storage verifies it and keeps a content hash.
 - An upload id works once. If the PUT or the publish fails, create a new upload instead of reusing that id.`,

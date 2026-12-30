@@ -995,6 +995,44 @@ describe("round 2", () => {
     ]);
     expect(top.files.find((f: any) => f.path === "a.md").size).toBe(5);
   });
+  it("#6131: mock resolves top-level uploadId stored path when entry is omitted", async () => {
+    fresh();
+    const up = await json(
+      await call("POST", R.uploads, {
+        path: "report.pdf",
+        contentType: "application/pdf",
+      }),
+    );
+    const created = await call("POST", R.artifacts, {
+      id: up.artifactId,
+      title: "Mock PDF",
+      uploadId: up.uploadId,
+    });
+    expect(created.status).toBe(201);
+    const pub = await json(created);
+    const top = (await json(await call("GET", R.versions(pub.id))))[0];
+    expect(top.entry).toBe("report.pdf");
+    expect(top.format).toBe("pdf");
+    expect(top.files.map((f: any) => f.path)).toEqual(["report.pdf"]);
+
+    // Also resolves reserved artifactId and stored path when id and entry are both omitted
+    const up2 = await json(
+      await call("POST", R.uploads, {
+        path: "notes.md",
+        contentType: "text/markdown",
+      }),
+    );
+    const created2 = await call("POST", R.artifacts, {
+      title: "Mock MD",
+      uploadId: up2.uploadId,
+    });
+    expect(created2.status).toBe(201);
+    const pub2 = await json(created2);
+    expect(pub2.id).toBe(up2.artifactId);
+    const top2 = (await json(await call("GET", R.versions(pub2.id))))[0];
+    expect(top2.entry).toBe("notes.md");
+    expect(top2.format).toBe("markdown");
+  });
   it("shares lowercase and reject owner; owner member protected", async () => {
     fresh();
     const s = await json(

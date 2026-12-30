@@ -1947,11 +1947,13 @@ async function refuseSlugUrlsOff(
     );
 }
 
-/** True when publish input names an artifact and carries no content or files (#681 D). */
+/** True when publish input names an artifact and carries no content, files, fileEntries, uploadId or edits (#681 D, #6131). */
 export const isSettingsOnly = (input: PublishInput): boolean =>
   input.id !== undefined &&
   input.content === undefined &&
   input.files === undefined &&
+  input.fileEntries === undefined &&
+  input.uploadId === undefined &&
   input.edits === undefined;
 
 /**

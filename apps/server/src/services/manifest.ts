@@ -114,7 +114,9 @@ function norm(p: unknown): string {
   const r = normalizePath(p);
   if (!r.ok) throw bad(p, r.error);
   // The content host answers `{prefix}__view` itself; a root file there is unreachable.
-  if (r.path === "__view") throw bad(p, "reserved_name");
+  // Reserved JS prototype keys are also refused after normalization (e.g. ./constructor).
+  if (r.path === "__view" || RESERVED_KEYS.has(r.path))
+    throw bad(p, "reserved_name");
   return r.path;
 }
 
@@ -239,7 +241,57 @@ function planInlineFiles(
     take(path, size);
     return { text: v, size };
   };
-  const { content, files } = input as { content?: unknown; files?: unknown };
+  const {
+    content,
+    files: rawFiles,
+    fileEntries,
+    uploadId,
+  } = input as {
+    content?: unknown;
+    files?: unknown;
+    fileEntries?: unknown;
+    uploadId?: unknown;
+  };
+  let files = rawFiles;
+  if (fileEntries !== undefined) {
+    if (content !== undefined || files !== undefined || uploadId !== undefined)
+      throw bad(
+        "fileEntries",
+        "content_and_files",
+        "Pass only one of content, files, fileEntries, or uploadId.",
+      );
+    if (!Array.isArray(fileEntries))
+      throw bad("fileEntries", "invalid", "fileEntries must be an array.");
+    if (fileEntries.length === 0) throw bad("fileEntries", "empty");
+    if (fileEntries.length > LIMITS.filesPerVersion)
+      throw bad(
+        "fileEntries",
+        "too_many_files",
+        `fileEntries exceeds ${LIMITS.filesPerVersion} entries. Publish fewer files, or bundle some into one.`,
+      );
+    const converted = Object.create(null) as Record<string, unknown>;
+    const seenRaw = new Set<string>();
+    for (const item of fileEntries) {
+      if (!item || typeof item !== "object" || Array.isArray(item))
+        throw bad("fileEntries", "invalid");
+      const entry = item as Record<string, unknown>;
+      const path = entry.path;
+      if (typeof path !== "string" || path.length === 0)
+        throw bad("fileEntries", "invalid");
+      if (RESERVED_KEYS.has(path)) throw bad(path, "reserved_name");
+      const hasText = entry.content !== undefined;
+      const hasB64 = entry.base64 !== undefined;
+      const hasUp = entry.uploadId !== undefined;
+      const count = (hasText ? 1 : 0) + (hasB64 ? 1 : 0) + (hasUp ? 1 : 0);
+      if (count !== 1) throw bad(path, "invalid");
+      if (seenRaw.has(path)) throw bad(path, "duplicate");
+      seenRaw.add(path);
+      if (hasText) converted[path] = entry.content;
+      else if (hasB64) converted[path] = { base64: entry.base64 };
+      else converted[path] = { uploadId: entry.uploadId };
+    }
+    files = converted;
+  }
 
   if (input.format === "slides") {
     if (content !== undefined || input.entry === undefined)
@@ -262,7 +314,7 @@ function planInlineFiles(
 
   if (content !== undefined) {
     if (typeof content !== "string") throw bad("content", "invalid");
-    if (files !== undefined)
+    if (files !== undefined || uploadId !== undefined)
       throw bad(
         "files",
         "content_and_files",
@@ -523,6 +575,7 @@ type UploadRow = {
   content_type: string;
   path: string;
   consumed: number;
+  created_at: number;
   received_at: number | null;
   digest: string | null;
   expected_sha256: string | null;
@@ -620,7 +673,7 @@ export async function materialize(
   userId: string,
   plan: Plan,
   /** Record each inline file's digest (hosted: the free storage cap). */
-  o: { digest?: boolean; presenterNotes?: PresenterNotes } = {},
+  o: { digest?: boolean; presenterNotes?: PresenterNotes; now?: number } = {},
 ): Promise<{
   manifest: ManifestEntry[];
   written: string[];
@@ -638,6 +691,7 @@ export async function materialize(
       .all<UploadRow>();
     for (const row of r.results) rows.set(row.id, row);
   }
+  const cutoff = (o.now ?? Date.now()) - LIMITS.uploadTtlHours * 3600 * 1000;
   let total = 0;
   for (const f of plan.files) {
     if ("keep" in f.source) {
@@ -654,6 +708,7 @@ export async function materialize(
       row.artifact_id !== artifactId ||
       row.user_id !== userId ||
       row.consumed !== 0 ||
+      row.created_at < cutoff ||
       row.path !== f.path
     )
       throw bad(f.path, "invalid_upload");

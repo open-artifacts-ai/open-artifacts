@@ -465,7 +465,7 @@ describe("MCP tools over PAT", () => {
     expect(textOf(r)).toBe(`too_large: ${INLINE_TOO_LARGE_MESSAGE}`);
     const kb = LIMITS.inlineBytes / 1024;
     expect(textOf(r)).toBe(
-      `too_large: Inline content is limited to ${kb} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, files: { "<path>": { uploadId } } }).`,
+      `too_large: Inline content is limited to ${kb} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, uploadId }).`,
     );
     const half = "x".repeat(LIMITS.inlineBytes / 2);
     const f = await tool(client, "publish_artifact", {

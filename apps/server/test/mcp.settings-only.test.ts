@@ -296,7 +296,9 @@ describe("publish_artifact with only settings (#681 D)", () => {
     expect(textOf(r)).toMatch(/^not_found/);
     const noId = await tool(client, "publish_artifact", { title: "x" });
     expect(noId.isError).toBe(true);
-    expect(textOf(noId)).toMatch(/exactly one of content or files/);
+    expect(textOf(noId)).toMatch(
+      /exactly one of content, files, fileEntries, or uploadId/,
+    );
   });
 
   it("closes live sockets on an access change", async () => {

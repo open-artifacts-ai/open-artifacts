@@ -14,15 +14,14 @@ export const PRESENTER_NOTES_LIMITS = {
   bytes: 64 * 1024,
   perSlideChars: 8_000,
 } as const;
+const SLIDE_ID_SCHEMA = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/);
+
 export const PresenterNotesSchema = z
-  .record(
-    z
-      .string()
-      .min(1)
-      .max(128)
-      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
-    z.string().max(PRESENTER_NOTES_LIMITS.perSlideChars),
-  )
+  .record(SLIDE_ID_SCHEMA, z.string().max(PRESENTER_NOTES_LIMITS.perSlideChars))
   .superRefine((notes, ctx) => {
     if (Object.keys(notes).length > SLIDES_LIMITS.slides)
       ctx.addIssue({ code: "custom", message: "Too many speaker notes." });
@@ -36,6 +35,58 @@ export const PresenterNotesSchema = z
       });
   });
 export type PresenterNotes = z.infer<typeof PresenterNotesSchema>;
+
+/** Typed array entry for Slides speaker notes (avoids open additionalProperties maps, #6131). */
+export const PresenterNoteEntrySchema = z.strictObject({
+  slideId: SLIDE_ID_SCHEMA,
+  notes: z.string().max(PRESENTER_NOTES_LIMITS.perSlideChars),
+});
+export type PresenterNoteEntry = z.infer<typeof PresenterNoteEntrySchema>;
+
+/** Typed list form of presenterNotes with identical limits and duplicate-slideId validation (#6131). */
+export const PresenterNotesEntriesSchema = z
+  .array(PresenterNoteEntrySchema)
+  .max(SLIDES_LIMITS.slides, "Too many speaker notes.")
+  .superRefine((entries, ctx) => {
+    const seen = new Set<string>();
+    const map: Record<string, string> = Object.create(null);
+    for (const [index, entry] of entries.entries()) {
+      if (seen.has(entry.slideId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "slideId"],
+          message: `Duplicate speaker note for slideId "${entry.slideId}".`,
+        });
+      } else {
+        seen.add(entry.slideId);
+        map[entry.slideId] = entry.notes;
+      }
+    }
+    if (
+      new TextEncoder().encode(JSON.stringify(map)).byteLength >
+      PRESENTER_NOTES_LIMITS.bytes
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Speaker notes exceed 64 KiB.",
+      });
+    }
+  });
+export type PresenterNotesEntries = z.infer<typeof PresenterNotesEntriesSchema>;
+
+/** Normalizes presenterNotes / presenterNotesEntries into the canonical PresenterNotes record. */
+export function normalizePresenterNotes(input: {
+  presenterNotes?: PresenterNotes;
+  presenterNotesEntries?: PresenterNotesEntries;
+}): PresenterNotes | undefined {
+  if (input.presenterNotes !== undefined) return input.presenterNotes;
+  if (input.presenterNotesEntries === undefined) return undefined;
+  const out: Record<string, string> = {};
+  for (const entry of input.presenterNotesEntries) {
+    out[entry.slideId] = entry.notes;
+  }
+  return out;
+}
 
 /** Deterministic JSON representation of speaker notes (sorted keys, empty values pruned) for concurrency hashing (#4232). */
 export function canonicalPresenterNotesJson(notes: PresenterNotes): string {
