@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.695.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.694.0...v0.695.0) (2026-12-30)
+
+
+### Features
+
+* **assistant:** add per-member assistant handle and avatar backend ([#6108](https://github.com/open-artifacts-ai/open-artifacts/issues/6108) Slice 1) ([#6111](https://github.com/open-artifacts-ai/open-artifacts/issues/6111)) ([26e0739](https://github.com/open-artifacts-ai/open-artifacts/commit/26e0739bb298d579d1d0a8dd82580bd360a49fe0))
+* **settings:** AI Apps & Tokens tab, unified Connected apps, and consolidated stream tokens ([#6106](https://github.com/open-artifacts-ai/open-artifacts/issues/6106), [#6107](https://github.com/open-artifacts-ai/open-artifacts/issues/6107)) ([#6112](https://github.com/open-artifacts-ai/open-artifacts/issues/6112)) ([a8fe88a](https://github.com/open-artifacts-ai/open-artifacts/commit/a8fe88a9d1e15a8762db1d7304c324b12a3e8c37))
+
+
+### Bug Fixes
+
+* **docs:** log 1007 bad_frame errors and recover doc sync cleanly ([#6089](https://github.com/open-artifacts-ai/open-artifacts/issues/6089)) ([#6096](https://github.com/open-artifacts-ai/open-artifacts/issues/6096)) ([0d4bb89](https://github.com/open-artifacts-ai/open-artifacts/commit/0d4bb89dc53e00679b468886cd336070ef3fd6d4))
+
 ## [0.694.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.693.1...v0.694.0) (2026-12-30)
 
 
