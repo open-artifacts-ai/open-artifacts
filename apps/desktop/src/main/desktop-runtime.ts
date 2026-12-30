@@ -9,6 +9,8 @@ import {
   type DesktopAuthIssue,
   type HardenedWebPreferences,
   type InstanceRecord,
+  isDesktopFocusAttempt,
+  isDesktopFocusLink,
   normalizeInstanceOrigin,
   OAuthOriginMismatchError,
   originTokenKey,
@@ -1893,6 +1895,14 @@ export function createDesktopRuntime(
 
   function handleWorkspaceLink(link: string) {
     if (stopped) return;
+    if (isDesktopFocusLink(link)) {
+      opts.windowHost.focus();
+      return;
+    }
+    if (isDesktopFocusAttempt(link)) {
+      // Malformed/parameterized focus links fail closed without raising focus.
+      return;
+    }
     const routeGen = ++deepLinkRouteGeneration;
     const handoff = parseDesktopHandoffLink(link, {
       allowDevHttp: opts.allowDevHttp,

@@ -149,7 +149,10 @@ export type {
   WorkspaceBridge,
 } from "./workspace.ts";
 export {
+  DESKTOP_FOCUS_DEEP_LINK,
   type DesktopHandoffLink,
+  isDesktopFocusAttempt,
+  isDesktopFocusLink,
   parseDesktopHandoffLink,
   resolveWorkspaceLink,
   type WorkspaceLink,

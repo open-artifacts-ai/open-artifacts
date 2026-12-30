@@ -1503,6 +1503,11 @@ impl AppState {
             DeepLinkTarget::Notification { instance, url } => {
                 self.open_notification(&instance, &url)
             }
+            DeepLinkTarget::Focus => {
+                // Parameterless return/focus link from browser sign-in completion.
+                // Never alters the active screen or workspace navigation.
+                true
+            }
             DeepLinkTarget::Settings => {
                 self.screen = DesktopScreen::Settings;
                 true
@@ -2278,6 +2283,7 @@ pub enum DeepLinkTarget {
         state: String,
     },
     Handoff(DesktopHandoffLink),
+    Focus,
     Settings,
     /// A Windows toast reports its click as a link.
     Notification {
@@ -2314,6 +2320,9 @@ pub fn parse_open_artifacts_deep_link_with_options(
     raw: &str,
     allow_dev_http: bool,
 ) -> Option<DeepLinkTarget> {
+    if raw.eq_ignore_ascii_case(crate::auth::DESKTOP_FOCUS_DEEP_LINK) {
+        return Some(DeepLinkTarget::Focus);
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x1f || b == 0x7f) {
         return None;

@@ -1129,10 +1129,49 @@ fn headless_runtime_settings_add_instance_and_deep_links() {
         })
     );
     assert_eq!(
+        parse_open_artifacts_deep_link("open-artifacts://focus"),
+        Some(DeepLinkTarget::Focus)
+    );
+    assert_eq!(
+        parse_open_artifacts_deep_link("OPEN-ARTIFACTS://FOCUS"),
+        Some(DeepLinkTarget::Focus)
+    );
+    for malformed in [
+        "open-artifacts://focus/",
+        "open-artifacts://focus///",
+        "open-artifacts://focus/extra/..",
+        "open-artifacts://focus?token=leaked",
+        "open-artifacts://focus/extra",
+        "open-artifacts://focus#frag",
+        "open-artifacts://focus:443",
+        "open-artifacts://user@focus",
+        " open-artifacts://focus ",
+    ] {
+        assert_eq!(
+            parse_open_artifacts_deep_link(malformed),
+            None,
+            "expected malformed focus link to be rejected: {malformed}"
+        );
+    }
+    assert_eq!(
         parse_open_artifacts_deep_link("https://evil.example.com/a/1"),
         None
     );
     assert!(rt.state.handle_deep_link("open-artifacts://a/rune4997"));
+    let screen_before = rt.state.screen;
+    assert!(crate::desktop::activate_deep_link(
+        &mut rt.state,
+        "open-artifacts://focus"
+    ));
+    assert_eq!(rt.state.screen, screen_before);
+    assert!(!crate::desktop::activate_deep_link(
+        &mut rt.state,
+        "open-artifacts://focus/extra/.."
+    ));
+    assert!(!crate::desktop::activate_deep_link(
+        &mut rt.state,
+        "open-artifacts://auth/callback?code=unsolicited&state=xyz"
+    ));
 }
 
 #[test]
@@ -1464,6 +1503,9 @@ fn live_loopback_oauth_server_handles_forged_requests_and_exchanges_token_with_c
     );
     assert!(resp_forged.starts_with("HTTP/1.1 400"));
     assert!(resp_forged.contains("Cache-Control: no-store"));
+    assert!(!resp_forged.contains("script-src"));
+    assert!(!resp_forged.contains("<script>"));
+    assert!(resp_forged.contains("href=\"open-artifacts://focus\">Open Open Artifacts</a>"));
     let resp_wrong_origin = send_raw(
         addr,
         &format!(
@@ -1482,6 +1524,25 @@ fn live_loopback_oauth_server_handles_forged_requests_and_exchanges_token_with_c
     assert!(resp_ok.starts_with("HTTP/1.1 200"));
     assert!(resp_ok.contains("Sign-in complete"));
     assert!(resp_ok.contains("Content-Security-Policy: default-src 'none'"));
+    let script_start = resp_ok
+        .find("<script>")
+        .expect("completion response must contain inline redirect script")
+        + "<script>".len();
+    let script_end = resp_ok[script_start..]
+        .find("</script>")
+        .expect("completion response script must be closed")
+        + script_start;
+    let inline_script = &resp_ok[script_start..script_end];
+    assert!(inline_script.contains("window.location.replace(\"open-artifacts://focus\")"));
+    let computed_hash = rune_base64::STANDARD.encode(<sha2::Sha256 as sha2::Digest>::digest(
+        inline_script.as_bytes(),
+    ));
+    assert!(resp_ok.contains(&format!("script-src 'sha256-{computed_hash}'")));
+    assert!(!resp_ok.contains("script-src 'unsafe-inline'"));
+    assert!(resp_ok.contains("href=\"open-artifacts://focus\">Open Open Artifacts</a>"));
+    assert!(resp_ok.contains(
+        "<noscript><meta http-equiv=\"refresh\" content=\"0;url=open-artifacts://focus\"></noscript>"
+    ));
 
     let verified = server.wait_for_callback(Duration::from_secs(2)).unwrap();
     assert_eq!(verified.code, "real_code_777");
@@ -3448,10 +3509,11 @@ fn phase3_single_instance_authenticated_ipc_and_tray_model() {
     use crate::auth::ConsumedStateRegistry;
     use crate::desktop::{TrayMenuEntry, TrayMenuModel};
     use crate::single_instance::{
-        MAX_IPC_FRAME_BYTES, SingleInstanceError, SingleInstanceMessage, compute_ipc_mac,
-        encode_authenticated_request, ensure_ipc_secret, exchange_ipc_request_over_stream,
-        extract_deep_link_from_args, handle_ipc_stream, parse_and_authenticate_ipc_line,
-        validate_forwardable_deep_link, windows_single_instance_pipe_path,
+        ArgvLaunch, MAX_IPC_FRAME_BYTES, SingleInstanceError, SingleInstanceMessage,
+        classify_launch_args, compute_ipc_mac, encode_authenticated_request, ensure_ipc_secret,
+        exchange_ipc_request_over_stream, extract_deep_link_from_args, handle_ipc_stream,
+        parse_and_authenticate_ipc_line, validate_forwardable_deep_link,
+        windows_single_instance_pipe_path,
     };
 
     let dir = std::env::temp_dir().join(format!("oa-rune-ipc-p3-{}", std::process::id()));
@@ -3472,12 +3534,19 @@ fn phase3_single_instance_authenticated_ipc_and_tray_model() {
     );
     assert!(validate_forwardable_deep_link(&valid_handoff, false).is_ok());
     assert!(validate_forwardable_deep_link("open-artifacts://a/abc123", false).is_ok());
+    assert!(validate_forwardable_deep_link("open-artifacts://focus", false).is_ok());
     for evil in [
         "file:///etc/passwd",
         "https://evil.example/a/1",
         "javascript:alert(1)",
         "sh -c id",
         "open-artifacts://handoff?origin=http://evil.example&code=short",
+        " open-artifacts://focus ",
+        "open-artifacts://focus\n",
+        "open-artifacts://fo\tcus",
+        "open-artifacts://focus/",
+        "open-artifacts://focus/extra/..",
+        "open-artifacts://focus?token=leaked",
     ] {
         assert!(
             validate_forwardable_deep_link(evil, false).is_err(),
@@ -3498,6 +3567,55 @@ fn phase3_single_instance_authenticated_ipc_and_tray_model() {
         .as_deref(),
         Some(valid_handoff.as_str())
     );
+    assert_eq!(
+        classify_launch_args(["open-artifacts-desktop"], false),
+        ArgvLaunch::Plain
+    );
+    assert_eq!(
+        classify_launch_args(["open-artifacts-desktop", "open-artifacts://focus"], false),
+        ArgvLaunch::DeepLink("open-artifacts://focus".into())
+    );
+    for (idx, malformed) in [
+        " open-artifacts://focus ",
+        "open-artifacts://focus\n",
+        "open-artifacts://fo\tcus",
+        "open-artifacts://focus/",
+        "open-artifacts://focus/extra/..",
+        "open-artifacts://focus?token=leaked",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            extract_deep_link_from_args(["open-artifacts-desktop", malformed], false),
+            None,
+            "extract_deep_link_from_args must reject {malformed}"
+        );
+        assert_eq!(
+            classify_launch_args(["open-artifacts-desktop", malformed], false),
+            ArgvLaunch::RejectedProtocol,
+            "malformed protocol argv must never fall back to Plain activate: {malformed}"
+        );
+        let nonce_bad = format!("{:032x}", idx + 100);
+        let mac_bad = compute_ipc_mac(&secret, "open-url", Some(malformed), &nonce_bad);
+        let frame_bad = serde_json::json!({
+            "v": 1,
+            "kind": "open-url",
+            "url": malformed,
+            "nonce": nonce_bad,
+            "mac": mac_bad,
+        })
+        .to_string()
+            + "\n";
+        let mut bad_replay = ConsumedStateRegistry::new();
+        assert!(
+            matches!(
+                parse_and_authenticate_ipc_line(&frame_bad, &secret, false, &mut bad_replay),
+                Err(SingleInstanceError::InvalidDeepLink(_))
+            ),
+            "IPC frame parser must reject malformed focus link: {malformed}"
+        );
+    }
 
     // Stream protocol: valid frame succeeds, forged MAC fails WITHOUT poisoning replay cache,
     // replayed nonce fails, oversized frame fails, and disallowed URL fails.

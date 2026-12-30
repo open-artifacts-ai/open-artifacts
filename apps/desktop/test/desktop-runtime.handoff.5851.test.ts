@@ -318,4 +318,48 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
       payload: { screen: "workspace" },
     });
   });
+
+  it("focuses cleanly on exact open-artifacts://focus and never focuses on malformed focus variants (#6091)", async () => {
+    const focus = vi.fn();
+    const h = makeHarness({ windowHost: { focus } });
+    const startSignIn = h.ipcHandlers.get("auth:start-sign-in");
+    await startSignIn?.(
+      {
+        sender: h.expectedSender,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      { instanceOrigin: "https://hq.open-artifacts.app" },
+    );
+    const tabsBefore = h.runtime.tabManager.listTabs().map((t) => t.url);
+    focus.mockClear();
+
+    h.runtime.handleWorkspaceLink("open-artifacts://focus");
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(h.notices).toEqual([]);
+    expect(h.runtime.tabManager.listTabs().map((t) => t.url)).toEqual(
+      tabsBefore,
+    );
+
+    focus.mockClear();
+    for (const malformed of [
+      " open-artifacts://focus ",
+      "open-artifacts://fo\tcus",
+      "open-artifacts://focus extra",
+      "open-artifacts://focus\textra",
+      "open-artifacts://focus\n",
+      "open-artifacts://focus/",
+      "open-artifacts://focus/extra/..",
+      "open-artifacts://focus?token=leaked",
+      "open-artifacts://focus#frag",
+      "open-artifacts://focus:443",
+      "open-artifacts://user@focus",
+    ]) {
+      h.runtime.handleWorkspaceLink(malformed);
+    }
+    expect(focus).not.toHaveBeenCalled();
+    expect(h.notices).toEqual([]);
+    expect(h.runtime.tabManager.listTabs().map((t) => t.url)).toEqual(
+      tabsBefore,
+    );
+  });
 });

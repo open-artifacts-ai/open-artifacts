@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DESKTOP_FOCUS_DEEP_LINK,
+  isDesktopFocusAttempt,
+  isDesktopFocusLink,
   parseDesktopHandoffLink,
   resolveWorkspaceLink,
 } from "../src/workspace-link.ts";
@@ -153,5 +156,49 @@ describe("Desktop single-use auth handoff link (#5851)", () => {
     `open-artifacts://open?url=https://team.example/`,
   ])("rejects malformed or unsafe handoff link (%s)", (link) => {
     expect(parseDesktopHandoffLink(link)).toBeNull();
+  });
+});
+
+describe("Desktop focus/return deep link (#6091)", () => {
+  it.each([
+    DESKTOP_FOCUS_DEEP_LINK,
+    "OPEN-ARTIFACTS://FOCUS",
+    "Open-Artifacts://Focus",
+  ])("accepts exact raw parameterless focus deep link (%s)", (link) => {
+    expect(isDesktopFocusLink(link)).toBe(true);
+    expect(isDesktopFocusAttempt(link)).toBe(true);
+  });
+
+  it.each([
+    " open-artifacts://focus ",
+    "open-artifacts://fo\tcus",
+    "open-artifacts://focus extra",
+    "open-artifacts://focus\textra",
+    "open-artifacts://focus/",
+    "open-artifacts://focus///",
+    "open-artifacts://focus/extra/..",
+    "open-artifacts://focus?token=secret",
+    "open-artifacts://focus?code=abc",
+    "open-artifacts://focus#frag",
+    "open-artifacts://focus/extra",
+    "open-artifacts://user@focus",
+    "open-artifacts://focus:443",
+    "open-artifacts://focus\n",
+  ])(
+    "rejects malformed focus variant (%s) and flags it as a focus attempt",
+    (link) => {
+      expect(isDesktopFocusLink(link)).toBe(false);
+      expect(isDesktopFocusAttempt(link)).toBe(true);
+    },
+  );
+
+  it.each([
+    "open-artifacts://auth/callback?code=abc&state=xyz",
+    "open-artifacts://open?url=https://team.example/",
+    "https://focus",
+    "",
+  ])("does not classify non-focus link (%s) as focus", (link) => {
+    expect(isDesktopFocusLink(link)).toBe(false);
+    expect(isDesktopFocusAttempt(link)).toBe(false);
   });
 });

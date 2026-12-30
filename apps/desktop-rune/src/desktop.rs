@@ -192,8 +192,19 @@ pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> Qu
     }
 }
 
+/// Dispatches an `open-artifacts://` deep link and brings the window to the front
+/// when the link was accepted. Shared by warm OS events, single-instance IPC, and
+/// cold-launch activation so focus behavior stays consistent across entry points.
+pub fn activate_deep_link(s: &mut AppState, url: &str) -> bool {
+    let handled = s.handle_deep_link(url);
+    if handled {
+        rune_notify::bring_to_front();
+    }
+    handled
+}
+
 pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
-    let _ = s.handle_deep_link(url);
+    let _ = activate_deep_link(s, url);
 }
 
 pub fn register_notifications() {
@@ -466,19 +477,20 @@ pub fn start_single_instance_ipc(
     allow_dev_http: bool,
 ) -> Option<SingleInstanceIpcServer> {
     let ipc_dir = default_single_instance_dir()?;
-    SingleInstanceIpcServer::start(&ipc_dir, allow_dev_http, move |msg| {
-        handle.open();
-        match msg {
-            SingleInstanceMessage::Activate => {
-                handle.update(|s: &mut AppState, _| {
-                    s.status_line = "Focused existing Open Artifacts window".into();
-                });
-            }
-            SingleInstanceMessage::OpenDeepLink(url) => {
-                handle.update(move |s: &mut AppState, _| {
-                    let _ = s.handle_deep_link(&url);
-                });
-            }
+    SingleInstanceIpcServer::start(&ipc_dir, allow_dev_http, move |msg| match msg {
+        SingleInstanceMessage::Activate => {
+            handle.open();
+            handle.update(|s: &mut AppState, _| {
+                s.status_line = "Focused existing Open Artifacts window".into();
+            });
+        }
+        SingleInstanceMessage::OpenDeepLink(url) => {
+            let open_handle = handle.clone();
+            handle.update(move |s: &mut AppState, _| {
+                if activate_deep_link(s, &url) {
+                    open_handle.open();
+                }
+            });
         }
     })
     .ok()

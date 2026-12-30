@@ -56,7 +56,7 @@ async function signIn(client: string | null) {
   const consent = await req(`/auth/desktop/authorize?${q}`, {
     headers: { cookie },
   });
-  return { cookie, verifier, consent };
+  return { client, cookie, verifier, consent };
 }
 
 async function finish(
@@ -75,10 +75,20 @@ async function finish(
       decision: "approve",
     }).toString(),
   });
-  expect(approve.status).toBe(302);
-  const code = new URL(approve.headers.get("location") ?? "").searchParams.get(
-    "code",
-  );
+  let callbackHref: string;
+  if (s.client === "ios") {
+    expect(approve.status).toBe(302);
+    callbackHref = approve.headers.get("location") ?? "";
+  } else {
+    expect(approve.status).toBe(200);
+    const page = await approve.text();
+    expect(page).toContain(">Open Open Artifacts</a>");
+    callbackHref =
+      /id="oa-open"[^>]*href="([^"]+)"/
+        .exec(page)?.[1]
+        ?.replaceAll("&amp;", "&") ?? "";
+  }
+  const code = new URL(callbackHref).searchParams.get("code");
   const tokenRes = await req("/auth/desktop/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },

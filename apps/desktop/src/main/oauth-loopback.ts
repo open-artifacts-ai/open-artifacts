@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -10,6 +11,7 @@ import {
   completeAuthCallback,
   createAuthHandoff,
   DEFAULT_AUTH_TTL_MS,
+  DESKTOP_FOCUS_DEEP_LINK,
   normalizeInstanceOrigin,
 } from "@oa/desktop-core";
 import type { createDesktopMemory } from "./desktop-memory.ts";
@@ -44,21 +46,53 @@ const CONNECTION_TIMEOUT_MS = 5_000;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in callback request URL
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
+const REDIRECT_SCRIPT = `try{window.location.replace(${JSON.stringify(DESKTOP_FOCUS_DEEP_LINK)});}catch{}`;
+const REDIRECT_SCRIPT_CSP_HASH = `'sha256-${createHash("sha256").update(REDIRECT_SCRIPT, "utf8").digest("base64")}'`;
+
+const STATIC_PAGE_STYLE = `:root{color-scheme:light;--bg:#eef0f3;--surface:#fff;--border:#bec4cd;--border-strong:#848b95;--text:#15181c;--text-2:#454c56;--muted:#5f6670;--accent:#2350d0;--shadow:0 1px 0 rgba(20,24,30,.04),0 0 0 1px var(--border)}@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#131518;--surface:#1c1f23;--border:#3b414a;--border-strong:#676e78;--text:#e9ebee;--text-2:#b7bdc6;--muted:#9097a1;--accent:#7f9cff;--shadow:0 0 0 1px var(--border)}}*{box-sizing:border-box}html,body{margin:0}body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px;background:var(--bg);color:var(--text);font:400 14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}main{width:100%;max-width:420px;background:var(--surface);border-radius:8px;box-shadow:var(--shadow);padding:28px;text-align:center}h1{margin:0 0 8px;font-size:20px;line-height:1.25;font-weight:600;letter-spacing:-.02em}p{margin:0 0 20px;color:var(--text-2)}a.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;font-size:14px;font-weight:500;line-height:1;text-decoration:none}a.btn:hover{border-color:var(--border-strong)}a.btn.primary{background:var(--text);border-color:var(--text);color:var(--surface)}a.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.foot{margin:16px 0 0;font-size:12px;color:var(--muted)}@media (max-width:480px){main{padding:20px}a.btn{width:100%}}`;
+
+const BASE_STATIC_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SUCCESS_STATIC_CSP = `default-src 'none'; style-src 'unsafe-inline'; script-src ${REDIRECT_SCRIPT_CSP_HASH}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+
 const STATIC_SUCCESS_HTML = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Open Artifacts Desktop</title></head>
-<body style="font-family:system-ui,sans-serif;padding:40px;text-align:center">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Open Artifacts Desktop</title>
+<noscript><meta http-equiv="refresh" content="0;url=${DESKTOP_FOCUS_DEEP_LINK}"></noscript>
+<style>${STATIC_PAGE_STYLE}</style>
+</head>
+<body>
+<main>
 <h1>Sign-in complete</h1>
-<p>You can close this browser tab and return to Open Artifacts Desktop.</p>
+<p>Returning you to Open Artifacts Desktop. If the app does not open, use the button below.</p>
+<a class="btn primary" href="${DESKTOP_FOCUS_DEEP_LINK}">Open Open Artifacts</a>
+<p class="foot">You can close this browser tab once the app is open.</p>
+</main>
+<script>${REDIRECT_SCRIPT}</script>
 </body>
 </html>`;
 
 const STATIC_ERROR_HTML = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Open Artifacts Desktop</title></head>
-<body style="font-family:system-ui,sans-serif;padding:40px;text-align:center">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Open Artifacts Desktop</title>
+<style>${STATIC_PAGE_STYLE}</style>
+</head>
+<body>
+<main>
 <h1>Sign-in could not be completed</h1>
 <p>Return to Open Artifacts Desktop to try again.</p>
+<a class="btn" href="${DESKTOP_FOCUS_DEEP_LINK}">Open Open Artifacts</a>
+</main>
 </body>
 </html>`;
 
@@ -66,11 +100,12 @@ function sendStaticHtml(
   res: ServerResponse,
   statusCode: number,
   body: string,
+  csp: string = BASE_STATIC_CSP,
 ): void {
   res.writeHead(statusCode, {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store, no-cache, must-revalidate",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "Content-Security-Policy": csp,
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -169,6 +204,7 @@ export async function startLoopbackOAuthSession(
       res,
       result.ok ? 200 : 400,
       result.ok ? STATIC_SUCCESS_HTML : STATIC_ERROR_HTML,
+      result.ok ? SUCCESS_STATIC_CSP : BASE_STATIC_CSP,
     );
   });
 
