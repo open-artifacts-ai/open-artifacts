@@ -27,7 +27,9 @@ The `run` subcommand stages `launch-oa-staging.command` and `launch-oa-staging.s
 scripts/qa/tart-desktop-staging.sh init-base
 ```
 
-Pulls `ghcr.io/cirruslabs/macos-sequoia-vanilla:latest` into `oa-clean-base` (no Xcode CLT, no Homebrew). Override with `--image <ref>` or `--vm <name>`.
+Pulls `ghcr.io/cirruslabs/macos-sequoia-vanilla:latest` into `oa-clean-base` (no Homebrew). Override with `--image <ref>` or `--vm <name>`.
+
+> **Note on Xcode CLT in `macos-sequoia-vanilla`:** Cirrus Labs' `vanilla-sequoia.pkr.hcl` template installs Xcode Command Line Tools (`/Library/Developer/CommandLineTools`) during image build so Ansible can run `system-updater`, and leaves CLT installed. Strip it inside the VM during `init-golden` (`sudo rm -rf /Library/Developer/CommandLineTools /var/db/xcode_select_link && sudo xcode-select --reset`) before running `provision-golden-apps.sh` and `verify-golden-clean.sh` so `oa-qa-golden` stays genuinely CLT-free for `#6057` testing.
 
 ### 2. Build and seal the golden VM (one-time)
 
@@ -37,7 +39,7 @@ scripts/qa/tart-desktop-staging.sh init-golden
 
 Clones `oa-clean-base` -> `oa-qa-golden-staging` (an atomic staging VM), stages two scripts into `/Volumes/My Shared Files/oa-qa/`, opens the Tart GUI, and promotes `oa-qa-golden-staging` -> `oa-qa-golden` **only after** `verify-golden-clean.sh` passes:
 
-1. **`provision-golden-apps.sh`** — automatically installs all **9 supported coding & AI apps** using official HTTPS macOS `arm64` installers (with hop-by-hop vendor host allowlisting, expected `.app` bundle + `codesign --verify` checks, and ZIP path-traversal/symlink checks), built-in BSD tools (`curl -q`, `hdiutil`, `ditto`, `unzip`, `tar`, `shasum`), and a SHA-256-verified standalone Node.js LTS `arm64` tarball (`~/.local/node`) — **zero Homebrew, zero Xcode CLT, and zero `curl | sh` remote scripts**:
+1. **`provision-golden-apps.sh`** — automatically installs all **9 supported coding & AI apps** using official HTTPS macOS `arm64` installers (with hop-by-hop vendor host allowlisting, expected `.app` bundle + `codesign --verify` checks, and ZIP path-traversal/symlink checks), built-in BSD tools (`curl -q`, `hdiutil`, `ditto`, `unzip`, `tar`, `shasum`), and a SHA-256-verified standalone Node.js LTS `arm64` tarball (`~/.local/node`) — **zero Homebrew, zero Xcode CLT, and zero `curl | sh` remote scripts**. Logs baseline CLT status before provisioning and checks CLT status after every step (including standalone Node.js and each app) so any offending step is identified immediately:
 
 | Category | App flag (`--apps`) | Expected bundle / package | Manual fallback |
 | --- | --- | --- | --- |
@@ -65,7 +67,7 @@ Optional `init-golden` flags:
 
 ### 3. Run a clean staging QA session
 
-Using the latest published R2 Desktop release (redirect-allowlisted + SHA-256 verified before staging):
+Using the latest published Desktop release (`downloads.open-artifacts.com/desktop/desktop-release.json` primary, falling back to paginated GitHub Releases API `per_page=100` up to 5 pages via `Link` `rel="next"` until a `-desktop` release with `mac-arm64.dmg` + `.sha256` is found — redirect-allowlisted + SHA-256 verified before staging):
 
 ```bash
 scripts/qa/tart-desktop-staging.sh run \
