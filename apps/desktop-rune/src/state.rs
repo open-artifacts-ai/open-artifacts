@@ -313,6 +313,7 @@ pub struct AppState {
     pub cli_app_exe: Option<PathBuf>,
 
     /// Sign-in screen, onboarding handoff (`#5851`/`#5898`), and pending browser auth state.
+    pub hosted_base_domain: &'static str,
     pub signin_input: TextEdit,
     pub signin_waiting_origin: Option<String>,
     pub signin_error: Option<String>,
@@ -630,6 +631,7 @@ impl AppState {
             cli_ready: false,
             cli_bin_dir: crate::advanced_actions::default_cli_bin_dir(),
             cli_app_exe: crate::advanced_actions::installed_app_exe(),
+            hosted_base_domain: crate::workspace_address::active_hosted_domain(),
             signin_input: TextEdit::new(""),
             signin_waiting_origin: None,
             signin_error: None,
@@ -1841,7 +1843,7 @@ impl AppState {
     pub fn submit_signin_workspace(&mut self) -> bool {
         let raw = self.signin_input.text.trim().to_owned();
         let candidate = if !raw.contains('.') && !raw.contains("://") && !raw.is_empty() {
-            format!("https://{raw}.open-artifacts.app")
+            format!("https://{raw}.{}", self.hosted_base_domain)
         } else {
             raw
         };

@@ -1,5 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { SIGNUP_ORIGIN } from "../../signup-origin.ts";
+import {
+  hostedBaseDomainForSignupOrigin,
+  SIGNUP_ORIGIN,
+} from "../../signup-origin.ts";
 import type { DesktopOs, DesktopTheme, SignInMode } from "../types.ts";
 import { resolveWorkspaceAddress } from "../workspace-address.ts";
 import { OaMark } from "./Icons.tsx";
@@ -10,6 +13,7 @@ export interface SignInViewProps {
   theme: DesktopTheme;
   mode: SignInMode;
   signupOrigin?: string;
+  hostedBaseDomain?: string;
   initialWorkspaceInput?: string;
   workspaceInput?: string;
   waitingOrigin?: string | null;
@@ -31,6 +35,7 @@ export function SignInView({
   theme,
   mode,
   signupOrigin = SIGNUP_ORIGIN,
+  hostedBaseDomain,
   initialWorkspaceInput = "",
   workspaceInput,
   waitingOrigin = null,
@@ -50,7 +55,9 @@ export function SignInView({
   );
   const currentInput =
     workspaceInput !== undefined ? workspaceInput : uncontrolledInput;
-  const res = resolveWorkspaceAddress(currentInput);
+  const activeHostedDomain =
+    hostedBaseDomain ?? hostedBaseDomainForSignupOrigin(signupOrigin);
+  const res = resolveWorkspaceAddress(currentInput, activeHostedDomain);
 
   // A saved workspace can arrive asynchronously from the main process.
   const [existing, setExisting] = useState<boolean>();

@@ -321,6 +321,105 @@ fn workspace_addresses_resolve_like_the_shipped_field() {
     );
 }
 
+#[test]
+fn workspace_addresses_honor_staging_hosted_domain_strictly() {
+    use crate::workspace_address::{
+        Address, PROD_HOSTED_DOMAIN, STAGING_HOSTED_DOMAIN, hosted_domain_for_env,
+        resolve_with_domain, saved_input_with_domain,
+    };
+
+    for non_staging in [
+        None,
+        Some(""),
+        Some("production"),
+        Some("STAGING"),
+        Some("staging "),
+        Some(" staging"),
+        Some("  staging  "),
+        Some("staging.evil"),
+        Some("https://evil.example"),
+    ] {
+        assert_eq!(
+            hosted_domain_for_env(non_staging),
+            PROD_HOSTED_DOMAIN,
+            "{non_staging:?}"
+        );
+    }
+    assert_eq!(
+        hosted_domain_for_env(Some("staging")),
+        STAGING_HOSTED_DOMAIN
+    );
+
+    assert_eq!(
+        resolve_with_domain("m2-walk", PROD_HOSTED_DOMAIN),
+        Address::Valid("https://m2-walk.open-artifacts.app".into())
+    );
+    assert_eq!(
+        resolve_with_domain("m2-walk", STAGING_HOSTED_DOMAIN),
+        Address::Valid("https://m2-walk.open-artifacts-staging.app".into())
+    );
+    assert_eq!(
+        resolve_with_domain("m2-walk", "evil.example"),
+        Address::Valid("https://m2-walk.open-artifacts.app".into())
+    );
+    assert_eq!(
+        resolve_with_domain("m2-walk.open-artifacts-staging.app", STAGING_HOSTED_DOMAIN),
+        Address::Valid("https://m2-walk.open-artifacts-staging.app".into())
+    );
+    assert_eq!(
+        resolve_with_domain("m2-walk.open-artifacts.app", STAGING_HOSTED_DOMAIN),
+        Address::Valid("https://m2-walk.open-artifacts.app".into())
+    );
+    assert_eq!(
+        resolve_with_domain("artifacts.example.com", STAGING_HOSTED_DOMAIN),
+        Address::Valid("https://artifacts.example.com".into())
+    );
+    assert_eq!(
+        resolve_with_domain("open-artifacts-staging.app", STAGING_HOSTED_DOMAIN),
+        Address::Invalid(
+            "Include your workspace name before .open-artifacts-staging.app (for example: acme)."
+        )
+    );
+    assert_eq!(
+        resolve_with_domain("open-artifacts.app", STAGING_HOSTED_DOMAIN),
+        Address::Invalid(
+            "Include your workspace name before .open-artifacts.app (for example: acme)."
+        )
+    );
+
+    assert_eq!(
+        saved_input_with_domain(
+            "https://m2-walk.open-artifacts-staging.app",
+            STAGING_HOSTED_DOMAIN
+        ),
+        "m2-walk"
+    );
+    assert_eq!(
+        saved_input_with_domain("https://m2-walk.open-artifacts.app", STAGING_HOSTED_DOMAIN),
+        "m2-walk.open-artifacts.app"
+    );
+    assert_eq!(
+        saved_input_with_domain(
+            "https://m2-walk.open-artifacts-staging.app",
+            PROD_HOSTED_DOMAIN
+        ),
+        "m2-walk.open-artifacts-staging.app"
+    );
+    assert_eq!(
+        saved_input_with_domain("https://open-artifacts-staging.app", STAGING_HOSTED_DOMAIN),
+        ""
+    );
+
+    let mut state = scene("signin");
+    state.hosted_base_domain = STAGING_HOSTED_DOMAIN;
+    state.signin_input.replace_text("m2-walk");
+    assert!(state.submit_signin_workspace());
+    assert_eq!(
+        state.signin_waiting_origin.as_deref(),
+        Some("https://m2-walk.open-artifacts-staging.app")
+    );
+}
+
 fn switching() -> Runtime<AppState> {
     let mut rt = runtime(scene("tabs-advanced-light"), SIZES[0]);
     rt.click("settings-switch-workspace");

@@ -3138,6 +3138,12 @@ export function createDesktopRuntime(
           ? signupTarget.signupOrigin
           : undefined;
       },
+      getHostedBaseDomain: () => {
+        const signupTarget = opts.signupTarget ?? getDesktopSignupTarget();
+        return signupTarget.env === "staging"
+          ? signupTarget.hostedBaseDomain
+          : undefined;
+      },
       reopenSignIn: async () => {
         if (
           !stopped &&

@@ -10,7 +10,7 @@ use crate::theme::{
 };
 use crate::ui::settings_tabs::BODY;
 use crate::ui::titlebar::oa_brand_mark;
-use crate::workspace_address::{Address, resolve, saved_input};
+use crate::workspace_address::{Address, resolve_with_domain, saved_input_with_domain};
 
 /// The card's 12px text: buttons, then the note, waiting and error lines.
 const BUTTON: TextStyle = TextStyle::new(12.0, 500.0);
@@ -106,7 +106,7 @@ fn submit(s: &mut AppState, tx: &mut Tx) {
         return;
     }
     let current = s.connected_active_instance().map(|i| i.origin.clone());
-    if let Address::Valid(url) = resolve(&s.signin_input.text)
+    if let Address::Valid(url) = resolve_with_domain(&s.signin_input.text, s.hosted_base_domain)
         && current.as_deref() != Some(url.as_str())
     {
         s.signin_input.replace_text(&url);
@@ -120,9 +120,9 @@ pub fn switch_screen(s: &AppState, narrow: bool, system_dark: bool, t: &StudioTh
         .map(|i| (i.origin.clone(), i.host()))
         .unwrap_or_default();
     let waiting = s.signin_waiting_origin.is_some();
-    let address = resolve(&s.signin_input.text);
+    let address = resolve_with_domain(&s.signin_input.text, s.hosted_base_domain);
     let can_continue = !waiting && matches!(&address, Address::Valid(url) if *url != origin);
-    let stay = saved_input(&origin);
+    let stay = saved_input_with_domain(&origin, s.hosted_base_domain);
     let stay = if stay.is_empty() { host.clone() } else { stay };
 
     let lead = format!("You stay signed into {host} until the new sign-in finishes.");

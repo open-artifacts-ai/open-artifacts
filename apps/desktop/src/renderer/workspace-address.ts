@@ -1,3 +1,9 @@
+import {
+  type DesktopHostedDomain,
+  PROD_HOSTED_DOMAIN,
+  parseKnownHostedDomain,
+} from "../signup-origin.ts";
+
 export type WorkspaceAddressKind = "Hosted workspace" | "Custom domain";
 
 export type WorkspaceAddressResolution =
@@ -29,18 +35,26 @@ const DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
 const WHITESPACE_OR_CONTROL_RE = /\s|[\u0000-\u001f\u007f]/;
 const MAX_DOMAIN_LENGTH = 253;
 
+function normalizeHostedBaseDomain(
+  hostedBaseDomain?: string,
+): DesktopHostedDomain {
+  return parseKnownHostedDomain(hostedBaseDomain) ?? PROD_HOSTED_DOMAIN;
+}
+
 /**
  * Resolves a single Workspace Address input into a normalized HTTPS origin
  * matching Edge-State #1 Multi-Tenant Sign-In DoR v4 (`8JEC9LSv77PPVd8a`).
  *
  * Accepts either:
- * - A hosted workspace slug (`acme` -> `https://acme.open-artifacts.app`)
- * - A hosted workspace domain (`acme.open-artifacts.app` or `https://acme.open-artifacts.app`)
+ * - A hosted workspace slug (`acme` -> `https://acme.<hostedBaseDomain>`)
+ * - A hosted workspace domain (`acme.<hostedBaseDomain>` or `https://acme.<hostedBaseDomain>`)
  * - A custom HTTPS domain (`artifacts.example.com` or `https://artifacts.example.com`)
  */
 export function resolveWorkspaceAddress(
   raw: string,
+  hostedBaseDomain?: string,
 ): WorkspaceAddressResolution {
+  const baseDomain = normalizeHostedBaseDomain(hostedBaseDomain);
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
     return { status: "empty", url: "", host: "", kind: "", error: "" };
@@ -82,7 +96,7 @@ export function resolveWorkspaceAddress(
 
   if (!hasScheme && !stripped.includes(".")) {
     if (SLUG_RE.test(stripped)) {
-      const host = `${stripped}.open-artifacts.app`;
+      const host = `${stripped}.${baseDomain}`;
       return {
         status: "valid",
         url: `https://${host}`,
@@ -100,21 +114,19 @@ export function resolveWorkspaceAddress(
     };
   }
 
-  if (stripped === "open-artifacts.app") {
+  if (stripped === baseDomain || stripped === PROD_HOSTED_DOMAIN) {
     return {
       status: "invalid",
       url: "",
       host: "",
       kind: "",
-      error:
-        "Include your workspace name before .open-artifacts.app (for example: acme).",
+      error: `Include your workspace name before .${stripped} (for example: acme).`,
     };
   }
 
   if (stripped.length <= MAX_DOMAIN_LENGTH && DOMAIN_RE.test(stripped)) {
     const isHosted =
-      stripped.endsWith(".open-artifacts.app") &&
-      stripped.split(".").length === 3;
+      stripped.endsWith(`.${baseDomain}`) && stripped.split(".").length === 3;
     return {
       status: "valid",
       url: `https://${stripped}`,
@@ -135,13 +147,15 @@ export function resolveWorkspaceAddress(
 
 /**
  * Formats a previously saved workspace origin for pre-filling the Workspace Address input.
- * - `https://acme.open-artifacts.app` -> `"acme"`
+ * - `https://acme.<hostedBaseDomain>` -> `"acme"`
  * - `https://artifacts.example.com` -> `"artifacts.example.com"`
- * - Bare `https://open-artifacts.app` or non-HTTPS / localhost origins -> `""`
+ * - Bare `https://<hostedBaseDomain>` / `https://open-artifacts.app` or non-HTTPS / localhost origins -> `""`
  */
 export function formatSavedWorkspaceInput(
   origin: string | null | undefined,
+  hostedBaseDomain?: string,
 ): string {
+  const baseDomain = normalizeHostedBaseDomain(hostedBaseDomain);
   if (!origin || typeof origin !== "string") return "";
   let parsed: URL;
   try {
@@ -158,8 +172,8 @@ export function formatSavedWorkspaceInput(
     return "";
   }
   const host = parsed.hostname.toLowerCase();
-  if (host === "open-artifacts.app") return "";
-  if (host.endsWith(".open-artifacts.app")) {
+  if (host === baseDomain || host === PROD_HOSTED_DOMAIN) return "";
+  if (host.endsWith(`.${baseDomain}`)) {
     const parts = host.split(".");
     const slug = parts[0] ?? "";
     if (parts.length === 3 && SLUG_RE.test(slug)) {

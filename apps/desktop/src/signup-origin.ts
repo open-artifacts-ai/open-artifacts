@@ -13,6 +13,10 @@ export const STAGING_SIGNUP_HOST = "signup.open-artifacts-staging.app";
 export const PROD_HOSTED_DOMAIN = "open-artifacts.app";
 export const STAGING_HOSTED_DOMAIN = "open-artifacts-staging.app";
 
+export type DesktopHostedDomain =
+  | typeof PROD_HOSTED_DOMAIN
+  | typeof STAGING_HOSTED_DOMAIN;
+
 export const PROD_SIGNUP_ORIGIN = `https://${PROD_SIGNUP_HOST}`;
 export const STAGING_SIGNUP_ORIGIN = `https://${STAGING_SIGNUP_HOST}`;
 
@@ -37,14 +41,12 @@ const PROVISIONED_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 
 /**
  * Resolves the Desktop signup environment strictly from `OA_DESKTOP_ENV`.
- * Only the exact trimmed string `"staging"` opts into staging; every other
- * value (unset, empty, `"production"`, arbitrary URLs/hosts) defaults strictly
- * to `"production"`.
+ * Only the exact string `"staging"` opts into staging; every other value
+ * (unset, empty, padded, `"production"`, arbitrary URLs/hosts) defaults
+ * strictly to `"production"`.
  */
 export function resolveDesktopSignupEnv(raw?: string | null): DesktopSignupEnv {
-  return typeof raw === "string" && raw.trim() === "staging"
-    ? "staging"
-    : "production";
+  return raw === "staging" ? "staging" : "production";
 }
 
 function readProcessDesktopEnv(): string | undefined {
@@ -83,6 +85,31 @@ export function parseKnownSignupOrigin(raw: unknown): string | undefined {
     return raw;
   }
   return undefined;
+}
+
+/**
+ * Returns the exact allowlisted hosted workspace base domain when `raw` matches
+ * either the production or staging hosted domain, otherwise `undefined`.
+ */
+export function parseKnownHostedDomain(
+  raw: unknown,
+): DesktopHostedDomain | undefined {
+  if (raw === PROD_HOSTED_DOMAIN || raw === STAGING_HOSTED_DOMAIN) {
+    return raw;
+  }
+  return undefined;
+}
+
+/**
+ * Returns the hosted workspace base domain corresponding to an allowlisted
+ * signup origin, defaulting strictly to production.
+ */
+export function hostedBaseDomainForSignupOrigin(
+  signupOrigin: string | null | undefined,
+): DesktopHostedDomain {
+  return signupOrigin === STAGING_SIGNUP_ORIGIN
+    ? STAGING_HOSTED_DOMAIN
+    : PROD_HOSTED_DOMAIN;
 }
 
 export function isAnySignupOrigin(origin: string | null | undefined): boolean {

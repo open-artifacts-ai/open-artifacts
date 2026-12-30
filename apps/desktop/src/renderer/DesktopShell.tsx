@@ -77,6 +77,7 @@ export interface DesktopShellProps {
   closingTab?: boolean;
   signInMode?: SignInMode;
   signupOrigin?: string;
+  hostedBaseDomain?: string;
   signInServerError?: string | null;
   signInWorkspaceInput?: string;
   signInWaitingOrigin?: string | null;
@@ -207,6 +208,7 @@ export function DesktopShell({
   closingTab,
   signInMode = "input",
   signupOrigin,
+  hostedBaseDomain,
   signInServerError = null,
   signInWorkspaceInput,
   signInWaitingOrigin = null,
@@ -450,6 +452,7 @@ export function DesktopShell({
           os={os}
           theme={theme}
           workspaceOrigin={workspaceOrigin}
+          hostedBaseDomain={hostedBaseDomain}
           onSignInAgain={onSignInAgain}
           onSwitchWorkspace={onSwitchWorkspace}
           onWindowMinimize={onWindowMinimize}
@@ -468,6 +471,7 @@ export function DesktopShell({
           theme={theme}
           mode={localSignInMode}
           signupOrigin={signupOrigin}
+          hostedBaseDomain={hostedBaseDomain}
           workspaceInput={signInWorkspaceInput}
           waitingOrigin={signInWaitingOrigin}
           serverError={signInServerError}
