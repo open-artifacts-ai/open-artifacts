@@ -288,7 +288,7 @@ describe("#4384: /memory route", () => {
     ).toBeInTheDocument();
     expect(document.querySelector("[data-memory-privacy]")).not.toBeNull();
     fireEvent.click(
-      screen.getByRole("link", { name: "Settings > Connections" }),
+      screen.getByRole("link", { name: "Settings > AI Apps & Tokens" }),
     );
     expect(
       await screen.findByRole("radio", { name: "Memory (/memory/mcp)" }),

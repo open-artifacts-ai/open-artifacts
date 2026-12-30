@@ -1,5 +1,5 @@
-/* #5782: Fine-grained personal access tokens UI (DoR KJxMx8CuUbu3Aywd v1).
- * Ported onto Studio design tokens so light and dark themes follow tokens.css.
+/* #5782, #6107: Fine-grained personal access tokens + consolidated live streams UI
+ * (DoR xaF3JVQFv317pEFT v6). Ported onto Studio design tokens for light and dark themes.
  */
 
 .oa-pats-live {
@@ -30,26 +30,26 @@
 
 .oa-pats-header h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.005em;
   color: var(--oa-text);
 }
 
 .oa-pats-sub {
-  margin: 6px 0 15px;
-  font-size: 13px;
+  margin: 4px 0 14px;
+  font-size: 12px;
   color: var(--oa-text-muted);
-  line-height: 1.48;
+  line-height: 1.45;
 }
 
 .oa-pats-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 16px 0;
+  gap: 10px 14px;
+  padding: 14px 0;
   border-top: 1px solid var(--oa-divider);
 }
 
@@ -62,22 +62,28 @@
   gap: 11px;
 }
 
+.oa-pats-row.is-dimmed .oa-pats-row-main {
+  opacity: 0.78;
+}
+
 .oa-pats-row-body {
   min-width: 0;
+  flex: 1;
 }
 
 .oa-pats-row-body p {
-  margin: 4px 0;
-  font-size: 13px;
+  margin: 3px 0 2px;
+  font-size: 12.5px;
   color: var(--oa-text-muted);
-  line-height: 1.48;
+  line-height: 1.45;
 }
 
 .oa-pats-row-body small {
   display: block;
   font-size: 12px;
   color: var(--oa-text-muted);
-  line-height: 1.75;
+  line-height: 1.6;
+  margin-top: 2px;
 }
 
 .oa-pats-mark {
@@ -89,35 +95,134 @@
   color: var(--oa-accent-fg);
   display: grid;
   place-items: center;
+  margin-top: 1px;
+}
+
+.oa-pats-mark.stream-live {
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+}
+
+.oa-pats-mark.stream-warn {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+
+.oa-pats-mark.stream-idle {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-muted);
 }
 
 .oa-pats-line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px 8px;
   flex-wrap: wrap;
 }
 
 .oa-pats-line b {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--oa-text);
 }
 
 .oa-pats-tag {
-  display: inline-block;
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
   line-height: 1.3;
   background: var(--oa-warning-soft);
   color: var(--oa-warning);
   padding: 2px 7px;
   border-radius: 6px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .oa-pats-tag.dim {
   color: var(--oa-text-muted);
-  background: var(--oa-bg);
+  background: var(--oa-sunken);
+}
+
+.oa-pats-tag.channel {
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border-radius: 5px;
+  padding: 1.5px 6px;
+}
+
+.oa-stream-health {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+
+.oa-health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.oa-health-pill.live {
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+}
+
+.oa-health-pill.idle {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-divider);
+}
+
+.oa-health-pill.warn {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+  border: 1px solid color-mix(in srgb, var(--oa-danger) 28%, transparent);
+}
+
+.oa-health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+
+.oa-health-meta {
+  color: var(--oa-text-muted);
+  white-space: nowrap;
+}
+
+.oa-health-sep {
+  color: var(--oa-border-strong);
+  user-select: none;
+}
+
+.oa-health-shared {
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
 }
 
 .oa-pats-btn,
@@ -155,7 +260,7 @@
 .oa-pats-btn.main {
   background: var(--oa-accent);
   border-color: transparent;
-  color: #fff;
+  color: var(--oa-accent-text, #fff);
 }
 
 .oa-pats-btn.main:hover:not(:disabled) {
@@ -183,6 +288,7 @@
 
 .oa-pats-input {
   font: inherit;
+  font-weight: 400;
   color: var(--oa-text);
   background: var(--oa-surface);
   border: 1px solid var(--oa-divider);
@@ -191,6 +297,156 @@
   height: 34px;
   padding: 0 10px;
   font-size: 14px;
+}
+
+.oa-pats-input.mono {
+  font-family: var(--oa-font-mono);
+  font-size: 13px;
+}
+
+.oa-mode-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.oa-mode-legend {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+  margin-bottom: 7px;
+  padding: 0;
+}
+
+.oa-mode-picker {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.oa-mode-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.oa-mode-option {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  color: var(--oa-text);
+  cursor: pointer;
+  font: inherit;
+  position: relative;
+}
+
+.oa-mode-option:hover {
+  border-color: var(--oa-border-strong);
+}
+
+.oa-mode-option:has(:focus-visible) {
+  outline: 2px solid var(--oa-accent-fg);
+  outline-offset: 2px;
+}
+
+.oa-mode-option[data-checked="true"] {
+  border-color: var(--oa-accent);
+  background: var(--oa-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--oa-accent);
+}
+
+.oa-mode-option-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.oa-radio-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1.5px solid var(--oa-border-strong);
+  background: var(--oa-surface);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.oa-mode-option[data-checked="true"] .oa-radio-dot {
+  border-color: var(--oa-accent);
+}
+
+.oa-mode-option[data-checked="true"] .oa-radio-dot::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--oa-accent);
+}
+
+.oa-mode-option .desc {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  line-height: 1.35;
+  padding-left: 21px;
+}
+
+.oa-pats-perms-head {
+  margin-bottom: 4px;
+}
+
+.oa-stream-box {
+  display: grid;
+  gap: 10px;
+}
+
+.oa-stream-help {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--oa-text-muted);
+  line-height: 1.45;
+  margin-top: 2px;
+}
+
+.oa-stream-help.is-error {
+  color: var(--oa-danger);
+}
+
+.oa-stream-info {
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+  padding: 11px 13px;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+  line-height: 1.48;
+  display: grid;
+  gap: 5px;
+}
+
+.oa-stream-info strong {
+  color: var(--oa-text);
+  font-weight: 600;
+}
+
+.oa-stream-info code {
+  font-family: var(--oa-font-mono);
+  font-size: 12px;
+  color: var(--oa-text);
 }
 
 .oa-pats-empty {
@@ -431,9 +687,10 @@
 
 .oa-pats-gh-row {
   flex-basis: 100%;
-  padding-top: 4px;
+  padding-top: 2px;
+  padding-left: 39px;
   display: grid;
-  gap: 2px;
+  gap: 3px;
 }
 
 .oa-pats-gh-line {
@@ -465,16 +722,28 @@
 
 @media (max-width: 600px) {
   .oa-pats-card {
-    padding: 14px 12px 2px;
+    padding: 14px 14px 2px;
   }
   .oa-pats-header h2 {
-    font-size: 15px;
+    font-size: 14px;
   }
   .oa-pats-header .oa-pats-btn {
     flex: none;
   }
-  .oa-pats-row > .oa-pats-line {
-    margin: 4px 0 0 39px;
+  .oa-pats-actions {
+    margin: 2px 0 0 39px;
+  }
+  .oa-pats-gh-row {
+    padding-left: 39px;
+  }
+  .oa-mode-picker {
+    grid-template-columns: 1fr;
+  }
+  .oa-health-sep {
+    display: none;
+  }
+  .oa-stream-health {
+    gap: 5px 8px;
   }
   .oa-pats-dialog-head,
   .oa-pats-dialog-foot,

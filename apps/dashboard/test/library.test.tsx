@@ -317,7 +317,7 @@ describe("Library", () => {
       await screen.findByText("Ask your agent to publish something"),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /Settings → Connections/ }),
+      screen.getByRole("link", { name: /Settings → AI Apps & Tokens/ }),
     ).toHaveAttribute("href", "/settings/connections");
   });
 

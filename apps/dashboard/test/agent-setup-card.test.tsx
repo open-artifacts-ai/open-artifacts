@@ -248,7 +248,7 @@ describe("AgentSetupCard", () => {
       INSTRUCTION(),
     );
     expect(
-      screen.getByRole("link", { name: /Settings → Connections/ }),
+      screen.getByRole("link", { name: /Settings → AI Apps & Tokens/ }),
     ).toHaveAttribute("href", "/settings/connections");
   });
 

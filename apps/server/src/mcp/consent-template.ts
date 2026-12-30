@@ -81,7 +81,7 @@ button.primary{background:var(--text);border-color:var(--text);color:var(--surfa
       <button type="submit" name="decision" value="deny">Deny</button>
       <button type="submit" name="decision" value="approve" class="primary">Approve</button>
     </div>
-    <p class="foot">You can disconnect it anytime in Settings → Connections.</p>
+    <p class="foot">You can disconnect it anytime in Settings → AI Apps &amp; Tokens.</p>
   </form>
 </main>
 </body>
@@ -198,7 +198,7 @@ button.primary:hover{opacity:.92;background:var(--text)}
       <button type="submit" name="decision" value="deny">Deny</button>
       <button type="submit" name="decision" value="approve" class="primary">Approve</button>
     </div>
-    <p class="foot">You can disconnect it anytime in Settings &gt; Connections.</p>
+    <p class="foot">You can disconnect it anytime in Settings &gt; AI Apps &amp; Tokens.</p>
   </form>
 </main>
 </body>

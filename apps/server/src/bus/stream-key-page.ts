@@ -92,7 +92,7 @@ export function renderKeyApproval(v: KeyApprovalView): string {
 <span class="mut" style="font-size:11.5px;color:var(--oa-text-muted)">Verify this code matches your terminal</span>
 <span class="code-digits">${v.userCode}</span>
 </div>
-<label class="lbl" for="label">Key label (shown in Settings &gt; Connections)
+<label class="lbl" for="label">Key label (shown in Settings &gt; AI Apps &amp; Tokens)
 <input class="input-box" id="label" name="label" value="${v.label}" maxlength="80" autocomplete="off" required>
 </label>
 <div class="scope-box">
@@ -122,7 +122,7 @@ export function renderKeyApproval(v: KeyApprovalView): string {
 <div class="code-strip" style="width:100%;text-align:left"><code>${cmd}</code><button type="button" class="btn sm" data-copy="${cmd}">Copy</button></div>
 </div>
 <div class="confirm-foot">
-<span class="mut">Revoke anytime in Settings &gt; Connections</span>
+<span class="mut">Revoke anytime in Settings &gt; AI Apps &amp; Tokens</span>
 <a class="btn accent" href="${v.settingsUrl}">View in Settings</a>
 </div>`,
       v.nonce,

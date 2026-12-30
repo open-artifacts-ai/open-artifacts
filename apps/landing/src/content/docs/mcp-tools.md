@@ -301,7 +301,7 @@ To list open Asks, add `<div data-oa-ask-list="team"></div>` or the Markdown lin
 
 ### Update a status page from a script
 
-Give the script its own personal access token (PAT). In **Settings → Connections → Personal access tokens**, choose **Create token**. Select **Full access** if prompted. Store the token in the script's secret store, separate from any token used by a chat or the agent bus. Keep it out of the page's code and logs.
+Give the script its own personal access token (PAT). In **Settings → AI Apps & Tokens → Personal access tokens**, choose **Create token**. Select **Full access** if prompted. Store the token in the script's secret store, separate from any token used by a chat or the agent bus. Keep it out of the page's code and logs.
 
 The token acts with your permissions across pages. The `id` in the request picks the page to update. Enable `db` on that page and use `dataWriters: "editors"` if only editors and above should change it.
 

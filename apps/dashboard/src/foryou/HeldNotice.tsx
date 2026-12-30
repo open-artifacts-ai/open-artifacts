@@ -163,7 +163,7 @@ export function HeldCard({
                             toast({
                               title: errorCopy(
                                 e,
-                                "Couldn't undo that. Remove it in Settings, Connections.",
+                                "Couldn't undo that. Remove it in Settings, AI Apps & Tokens.",
                               ),
                               tone: "danger",
                             });

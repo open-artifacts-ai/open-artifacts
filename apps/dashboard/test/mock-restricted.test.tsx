@@ -41,7 +41,7 @@ describe("?mock=restricted", () => {
     await waitFor(() =>
       expect(router.state.location.pathname).toBe("/settings/profile"),
     );
-    await waitFor(() => expect(tab("Connections")).toBeNull());
+    await waitFor(() => expect(tab("AI Apps & Tokens")).toBeNull());
   });
 
   it("restricted-rows: both cards, revoke-only, and the tab", async () => {
@@ -57,6 +57,6 @@ describe("?mock=restricted", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create token" })).toBeNull();
-    expect(tab("Connections")).not.toBeNull();
+    expect(tab("AI Apps & Tokens")).not.toBeNull();
   });
 });

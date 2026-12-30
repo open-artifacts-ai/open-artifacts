@@ -527,6 +527,6 @@ describe("settings guards", () => {
     });
     expect(
       (await within(nav).findAllByRole("link")).map((a) => a.textContent),
-    ).toEqual(["Profile", "Notifications", "Connections"]);
+    ).toEqual(["Profile", "Notifications", "AI Apps & Tokens"]);
   });
 });

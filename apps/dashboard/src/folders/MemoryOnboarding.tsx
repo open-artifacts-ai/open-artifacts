@@ -300,7 +300,7 @@ function DesktopSteps() {
             hash={MEMORY_MCP_ANCHOR}
             className="oa-mem-ob-link"
           >
-            Settings &gt; Connections
+            Settings &gt; AI Apps &amp; Tokens
           </Link>
           .
         </p>
