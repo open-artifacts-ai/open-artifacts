@@ -71,6 +71,8 @@ const tiptapSchema = getSchema([
           });
         if (ext.name === "bulletList")
           return ext.extend({ content: "(listItem | taskItem)+" });
+        if (ext.name === "orderedList")
+          return ext.extend({ content: "(listItem | taskItem)+" });
         return ext;
       });
     },
@@ -82,25 +84,29 @@ const tiptapSchema = getSchema([
     group: "block",
     content: "tableRow+",
     isolating: true,
-    extendNodeSchema: () => ({ tableRole: "table" }),
+    extendNodeSchema: (ext) =>
+      ext.name === "table" ? { tableRole: "table" } : {},
   }),
   Node.create({
     name: "tableRow",
     content: "(tableCell | tableHeader)+",
-    extendNodeSchema: () => ({ tableRole: "row" }),
+    extendNodeSchema: (ext) =>
+      ext.name === "tableRow" ? { tableRole: "row" } : {},
   }),
   Node.create({
     name: "tableHeader",
     content: "paragraph+",
     isolating: true,
-    extendNodeSchema: () => ({ tableRole: "header_cell" }),
+    extendNodeSchema: (ext) =>
+      ext.name === "tableHeader" ? { tableRole: "header_cell" } : {},
     addAttributes: () => tableCellAttrs,
   }),
   Node.create({
     name: "tableCell",
     content: "paragraph+",
     isolating: true,
-    extendNodeSchema: () => ({ tableRole: "cell" }),
+    extendNodeSchema: (ext) =>
+      ext.name === "tableCell" ? { tableRole: "cell" } : {},
     addAttributes: () => tableCellAttrs,
   }),
   Node.create({
@@ -170,6 +176,9 @@ describe("Tiptap compatibility", () => {
     for (const [name, type] of Object.entries(docSchema.nodes)) {
       const theirs = tiptapSchema.nodes[name];
       expect(theirs.spec.content, name).toBe(type.spec.content);
+      expect(theirs.spec.tableRole, `${name}.tableRole`).toBe(
+        type.spec.tableRole,
+      );
       for (const attr of Object.keys(type.spec.attrs ?? {})) {
         expect(
           Object.keys(theirs.spec.attrs ?? {}),

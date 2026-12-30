@@ -563,12 +563,15 @@ function rewriteBlocks(
   return out;
 }
 
-// GitHub task lists: a bullet list whose items start with "[ ]" or "[x]".
-// Pure task lists become `taskList`; mixed task + bullet lists stay `bulletList`
-// containing both `taskItem` and `listItem` children.
+// GitHub task lists: items starting with "[ ]" or "[x]" inside bullet or
+// ordered lists. Pure bullet task lists become `taskList`; mixed bullet lists
+// stay `bulletList` and ordered lists with task items stay `orderedList`
+// (preserving numbering) containing both `taskItem` and `listItem` children.
 function markTaskLists(tokens: Token[]): void {
   for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i].type !== "bullet_list_open") continue;
+    const isBullet = tokens[i].type === "bullet_list_open";
+    const isOrdered = tokens[i].type === "ordered_list_open";
+    if (!isBullet && !isOrdered) continue;
     const close = matchingClose(tokens, i);
     const items: {
       open: number;
@@ -599,7 +602,7 @@ function markTaskLists(tokens: Token[]): void {
       });
     }
     if (matched === 0) continue;
-    if (matched === items.length) {
+    if (isBullet && matched === items.length) {
       tokens[i].type = "task_list_open";
       tokens[close].type = "task_list_close";
     }
@@ -826,6 +829,53 @@ function renderSmartChip(
   if (label) state.text(label, true);
 }
 
+/**
+ * CommonMark §6.1 code-span delimiter: choose a backtick fence longer than any
+ * run in `text`, and pad with a single space on each side whenever `text`
+ * contains backticks or has both a leading and trailing space around non-space
+ * content (so CommonMark strips our padding instead of the content's spaces).
+ */
+function codeSpanFence(parent: PMNode, index: number, side: -1 | 1): string {
+  const codeMark = docSchema.marks.code;
+  let start = side < 0 ? index : index - 1;
+  let end = start;
+  while (
+    start > 0 &&
+    parent.child(start - 1).isText &&
+    codeMark.isInSet(parent.child(start - 1).marks)
+  ) {
+    start--;
+  }
+  while (
+    end + 1 < parent.childCount &&
+    parent.child(end + 1).isText &&
+    codeMark.isInSet(parent.child(end + 1).marks)
+  ) {
+    end++;
+  }
+  let text = "";
+  for (let i = start; i <= end; i++) {
+    const child = parent.child(i);
+    if (child.isText) text += child.text ?? "";
+  }
+  const ticks = /`+/g;
+  let len = 0;
+  let m: RegExpExecArray | null = ticks.exec(text);
+  while (m !== null) {
+    len = Math.max(len, m[0].length);
+    m = ticks.exec(text);
+  }
+  const needsBoundaryPad =
+    len > 0 ||
+    (text.length >= 2 &&
+      text.startsWith(" ") &&
+      text.endsWith(" ") &&
+      /[^ ]/.test(text));
+  const fence = "`".repeat(len + 1);
+  if (!needsBoundaryPad) return fence;
+  return side < 0 ? `${fence} ` : ` ${fence}`;
+}
+
 const commonMarks = {
   link: marks.link,
   bold: marks.strong,
@@ -836,7 +886,25 @@ const commonMarks = {
     mixable: true,
     expelEnclosingWhitespace: true,
   },
-  code: marks.code,
+  code: {
+    open(
+      _state: MarkdownSerializerState,
+      _mark: unknown,
+      parent: PMNode,
+      index: number,
+    ) {
+      return codeSpanFence(parent, index, -1);
+    },
+    close(
+      _state: MarkdownSerializerState,
+      _mark: unknown,
+      parent: PMNode,
+      index: number,
+    ) {
+      return codeSpanFence(parent, index, 1);
+    },
+    escape: false,
+  },
   suggestionInsert: {
     open: "",
     close: "",
@@ -849,8 +917,9 @@ const commonMarks = {
   },
 };
 
-// Dedicated inline serializer for GFM table cells: escapes "|" in both prose
-// and code spans, uses `<br>` for line breaks, and keeps cell content single-line.
+// Dedicated inline serializer for GFM table cells: escapes "|" in both prose,
+// links/titles, and code spans, uses `<br>` for line breaks, and keeps cell
+// content single-line.
 const cellSerializer = new MarkdownSerializer(
   {
     paragraph(state, node, _parent, index) {
@@ -879,14 +948,13 @@ const cellSerializer = new MarkdownSerializer(
       const link = docSchema.marks.link;
       const inAutolink = (state as unknown as { inAutolink?: boolean })
         .inAutolink;
-      if (docSchema.marks.code.isInSet(node.marks)) {
-        // Inside GFM table cells, "|" inside a code span must be escaped as "\|".
+      if (docSchema.marks.code.isInSet(node.marks) || inAutolink) {
+        // Inside GFM table cells, "|" in code spans or autolinks must be "\|".
         state.text(text.replace(/\|/g, "\\|"), false);
         return;
       }
       if (
         text.endsWith("!") &&
-        !inAutolink &&
         next &&
         link.isInSet(next.marks) &&
         !link.isInSet(node.marks)
@@ -895,32 +963,24 @@ const cellSerializer = new MarkdownSerializer(
         state.text("\\!", false);
         return;
       }
-      state.text(text, !inAutolink);
+      state.text(text, true);
     },
   },
   {
     ...commonMarks,
     code: {
-      ...marks.code,
+      ...commonMarks.code,
       // Let nodes.text handle code runs inside table cells so "|" becomes "\|".
       escape: true,
     },
     link: {
       ...marks.link,
       close(state, mark, parent, index) {
-        const origHref = mark.attrs.href;
-        if (typeof origHref === "string" && origHref.includes("|")) {
-          const safeMark = mark.type.create({
-            ...mark.attrs,
-            href: origHref.replace(/\|/g, "%7C"),
-          });
-          return typeof marks.link.close === "function"
-            ? marks.link.close(state, safeMark, parent, index)
+        const out =
+          typeof marks.link.close === "function"
+            ? marks.link.close(state, mark, parent, index)
             : marks.link.close;
-        }
-        return typeof marks.link.close === "function"
-          ? marks.link.close(state, mark, parent, index)
-          : marks.link.close;
+        return out.replace(/\|/g, "\\|");
       },
     },
   },

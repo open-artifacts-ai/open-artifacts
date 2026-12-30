@@ -501,6 +501,59 @@ describe("a call", () => {
     if (!cleared.ok) return;
     expect(docToMarkdown(cleared.doc)).toContain("| `/v1/users` |  |");
   });
+
+  it("refuses partial cross-cell and cross-row delete/replace without corrupting the table grid, while allowing whole-table replace/delete", () => {
+    const md = [
+      "Before",
+      "",
+      "| alpha | beta | gamma |",
+      "| --- | --- | --- |",
+      "| d | e | f |",
+      "",
+      "After",
+      "",
+    ].join("\n");
+    const doc = markdownToDoc(md).doc;
+
+    // Partial cross-cell & cross-row deletes and replaces must fail atomically.
+    const badOps = [
+      [{ op: "delete", quote: "alpha\nbeta" }],
+      [{ op: "delete", quote: "beta\ngamma\nd" }],
+      [{ op: "replace", quote: "alpha\nbeta", with: "merged" }],
+      [{ op: "replace", quote: "beta\ngamma\nd", with: "merged" }],
+      [{ op: "delete", quote: "Before\nalpha" }],
+      [{ op: "replace", quote: "f\nAfter", with: "tail" }],
+      [{ op: "replace", quote: "beta", with: "## Not allowed in cell" }],
+    ];
+    for (const ops of badOps) {
+      const res = applyOpsToDoc(doc, ops);
+      expect(res.ok, JSON.stringify(ops)).toBe(false);
+      if (!res.ok) expect(res.error.code).toBe("invalid_op");
+    }
+
+    // Replacing or deleting the entire table cleanly succeeds.
+    const replacedWhole = applyOpsToDoc(doc, [
+      {
+        op: "replace",
+        quote: "alpha\nbeta\ngamma\nd\ne\nf",
+        with: "Summary paragraph.",
+      },
+    ]);
+    expect(replacedWhole.ok).toBe(true);
+    if (replacedWhole.ok) {
+      expect(docToMarkdown(replacedWhole.doc)).toBe(
+        "Before\n\nSummary paragraph.\n\nAfter\n",
+      );
+    }
+
+    const deletedWhole = applyOpsToDoc(doc, [
+      { op: "delete", quote: "alpha\nbeta\ngamma\nd\ne\nf" },
+    ]);
+    expect(deletedWhole.ok).toBe(true);
+    if (deletedWhole.ok) {
+      expect(docToMarkdown(deletedWhole.doc)).toBe("Before\n\nAfter\n");
+    }
+  });
 });
 
 describe("link schemes", () => {

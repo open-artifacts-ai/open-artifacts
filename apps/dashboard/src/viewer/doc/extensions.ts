@@ -225,7 +225,8 @@ const SchemaTable = Node.create({
   group: "block",
   content: "tableRow+",
   isolating: true,
-  extendNodeSchema: () => ({ tableRole: "table" }),
+  extendNodeSchema: (ext) =>
+    ext.name === "table" ? { tableRole: "table" } : {},
   parseHTML: () => [{ tag: "table" }],
   renderHTML: () => ["table", ["tbody", 0]],
 });
@@ -233,7 +234,8 @@ const SchemaTable = Node.create({
 const SchemaTableRow = Node.create({
   name: "tableRow",
   content: "(tableCell | tableHeader)+",
-  extendNodeSchema: () => ({ tableRole: "row" }),
+  extendNodeSchema: (ext) =>
+    ext.name === "tableRow" ? { tableRole: "row" } : {},
   parseHTML: () => [{ tag: "tr" }],
   renderHTML: () => ["tr", 0],
 });
@@ -242,7 +244,8 @@ const SchemaTableHeader = Node.create({
   name: "tableHeader",
   content: "paragraph+",
   isolating: true,
-  extendNodeSchema: () => ({ tableRole: "header_cell" }),
+  extendNodeSchema: (ext) =>
+    ext.name === "tableHeader" ? { tableRole: "header_cell" } : {},
   addAttributes: tableCellSchemaAttrs,
   parseHTML: () => [{ tag: "th" }],
   renderHTML: ({ HTMLAttributes }) => ["th", HTMLAttributes, 0],
@@ -252,7 +255,8 @@ const SchemaTableCell = Node.create({
   name: "tableCell",
   content: "paragraph+",
   isolating: true,
-  extendNodeSchema: () => ({ tableRole: "cell" }),
+  extendNodeSchema: (ext) =>
+    ext.name === "tableCell" ? { tableRole: "cell" } : {},
   addAttributes: tableCellSchemaAttrs,
   parseHTML: () => [{ tag: "td" }],
   renderHTML: ({ HTMLAttributes }) => ["td", HTMLAttributes, 0],
@@ -360,6 +364,8 @@ export function contentExtensions(opts?: {
               },
             });
           if (ext.name === "bulletList")
+            return ext.extend({ content: "(listItem | taskItem)+" });
+          if (ext.name === "orderedList")
             return ext.extend({ content: "(listItem | taskItem)+" });
           // A heading takes no break, so Shift+Enter there does nothing (the
           // default would split the heading and lead the new paragraph with a

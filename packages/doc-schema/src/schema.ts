@@ -67,7 +67,7 @@ const nodes: Record<string, NodeSpec> = {
   bulletList: { content: "(listItem | taskItem)+", group: "block list" },
   orderedList: {
     attrs: { start: { default: 1, validate: "number" } },
-    content: "listItem+",
+    content: "(listItem | taskItem)+",
     group: "block list",
   },
   listItem: { content: "paragraph block*", defining: true },

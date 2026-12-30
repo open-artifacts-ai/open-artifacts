@@ -26,6 +26,7 @@ function roundTripYjs(md: string) {
   const out = docToMarkdown(back);
   const second = markdownToDoc(out);
   expect(second.changes).toEqual([]);
+  expect(second.doc.eq(imp.doc)).toBe(true);
   expect(docToMarkdown(second.doc)).toBe(out);
   return { imp, back, out };
 }
@@ -74,6 +75,119 @@ describe("GFM tables (#6117)", () => {
     const h = roundTripYjs(headerOnly);
     expect(h.imp.changes).toEqual([]);
     expect(h.out).toBe(headerOnly);
+  });
+
+  it("losslessly round-trips link titles/hrefs with pipes and code spans with boundary spaces inside table cells and prose", () => {
+    const md = [
+      "Prose `  hello  ` and `   hello   ` and ` ` and ` lead`.",
+      "",
+      "| Link | Code | Status |",
+      "| --- | --- | --- |",
+      '| [a](https://a.org "one \\| two") | `  hello  ` | ok |',
+      "| [b](https://b.org/x%7Cy) | `   padded   ` | ` ` |",
+      "",
+    ].join("\n");
+
+    const { imp, out } = roundTripYjs(md);
+    expect(imp.changes).toEqual([]);
+    expect(out).toBe(md);
+    // Verify the exact decoded cell text and link title survived.
+    const table = imp.json.content?.[1];
+    expect(table?.type).toBe("table");
+    const row1 = table?.content?.[1];
+    expect(row1?.content?.length).toBe(3);
+    expect(row1?.content?.[0]?.content?.[0]?.content?.[0]?.marks?.[0]).toEqual({
+      type: "link",
+      attrs: { href: "https://a.org", title: "one | two" },
+    });
+    expect(row1?.content?.[1]?.content?.[0]?.content?.[0]?.text).toBe(
+      " hello ",
+    );
+    expect(row1?.content?.[2]?.content?.[0]?.content?.[0]?.text).toBe("ok");
+    const row2 = table?.content?.[2];
+    expect(row2?.content?.[1]?.content?.[0]?.content?.[0]?.text).toBe(
+      "  padded  ",
+    );
+
+    // Direct JSON with literal pipe in link href/title inside a table cell also
+    // exports without splitting cells.
+    const direct = docFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableHeader",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Link" }],
+                    },
+                  ],
+                },
+                {
+                  type: "tableHeader",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Next" }],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        {
+                          type: "text",
+                          text: "a",
+                          marks: [
+                            {
+                              type: "link",
+                              attrs: {
+                                href: "https://a.org/x|y",
+                                title: "one | two",
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  type: "tableCell",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "ok" }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const directMd = docToMarkdown(direct);
+    expect(directMd).toContain('(https://a.org/x\\|y "one \\| two")');
+    const reimported = markdownToDoc(directMd);
+    expect(reimported.changes).toEqual([]);
+    const reRow = reimported.json.content?.[0]?.content?.[1];
+    expect(reRow?.content?.length).toBe(2);
+    expect(reRow?.content?.[1]?.content?.[0]?.content?.[0]?.text).toBe("ok");
   });
 
   it("preserves smart chips inside table cells and escapes pipes in chip labels", () => {
@@ -285,6 +399,30 @@ describe("H1-H6 headings, autolinks, strikethrough, and mixed task lists (#6117)
     expect(imp.json.content?.[0]?.content?.map((n) => n.type)).toEqual([
       "taskItem",
       "listItem",
+      "taskItem",
+    ]);
+  });
+
+  it("imports and round-trips ordered mixed and ordered all-task lists without data loss", () => {
+    const mixed = "1. [x] Done\n2. Pending\n3. [ ] TODO\n";
+    const r1 = roundTripYjs(mixed);
+    expect(r1.imp.changes).toEqual([]);
+    expect(r1.out).toBe(mixed);
+    expect(r1.imp.json.content?.[0]?.type).toBe("orderedList");
+    expect(r1.imp.json.content?.[0]?.content?.map((n) => n.type)).toEqual([
+      "taskItem",
+      "listItem",
+      "taskItem",
+    ]);
+
+    const allTasks = "5. [ ] Step five\n6. [x] Step six\n";
+    const r2 = roundTripYjs(allTasks);
+    expect(r2.imp.changes).toEqual([]);
+    expect(r2.out).toBe(allTasks);
+    expect(r2.imp.json.content?.[0]?.type).toBe("orderedList");
+    expect(r2.imp.json.content?.[0]?.attrs?.start).toBe(5);
+    expect(r2.imp.json.content?.[0]?.content?.map((n) => n.type)).toEqual([
+      "taskItem",
       "taskItem",
     ]);
   });
