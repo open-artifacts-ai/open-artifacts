@@ -78,6 +78,7 @@ import {
   type QueryClient,
   queryOptions,
   useInfiniteQuery,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
@@ -419,9 +420,18 @@ export type RevokeOAuthClientInput =
   | string
   | { grantId: string; source?: OAuthClient["source"] };
 
+export const REVOKE_OAUTH_CLIENT_MUTATION_KEY = [
+  "oauth-clients",
+  "revoke",
+] as const;
+
+export const useIsRevokingOAuthClient = () =>
+  useIsMutating({ mutationKey: REVOKE_OAUTH_CLIENT_MUTATION_KEY }) > 0;
+
 export const useRevokeOAuthClient = () => {
   const qc = useQueryClient();
   return useMutation({
+    mutationKey: REVOKE_OAUTH_CLIENT_MUTATION_KEY,
     mutationFn: (input: RevokeOAuthClientInput) => {
       const grantId = typeof input === "string" ? input : input.grantId;
       const source = typeof input === "string" ? undefined : input.source;

@@ -1,5 +1,6 @@
 import {
   DEFAULT_RUNTIME_FLAGS,
+  type Me,
   type OAuthClient,
   R,
   SCOPED_PATS_FLAG,
@@ -11,7 +12,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
-import { installHarness, mount, server } from "./harness";
+import { installHarness, mount, mountHosted, server } from "./harness";
 
 installHarness();
 
@@ -273,6 +274,91 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
     );
     await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
     expect(within(card).getByText("Codex")).toBeInTheDocument();
+  });
+
+  it("cloud#869 (capped / restricted member): stays mounted on last-grant revoke in flight & 403 refusal, and redirects to /settings/profile only after confirmed success", async () => {
+    let activeGrants: OAuthClient[] = [gatewayClaude];
+    const capped = (m: Me): Me => ({
+      ...m,
+      user: { ...m.user, role: "member" },
+      auth: m.auth && { ...m.auth, readOnly: true, cap: "restricted" },
+    });
+
+    let gateResolve: () => void = () => {};
+    let gate = new Promise<void>((r) => {
+      gateResolve = r;
+    });
+    let nextStatus: 403 | 200 = 403;
+
+    const router = mountHosted("/settings/connections", true, capped, [
+      http.get(`*${R.tokens}`, () => HttpResponse.json([])),
+      http.get(`*${R.oauthClients}`, () => HttpResponse.json(activeGrants)),
+      http.get("*/api/v1/me/agent-listens", () =>
+        HttpResponse.json({ entries: [] }),
+      ),
+      http.get("*/api/v1/me/agent-asks/held", () =>
+        HttpResponse.json({ requests: [] }),
+      ),
+      http.delete(`*${R.oauthClients}/:grantId`, async ({ params }) => {
+        await gate;
+        if (nextStatus === 403) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "forbidden",
+                message: "Last grant revocation refused",
+              },
+            },
+            { status: 403 },
+          );
+        }
+        activeGrants = activeGrants.filter((g) => g.grantId !== params.grantId);
+        return HttpResponse.json({ ok: true }, { status: 200 });
+      }),
+    ]);
+
+    const card = await screen.findByRole("region", { name: "Connected apps" });
+    await within(card).findByText("Claude");
+
+    // 1. Trigger last-grant revoke while DELETE is in flight: must NOT redirect early.
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Revoke Claude" }),
+    );
+    const dlg = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dlg).getByRole("button", { name: "Revoke access" }));
+
+    await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
+    expect(router.state.location.pathname).toBe("/settings/connections");
+
+    // 2. Server returns 403: stays on /settings/connections, restores row, and shows inline error.
+    gateResolve();
+    await within(card).findByText("Claude");
+    expect(router.state.location.pathname).toBe("/settings/connections");
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "Last grant revocation refused",
+    );
+
+    // 3. Server confirms 200: redirects to /settings/profile and toasts "Revoked.".
+    nextStatus = 200;
+    gate = new Promise<void>((r) => {
+      gateResolve = r;
+    });
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Revoke Claude" }),
+    );
+    const dlg2 = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(dlg2).getByRole("button", { name: "Revoke access" }),
+    );
+
+    await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
+    expect(router.state.location.pathname).toBe("/settings/connections");
+
+    gateResolve();
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/profile"),
+    );
+    expect(await screen.findByText("Revoked.")).toBeInTheDocument();
   });
 
   it("cloud#869 (self-hosted): renders cleanly without gateway clutter and preserves GitHub repo reads toggle", async () => {

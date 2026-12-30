@@ -172,7 +172,14 @@ function OAuthClients() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [target]);
   const allGrants = q.data ?? [];
-  if (revokeOnly && !q.isError && !allGrants.length) return null;
+  if (
+    revokeOnly &&
+    !q.isError &&
+    !revokeError &&
+    !revoke.isPending &&
+    !allGrants.length
+  )
+    return null;
   const mainCount = allGrants.filter(
     (g) => !isMemoryResource(g.resource),
   ).length;

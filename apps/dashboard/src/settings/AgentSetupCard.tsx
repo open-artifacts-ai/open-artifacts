@@ -1,7 +1,11 @@
 import type { Me } from "@oa/shared";
 import { useHeld, useListens } from "../api/agentAsks";
 import { useOnboardingEvents } from "../api/onboardingEvents";
-import { useOAuthClients, useTokens } from "../api/queries";
+import {
+  useIsRevokingOAuthClient,
+  useOAuthClients,
+  useTokens,
+} from "../api/queries";
 import { useMe } from "../auth/useMe";
 import { muted } from "./ui";
 import {
@@ -53,8 +57,12 @@ export function useNoAgentsPage() {
     state.me.user.role !== "guest";
   const tokens = useTokens(revokeOnly);
   const agents = useOAuthClients(revokeOnly);
+  const revokingAgent = useIsRevokingOAuthClient();
   const empty =
-    revokeOnly && tokens.data?.length === 0 && agents.data?.length === 0;
+    revokeOnly &&
+    !revokingAgent &&
+    tokens.data?.length === 0 &&
+    agents.data?.length === 0;
   // #2577: people the caller's agents listen to, or requests held for them, keep the page.
   const listens = useListens(empty);
   const held = useHeld(empty);
