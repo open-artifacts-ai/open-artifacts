@@ -1,0 +1,189 @@
+/* GFM tables, task lists, nested lists, horizontal rules and alert callouts
+   for comment bodies and Library @Assistant threads (#6118).
+   Reuses the Studio reading table visual language from packages/render/src/theme.css
+   and semantic Studio tokens from packages/ui/src/tokens/tokens.css. */
+
+:root {
+  --oa-cm-important: #6d3cc7;
+  --oa-cm-important-soft: #f3ecfe;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --oa-cm-important: #b594ff;
+    --oa-cm-important-soft: #291f42;
+  }
+}
+
+:root[data-theme="dark"] {
+  --oa-cm-important: #b594ff;
+  --oa-cm-important-soft: #291f42;
+}
+
+/* Horizontal-scroll table wrapper so narrow viewports and sidebars never clip. */
+.oa-cm-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 2px 0;
+}
+
+.oa-cm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+}
+
+.oa-cm-table th {
+  padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--oa-border);
+  color: var(--oa-text-muted);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.oa-cm-table td {
+  padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--oa-divider);
+  color: var(--oa-text);
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.oa-cm-table :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.oa-cm-table .oa-cm-align-left {
+  text-align: left;
+}
+
+.oa-cm-table .oa-cm-align-center {
+  text-align: center;
+}
+
+.oa-cm-table .oa-cm-align-right {
+  text-align: right;
+}
+
+/* Nested lists */
+.oa-cm-list ul {
+  list-style-type: circle;
+}
+
+.oa-cm-list ul ul {
+  list-style-type: square;
+}
+
+.oa-cm-list li > :is(ul, ol) {
+  margin-top: 2px;
+}
+
+/* Task lists (read-only checkboxes styled to match packages/render) */
+.oa-cm-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+
+.oa-cm-task-item {
+  position: relative;
+  list-style: none;
+  padding-left: 22px;
+}
+
+.oa-cm-task-item-done {
+  color: var(--oa-text-muted);
+}
+
+.oa-cm-task-box {
+  appearance: none;
+  position: absolute;
+  left: 0;
+  top: 0.25em;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1.5px solid var(--oa-border-strong);
+  border-radius: var(--oa-radius-sm);
+  background: var(--oa-surface);
+  pointer-events: none;
+}
+
+.oa-cm-task-box:checked {
+  border-color: var(--oa-text);
+  background: var(--oa-text);
+}
+
+.oa-cm-task-box:checked::after {
+  content: "";
+  width: 3.5px;
+  height: 7px;
+  margin-top: -1.5px;
+  border: solid var(--oa-surface);
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
+}
+
+/* Horizontal rule */
+.oa-cm-hr {
+  width: 100%;
+  height: 1px;
+  margin: 4px 0;
+  border: 0;
+  background: var(--oa-divider);
+}
+
+/* GitHub alert callouts */
+.oa-cm-alert {
+  margin: 2px 0;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0;
+  border-left: 3px solid var(--oa-cm-alert-fg);
+  border-radius: 0 var(--oa-radius-md) var(--oa-radius-md) 0;
+  background: var(--oa-cm-alert-bg);
+  color: var(--oa-text);
+}
+
+.oa-cm-alert-title {
+  margin: 0;
+  font-size: 0.85em;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: var(--oa-cm-alert-fg);
+}
+
+.oa-cm-alert-note {
+  --oa-cm-alert-fg: var(--oa-accent-fg);
+  --oa-cm-alert-bg: var(--oa-accent-soft);
+}
+
+.oa-cm-alert-tip {
+  --oa-cm-alert-fg: var(--oa-success-fg);
+  --oa-cm-alert-bg: var(--oa-success-soft);
+}
+
+.oa-cm-alert-important {
+  --oa-cm-alert-fg: var(--oa-cm-important);
+  --oa-cm-alert-bg: var(--oa-cm-important-soft);
+}
+
+.oa-cm-alert-warning {
+  --oa-cm-alert-fg: var(--oa-warning);
+  --oa-cm-alert-bg: var(--oa-warning-soft);
+}
+
+.oa-cm-alert-caution {
+  --oa-cm-alert-fg: var(--oa-danger);
+  --oa-cm-alert-bg: var(--oa-danger-soft);
+}

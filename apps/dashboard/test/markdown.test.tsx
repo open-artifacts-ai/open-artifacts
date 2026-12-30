@@ -29,12 +29,21 @@ const ALLOWED = new Set([
   "P",
   "STRONG",
   "EM",
+  "DEL",
   "CODE",
   "PRE",
   "BLOCKQUOTE",
+  "HR",
   "UL",
   "OL",
   "LI",
+  "INPUT",
+  "TABLE",
+  "THEAD",
+  "TBODY",
+  "TR",
+  "TH",
+  "TD",
   "A",
 ]);
 
@@ -48,6 +57,14 @@ const hrefs = (c: HTMLElement) =>
   [...c.querySelectorAll("a")].map((a) => a.getAttribute("href"));
 
 describe("inline", () => {
+  it("strikethrough", () => {
+    const c = html("keep ~~removed~~ and ~~**bold strike**~~ and ~50ms ~100ms");
+    const dels = [...c.querySelectorAll("del")];
+    expect(dels.map((d) => d.textContent)).toEqual(["removed", "bold strike"]);
+    expect(c.querySelector("del strong")?.textContent).toBe("bold strike");
+    expect(c.textContent).toContain("~50ms ~100ms");
+    expect(html("~~unclosed").querySelector("del")).toBeNull();
+  });
   it("bold, italic and code", () => {
     const c = html("**b** __b2__ *i* _i2_ `c`");
     expect([...c.querySelectorAll("strong")].map((e) => e.textContent)).toEqual(
@@ -140,13 +157,120 @@ describe("blocks", () => {
     expect(c.querySelector("strong")?.textContent).toBe("Title");
     expect(c.querySelector("h1,h2,h3")).toBeNull();
   });
-  it("images and tables stay literal", () => {
-    const c = html(
-      "![alt](https://a.com/i.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |",
-    );
-    expect(c.querySelector("img, table")).toBeNull();
+  it("images stay literal", () => {
+    const c = html("![alt](https://a.com/i.png)");
+    expect(c.querySelector("img")).toBeNull();
     expect(c.textContent).toContain("![alt](");
-    expect(c.textContent).toContain("| a | b |");
+  });
+  it("GFM tables with alignment, inline formatting, escaped pipes and scroll wrapper", () => {
+    const c = html(
+      [
+        "| Feature | Status | Count | Notes |",
+        "|:--------|:------:|------:|-------|",
+        "| **Tables** | `ready` | 42 | pipe \\| escaped and ~~old~~ |",
+        "| [Docs](https://a.com/d) | *wip* | 7 | extra \\\\| split |",
+      ].join("\n"),
+    );
+    const wrap = c.querySelector(".oa-cm-table-wrap");
+    expect(wrap).toBeTruthy();
+    const ths = [...c.querySelectorAll("table thead th")];
+    expect(ths.map((e) => e.textContent)).toEqual([
+      "Feature",
+      "Status",
+      "Count",
+      "Notes",
+    ]);
+    expect(ths[0]?.className).toContain("oa-cm-align-left");
+    expect(ths[1]?.className).toContain("oa-cm-align-center");
+    expect(ths[2]?.className).toContain("oa-cm-align-right");
+    expect(ths[3]?.className).toBe("");
+    const rows = [...c.querySelectorAll("table tbody tr")];
+    expect(rows).toHaveLength(2);
+    const r0 = [...(rows[0]?.querySelectorAll("td") ?? [])];
+    expect(r0[0]?.querySelector("strong")?.textContent).toBe("Tables");
+    expect(r0[1]?.querySelector("code")?.textContent).toBe("ready");
+    expect(r0[2]?.textContent).toBe("42");
+    expect(r0[2]?.className).toContain("oa-cm-align-right");
+    expect(r0[3]?.textContent).toBe("pipe | escaped and old");
+    expect(r0[3]?.querySelector("del")?.textContent).toBe("old");
+    const r1 = [...(rows[1]?.querySelectorAll("td") ?? [])];
+    expect(r1[0]?.querySelector("a")?.getAttribute("href")).toBe(
+      "https://a.com/d",
+    );
+    expect(r1[1]?.querySelector("em")?.textContent).toBe("wip");
+    // `\\|` is an escaped backslash followed by a pipe cell delimiter (extra cell truncated).
+    expect(r1[3]?.textContent).toBe("extra \\");
+  });
+  it("keeps malformed pipe text literal", () => {
+    for (const s of [
+      "a | b | c",
+      "| a | b |\n|---|",
+      "| a | b |\n| not | sep |",
+      "no pipe\n---",
+    ]) {
+      const c = html(s);
+      expect(c.querySelector("table")).toBeNull();
+    }
+  });
+  it("task lists with read-only disabled checkboxes", () => {
+    const c = html("- [x] shipped **v1**\n- [ ] pending `v2`\n- [X] upper");
+    const boxes = [
+      ...c.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    ];
+    expect(boxes).toHaveLength(3);
+    expect(boxes.map((b) => b.checked)).toEqual([true, false, true]);
+    expect(boxes.every((b) => b.disabled)).toBe(true);
+    expect(c.querySelector("li strong")?.textContent).toBe("v1");
+    expect(c.querySelector("li code")?.textContent).toBe("v2");
+  });
+  it("nested lists preserve hierarchy and cap depth at 6", () => {
+    const c = html(
+      [
+        "- top 1",
+        "  - child 1a",
+        "    - grand 1a1",
+        "  1. ordered child",
+        "- top 2",
+      ].join("\n"),
+    );
+    expect(c.querySelectorAll(":scope > div > ul > li")).toHaveLength(2);
+    expect(c.querySelector("ul ul ul li")?.textContent).toContain("grand 1a1");
+    expect(c.querySelector("ul ol li")?.textContent).toContain("ordered child");
+
+    // 12 levels deep must cap nesting at MAX_LIST_DEPTH (6) without losing text.
+    const deep = Array.from(
+      { length: 12 },
+      (_, idx) => `${"  ".repeat(idx)}- level ${idx + 1}`,
+    ).join("\n");
+    const cd = html(deep);
+    expect(cd.textContent).toContain("level 12");
+    expect(cd.querySelectorAll("ul").length).toBeLessThanOrEqual(6);
+  });
+  it("horizontal rules", () => {
+    for (const rule of ["---", "***", "___", "- - -"]) {
+      const c = html(`before\n\n${rule}\n\nafter`);
+      expect(c.querySelectorAll("hr")).toHaveLength(1);
+    }
+  });
+  it("GitHub alert callouts in blockquotes", () => {
+    const kinds = [
+      ["NOTE", "note", "Note"],
+      ["TIP", "tip", "Tip"],
+      ["IMPORTANT", "important", "Important"],
+      ["WARNING", "warning", "Warning"],
+      ["CAUTION", "caution", "Caution"],
+    ] as const;
+    for (const [token, kind, label] of kinds) {
+      const c = html(`> [!${token}]\n> Watch **this** carefully.`);
+      const bq = c.querySelector(`blockquote[data-alert="${kind}"]`);
+      expect(bq).toBeTruthy();
+      expect(bq?.querySelector(".oa-cm-alert-title")?.textContent).toBe(label);
+      expect(bq?.querySelector("strong")?.textContent).toBe("this");
+    }
+    // Bare [!NOTE] with no body remains a regular blockquote.
+    const bare = html("> [!NOTE]");
+    expect(bare.querySelector("blockquote[data-alert]")).toBeNull();
+    expect(bare.querySelector("blockquote")?.textContent).toContain("[!NOTE]");
   });
 });
 
@@ -260,8 +384,11 @@ describe("hostile bodies", () => {
     "<iframe src=//evil></iframe>",
     "[a](javascript:alert(1)) [b](data:text/html;base64,AAAA) [c](vbscript:x)",
     "![i](javascript:alert(1)) ![j](https://a.com/p.png)",
-    "**<img src=x onerror=alert(1)>** *<script>*",
-    "- <svg onload=alert(1)>\n> <style>*{}</style>",
+    "**<img src=x onerror=alert(1)>** *<script>* ~~<svg onload=alert(1)>~~",
+    "- <svg onload=alert(1)>\n- [x] <img src=x onerror=alert(1)>\n> <style>*{}</style>",
+    "> [!WARNING]\n> <script>alert(1)</script>",
+    "| <script>x</script> | [bad](javascript:alert(1)) |\n|---|---|\n| <img src=x onerror=1> | ~~<b>y</b>~~ |",
+    "---",
     "```\n<script>x</script>\n```",
     '&lt;script&gt; &#60;img&#62; <a href="javascript:1">x</a>',
     'https://a.com/"onmouseover="alert(1)',
@@ -273,7 +400,18 @@ describe("hostile bodies", () => {
     for (const h of hrefs(c)) expect(h).toMatch(/^https?:\/\/[^/?#]/);
     for (const el of c.querySelectorAll("*"))
       for (const a of el.getAttributeNames())
-        expect(["class", "href", "target", "rel", "start"]).toContain(a);
+        expect([
+          "class",
+          "href",
+          "target",
+          "rel",
+          "start",
+          "type",
+          "disabled",
+          "checked",
+          "readonly",
+          "data-alert",
+        ]).toContain(a);
     expect(c.querySelector("img, script, iframe, svg, style")).toBeNull();
     expect(c.textContent).toContain("<script>alert(1)</script>");
     expect(c.textContent).toContain('<img src=x onerror="alert(1)">');
@@ -292,14 +430,24 @@ function walk(bs: Block[]): number {
   const inl = (xs: Inline[]) => {
     for (const x of xs) {
       n++;
-      if (x.t === "b" || x.t === "i") inl(x.c);
+      if (x.t === "b" || x.t === "i" || x.t === "s") inl(x.c);
+    }
+  };
+  const walkList = (b: Extract<Block, { t: "list" }>) => {
+    for (const it of b.items) {
+      inl(it.c);
+      if (it.children) for (const child of it.children) walkList(child);
     }
   };
   for (const b of bs) {
     if (b.t === "p" || b.t === "h") inl(b.c);
-    else if (b.t === "pre") n++;
+    else if (b.t === "pre" || b.t === "hr") n++;
     else if (b.t === "q") n += walk(b.c);
-    else if (b.t === "list") for (const it of b.items) inl(it);
+    else if (b.t === "list") walkList(b);
+    else if (b.t === "table") {
+      for (const cell of b.header) inl(cell);
+      for (const row of b.rows) for (const cell of row) inl(cell);
+    }
   }
   return n;
 }
@@ -327,6 +475,15 @@ describe("performance", () => {
     httpAngle: "http://a<".repeat(230),
     openFences: "```\n".repeat(3) + "x\n".repeat(900),
     closers: `https://a.com/x${")".repeat(1900)}`,
+    tildes: "~~a ".repeat(500),
+    pipes: "| a ".repeat(500),
+    wideTable: `|${"a|".repeat(100)}\n|${"-|".repeat(100)}\n${`|${"x|".repeat(100)}\n`.repeat(15)}`,
+    deepLists: Array.from(
+      { length: 100 },
+      (_, i) => `${"  ".repeat(i % 20)}- item`,
+    ).join("\n"),
+    hrSpam: `${"- ".repeat(200)}\n`.repeat(10),
+    alertSpam: "> [!NOTE]\n".repeat(200),
   };
   for (const [name, s] of Object.entries(cases))
     it(`2,000 characters of ${name} parse and finish`, () => {
@@ -363,15 +520,33 @@ describe("performance", () => {
 });
 
 describe("mentions", () => {
-  it("chips render inside paragraphs, lists and bold", () => {
+  it("chips render inside paragraphs, lists, bold, tables, tasks, strikethrough and alerts", () => {
     const { container } = render(
       <MentionedText
-        body={"hi @bot\n\n- ask @bot\n- **@bot** too"}
+        body={[
+          "hi @bot",
+          "",
+          "- [x] ask @bot",
+          "  - nested @bot",
+          "- ~~@bot~~ too",
+          "",
+          "| Owner | Note |",
+          "|-------|------|",
+          "| @bot | check **@bot** |",
+          "",
+          "> [!NOTE]",
+          "> ping @bot",
+        ].join("\n")}
         mentions={[{ key: "k", name: "bot" }]}
       />,
     );
-    expect(container.querySelectorAll("p [data-mention-chip]").length).toBe(1);
-    expect(container.querySelectorAll("li [data-mention-chip]").length).toBe(2);
+    expect(container.querySelectorAll("p [data-mention-chip]").length).toBe(2);
+    expect(container.querySelectorAll("li [data-mention-chip]").length).toBe(3);
+    expect(container.querySelectorAll("td [data-mention-chip]").length).toBe(2);
+    expect(
+      container.querySelectorAll("blockquote[data-alert] [data-mention-chip]")
+        .length,
+    ).toBe(1);
   });
   it("copy text is the plain words", () => {
     const { container } = render(

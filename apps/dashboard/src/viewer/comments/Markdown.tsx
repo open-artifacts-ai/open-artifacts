@@ -1,16 +1,32 @@
 import { Fragment, type ReactNode, useMemo, useSyncExternalStore } from "react";
 import {
+  type AlertKind,
   type Block,
   hostAfterLabel,
   type Inline,
+  type ListBlock,
   parseInlineOnly,
   parseMarkdown,
+  type TableAlign,
 } from "./mdparse";
+import "./markdown.css";
 
-/** Renders the safe subset from markdown.ts as React elements. The only elements
-    are div, p, strong, em, code, pre, blockquote, ul, ol, li and a (plus whatever
-    `text` returns for plain text, e.g. mention chips). Never HTML. */
+/** Renders the safe GFM subset from mdparse.ts as React elements. Never HTML. */
 type TextFn = (s: string, key: string) => ReactNode;
+
+const ALERT_LABELS: Record<AlertKind, string> = {
+  note: "Note",
+  tip: "Tip",
+  important: "Important",
+  warning: "Warning",
+  caution: "Caution",
+};
+
+const ALIGN_CLASS: Record<Exclude<TableAlign, null>, string> = {
+  left: "oa-cm-align-left",
+  center: "oa-cm-align-center",
+  right: "oa-cm-align-right",
+};
 
 // Not surfaces.tsx's useCoarsePointer: that module imports asks, which imports this one.
 const COARSE = "(pointer: coarse)";
@@ -43,6 +59,12 @@ function inline(
         return <strong key={k}>{inline(n.c, text, k, links)}</strong>;
       case "i":
         return <em key={k}>{inline(n.c, text, k, links)}</em>;
+      case "s":
+        return (
+          <del key={k} className="line-through opacity-80">
+            {inline(n.c, text, k, links)}
+          </del>
+        );
       case "code":
         return (
           <code
@@ -72,8 +94,49 @@ function inline(
   });
 }
 
-/** Text lines stay readable in a wide pane; code, quotes and cards use the full width. */
+/** Text lines stay readable in a wide pane; code, quotes, tables and cards use the full width. */
 const P = "m-0 max-w-[72ch] whitespace-pre-wrap break-words";
+
+function renderList(b: ListBlock, text: TextFn, key: string): ReactNode {
+  const Tag = b.ordered ? "ol" : "ul";
+  const allTasks =
+    b.items.length > 0 && b.items.every((it) => it.checked !== undefined);
+  const listClass = allTasks
+    ? "m-0 max-w-[72ch] oa-cm-list oa-cm-task-list"
+    : `m-0 max-w-[72ch] pl-5 oa-cm-list ${b.ordered ? "list-decimal" : "list-disc"}`;
+  return (
+    <Tag
+      key={key}
+      start={b.ordered && b.start !== 1 ? b.start : undefined}
+      className={listClass}
+    >
+      {b.items.map((it, j) => {
+        const isTask = it.checked !== undefined;
+        const itemClass = isTask
+          ? `${P} oa-cm-task-item${it.checked ? " oa-cm-task-item-done" : ""}`
+          : P;
+        return (
+          // biome-ignore lint/suspicious/noArrayIndexKey: static parse output
+          <li key={j} className={itemClass}>
+            {isTask && (
+              <input
+                type="checkbox"
+                checked={it.checked}
+                disabled
+                readOnly
+                className="oa-cm-task-box"
+              />
+            )}
+            {inline(it.c, text, `${key}.${j}`)}
+            {it.children?.map((child, cIdx) =>
+              renderList(child, text, `${key}.${j}.c${cIdx}`),
+            )}
+          </li>
+        );
+      })}
+    </Tag>
+  );
+}
 
 function blocks(bs: Block[], text: TextFn, key: string): ReactNode[] {
   return bs.map((b, i) => {
@@ -100,7 +163,21 @@ function blocks(bs: Block[], text: TextFn, key: string): ReactNode[] {
             <code className="block w-max min-w-full">{b.s}</code>
           </pre>
         );
+      case "hr":
+        return <hr key={k} className="oa-cm-hr" />;
       case "q":
+        if (b.alert) {
+          return (
+            <blockquote
+              key={k}
+              className={`oa-cm-alert oa-cm-alert-${b.alert}`}
+              data-alert={b.alert}
+            >
+              <p className="oa-cm-alert-title">{ALERT_LABELS[b.alert]}</p>
+              {blocks(b.c, text, k)}
+            </blockquote>
+          );
+        }
         return (
           <blockquote
             key={k}
@@ -109,23 +186,50 @@ function blocks(bs: Block[], text: TextFn, key: string): ReactNode[] {
             {blocks(b.c, text, k)}
           </blockquote>
         );
-      default: {
-        const Tag = b.ordered ? "ol" : "ul";
+      case "table":
         return (
-          <Tag
-            key={k}
-            start={b.ordered && b.start !== 1 ? b.start : undefined}
-            className={`m-0 max-w-[72ch] pl-5 ${b.ordered ? "list-decimal" : "list-disc"}`}
-          >
-            {b.items.map((it, j) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: static parse output
-              <li key={j} className={P}>
-                {inline(it, text, `${k}.${j}`)}
-              </li>
-            ))}
-          </Tag>
+          <div key={k} className="oa-cm-table-wrap">
+            <table className="oa-cm-table">
+              <thead>
+                <tr>
+                  {b.header.map((cell, cIdx) => {
+                    const al = b.align[cIdx];
+                    return (
+                      <th
+                        // biome-ignore lint/suspicious/noArrayIndexKey: static parse output
+                        key={cIdx}
+                        className={al ? ALIGN_CLASS[al] : undefined}
+                      >
+                        {inline(cell, text, `${k}.h${cIdx}`)}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {b.rows.map((row, rIdx) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: static parse output
+                  <tr key={rIdx}>
+                    {row.map((cell, cIdx) => {
+                      const al = b.align[cIdx];
+                      return (
+                        <td
+                          // biome-ignore lint/suspicious/noArrayIndexKey: static parse output
+                          key={cIdx}
+                          className={al ? ALIGN_CLASS[al] : undefined}
+                        >
+                          {inline(cell, text, `${k}.r${rIdx}.${cIdx}`)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         );
-      }
+      default:
+        return renderList(b, text, k);
     }
   });
 }

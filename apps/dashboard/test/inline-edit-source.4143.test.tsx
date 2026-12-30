@@ -107,6 +107,75 @@ describe("Edit Source preview builders (#4143 Slice 4)", () => {
     expect(doc).toContain("<h2>Second</h2>");
     expect(doc).toContain("<p>Paragraph after PS</p>");
   });
+
+  it("renders full GFM parity (tables, alignment, escaped pipes, strikethrough, task lists, nested lists, footnotes, autolinks, and GitHub alerts) safely (#6118)", () => {
+    const md = [
+      "# Parity Check",
+      "",
+      "See https://example.com/foo_bar_baz and <https://docs.example.com> plus snake_case_name and ~~deprecated~~[^1].",
+      "",
+      "| Metric | Center | Value | Escaped |",
+      "|:-------|:------:|------:|---------|",
+      "| **Latency** | `p95` | 42 | a \\| b |",
+      "",
+      "- [x] Ship tables",
+      "  - Nested bullet",
+      "- [ ] Ship alerts",
+      "",
+      "> [!NOTE]",
+      "> Safe note with <img src=x onerror=alert(1)>",
+      "",
+      "> [!TIP]",
+      "> Pro tip",
+      "",
+      "> [!IMPORTANT]",
+      "> Must know",
+      "",
+      "> [!WARNING]",
+      "> Heads up",
+      "",
+      "> [!CAUTION]",
+      "> Danger zone",
+      "",
+      "[^1]: Footnote body with [safe](https://example.com/fn) and [bad](javascript:alert(1)).",
+    ].join("\n");
+
+    const doc = buildMarkdownPreviewDoc(md, "light");
+    // Table wrapped for 390px horizontal scroll with alignment and escaped pipe
+    expect(doc).toContain('<div class="oa-table-wrap"><table>');
+    expect(doc).toContain('<th align="left">Metric</th>');
+    expect(doc).toContain('<th align="center">Center</th>');
+    expect(doc).toContain('<th align="right">Value</th>');
+    expect(doc).toContain("<td>a | b</td>");
+    // Strikethrough + underscore word safety
+    expect(doc).toContain("<del>deprecated</del>");
+    expect(doc).toContain("snake_case_name");
+    expect(doc).not.toContain("<em>case</em>");
+    // Autolinks (bare + angle bracket) with underscores preserved
+    expect(doc).toContain('href="https://example.com/foo_bar_baz"');
+    expect(doc).toContain('href="https://docs.example.com"');
+    // Task lists & nested list
+    expect(doc).toContain(
+      '<input class="task-list-item-checkbox" type="checkbox" checked disabled />',
+    );
+    expect(doc).toContain(
+      '<input class="task-list-item-checkbox" type="checkbox" disabled />',
+    );
+    expect(doc).toContain("<ul><li>Nested bullet</li></ul>");
+    // Footnotes
+    expect(doc).toContain(
+      '<sup class="footnote-ref"><a href="#fn1" id="fnref1">[1]</a></sup>',
+    );
+    expect(doc).toContain('<section class="footnotes">');
+    expect(doc).toContain('href="https://example.com/fn"');
+    expect(doc).not.toContain("javascript:alert");
+    // All 5 GitHub alerts + XSS escaping inside alert
+    for (const kind of ["note", "tip", "important", "warning", "caution"]) {
+      expect(doc).toContain(`data-oa-alert="${kind}"`);
+    }
+    expect(doc).not.toContain("<img src=x");
+    expect(doc).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
 });
 
 describe("InlineEditBanner Edit Source toggle (#4143 Slice 4)", () => {
