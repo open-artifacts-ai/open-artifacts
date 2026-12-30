@@ -224,7 +224,9 @@ export const SURFACES: readonly Surface[] = [
         name: "Settings",
         exact: true,
       });
-      const back = view.getByRole("button", { name: "← Workspace" });
+      await expect(
+        view.getByRole("button", { name: "← Workspace" }),
+      ).toHaveCount(0);
       const shell = async () =>
         Promise.all([
           heading.boundingBox(),
@@ -273,7 +275,9 @@ export const SURFACES: readonly Surface[] = [
       await expect(
         apps.getByRole("heading", { name: "Connect your AI apps" }),
       ).toBeVisible();
-      await back.click();
+      if (variant.viewport === "390")
+        await view.getByRole("button", { name: /^Toggle navigation/ }).click();
+      await nav.getByRole("link", { name: "Agents" }).click();
       await expect.poll(() => apps.isClosed()).toBe(true);
       await expect(view).toHaveURL(/\/agents/);
       if (variant.viewport === "390")

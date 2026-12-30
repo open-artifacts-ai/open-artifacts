@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use open_artifacts_desktop_rune::origins::DEEP_LINK_SCHEME;
 use open_artifacts_desktop_rune::single_instance::{
-    SingleInstanceIpcServer, SingleInstanceMessage, default_single_instance_dir,
-    extract_deep_link_from_args, try_forward_to_primary,
+    ArgvLaunch, SingleInstanceIpcServer, SingleInstanceMessage, classify_launch_args,
+    default_single_instance_dir, try_forward_to_primary,
 };
 use open_artifacts_desktop_rune::state::{APP_ID, AppState, SECONDARY_WINDOW_KEY};
 use open_artifacts_desktop_rune::theme::TITLEBAR_HEIGHT;
@@ -226,7 +226,11 @@ fn main() {
     let headless = rune::is_headless();
     rune::set_app_id(APP_ID);
     rune::url_schemes([DEEP_LINK_SCHEME]);
-    let launch_deep_link = extract_deep_link_from_args(std::env::args(), false);
+    let launch_argv = classify_launch_args(std::env::args(), false);
+    let launch_deep_link = match &launch_argv {
+        ArgvLaunch::DeepLink(url) => Some(url.clone()),
+        ArgvLaunch::Plain | ArgvLaunch::RejectedProtocol => None,
+    };
 
     if !headless {
         rune::prewarm_gpu();
@@ -243,12 +247,19 @@ fn main() {
         }
         if !primary {
             if let Some(ipc_dir) = default_single_instance_dir() {
-                let message = match launch_deep_link {
-                    Some(url) => SingleInstanceMessage::OpenDeepLink(url),
-                    None => SingleInstanceMessage::Activate,
+                let message = match launch_argv {
+                    ArgvLaunch::DeepLink(url) => Some(SingleInstanceMessage::OpenDeepLink(url)),
+                    ArgvLaunch::Plain => Some(SingleInstanceMessage::Activate),
+                    ArgvLaunch::RejectedProtocol => None,
                 };
-                let _ =
-                    try_forward_to_primary(&ipc_dir, &message, false, Duration::from_millis(1200));
+                if let Some(message) = message {
+                    let _ = try_forward_to_primary(
+                        &ipc_dir,
+                        &message,
+                        false,
+                        Duration::from_millis(1200),
+                    );
+                }
             }
             return;
         }

@@ -61,15 +61,17 @@ export function isDesktopFocusLink(link: string): boolean {
 
 /**
  * Returns true for any `open-artifacts://` URI targeting the `focus` host
- * (including malformed variants with trailing slashes, paths, queries,
- * fragments, credentials, ports, or control chars) so callers can fail closed
- * silently without focusing the window or falling through to workspace routing.
+ * (including malformed variants with leading/trailing whitespace, embedded
+ * tabs/control chars, trailing slashes, paths, queries, fragments,
+ * credentials, or ports) so callers can fail closed silently without focusing
+ * the window or falling through to workspace routing.
  */
 export function isDesktopFocusAttempt(link: string): boolean {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters on focus links
-  return /^open-artifacts:\/\/(?:[^/?#]*@)?focus(?:[:/?#\s\u0000-\u001f\u007f]|$)/i.test(
-    link,
-  );
+  // Strip whitespace and control chars ONLY for fail-closed rejection matching
+  // (acceptance strictly uses raw exact `isDesktopFocusLink` above).
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strips whitespace and control chars for fail-closed rejection matching
+  const compact = link.replace(/[\s\u0000-\u001f\u007f]+/g, "");
+  return /^open-artifacts:\/\/(?:[^/?#]*@)?focus(?:[:/?#]|$)/i.test(compact);
 }
 
 const HANDOFF_CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;

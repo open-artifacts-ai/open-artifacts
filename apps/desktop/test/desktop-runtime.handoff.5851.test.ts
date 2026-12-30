@@ -342,6 +342,9 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
 
     focus.mockClear();
     for (const malformed of [
+      " open-artifacts://focus ",
+      "open-artifacts://fo\tcus",
+      "open-artifacts://focus\n",
       "open-artifacts://focus/",
       "open-artifacts://focus/extra/..",
       "open-artifacts://focus?token=leaked",

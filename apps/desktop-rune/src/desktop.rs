@@ -477,19 +477,20 @@ pub fn start_single_instance_ipc(
     allow_dev_http: bool,
 ) -> Option<SingleInstanceIpcServer> {
     let ipc_dir = default_single_instance_dir()?;
-    SingleInstanceIpcServer::start(&ipc_dir, allow_dev_http, move |msg| {
-        handle.open();
-        match msg {
-            SingleInstanceMessage::Activate => {
-                handle.update(|s: &mut AppState, _| {
-                    s.status_line = "Focused existing Open Artifacts window".into();
-                });
-            }
-            SingleInstanceMessage::OpenDeepLink(url) => {
-                handle.update(move |s: &mut AppState, _| {
-                    let _ = activate_deep_link(s, &url);
-                });
-            }
+    SingleInstanceIpcServer::start(&ipc_dir, allow_dev_http, move |msg| match msg {
+        SingleInstanceMessage::Activate => {
+            handle.open();
+            handle.update(|s: &mut AppState, _| {
+                s.status_line = "Focused existing Open Artifacts window".into();
+            });
+        }
+        SingleInstanceMessage::OpenDeepLink(url) => {
+            let open_handle = handle.clone();
+            handle.update(move |s: &mut AppState, _| {
+                if activate_deep_link(s, &url) {
+                    open_handle.open();
+                }
+            });
         }
     })
     .ok()

@@ -188,32 +188,79 @@ pub fn windows_single_instance_pipe_path(ipc_dir: &Path, ipc_secret: &str) -> St
     format!(r"\\.\pipe\oa-desktop-{}", &hex[..24])
 }
 
+/// Result of inspecting command-line launch arguments for `open-artifacts://` protocol links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArgvLaunch {
+    /// Normal launch with no protocol argument (focuses existing instance on secondary launch).
+    Plain,
+    /// Validated `open-artifacts://` deep link to forward/dispatch.
+    DeepLink(String),
+    /// Malformed or unrecognized `open-artifacts://` protocol argument; must fail closed without
+    /// activating or focusing an existing instance.
+    RejectedProtocol,
+}
+
+fn looks_like_protocol_arg(raw: &str) -> bool {
+    let compact: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    let expected = format!("{DEEP_LINK_SCHEME}://");
+    compact
+        .get(..expected.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&expected))
+}
+
 /// Validates that `raw` is a safe, bounded `open-artifacts://` deep link permitted to cross
-/// single-instance local IPC. Rejects all other schemes, control chars, and malformed targets.
+/// single-instance local IPC. Validates the raw input BEFORE trimming or URL parsing so
+/// surrounding whitespace, control characters, and malformed targets always fail closed.
 pub fn validate_forwardable_deep_link(
     raw: &str,
     allow_dev_http: bool,
 ) -> Result<String, SingleInstanceError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_DEEP_LINK_LEN || has_control_char(trimmed) {
+    if raw.is_empty() || raw.len() > MAX_DEEP_LINK_LEN || raw.trim() != raw || has_control_char(raw)
+    {
         return Err(SingleInstanceError::InvalidDeepLink(
-            "Deep link must be a bounded printable URL".into(),
+            "Deep link must be a bounded printable URL without surrounding whitespace".into(),
         ));
     }
-    let parsed = url::Url::parse(trimmed)
+    let parsed = url::Url::parse(raw)
         .map_err(|_| SingleInstanceError::InvalidDeepLink("Malformed deep link URL".into()))?;
     if !parsed.scheme().eq_ignore_ascii_case(DEEP_LINK_SCHEME) {
         return Err(SingleInstanceError::InvalidDeepLink(format!(
             "Only {DEEP_LINK_SCHEME}:// deep links may cross local IPC"
         )));
     }
-    if crate::state::parse_open_artifacts_deep_link_with_options(trimmed, allow_dev_http).is_none()
-    {
+    if crate::state::parse_open_artifacts_deep_link_with_options(raw, allow_dev_http).is_none() {
         return Err(SingleInstanceError::InvalidDeepLink(
             "Unrecognized or invalid open-artifacts:// deep link".into(),
         ));
     }
-    Ok(trimmed.to_owned())
+    Ok(raw.to_owned())
+}
+
+/// Classifies command-line launch arguments (skipping `argv[0]`), distinguishing valid
+/// `open-artifacts://` deep links, malformed/rejected protocol arguments, and plain launches.
+pub fn classify_launch_args<I, S>(args: I, allow_dev_http: bool) -> ArgvLaunch
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut saw_rejected_protocol = false;
+    for arg in args.into_iter().skip(1) {
+        let raw = arg.as_ref();
+        if let Ok(valid) = validate_forwardable_deep_link(raw, allow_dev_http) {
+            return ArgvLaunch::DeepLink(valid);
+        }
+        if looks_like_protocol_arg(raw) {
+            saw_rejected_protocol = true;
+        }
+    }
+    if saw_rejected_protocol {
+        ArgvLaunch::RejectedProtocol
+    } else {
+        ArgvLaunch::Plain
+    }
 }
 
 /// Scans command-line arguments (skipping `argv[0]`) for the first valid `open-artifacts://` link.
@@ -222,9 +269,10 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    args.into_iter()
-        .skip(1)
-        .find_map(|arg| validate_forwardable_deep_link(arg.as_ref(), allow_dev_http).ok())
+    match classify_launch_args(args, allow_dev_http) {
+        ArgvLaunch::DeepLink(url) => Some(url),
+        ArgvLaunch::Plain | ArgvLaunch::RejectedProtocol => None,
+    }
 }
 
 /// Pure-Rust RFC 2104 HMAC-SHA256 authenticating a single-instance IPC request frame.

@@ -793,15 +793,26 @@ export async function bootElectronDesktop(
     if (focusWindow) focusWindow();
     else focusPending = true;
   };
-  const isProtocolLink = (arg: unknown): arg is string =>
-    typeof arg === "string" &&
+  const isProtocolLink = (arg: string): boolean =>
     arg.toLowerCase().startsWith(`${DEEP_LINK_SCHEME}//`);
+  const isProtocolAttempt = (arg: unknown): arg is string => {
+    if (typeof arg !== "string") return false;
+    if (isProtocolLink(arg)) return true;
+    // Detect leading/embedded whitespace or control-char-smuggled custom-scheme args
+    // so second-instance never mistakes a malformed protocol launch for a plain relaunch.
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: detects protocol smuggling with whitespace/control chars
+    const compact = arg.replace(/[\s\u0000-\u001f\u007f]+/g, "");
+    return isProtocolLink(compact);
+  };
   const routeDeepLink = (url: string): void => {
     if (isDesktopFocusLink(url)) {
       // Parameterless focus/return link from browser sign-in completion.
       requestFocus();
     } else if (isDesktopFocusAttempt(url)) {
-      // Malformed/parameterized focus link: fail closed without raising focus.
+      // Malformed/parameterized/whitespace-padded focus link: fail closed without raising focus.
+      return;
+    } else if (!isProtocolLink(url)) {
+      // Leading whitespace or control-char-smuggled protocol link: fail closed without raising focus.
       return;
     } else if (/^open-artifacts:\/\/auth\/callback(?:[?#]|$)/i.test(url)) {
       // OAuth callbacks belong only to the current sign-in attempt; window focus
@@ -818,10 +829,10 @@ export async function bootElectronDesktop(
   // protocol URL in argv both at launch and when another instance starts.
   app.on("open-url", (event, url) => {
     (event as { preventDefault?: () => void })?.preventDefault?.();
-    if (isProtocolLink(url)) routeDeepLink(url);
+    if (isProtocolAttempt(url)) routeDeepLink(url);
   });
   app.on("second-instance", (_event, argv) => {
-    const link = Array.isArray(argv) && argv.find(isProtocolLink);
+    const link = Array.isArray(argv) && argv.find(isProtocolAttempt);
     if (link) routeDeepLink(link);
     else {
       const file = Array.isArray(argv) && argvFile(argv);
@@ -831,7 +842,7 @@ export async function bootElectronDesktop(
   });
   const file = argvFile(process.argv);
   if (file) routeFile(file);
-  const initialLink = process.argv.find(isProtocolLink);
+  const initialLink = process.argv.find(isProtocolAttempt);
   if (initialLink) routeDeepLink(initialLink);
 
   if (platform === "win32")
