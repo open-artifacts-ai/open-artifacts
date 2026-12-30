@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.693.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.693.0...v0.693.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **library-assistant:** auto-grow composer, attachments below, inline @Name reply ([#6078](https://github.com/open-artifacts-ai/open-artifacts/issues/6078)) ([#6097](https://github.com/open-artifacts-ai/open-artifacts/issues/6097)) ([f20ce32](https://github.com/open-artifacts-ai/open-artifacts/commit/f20ce3250b8c487943b0bde50168580e17f7897e))
+
+## [0.693.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.692.0...v0.693.0) (2026-12-29)
+
+
+### Features
+
+* **ai:** accept five pictures in a Library message ([#6078](https://github.com/open-artifacts-ai/open-artifacts/issues/6078) server) ([#6093](https://github.com/open-artifacts-ai/open-artifacts/issues/6093)) ([1a870ab](https://github.com/open-artifacts-ai/open-artifacts/commit/1a870ab6cc0afc8ffee8d78dfac6944c6aac9a3b))
+
 ## [0.692.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.691.0...v0.692.0) (2026-12-29)
 
 

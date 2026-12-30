@@ -180,7 +180,7 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
   ];
 
   it.each([false, true])(
-    "picks up to 4 images, sends CSRF on PUT, removes one, enforces 4/4 max limit, and sends image-only (hosted=%s)",
+    "picks up to 5 images, sends CSRF on PUT, removes one, enforces 5/5 max limit, and sends image-only (hosted=%s)",
     async (hosted) => {
       let sentPayload: Record<string, unknown> | null = null;
       let threadData: LibraryThread = emptyThread();
@@ -244,21 +244,22 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
             pngFile("two.png"),
             pngFile("three.png"),
             pngFile("four.png"),
+            pngFile("five.png"),
           ],
         },
       });
       await waitFor(() => {
         expect(
           panel.querySelectorAll('[data-attached-picture="done"]'),
-        ).toHaveLength(4);
+        ).toHaveLength(5);
       });
       // Every Library PUT sent X-OA-Request CSRF header
-      expect(putCalls.length).toBe(4);
+      expect(putCalls.length).toBe(5);
       expect(putCalls.every((c) => c.headers?.["X-OA-Request"] === "1")).toBe(
         true,
       );
       expect(panel.querySelector("[data-library-pic-count]")?.textContent).toBe(
-        "4/4",
+        "5/5",
       );
       expect(
         panel.querySelector("[data-attach-picture]") as HTMLButtonElement,
@@ -268,7 +269,7 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
       ).toBeInTheDocument();
       expect(sendBtn).not.toBeDisabled();
 
-      for (const name of ["four.png", "three.png", "two.png"]) {
+      for (const name of ["five.png", "four.png", "three.png", "two.png"]) {
         fireEvent.click(
           within(panel).getByRole("button", { name: `Remove picture ${name}` }),
         );
@@ -277,7 +278,7 @@ describe("Library @Assistant composer image attachments (#6022)", () => {
         panel.querySelectorAll('[data-attached-picture="done"]'),
       ).toHaveLength(1);
       expect(panel.querySelector("[data-library-pic-count]")?.textContent).toBe(
-        "1/4",
+        "1/5",
       );
       expect(
         panel.querySelector("[data-attach-picture]") as HTMLButtonElement,

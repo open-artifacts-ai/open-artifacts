@@ -8,13 +8,13 @@ import {
   COMMENT_PICTURE_PENDING_MAX,
   COMMENT_PICTURE_PENDING_TTL_MS,
   COMMENT_PICTURE_RESERVATIONS_PER_DAY,
-  COMMENT_PICTURES_MAX,
   type CommentPicture,
   type CommentPictureRef,
   type CommentPictureReserve,
   type CommentPictureReserved,
   CommentPictureTypeSchema,
   isId,
+  LIBRARY_PICTURES_MAX,
   type Member,
   newId,
   R,
@@ -376,7 +376,7 @@ const releaseHolder = (env: Env, userId: string, holder: string) =>
     .run();
 
 /**
- * Claims up to 4 uploaded, unattached, non-expired pictures strictly owned by `userId`.
+ * Claims uploaded, unattached, non-expired pictures strictly owned by `userId`.
  * Wrapped in try/catch so any mid-claim error releases every hold cleanly.
  */
 export async function claimLibraryPictures(
@@ -392,7 +392,7 @@ export async function claimLibraryPictures(
       "A picture isn't yours, isn't uploaded, or was already used.",
       { reason: "picture" },
     );
-  if (ids.size !== refs.length || refs.length > COMMENT_PICTURES_MAX)
+  if (ids.size !== refs.length || refs.length > LIBRARY_PICTURES_MAX)
     throw bad();
   const holder = `hold:${newId()}`;
   const cutoff = now - COMMENT_PICTURE_PENDING_TTL_MS;

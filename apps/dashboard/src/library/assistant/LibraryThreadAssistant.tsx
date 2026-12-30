@@ -4,6 +4,7 @@ import {
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_ASK_PROMPT_MAX,
+  LIBRARY_PICTURES_MAX,
   type LibraryAudience,
   type LibraryDraftFormat,
   type LibrarySource,
@@ -22,6 +23,7 @@ import {
   BookOpen,
   Bot,
   Check,
+  ChevronsUpDown,
   CircleAlert,
   CircleHelp,
   Clock,
@@ -48,7 +50,6 @@ import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import { aiQk } from "../../api/ai";
 import { byokComposerCueText } from "../../api/byok";
 import { ApiClientError } from "../../api/client";
-import { PICTURES_MAX } from "../../api/commentPictures";
 import { errorCopy } from "../../api/errorCopy";
 import {
   useForgetLibraryAvailability,
@@ -108,9 +109,16 @@ import {
 import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
 import { LibraryMentionMirror } from "./LibraryMentionMirror";
 import {
+  buildEffectiveMentionPool,
   buildLibraryMentionPool,
+  formatInlineMention,
+  insertInlineMention,
+  mentionExclusionToken,
+  pruneReplyScopes,
+  recipientExclusionToken,
   resolveComposerRecipients,
 } from "./libraryRecipients";
+import { useComposerAutoGrow } from "./useComposerAutoGrow";
 import "./libraryAssistant.css";
 import "./libraryThread.css";
 
@@ -392,6 +400,7 @@ function LibraryThreadAssistantInner({
     requestLibraryPictureUpload,
     LIBRARY_PICTURE_WORDS,
     LIBRARY_PUT_HEADERS,
+    LIBRARY_PICTURES_MAX,
   );
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -452,7 +461,9 @@ function LibraryThreadAssistantInner({
   const activePages = (selectedPages ?? [])
     .filter((p) => !dismissedPageIds.includes(p.id))
     .slice(0, 5);
-  const [agentTo, setAgentTo] = useState<LibraryThreadTarget | null>(null);
+  const [replyScopes, setReplyScopes] = useState<
+    ReadonlyMap<string, LibraryThreadTarget>
+  >(() => new Map());
   const [excludedRecipients, setExcludedRecipients] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -472,33 +483,58 @@ function LibraryThreadAssistantInner({
       ),
     [busRolesQ.data?.roles, busAgentsQ.data?.agents],
   );
+  const effectiveMultiWordCandidates = useMemo(() => {
+    const extra = [...replyScopes.values()]
+      .map((s) => s.name)
+      .filter((n) => n.includes(" "));
+    if (extra.length === 0) return multiWordCandidates;
+    return [...new Set([...multiWordCandidates, ...extra])];
+  }, [multiWordCandidates, replyScopes]);
+  const effectiveMentionPool = useMemo(
+    () =>
+      buildEffectiveMentionPool(
+        mentionPool,
+        q,
+        replyScopes,
+        effectiveMultiWordCandidates,
+      ),
+    [mentionPool, q, replyScopes, effectiveMultiWordCandidates],
+  );
   const composerRecipients = useMemo(
     () =>
       resolveComposerRecipients({
         q,
-        agentTo,
         pool: mentionPool,
         excluded: excludedRecipients,
-        multiWordCandidates,
+        multiWordCandidates: effectiveMultiWordCandidates,
+        replyScopes,
       }),
-    [q, agentTo, mentionPool, excludedRecipients, multiWordCandidates],
+    [
+      q,
+      mentionPool,
+      excludedRecipients,
+      effectiveMultiWordCandidates,
+      replyScopes,
+    ],
   );
   const targetingPeer = composerRecipients.targetingPeer;
   const toggleRecipient = useCallback(
     (key: string) => {
-      if (key === HOSTED_AI_AGENT_KEY && agentTo) {
-        setAgentTo(null);
-        setExcludedRecipients(new Set());
-        return;
-      }
+      const token =
+        key === HOSTED_AI_AGENT_KEY
+          ? HOSTED_AI_AGENT_KEY
+          : (() => {
+              const entry = effectiveMentionPool.find((e) => e.key === key);
+              return entry ? recipientExclusionToken(entry) : key;
+            })();
       setExcludedRecipients((prev) => {
         const next = new Set(prev);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
+        if (next.has(token)) next.delete(token);
+        else next.add(token);
         return next;
       });
     },
-    [agentTo],
+    [effectiveMentionPool],
   );
   const [agreed, setAgreed] = useState<string | null>(null);
   const [picked, setPicked] = useState<LibraryDraftFormat | null>(null);
@@ -517,13 +553,13 @@ function LibraryThreadAssistantInner({
   const stalledRowRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef({
     q: "",
-    agentTo: null as LibraryThreadTarget | null,
+    replyScopeCount: 0,
     excludedCount: 0,
     picCount: 0,
   });
   composerRef.current = {
     q,
-    agentTo,
+    replyScopeCount: replyScopes.size,
     excludedCount: excludedRecipients.size,
     picCount: pics.items.length,
   };
@@ -599,12 +635,12 @@ function LibraryThreadAssistantInner({
     hadRetainedRef.current = false;
     composerRef.current = {
       q: "",
-      agentTo: null,
+      replyScopeCount: 0,
       excludedCount: 0,
       picCount: 0,
     };
     setQ("");
-    setAgentTo(null);
+    setReplyScopes(new Map());
     setExcludedRecipients(new Set());
     setDismissedFolder(null);
     setDismissedPageIds([]);
@@ -765,15 +801,13 @@ function LibraryThreadAssistantInner({
     const rawDraft = text;
     const prompt = text.trim();
     const fromComposer = opts.fromComposer ?? false;
-    const prevAgentTo = fromComposer ? agentTo : null;
+    const prevReplyScopes = fromComposer
+      ? new Map(replyScopes)
+      : new Map<string, LibraryThreadTarget>();
     const prevExcluded = fromComposer
       ? new Set(excludedRecipients)
       : new Set<string>();
-    const resolvedTo =
-      extra?.to ??
-      (fromComposer && !extra?.targets?.length
-        ? composerRecipients.explicitTo
-        : undefined);
+    const resolvedTo = extra?.to;
     const resolvedTargets =
       extra?.targets ??
       (fromComposer && !resolvedTo
@@ -876,11 +910,11 @@ function LibraryThreadAssistantInner({
     ]);
     if (fromComposer) {
       setQ("");
-      setAgentTo(null);
+      setReplyScopes(new Map());
       setExcludedRecipients(new Set());
       composerRef.current = {
         q: "",
-        agentTo: null,
+        replyScopeCount: 0,
         excludedCount: 0,
         picCount: 0,
       };
@@ -1059,17 +1093,17 @@ function LibraryThreadAssistantInner({
       const untouched =
         fromComposer &&
         !composerRef.current.q &&
-        !composerRef.current.agentTo &&
+        composerRef.current.replyScopeCount === 0 &&
         composerRef.current.excludedCount === 0 &&
         composerRef.current.picCount === 0;
       if (untouched) {
         setQ(rawDraft);
-        setAgentTo(prevAgentTo);
+        setReplyScopes(prevReplyScopes);
         setExcludedRecipients(prevExcluded);
         if (attachedItems.length > 0) pics.restore(attachedItems);
         composerRef.current = {
           q: rawDraft,
-          agentTo: prevAgentTo,
+          replyScopeCount: prevReplyScopes.size,
           excludedCount: prevExcluded.size,
           picCount: attachedItems.length,
         };
@@ -1626,9 +1660,32 @@ function LibraryThreadAssistantInner({
   const failedRows = useRef(new Map<number, HTMLDivElement>());
   const redraftActs = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
+  const [promptShown, setPromptShown] = useState(false);
+  const setPrompt = useCallback((el: HTMLTextAreaElement | null) => {
+    prompt.current = el;
+    setPromptShown(!!el);
+  }, []);
+  const mirrorSyncRef = useRef<(() => void) | null>(null);
+  const pendingCaretRef = useRef<number | null>(null);
   const close = useRef<HTMLButtonElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
   const keyboard = useKeyboardRoom(open, trail, prompt);
+  const composerAutoGrow = useComposerAutoGrow({
+    textareaRef: prompt,
+    mounted: open && promptShown,
+    value: q,
+    keyboard,
+    onLayoutSync: () => mirrorSyncRef.current?.(),
+  });
+  useLayoutEffect(() => {
+    const pos = pendingCaretRef.current;
+    if (pos === null) return;
+    const ta = prompt.current;
+    if (!ta || ta.value !== q) return;
+    pendingCaretRef.current = null;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(pos, pos);
+  }, [q]);
   const newest = thread?.entries.at(-1)?.seq;
   const newestStatus = thread?.entries.at(-1)?.status;
   const newestOutgoing = outgoing.at(-1)?.key;
@@ -1989,32 +2046,63 @@ function LibraryThreadAssistantInner({
             <button
               type="button"
               className="oa-lib-btn"
+              title={
+                e.agent
+                  ? `Insert ${formatInlineMention(e.agent)} directly into the composer`
+                  : undefined
+              }
               onClick={() => {
                 if (!e.agent) {
-                  setAgentTo(null);
-                } else if (e.agentNamespace) {
-                  // Preserve exact sender namespace so replies never cross projects (#6043).
-                  setAgentTo({
-                    name: e.agent,
-                    namespace: e.agentNamespace,
-                  });
-                } else {
-                  const matches = mentionPool.filter(
-                    (p) =>
-                      p.key !== HOSTED_AI_AGENT_KEY &&
-                      p.name.toLowerCase() === e.agent?.toLowerCase(),
-                  );
-                  const uniqueMatch =
-                    matches.length === 1 ? matches[0] : undefined;
-                  setAgentTo({
-                    name: uniqueMatch?.name ?? e.agent,
-                    ...(uniqueMatch?.namespace
-                      ? { namespace: uniqueMatch.namespace }
-                      : {}),
-                  });
+                  prompt.current?.focus({ preventScroll: true });
+                  return;
                 }
-                setExcludedRecipients(new Set());
-                prompt.current?.focus({ preventScroll: true });
+                const target: LibraryThreadTarget = e.agentNamespace
+                  ? // Preserve exact sender namespace so replies never cross projects (#6043).
+                    { name: e.agent, namespace: e.agentNamespace }
+                  : (() => {
+                      const matches = mentionPool.filter(
+                        (p) =>
+                          p.key !== HOSTED_AI_AGENT_KEY &&
+                          p.name.toLowerCase() === e.agent?.toLowerCase(),
+                      );
+                      const uniqueMatch =
+                        matches.length === 1 ? matches[0] : undefined;
+                      return {
+                        name: uniqueMatch?.name ?? e.agent,
+                        ...(uniqueMatch?.namespace
+                          ? { namespace: uniqueMatch.namespace }
+                          : {}),
+                      };
+                    })();
+                const { next, caret } = insertInlineMention(
+                  q,
+                  target.name,
+                  effectiveMultiWordCandidates,
+                );
+                setReplyScopes((prev) => {
+                  const updated = new Map(prev);
+                  updated.set(target.name.toLowerCase(), target);
+                  return updated;
+                });
+                const targetToken = mentionExclusionToken(target.name);
+                setExcludedRecipients((prev) => {
+                  if (!prev.has(targetToken)) return prev;
+                  const updated = new Set(prev);
+                  updated.delete(targetToken);
+                  return updated;
+                });
+                if (next !== q) {
+                  pendingCaretRef.current = caret;
+                  setQ(next);
+                  if (failure) setFailure(null);
+                } else {
+                  const ta = prompt.current;
+                  if (ta) {
+                    ta.focus({ preventScroll: true });
+                    ta.setSelectionRange(caret, caret);
+                  }
+                }
+                syncViewportVar();
               }}
             >
               Reply to {e.agent}
@@ -2926,38 +3014,21 @@ function LibraryThreadAssistantInner({
                   ))}
                 </div>
               )}
-              {pics.items.length > 0 && (
-                <div className="oa-lib-pic-strip">
-                  <AttachedThumbs d={pics} disabled={loadFailed} />
-                  <UploadStatus d={pics} />
-                </div>
-              )}
-              {(pics.notes.length > 0 ||
-                pics.failed > 0 ||
-                pics.items.length >= PICTURES_MAX ||
-                (targetingPeer && pics.items.length > 0)) && (
-                <div className="oa-lib-pic-notes">
-                  <PictureNotes
-                    d={pics}
-                    needWords={false}
-                    tooManyWord={LIBRARY_PICTURE_WORDS.tooMany}
-                    maxNote={
-                      pics.items.length >= PICTURES_MAX &&
-                      !pics.notes.includes(LIBRARY_PICTURE_WORDS.tooMany)
-                        ? LIBRARY_PICTURE_WORDS.atMax
-                        : undefined
-                    }
-                    extraMutedNote={
-                      targetingPeer && pics.items.length > 0
-                        ? LIBRARY_PICTURE_WORDS.agentBlocked
-                        : undefined
-                    }
-                  />
-                </div>
-              )}
-              <div className="oa-lib-field-wrap">
+              <div
+                className="oa-lib-field-wrap"
+                data-scroll-top={
+                  composerAutoGrow.overflow.scrollTop ? "1" : "0"
+                }
+                data-scroll-bottom={
+                  composerAutoGrow.overflow.scrollBottom ? "1" : "0"
+                }
+                data-overflowing={
+                  composerAutoGrow.overflow.overflowing ? "1" : "0"
+                }
+              >
                 <textarea
-                  ref={prompt}
+                  ref={setPrompt}
+                  rows={1}
                   aria-label="Message @Assistant"
                   placeholder={
                     busy
@@ -2970,11 +3041,24 @@ function LibraryThreadAssistantInner({
                   maxLength={HOSTED_AI_ASK_PROMPT_MAX}
                   value={q}
                   className={
-                    mentionPool.length > 0 ? "oa-lib-has-mirror" : undefined
+                    effectiveMentionPool.length > 0
+                      ? "oa-lib-has-mirror"
+                      : undefined
                   }
                   onFocus={() => syncViewportVar()}
+                  onScroll={composerAutoGrow.handleScroll}
                   onChange={(e) => {
-                    setQ(e.target.value);
+                    const nextVal = e.target.value;
+                    setQ(nextVal);
+                    if (replyScopes.size > 0) {
+                      setReplyScopes((prev) =>
+                        pruneReplyScopes(
+                          nextVal,
+                          prev,
+                          effectiveMultiWordCandidates,
+                        ),
+                      );
+                    }
                     if (failure) setFailure(null);
                     syncViewportVar();
                   }}
@@ -2993,7 +3077,7 @@ function LibraryThreadAssistantInner({
                       !e.metaKey &&
                       !e.ctrlKey &&
                       !e.altKey &&
-                      mentionPool.length > 0
+                      effectiveMentionPool.length > 0
                     ) {
                       const t = e.currentTarget;
                       const cut = libraryAtomicBackspace(
@@ -3010,27 +3094,62 @@ function LibraryThreadAssistantInner({
                     }
                   }}
                 />
-                {mentionPool.length > 0 && (
+                {effectiveMentionPool.length > 0 && (
                   <LibraryMentionMirror
                     field={prompt}
                     text={q}
-                    pool={mentionPool}
-                    multiWordCandidates={multiWordCandidates}
+                    pool={effectiveMentionPool}
+                    multiWordCandidates={effectiveMultiWordCandidates}
+                    syncRef={mirrorSyncRef}
                   />
                 )}
               </div>
+              <div className="oa-lib-overflow-hint" aria-live="polite">
+                <ChevronsUpDown aria-hidden="true" />
+                <span>{composerAutoGrow.overflow.label}</span>
+              </div>
+              {pics.items.length > 0 && (
+                <div className="oa-lib-pic-strip">
+                  <AttachedThumbs d={pics} disabled={loadFailed} />
+                  <UploadStatus d={pics} />
+                </div>
+              )}
+              {(pics.notes.length > 0 ||
+                pics.failed > 0 ||
+                pics.items.length >= LIBRARY_PICTURES_MAX ||
+                (targetingPeer && pics.items.length > 0)) && (
+                <div className="oa-lib-pic-notes">
+                  <PictureNotes
+                    d={pics}
+                    needWords={false}
+                    tooManyWord={LIBRARY_PICTURE_WORDS.tooMany}
+                    maxNote={
+                      pics.items.length >= LIBRARY_PICTURES_MAX &&
+                      !pics.notes.includes(LIBRARY_PICTURE_WORDS.tooMany)
+                        ? LIBRARY_PICTURE_WORDS.atMax
+                        : undefined
+                    }
+                    extraMutedNote={
+                      targetingPeer && pics.items.length > 0
+                        ? LIBRARY_PICTURE_WORDS.agentBlocked
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
               <footer>
                 <AttachButton
                   d={pics}
                   disabled={
                     loadFailed ||
-                    pics.items.length >= PICTURES_MAX ||
+                    pics.items.length >= LIBRARY_PICTURES_MAX ||
                     targetingPeer
                   }
+                  ariaLabel={LIBRARY_PICTURE_WORDS.add}
                   title={
                     targetingPeer
                       ? LIBRARY_PICTURE_WORDS.agentBlockedTitle
-                      : pics.items.length >= PICTURES_MAX
+                      : pics.items.length >= LIBRARY_PICTURES_MAX
                         ? LIBRARY_PICTURE_WORDS.atMaxTitle
                         : LIBRARY_PICTURE_WORDS.add
                   }
@@ -3043,10 +3162,10 @@ function LibraryThreadAssistantInner({
                 />
                 {pics.items.length > 0 && (
                   <span
-                    className={`oa-lib-pic-count${pics.items.length >= PICTURES_MAX ? " is-max" : ""}`}
+                    className={`oa-lib-pic-count${pics.items.length >= LIBRARY_PICTURES_MAX ? " is-max" : ""}`}
                     data-library-pic-count=""
                   >
-                    {pics.items.length}/{PICTURES_MAX}
+                    {pics.items.length}/{LIBRARY_PICTURES_MAX}
                   </span>
                 )}
                 {byok ? (

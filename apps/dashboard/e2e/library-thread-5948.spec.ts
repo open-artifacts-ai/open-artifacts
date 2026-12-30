@@ -341,7 +341,11 @@ test("failed agent reply never redirects newly typed message to that agent", asy
   await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=agent`);
   await page.evaluate(() => {
     const orig = window.fetch.bind(window);
-    const sent: Array<{ prompt: string; to?: { name: string } }> = [];
+    const sent: Array<{
+      prompt: string;
+      to?: { name: string };
+      targets?: Array<{ name: string }>;
+    }> = [];
     let releaseFirst!: () => void;
     const holdFirst = new Promise<void>((r) => {
       releaseFirst = r;
@@ -366,6 +370,7 @@ test("failed agent reply never redirects newly typed message to that agent", asy
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           prompt: string;
           to?: { name: string };
+          targets?: Array<{ name: string }>;
         };
         sent.push(body);
         if (sent.length === 1) {
@@ -380,7 +385,8 @@ test("failed agent reply never redirects newly typed message to that agent", asy
   const panel = dialog(page);
   await panel.getByRole("button", { name: "Reply to Design" }).click();
   const input = panel.getByLabel("Message @Assistant");
-  await input.fill("Check signup spacing");
+  await expect(input).toHaveValue("@Design ");
+  await input.fill("@Design Check signup spacing");
   await panel.getByRole("button", { name: /^Send/ }).click();
 
   // Type newer general message while the first reply is still in flight.
@@ -410,16 +416,21 @@ test("failed agent reply never redirects newly typed message to that agent", asy
     () =>
       (
         window as unknown as {
-          __sent5948: Array<{ prompt: string; to?: { name: string } }>;
+          __sent5948: Array<{
+            prompt: string;
+            to?: { name: string };
+            targets?: Array<{ name: string }>;
+          }>;
         }
       ).__sent5948,
   );
   expect(sent[0]).toMatchObject({
-    prompt: "Check signup spacing",
-    to: { name: "Design" },
+    prompt: "@Design Check signup spacing",
+    targets: [expect.objectContaining({ name: "Design" })],
   });
   expect(sent[1]).toMatchObject({ prompt: "Summarize launch notes" });
   expect(sent[1].to).toBeUndefined();
+  expect(sent[1].targets).toBeUndefined();
 });
 
 test("shared Create refuses stale draft revision with 409 and resets consent for the new revision", async ({
@@ -708,7 +719,7 @@ test("selecting a page in Library shows a removable page chip and sends context.
   const removeBtn = panel.getByRole("button", { name: `Remove ${title}` });
   await expect(removeBtn).toBeVisible();
 
-  // Long page titles stay clamped to <=240px with ellipsis and keep the remove button inside.
+  // Long page titles stay clamped to <=260px (#6078 DoR v2) with ellipsis and keep the remove button inside.
   const chipLayout = await chip.evaluate((el) => {
     const span = el.querySelector(":scope > span") as HTMLElement | null;
     const btn = el.querySelector("button") as HTMLElement | null;
@@ -728,7 +739,7 @@ test("selecting a page in Library shows a removable page chip and sends context.
       whiteSpace: spanStyle?.whiteSpace,
     };
   });
-  expect(chipLayout.width).toBeLessThanOrEqual(240.5);
+  expect(chipLayout.width).toBeLessThanOrEqual(260.5);
   expect(chipLayout.height).toBeLessThanOrEqual(24);
   expect(chipLayout.btnInside).toBe(true);
   expect(chipLayout.overflow).toBe("hidden");

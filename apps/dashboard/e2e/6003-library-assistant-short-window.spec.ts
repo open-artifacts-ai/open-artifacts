@@ -254,7 +254,8 @@ test.describe("desktop 1280x800 border & height parity", () => {
     const m = await measureLayout(page);
     expect(m.panel.afterContent).toBe('""');
     expect(m.panel.overflow).toBe("visible");
-    expect(Math.round(m.panel.height)).toBe(702);
+    // #6078 DoR v2 composer padding (bottom 14->12px, footer top 12->10px) lowers resting height from 702 to 698.
+    expect(Math.round(m.panel.height)).toBe(698);
 
     await openPanel(page, `/?${FLAG_ON}&hosted=solo&thread=draft`);
     const tall = await measureLayout(page);

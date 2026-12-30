@@ -76,11 +76,13 @@ export function LibraryMentionMirror({
   text,
   pool,
   multiWordCandidates,
+  syncRef,
 }: {
   field: RefObject<HTMLTextAreaElement | null>;
   text: string;
   pool: readonly LibraryRosterEntry[];
   multiWordCandidates?: readonly string[];
+  syncRef?: RefObject<(() => void) | null>;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -102,6 +104,14 @@ export function LibraryMentionMirror({
     b.style.paddingRight = `${(Number.parseFloat(cs.paddingRight) || 0) + Math.max(0, bar)}px`;
     i.style.transform = `translateY(${-ta.scrollTop}px)`;
   };
+
+  useLayoutEffect(() => {
+    if (!syncRef) return;
+    syncRef.current = () => sync.current();
+    return () => {
+      syncRef.current = null;
+    };
+  }, [syncRef]);
 
   useLayoutEffect(() => {
     sync.current();
@@ -138,7 +148,11 @@ export function LibraryMentionMirror({
       data-oa-mirror=""
       className="pointer-events-none absolute top-0 left-0 z-0 box-border h-full overflow-hidden border-transparent border-solid text-foreground"
     >
-      <div ref={inner} data-oa-mirror-inner="">
+      <div
+        ref={inner}
+        data-oa-mirror-inner=""
+        style={{ willChange: "transform" }}
+      >
         {segs.map((s, n) => {
           if (!s.key && !s.dashed) return s.text;
           return (
