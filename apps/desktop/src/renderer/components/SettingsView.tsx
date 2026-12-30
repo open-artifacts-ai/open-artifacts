@@ -198,6 +198,7 @@ export interface SettingsProps
   onStart: (origin: string) => void;
   onExit: () => void;
   onSignOut: () => void;
+  hostedBaseDomain?: string;
   instancesSection?: React.ReactNode;
   multiFolders?: readonly InstanceUiFolder[];
   folderError?: string;
@@ -230,6 +231,7 @@ export function SettingsView({
   onStart,
   onExit,
   onSignOut,
+  hostedBaseDomain,
   instancesSection,
   multiFolders,
   folderError,
@@ -267,7 +269,7 @@ export function SettingsView({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const host = new URL(origin).host;
-  const resolved = resolveWorkspaceAddress(address);
+  const resolved = resolveWorkspaceAddress(address, hostedBaseDomain);
   const settings = bridge.app.settings;
   useEffect(() => {
     if (themePreference) {
@@ -882,7 +884,8 @@ export function SettingsView({
           </div>
           <div className="switch-foot">
             <button type="button" className="oa-btn sm" onClick={onCancel}>
-              Cancel (stay on {formatSavedWorkspaceInput(origin) || host})
+              Cancel (stay on{" "}
+              {formatSavedWorkspaceInput(origin, hostedBaseDomain) || host})
             </button>
             <button
               type="submit"

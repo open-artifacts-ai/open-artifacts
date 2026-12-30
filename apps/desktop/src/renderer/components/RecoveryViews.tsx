@@ -224,6 +224,7 @@ interface SoloRecoveryWindowProps {
 export interface SessionExpiredViewProps extends SoloRecoveryWindowProps {
   /** The saved workspace the session belonged to, as an origin. */
   workspaceOrigin: string;
+  hostedBaseDomain?: string;
   onSignInAgain?: () => void;
   /** Signs out and opens Sign In. */
   onSwitchWorkspace?: () => void;
@@ -237,6 +238,7 @@ export function SessionExpiredView({
   os,
   theme,
   workspaceOrigin,
+  hostedBaseDomain,
   onSignInAgain,
   onSwitchWorkspace,
   onWindowMinimize,
@@ -245,7 +247,7 @@ export function SessionExpiredView({
 }: SessionExpiredViewProps) {
   const origin = workspaceOrigin.replace(/\/+$/, "");
   const host = hostOf(origin);
-  const resolved = resolveWorkspaceAddress(origin);
+  const resolved = resolveWorkspaceAddress(origin, hostedBaseDomain);
   return (
     <SoloShell
       os={os}

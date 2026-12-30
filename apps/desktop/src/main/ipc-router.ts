@@ -95,6 +95,7 @@ export interface DesktopIpcHandlers {
     getInstanceOrigin(): string | null;
     getSavedInstanceOrigin?(): string | null;
     getSignupOrigin?(): string | undefined;
+    getHostedBaseDomain?(): string | undefined;
     onSignOut?(): Promise<void> | void;
   };
   readonly connectors: {
@@ -333,6 +334,7 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         const signedIn = await opts.auth.isSignedIn();
         const issue = opts.auth.getIssue?.();
         const signupOrigin = opts.auth.getSignupOrigin?.();
+        const hostedBaseDomain = opts.auth.getHostedBaseDomain?.();
         return {
           signedIn: signedIn && !issue,
           ...(issue ? { issue } : {}),
@@ -340,6 +342,7 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
             ? { loadError: opts.auth.getLoadError?.() }
             : {}),
           ...(signupOrigin ? { signupOrigin } : {}),
+          ...(hostedBaseDomain ? { hostedBaseDomain } : {}),
           instanceOrigin: signedIn
             ? opts.auth.getInstanceOrigin()
             : (opts.auth.getSavedInstanceOrigin?.() ?? null),

@@ -19,7 +19,13 @@ import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { signInFailure, signInFailureOrigin } from "../sign-in.ts";
-import { parseKnownSignupOrigin, SIGNUP_ORIGIN } from "../signup-origin.ts";
+import {
+  hostedBaseDomainForSignupOrigin,
+  PROD_HOSTED_DOMAIN,
+  parseKnownHostedDomain,
+  parseKnownSignupOrigin,
+  SIGNUP_ORIGIN,
+} from "../signup-origin.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
   type ConnectorGrantOption,
@@ -168,6 +174,7 @@ function parseAuthStatus(raw: unknown): {
   issue?: DesktopAuthIssue;
   loadError?: DesktopLoadError;
   signupOrigin?: string;
+  hostedBaseDomain?: string;
 } {
   if (!raw || typeof raw !== "object") {
     return { signedIn: false };
@@ -176,6 +183,13 @@ function parseAuthStatus(raw: unknown): {
   const issue = AUTH_ISSUES.has(obj.issue as DesktopAuthIssue)
     ? (obj.issue as DesktopAuthIssue)
     : undefined;
+  const signupOrigin = parseKnownSignupOrigin(obj.signupOrigin);
+  const hostedBaseDomain =
+    obj.hostedBaseDomain !== undefined
+      ? parseKnownHostedDomain(obj.hostedBaseDomain)
+      : signupOrigin
+        ? hostedBaseDomainForSignupOrigin(signupOrigin)
+        : undefined;
   return {
     signedIn: obj.signedIn === true,
     instanceOrigin: parseWorkspaceOriginOrUndefined(obj.instanceOrigin),
@@ -183,7 +197,8 @@ function parseAuthStatus(raw: unknown): {
     // The main process sends it only while the workspace is unreachable.
     loadError:
       issue === "unreachable" ? parseLoadError(obj.loadError) : undefined,
-    signupOrigin: parseKnownSignupOrigin(obj.signupOrigin),
+    signupOrigin,
+    hostedBaseDomain,
   };
 }
 
@@ -713,6 +728,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   }, []);
   const [signInMode, setSignInMode] = useState<SignInMode>("input");
   const [signupOrigin, setSignupOrigin] = useState<string>(SIGNUP_ORIGIN);
+  const [hostedBaseDomain, setHostedBaseDomain] =
+    useState<string>(PROD_HOSTED_DOMAIN);
   const [workspaceOrigin, setWorkspaceOrigin] = useState("");
   const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
   const [signInWaitingOrigin, setSignInWaitingOrigin] = useState<string | null>(
@@ -852,11 +869,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       try {
         const auth = parseAuthStatus(await bridge.auth.status());
         setSignupOrigin(auth.signupOrigin ?? SIGNUP_ORIGIN);
+        const nextHostedBaseDomain =
+          auth.hostedBaseDomain ?? PROD_HOSTED_DOMAIN;
+        setHostedBaseDomain(nextHostedBaseDomain);
 
         if (auth.instanceOrigin) {
           setWorkspaceOrigin(auth.instanceOrigin);
           if (!hasEditedWorkspaceInputRef.current) {
-            const formatted = formatSavedWorkspaceInput(auth.instanceOrigin);
+            const formatted = formatSavedWorkspaceInput(
+              auth.instanceOrigin,
+              nextHostedBaseDomain,
+            );
             if (formatted) {
               setSignInWorkspaceInput(formatted);
             }
@@ -1274,7 +1297,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             const knownOrigin = signInFailureOrigin(result);
             if (knownOrigin) {
               setSignInWaitingOrigin(knownOrigin);
-              const formatted = formatSavedWorkspaceInput(knownOrigin);
+              const formatted = formatSavedWorkspaceInput(
+                knownOrigin,
+                hostedBaseDomain,
+              );
               if (formatted) {
                 hasEditedWorkspaceInputRef.current = true;
                 setSignInWorkspaceInput(formatted);
@@ -1317,7 +1343,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             signInAttemptRef.current = null;
         });
     },
-    [bridge, refreshState, signupOrigin],
+    [bridge, hostedBaseDomain, refreshState, signupOrigin],
   );
 
   const handleReopenBrowser = (origin: string) => {
@@ -2050,13 +2076,16 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     setConnectorOutcomes({});
     setSignInWaitingOrigin(null);
     setSignInMode("input");
-    const formatted = formatSavedWorkspaceInput(workspaceOrigin);
+    const formatted = formatSavedWorkspaceInput(
+      workspaceOrigin,
+      hostedBaseDomain,
+    );
     if (formatted) {
       hasEditedWorkspaceInputRef.current = true;
       setSignInWorkspaceInput(formatted);
     }
     setScreen("signin");
-  }, [workspaceOrigin]);
+  }, [hostedBaseDomain, workspaceOrigin]);
 
   // "Switch workspace" (DoR v11 #7): signs out of this workspace and opens
   // Sign In, its address still in the field, with no confirm step.
@@ -2395,6 +2424,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             onStart={handleStartSignIn}
             onExit={exitSettings}
             onSignOut={handleSwitchWorkspace}
+            hostedBaseDomain={hostedBaseDomain}
             instancesSection={
               multiInstances.length > 0 && bridge.instances ? (
                 <InstancesSettingsSection
@@ -2449,6 +2479,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       signInMode={signInMode}
       signupOrigin={signupOrigin}
+      hostedBaseDomain={hostedBaseDomain}
       signInWorkspaceInput={signInWorkspaceInput}
       signInWaitingOrigin={signInWaitingOrigin}
       signInServerError={signInServerError}

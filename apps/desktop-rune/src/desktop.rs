@@ -369,7 +369,7 @@ pub fn check_memory_receipt(s: &mut AppState) {
 pub fn start_loopback_browser_signin(s: &mut AppState, tx: &mut Tx) -> bool {
     let raw = s.signin_input.text.trim().to_owned();
     let candidate = if !raw.contains('.') && !raw.contains("://") && !raw.is_empty() {
-        format!("https://{raw}.open-artifacts.app")
+        format!("https://{raw}.{}", s.hosted_base_domain)
     } else {
         raw
     };

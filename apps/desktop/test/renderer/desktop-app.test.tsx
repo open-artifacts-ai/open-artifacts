@@ -1898,4 +1898,106 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       "https://signup.open-artifacts.app",
     );
   });
+
+  it("resolves bare workspace slugs to .open-artifacts-staging.app when auth.status() advertises staging and stays on prod otherwise (#6102)", async () => {
+    const startSignInStaging = vi
+      .fn()
+      .mockResolvedValue({ ok: false, reason: "cancelled" });
+    const stagingBridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn: startSignInStaging,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: null,
+          signupOrigin: "https://signup.open-artifacts-staging.app",
+          hostedBaseDomain: "open-artifacts-staging.app",
+        }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    const stagingRender = render(<DesktopApp bridge={stagingBridge} />);
+    await waitFor(() => expect(stagingBridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.change(screen.getByLabelText("Workspace name or website"), {
+      target: { value: "m2-walk" },
+    });
+    expect(
+      screen.getByText("You’ll sign in at m2-walk.open-artifacts-staging.app."),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(startSignInStaging).toHaveBeenCalledWith(
+      "https://m2-walk.open-artifacts-staging.app",
+    );
+    stagingRender.unmount();
+
+    const savedStagingRender = render(
+      <DesktopApp
+        bridge={{
+          ...stagingBridge,
+          auth: {
+            ...stagingBridge.auth,
+            status: vi.fn().mockResolvedValue({
+              signedIn: false,
+              instanceOrigin: "https://m2-walk.open-artifacts-staging.app",
+              signupOrigin: "https://signup.open-artifacts-staging.app",
+              hostedBaseDomain: "open-artifacts-staging.app",
+            }),
+          },
+        }}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Workspace name or website")).toHaveValue(
+        "m2-walk",
+      ),
+    );
+    expect(
+      screen.getByText("You’ll sign in at m2-walk.open-artifacts-staging.app."),
+    ).toBeInTheDocument();
+    savedStagingRender.unmount();
+
+    const startSignInUntrusted = vi
+      .fn()
+      .mockResolvedValue({ ok: false, reason: "cancelled" });
+    const untrustedBridge: ChromeDesktopApi = {
+      ...stagingBridge,
+      auth: {
+        startSignIn: startSignInUntrusted,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: null,
+          signupOrigin: "https://signup.open-artifacts-staging.app",
+          hostedBaseDomain: "evil.example",
+        }),
+      },
+    };
+    const untrustedRender = render(<DesktopApp bridge={untrustedBridge} />);
+    await waitFor(() => expect(untrustedBridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.change(screen.getByLabelText("Workspace name or website"), {
+      target: { value: "m2-walk" },
+    });
+    expect(
+      screen.getByText("You’ll sign in at m2-walk.open-artifacts.app."),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(startSignInUntrusted).toHaveBeenCalledWith(
+      "https://m2-walk.open-artifacts.app",
+    );
+    untrustedRender.unmount();
+  });
 });

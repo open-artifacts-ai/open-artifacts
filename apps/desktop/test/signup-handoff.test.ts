@@ -4,11 +4,15 @@ import { startSignupHandoff } from "../src/main/signup-handoff.ts";
 import {
   buildProvisionedInstanceOrigin,
   getDesktopSignupTarget,
+  hostedBaseDomainForSignupOrigin,
   isAllowedSignupExternalUrl,
   isTrustedProvisionedInstanceOrigin,
+  PROD_HOSTED_DOMAIN,
   PROD_SIGNUP_ORIGIN,
+  parseKnownHostedDomain,
   parseKnownSignupOrigin,
   resolveDesktopSignupEnv,
+  STAGING_HOSTED_DOMAIN,
   STAGING_SIGNUP_ORIGIN,
 } from "../src/signup-origin.ts";
 
@@ -186,6 +190,22 @@ describe("Desktop signup", () => {
       STAGING_SIGNUP_ORIGIN,
     );
     expect(parseKnownSignupOrigin("https://evil.example")).toBeUndefined();
+    expect(parseKnownHostedDomain(PROD_HOSTED_DOMAIN)).toBe(PROD_HOSTED_DOMAIN);
+    expect(parseKnownHostedDomain(STAGING_HOSTED_DOMAIN)).toBe(
+      STAGING_HOSTED_DOMAIN,
+    );
+    expect(parseKnownHostedDomain("evil.example")).toBeUndefined();
+    expect(parseKnownHostedDomain("STAGING")).toBeUndefined();
+    expect(hostedBaseDomainForSignupOrigin(PROD_SIGNUP_ORIGIN)).toBe(
+      PROD_HOSTED_DOMAIN,
+    );
+    expect(hostedBaseDomainForSignupOrigin(STAGING_SIGNUP_ORIGIN)).toBe(
+      STAGING_HOSTED_DOMAIN,
+    );
+    expect(hostedBaseDomainForSignupOrigin("https://evil.example")).toBe(
+      PROD_HOSTED_DOMAIN,
+    );
+    expect(hostedBaseDomainForSignupOrigin(undefined)).toBe(PROD_HOSTED_DOMAIN);
 
     const attempt = startSignupHandoff({
       env: { OA_DESKTOP_ENV: "staging" },

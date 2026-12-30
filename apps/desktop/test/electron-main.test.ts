@@ -2935,10 +2935,11 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(authStatus).toBeDefined();
     expect(startSignIn).toBeDefined();
 
-    // auth:status propagates the staging signupOrigin to the isolated renderer.
+    // auth:status propagates the staging signupOrigin and hostedBaseDomain to the isolated renderer.
     await expect(authStatus?.(ipcEvent, {})).resolves.toMatchObject({
       signedIn: false,
       signupOrigin: "https://signup.open-artifacts-staging.app",
+      hostedBaseDomain: "open-artifacts-staging.app",
     });
 
     // Attempting production signup while in staging mode fails closed.
@@ -3007,6 +3008,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       {},
     );
     expect(authStatus).not.toHaveProperty("signupOrigin");
+    expect(authStatus).not.toHaveProperty("hostedBaseDomain");
 
     const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
     await expect(

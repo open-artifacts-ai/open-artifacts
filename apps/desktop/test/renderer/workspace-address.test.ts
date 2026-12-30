@@ -3,6 +3,11 @@ import {
   formatSavedWorkspaceInput,
   resolveWorkspaceAddress,
 } from "../../src/renderer/workspace-address.ts";
+import {
+  getDesktopSignupTarget,
+  PROD_HOSTED_DOMAIN,
+  STAGING_HOSTED_DOMAIN,
+} from "../../src/signup-origin.ts";
 
 describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
   it("returns empty state for blank or whitespace-only input", () => {
@@ -158,5 +163,196 @@ describe("formatSavedWorkspaceInput", () => {
     expect(formatSavedWorkspaceInput(null)).toBe("");
     expect(formatSavedWorkspaceInput(undefined)).toBe("");
     expect(formatSavedWorkspaceInput("not-a-url")).toBe("");
+  });
+
+  it("uses staging hosted domain only for exact OA_DESKTOP_ENV=staging and keeps prod strictly unchanged (#6102)", () => {
+    for (const env of [
+      {},
+      { OA_DESKTOP_ENV: "" },
+      { OA_DESKTOP_ENV: "production" },
+      { OA_DESKTOP_ENV: "STAGING" },
+      { OA_DESKTOP_ENV: "https://evil.example" },
+    ]) {
+      const domain = getDesktopSignupTarget(env).hostedBaseDomain;
+      expect(domain).toBe(PROD_HOSTED_DOMAIN);
+      expect(resolveWorkspaceAddress("m2-walk", domain)).toEqual({
+        status: "valid",
+        url: "https://m2-walk.open-artifacts.app",
+        host: "m2-walk.open-artifacts.app",
+        kind: "Hosted workspace",
+        error: "",
+      });
+    }
+
+    // Arbitrary/untrusted hostedBaseDomain arguments fall back strictly to production.
+    expect(resolveWorkspaceAddress("m2-walk", "evil.example")).toEqual({
+      status: "valid",
+      url: "https://m2-walk.open-artifacts.app",
+      host: "m2-walk.open-artifacts.app",
+      kind: "Hosted workspace",
+      error: "",
+    });
+
+    // Full staging hostname remains valid (Custom domain) in production mode.
+    expect(
+      resolveWorkspaceAddress("m2-walk.open-artifacts-staging.app"),
+    ).toEqual({
+      status: "valid",
+      url: "https://m2-walk.open-artifacts-staging.app",
+      host: "m2-walk.open-artifacts-staging.app",
+      kind: "Custom domain",
+      error: "",
+    });
+    expect(
+      formatSavedWorkspaceInput("https://m2-walk.open-artifacts-staging.app"),
+    ).toBe("m2-walk.open-artifacts-staging.app");
+
+    // Exact OA_DESKTOP_ENV=staging expands bare slugs to .open-artifacts-staging.app.
+    const stagingDomain = getDesktopSignupTarget({
+      OA_DESKTOP_ENV: "staging",
+    }).hostedBaseDomain;
+    expect(stagingDomain).toBe(STAGING_HOSTED_DOMAIN);
+
+    expect(resolveWorkspaceAddress("m2-walk", stagingDomain)).toEqual({
+      status: "valid",
+      url: "https://m2-walk.open-artifacts-staging.app",
+      host: "m2-walk.open-artifacts-staging.app",
+      kind: "Hosted workspace",
+      error: "",
+    });
+    expect(resolveWorkspaceAddress("  M2-WALK  ", stagingDomain)).toEqual({
+      status: "valid",
+      url: "https://m2-walk.open-artifacts-staging.app",
+      host: "m2-walk.open-artifacts-staging.app",
+      kind: "Hosted workspace",
+      error: "",
+    });
+    expect(
+      resolveWorkspaceAddress(
+        "m2-walk.open-artifacts-staging.app",
+        stagingDomain,
+      ),
+    ).toEqual({
+      status: "valid",
+      url: "https://m2-walk.open-artifacts-staging.app",
+      host: "m2-walk.open-artifacts-staging.app",
+      kind: "Hosted workspace",
+      error: "",
+    });
+    expect(
+      resolveWorkspaceAddress(
+        "https://m2-walk.open-artifacts-staging.app/a/abc123",
+        stagingDomain,
+      ),
+    ).toEqual({
+      status: "valid",
+      url: "https://m2-walk.open-artifacts-staging.app",
+      host: "m2-walk.open-artifacts-staging.app",
+      kind: "Hosted workspace",
+      error: "",
+    });
+    expect(
+      resolveWorkspaceAddress("a.b.open-artifacts-staging.app", stagingDomain),
+    ).toEqual({
+      status: "valid",
+      url: "https://a.b.open-artifacts-staging.app",
+      host: "a.b.open-artifacts-staging.app",
+      kind: "Custom domain",
+      error: "",
+    });
+    expect(
+      resolveWorkspaceAddress("m2-walk.open-artifacts.app", stagingDomain),
+    ).toEqual({
+      status: "valid",
+      url: "https://m2-walk.open-artifacts.app",
+      host: "m2-walk.open-artifacts.app",
+      kind: "Custom domain",
+      error: "",
+    });
+    expect(
+      resolveWorkspaceAddress("artifacts.example.com", stagingDomain),
+    ).toEqual({
+      status: "valid",
+      url: "https://artifacts.example.com",
+      host: "artifacts.example.com",
+      kind: "Custom domain",
+      error: "",
+    });
+
+    // Bare apexes and invalid inputs are rejected in staging mode.
+    expect(
+      resolveWorkspaceAddress("open-artifacts-staging.app", stagingDomain),
+    ).toEqual({
+      status: "invalid",
+      url: "",
+      host: "",
+      kind: "",
+      error:
+        "Include your workspace name before .open-artifacts-staging.app (for example: acme).",
+    });
+    expect(
+      resolveWorkspaceAddress(
+        "https://open-artifacts-staging.app/",
+        stagingDomain,
+      ),
+    ).toEqual({
+      status: "invalid",
+      url: "",
+      host: "",
+      kind: "",
+      error:
+        "Include your workspace name before .open-artifacts-staging.app (for example: acme).",
+    });
+    expect(
+      resolveWorkspaceAddress("open-artifacts.app", stagingDomain),
+    ).toEqual({
+      status: "invalid",
+      url: "",
+      host: "",
+      kind: "",
+      error:
+        "Include your workspace name before .open-artifacts.app (for example: acme).",
+    });
+    expect(resolveWorkspaceAddress("-m2-walk", stagingDomain).status).toBe(
+      "invalid",
+    );
+    expect(
+      resolveWorkspaceAddress(
+        "http://m2-walk.open-artifacts-staging.app",
+        stagingDomain,
+      ).status,
+    ).toBe("invalid");
+
+    // formatSavedWorkspaceInput round-trips staging slugs without mis-shortening prod origins.
+    expect(
+      formatSavedWorkspaceInput(
+        "https://m2-walk.open-artifacts-staging.app",
+        stagingDomain,
+      ),
+    ).toBe("m2-walk");
+    expect(
+      formatSavedWorkspaceInput(
+        "https://m2-walk.open-artifacts.app",
+        stagingDomain,
+      ),
+    ).toBe("m2-walk.open-artifacts.app");
+    expect(
+      formatSavedWorkspaceInput("https://artifacts.example.com", stagingDomain),
+    ).toBe("artifacts.example.com");
+    expect(
+      formatSavedWorkspaceInput(
+        "https://open-artifacts-staging.app",
+        stagingDomain,
+      ),
+    ).toBe("");
+    expect(
+      formatSavedWorkspaceInput("https://open-artifacts.app", stagingDomain),
+    ).toBe("");
+    expect(
+      formatSavedWorkspaceInput(
+        "https://m2-walk.open-artifacts-staging.app",
+        "evil.example",
+      ),
+    ).toBe("m2-walk.open-artifacts-staging.app");
   });
 });
