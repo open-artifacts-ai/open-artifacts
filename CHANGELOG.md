@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.694.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.693.1...v0.694.0) (2026-12-30)
+
+
+### Features
+
+* **desktop,auth:** auto-redirect back to Desktop app after browser sign-in ([#6091](https://github.com/open-artifacts-ai/open-artifacts/issues/6091)) ([#6095](https://github.com/open-artifacts-ai/open-artifacts/issues/6095)) ([f264197](https://github.com/open-artifacts-ai/open-artifacts/commit/f264197afbc3644cec71223b380c67d9c3287a15))
+
+
+### Bug Fixes
+
+* **inbox:** group Updates by thread and clear sibling unread entries on read ([#6094](https://github.com/open-artifacts-ai/open-artifacts/issues/6094)) ([#6110](https://github.com/open-artifacts-ai/open-artifacts/issues/6110)) ([bd87b04](https://github.com/open-artifacts-ai/open-artifacts/commit/bd87b04cda5472ac60154fb465f0335bdc1952ed))
+
 ## [0.693.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.693.0...v0.693.1) (2026-12-29)
 
 
