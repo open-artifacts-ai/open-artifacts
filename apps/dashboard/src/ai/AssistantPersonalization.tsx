@@ -79,11 +79,14 @@ export function AssistantPersonalizationFrame({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [justSavedMsg, setJustSavedMsg] = useState<string | null>(null);
-  const [partialSaveNote, setPartialSaveNote] = useState<string | null>(null);
+  const [partialSaveHandle, setPartialSaveHandle] = useState<string | null>(
+    null,
+  );
   const [resetNotice, setResetNotice] = useState<string | null>(null);
 
-  // Sync draft fields once the confirmed server baseline arrives, and keep a
-  // clean (non-dirty) Settings tab in sync when another tab saves an update.
+  // Sync untouched draft fields independently whenever the confirmed server
+  // baseline updates (e.g. initial load or a sibling tab saving a rename/preset),
+  // without clobbering dirty edits or a staged upload photo.
   const draftRef = useRef({
     draftHandle,
     avatarTab,
@@ -97,21 +100,42 @@ export function AssistantPersonalizationFrame({
     if (!query.data || syncedBaselineRef.current === query.data) return;
     const prev = syncedBaselineRef.current;
     const cur = draftRef.current;
-    const wasClean =
+    const handleWasClean =
       !prev ||
-      (normalizeAssistantHandleInput(cur.draftHandle) === (prev.handle ?? "") &&
-        cur.avatarTab === prev.avatar.kind &&
+      normalizeAssistantHandleInput(cur.draftHandle) === (prev.handle ?? "");
+    const avatarWasClean =
+      !prev ||
+      (cur.avatarTab === prev.avatar.kind &&
         cur.pendingFile === null &&
         (prev.avatar.kind !== "animal" ||
           (cur.animal === prev.avatar.animal &&
             cur.color === prev.avatar.color)));
+    const animalPresetWasClean =
+      !prev ||
+      (prev.avatar.kind !== "animal"
+        ? cur.avatarTab !== "animal"
+        : cur.animal === prev.avatar.animal && cur.color === prev.avatar.color);
+    const serverHandleChanged =
+      prev !== undefined && (prev.handle ?? "") !== (query.data.handle ?? "");
     syncedBaselineRef.current = query.data;
-    if (!wasClean) return;
-    setDraftHandle(query.data.handle ?? "");
-    setAvatarTab(query.data.avatar.kind);
-    if (query.data.avatar.kind === "animal") {
+    if (handleWasClean) {
+      setDraftHandle(query.data.handle ?? "");
+    }
+    if (avatarWasClean) {
+      setAvatarTab(query.data.avatar.kind);
+    }
+    if (
+      query.data.avatar.kind === "animal" &&
+      (avatarWasClean || animalPresetWasClean)
+    ) {
       setAnimal(query.data.avatar.animal as AnimalId);
       setColor(query.data.avatar.color);
+    }
+    if (serverHandleChanged) {
+      setPartialSaveHandle((current) =>
+        current && current !== query.data?.displayHandle ? null : current,
+      );
+      setJustSavedMsg(null);
     }
   }, [query.data]);
 
@@ -220,7 +244,7 @@ export function AssistantPersonalizationFrame({
     syncDraftTo(saved);
     setSaveError(null);
     setJustSavedMsg(null);
-    setPartialSaveNote(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
   };
 
@@ -228,7 +252,7 @@ export function AssistantPersonalizationFrame({
     setSaveError(null);
     setUploadError(null);
     setJustSavedMsg(null);
-    setPartialSaveNote(null);
+    setPartialSaveHandle(null);
     if (!hasSavedCustom) {
       syncDraftTo(DEFAULT_ASSISTANT_IDENTITY);
       setResetNotice("Reset to default @Assistant and Open Artifacts mark.");
@@ -254,7 +278,7 @@ export function AssistantPersonalizationFrame({
     if (!file) return;
     setSaveError(null);
     setJustSavedMsg(null);
-    setPartialSaveNote(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
     const err = validateAvatarFile(file);
     if (err) {
@@ -288,7 +312,7 @@ export function AssistantPersonalizationFrame({
     setSaveError(null);
     setUploadError(null);
     setJustSavedMsg(null);
-    setPartialSaveNote(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
     if (pendingFile) {
       clearPendingPhoto();
@@ -316,7 +340,7 @@ export function AssistantPersonalizationFrame({
     setSaveError(null);
     setUploadError(null);
     setJustSavedMsg(null);
-    setPartialSaveNote(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
     let failedStep: "handle" | "upload" | "patch" = "patch";
     let savedHandleDisplay: string | null = null;
@@ -376,15 +400,18 @@ export function AssistantPersonalizationFrame({
               ? ""
               : savedHandleDisplay.replace(/^@/, ""),
           );
-          setPartialSaveNote(
-            `Handle saved as ${savedHandleDisplay}. Photo not uploaded yet.`,
-          );
+          setPartialSaveHandle(savedHandleDisplay);
         }
       } else {
         setSaveError(msg);
       }
     }
   };
+
+  const partialSaveNote =
+    partialSaveHandle !== null && partialSaveHandle === saved.displayHandle
+      ? `Handle saved as ${partialSaveHandle}. Photo not uploaded yet.`
+      : null;
 
   const isHandleError =
     handleCheck.status === "invalid" || handleCheck.status === "error";
@@ -513,7 +540,7 @@ export function AssistantPersonalizationFrame({
                 setDraftHandle(stripped);
                 setSaveError(null);
                 setJustSavedMsg(null);
-                setPartialSaveNote(null);
+                setPartialSaveHandle(null);
                 setResetNotice(null);
               }}
             />
@@ -575,7 +602,7 @@ export function AssistantPersonalizationFrame({
                 setAvatarTab(tabKey);
                 setSaveError(null);
                 setJustSavedMsg(null);
-                setPartialSaveNote(null);
+                setPartialSaveHandle(null);
                 setResetNotice(null);
                 if (tabKey !== "upload") setUploadError(null);
               }}

@@ -2305,4 +2305,157 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
       lastClient.getQueryState(["comment-agents", "art_poll"])?.isInvalidated,
     ).toBe(true);
   });
+
+  it("#6138: syncs untouched handle from sibling-tab refetch while a pending photo exists, so retry sends PUT-only and Cancel preserves the remote handle", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let saved: AssistantIdentity = DEFAULT_ID;
+    let patchBodies: Array<Record<string, unknown>> = [];
+    let uploadCount = 0;
+    let failUpload = true;
+    let uploadVersion = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(saved)),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+      http.patch(`*${R.assistantIdentity}`, async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        patchBodies.push(body);
+        const nextHandle = typeof body.handle === "string" ? body.handle : null;
+        saved = {
+          ...saved,
+          handle: nextHandle,
+          displayHandle: nextHandle ? `@${nextHandle}` : HOSTED_AI_AGENT_HANDLE,
+          updatedAt: "2026-12-30T15:00:00.000Z",
+        };
+        return HttpResponse.json(saved);
+      }),
+      http.put(`*${R.assistantIdentityAvatar}`, () => {
+        uploadCount += 1;
+        if (failUpload) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "storage_unavailable",
+                message: "Storage temporarily unavailable",
+              },
+            },
+            { status: 503 },
+          );
+        }
+        uploadVersion += 1;
+        saved = {
+          ...saved,
+          avatar: {
+            kind: "upload",
+            url: `/api/v1/assistant/avatars/${me.user.id}?v=${uploadVersion}`,
+            version: uploadVersion,
+          },
+          updatedAt: "2026-12-30T15:02:00.000Z",
+        };
+        return HttpResponse.json(saved);
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    // 1. Tab A saves @Monito + PNG -> PATCH succeeds, PUT /avatar fails 503
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Monito" },
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/@Monito is available/)).toBeVisible();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Upload photo" }));
+    const fileInput = screen.getByLabelText("Choose image") as HTMLInputElement;
+    const png1 = new File([new Uint8Array([137, 80, 78, 71])], "monito.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [png1] } });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector("[data-assistant-save-status]")?.textContent,
+      ).toBe("Handle saved as @Monito. Photo not uploaded yet.");
+    });
+    expect(patchBodies).toEqual([{ handle: "Monito" }]);
+    expect(uploadCount).toBe(1);
+
+    // 2. Sibling Tab B renames handle to @Koda and Tab A refetches while pending photo is still staged
+    saved = {
+      ...saved,
+      handle: "Koda",
+      displayHandle: "@Koda",
+      updatedAt: "2026-12-30T15:01:00.000Z",
+    };
+    await lastClient.invalidateQueries({
+      queryKey: assistantIdentityQk.identity(me.user.id),
+    });
+
+    // Untouched handle syncs to Koda, stale "@Monito" partial-save note clears, and pending photo stays ready
+    await waitFor(() => {
+      expect(screen.getByLabelText("Assistant handle")).toHaveValue("Koda");
+    });
+    expect(
+      container.querySelector("[data-assistant-save-status]")?.textContent,
+    ).toBe("Unsaved changes");
+    expect(screen.getByRole("button", { name: "Save identity" })).toBeEnabled();
+
+    // 3. Retrying Save identity sends PUT /avatar ONLY (zero PATCH calls!) and preserves @Koda
+    failUpload = false;
+    patchBodies = [];
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved identity as @Koda/)).toBeVisible();
+    });
+    expect(patchBodies).toEqual([]);
+    expect(uploadCount).toBe(2);
+    expect(saved.handle).toBe("Koda");
+
+    // 4. Repeat with Cancel path: stage another failing photo while Tab B renames Koda -> Luna
+    failUpload = true;
+    const png2 = new File([new Uint8Array([137, 80, 78, 71])], "luna.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [png2] } });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText("Storage temporarily unavailable")).toBeVisible();
+    });
+
+    saved = {
+      ...saved,
+      handle: "Luna",
+      displayHandle: "@Luna",
+      updatedAt: "2026-12-30T15:03:00.000Z",
+    };
+    await lastClient.invalidateQueries({
+      queryKey: assistantIdentityQk.identity(me.user.id),
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText("Assistant handle")).toHaveValue("Luna");
+    });
+
+    // Clicking Cancel discards only the pending photo and preserves @Luna cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Luna");
+    expect(screen.queryByText("Storage temporarily unavailable")).toBeNull();
+    expect(
+      container.querySelector("[data-assistant-save-status]")?.textContent,
+    ).toContain("Saved · visible as @Luna (fallback @Assistant)");
+  });
 });

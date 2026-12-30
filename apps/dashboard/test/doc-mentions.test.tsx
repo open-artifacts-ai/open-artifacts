@@ -1258,4 +1258,138 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       chipNode && "attrs" in chipNode ? chipNode.attrs?.label : undefined,
     ).toBe("Jarvis");
   });
+
+  it("#6138: already-mounted hosted assistant smart chip updates live when roster renames Jarvis -> Monito without remounting or mutating stored attrs", async () => {
+    const monitoAvatarUrl = "/api/v1/assistant/avatars/usr_leo?v=5";
+    const commentPosts: Array<{ path: string; body: unknown }> = [];
+    let currentAgents: ArtifactAgent[] = [
+      ...MOCK_AGENTS,
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Jarvis",
+        online: true,
+        state: "online",
+        hosted: true,
+        product: "Hosted · DeepSeek v4.1 Flash",
+        avatar: { kind: "animal", animal: "fox", color: 8 },
+        animal: { id: "fox", color: 8 },
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        askState: "listening",
+      },
+    ];
+
+    vi.spyOn(apiClient, "get").mockImplementation(((path: string) => {
+      if (path.includes("/agents")) {
+        return Promise.resolve(currentAgents);
+      }
+      if (path.startsWith("/api/v1/artifacts")) {
+        return Promise.resolve({ items: MOCK_ARTIFACTS, nextCursor: null });
+      }
+      return Promise.resolve({});
+    }) as typeof apiClient.get);
+    vi.spyOn(apiClient, "send").mockImplementation(((
+      method: string,
+      path: string,
+      body?: unknown,
+    ) => {
+      if (method === "POST" && path.includes("/comments")) {
+        commentPosts.push({ path, body });
+        const b = (body as { body?: string } | undefined)?.body ?? "";
+        return Promise.resolve(
+          makeThreadResponse(`thr_${commentPosts.length}`, b),
+        );
+      }
+      return Promise.resolve({ items: MOCK_PEOPLE });
+    }) as typeof apiClient.send);
+
+    const initialDoc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Owner: " },
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "agent",
+                label: "Jarvis",
+                agentKey: HOSTED_AI_AGENT_KEY,
+                product: "Hosted · DeepSeek v4.1 Flash",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { container, qc } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canComment: true,
+      canMention: true,
+      initialDoc,
+    });
+    const editor = getPmView(container);
+
+    // 1. Mounted chip initially renders @Jarvis with fox mark
+    await waitFor(() => {
+      const el = container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      expect(el?.textContent).toContain("@Jarvis");
+      expect(el?.querySelector('[data-animal="fox"]')).toBeTruthy();
+    });
+
+    // 2. Roster updates in place to @Monito + uploaded photo (e.g. after cross-tab save)
+    currentAgents = [
+      ...MOCK_AGENTS,
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Monito",
+        online: true,
+        state: "online",
+        hosted: true,
+        product: "Hosted · DeepSeek v4.1 Flash",
+        avatar: { kind: "upload", url: monitoAvatarUrl, version: 5 },
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        askState: "listening",
+      },
+    ];
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ["comment-agents"] });
+    });
+
+    // 3. Same mounted chip updates live to @Monito + uploaded photo and pings @Monito
+    const updatedChip = await waitFor(() => {
+      const el = container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      expect(el?.textContent).toContain("@Monito");
+      expect(el?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+      return el as HTMLButtonElement;
+    });
+
+    fireEvent.click(updatedChip);
+    const pingBtn = await screen.findByRole("button", {
+      name: /Ping @Monito in comment/i,
+    });
+    fireEvent.click(pingBtn);
+
+    await waitFor(() => {
+      expect(commentPosts).toHaveLength(1);
+    });
+    expect(commentPosts[0]?.body).toMatchObject({
+      body: "@Monito — pinged from doc",
+      mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+    });
+
+    // Stored doc node attrs remain untouched ("Jarvis")
+    const storedJson = editor.getJSON();
+    const paragraph = storedJson.content?.[0];
+    const chipNode = paragraph?.content?.find((n) => n.type === "smartChip");
+    expect(
+      chipNode && "attrs" in chipNode ? chipNode.attrs?.label : undefined,
+    ).toBe("Jarvis");
+  });
 });
