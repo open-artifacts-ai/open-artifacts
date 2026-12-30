@@ -4,6 +4,7 @@
 // from @oa/shared so preview and server routing never diverge.
 import {
   type ArtifactAgent,
+  type AssistantIdentity,
   type BusAgent,
   type BusRole,
   HOSTED_AI_AGENT_HANDLE,
@@ -47,18 +48,54 @@ export const LIBRARY_ASSISTANT_RECIPIENT: NotifyRecipient = {
   away: false,
 };
 
+export function buildLibraryAssistantRecipient(
+  assistantIdentity?: AssistantIdentity | null,
+): NotifyRecipient {
+  if (!assistantIdentity) return LIBRARY_ASSISTANT_RECIPIENT;
+  return {
+    key: HOSTED_AI_AGENT_KEY,
+    name: assistantIdentity.displayHandle,
+    sub: assistantIdentity.handle ? "also @Assistant" : "default",
+    kind: "agent",
+    a: {
+      kind: "agent",
+      name: assistantIdentity.handle ?? HOSTED_AI_AGENT_NAME,
+      hosted: true,
+      ...(assistantIdentity.avatar.kind !== "default"
+        ? { avatar: assistantIdentity.avatar }
+        : {}),
+      me: false,
+    },
+    canTick: true,
+    away: false,
+  };
+}
+
 /**
  * Builds the Library mention pool for LibraryMentionMirror + WhoIsNotified using
  * the exact server precedence rules:
- * 1. Built-in @Assistant
+ * 1. Built-in @Assistant (and personalized custom handle when enabled)
  * 2. Unique explicit roles (!autoName, !vacant), Role wins on collision
  * 3. Unique explicitly named live agents (never auto-named/unnamed handles)
  */
 export function buildLibraryMentionPool(
   roles: readonly BusRole[] | undefined,
   agents: readonly BusAgent[] | undefined,
+  assistantIdentity?: AssistantIdentity | null,
 ): LibraryRosterEntry[] {
-  const out: LibraryRosterEntry[] = [LIBRARY_ASSISTANT_ENTRY];
+  const assistantEntry: LibraryRosterEntry = assistantIdentity
+    ? {
+        ...LIBRARY_ASSISTANT_ENTRY,
+        name: assistantIdentity.handle ?? HOSTED_AI_AGENT_NAME,
+        ...(assistantIdentity.avatar.kind !== "default"
+          ? { avatar: assistantIdentity.avatar }
+          : {}),
+        ...(assistantIdentity.handle
+          ? { fallbackHandle: HOSTED_AI_AGENT_HANDLE }
+          : {}),
+      }
+    : LIBRARY_ASSISTANT_ENTRY;
+  const out: LibraryRosterEntry[] = [assistantEntry];
   const byId = new Map((agents ?? []).map((a) => [a.id, a]));
 
   // 1. Explicit roles first; Role always wins on name collision.
@@ -147,11 +184,19 @@ export function libraryMentionSpans(
   text: string,
   pool: readonly LibraryRosterEntry[],
   extraMultiWordCandidates?: readonly string[],
+  assistantHandle?: string | null,
 ): {
   matched: { start: number; end: number; key: string }[];
   unmatched: { start: number; end: number; name: string }[];
 } {
   const byLname = new Map(pool.map((e) => [e.name.toLowerCase(), e]));
+  const assistantEntry = pool.find((e) => e.key === HOSTED_AI_AGENT_KEY);
+  const resolvedAssistantHandle =
+    assistantHandle ??
+    (assistantEntry &&
+    assistantEntry.name.toLowerCase() !== HOSTED_AI_AGENT_NAME.toLowerCase()
+      ? assistantEntry.name
+      : null);
   const multiWordCandidates = [
     ...new Set([
       ...(extraMultiWordCandidates ?? []),
@@ -161,10 +206,17 @@ export function libraryMentionSpans(
   const tokens = scanLibraryMentions(text, {
     multiWordCandidates,
     includeAssistant: true,
+    ...(resolvedAssistantHandle
+      ? { assistantHandle: resolvedAssistantHandle }
+      : {}),
   });
   const matched: { start: number; end: number; key: string }[] = [];
   const unmatched: { start: number; end: number; name: string }[] = [];
   for (const tok of tokens) {
+    if (tok.isAssistant && assistantEntry) {
+      matched.push({ start: tok.start, end: tok.end, key: assistantEntry.key });
+      continue;
+    }
     const hit = byLname.get(tok.name.toLowerCase());
     if (hit) {
       matched.push({ start: tok.start, end: tok.end, key: hit.key });
@@ -421,12 +473,14 @@ export function resolveComposerRecipients({
   excluded,
   multiWordCandidates,
   replyScopes,
+  assistantIdentity,
 }: {
   q: string;
   pool: readonly LibraryRosterEntry[];
   excluded: ReadonlySet<string>;
   multiWordCandidates?: readonly string[];
   replyScopes?: ReadonlyMap<string, LibraryThreadTarget>;
+  assistantIdentity?: AssistantIdentity | null;
 }): LibraryComposerRecipients {
   const effectivePool = buildEffectiveMentionPool(
     pool,
@@ -439,6 +493,7 @@ export function resolveComposerRecipients({
     q,
     effectivePool,
     multiWordCandidates,
+    assistantIdentity?.handle,
   );
   const matchedPeers: LibraryRosterEntry[] = [];
   const seenKeys = new Set<string>();
@@ -455,7 +510,7 @@ export function resolveComposerRecipients({
   if (matchedPeers.length === 0) {
     const assistantExcluded = excluded.has(HOSTED_AI_AGENT_KEY);
     return {
-      recipients: [LIBRARY_ASSISTANT_RECIPIENT],
+      recipients: [buildLibraryAssistantRecipient(assistantIdentity)],
       excluded: assistantExcluded ? new Set([HOSTED_AI_AGENT_KEY]) : new Set(),
       activePeers: [],
       noRecipient: assistantExcluded,

@@ -2,8 +2,11 @@ import {
   AI_CREDIT_PACKS,
   type AiCreditPackUsd,
   type AiModelCreditFamily,
+  type AnimalId,
+  type AssistantAvatar,
   type BillingTier,
   GRANDFATHERED_PRICING_FLAG,
+  PRESENCE_PALETTE_SIZE,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -29,9 +32,42 @@ import { useRedirect } from "../auth/redirect";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
 import { money } from "../settings/pricing";
+import { AnimalIcon } from "../viewer/presence/animals";
 import { PersonalModelFooter } from "./TurnCreditNotice";
 import "./hostedAi.css";
 import "./personalPicker.css";
+
+/** Exact 9-color presence palette matching viewer.css and DoR #6108. */
+export const ASSISTANT_PRESENCE_COLORS = [
+  "#0e6e8c",
+  "#1f6f5a",
+  "#2456c4",
+  "#4d6b12",
+  "#5b48b8",
+  "#7a3f99",
+  "#8a4d0f",
+  "#a3305f",
+  "#b04a14",
+] as const;
+
+/** Built-in animal options shown in Settings -> Agents personalization picker (DoR #6108). */
+export const ASSISTANT_PICKER_ANIMALS: readonly {
+  id: AnimalId;
+  label: string;
+}[] = [
+  { id: "fox", label: "Fox" },
+  { id: "owl", label: "Owl" },
+  { id: "bear", label: "Bear" },
+  { id: "otter", label: "Otter" },
+  { id: "duck", label: "Duck" },
+  { id: "frog", label: "Frog" },
+  { id: "penguin", label: "Penguin" },
+  { id: "octopus", label: "Octopus" },
+  { id: "bee", label: "Bee" },
+  { id: "axolotl", label: "Axolotl" },
+  { id: "raccoon", label: "Raccoon" },
+  { id: "whale", label: "Whale" },
+] as const;
 
 const PLAN_LABELS: Record<BillingTier, string> = {
   free: "Free",
@@ -49,31 +85,123 @@ const PLAN_ALLOWANCE_CREDITS: Record<BillingTier, number> = {
   business: 1000,
 };
 
-/** Exact Open Artifacts built-in assistant mark tile from DoR v8. */
+export type HostedAiMarkSize =
+  | "xs"
+  | "sm"
+  | "22"
+  | "md"
+  | "lg"
+  | "xl"
+  | "36"
+  | "48";
+
+const MARK_ICON_PX: Record<HostedAiMarkSize, number> = {
+  xs: 9,
+  sm: 11,
+  "22": 12,
+  md: 13,
+  lg: 15,
+  xl: 16,
+  "36": 18,
+  "48": 20,
+};
+
+const ANIMAL_ICON_PX: Record<HostedAiMarkSize, number> = {
+  xs: 12,
+  sm: 14,
+  "22": 16,
+  md: 18,
+  lg: 22,
+  xl: 24,
+  "36": 26,
+  "48": 34,
+};
+
+/** Exact Open Artifacts built-in assistant mark tile (default, animal, or uploaded photo with graceful fallback). */
 export function HostedAiMark({
   size = "md",
   presenceDot = false,
+  avatar,
+  photoZoom,
   className = "",
 }: {
-  size?: "xs" | "sm" | "md" | "lg" | "xl";
+  size?: HostedAiMarkSize;
   presenceDot?: boolean;
+  avatar?: AssistantAvatar | null;
+  /** Preview-only zoom transform for Settings crop preview. */
+  photoZoom?: number;
   className?: string;
 }) {
-  const iconSize =
-    size === "xs"
-      ? 9
-      : size === "sm"
-        ? 11
-        : size === "lg"
-          ? 15
-          : size === "xl"
-            ? 16
-            : 13;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const sizeCls = size === "md" ? "" : ` oa-ai-face-${size}`;
+  const dot = presenceDot ? (
+    <span className="oa-ai-presence-dot" aria-hidden="true" />
+  ) : null;
+
+  if (avatar?.kind === "upload" && avatar.url && failedUrl !== avatar.url) {
+    return (
+      <span
+        className={`oa-ai-face oa-ai-face-photo${sizeCls}${className ? ` ${className}` : ""}`}
+        data-hosted-ai-mark=""
+        data-avatar-kind="upload"
+        aria-hidden="true"
+      >
+        <span className="oa-ai-photo-inner">
+          <img
+            src={avatar.url}
+            alt=""
+            style={
+              photoZoom && photoZoom !== 1
+                ? {
+                    transform: `scale(${photoZoom})`,
+                    transformOrigin: "center",
+                  }
+                : undefined
+            }
+            onError={() => setFailedUrl(avatar.url)}
+          />
+        </span>
+        {dot}
+      </span>
+    );
+  }
+
+  if (avatar?.kind === "animal") {
+    const idx =
+      ((avatar.color % PRESENCE_PALETTE_SIZE) + PRESENCE_PALETTE_SIZE) %
+      PRESENCE_PALETTE_SIZE;
+    const bg = `var(--oa-presence-${idx}, ${ASSISTANT_PRESENCE_COLORS[idx]})`;
+    const animalPx = ANIMAL_ICON_PX[size];
+    return (
+      <span
+        className={`oa-ai-face oa-ai-face-animal${sizeCls}${className ? ` ${className}` : ""}`}
+        data-hosted-ai-mark=""
+        data-avatar-kind="animal"
+        data-animal={avatar.animal}
+        style={{ background: bg }}
+        aria-hidden="true"
+      >
+        <span
+          className="inline-grid place-items-center"
+          style={{ width: animalPx, height: animalPx }}
+        >
+          <AnimalIcon
+            id={avatar.animal as AnimalId}
+            className="size-full"
+            strokeWidth={2.1}
+          />
+        </span>
+        {dot}
+      </span>
+    );
+  }
+
+  const iconSize = MARK_ICON_PX[size];
   return (
     <span
       className={`oa-ai-face${sizeCls}${className ? ` ${className}` : ""}`}
       data-hosted-ai-mark=""
+      data-avatar-kind="default"
       aria-hidden="true"
     >
       <svg
@@ -86,7 +214,11 @@ export function HostedAiMark({
           fill="currentColor"
           d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"
         />
-        {(size === "md" || size === "lg" || size === "xl") && (
+        {(size === "md" ||
+          size === "lg" ||
+          size === "xl" ||
+          size === "36" ||
+          size === "48") && (
           <path
             fill="currentColor"
             opacity="0.65"
@@ -94,9 +226,7 @@ export function HostedAiMark({
           />
         )}
       </svg>
-      {presenceDot && (
-        <span className="oa-ai-presence-dot" aria-hidden="true" />
-      )}
+      {dot}
     </span>
   );
 }

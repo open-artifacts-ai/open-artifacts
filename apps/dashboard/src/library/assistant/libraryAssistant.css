@@ -841,3 +841,72 @@ label.oa-lib-access {
 .oa-lib-panel[data-keyboard] .oa-lib-compose textarea {
   max-height: 132px;
 }
+
+/* #6108 Personalized Library header & turn attribution (DoR GCQ79KA9b5ANE9ZA v2) */
+.oa-lib-asst-turn-h {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.oa-lib-asst-turn-h b {
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.oa-lib-asst-turn-h small {
+  color: var(--oa-text-muted);
+}
+.oa-lib-header-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.oa-lib-header-title {
+  display: grid;
+  min-width: 0;
+}
+.oa-lib-panel header .oa-lib-header-title h3 {
+  line-height: 1.2;
+}
+.oa-lib-panel header .oa-lib-header-title small {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
+  font-size: 11px;
+  color: var(--oa-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.oa-lib-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.oa-lib-personalize-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.oa-lib-personalize-link:hover {
+  border-color: var(--oa-border-strong);
+  color: var(--oa-text);
+}
+.oa-lib-personalize-link:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}

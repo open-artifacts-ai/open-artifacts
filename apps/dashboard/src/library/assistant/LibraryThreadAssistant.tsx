@@ -30,6 +30,7 @@ import {
   FileText,
   Folder,
   Lock,
+  Pencil,
   Presentation,
   Search,
   Square,
@@ -48,6 +49,7 @@ import {
 import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import { aiQk } from "../../api/ai";
+import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
 import { byokComposerCueText } from "../../api/byok";
 import { ApiClientError } from "../../api/client";
 import { errorCopy } from "../../api/errorCopy";
@@ -385,6 +387,14 @@ function LibraryThreadAssistantInner({
   const byokFlagOn = useFlag(AI_BYOK_FLAG);
   const avail = useLibraryAvailability();
   const byok = byokFlagOn ? (avail?.byok ?? null) : null;
+  const identity = useEffectiveAssistantIdentity();
+  const displayHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
+  const ownerFirst = (me?.user.name ?? "").trim().split(/\s+/)[0] || "you";
+  const modelLabel = byok
+    ? byokComposerCueText(byok)
+    : hosted
+      ? "DeepSeek v4.1 Flash"
+      : "Self-hosted AI";
   const forget = useForgetLibraryAvailability();
   const column = useColumn();
   const credits = useTurnCredits(me, canManageBilling, open && !byok);
@@ -472,8 +482,12 @@ function LibraryThreadAssistantInner({
   const busRolesQ = useBusRoles(canReadBus);
   const mentionPool = useMemo(
     () =>
-      buildLibraryMentionPool(busRolesQ.data?.roles, busAgentsQ.data?.agents),
-    [busRolesQ.data?.roles, busAgentsQ.data?.agents],
+      buildLibraryMentionPool(
+        busRolesQ.data?.roles,
+        busAgentsQ.data?.agents,
+        identity,
+      ),
+    [busRolesQ.data?.roles, busAgentsQ.data?.agents, identity],
   );
   const multiWordCandidates = useMemo(
     () =>
@@ -508,6 +522,7 @@ function LibraryThreadAssistantInner({
         excluded: excludedRecipients,
         multiWordCandidates: effectiveMultiWordCandidates,
         replyScopes,
+        assistantIdentity: identity,
       }),
     [
       q,
@@ -515,6 +530,7 @@ function LibraryThreadAssistantInner({
       excludedRecipients,
       effectiveMultiWordCandidates,
       replyScopes,
+      identity,
     ],
   );
   const targetingPeer = composerRecipients.targetingPeer;
@@ -2182,6 +2198,13 @@ function LibraryThreadAssistantInner({
               {read === 1 ? "page" : "pages"}
             </div>
           )}
+          {identity && (
+            <div className="oa-lib-asst-turn-h">
+              <AssistantMark avatar={identity.avatar} size="sm" />
+              <b>{displayHandle}</b>
+              <small>· {modelLabel}</small>
+            </div>
+          )}
           <div className="oa-lib-reply">
             <Markdown body={e.body} />
             {e.sources?.map((s) =>
@@ -2523,12 +2546,21 @@ function LibraryThreadAssistantInner({
               }
               aria-haspopup="dialog"
               aria-label={
-                pillState ? `Open Assistant, ${pillState}` : "Open Assistant"
+                identity?.handle
+                  ? pillState
+                    ? `Open ${displayHandle}, ${pillState}`
+                    : `Open ${displayHandle}`
+                  : pillState
+                    ? `Open Assistant, ${pillState}`
+                    : "Open Assistant"
               }
               onClick={() => onOpenChange(true)}
             >
-              <AssistantMark />
-              {HOSTED_AI_AGENT_HANDLE}
+              <AssistantMark
+                avatar={identity?.avatar}
+                size={identity ? "22" : undefined}
+              />
+              {displayHandle}
               {pillState === "working" ? (
                 <i className="oa-lib-spin" />
               ) : pillState ? (
@@ -2600,21 +2632,64 @@ function LibraryThreadAssistantInner({
         >
           <div className="oa-lib-body">
             <header>
-              <AssistantMark />
-              <Dialog.Title asChild>
-                <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
-              </Dialog.Title>
-              <small>Library</small>
-              <Dialog.Close asChild>
-                <button
-                  ref={close}
-                  type="button"
-                  className="oa-lib-quiet oa-lib-push"
-                  aria-label="Close"
-                >
-                  <X aria-hidden="true" />
-                </button>
-              </Dialog.Close>
+              {identity ? (
+                <>
+                  <div className="oa-lib-header-id">
+                    <AssistantMark
+                      avatar={identity.avatar}
+                      size="lg"
+                      presenceDot
+                    />
+                    <div className="oa-lib-header-title">
+                      <Dialog.Title asChild>
+                        <h3>{displayHandle}</h3>
+                      </Dialog.Title>
+                      <small>
+                        for {ownerFirst} · {modelLabel}
+                      </small>
+                    </div>
+                  </div>
+                  <div className="oa-lib-header-actions">
+                    <AppLink
+                      href="/settings/agents#assistant"
+                      className="oa-lib-personalize-link"
+                      title="Customize @handle and avatar"
+                      onClick={() => onOpenChange(false)}
+                    >
+                      <Pencil aria-hidden="true" className="size-[11px]" />
+                      <span>Personalize</span>
+                    </AppLink>
+                    <Dialog.Close asChild>
+                      <button
+                        ref={close}
+                        type="button"
+                        className="oa-lib-quiet"
+                        aria-label="Close"
+                      >
+                        <X aria-hidden="true" />
+                      </button>
+                    </Dialog.Close>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <AssistantMark />
+                  <Dialog.Title asChild>
+                    <h3>{HOSTED_AI_AGENT_HANDLE}</h3>
+                  </Dialog.Title>
+                  <small>Library</small>
+                  <Dialog.Close asChild>
+                    <button
+                      ref={close}
+                      type="button"
+                      className="oa-lib-quiet oa-lib-push"
+                      aria-label="Close"
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </Dialog.Close>
+                </>
+              )}
             </header>
             <div className="oa-lib-trail" ref={setTrail} aria-live="polite">
               {loadingHistory && (
@@ -2662,8 +2737,8 @@ function LibraryThreadAssistantInner({
               )}
               {thread?.summarized && (
                 <div className="oa-lib-fold">
-                  Older messages are summarized for @Assistant. You can still
-                  read them.
+                  Older messages are summarized for {displayHandle}. You can
+                  still read them.
                 </div>
               )}
               {all.map((e) => {
@@ -3029,12 +3104,14 @@ function LibraryThreadAssistantInner({
                 <textarea
                   ref={setPrompt}
                   rows={1}
-                  aria-label="Message @Assistant"
+                  aria-label={`Message ${displayHandle}`}
                   placeholder={
                     busy
                       ? "Add something while it works…"
                       : empty && !loadFailed
-                        ? "Ask or create something…"
+                        ? identity
+                          ? `Ask ${displayHandle} or describe a page to create…`
+                          : "Ask or create something…"
                         : "Ask a follow-up…"
                   }
                   disabled={loadFailed}
@@ -3100,6 +3177,7 @@ function LibraryThreadAssistantInner({
                     text={q}
                     pool={effectiveMentionPool}
                     multiWordCandidates={effectiveMultiWordCandidates}
+                    assistantHandle={identity?.handle}
                     syncRef={mirrorSyncRef}
                   />
                 )}
