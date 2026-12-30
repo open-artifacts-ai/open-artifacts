@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.695.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.695.0...v0.695.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **desktop:** resolve bare workspace slugs to staging domain when OA_DESKTOP_ENV=staging ([#6102](https://github.com/open-artifacts-ai/open-artifacts/issues/6102)) ([#6114](https://github.com/open-artifacts-ai/open-artifacts/issues/6114)) ([727d8da](https://github.com/open-artifacts-ai/open-artifacts/commit/727d8da2a5784fbcba41bb2b073ae9cd72ef3352))
+* **qa:** paginate tart --fetch-latest releases and diagnose init-golden CLT ([#6103](https://github.com/open-artifacts-ai/open-artifacts/issues/6103)) ([#6115](https://github.com/open-artifacts-ai/open-artifacts/issues/6115)) ([11182ae](https://github.com/open-artifacts-ai/open-artifacts/commit/11182ae387087a30ef903437d62536033f356ae6))
+
 ## [0.695.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.694.0...v0.695.0) (2026-12-30)
 
 
