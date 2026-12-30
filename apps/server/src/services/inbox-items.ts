@@ -3,36 +3,32 @@
 // a mention held for "Allow" is #2577's own Needs-you item, not one here.
 // Writes are best effort, run after the comment is stored, and idempotent on
 // (user, key), so a retry or a repeat writes one row. Never throws.
-import {
-  type Member,
-  newId,
-  SHOWN_INBOX_KINDS,
-  stripNameControls,
-} from "@oa/shared";
-import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { type Member, newId, stripNameControls } from "@oa/shared";
 import {
   accessCtx,
   accessLevel,
   accessLevels,
-  type Caller,
   callerOf,
   capOfCaller,
-  listFilterSql,
 } from "../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { notSealedPageSql } from "../auth/sealed.js";
-import { getDb } from "../db/client.js";
-import { artifacts, inboxItems } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
-import { VISIBLE_INBOX_THREAD_SQL } from "../page-reads/index.js";
+import {
+  markInboxItemsRead,
+  type RequestCaller,
+  readInboxAwayCount,
+  readInboxUnreadUpdateCount,
+  readInboxUpdatesPage,
+  VISIBLE_INBOX_THREAD_SQL,
+} from "../page-reads/index.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
-import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor.js";
 import { isOutsideUser } from "./mention-guards.js";
 import {
   agentMuteKeys,
@@ -44,23 +40,12 @@ import type { SystemInboxAccess } from "./system-asks.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
-/**
- * #3024 step 5: the kinds the For you list shows, from @oa/shared. An item of
- * any other kind is neither listed nor counted, so the bell's red dot is what
- * the list can hold.
- */
-const SHOWN_KINDS_SQL = sql.raw(
-  SHOWN_INBOX_KINDS.map((k: string) => `'${k}'`).join(", "),
-);
-
 /** Personal mentions one sender may cause per day (#2770). */
 export const PERSON_MENTIONS_PER_DAY = 200;
 /** The most characters of a comment an item keeps. */
 export const EXCERPT_MAX = 120;
 /** The items one page of Updates holds. */
 export const UPDATES_PAGE = 30;
-/** D1 allows 100 bound values per statement. */
-const CHUNK = 90;
 
 export type ItemKind = "mention" | "reply" | "comment" | "share" | "decision";
 
@@ -667,7 +652,7 @@ export async function recordDecisionItems(
 
 // ------------------------------------------------------------------- reads
 
-type Me = Extract<Caller, { kind: "user" }>;
+type Me = Extract<RequestCaller, { kind: "user" }>;
 
 /** A token never sees a Memory page's rows (#1217): the route picks this, never the caller. */
 export type InboxOpts = {
@@ -683,21 +668,6 @@ export type InboxOpts = {
 export const unsealed = (opts?: InboxOpts) =>
   opts?.excludeMemory ? notSealedPageSql() : undefined;
 
-/** My item rows on a page I can still read (not deleted); comment-derived items require comments.read and comments enabled (#4201). */
-const mineOn = (caller: Me, opts?: InboxOpts) =>
-  and(
-    or(
-      and(sql`kind = 'share'`, listFilterSql(caller, "all")),
-      listFilterSql(caller, "all", false, undefined, undefined, true),
-    ),
-    unsealed(opts),
-    eq(inboxItems.userId, caller.user.id),
-    sql.raw(VISIBLE_INBOX_THREAD_SQL),
-    // Personal mentions written before #4676 still have level needs_you.
-    sql`(level = 'update' or kind = 'mention') and done_at is null`,
-    sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
-  );
-
 export type ItemRow = {
   id: string;
   kind: ItemKind;
@@ -712,21 +682,7 @@ export type ItemRow = {
   readAt: number | null;
 };
 
-const cols = {
-  id: inboxItems.id,
-  kind: inboxItems.kind,
-  artifactId: inboxItems.artifactId,
-  title: artifacts.title,
-  threadId: inboxItems.threadId,
-  commentId: inboxItems.commentId,
-  actor: inboxItems.actor,
-  excerpt: inboxItems.excerpt,
-  agentName: inboxItems.agentName,
-  createdAt: inboxItems.createdAt,
-  readAt: inboxItems.readAt,
-};
-
-/** The unread updates that arrived in [from, to) and the distinct pages they are on (#2512, "While you were away"). */
+/** The unread update threads that arrived in [from, to) and the distinct pages they are on (#2512, "While you were away"). */
 export async function awayCount(
   env: Env,
   caller: Me,
@@ -734,82 +690,32 @@ export async function awayCount(
   to: number,
   opts?: InboxOpts,
 ): Promise<{ count: number; pages: number }> {
-  const r = await getDb(env)
-    .select({
-      n: sql<number>`count(*)`,
-      p: sql<number>`count(distinct ${inboxItems.artifactId})`,
-    })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(
-      and(
-        mineOn(caller, opts),
-        isNull(inboxItems.readAt),
-        sql`${inboxItems.createdAt} >= ${from} and ${inboxItems.createdAt} < ${to}`,
-      ),
-    );
-  return { count: r[0]?.n ?? 0, pages: r[0]?.p ?? 0 };
+  return await readInboxAwayCount(env, caller, from, to, opts);
 }
 
 /** The settings row that says which "While you were away" window the person has read (its start, ms). */
 export const awayReadKey = (userId: string) => `inbox:away_read:${userId}`;
 
-/** How many unread updates I have: one indexed query. */
+/** How many unread update threads (+ non-thread items) I have. */
 export async function unreadUpdateCount(
   env: Env,
   caller: Me,
   opts?: InboxOpts,
 ): Promise<number> {
-  const r = await getDb(env)
-    .select({ n: sql<number>`count(*)` })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(
-      and(
-        mineOn(caller, opts),
-        isNull(inboxItems.readAt),
-        sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
-      ),
-    );
-  return r[0]?.n ?? 0;
+  return await readInboxUnreadUpdateCount(env, caller, opts);
 }
 
-/** One page of my updates, newest first; `cursor` (opaque) continues after the last item of the previous page. */
+/** One page of my updates, collapsed to one row per thread, newest first; `cursor` (opaque) continues after the last item of the previous page. */
 export async function updatesPage(
   env: Env,
   caller: Me,
   cursor: string | undefined,
   opts?: InboxOpts,
 ): Promise<{ rows: ItemRow[]; next: string | null }> {
-  const at = cursor ? decodeInboxCursor(cursor) : null;
-  const rows = (await getDb(env)
-    .select(cols)
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(
-      and(
-        mineOn(caller, opts),
-        sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
-        at
-          ? or(
-              lt(inboxItems.createdAt, at.at),
-              and(eq(inboxItems.createdAt, at.at), lt(inboxItems.id, at.id)),
-            )
-          : undefined,
-      ),
-    )
-    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
-    .limit(UPDATES_PAGE + 1)) as ItemRow[];
-  const more = rows.length > UPDATES_PAGE;
-  const page = rows.slice(0, UPDATES_PAGE);
-  const last = page[page.length - 1];
-  return {
-    rows: page,
-    next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
-  };
+  return await readInboxUpdatesPage(env, caller, cursor, opts);
 }
 
-/** Marks my items read by id; others' ids, asks and unknown ids match nothing. Returns how many changed. */
+/** Marks my items read by id (clearing older unread siblings in the same thread); others' ids, asks and unknown ids match nothing. Returns how many changed. */
 export async function markRead(
   env: Env,
   userId: string,
@@ -832,15 +738,7 @@ export async function markRead(
       .run();
     n += r.meta.changes ?? 0;
   }
-  for (let i = 0; i < uniq.length; i += CHUNK) {
-    const part = uniq.slice(i, i + CHUNK);
-    const r = await env.DB.prepare(
-      `update inbox_items set read_at = ? where user_id = ? and done_at is null and read_at is null and id in (${part.map(() => "?").join(",")})`,
-    )
-      .bind(now, userId, ...part)
-      .run();
-    n += r.meta.changes ?? 0;
-  }
+  n += await markInboxItemsRead(env, userId, uniq, now);
   return n;
 }
 

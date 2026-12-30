@@ -35,7 +35,7 @@ function useRead<T>(body: (input: T) => InboxReadBody) {
           )
             return false;
           if (!threads.size) return item.kind === "share";
-          if (!["mention", "reply", "comment"].includes(item.kind))
+          if (!["mention", "reply", "comment", "decision"].includes(item.kind))
             return false;
           const id = new URL(item.href, location.origin).searchParams.get(
             "thread",

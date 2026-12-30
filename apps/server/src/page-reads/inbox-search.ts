@@ -50,6 +50,16 @@ import { notSealedPageSql } from "./sealed.js";
 
 /** Max recent update rows loaded into an inbox search or facets scan. */
 const MAX_SEARCH_UPDATES = 500;
+/** One page of grouped updates (all or unread). */
+const UPDATES_PAGE = 30;
+/**
+ * Exact, collision-free thread grouping key: thread-scoped items collapse per
+ * `(artifact_id, thread_id)`, while non-thread items (`thread_id IS NULL`, such
+ * as `share`) stay singletons keyed by primary key `id`.
+ */
+const THREAD_GROUP_PARTITION_SQL = sql.raw(
+  "case when inbox_items.thread_id is null then inbox_items.id else inbox_items.artifact_id end, inbox_items.thread_id",
+);
 
 export type InboxSearchUpdateRow = {
   id: string;
@@ -71,10 +81,112 @@ type ReadOpts = {
   excludeMemory?: boolean;
 };
 
+function inboxUpdateWhere(
+  who: UserCaller,
+  opts?: ReadOpts & { done?: boolean },
+) {
+  return and(
+    readableSql(who),
+    or(
+      eq(inboxItems.kind, "share"),
+      and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+    ),
+    listFilterSql(who, "all"),
+    opts?.excludeMemory ? notSealedPageSql() : undefined,
+    eq(inboxItems.userId, who.user.id),
+    or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+    sql.raw(VISIBLE_INBOX_THREAD_SQL),
+    // Partition before the cap so newer archived rows can't crowd out active ones.
+    opts?.done ? isNotNull(inboxItems.doneAt) : isNull(inboxItems.doneAt),
+    isNull(artifacts.deletedAt),
+    inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
+  );
+}
+
+/**
+ * Queries ACL-scoped updates collapsed to one row per `(artifact_id, thread_id)`
+ * (latest activity by `created_at DESC, id DESC`), keeping `thread_id IS NULL`
+ * rows ungrouped. A collapsed thread is unread (`readAt = null`) if ANY visible
+ * row in its group is unread. Keyset cursor and read-state filters run AFTER
+ * collapsing so pagination never skips or duplicates threads across pages.
+ */
+async function queryGroupedInboxUpdates(
+  env: Env,
+  who: UserCaller,
+  opts: ReadOpts & {
+    done?: boolean;
+    read?: boolean;
+    cursor?: { at: number; id: string } | null;
+    limit: number;
+  },
+): Promise<InboxSearchUpdateRow[]> {
+  const where = inboxUpdateWhere(who, opts);
+  const readCond =
+    opts.read === undefined
+      ? sql``
+      : opts.read
+        ? sql`and readAt is not null`
+        : sql`and readAt is null`;
+  const cursorCond = opts.cursor
+    ? sql`and (createdAt < ${opts.cursor.at} or (createdAt = ${opts.cursor.at} and id < ${opts.cursor.id}))`
+    : sql``;
+  return pageDb(env).all<InboxSearchUpdateRow>(sql`
+    with grouped as (
+      select
+        inbox_items.id as id,
+        inbox_items.kind as kind,
+        inbox_items.artifact_id as artifactId,
+        artifacts.title as title,
+        inbox_items.thread_id as threadId,
+        inbox_items.comment_id as commentId,
+        inbox_items.actor as actor,
+        inbox_items.excerpt as excerpt,
+        inbox_items.agent_name as agentName,
+        inbox_items.created_at as createdAt,
+        case
+          when count(*) over (partition by ${THREAD_GROUP_PARTITION_SQL})
+             > count(inbox_items.read_at) over (partition by ${THREAD_GROUP_PARTITION_SQL})
+          then null
+          else max(inbox_items.read_at) over (partition by ${THREAD_GROUP_PARTITION_SQL})
+        end as readAt,
+        inbox_items.done_at as doneAt,
+        row_number() over (
+          partition by ${THREAD_GROUP_PARTITION_SQL}
+          order by inbox_items.created_at desc, inbox_items.id desc
+        ) as rn
+      from inbox_items
+      inner join artifacts on artifacts.id = inbox_items.artifact_id
+      left join spaces on spaces.id = artifacts.space_id
+      left join shares on ${callerShareOn(who)}
+      where ${where}
+    )
+    select
+      id,
+      kind,
+      artifactId,
+      title,
+      threadId,
+      commentId,
+      actor,
+      excerpt,
+      agentName,
+      createdAt,
+      readAt,
+      doneAt
+    from grouped
+    where rn = 1
+      ${readCond}
+      ${cursorCond}
+    order by createdAt desc, id desc
+    limit ${opts.limit}
+  `);
+}
+
 /**
  * ACL-scoped update rows for `who` (up to MAX_SEARCH_UPDATES, newest first),
- * strictly enforcing `readableSql`, `listFilterSql`, live artifacts, shown
- * inbox kinds, and optional sealed-memory exclusion for non-interactive callers.
+ * grouped to one row per thread, strictly enforcing `readableSql`,
+ * `listFilterSql`, live artifacts, shown inbox kinds, and optional
+ * sealed-memory exclusion for non-interactive callers.
  */
 export async function readInboxUpdateRows(
   env: Env,
@@ -82,53 +194,97 @@ export async function readInboxUpdateRows(
   opts?: ReadOpts & { done?: boolean; read?: boolean; limit?: number },
 ): Promise<InboxSearchUpdateRow[]> {
   requestCallerOf(who);
-  const rows = await pageDb(env)
-    .select({
-      id: inboxItems.id,
-      kind: inboxItems.kind,
-      artifactId: inboxItems.artifactId,
-      title: artifacts.title,
-      threadId: inboxItems.threadId,
-      commentId: inboxItems.commentId,
-      actor: inboxItems.actor,
-      excerpt: inboxItems.excerpt,
-      agentName: inboxItems.agentName,
-      createdAt: inboxItems.createdAt,
-      readAt: inboxItems.readAt,
-      doneAt: inboxItems.doneAt,
-    })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        readableSql(who),
-        or(
-          eq(inboxItems.kind, "share"),
-          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
-        ),
-        listFilterSql(who, "all"),
-        opts?.excludeMemory ? notSealedPageSql() : undefined,
-        eq(inboxItems.userId, who.user.id),
-        or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
-        sql.raw(VISIBLE_INBOX_THREAD_SQL),
-        // Partition before the cap so newer read or archived rows can't
-        // crowd an older unread update out of the Unread filter (#4550).
-        opts?.done ? isNotNull(inboxItems.doneAt) : isNull(inboxItems.doneAt),
-        opts?.read === undefined
-          ? undefined
-          : opts.read
-            ? isNotNull(inboxItems.readAt)
-            : isNull(inboxItems.readAt),
-        isNull(artifacts.deletedAt),
-        inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
-      ),
-    )
-    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
+  return queryGroupedInboxUpdates(env, who, {
+    ...opts,
     // Callers pass the cap plus one to detect truncation; never unbounded.
-    .limit(Math.max(1, Math.min(opts?.limit ?? MAX_SEARCH_UPDATES, 5001)));
-  return rows as InboxSearchUpdateRow[];
+    limit: Math.max(1, Math.min(opts?.limit ?? MAX_SEARCH_UPDATES, 5001)),
+  });
+}
+
+/**
+ * Count of distinct unread update threads (plus unread non-thread items like
+ * shares) visible to `who`. Matches the unread rows returned by Updates.
+ */
+export async function readInboxUnreadUpdateCount(
+  env: Env,
+  who: UserCaller,
+  opts?: ReadOpts,
+): Promise<number> {
+  requestCallerOf(who);
+  const where = and(inboxUpdateWhere(who, opts), isNull(inboxItems.readAt));
+  const [row] = await pageDb(env).all<{ n: number }>(sql`
+    select count(*) as n from (
+      select 1
+      from inbox_items
+      inner join artifacts on artifacts.id = inbox_items.artifact_id
+      left join spaces on spaces.id = artifacts.space_id
+      left join shares on ${callerShareOn(who)}
+      where ${where}
+      group by ${THREAD_GROUP_PARTITION_SQL}
+    )
+  `);
+  return row?.n ?? 0;
+}
+
+/**
+ * Count of distinct unread update threads (plus non-thread items) that arrived
+ * in `[from, to)` and the distinct pages they are on ("While you were away").
+ */
+export async function readInboxAwayCount(
+  env: Env,
+  who: UserCaller,
+  from: number,
+  to: number,
+  opts?: ReadOpts,
+): Promise<{ count: number; pages: number }> {
+  requestCallerOf(who);
+  const where = and(
+    inboxUpdateWhere(who, opts),
+    isNull(inboxItems.readAt),
+    gte(inboxItems.createdAt, from),
+    lt(inboxItems.createdAt, to),
+  );
+  const [row] = await pageDb(env).all<{ n: number; p: number }>(sql`
+    select
+      count(*) as n,
+      count(distinct artifactId) as p
+    from (
+      select inbox_items.artifact_id as artifactId
+      from inbox_items
+      inner join artifacts on artifacts.id = inbox_items.artifact_id
+      left join spaces on spaces.id = artifacts.space_id
+      left join shares on ${callerShareOn(who)}
+      where ${where}
+      group by ${THREAD_GROUP_PARTITION_SQL}
+    )
+  `);
+  return { count: row?.n ?? 0, pages: row?.p ?? 0 };
+}
+
+/**
+ * One page of all active ACL-scoped update rows for `who`, collapsed to one
+ * row per thread (newest first, 30 per page with stable keyset cursor).
+ */
+export async function readInboxUpdatesPage(
+  env: Env,
+  who: UserCaller,
+  cursor: string | undefined,
+  opts?: ReadOpts,
+): Promise<{ rows: InboxSearchUpdateRow[]; next: string | null }> {
+  requestCallerOf(who);
+  const at = cursor ? decodeInboxCursor(cursor) : null;
+  const rows = await queryGroupedInboxUpdates(env, who, {
+    ...opts,
+    cursor: at,
+    limit: UPDATES_PAGE + 1,
+  });
+  const more = rows.length > UPDATES_PAGE;
+  const page = rows.slice(0, UPDATES_PAGE);
+  const last = page[page.length - 1];
+  return {
+    rows: page,
+    next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
+  };
 }
 
 /**
@@ -538,7 +694,10 @@ export type InboxBulkTarget =
       itemKind: "mention" | "reply" | "comment" | "share" | "decision";
       inboxLevel: "needs_you" | "update";
       artifactId: string;
+      threadId: string | null;
+      createdAt: number;
       readAt: number | null;
+      doneAt: number | null;
       actorJson: string;
     }
   | {
@@ -600,7 +759,10 @@ export async function readInboxBulkTargetsByIds(
             kind: inboxItems.kind,
             level: inboxItems.level,
             artifactId: inboxItems.artifactId,
+            threadId: inboxItems.threadId,
+            createdAt: inboxItems.createdAt,
             readAt: inboxItems.readAt,
+            doneAt: inboxItems.doneAt,
             actor: inboxItems.actor,
           })
           .from(inboxItems)
@@ -688,7 +850,10 @@ export async function readInboxBulkTargetsByIds(
         | "decision",
       inboxLevel: r.level as "needs_you" | "update",
       artifactId: r.artifactId,
+      threadId: r.threadId,
+      createdAt: r.createdAt,
       readAt: r.readAt,
+      doneAt: r.doneAt,
       actorJson: r.actor,
     });
   }
@@ -771,29 +936,69 @@ export async function readInboxBulkTargetsByArtifact(
     opts.action === "done" ||
     opts.action === "unread"
   ) {
-    const rows = await db
-      .select({
-        id: inboxItems.id,
-        kind: inboxItems.kind,
-        level: inboxItems.level,
-        artifactId: inboxItems.artifactId,
-        readAt: inboxItems.readAt,
-        actor: inboxItems.actor,
-      })
-      .from(inboxItems)
-      .where(
-        and(
-          eq(inboxItems.userId, who.user.id),
-          eq(inboxItems.artifactId, artifactId),
-          eligibleUpdate(opts.action),
-          sql.raw(VISIBLE_INBOX_THREAD_SQL),
-          canReadComments
-            ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
-            : eq(inboxItems.kind, "share"),
-        ),
+    const baseWhere = and(
+      eq(inboxItems.userId, who.user.id),
+      eq(inboxItems.artifactId, artifactId),
+      or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+      opts.action === "unread"
+        ? isNotNull(inboxItems.doneAt)
+        : isNull(inboxItems.doneAt),
+      sql.raw(VISIBLE_INBOX_THREAD_SQL),
+      canReadComments
+        ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
+        : eq(inboxItems.kind, "share"),
+    );
+    const readFilter = opts.action === "read" ? sql`and readAt is null` : sql``;
+    const rows = await db.all<{
+      id: string;
+      kind: string;
+      level: string;
+      artifactId: string;
+      threadId: string | null;
+      createdAt: number;
+      readAt: number | null;
+      doneAt: number | null;
+      actor: string;
+    }>(sql`
+      with grouped as (
+        select
+          inbox_items.id as id,
+          inbox_items.kind as kind,
+          inbox_items.level as level,
+          inbox_items.artifact_id as artifactId,
+          inbox_items.thread_id as threadId,
+          inbox_items.created_at as createdAt,
+          case
+            when count(*) over (partition by ${THREAD_GROUP_PARTITION_SQL})
+               > count(inbox_items.read_at) over (partition by ${THREAD_GROUP_PARTITION_SQL})
+            then null
+            else max(inbox_items.read_at) over (partition by ${THREAD_GROUP_PARTITION_SQL})
+          end as readAt,
+          inbox_items.done_at as doneAt,
+          inbox_items.actor as actor,
+          row_number() over (
+            partition by ${THREAD_GROUP_PARTITION_SQL}
+            order by inbox_items.created_at desc, inbox_items.id desc
+          ) as rn
+        from inbox_items
+        where ${baseWhere}
       )
-      .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
-      .limit(limit);
+      select
+        id,
+        kind,
+        level,
+        artifactId,
+        threadId,
+        createdAt,
+        readAt,
+        doneAt,
+        actor
+      from grouped
+      where rn = 1
+        ${readFilter}
+      order by createdAt desc, id desc
+      limit ${limit}
+    `);
     return {
       readable: true,
       items: rows.map((r) => ({
@@ -807,7 +1012,10 @@ export async function readInboxBulkTargetsByArtifact(
           | "decision",
         inboxLevel: r.level as "needs_you" | "update",
         artifactId: r.artifactId,
+        threadId: r.threadId,
+        createdAt: r.createdAt,
         readAt: r.readAt,
+        doneAt: r.doneAt,
         actorJson: r.actor,
       })),
     };
@@ -877,7 +1085,10 @@ export async function readInboxBulkTargetsByArtifact(
         kind: inboxItems.kind,
         level: inboxItems.level,
         artifactId: inboxItems.artifactId,
+        threadId: inboxItems.threadId,
+        createdAt: inboxItems.createdAt,
         readAt: inboxItems.readAt,
+        doneAt: inboxItems.doneAt,
         actor: inboxItems.actor,
       })
       .from(inboxItems)
@@ -942,7 +1153,10 @@ export async function readInboxBulkTargetsByArtifact(
         | "decision",
       inboxLevel: r.level as "needs_you" | "update",
       artifactId: r.artifactId,
+      threadId: r.threadId,
+      createdAt: r.createdAt,
       readAt: r.readAt,
+      doneAt: r.doneAt,
       actorJson: r.actor,
     });
   }
@@ -963,9 +1177,11 @@ function eligibleUpdate(action: UpdateAction) {
   );
 }
 
-/** Only caller-owned, ACL-resolved updates. Test state at write time too:
- * a concurrent open must not overwrite the original read time or reopen Done.
- * RETURNING identifies the exact subset to keep after an optimistic edit. */
+/** Only caller-owned, ACL-resolved updates. Thread-scoped targets update all
+ * eligible sibling rows in `(user_id, artifact_id, thread_id)` up through the
+ * target's `(created_at, id)` watermark so older messages never linger while a
+ * newer reply arriving concurrently is never swallowed. Returns the subset of
+ * requested target IDs that caused a state change. */
 export async function setInboxUpdateState(
   env: Env,
   who: UserCaller,
@@ -974,44 +1190,170 @@ export async function setInboxUpdateState(
   now: number,
 ): Promise<string[]> {
   requestCallerOf(who);
-  const ids = targets.filter((t) => t.kind === "inbox_item").map((t) => t.id);
-  if (!ids.length) return [];
+  const itemTargets = targets.filter(
+    (t): t is Extract<InboxBulkTarget, { kind: "inbox_item" }> =>
+      t.kind === "inbox_item",
+  );
+  if (!itemTargets.length) return [];
   const db = pageDb(env);
   const userId = who.user.id;
-  const change = db
-    .update(inboxItems)
-    .set(
-      action === "done"
-        ? { doneAt: now, readAt: sql`coalesce(${inboxItems.readAt}, ${now})` }
-        : action === "unread"
-          ? { doneAt: null, readAt: null }
-          : { readAt: now },
-    )
-    .where(
-      and(
-        eq(inboxItems.userId, userId),
-        inArray(inboxItems.id, ids),
-        eligibleUpdate(action),
-      ),
-    )
-    .returning({ id: inboxItems.id });
-  if (action !== "done") return (await change).map((row) => row.id);
+  const updatedIds: string[] = [];
 
-  // Clear legacy mention snoozes even on an already-read row. Commit both
-  // writes together so a failed cleanup cannot leave a half-archived batch.
-  const keys = ids.flatMap((id) => [id, `mention:${id}`]);
-  const [changed] = await db.batch([
-    change,
-    db
-      .delete(inboxLater)
+  const standaloneIds: string[] = [];
+  const threadGroups = new Map<
+    string,
+    {
+      artifactId: string;
+      threadId: string;
+      createdAt: number;
+      id: string;
+      targets: Extract<InboxBulkTarget, { kind: "inbox_item" }>[];
+    }
+  >();
+
+  for (const t of itemTargets) {
+    if (t.threadId === null) {
+      standaloneIds.push(t.id);
+      continue;
+    }
+    // Check target-level state guard so an already-active row never resurrects
+    // an older resolved sibling on "unread" or re-archives on "done".
+    if (action === "unread" && t.doneAt === null) continue;
+    if (action !== "unread" && t.doneAt !== null) continue;
+    const key = `${t.artifactId}\0${t.threadId}`;
+    const cur = threadGroups.get(key);
+    if (!cur) {
+      threadGroups.set(key, {
+        artifactId: t.artifactId,
+        threadId: t.threadId,
+        createdAt: t.createdAt,
+        id: t.id,
+        targets: [t],
+      });
+    } else {
+      cur.targets.push(t);
+      if (
+        t.createdAt > cur.createdAt ||
+        (t.createdAt === cur.createdAt && t.id > cur.id)
+      ) {
+        cur.createdAt = t.createdAt;
+        cur.id = t.id;
+      }
+    }
+  }
+
+  if (standaloneIds.length > 0) {
+    const change = db
+      .update(inboxItems)
+      .set(
+        action === "done"
+          ? { doneAt: now, readAt: sql`coalesce(${inboxItems.readAt}, ${now})` }
+          : action === "unread"
+            ? { doneAt: null, readAt: null }
+            : { readAt: now },
+      )
       .where(
         and(
-          eq(inboxLater.userId, userId),
-          sql`${inboxLater.itemId} in (select value from json_each(${JSON.stringify(keys)}))`,
+          eq(inboxItems.userId, userId),
+          inArray(inboxItems.id, standaloneIds),
+          eligibleUpdate(action),
         ),
+      )
+      .returning({ id: inboxItems.id });
+    if (action !== "done") {
+      for (const row of await change) updatedIds.push(row.id);
+    } else {
+      // Clear legacy mention snoozes even on an already-read row. Commit both
+      // writes together so a failed cleanup cannot leave a half-archived batch.
+      const keys = standaloneIds.flatMap((id) => [id, `mention:${id}`]);
+      const [changed] = await db.batch([
+        change,
+        db
+          .delete(inboxLater)
+          .where(
+            and(
+              eq(inboxLater.userId, userId),
+              sql`${inboxLater.itemId} in (select value from json_each(${JSON.stringify(keys)}))`,
+            ),
+          ),
+      ]);
+      for (const row of changed) updatedIds.push(row.id);
+    }
+  }
+
+  for (const group of threadGroups.values()) {
+    const watermark = or(
+      lt(inboxItems.createdAt, group.createdAt),
+      and(
+        eq(inboxItems.createdAt, group.createdAt),
+        lte(inboxItems.id, group.id),
       ),
-  ]);
-  return changed.map((row) => row.id);
+    );
+    const selfStateGuard =
+      action === "unread"
+        ? sql`exists (select 1 from inbox_items s where s.id = ${group.id} and s.user_id = ${userId} and s.done_at is not null)`
+        : sql`exists (select 1 from inbox_items s where s.id = ${group.id} and s.user_id = ${userId} and s.done_at is null)`;
+    const matching = and(
+      eq(inboxItems.userId, userId),
+      eq(inboxItems.artifactId, group.artifactId),
+      eq(inboxItems.threadId, group.threadId),
+      eligibleUpdate(action),
+      watermark,
+      selfStateGuard,
+    );
+
+    let changedRows: { id: string }[];
+    if (action === "done") {
+      const [, updated] = await db.batch([
+        db.delete(inboxLater).where(
+          and(
+            eq(inboxLater.userId, userId),
+            sql`${inboxLater.itemId} in (
+              select ${inboxItems.id} from ${inboxItems} where ${matching}
+              union all
+              select 'mention:' || ${inboxItems.id} from ${inboxItems} where ${matching}
+            )`,
+          ),
+        ),
+        db
+          .update(inboxItems)
+          .set({
+            doneAt: now,
+            readAt: sql`coalesce(${inboxItems.readAt}, ${now})`,
+          })
+          .where(matching)
+          .returning({ id: inboxItems.id }),
+      ]);
+      changedRows = updated;
+    } else {
+      changedRows = await db
+        .update(inboxItems)
+        .set(
+          action === "unread"
+            ? { doneAt: null, readAt: null }
+            : { readAt: now },
+        )
+        .where(matching)
+        .returning({ id: inboxItems.id });
+    }
+
+    if (changedRows.length === 0) continue;
+    const changedSet = new Set(changedRows.map((r) => r.id));
+    let anyTargetAdded = false;
+    for (const t of group.targets) {
+      if (changedSet.has(t.id)) {
+        updatedIds.push(t.id);
+        anyTargetAdded = true;
+      }
+    }
+    // Legacy mixed-state thread on "read": the representative row was already
+    // read, but one or more older unread siblings in the thread were cleared.
+    if (!anyTargetAdded && action === "read") {
+      updatedIds.push(group.id);
+    }
+  }
+
+  return updatedIds;
 }
 
 /** One atomic D1 batch (at most INBOX_BULK_MAX_ITEMS), one wake-up alarm. */
@@ -1079,11 +1421,10 @@ export async function clearInboxLaterKeys(
   return r.meta.changes ?? 0;
 }
 
-const UNREAD_UPDATES_PAGE = 30;
-
 /**
- * One page of unread ACL-scoped update rows for `who` (newest first, capped at
- * 30 per page with opaque cursor), used by the bell popover (`?unread=1`).
+ * One page of unread ACL-scoped update rows for `who`, collapsed to one row
+ * per thread (newest first, capped at 30 per page with opaque cursor), used by
+ * the bell popover (`?unread=1`).
  */
 export async function readInboxUnreadUpdatesPage(
   env: Env,
@@ -1093,58 +1434,124 @@ export async function readInboxUnreadUpdatesPage(
 ): Promise<{ rows: InboxSearchUpdateRow[]; next: string | null }> {
   requestCallerOf(who);
   const at = cursor ? decodeInboxCursor(cursor) : null;
-  const rows = (await pageDb(env)
-    .select({
-      id: inboxItems.id,
-      kind: inboxItems.kind,
-      artifactId: inboxItems.artifactId,
-      title: artifacts.title,
-      threadId: inboxItems.threadId,
-      commentId: inboxItems.commentId,
-      actor: inboxItems.actor,
-      excerpt: inboxItems.excerpt,
-      agentName: inboxItems.agentName,
-      createdAt: inboxItems.createdAt,
-      readAt: inboxItems.readAt,
-      doneAt: inboxItems.doneAt,
-    })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        readableSql(who),
-        or(
-          eq(inboxItems.kind, "share"),
-          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
-        ),
-        listFilterSql(who, "all"),
-        opts?.excludeMemory ? notSealedPageSql() : undefined,
-        eq(inboxItems.userId, who.user.id),
-        or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
-        sql.raw(VISIBLE_INBOX_THREAD_SQL),
-        isNull(inboxItems.doneAt),
-        isNull(inboxItems.readAt),
-        isNull(artifacts.deletedAt),
-        inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
-        at
-          ? or(
-              lt(inboxItems.createdAt, at.at),
-              and(eq(inboxItems.createdAt, at.at), lt(inboxItems.id, at.id)),
-            )
-          : undefined,
-      ),
-    )
-    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
-    .limit(UNREAD_UPDATES_PAGE + 1)) as InboxSearchUpdateRow[];
-  const more = rows.length > UNREAD_UPDATES_PAGE;
-  const page = rows.slice(0, UNREAD_UPDATES_PAGE);
+  const rows = await queryGroupedInboxUpdates(env, who, {
+    ...opts,
+    read: false,
+    cursor: at,
+    limit: UPDATES_PAGE + 1,
+  });
+  const more = rows.length > UPDATES_PAGE;
+  const page = rows.slice(0, UPDATES_PAGE);
   const last = page[page.length - 1];
   return {
     rows: page,
     next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
   };
+}
+
+/**
+ * Marks `userId`'s active inbox items read by ID. For thread-scoped items
+ * (`thread_id IS NOT NULL`), also marks all older unread sibling rows in the
+ * same `(user_id, artifact_id, thread_id)` up through the target's
+ * `(created_at, id)` watermark so older messages never remain unread while a
+ * newer reply arriving concurrently is never swallowed.
+ */
+export async function markInboxItemsRead(
+  env: Env,
+  userId: string,
+  ids: readonly string[],
+  now = Date.now(),
+): Promise<number> {
+  const uniq = [...new Set(ids)].filter(Boolean);
+  if (uniq.length === 0) return 0;
+  const db = pageDb(env);
+  let changed = 0;
+
+  const standaloneIds: string[] = [];
+  const threadWatermarks = new Map<
+    string,
+    { artifactId: string; threadId: string; createdAt: number; id: string }
+  >();
+
+  for (let i = 0; i < uniq.length; i += 80) {
+    const part = uniq.slice(i, i + 80);
+    const rows = await db
+      .select({
+        id: inboxItems.id,
+        artifactId: inboxItems.artifactId,
+        threadId: inboxItems.threadId,
+        createdAt: inboxItems.createdAt,
+      })
+      .from(inboxItems)
+      .where(
+        and(
+          eq(inboxItems.userId, userId),
+          isNull(inboxItems.doneAt),
+          inArray(inboxItems.id, part),
+        ),
+      );
+    for (const r of rows) {
+      if (r.threadId === null) {
+        standaloneIds.push(r.id);
+      } else {
+        const key = `${r.artifactId}\0${r.threadId}`;
+        const prev = threadWatermarks.get(key);
+        if (
+          !prev ||
+          r.createdAt > prev.createdAt ||
+          (r.createdAt === prev.createdAt && r.id > prev.id)
+        ) {
+          threadWatermarks.set(key, {
+            artifactId: r.artifactId,
+            threadId: r.threadId,
+            createdAt: r.createdAt,
+            id: r.id,
+          });
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < standaloneIds.length; i += 80) {
+    const part = standaloneIds.slice(i, i + 80);
+    const r = await db
+      .update(inboxItems)
+      .set({ readAt: now })
+      .where(
+        and(
+          eq(inboxItems.userId, userId),
+          isNull(inboxItems.doneAt),
+          isNull(inboxItems.readAt),
+          inArray(inboxItems.id, part),
+        ),
+      );
+    changed += r.meta.changes ?? 0;
+  }
+
+  const threads = [...threadWatermarks.values()];
+  for (let i = 0; i < threads.length; i += 10) {
+    const batch = threads.slice(i, i + 10);
+    const results = await env.DB.batch(
+      batch.map((t) =>
+        env.DB.prepare(
+          `update inbox_items
+           set read_at = ?1
+           where user_id = ?2
+             and artifact_id = ?3
+             and thread_id = ?4
+             and (level = 'update' or kind = 'mention')
+             and done_at is null
+             and read_at is null
+             and (created_at < ?5 or (created_at = ?5 and id <= ?6))`,
+        ).bind(now, userId, t.artifactId, t.threadId, t.createdAt, t.id),
+      ),
+    );
+    for (const r of results) {
+      changed += r.meta.changes ?? 0;
+    }
+  }
+
+  return changed;
 }
 
 /**
@@ -1272,7 +1679,7 @@ export async function markArtifactInboxUpdatesRead(
     isNull(inboxItems.readAt),
     threads === null
       ? eq(inboxItems.kind, "share")
-      : inArray(inboxItems.kind, ["mention", "comment", "reply"]),
+      : inArray(inboxItems.kind, ["mention", "comment", "reply", "decision"]),
     readableGuard,
     seenThroughMs !== null
       ? lte(inboxItems.createdAt, seenThroughMs)

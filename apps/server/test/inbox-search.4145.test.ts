@@ -2988,9 +2988,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       },
     } as unknown as Env;
 
-    // Requesting 3 distinct comments in the same thread MUST issue EXACTLY 1
-    // commentsGet DO read (NOT 3!) and 0 commentsList calls, while projecting
-    // and masking all 3 replies accurately.
+    // Multiple updates in the same thread collapse to the latest row and issue
+    // EXACTLY 1 commentsGet DO read (0 commentsList calls), masking agent names.
     const res = await searchApi(
       kira.cookie,
       { scope: "updates", q: "checkpoint", limit: "10" },
@@ -2998,15 +2997,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     );
     expect(res.status).toBe(200);
     const body = InboxSearchResponseSchema.parse(await res.json());
-    expect(body.items).toHaveLength(3);
+    expect(body.items).toHaveLength(1);
     expect(commentsGetCalls).toBe(1);
     expect(commentsListCalls).toBe(0);
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain("Scout");
     expect(serialized).not.toContain("Live");
     expect(serialized).not.toContain("Kira self note");
-    expect(serialized).toContain("Batchable update #1");
-    expect(serialized).toContain("Batchable update #2");
     expect(serialized).toContain("Batchable update #3");
   });
 
@@ -4300,8 +4297,12 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(mentionItem?.excerpt).not.toContain("Scout");
     expect(mentionItem?.excerpt).not.toContain("Live");
 
-    const replyItem = body.items.find((i) => i.kind === "reply");
-    expect(replyItem?.excerpt).toContain("Sibling reply retained in cache");
+    // Updates collapse the older reply and newer mention in the same thread
+    // into one row (the newest mention), while Phase 1 hydrates the decision
+    // and Phase 2 reuses the same single commentsGet DO read.
+    const updateItems = body.items.filter((i) => i.scope === "updates");
+    expect(updateItems).toHaveLength(1);
+    expect(updateItems[0]?.id).toBe(mentionItem?.id);
 
     expect(body.items.some((i) => i.decision?.commentId === askCommentId)).toBe(
       true,

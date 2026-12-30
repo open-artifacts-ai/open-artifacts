@@ -30,6 +30,22 @@ type Batch = {
   reconciled?: boolean;
 };
 
+/** Thread key for thread-scoped updates so siblings across caches collapse to 1 badge unit. */
+function updateThreadKey(item: Target): string | null {
+  if (item.level !== "update" || !item.artifact?.id) return null;
+  if (!["mention", "reply", "comment", "decision"].includes(item.kind))
+    return null;
+  try {
+    const thread = new URL(
+      item.href,
+      typeof location !== "undefined" ? location.origin : "https://oa.local",
+    ).searchParams.get("thread");
+    return thread ? `${item.artifact.id}\0${thread}` : null;
+  } catch {
+    return null;
+  }
+}
+
 // A preset badge has only one row, even when ten selected rows match it.
 function matchesPreset(page: Search, item: Target) {
   if (page.scope === "needs_you" && item.level !== "needs_you") return false;
@@ -100,12 +116,20 @@ function counts<T extends List["counts"] & { openDecisions?: number }>(
   let needs = 0,
     unread = 0,
     decisions = 0;
+  const seenUpdateGroups = new Set<string>();
   for (const [id, item] of b.targets) {
     if (!b.ids.has(id)) continue;
     if (item.level === "update") {
       if (item.kind === "away") continue;
-      if (b.action === "unread") unread++;
-      else if (item.readAt === null && !item.doneAt) unread--;
+      const groupKey = updateThreadKey(item) ?? id;
+      if (seenUpdateGroups.has(groupKey)) continue;
+      if (b.action === "unread") {
+        seenUpdateGroups.add(groupKey);
+        unread++;
+      } else if (item.readAt === null && !item.doneAt) {
+        seenUpdateGroups.add(groupKey);
+        unread--;
+      }
     } else {
       const delta =
         b.action === "unsnooze" || b.action === "unread"
@@ -137,12 +161,21 @@ function searchResults(data: Results, b: Batch): Results {
     const archived = is.includes("done");
     const removed = new Set<string>();
     const added: InboxSearchItem[] = [];
+    const seenUpdateThreads = new Set<string>();
     let live = 0,
       away = 0;
-    for (const [id, item] of b.targets) {
+    // Process rows already loaded in this cache first so cross-cache siblings
+    // from the same thread never double-decrement a preset's total.
+    const orderedTargets = [...b.targets.entries()].sort(
+      ([idA], [idB]) => Number(loaded.has(idB)) - Number(loaded.has(idA)),
+    );
+    for (const [id, item] of orderedTargets) {
       if (!b.ids.has(id)) continue;
       const present = loaded.has(id);
+      const threadKey = updateThreadKey(item);
+      if (!present && threadKey && seenUpdateThreads.has(threadKey)) continue;
       if (!present && !matchesPreset(page, item)) continue;
+      if (threadKey) seenUpdateThreads.add(threadKey);
       let delta = 0;
       if (b.action === "snooze" || b.action === "unsnooze") {
         const toLater = b.action === "snooze";
@@ -336,10 +369,52 @@ export function beginTriage(
     body.action === "withdraw";
   const wanted = new Set(body.itemIds ?? body.localIds);
   const targets = new Map<string, Target>();
+  const primaryIds = new Set<string>();
+  const siblingToPrimary = new Map<string, string>();
+  const threadWatermarks = new Map<string, { atMs: number; id: string }>();
+  const isThreadUpdateAction =
+    body.action === "read" ||
+    body.action === "done" ||
+    body.action === "unread";
   function collect(items: Target[]) {
-    for (const i of items)
-      if ((matches ? matches(i) : wanted.has(i.id)) && eligible(i, body.action))
+    for (const i of items) {
+      if (
+        (matches ? matches(i) : wanted.has(i.id)) &&
+        eligible(i, body.action)
+      ) {
         targets.set(i.id, i);
+        primaryIds.add(i.id);
+        if (!matches && isThreadUpdateAction) {
+          const tk = updateThreadKey(i);
+          if (tk) {
+            const atMs = Date.parse(i.createdAt);
+            const prev = threadWatermarks.get(tk);
+            if (
+              !prev ||
+              atMs > prev.atMs ||
+              (atMs === prev.atMs && i.id > prev.id)
+            ) {
+              threadWatermarks.set(tk, { atMs, id: i.id });
+            }
+          }
+        }
+      }
+    }
+  }
+  function collectThreadSiblings(items: Target[]) {
+    if (!threadWatermarks.size) return;
+    for (const i of items) {
+      if (targets.has(i.id) || !eligible(i, body.action)) continue;
+      const tk = updateThreadKey(i);
+      if (!tk) continue;
+      const wm = threadWatermarks.get(tk);
+      if (!wm) continue;
+      const atMs = Date.parse(i.createdAt);
+      if (atMs < wm.atMs || (atMs === wm.atMs && i.id <= wm.id)) {
+        targets.set(i.id, i);
+        siblingToPrimary.set(i.id, wm.id);
+      }
+    }
   }
   const b: Batch = {
     action: body.action,
@@ -386,9 +461,22 @@ export function beginTriage(
       for (const page of "pages" in data ? data.pages : [data])
         collect(page.items);
   }
+  if (threadWatermarks.size) {
+    for (const [, data] of legacyLists) {
+      for (const page of data?.pages ?? []) collectThreadSiblings(page.updates);
+    }
+    for (const [, data] of searches) {
+      if (data)
+        for (const page of "pages" in data ? data.pages : [data])
+          collectThreadSiblings(page.items);
+    }
+  }
   if (body.action === "unsnooze" && body.undoItems) {
     for (const item of body.undoItems)
-      if (wanted.has(item.id)) targets.set(item.id, { ...item, snoozed: true });
+      if (wanted.has(item.id)) {
+        targets.set(item.id, { ...item, snoozed: true });
+        primaryIds.add(item.id);
+      }
   }
   b.ids = new Set(targets.keys());
   // Page opens often have no matching cache entries. Leave pending refreshes alone.
@@ -440,11 +528,21 @@ export function beginTriage(
   return {
     reconcile(result?: InboxBulkResponse) {
       if (!b.ids.size) return;
-      if (!result?.updated || result.updatedIds)
-        b.ids = new Set(result?.updatedIds?.filter((id) => targets.has(id)));
+      let confirmedPrimaries = primaryIds.size;
+      if (!result?.updated || result.updatedIds) {
+        const keptPrimaries = new Set(
+          result?.updatedIds?.filter((id) => primaryIds.has(id)),
+        );
+        confirmedPrimaries = keptPrimaries.size;
+        const nextIds = new Set(keptPrimaries);
+        for (const [sibId, primId] of siblingToPrimary) {
+          if (keptPrimaries.has(primId)) nextIds.add(sibId);
+        }
+        b.ids = nextIds;
+      }
       if (result?.updatedAt) b.at = result.updatedAt;
       b.reconciled =
-        (!result || result.updated === b.ids.size) &&
+        (!result || result.updated === confirmedPrimaries) &&
         [...targets.values()].every(
           (item) => item.level === "update" && item.kind !== "away",
         );
