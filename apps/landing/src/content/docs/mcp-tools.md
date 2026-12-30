@@ -12,7 +12,7 @@ Jump to [Docs](#docs), [Slides](#publishing-slides), [large files](#large-files)
 
 ## Publishing
 
-`publish_artifact` creates an artifact or publishes a new version when you pass `id`. Send one of `content`, `files` or `edits`. To change only settings, pass `id` with the settings to change and omit all three. This updates the artifact in place and ignores `message`.
+`publish_artifact` creates an artifact or publishes a new version when you pass `id`. Send one of `content`, `uploadId`, `fileEntries`, `files` or `edits`. To change only settings, pass `id` with the settings to change and omit all five. This updates the artifact in place and ignores `message`.
 
 | Field | Notes |
 |---|---|
@@ -22,11 +22,14 @@ Jump to [Docs](#docs), [Slides](#publishing-slides), [large files](#large-files)
 | `description` | Optional. Up to 2,000 characters. |
 | `format` | Choose `html`, `markdown`, `doc`, `code`, `pdf`, `image` or `slides`. Always specify it for [Docs](#docs) and [Slides](#publishing-slides). See [file formats](#file-formats) for how the server handles other files. |
 | `content` | A single file as a string. Needs `format` or `entry`. |
-| `files` | Map each path to text, `{ "base64": "…" }` for binary data or `{ "uploadId": "…" }` from `create_upload`. |
-| `entry` | The file to open first. With `files`, it defaults to `index.html`, then `README.md`, then the first file. |
+| `files` | Legacy map form of `fileEntries`: map each path to text, `{ "base64": "…" }` for binary data or `{ "uploadId": "…" }` from `create_upload`. |
+| `fileEntries` | Preferred multi-file list: array of `{ "path", "content" \| "base64" \| "uploadId" }` items (exactly one payload field per item). Works across all strict JSON Schema MCP hosts. |
+| `uploadId` | Single-file shortcut for an upload from `create_upload`. Resolves the file path from `entry` when provided, or from the upload's stored `path`. |
+| `entry` | The file to open first. With `fileEntries` or `files`, it defaults to `index.html`, then `README.md`, then the first file. |
 | `language` | Optional, for `code`. Taken from the entry file's extension when it's left out. |
 | `message` | Optional change note for this version. Up to 500 characters. |
-| `presenterNotes` | For Slides only. Map slide IDs in this version to editor-only notes that stay outside downloads and search. |
+| `presenterNotes` | For Slides only (legacy map form of `presenterNotesEntries`). Map slide IDs in this version to editor-only notes that stay outside downloads and search. |
+| `presenterNotesEntries` | Preferred Slides speaker notes list: array of `{ "slideId", "notes" }` items stored outside downloads and search (editors only). |
 | `expectedVersion` | With `id`, require this version to be current. On version_conflict, read again and reapply your change. Omit for settings-only updates. |
 | `edits` | With `id`, send 1 to 64 `{ "old": "...", "new": "..." }` changes to an HTML, Markdown or code entry. Omit `entry`, `format` and `language`. |
 | `spaceId` | Optional on creation. For a shared folder at the top level, use the ID from `list_spaces` if available. Defaults to My Artifacts when no folder is specified. |
@@ -123,12 +126,14 @@ Use exactly these fields. Slide IDs must be unique, start with a letter or digit
   "title": "Project update",
   "format": "slides",
   "entry": "index.html",
-  "presenterNotes": { "overview": "Pause for questions." },
-  "files": {
-    "index.html": { "uploadId": "<html uploadId>" },
-    "assets/chart.png": { "uploadId": "<chart uploadId>" },
-    "slides.json": { "uploadId": "<manifest uploadId>" }
-  }
+  "presenterNotesEntries": [
+    { "slideId": "overview", "notes": "Pause for questions." }
+  ],
+  "fileEntries": [
+    { "path": "index.html", "uploadId": "<html uploadId>" },
+    { "path": "assets/chart.png", "uploadId": "<chart uploadId>" },
+    { "path": "slides.json", "uploadId": "<manifest uploadId>" }
+  ]
 }
 ```
 
@@ -147,13 +152,13 @@ Inline `content` and `files` are capped at {LIMIT_INLINE} in total. Send anythin
    curl -fsS -T report.pdf "$UPLOAD_URL"
    ```
 
-3. **Publish:** call `publish_artifact` with `id` set to the returned `artifactId`, and the file in `files` under the same path as `{ "uploadId": "…" }`. A new artifact also needs a `title`. Uploaded and inline files can be mixed in one publish.
+3. **Publish:** call `publish_artifact` with `id` set to the returned `artifactId` and `uploadId` (for one file; its path defaults to the upload's stored path), or `fileEntries` (for multiple files, mixing uploaded and inline items as needed). A new artifact also needs a `title`.
 
    ```json
    {
      "id": "<artifactId>",
      "title": "Q3 report",
-     "files": { "report.pdf": { "uploadId": "<uploadId>" } }
+     "uploadId": "<uploadId>"
    }
    ```
 
@@ -161,7 +166,7 @@ An upload is used once. One that's never published is deleted by the daily clean
 
 ### No shell: `append_upload_chunk`
 
-When your client cannot run `curl -T` (no shell or no network access), send the file through MCP in pieces. Reserve it with `create_upload` as above, then call `append_upload_chunk` with `uploadId`, `index` 0, 1, 2 and so on, and `data` (base64, or plain text with `encoding: "utf8"`). A chunk is at most 96 KiB once decoded. Send them in order with no repeats; a repeated or skipped `index` is refused with the index to send next. Set `final: true` on the last chunk: the server joins the parts, and you publish with `files: { "<path>": { "uploadId": "…" } }` exactly as for a PUT. Not available on every instance (it needs the `artifacts.react_runtime` feature).
+When your client cannot run `curl -T` (no shell or no network access), send the file through MCP in pieces. Reserve it with `create_upload` as above, then call `append_upload_chunk` with `uploadId`, `index` 0, 1, 2 and so on, and `data` (base64, or plain text with `encoding: "utf8"`). A chunk is at most 96 KiB once decoded. Send them in order with no repeats; a repeated or skipped `index` is refused with the index to send next. Set `final: true` on the last chunk: the server joins the parts, and you publish with `uploadId` (or `fileEntries` for multi-file bundles) exactly as for a PUT. Not available on every instance (it needs the `artifacts.react_runtime` feature).
 
 On a free plan, an MCP request larger than {LIMIT_MCP_BODY_FREE} is refused before it's read, with a message pointing to `create_upload` (paid plans allow {LIMIT_MCP_BODY_PAID}). This also affects live-page data written with `artifact_data_set` or `artifact_data_update`. JSON escaping can double a quote- or backslash-heavy document, so one close to the {LIMIT_DATA_DOC_FREE} data-document limit can push the MCP request over {LIMIT_MCP_BODY_FREE}, even though the REST API accepts the same document.
 

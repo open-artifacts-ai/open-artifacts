@@ -10,8 +10,10 @@ import {
   designHtmlBlobs,
   designHtmlInlineBytes,
   type Format,
+  type InlineFile,
   type Member,
   newId,
+  normalizePresenterNotes,
   type PublishResult,
   projectDesignComponents,
   resolveDataWriters,
@@ -91,6 +93,7 @@ import {
   refuseMemoryCaps,
   refuseMemoryShape,
 } from "../services/memory-shape.js";
+import { badFile } from "../services/publish-file.js";
 import { noteReferralStep } from "../services/referral-qualify.js";
 import {
   assignArtifactSlug,
@@ -537,12 +540,88 @@ export async function publishNative(
   // An unpaid Solo is view-only. Restore has its own authorization policy.
   if (restoredFrom === undefined) refuseViewOnly(planOfMember(user));
   // An edits publish plans from the current version, once it is known; a
-  // doc (#1100) once it is known to be a create.
+  // doc (#1100) once it is known to be a create; a top-level uploadId without
+  // entry (#6131) once the artifact id is authorized and the upload's path is read.
+  if (
+    input.presenterNotes !== undefined &&
+    input.presenterNotesEntries !== undefined
+  )
+    throw badFile(
+      "presenterNotesEntries",
+      "conflict",
+      "Provide either presenterNotes or presenterNotesEntries, not both.",
+    );
+  if (input.presenterNotesEntries !== undefined) {
+    const seenSlideIds = new Set<string>();
+    for (const item of input.presenterNotesEntries) {
+      if (seenSlideIds.has(item.slideId))
+        throw badFile(
+          "presenterNotesEntries",
+          "duplicate",
+          `Duplicate speaker note for slideId "${item.slideId}".`,
+        );
+      seenSlideIds.add(item.slideId);
+    }
+    input = {
+      ...input,
+      presenterNotes: normalizePresenterNotes(input),
+      presenterNotesEntries: undefined,
+    };
+  }
+  const db = env.DB;
   const asDoc = input.format === "doc";
+  if (!design && input.uploadId !== undefined && !asDoc) {
+    if (
+      input.content !== undefined ||
+      input.files !== undefined ||
+      input.fileEntries !== undefined ||
+      input.edits !== undefined
+    )
+      throw badFile(
+        "uploadId",
+        "conflict",
+        "Pass only one of content, files, fileEntries, uploadId, or edits.",
+      );
+    if (input.id === undefined) {
+      const row = await db
+        .prepare(
+          `select u.artifact_id, u.path, u.consumed,
+             exists(select 1 from reserved_artifacts r where r.id = u.artifact_id and r.user_id = u.user_id) as reserved,
+             exists(select 1 from artifacts a where a.id = u.artifact_id) as has_artifact
+           from uploads u where u.id = ? and u.user_id = ?`,
+        )
+        .bind(input.uploadId, user.id)
+        .first<{
+          artifact_id: string;
+          path: string;
+          consumed: number;
+          reserved: number;
+          has_artifact: number;
+        }>();
+      if (row?.consumed !== 0 || row.reserved !== 1 || row.has_artifact === 1)
+        throw badFile(input.entry ?? "uploadId", "invalid_upload");
+      const path = input.entry ?? row.path;
+      const files = Object.create(null) as Record<string, InlineFile>;
+      files[path] = { uploadId: input.uploadId };
+      input = {
+        ...input,
+        id: row.artifact_id,
+        uploadId: undefined,
+        entry: path,
+        files,
+      };
+    } else if (input.entry !== undefined) {
+      const files = Object.create(null) as Record<string, InlineFile>;
+      files[input.entry] = { uploadId: input.uploadId };
+      input = { ...input, uploadId: undefined, files };
+    }
+  }
   const action = restoredFrom === undefined ? "publish" : "restore";
   let plan: Plan | null =
-    design?.plan ?? (input.edits || asDoc ? null : planFiles(input));
-  const db = env.DB;
+    design?.plan ??
+    (input.edits || asDoc || input.uploadId !== undefined
+      ? null
+      : planFiles(input));
   const now = Date.now();
   // Wall ms per step (D1 checks, R2, the batch, the DO calls): hosted
   // publishes stall at low CPU and the step must be visible. Ids and ms only.
@@ -550,6 +629,31 @@ export async function publishNative(
   const mark = () => at.push(Date.now());
   const notFound = () => new ApiError("not_found", "Not found");
   let id: string;
+  const resolveTopLevelUploadPlan = async () => {
+    if (plan || input.uploadId === undefined || asDoc) return;
+    const row = await db
+      .prepare(
+        "select artifact_id, user_id, path, consumed from uploads where id = ?",
+      )
+      .bind(input.uploadId)
+      .first<{
+        artifact_id: string;
+        user_id: string;
+        path: string;
+        consumed: number;
+      }>();
+    if (
+      !row ||
+      row.artifact_id !== id ||
+      row.user_id !== user.id ||
+      row.consumed !== 0
+    )
+      throw badFile("uploadId", "invalid_upload");
+    const files = Object.create(null) as Record<string, InlineFile>;
+    files[row.path] = { uploadId: input.uploadId };
+    input = { ...input, uploadId: undefined, entry: row.path, files };
+    plan = planFiles(input);
+  };
   let create = true;
   let reserved = false;
   /** #4363: the reservation's attachTo (create_upload), re-checked below. */
@@ -734,6 +838,7 @@ export async function publishNative(
           "bad_request",
           "This artifact has no Design properties.",
         );
+      await resolveTopLevelUploadPlan();
       // Ambiguous entries already default to code. Only ordinary HTML and
       // Markdown share its text checks. Slides also store HTML on disk.
       if (plan?.byBytes) {
@@ -829,6 +934,7 @@ export async function publishNative(
         throw notFound();
       }
       reserved = true;
+      await resolveTopLevelUploadPlan();
     }
   }
   // #1216: the version the caller saw; an edits publish takes the one it reads.

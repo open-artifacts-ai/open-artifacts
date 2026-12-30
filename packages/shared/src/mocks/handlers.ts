@@ -109,6 +109,7 @@ import {
   DocSaveVersionBodySchema,
   defaultCopyTitle,
   type FileEntry,
+  fileEntriesToFiles,
   type InstanceUpdate,
   ListQuerySchema,
   type Member,
@@ -138,6 +139,7 @@ import {
   type VersionInfo,
 } from "../schemas.js";
 import {
+  normalizePresenterNotes,
   type PresenterNotes,
   SLIDES_LIMITS,
   SLIDES_MANIFEST_PATH,
@@ -374,8 +376,19 @@ const DEFAULT_ENTRY = {
  * Null when the publish may go ahead.
  */
 function formatRefusal(
-  input: z.infer<typeof PublishInputSchema>,
+  rawInput: z.infer<typeof PublishInputSchema>,
 ): Response | null {
+  const input: z.infer<typeof PublishInputSchema> = {
+    ...rawInput,
+    files:
+      rawInput.files ??
+      (rawInput.fileEntries
+        ? fileEntriesToFiles(rawInput.fileEntries)
+        : rawInput.uploadId !== undefined && rawInput.entry !== undefined
+          ? { [rawInput.entry]: { uploadId: rawInput.uploadId } }
+          : undefined),
+    presenterNotes: normalizePresenterNotes(rawInput),
+  };
   if (
     input.format === "slides" &&
     (input.files || input.content !== undefined)
@@ -1043,8 +1056,23 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   };
   const publishTo = (
     a: ArtifactSummary,
-    input: z.infer<typeof PublishInputSchema>,
+    rawInput: z.infer<typeof PublishInputSchema>,
   ): Response => {
+    const input: z.infer<typeof PublishInputSchema> = {
+      ...rawInput,
+      files:
+        rawInput.files ??
+        (rawInput.fileEntries
+          ? fileEntriesToFiles(rawInput.fileEntries)
+          : rawInput.uploadId !== undefined
+            ? {
+                [rawInput.entry ?? "index.html"]: {
+                  uploadId: rawInput.uploadId,
+                },
+              }
+            : undefined),
+      presenterNotes: normalizePresenterNotes(rawInput),
+    };
     const bodies = new Map<string, string>();
     let entry: string;
     if (input.content !== undefined) {

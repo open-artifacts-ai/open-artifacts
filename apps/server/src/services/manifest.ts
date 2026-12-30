@@ -239,7 +239,57 @@ function planInlineFiles(
     take(path, size);
     return { text: v, size };
   };
-  const { content, files } = input as { content?: unknown; files?: unknown };
+  const {
+    content,
+    files: rawFiles,
+    fileEntries,
+    uploadId,
+  } = input as {
+    content?: unknown;
+    files?: unknown;
+    fileEntries?: unknown;
+    uploadId?: unknown;
+  };
+  let files = rawFiles;
+  if (fileEntries !== undefined) {
+    if (content !== undefined || files !== undefined || uploadId !== undefined)
+      throw bad(
+        "fileEntries",
+        "content_and_files",
+        "Pass only one of content, files, fileEntries, or uploadId.",
+      );
+    if (!Array.isArray(fileEntries))
+      throw bad("fileEntries", "invalid", "fileEntries must be an array.");
+    if (fileEntries.length === 0) throw bad("fileEntries", "empty");
+    if (fileEntries.length > LIMITS.filesPerVersion)
+      throw bad(
+        "fileEntries",
+        "too_many_files",
+        `fileEntries exceeds ${LIMITS.filesPerVersion} entries. Publish fewer files, or bundle some into one.`,
+      );
+    const converted = Object.create(null) as Record<string, unknown>;
+    const seenRaw = new Set<string>();
+    for (const item of fileEntries) {
+      if (!item || typeof item !== "object" || Array.isArray(item))
+        throw bad("fileEntries", "invalid");
+      const entry = item as Record<string, unknown>;
+      const path = entry.path;
+      if (typeof path !== "string" || path.length === 0)
+        throw bad("fileEntries", "invalid");
+      if (RESERVED_KEYS.has(path)) throw bad(path, "reserved_name");
+      const hasText = entry.content !== undefined;
+      const hasB64 = entry.base64 !== undefined;
+      const hasUp = entry.uploadId !== undefined;
+      const count = (hasText ? 1 : 0) + (hasB64 ? 1 : 0) + (hasUp ? 1 : 0);
+      if (count !== 1) throw bad(path, "invalid");
+      if (seenRaw.has(path)) throw bad(path, "duplicate");
+      seenRaw.add(path);
+      if (hasText) converted[path] = entry.content;
+      else if (hasB64) converted[path] = { base64: entry.base64 };
+      else converted[path] = { uploadId: entry.uploadId };
+    }
+    files = converted;
+  }
 
   if (input.format === "slides") {
     if (content !== undefined || input.entry === undefined)
@@ -262,7 +312,7 @@ function planInlineFiles(
 
   if (content !== undefined) {
     if (typeof content !== "string") throw bad("content", "invalid");
-    if (files !== undefined)
+    if (files !== undefined || uploadId !== undefined)
       throw bad(
         "files",
         "content_and_files",

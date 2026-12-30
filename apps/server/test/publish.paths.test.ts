@@ -107,7 +107,7 @@ describe("publish path validation (Review Focus #2)", () => {
     expect(e.code).toBe("too_large");
     const kb = LIMITS.inlineBytes / 1024;
     expect(e.message).toBe(
-      `Inline content is limited to ${kb} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, files: { "<path>": { uploadId } } }).`,
+      `Inline content is limited to ${kb} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, uploadId }).`,
     );
   });
 

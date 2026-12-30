@@ -26,7 +26,11 @@ import {
 } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
-import { LivePresentationStateSchema, PresenterNotesSchema } from "./slides.js";
+import {
+  LivePresentationStateSchema,
+  PresenterNotesEntriesSchema,
+  PresenterNotesSchema,
+} from "./slides.js";
 import { isValidSlug, SLUG_MAX_LENGTH } from "./slug.js";
 import { STREAM_MAX_CAPABILITY_NAMES, StreamNameSchema } from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
@@ -195,6 +199,50 @@ export const InlineFileSchema = z.union([
 ]);
 export type InlineFile = z.infer<typeof InlineFileSchema>;
 
+/**
+ * Strictly-typed single file entry for `publish_artifact.fileEntries` (#6131).
+ * Avoids `additionalProperties`-only maps that strict MCP hosts strip.
+ * Each item must provide exactly one of `content`, `base64`, or `uploadId`.
+ */
+export const PublishFileEntrySchema = z
+  .strictObject({
+    path: z.string().min(1),
+    content: z.string().optional(),
+    base64: z.string().optional(),
+    uploadId: z.string().min(1).optional(),
+  })
+  .superRefine((entry, ctx) => {
+    const count =
+      (entry.content !== undefined ? 1 : 0) +
+      (entry.base64 !== undefined ? 1 : 0) +
+      (entry.uploadId !== undefined ? 1 : 0);
+    if (count !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          count === 0
+            ? "Each fileEntries item must provide exactly one of content, base64, or uploadId"
+            : "Each fileEntries item must provide only one of content, base64, or uploadId",
+      });
+    }
+  });
+export type PublishFileEntry = z.infer<typeof PublishFileEntrySchema>;
+
+/** Converts typed `fileEntries` into a null-prototype `files` record (#6131). */
+export function fileEntriesToFiles(
+  entries: readonly PublishFileEntry[],
+): Record<string, InlineFile> {
+  const out = Object.create(null) as Record<string, InlineFile>;
+  for (const item of entries) {
+    if (item.content !== undefined) out[item.path] = item.content;
+    else if (item.base64 !== undefined)
+      out[item.path] = { base64: item.base64 };
+    else if (item.uploadId !== undefined)
+      out[item.path] = { uploadId: item.uploadId };
+  }
+  return out;
+}
+
 /** One small edit (#1540): `old` must occur exactly once in the text as it stands at that step. */
 export const PublishEditSchema = z.strictObject({
   old: z.string().min(1),
@@ -222,11 +270,21 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
     format: format.optional(),
     content: z.string().optional(),
     files: z.record(z.string(), InlineFileSchema).optional(),
+    /** Typed list form of `files` for strict JSON Schema hosts (#6131). */
+    fileEntries: z
+      .array(PublishFileEntrySchema)
+      .min(1)
+      .max(LIMITS.filesPerVersion)
+      .optional(),
+    /** Single-file `create_upload` shortcut; resolves path from `entry` or the upload's stored path (#6131). */
+    uploadId: z.string().min(1).optional(),
     entry: z.string().optional(),
     language: z.string().optional(),
     message: z.string().max(500).optional(),
     /** Editor-only, versioned speaker notes; never included in bundle files. */
     presenterNotes: PresenterNotesSchema.optional(),
+    /** Typed list form of `presenterNotes` for strict JSON Schema hosts (#6131). */
+    presenterNotesEntries: PresenterNotesEntriesSchema.optional(),
     visibility: VisibilitySchema.optional(),
     capabilities: CapabilitiesPatchSchema.optional(),
     /** #681: who may change live data. Wins over allowAnonymousWrites. */
@@ -288,41 +346,67 @@ const refinePublish =
       ctx.addIssue({ code: "custom", message, path });
     const hasContent = v.content !== undefined;
     const hasFiles = v.files !== undefined;
-    // The MCP tool takes neither with an id: a settings-only update (#681 D),
+    const hasFileEntries = v.fileEntries !== undefined;
+    // The MCP tool takes no payload with an id: a settings-only update (#681 D),
     // checked by the server (publishSettings).
     const hasEdits = v.edits !== undefined;
+    const payloadKeys = (
+      ["content", "files", "fileEntries", "uploadId"] as const
+    ).filter((k) => v[k] !== undefined);
+    const hasPayload = payloadKeys.length > 0;
+    const hasBundle = hasFiles || hasFileEntries;
+    if (
+      v.presenterNotes !== undefined &&
+      v.presenterNotesEntries !== undefined
+    ) {
+      issue(
+        "Provide either presenterNotes or presenterNotesEntries, not both",
+        ["presenterNotesEntries"],
+      );
+    }
     if (v.presenterNotes !== undefined) {
       if (v.format !== "slides")
         issue("presenterNotes require explicit format: slides", [
           "presenterNotes",
         ]);
-      if (!hasFiles)
+      if (!hasBundle)
         issue("presenterNotes require a complete Slides files bundle", [
           "presenterNotes",
         ]);
     }
-    const settingsOnly =
-      tool && v.id !== undefined && !hasContent && !hasFiles && !hasEdits;
+    if (v.presenterNotesEntries !== undefined) {
+      if (v.format !== "slides")
+        issue("presenterNotesEntries require explicit format: slides", [
+          "presenterNotesEntries",
+        ]);
+      if (!hasBundle)
+        issue("presenterNotesEntries require a complete Slides files bundle", [
+          "presenterNotesEntries",
+        ]);
+    }
+    const settingsOnly = tool && v.id !== undefined && !hasPayload && !hasEdits;
     // #1100: a new doc may start empty (no content).
     const emptyDoc =
-      v.format === "doc" &&
-      v.id === undefined &&
-      !hasContent &&
-      !hasFiles &&
-      !hasEdits;
+      v.format === "doc" && v.id === undefined && !hasPayload && !hasEdits;
     if (hasEdits) {
       if (v.id === undefined) issue("edits need an id", ["edits"]);
       for (const k of [
         "content",
         "files",
+        "fileEntries",
+        "uploadId",
         "entry",
         "format",
         "language",
       ] as const)
         if (v[k] !== undefined) issue(`edits can't be combined with ${k}`, [k]);
-    } else if (hasContent === hasFiles && !settingsOnly && !emptyDoc) {
-      issue("Provide exactly one of content or files", [
-        hasContent ? "files" : "content",
+    } else if (payloadKeys.length > 1) {
+      issue("Provide exactly one of content, files, fileEntries, or uploadId", [
+        payloadKeys[1] ?? "files",
+      ]);
+    } else if (!hasPayload && !settingsOnly && !emptyDoc) {
+      issue("Provide exactly one of content, files, fileEntries, or uploadId", [
+        "content",
       ]);
     }
     if (v.id === undefined && v.title === undefined) {
@@ -368,12 +452,40 @@ const refinePublish =
         issue(`Case-colliding file paths: "${pair[0]}" and "${pair[1]}"`, [
           "files",
         ]);
+    } else if (v.fileEntries !== undefined) {
+      for (const [idx, item] of v.fileEntries.entries()) {
+        const key = item.path;
+        const r = normalizePath(key);
+        if (!r.ok) {
+          issue(`Invalid file path "${key}": ${r.error}`, [
+            "fileEntries",
+            idx,
+            "path",
+          ]);
+        } else {
+          const prev = normalized.get(r.path);
+          if (prev !== undefined) {
+            issue(
+              `Duplicate file path: "${prev}" and "${key}" both normalize to "${r.path}"`,
+              ["fileEntries", idx, "path"],
+            );
+          } else normalized.set(r.path, key);
+        }
+      }
+      const pair = findCaseCollision([...normalized.keys()]);
+      if (pair)
+        issue(`Case-colliding file paths: "${pair[0]}" and "${pair[1]}"`, [
+          "fileEntries",
+        ]);
     }
     if (v.entry !== undefined) {
       const r = normalizePath(v.entry);
       if (!r.ok) issue(`Invalid entry "${v.entry}": ${r.error}`, ["entry"]);
-      else if (v.files !== undefined && !normalized.has(r.path)) {
-        issue(`entry "${v.entry}" is not a key of files`, ["entry"]);
+      else if (hasBundle && !normalized.has(r.path)) {
+        issue(
+          `entry "${v.entry}" is not a key of ${hasFiles ? "files" : "fileEntries"}`,
+          ["entry"],
+        );
       }
     }
   };

@@ -176,12 +176,34 @@ async function publishInput(
             reason: "reserved_name",
           },
         );
+  const fileEntries = (raw as { fileEntries?: unknown } | null)?.fileEntries;
+  if (Array.isArray(fileEntries))
+    for (const item of fileEntries) {
+      const p =
+        item && typeof item === "object"
+          ? (item as { path?: unknown }).path
+          : undefined;
+      if (typeof p === "string" && RESERVED_KEYS.has(p))
+        throw new ApiError(
+          "bad_request",
+          `Invalid file "${p}": reserved_name`,
+          {
+            path: p,
+            reason: "reserved_name",
+          },
+        );
+    }
   if (id !== undefined && raw && typeof raw === "object" && !Array.isArray(raw))
     (raw as { id?: unknown }).id = id;
   const r = PublishInputSchema.safeParse(raw);
   if (r.success) return r.data;
-  // Edits plan from the stored version, not the body: the schema's issues say what is wrong.
-  if (raw && typeof raw === "object" && !("edits" in raw))
+  // Edits and top-level uploadId plan from stored state, not the raw body: the schema's issues say what is wrong.
+  if (
+    raw &&
+    typeof raw === "object" &&
+    !("edits" in raw) &&
+    !("uploadId" in raw)
+  )
     planFiles(raw as PublishInput);
   throw new ApiError("bad_request", "Invalid request body", r.error.issues);
 }

@@ -66,12 +66,13 @@ export function refuseDocSettings(
  * capabilities and dataWriters.
  */
 export function docPlanInput(input: PublishInput): PublishInput {
-  if (input.files !== undefined)
-    throw bad(
-      "files",
-      "doc_one_file",
-      'A doc is one Markdown file. Pass its text as content with format "doc", and leave files out.',
-    );
+  for (const k of ["files", "fileEntries", "uploadId"] as const)
+    if (input[k] !== undefined)
+      throw bad(
+        k,
+        "doc_one_file",
+        `A doc is one Markdown file. Pass its text as content with format "doc", and leave ${k} out.`,
+      );
   for (const k of ["entry", "language"] as const)
     if (input[k] !== undefined)
       throw bad(

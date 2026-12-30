@@ -113,7 +113,7 @@ describe("upload flow in llms.txt", () => {
       `capped at ${formatBytes(LIMITS.inlineBytes)} in total`,
     );
     expect(llms).toContain("`create_upload`");
-    expect(llms).toContain('{ "uploadId": "<uploadId>" }');
+    expect(llms).toContain('"uploadId": "<uploadId>"');
     expect(llms).toContain(
       `searchable with \`search_artifacts\` within about ${formatSeconds(LIMITS.indexDebounceMs / 1000)} of being published`,
     );

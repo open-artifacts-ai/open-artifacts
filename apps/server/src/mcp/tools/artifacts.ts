@@ -447,7 +447,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.id !== undefined ? "update" : "create",
         );
         if (scopeErr) throw new ApiError("insufficient_scope", scopeErr);
-        // An id with neither content nor files: settings only, no version (#681 D).
+        // An id with no payload (content, files, fileEntries, uploadId, edits): settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);
           const line = `Updated the settings of ${r.id} in place (still v${r.version}, no new version): ${r.url}`;
@@ -479,7 +479,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const r = await createUpload(env, user, input);
         return ok(
-          `Upload ${r.uploadId} reserved for artifact ${r.artifactId}: PUT the bytes to ${r.url} before ${r.expiresAt}`,
+          `Upload ${r.uploadId} reserved for artifact ${r.artifactId}: PUT the bytes to ${r.url} before ${r.expiresAt}, then call publish_artifact with id: "${r.artifactId}" and uploadId: "${r.uploadId}" (or fileEntries for multi-file bundles)`,
           r,
         );
       }),
@@ -493,7 +493,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const r = await appendUploadChunk(env, user, input, t.exec);
         return ok(
           r.complete
-            ? `Upload ${r.uploadId} is complete (${r.receivedBytes} bytes): publish_artifact with files: { "<path>": { uploadId: "${r.uploadId}" } }.`
+            ? `Upload ${r.uploadId} is complete (${r.receivedBytes} bytes): publish_artifact with uploadId: "${r.uploadId}" (or fileEntries for multi-file bundles).`
             : `Chunk ${r.index} stored (${r.receivedBytes} bytes so far). Send chunk ${r.nextIndex} next.`,
           r,
         );

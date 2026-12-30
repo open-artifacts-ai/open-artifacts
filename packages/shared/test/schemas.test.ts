@@ -263,7 +263,7 @@ describe("fix round 1: PublishInput refinements", () => {
     expect(LIMITS.inlineBytes).toBe(128 * 1024);
     const kb = LIMITS.inlineBytes / 1024;
     expect(INLINE_TOO_LARGE_MESSAGE).toBe(
-      `Inline content is limited to ${kb} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, files: { "<path>": { uploadId } } }).`,
+      `Inline content is limited to ${kb} KB per publish. For larger files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, uploadId }).`,
     );
     const big = {
       ...base,
