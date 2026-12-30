@@ -303,15 +303,17 @@ export function LibraryAssistant({
 
   const qRef = useRef(q);
   qRef.current = q;
-  const starterFilledRef = useRef<string | null>(null);
+  const starterDraftRef = useRef<{
+    starterText: string;
+    priorDraft: string;
+  } | null>(null);
   const clearUnsentStarter = useCallback(() => {
-    if (
-      starterFilledRef.current !== null &&
-      qRef.current === starterFilledRef.current
-    ) {
-      setQ("");
+    const active = starterDraftRef.current;
+    if (active !== null && qRef.current === active.starterText) {
+      qRef.current = active.priorDraft;
+      setQ(active.priorDraft);
     }
-    starterFilledRef.current = null;
+    starterDraftRef.current = null;
   }, [setQ]);
 
   useEffect(() => {
@@ -357,13 +359,20 @@ export function LibraryAssistant({
   // the keyboard and can move the panel out from under the tap (#5709).
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
   const fill = (text: string) => {
-    starterFilledRef.current = null;
+    starterDraftRef.current = null;
+    qRef.current = text;
     setQ(text);
     prompt.current?.focus({ preventScroll: true });
     syncViewportVar();
   };
   const fillStarter = (text: string) => {
-    starterFilledRef.current = text;
+    const active = starterDraftRef.current;
+    const priorDraft =
+      active !== null && qRef.current === active.starterText
+        ? active.priorDraft
+        : qRef.current;
+    starterDraftRef.current = { starterText: text, priorDraft };
+    qRef.current = text;
     setQ(text);
     prompt.current?.focus({ preventScroll: true });
     syncViewportVar();
@@ -708,7 +717,7 @@ export function LibraryAssistant({
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (byok || !credits.blocked) {
-                    starterFilledRef.current = null;
+                    starterDraftRef.current = null;
                     void chat.send(q);
                   }
                 }}
@@ -739,7 +748,8 @@ export function LibraryAssistant({
                     onFocus={() => syncViewportVar()}
                     onScroll={composerAutoGrow.handleScroll}
                     onChange={(e) => {
-                      starterFilledRef.current = null;
+                      starterDraftRef.current = null;
+                      qRef.current = e.target.value;
                       setQ(e.target.value);
                       syncViewportVar();
                     }}

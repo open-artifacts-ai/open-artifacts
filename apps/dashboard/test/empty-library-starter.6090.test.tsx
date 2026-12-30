@@ -240,6 +240,133 @@ describe("empty-library @Assistant starter chips (#6090)", () => {
       ).toBeVisible();
     });
 
+    it("restores a prior manual draft across starter-chip switches on close, without resurrecting it after edit or send", async () => {
+      let threadState = emptyThread();
+      serveEmptyLibrary({ hosted, flags });
+      server.use(
+        http.get(`*${R.aiLibrary}`, () =>
+          HttpResponse.json({ available: true, docs: true, slides: true }),
+        ),
+        http.get("*/api/v1/assistant/thread", () =>
+          HttpResponse.json(threadState),
+        ),
+        http.post("*/api/v1/assistant/thread/messages", async ({ request }) => {
+          const body = (await request.json()) as { prompt: string };
+          threadState = {
+            ...emptyThread(),
+            empty: false,
+            status: "answered",
+            entries: [
+              {
+                id: "entryUserSix4444",
+                seq: 1,
+                role: "user",
+                body: body.prompt,
+                status: "answered",
+                createdAt: nowIso(),
+              },
+              {
+                id: "entryAsstSix5555",
+                seq: 2,
+                role: "assistant",
+                replyTo: 1,
+                body: "Answered.",
+                createdAt: nowIso(),
+              },
+            ],
+          };
+          return HttpResponse.json(
+            { id: "entryUserSix4444", status: "delivered" },
+            { status: 202 },
+          );
+        }),
+        http.post("*/api/v1/ai/library", () =>
+          HttpResponse.json({ reply: "Answered.", sources: [] }),
+        ),
+      );
+
+      mount("/");
+      const openFromStarter = async () => {
+        const heading = await screen.findByRole("heading", {
+          name: "Start with Assistant",
+        });
+        fireEvent.click(
+          within(
+            heading.closest("[data-library-assistant-starter]") as HTMLElement,
+          ).getByRole("button", { name: "Open Assistant" }),
+        );
+        return within(await screen.findByRole("dialog"));
+      };
+
+      // 1. Edit a starter to "custom draft", close & reopen (draft survives).
+      let panel = await openFromStarter();
+      fireEvent.click(
+        await panel.findByRole("button", { name: "What changed recently?" }),
+      );
+      fireEvent.change(panel.getByLabelText(composerLabel), {
+        target: { value: "custom draft" },
+      });
+      fireEvent.click(panel.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      panel = await openFromStarter();
+      expect(
+        (panel.getByLabelText(composerLabel) as HTMLTextAreaElement).value,
+      ).toBe("custom draft");
+
+      // 2. Tap starter chip 1, switch to starter chip 2, close without sending -> restores "custom draft".
+      fireEvent.click(
+        panel.getByRole("button", { name: "What changed recently?" }),
+      );
+      expect(
+        (panel.getByLabelText(composerLabel) as HTMLTextAreaElement).value,
+      ).toBe("What changed recently?");
+      fireEvent.click(
+        panel.getByRole("button", {
+          name: "Create slides about recent changes",
+        }),
+      );
+      expect(
+        (panel.getByLabelText(composerLabel) as HTMLTextAreaElement).value,
+      ).toBe("Create slides about recent changes");
+      fireEvent.click(panel.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      panel = await openFromStarter();
+      expect(
+        (panel.getByLabelText(composerLabel) as HTMLTextAreaElement).value,
+      ).toBe("custom draft");
+
+      // 3. Tap starter chip, edit the replacement text, close & reopen -> keeps edited text (never resurrects "custom draft").
+      fireEvent.click(
+        panel.getByRole("button", { name: "What changed recently?" }),
+      );
+      fireEvent.change(panel.getByLabelText(composerLabel), {
+        target: { value: "edited starter text" },
+      });
+      fireEvent.click(panel.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      panel = await openFromStarter();
+      expect(
+        (panel.getByLabelText(composerLabel) as HTMLTextAreaElement).value,
+      ).toBe("edited starter text");
+
+      // 4. Tap starter chip, SEND it, close & reopen -> composer is empty (never resurrects prior draft).
+      fireEvent.click(
+        panel.getByRole("button", { name: "What changed recently?" }),
+      );
+      fireEvent.click(panel.getByRole("button", { name: /^Send/ }));
+      await panel.findByText("Answered.");
+      fireEvent.click(panel.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      panel = await openFromStarter();
+      expect(
+        (panel.getByLabelText(composerLabel) as HTMLTextAreaElement).value,
+      ).toBe("");
+    });
+
     it("transitions out of starter chips on send and hides empty-library starter once an artifact is created", async () => {
       let artifacts = [] as typeof fixtures.artifacts;
       let threadState = emptyThread();
@@ -581,6 +708,97 @@ describe("FirstRunQuest localStorage reconciliation (#6090)", () => {
           localStorage.getItem(QUEST_STORAGE_KEY) ?? "{}",
         );
         expect(stored).toEqual({
+          connect: false,
+          create: false,
+          share: false,
+          dismissed: true,
+        });
+      });
+    });
+
+    it("preserves dismissal clicked while an example copy POST is in flight and stays dismissed on empty-library return", async () => {
+      let artifacts = [] as typeof fixtures.artifacts;
+      let resolvePost!: () => void;
+      const postGate = new Promise<void>((resolve) => {
+        resolvePost = resolve;
+      });
+
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json(makeMe({ hosted, flags: inspirationFlags })),
+        ),
+        http.get(`*${R.artifacts}`, () => page(artifacts, null)),
+        http.get(`*${R.folders}`, () => page([], null)),
+        http.get(`*${R.onboarding}`, () =>
+          HttpResponse.json({
+            dismissed: false,
+            completed: false,
+            agentConnected: false,
+            firstArtifact: artifacts[0]
+              ? { id: artifacts[0].id, title: artifacts[0].title }
+              : null,
+            firstComment: null,
+          }),
+        ),
+        http.post(`*${R.artifacts}`, async () => {
+          await postGate;
+          artifacts = [
+            {
+              ...fixtures.artifacts[0],
+              id: "copiedRaceSix111",
+              title: "Q3 Launch Checklist & Team Poll",
+            },
+          ];
+          return HttpResponse.json({
+            id: "copiedRaceSix111",
+            version: 1,
+            url: "https://app.example/a/copiedRaceSix111",
+          });
+        }),
+      );
+
+      const router = mount("/");
+      const quest = await screen.findByTestId("first-run-quest");
+
+      // Start copying an example (POST held in flight), then click Dismiss before POST resolves.
+      fireEvent.click(
+        within(quest).getByRole("button", { name: "Copy an example" }),
+      );
+      fireEvent.click(within(quest).getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByTestId("first-run-quest")).toBeNull();
+      expect(
+        JSON.parse(localStorage.getItem(QUEST_STORAGE_KEY) ?? "{}").dismissed,
+      ).toBe(true);
+
+      // Resolve the held POST: completion merges into latest state and preserves dismissed: true.
+      await act(async () => {
+        resolvePost();
+        await postGate;
+      });
+      await waitFor(() => {
+        expect(
+          JSON.parse(localStorage.getItem(QUEST_STORAGE_KEY) ?? "{}"),
+        ).toEqual({
+          connect: false,
+          create: true,
+          share: false,
+          dismissed: true,
+        });
+      });
+
+      // Delete the created artifact and return to the empty Library: Quick start stays dismissed.
+      artifacts = [];
+      await act(async () => {
+        await lastClient.invalidateQueries({ queryKey: ["artifacts"] });
+        await router.navigate({ to: "/" });
+      });
+
+      await screen.findByTestId("inspiration-shelf");
+      expect(screen.queryByTestId("first-run-quest")).toBeNull();
+      await waitFor(() => {
+        expect(
+          JSON.parse(localStorage.getItem(QUEST_STORAGE_KEY) ?? "{}"),
+        ).toEqual({
           connect: false,
           create: false,
           share: false,

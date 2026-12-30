@@ -96,6 +96,69 @@ for (const [install, q] of INSTALLS) {
         await expect(firstChip).toHaveCount(0);
         await expect(secondChip).toHaveCount(0);
       });
+
+      test(`${mode.name}: preserves prior manual draft through starter switches and does not resurrect after edit or send`, async ({
+        page,
+      }) => {
+        await page.goto(`/?mock=empty-library&${mode.flags}${q}`);
+        const openStarter = async () => {
+          await starterCard(page)
+            .getByRole("button", { name: "Open Assistant" })
+            .click();
+          await expect(dialog(page)).toBeVisible();
+        };
+
+        await openStarter();
+        const panel = dialog(page);
+        const composer = panel.getByLabel(mode.composerLabel);
+        const firstChip = panel.getByRole("button", {
+          name: "What changed recently?",
+        });
+        const secondChip = panel.getByRole("button", {
+          name: "Create slides about recent changes",
+        });
+
+        // Edit a starter to a manual draft, close and reopen (draft survives).
+        await firstChip.click();
+        await composer.fill("custom draft");
+        await panel.getByRole("button", { name: "Close" }).click();
+        await expect(panel).toHaveCount(0);
+
+        await openStarter();
+        await expect(composer).toHaveValue("custom draft");
+
+        // Switch through starter chips and close without sending -> restores "custom draft".
+        await firstChip.click();
+        await expect(composer).toHaveValue("What changed recently?");
+        await secondChip.click();
+        await expect(composer).toHaveValue(
+          "Create slides about recent changes",
+        );
+        await panel.getByRole("button", { name: "Close" }).click();
+        await expect(panel).toHaveCount(0);
+
+        await openStarter();
+        await expect(composer).toHaveValue("custom draft");
+
+        // Editing the replacement starter text does not resurrect "custom draft".
+        await firstChip.click();
+        await composer.fill("edited replacement");
+        await panel.getByRole("button", { name: "Close" }).click();
+        await expect(panel).toHaveCount(0);
+
+        await openStarter();
+        await expect(composer).toHaveValue("edited replacement");
+
+        // Sending a replacement starter chip clears the composer on reopen without resurrecting prior text.
+        await firstChip.click();
+        await panel.getByRole("button", { name: /^Send/ }).click();
+        await expect(firstChip).toHaveCount(0);
+        await panel.getByRole("button", { name: "Close" }).click();
+        await expect(panel).toHaveCount(0);
+
+        await openStarter();
+        await expect(composer).toHaveValue("");
+      });
     }
 
     test("FirstRunQuest reconciles stale localStorage on empty library while respecting explicit dismiss", async ({
@@ -139,6 +202,94 @@ for (const [install, q] of INSTALLS) {
         JSON.parse(localStorage.getItem("oa-inspiration-quest") ?? "{}"),
       );
       expect(dismissed.dismissed).toBe(true);
+    });
+
+    test("FirstRunQuest preserves dismissal clicked while example copy POST is in flight", async ({
+      page,
+    }) => {
+      await page.goto(`/?mock=empty-library&${INSPIRATION_ON}${q}`);
+      const quest = page.getByTestId("first-run-quest");
+      await expect(quest).toBeVisible();
+
+      // Hold POST /api/v1/artifacts in flight before MSW intercepts it.
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          __oaCopyStarted?: boolean;
+          __oaReleaseCopy?: () => void;
+        };
+        w.__oaCopyStarted = false;
+        const gate = new Promise<void>((resolve) => {
+          w.__oaReleaseCopy = resolve;
+        });
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          const method = (
+            init?.method ?? (input instanceof Request ? input.method : "GET")
+          ).toUpperCase();
+          if (method === "POST" && url.includes("/api/v1/artifacts")) {
+            w.__oaCopyStarted = true;
+            await gate;
+            return new Response(
+              JSON.stringify({
+                id: "copiedRaceE2e111",
+                version: 1,
+                url: "https://app.example/a/copiedRaceE2e111",
+              }),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              },
+            );
+          }
+          return orig(input, init);
+        };
+      });
+
+      await quest.getByRole("button", { name: "Copy an example" }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __oaCopyStarted?: boolean })
+                .__oaCopyStarted === true,
+          ),
+        )
+        .toBe(true);
+
+      // Dismiss while POST is still in flight.
+      await quest.getByRole("button", { name: "Dismiss" }).click();
+      await expect(quest).toHaveCount(0);
+
+      // Release POST -> navigates to created artifact while keeping dismissed: true.
+      await page.evaluate(() => {
+        (
+          window as unknown as { __oaReleaseCopy?: () => void }
+        ).__oaReleaseCopy?.();
+      });
+      await expect(page).toHaveURL(/\/a\/copiedRaceE2e111/);
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            JSON.parse(localStorage.getItem("oa-inspiration-quest") ?? "{}"),
+          ),
+        )
+        .toEqual({
+          connect: false,
+          create: true,
+          share: false,
+          dismissed: true,
+        });
+
+      // Returning to empty Library keeps FirstRunQuest dismissed.
+      await page.goto(`/?mock=empty-library&${INSPIRATION_ON}${q}`);
+      await expect(page.getByTestId("inspiration-shelf")).toBeVisible();
+      await expect(page.getByTestId("first-run-quest")).toHaveCount(0);
     });
   });
 }
