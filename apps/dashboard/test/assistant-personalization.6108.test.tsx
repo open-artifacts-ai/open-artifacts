@@ -2458,4 +2458,163 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
       container.querySelector("[data-assistant-save-status]")?.textContent,
     ).toContain("Saved · visible as @Luna (fallback @Assistant)");
   });
+
+  it("#6138: mid-PUT remote rename refetch is preserved when PUT /avatar fails (503) and Cancel keeps the newer handle", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let saved: AssistantIdentity = DEFAULT_ID;
+    let putStarted = false;
+    let resolvePut!: (res: Response) => void;
+    const putPromise = new Promise<Response>((resolve) => {
+      resolvePut = resolve;
+    });
+
+    const createObjSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:https://hq.open-artifacts.app/mid-put-preview");
+    const revokeObjSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+
+    try {
+      server.use(
+        http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(saved)),
+        http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+          const h = new URL(request.url).searchParams.get("handle") ?? "";
+          return HttpResponse.json({
+            available: true,
+            reason: "ok",
+            message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+          });
+        }),
+        http.patch(`*${R.assistantIdentity}`, async ({ request }) => {
+          const body = (await request.json()) as { handle?: string | null };
+          saved = {
+            ...saved,
+            handle: body.handle ?? null,
+            displayHandle: body.handle
+              ? `@${body.handle}`
+              : HOSTED_AI_AGENT_HANDLE,
+            updatedAt: "2026-12-30T16:00:00.000Z",
+          };
+          return HttpResponse.json(saved);
+        }),
+        http.put(`*${R.assistantIdentityAvatar}`, () => {
+          putStarted = true;
+          return putPromise;
+        }),
+      );
+
+      lastClient.setQueryData<ArtifactAgent[]>(
+        ["comment-agents", "art_mid_put"],
+        [
+          {
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            online: true,
+            state: "online",
+            hosted: true,
+          },
+        ],
+      );
+
+      const { container } = await renderWithApp(
+        <HostedAssistantSettingsCard />,
+        me,
+      );
+      await waitFor(() => {
+        expect(
+          container.querySelector('[data-personalization-loaded="true"]'),
+        ).toBeTruthy();
+      });
+
+      // 1. Save @Monito + PNG -> PATCH resolves with Monito, PUT /avatar is held in flight
+      fireEvent.change(screen.getByLabelText("Assistant handle"), {
+        target: { value: "Monito" },
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/@Monito is available/)).toBeVisible();
+      });
+      fireEvent.click(screen.getByRole("tab", { name: "Upload photo" }));
+      const fileInput = screen.getByLabelText(
+        "Choose image",
+      ) as HTMLInputElement;
+      const png = new File([new Uint8Array([137, 80, 78, 71])], "monito.png", {
+        type: "image/png",
+      });
+      fireEvent.change(fileInput, { target: { files: [png] } });
+      fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+
+      await waitFor(() => {
+        expect(putStarted).toBe(true);
+      });
+
+      // 2. While PUT /avatar is still in flight, remote tab renames Monito -> Koda and this tab refetches
+      saved = {
+        ...saved,
+        handle: "Koda",
+        displayHandle: "@Koda",
+        updatedAt: "2026-12-30T16:01:00.000Z",
+      };
+      await lastClient.invalidateQueries({
+        queryKey: assistantIdentityQk.identity(me.user.id),
+      });
+      await waitFor(() => {
+        expect(
+          lastClient.getQueryData<AssistantIdentity>(
+            assistantIdentityQk.identity(me.user.id),
+          )?.handle,
+        ).toBe("Koda");
+        expect(screen.getByLabelText("Assistant handle")).toHaveValue("Koda");
+      });
+
+      // 3. Held PUT /avatar rejects with 503 -> MUST NOT revert cache, draftHandle, or roster back to Monito
+      resolvePut(
+        HttpResponse.json(
+          {
+            error: {
+              code: "storage_unavailable",
+              message: "Storage temporarily unavailable",
+            },
+          },
+          { status: 503 },
+        ),
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByText("Storage temporarily unavailable"),
+        ).toBeVisible();
+      });
+
+      expect(
+        lastClient.getQueryData<AssistantIdentity>(
+          assistantIdentityQk.identity(me.user.id),
+        )?.handle,
+      ).toBe("Koda");
+      expect(screen.getByLabelText("Assistant handle")).toHaveValue("Koda");
+      expect(
+        container.querySelector("[data-assistant-save-status]")?.textContent,
+      ).toBe("Unsaved changes");
+      expect(
+        lastClient
+          .getQueryData<ArtifactAgent[]>(["comment-agents", "art_mid_put"])
+          ?.find((a) => a.key === HOSTED_AI_AGENT_KEY)?.name,
+      ).toBe("Koda");
+
+      // 4. Clicking Cancel discards only the pending photo and keeps @Koda
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.getByLabelText("Assistant handle")).toHaveValue("Koda");
+      expect(
+        lastClient.getQueryData<AssistantIdentity>(
+          assistantIdentityQk.identity(me.user.id),
+        )?.handle,
+      ).toBe("Koda");
+      expect(screen.queryByText("Storage temporarily unavailable")).toBeNull();
+      expect(
+        container.querySelector("[data-assistant-save-status]")?.textContent,
+      ).toContain("Saved · visible as @Koda (fallback @Assistant)");
+    } finally {
+      createObjSpy.mockRestore();
+      revokeObjSpy.mockRestore();
+    }
+  });
 });

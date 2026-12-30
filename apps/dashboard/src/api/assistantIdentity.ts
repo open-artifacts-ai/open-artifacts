@@ -668,33 +668,67 @@ export function useUploadAssistantAvatar(userId?: string) {
           previewUrl = "";
         }
       }
+      let optimistic: AssistantIdentity | null = null;
       if (previewUrl) {
         const nextVersion =
           base.avatar.kind === "upload" ? base.avatar.version + 1 : 1;
-        syncIdentityCaches(qc, userId, {
+        optimistic = {
           ...base,
           avatar: { kind: "upload", url: previewUrl, version: nextVersion },
-        });
+        };
+        syncIdentityCaches(qc, userId, optimistic);
       }
-      return { prev, prevLib, base, previewUrl };
+      return { prev, prevLib, base, previewUrl, optimistic };
     },
     onError: (_err, _input, ctx) => {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
-      if (ctx?.prev !== undefined) {
-        qc.setQueryData(assistantIdentityQk.identity(userId), ctx.prev);
+      const idKey = assistantIdentityQk.identity(userId);
+      const libKey = [...libraryAssistantQk, "availability", userId];
+      const hasOptimisticBlob = (id: AssistantIdentity | undefined) =>
+        Boolean(
+          ctx?.previewUrl &&
+            id?.avatar.kind === "upload" &&
+            id.avatar.url === ctx.previewUrl,
+        );
+
+      const cur = qc.getQueryData<AssistantIdentity>(idKey);
+      if (ctx?.prev === undefined) {
+        // Never leave a revoked blob: URL in an originally empty cache, but
+        // preserve any real server identity that arrived while PUT was in flight.
+        if (!cur || hasOptimisticBlob(cur)) {
+          qc.removeQueries({ queryKey: idKey, exact: true });
+        }
       } else {
-        qc.removeQueries({
-          queryKey: assistantIdentityQk.identity(userId),
-          exact: true,
+        if (hasOptimisticBlob(cur) && cur) {
+          qc.setQueryData<AssistantIdentity>(idKey, {
+            ...cur,
+            avatar: ctx.base.avatar,
+          });
+        } else if (!cur) {
+          qc.setQueryData(idKey, ctx.prev);
+        }
+        void qc.invalidateQueries({ queryKey: idKey });
+      }
+
+      const curLib = qc.getQueryData<LibraryAvailability>(libKey);
+      if (curLib?.assistant && hasOptimisticBlob(curLib.assistant)) {
+        qc.setQueryData<LibraryAvailability>(libKey, {
+          ...curLib,
+          assistant: {
+            ...curLib.assistant,
+            avatar: ctx?.base.avatar ?? DEFAULT_ASSISTANT_IDENTITY.avatar,
+          },
         });
       }
       if (ctx?.prevLib !== undefined) {
-        qc.setQueryData(
-          [...libraryAssistantQk, "availability", userId],
-          ctx.prevLib,
-        );
+        void qc.invalidateQueries({ queryKey: libKey });
       }
-      rollbackHostedRosterCaches(qc, ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY);
+
+      const rosterFallback =
+        qc.getQueryData<AssistantIdentity>(idKey) ??
+        ctx?.base ??
+        DEFAULT_ASSISTANT_IDENTITY;
+      rollbackHostedRosterCaches(qc, rosterFallback);
     },
     onSuccess: (next, _input, ctx) => {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
@@ -729,28 +763,56 @@ export function useDeleteAssistantAvatar(userId?: string) {
         userId,
       ]);
       const base = prev ?? prevLib?.assistant ?? DEFAULT_ASSISTANT_IDENTITY;
-      syncIdentityCaches(qc, userId, {
+      const optimistic: AssistantIdentity = {
         ...base,
         avatar: { kind: "default" },
-      });
-      return { prev, prevLib, base };
+      };
+      syncIdentityCaches(qc, userId, optimistic);
+      return { prev, prevLib, base, optimistic };
     },
     onError: (_err, _v, ctx) => {
-      if (ctx?.prev !== undefined) {
-        qc.setQueryData(assistantIdentityQk.identity(userId), ctx.prev);
+      const idKey = assistantIdentityQk.identity(userId);
+      const libKey = [...libraryAssistantQk, "availability", userId];
+      const cur = qc.getQueryData<AssistantIdentity>(idKey);
+      if (ctx?.prev === undefined) {
+        if (!cur || cur === ctx?.optimistic) {
+          qc.removeQueries({ queryKey: idKey, exact: true });
+        }
       } else {
-        qc.removeQueries({
-          queryKey: assistantIdentityQk.identity(userId),
-          exact: true,
+        if (cur === ctx.optimistic) {
+          qc.setQueryData<AssistantIdentity>(idKey, {
+            ...cur,
+            avatar: ctx.base.avatar,
+          });
+        } else if (!cur) {
+          qc.setQueryData(idKey, ctx.prev);
+        }
+        void qc.invalidateQueries({ queryKey: idKey });
+      }
+
+      const curLib = qc.getQueryData<LibraryAvailability>(libKey);
+      if (
+        curLib?.assistant &&
+        ctx?.optimistic &&
+        curLib.assistant === ctx.optimistic
+      ) {
+        qc.setQueryData<LibraryAvailability>(libKey, {
+          ...curLib,
+          assistant: {
+            ...curLib.assistant,
+            avatar: ctx.base.avatar,
+          },
         });
       }
       if (ctx?.prevLib !== undefined) {
-        qc.setQueryData(
-          [...libraryAssistantQk, "availability", userId],
-          ctx.prevLib,
-        );
+        void qc.invalidateQueries({ queryKey: libKey });
       }
-      rollbackHostedRosterCaches(qc, ctx?.base ?? DEFAULT_ASSISTANT_IDENTITY);
+
+      const rosterFallback =
+        qc.getQueryData<AssistantIdentity>(idKey) ??
+        ctx?.base ??
+        DEFAULT_ASSISTANT_IDENTITY;
+      rollbackHostedRosterCaches(qc, rosterFallback);
     },
     onSuccess: (next) => {
       syncIdentityCaches(qc, userId, next);

@@ -1,15 +1,18 @@
 import {
   type AnimalId,
   type AssistantAvatar,
+  type AssistantIdentity,
   type AssistantIdentityPatch,
   HOSTED_AI_AGENT_HANDLE,
   normalizeAssistantHandleInput,
   validateAssistantHandleFormat,
 } from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { ImagePlus } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   assistantIdentityErrorCopy,
+  assistantIdentityQk,
   DEFAULT_ASSISTANT_IDENTITY,
   useAssistantIdentity,
   useCheckAssistantHandle,
@@ -50,6 +53,7 @@ export function AssistantPersonalizationFrame({
   modelLabel: string;
   children: ReactNode;
 }) {
+  const qc = useQueryClient();
   const { query } = useAssistantIdentity(true);
   const loaded = query.isSuccess && query.data !== undefined;
   const loadPending = query.isPending && !query.data;
@@ -395,12 +399,21 @@ export function AssistantPersonalizationFrame({
       if (failedStep === "upload") {
         setUploadError(msg);
         if (savedHandleDisplay) {
-          setDraftHandle(
-            savedHandleDisplay === HOSTED_AI_AGENT_HANDLE
-              ? ""
-              : savedHandleDisplay.replace(/^@/, ""),
+          const liveIdentity = qc.getQueryData<AssistantIdentity>(
+            assistantIdentityQk.identity(userId),
           );
-          setPartialSaveHandle(savedHandleDisplay);
+          const liveDisplayHandle =
+            liveIdentity?.displayHandle ?? saved.displayHandle;
+          if (liveDisplayHandle === savedHandleDisplay) {
+            setDraftHandle(
+              savedHandleDisplay === HOSTED_AI_AGENT_HANDLE
+                ? ""
+                : savedHandleDisplay.replace(/^@/, ""),
+            );
+            setPartialSaveHandle(savedHandleDisplay);
+          } else {
+            setPartialSaveHandle(null);
+          }
         }
       } else {
         setSaveError(msg);
