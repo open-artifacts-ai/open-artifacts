@@ -88,18 +88,22 @@ export function mountOnboarding(app: AppType): void {
   app.get(R.onboarding, async (c) => {
     const user = member(c);
     const flags = await runtimeFlags(c.env, user, execCtx(c), {
+      allowStale: false,
       only: [ONBOARDING_DESKTOP_FIRST_FLAG, ONBOARDING_WIZARD_V1_FLAG],
     });
     const desktopFirst = flags[ONBOARDING_DESKTOP_FIRST_FLAG];
     const wizardOn = flags[ONBOARDING_WIZARD_V1_FLAG];
+    const noMemory = excludeMemory(c);
     // The Welcome is seeded after sign-in: a first read waits for it (#2632).
     await ensureWelcome(c.env, user, capOfCaller(caller(c)) !== null);
     const legacy = await getOnboarding(c.env, user, {
-      excludeMemory: excludeMemory(c),
+      excludeMemory: noMemory,
       desktopFirst,
     });
     if (!wizardOn) return c.json(legacy);
-    const wizard = await getOnboardingWizardState(c.env, user);
+    const wizard = await getOnboardingWizardState(c.env, user, {
+      excludeMemory: noMemory,
+    });
     return c.json({ ...legacy, wizard });
   });
 
@@ -127,7 +131,11 @@ export function mountOnboarding(app: AppType): void {
   app.get(R.onboardingWizard, async (c) => {
     const user = member(c);
     await requireWizardEnabled(c, user);
-    return c.json(await getOnboardingWizardState(c.env, user));
+    return c.json(
+      await getOnboardingWizardState(c.env, user, {
+        excludeMemory: excludeMemory(c),
+      }),
+    );
   });
 
   app.patch(R.onboarding, async (c) => {
@@ -138,6 +146,7 @@ export function mountOnboarding(app: AppType): void {
       await patchOnboardingWizard(c.env, user, patch, {
         ctx: execCtx(c),
         surface: c.req.header("x-oa-surface"),
+        excludeMemory: excludeMemory(c),
       }),
     );
   });
@@ -154,6 +163,7 @@ export function mountOnboarding(app: AppType): void {
       {
         ctx: execCtx(c),
         surface: c.req.header("x-oa-surface"),
+        excludeMemory: excludeMemory(c),
       },
     );
     return c.json(out, out.created ? 201 : 200);

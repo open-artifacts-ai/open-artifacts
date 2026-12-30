@@ -2,8 +2,11 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { publicFromPkcs8, verifyRequest } from "@oa/auth-core";
 import {
+  AI_ASK_RESUME_FLAG,
   AI_ASSISTANT_PERSONALIZATION_FLAG,
   HOSTED_AI_FLAG,
+  type Member,
+  MICRO_USD_PER_AI_CREDIT,
   newId,
   ONBOARDING_WIZARD_V1_FLAG,
   OnboardingSchema,
@@ -11,12 +14,23 @@ import {
   OnboardingWizardStateSchema,
   R,
 } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
+import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { pauseHostedAi, publishOrdinary } from "../src/page-reads/index.js";
+import { addThread } from "../src/services/comments.js";
+import {
+  createOnboardingStarter,
+  patchOnboardingWizard,
+  STARTER_ASK_MICRO_USD_BUDGET,
+} from "../src/services/onboarding-wizard.js";
+import { getUser } from "../src/services/users.js";
 import { direct, TEST_BROKER_KEY } from "./auth-helpers.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { api, deferred, fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 const tag = () => newId().slice(0, 6).toLowerCase();
@@ -772,5 +786,619 @@ describe("5-Screen Onboarding Wizard backend (#6109 Slice 1)", () => {
         "product",
       );
     }
+  });
+
+  it("R2-1: atomic starter claim prevents concurrent duplicates, recovers from partial failure, and replaces deleted starters", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r2-claim-${tag()}@example.com`, "owner");
+    const member = (await getUser(env, o.userId)) as Member;
+    const reqCaller = mintRequestCaller(callerOf(member));
+    const onEnv = wizardOnEnv();
+
+    // 1. Concurrent submit: Request A holds the claim inside publish; Request B gets 409 conflict
+    // with ZERO duplicate publishes and ZERO duplicate hooks.
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    let publishCalls = 0;
+    let pauseCalls = 0;
+
+    const reqA = createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "adr" },
+      {
+        deps: {
+          publish: async (...args) => {
+            publishCalls++;
+            entered.resolve();
+            await gate.promise;
+            return publishOrdinary(...args);
+          },
+          pauseHostedAi: async (...args) => {
+            pauseCalls++;
+            return pauseHostedAi(...args);
+          },
+        },
+      },
+    );
+
+    await entered.promise;
+    await expect(
+      createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "postmortem" },
+        {
+          deps: {
+            publish: async (...args) => {
+              publishCalls++;
+              return publishOrdinary(...args);
+            },
+            pauseHostedAi: async (...args) => {
+              pauseCalls++;
+              return pauseHostedAi(...args);
+            },
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    gate.resolve();
+    const winner = await reqA;
+    expect(publishCalls).toBe(1);
+    expect(pauseCalls).toBe(1);
+    expect(winner.created).toBe(true);
+    expect(winner.onboarding.starterArtifactId).toBe(winner.artifactId);
+
+    // Replay returns the exact same artifact & Ask (created: false).
+    const replay = await createOnboardingStarter(onEnv, member, reqCaller, {
+      templateId: "postmortem",
+    });
+    expect(replay.created).toBe(false);
+    expect(replay.artifactId).toBe(winner.artifactId);
+    expect(replay.threadId).toBe(winner.threadId);
+    expect(replay.commentId).toBe(winner.commentId);
+
+    // 2. Deleted-starter replacement: delete the starter artifact, then call again -> creates fresh starter.
+    const delRes = await api(
+      app,
+      R.artifact(winner.artifactId),
+      o.cookie,
+      { method: "DELETE" },
+      onEnv,
+    );
+    expect(delRes.status).toBe(204);
+
+    const replaced = await createOnboardingStarter(onEnv, member, reqCaller, {
+      templateId: "rfc",
+    });
+    expect(replaced.created).toBe(true);
+    expect(replaced.artifactId).not.toBe(winner.artifactId);
+    expect(replaced.onboarding.starterArtifactId).toBe(replaced.artifactId);
+    expect(replaced.threadId).toBeTruthy();
+    expect(replaced.commentId).toBeTruthy();
+
+    // 3. Partial failure after publish (addThread fails): retry reuses the exact published artifact without duplicating.
+    const o2 = await login(`wiz-r2-partial-${tag()}@example.com`, "owner");
+    const m2 = (await getUser(env, o2.userId)) as Member;
+    const c2 = mintRequestCaller(callerOf(m2));
+    let p2Calls = 0;
+    let t2Calls = 0;
+
+    await expect(
+      createOnboardingStarter(
+        onEnv,
+        m2,
+        c2,
+        { templateId: "spec" },
+        {
+          deps: {
+            publish: async (...args) => {
+              p2Calls++;
+              return publishOrdinary(...args);
+            },
+            addThread: async () => {
+              t2Calls++;
+              throw new Error("simulated thread failure");
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("simulated thread failure");
+    expect(p2Calls).toBe(1);
+    expect(t2Calls).toBe(1);
+
+    // Not marked completed yet.
+    const midState = OnboardingWizardStateSchema.parse(
+      await (await api(app, R.onboardingWizard, o2.cookie, {}, onEnv)).json(),
+    );
+    expect(midState.completedAt).toBeNull();
+    expect(midState.starterArtifactId).toBeTruthy();
+
+    // Retry reuses the existing artifact (publish NOT called again) and finishes cleanly.
+    const recovered = await createOnboardingStarter(
+      onEnv,
+      m2,
+      c2,
+      { templateId: "spec" },
+      {
+        deps: {
+          publish: async (...args) => {
+            p2Calls++;
+            return publishOrdinary(...args);
+          },
+          addThread: async (...args) => {
+            t2Calls++;
+            return addThread(...args);
+          },
+        },
+      },
+    );
+    expect(p2Calls).toBe(1);
+    expect(t2Calls).toBe(2);
+    expect(recovered.created).toBe(true);
+    expect(recovered.artifactId).toBe(midState.starterArtifactId);
+    expect(recovered.onboarding.status).toBe("completed");
+  });
+
+  it("R2-2: pauseHostedAi failure does not mark completion; retry re-arms the exact seeded Ask", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r2-pause-${tag()}@example.com`, "owner");
+    const member = (await getUser(env, o.userId)) as Member;
+    const reqCaller = mintRequestCaller(callerOf(member));
+    const onEnv = wizardOnEnv();
+
+    let publishCount = 0;
+    let threadCount = 0;
+    let pauseAttempts = 0;
+
+    await expect(
+      createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        {
+          deps: {
+            publish: async (...args) => {
+              publishCount++;
+              return publishOrdinary(...args);
+            },
+            addThread: async (...args) => {
+              threadCount++;
+              return addThread(...args);
+            },
+            pauseHostedAi: async () => {
+              pauseAttempts++;
+              throw new Error("DO temporarily unavailable");
+            },
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "storage_unavailable" });
+
+    expect(publishCount).toBe(1);
+    expect(threadCount).toBe(1);
+    expect(pauseAttempts).toBe(1);
+
+    // Must NOT be marked completed while Ask reply hook is unarmed.
+    const afterFail = OnboardingWizardStateSchema.parse(
+      await (await api(app, R.onboardingWizard, o.cookie, {}, onEnv)).json(),
+    );
+    expect(afterFail.completedAt).toBeNull();
+    expect(afterFail.status).not.toBe("completed");
+    expect(afterFail.starterArtifactId).toBeTruthy();
+
+    // Retry reuses the EXACT artifact & Ask (zero new publish, zero new thread) and arms pauseHostedAi.
+    const retry = await createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "adr" },
+      {
+        deps: {
+          publish: async (...args) => {
+            publishCount++;
+            return publishOrdinary(...args);
+          },
+          addThread: async (...args) => {
+            threadCount++;
+            return addThread(...args);
+          },
+          pauseHostedAi: async (...args) => {
+            pauseAttempts++;
+            return pauseHostedAi(...args);
+          },
+        },
+      },
+    );
+    expect(publishCount).toBe(1);
+    expect(threadCount).toBe(1);
+    expect(pauseAttempts).toBe(2);
+    expect(retry.created).toBe(true);
+    expect(retry.artifactId).toBe(afterFail.starterArtifactId);
+    expect(retry.onboarding.status).toBe("completed");
+    expect(retry.onboarding.completedAt).toBeTruthy();
+
+    // Confirm the re-armed Ask actually queues a live reply job on pick.
+    const stub = env.ARTIFACT_RUNTIME.get(
+      env.ARTIFACT_RUNTIME.idFromName(retry.artifactId),
+    );
+    await runInDurableObject(stub, async (instance) => {
+      (instance as unknown as { armAt: (at: number) => Promise<void> }).armAt =
+        async () => {};
+    });
+    const pick = await api(
+      app,
+      R.commentAnswer(
+        retry.artifactId,
+        retry.threadId as string,
+        retry.commentId as string,
+      ),
+      o.cookie,
+      { method: "POST", body: { optionId: "flag_internal" } },
+      onEnv,
+    );
+    expect(pick.status).toBe(200);
+    const states = await runInDurableObject(stub, async (_, state) =>
+      state.storage.sql
+        .exec("select state from hosted_ai_jobs")
+        .toArray()
+        .map((r) => r.state),
+    );
+    expect(states).toEqual(["answer_ready"]);
+  });
+
+  it("R2-1b: concurrent partial PATCHes never erase unspecified profile fields and sync committed profile", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r2-patch-${tag()}@example.com`, "owner");
+    const hostedEnv = direct({
+      HOSTED: "1",
+      BROKER_SIGNING_KEY: TEST_BROKER_KEY,
+      FLAG_OVERRIDES: `${ONBOARDING_WIZARD_V1_FLAG}=true`,
+    }) as Env;
+
+    const synced: Array<Record<string, unknown>> = [];
+    const okGate = {
+      async fetch(req: Request): Promise<Response> {
+        synced.push(JSON.parse(await req.text()));
+        return Response.json({ ok: true }, { status: 200 });
+      },
+    };
+
+    const reqProfile = new Request(`http://localhost${R.onboarding}`, {
+      method: "PATCH",
+      headers: {
+        cookie: o.cookie,
+        "content-type": "application/json",
+        "x-oa-request": "1",
+      },
+      body: JSON.stringify({
+        useCase: "team_docs",
+        role: "engineering",
+        companySize: "11_50",
+      }),
+    });
+    const reqStep = new Request(`http://localhost${R.onboarding}`, {
+      method: "PATCH",
+      headers: {
+        cookie: o.cookie,
+        "content-type": "application/json",
+        "x-oa-request": "1",
+      },
+      body: JSON.stringify({
+        currentStep: 3,
+        completedSteps: [1, 2],
+      }),
+    });
+
+    const [r1, r2] = await Promise.all([
+      fetchAndWait(app, reqProfile, hostedEnv, { LOGIN: okGate }),
+      fetchAndWait(app, reqStep, hostedEnv, { LOGIN: okGate }),
+    ]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+
+    // Neither concurrent PATCH erased the other's fields.
+    const finalState = OnboardingWizardStateSchema.parse(
+      await (
+        await api(app, R.onboardingWizard, o.cookie, {}, hostedEnv)
+      ).json(),
+    );
+    expect(finalState.useCase).toBe("team_docs");
+    expect(finalState.role).toBe("engineering");
+    expect(finalState.companySize).toBe("11_50");
+    expect(finalState.currentStep).toBe(3);
+    expect(finalState.completedSteps).toEqual([1, 2]);
+
+    // Step-only PATCH never fires Cloud Admin sync; profile PATCH synced the committed profile.
+    expect(synced).toHaveLength(1);
+    expect(synced[0]).toMatchObject({
+      use_case: "team_docs",
+      primary_role: "engineering",
+      company_size: "11_50",
+    });
+
+    // Updating role alone after team_docs + companySize preserves useCase & companySize and syncs full committed profile.
+    const r3 = await fetchAndWait(
+      app,
+      new Request(`http://localhost${R.onboarding}`, {
+        method: "PATCH",
+        headers: {
+          cookie: o.cookie,
+          "content-type": "application/json",
+          "x-oa-request": "1",
+        },
+        body: JSON.stringify({ role: "product" }),
+      }),
+      hostedEnv,
+      { LOGIN: okGate },
+    );
+    expect(r3.status).toBe(200);
+    expect(synced).toHaveLength(2);
+    expect(synced[1]).toMatchObject({
+      use_case: "team_docs",
+      primary_role: "product",
+      company_size: "11_50",
+    });
+
+    // Direct call sanity check: non-null companySize without team_docs is refused atomically.
+    const o2 = await login(`wiz-r2-size-${tag()}@example.com`, "owner");
+    const m2 = (await getUser(env, o2.userId)) as Member;
+    await expect(
+      patchOnboardingWizard(hostedEnv, m2, { companySize: "2_10" }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("R2-3: starter budget ceiling is 1 credit and rollback (onboarding.wizard_v1=false) blocks starter reply even with ai.ask_resume=true", async () => {
+    expect(STARTER_ASK_MICRO_USD_BUDGET).toBe(MICRO_USD_PER_AI_CREDIT);
+
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r2-rollback-${tag()}@example.com`, "owner");
+    const onEnv = wizardOnEnv();
+
+    const starterRes = await api(
+      app,
+      R.onboardingStarter,
+      o.cookie,
+      { method: "POST", body: { templateId: "adr" } },
+      onEnv,
+    );
+    expect(starterRes.status).toBe(201);
+    const starter = OnboardingStarterResponseSchema.parse(
+      await starterRes.json(),
+    );
+
+    const stub = env.ARTIFACT_RUNTIME.get(
+      env.ARTIFACT_RUNTIME.idFromName(starter.artifactId),
+    );
+    await runInDurableObject(stub, async (instance) => {
+      (instance as unknown as { armAt: (at: number) => Promise<void> }).armAt =
+        async () => {};
+    });
+
+    const pickRes = await api(
+      app,
+      R.commentAnswer(
+        starter.artifactId,
+        starter.threadId as string,
+        starter.commentId as string,
+      ),
+      o.cookie,
+      { method: "POST", body: { optionId: "flag_internal" } },
+      onEnv,
+    );
+    expect(pickRes.status).toBe(200);
+
+    // Roll back onboarding.wizard_v1 to false while ai.ask_resume=true and agents.hosted_ai=true.
+    const aiCalls: unknown[] = [];
+    await runInDurableObject(stub, async (instance) => {
+      const inst = instance as unknown as { env: Env; alarm(): Promise<void> };
+      const original = inst.env;
+      inst.env = {
+        ...original,
+        FLAG_OVERRIDES: `${ONBOARDING_WIZARD_V1_FLAG}=false,${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true`,
+        AI: {
+          async run(_model: string, input: unknown) {
+            aiCalls.push(input);
+            return {
+              response: "Should never run",
+              usage: { prompt_tokens: 100, completion_tokens: 10 },
+            };
+          },
+        } as unknown as Ai,
+      };
+      try {
+        await inst.alarm();
+      } finally {
+        inst.env = original;
+      }
+    });
+
+    // Zero inference calls and zero reply comments posted.
+    expect(aiCalls).toHaveLength(0);
+    const afterRes = await api(
+      app,
+      R.comments(starter.artifactId),
+      o.cookie,
+      {},
+      onEnv,
+    );
+    const afterListed = (await afterRes.json()) as {
+      threads: Array<{ id: string; comments: Array<{ body: string }> }>;
+    };
+    const thread = afterListed.threads.find((t) => t.id === starter.threadId);
+    expect(thread?.comments).toHaveLength(1);
+  });
+
+  it("R2-4: legacy GET uses a fresh wizard flag decision (expired ON -> OFF runs zero user_onboarding queries) and honors excludeMemory", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r2-fresh-${tag()}@example.com`, "owner");
+
+    // 1. Expired ON -> OFF rollback with DB query spy on GET and PUT.
+    const sdkKey = `qf_sk_test_6109_${tag()}`;
+    let upstreamOn = true;
+    let fakeNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const origFetch = globalThis.fetch;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("quonfig")) {
+          return Response.json({
+            configs: [
+              {
+                key: ONBOARDING_WIZARD_V1_FLAG,
+                type: "feature_flag",
+                valueType: "bool",
+                default: {
+                  rules: [
+                    {
+                      criteria: [],
+                      value: { type: "bool", value: upstreamOn },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        return origFetch(input, init);
+      });
+
+    try {
+      const qEnv = {
+        ...(env as object),
+        QUONFIG_SDK_KEY: sdkKey,
+        FLAG_OVERRIDES: "",
+      } as Env;
+
+      // Warm cache with ON snapshot.
+      const warmRes = await api(app, R.onboarding, o.cookie, {}, qEnv);
+      expect(warmRes.status).toBe(200);
+      expect(OnboardingSchema.parse(await warmRes.json()).wizard).toBeDefined();
+
+      // Expire the snapshot (> 30s TTL) and flip upstream OFF.
+      fakeNow += 120_000;
+      upstreamOn = false;
+
+      const queries: string[] = [];
+      const origPrepare = env.DB.prepare.bind(env.DB);
+      const prepareSpy = vi.spyOn(env.DB, "prepare").mockImplementation(((
+        sql: string,
+      ) => {
+        queries.push(sql);
+        return origPrepare(sql);
+      }) as typeof env.DB.prepare);
+
+      try {
+        const afterGet = await api(app, R.onboarding, o.cookie, {}, qEnv);
+        expect(afterGet.status).toBe(200);
+        expect(
+          OnboardingSchema.parse(await afterGet.json()).wizard,
+        ).toBeUndefined();
+
+        const afterPut = await api(
+          app,
+          R.onboarding,
+          o.cookie,
+          { method: "PUT", body: { dismissed: true } },
+          qEnv,
+        );
+        expect(afterPut.status).toBe(200);
+        expect(
+          OnboardingSchema.parse(await afterPut.json()).wizard,
+        ).toBeUndefined();
+      } finally {
+        prepareSpy.mockRestore();
+      }
+
+      expect(
+        queries.some((q) => q.toLowerCase().includes("user_onboarding")),
+      ).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      nowSpy.mockRestore();
+      resetFlagsMemoryCache();
+    }
+
+    // 2. excludeMemory & non-interactive PAT session: never query memory_proposals or derive import_memory from sealed Memory.
+    const o2 = await login(`wiz-r2-mem-${tag()}@example.com`, "owner");
+    const onEnv = wizardOnEnv();
+    const batchId = newId();
+    const propId = newId();
+    const ts = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into memory_proposal_batches (id, owner_id, status, created_at, updated_at) values (?1, ?2, 'resolved', ?3, ?3)",
+      ).bind(batchId, o2.userId, ts),
+      env.DB.prepare(
+        `insert into memory_proposals (id, batch_id, owner_id, source, title, summary, body, scope, cadence, status, approved_artifact_id, created_at, updated_at)
+         values (?1, ?2, ?3, 'distill', 'My pref', 'summary', 'body', 'global', 'onDemand', 'approved', ?4, ?5, ?5)`,
+      ).bind(propId, batchId, o2.userId, newId(), ts),
+    ]);
+
+    // Interactive browser session includes Memory -> import_memory is done.
+    const interactiveRes = await api(app, R.onboarding, o2.cookie, {}, onEnv);
+    expect(interactiveRes.status).toBe(200);
+    expect(
+      OnboardingSchema.parse(await interactiveRes.json()).wizard?.finishSetup,
+    ).toContainEqual({ id: "import_memory", done: true });
+
+    // ?excludeMemory=true and PAT bearer session MUST NOT query memory_proposals or mark import_memory done.
+    const pat = await createPat(env, o2.userId, "r2-mem-check");
+    const memQueries: string[] = [];
+    const origMemPrepare = env.DB.prepare.bind(env.DB);
+    const memSpy = vi.spyOn(env.DB, "prepare").mockImplementation(((
+      sql: string,
+    ) => {
+      memQueries.push(sql);
+      return origMemPrepare(sql);
+    }) as typeof env.DB.prepare);
+
+    try {
+      const exclRes = await api(
+        app,
+        `${R.onboarding}?excludeMemory=true`,
+        o2.cookie,
+        {},
+        onEnv,
+      );
+      expect(exclRes.status).toBe(200);
+      expect(
+        OnboardingSchema.parse(await exclRes.json()).wizard?.finishSetup,
+      ).toContainEqual({ id: "import_memory", done: false });
+
+      const patLegacyRes = await app.fetch(
+        new Request(`http://localhost${R.onboarding}`, {
+          headers: { authorization: `Bearer ${pat.token}` },
+        }),
+        onEnv,
+      );
+      expect(patLegacyRes.status).toBe(200);
+      expect(
+        OnboardingSchema.parse(await patLegacyRes.json()).wizard?.finishSetup,
+      ).toContainEqual({ id: "import_memory", done: false });
+
+      const patWizRes = await app.fetch(
+        new Request(`http://localhost${R.onboardingWizard}`, {
+          headers: { authorization: `Bearer ${pat.token}` },
+        }),
+        onEnv,
+      );
+      expect(patWizRes.status).toBe(200);
+      expect(
+        OnboardingWizardStateSchema.parse(await patWizRes.json()).finishSetup,
+      ).toContainEqual({ id: "import_memory", done: false });
+    } finally {
+      memSpy.mockRestore();
+    }
+
+    expect(
+      memQueries.some((q) => q.toLowerCase().includes("memory_proposals")),
+    ).toBe(false);
   });
 });

@@ -74,10 +74,9 @@ export async function executeAnswer(
     const flags = await runtimeFlags(env, auth.user, exec, {
       allowStale: false,
     });
-    const resumeAllowed =
-      flags[AI_ASK_RESUME_FLAG] === true ||
-      (Boolean(task.starterPrompt) &&
-        flags[ONBOARDING_WIZARD_V1_FLAG] === true);
+    const resumeAllowed = task.starterPrompt
+      ? flags[ONBOARDING_WIZARD_V1_FLAG] === true
+      : flags[AI_ASK_RESUME_FLAG] === true;
     if (!flags[HOSTED_AI_FLAG] || !resumeAllowed) return null;
     const proof = await authorizePage(
       env,
