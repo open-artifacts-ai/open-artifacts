@@ -1677,4 +1677,59 @@ describe("DocRoom 1007 bad_frame diagnostics and error separation (#6089)", () =
       warnSpy.mockRestore();
     }
   });
+
+  it("rejects DeleteSet targeting clocks beyond contiguous prefix across missing clock gaps (#6089)", async () => {
+    const warns: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((s) => {
+      warns.push(String(s));
+    });
+    try {
+      const stub = roomStub();
+      const a = await connect(stub, { actor: "u:gap-del" });
+      const newClient = 999_123;
+      // Craft an update for a new client with a GC struct at clock 5 (len 1),
+      // leaving missing clocks 0..4, plus a DeleteSet targeting clock 0 (len 1).
+      // Because the contiguous prefix for newClient stops at 0, the delete must
+      // be rejected as pending_delete instead of using max struct end (6).
+      const u = encoding.createEncoder();
+      encoding.writeVarUint(u, 1); // 1 struct client
+      encoding.writeVarUint(u, 1); // 1 struct
+      encoding.writeVarUint(u, newClient);
+      encoding.writeVarUint(u, 5); // clock 5 (gap at 0..4)
+      encoding.writeUint8(u, 0); // info = 0 (Y.GC)
+      encoding.writeVarUint(u, 1); // len = 1
+      encoding.writeVarUint(u, 1); // 1 delete client
+      encoding.writeVarUint(u, newClient);
+      encoding.writeVarUint(u, 1); // 1 delete range
+      encoding.writeVarUint(u, 0); // clock 0
+      encoding.writeVarUint(u, 1); // len 1
+      const raw = encoding.toUint8Array(u);
+      const parsed = Y.decodeUpdate(raw);
+      expect(parsed.structs).toHaveLength(1);
+      expect(parsed.structs[0]).toBeInstanceOf(Y.GC);
+      expect(parsed.structs[0]?.id.clock).toBe(5);
+
+      a.ws.send(syncFrame(2, raw));
+      expect(await a.closeInfo).toEqual({ code: 1007, reason: "bad frame" });
+      expect(a.texts.some((t) => t.includes('"code":"bad_update"'))).toBe(true);
+      expect(
+        warns.some(
+          (line) =>
+            line.includes('"evt":"doc_room_bad_frame"') &&
+            line.includes('"kind":"pending_delete"'),
+        ),
+      ).toBe(true);
+      const stored = await inRoom(stub, (r) => ({
+        rows: (r as unknown as { sql: SqlStorage }).sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+        hasClient: (r as unknown as { sv: Map<number, number> }).sv.has(
+          newClient,
+        ),
+      }));
+      expect(stored).toEqual({ rows: 0, hasClient: false });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

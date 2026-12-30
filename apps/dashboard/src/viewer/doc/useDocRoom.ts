@@ -520,6 +520,8 @@ export function createDocRoom(
         confirmingRetry = false;
         if (awaitingAcks === 0) {
           unackedLocal = false;
+          unconfirmedOfflineLocal = false;
+          dirtyLocalDiff = null;
           if (
             pendingHydratedDiff === null &&
             unacknowledgedHydratedDiff === null
@@ -543,6 +545,11 @@ export function createDocRoom(
   let updateAcks = false;
   let awaitingAcks = 0;
   let unackedLocal = false;
+  // Local edits written while offline or before sync (sent via SYNC_STEP2 on
+  // reconnect, which receives no update_ack): tracked independently until the
+  // server confirms them via SYNC_STEP1/initial frames or BUSY_STABLE_MS.
+  let dirtyLocalDiff: Uint8Array | null = null;
+  let unconfirmedOfflineLocal = false;
   let unsent = false;
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -558,6 +565,8 @@ export function createDocRoom(
         unsent ||
         awaitingAcks > 0 ||
         (dirtyHydratedDiff !== null &&
+          (updateAcks || confirmingRetry || badFrames > 0)) ||
+        (unconfirmedOfflineLocal &&
           (updateAcks || confirmingRetry || badFrames > 0)) ||
         (unackedLocal && (updateAcks || confirmingRetry || badFrames > 0)),
     );
@@ -610,6 +619,7 @@ export function createDocRoom(
       // Written while offline: reconnecting and syncing sends it.
       draining = false;
       unsent = true;
+      unconfirmedOfflineLocal = true;
     } else if ((provider.ws?.bufferedAmount ?? 0) > 0) {
       drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
       return;
@@ -623,18 +633,26 @@ export function createDocRoom(
     const update = buffer;
     buffer = null;
     if (update) {
-      if (updateAcks && connected) {
-        awaitingAcks++;
-        unackedLocal = true;
-      }
-      sendUpdate?.(update, null);
       if (connected && synced) {
+        if (updateAcks) awaitingAcks++;
+        unackedLocal = true;
+        sendUpdate?.(update, null);
         draining = true;
         clearTimeout(drainTimer);
         drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+        if (!updateAcks && badFrames === 0 && !confirmingRetry) {
+          armBadFrameReset();
+        }
       } else {
-        // Offline or not yet synced: the next sync sends it.
+        // Offline or not yet synced: y-websocket's SYNC_STEP2 sends it on
+        // reconnect (without update_ack), so preserve confirmation tracking
+        // independently of `unsent` until server SV/frames or stable sync.
+        dirtyLocalDiff = dirtyLocalDiff
+          ? Y.mergeUpdates([dirtyLocalDiff, update])
+          : update;
+        unconfirmedOfflineLocal = true;
         unsent = true;
+        sendUpdate?.(update, null);
       }
     }
     publish();
@@ -948,6 +966,7 @@ export function createDocRoom(
           draining ||
           awaitingAcks > 0 ||
           unackedLocal ||
+          unconfirmedOfflineLocal ||
           dirtyHydratedDiff !== null ||
           unsent
         );
@@ -995,7 +1014,9 @@ export function createDocRoom(
             lastServerSv = parsed.payload;
           } else if (
             !synced &&
-            (pendingHydratedDiff !== null || dirtyHydratedDiff !== null)
+            (pendingHydratedDiff !== null ||
+              dirtyHydratedDiff !== null ||
+              dirtyLocalDiff !== null)
           ) {
             initialServerUpdates.push(parsed.payload);
           }
@@ -1187,6 +1208,8 @@ export function createDocRoom(
             unacknowledgedHydratedDiff = null;
             pendingHydratedDiff = null;
             dirtyHydratedDiff = null;
+            dirtyLocalDiff = null;
+            unconfirmedOfflineLocal = false;
           }
           publish();
           // The rejected edit is still in this Y.Doc: ask for a fresh room
@@ -1257,6 +1280,13 @@ export function createDocRoom(
       ) {
         dirtyHydratedDiff = trimHydratedDiff(dirtyHydratedDiff, serverFrames);
       }
+      if (
+        dirtyLocalDiff &&
+        (lastServerSv !== null || serverFrames.length > 0)
+      ) {
+        dirtyLocalDiff = trimHydratedDiff(dirtyLocalDiff, serverFrames);
+        if (dirtyLocalDiff === null) unconfirmedOfflineLocal = false;
+      }
       if (role !== "read") {
         if (
           pendingHydratedDiff &&
@@ -1274,12 +1304,19 @@ export function createDocRoom(
         }
         unsent =
           pendingHydratedDiff !== null || unacknowledgedHydratedDiff !== null;
-        if (awaitingAcks === 0 && badFrames === 0 && !confirmingRetry) {
+        if (
+          awaitingAcks === 0 &&
+          badFrames === 0 &&
+          !confirmingRetry &&
+          !unconfirmedOfflineLocal
+        ) {
           unackedLocal = false;
         }
       } else if (!hadEdit) {
         pendingHydratedDiff = null;
         dirtyHydratedDiff = null;
+        dirtyLocalDiff = null;
+        unconfirmedOfflineLocal = false;
         unsent = false;
       }
     }
@@ -1339,7 +1376,10 @@ export function createDocRoom(
         // reload. When unsent local or offline edits exist, keep this Y.Doc
         // intact and reconnect so unsent work is never silently lost.
         const hasUnsavedWork =
-          endSaved === false || dirtyHydratedDiff !== null || unackedLocal;
+          endSaved === false ||
+          dirtyHydratedDiff !== null ||
+          unconfirmedOfflineLocal ||
+          unackedLocal;
         if (!hasUnsavedWork && opts.onResync) {
           opts.onResync("bad_frame");
           return;
@@ -1403,6 +1443,8 @@ export function createDocRoom(
       pendingHydratedDiff = null;
       unacknowledgedHydratedDiff = null;
       dirtyHydratedDiff = null;
+      dirtyLocalDiff = null;
+      unconfirmedOfflineLocal = false;
       provider.destroy();
       ydoc.destroy();
     },

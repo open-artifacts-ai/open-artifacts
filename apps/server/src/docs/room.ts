@@ -369,6 +369,161 @@ const EMPTY_UPDATE_LEN = 2;
 const isEmptyUpdate = (u: Uint8Array) =>
   u.byteLength === EMPTY_UPDATE_LEN && u[0] === 0 && u[1] === 0;
 
+/** Sorted, disjoint half-open deleted clock ranges `[start, end)` per clientID. */
+type DeleteRangesMap = Map<number, [number, number][]>;
+
+function mergeDeleteRange(
+  map: DeleteRangesMap,
+  client: number,
+  clock: number,
+  len: number,
+): void {
+  if (len <= 0) return;
+  const start = clock;
+  const end = clock + len;
+  const list = map.get(client);
+  if (!list || list.length === 0) {
+    map.set(client, [[start, end]]);
+    return;
+  }
+  const out: [number, number][] = [];
+  let s = start;
+  let e = end;
+  let inserted = false;
+  for (const [cs, ce] of list) {
+    if (ce < s) {
+      out.push([cs, ce]);
+    } else if (cs > e) {
+      if (!inserted) {
+        out.push([s, e]);
+        inserted = true;
+      }
+      out.push([cs, ce]);
+    } else {
+      if (cs < s) s = cs;
+      if (ce > e) e = ce;
+    }
+  }
+  if (!inserted) out.push([s, e]);
+  map.set(client, out);
+}
+
+function mergeDecodedDs(
+  target: DeleteRangesMap,
+  ds: ReturnType<typeof Y.decodeUpdate>["ds"],
+): void {
+  for (const [client, items] of ds.clients) {
+    for (const item of items) {
+      mergeDeleteRange(target, client, item.clock, item.len);
+    }
+  }
+}
+
+function extractDocDeleteRanges(doc: Y.Doc): DeleteRangesMap {
+  const map: DeleteRangesMap = new Map();
+  for (const [client, structs] of doc.store.clients) {
+    for (const st of structs) {
+      if (st instanceof Y.GC || (st instanceof Y.Item && st.deleted)) {
+        mergeDeleteRange(map, client, st.id.clock, st.length);
+      }
+    }
+  }
+  return map;
+}
+
+function encodeDeleteRanges(map: DeleteRangesMap): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, map.size);
+  for (const [client, list] of map) {
+    encoding.writeVarUint(enc, client);
+    encoding.writeVarUint(enc, list.length);
+    for (const [start, end] of list) {
+      encoding.writeVarUint(enc, start);
+      encoding.writeVarUint(enc, end - start);
+    }
+  }
+  return encoding.toUint8Array(enc);
+}
+
+function decodeDeleteRanges(raw: Uint8Array): DeleteRangesMap {
+  const map: DeleteRangesMap = new Map();
+  const dec = decoding.createDecoder(raw);
+  const clients = decoding.readVarUint(dec);
+  for (let i = 0; i < clients; i++) {
+    const client = decoding.readVarUint(dec);
+    const n = decoding.readVarUint(dec);
+    for (let j = 0; j < n; j++) {
+      const start = decoding.readVarUint(dec);
+      const len = decoding.readVarUint(dec);
+      mergeDeleteRange(map, client, start, len);
+    }
+  }
+  return map;
+}
+
+/** Encodes a canonical Yjs v1 delete-only update (0 structs + given delete ranges). */
+function encodeDeleteOnlyUpdate(ranges: DeleteRangesMap): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, 0); // 0 struct clients
+  encoding.writeVarUint(enc, ranges.size);
+  for (const [client, list] of ranges) {
+    encoding.writeVarUint(enc, client);
+    encoding.writeVarUint(enc, list.length);
+    for (const [start, end] of list) {
+      encoding.writeVarUint(enc, start);
+      encoding.writeVarUint(enc, end - start);
+    }
+  }
+  return encoding.toUint8Array(enc);
+}
+
+/**
+ * Subtracts `knownDs` from `incomingDs`. Reports whether any part of
+ * `incomingDs` was already applied (`hasHistorical`) and returns only the
+ * genuinely new delete sub-ranges (`remaining`).
+ */
+function subtractDeleteRanges(
+  incomingDs: ReturnType<typeof Y.decodeUpdate>["ds"],
+  knownDs: DeleteRangesMap,
+): {
+  hasHistorical: boolean;
+  remaining: DeleteRangesMap;
+  remainingCount: number;
+} {
+  let hasHistorical = false;
+  const remaining: DeleteRangesMap = new Map();
+  let remainingCount = 0;
+  for (const [client, items] of incomingDs.clients) {
+    const known = knownDs.get(client);
+    for (const item of items) {
+      if (item.len <= 0) continue;
+      let cur = item.clock;
+      const end = item.clock + item.len;
+      if (!known || known.length === 0) {
+        mergeDeleteRange(remaining, client, cur, end - cur);
+        remainingCount++;
+        continue;
+      }
+      for (const [ks, ke] of known) {
+        if (ke <= cur) continue;
+        if (ks >= end) break;
+        hasHistorical = true;
+        if (ks > cur) {
+          mergeDeleteRange(remaining, client, cur, ks - cur);
+          remainingCount++;
+        }
+        cur = Math.max(cur, ke);
+        if (cur >= end) break;
+      }
+      if (cur < end) {
+        mergeDeleteRange(remaining, client, cur, end - cur);
+        remainingCount++;
+      }
+    }
+  }
+  return { hasHistorical, remaining, remainingCount };
+}
+
 function awarenessFrame(
   entries: { id: number; clock: number; state: string }[],
 ): Uint8Array {
@@ -718,6 +873,8 @@ export class DocRoom extends DurableObject<Env> {
   private bufferBytes = 0;
   /** Running state vector of everything stored plus buffered. */
   private sv = new Map<number, number>();
+  /** Running merged DeleteSet intervals of everything stored plus buffered (`null` until hydrated on pre-upgrade rooms). */
+  private ds: DeleteRangesMap | null = new Map();
   private snapBytes = 0;
   private rowCount = 0;
   private rowBytes = 0;
@@ -797,6 +954,18 @@ export class DocRoom extends DurableObject<Env> {
       .one();
     this.rowCount = rows.n;
     this.rowBytes = rows.b;
+    const dsRow = this.sql
+      .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k = 'ds'")
+      .toArray()[0];
+    if (dsRow) {
+      try {
+        this.ds = decodeDeleteRanges(new Uint8Array(dsRow.v));
+      } catch {
+        this.ds = this.storedBytes() === 0 ? new Map() : null;
+      }
+    } else {
+      this.ds = this.storedBytes() === 0 ? new Map() : null;
+    }
     const cursors = this.sql
       .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'agent_cursors'")
       .toArray()[0];
@@ -1679,17 +1848,43 @@ export class DocRoom extends DurableObject<Env> {
     return { fresh, hasAlreadyHeldForeign };
   }
 
-  /** True when any delete item targets a clock beyond what the room + this update hold. */
+  /**
+   * Computes the contiguous clock prefix each client would reach after
+   * applying `structs` on top of `this.sv`. Matches the gap/Skip advancement
+   * rules: a gap (`st.id.clock > at`) or non-(Item|GC) Skip struct stops
+   * advancement for that client so missing clocks are never claimed.
+   */
+  private contiguousPrefixEnd(
+    structs: ReturnType<typeof Y.decodeUpdate>["structs"],
+  ): Map<number, number> {
+    const cursor = new Map<number, number>();
+    const stopped = new Set<number>();
+    for (const st of structs) {
+      const c = st.id.client;
+      if (stopped.has(c)) continue;
+      const at = cursor.get(c) ?? this.sv.get(c) ?? 0;
+      const end = st.id.clock + st.length;
+      if (end <= at) continue; // already held
+      const known = st instanceof Y.Item || st instanceof Y.GC;
+      if (!known || st.id.clock > at) {
+        stopped.add(c);
+        continue;
+      }
+      cursor.set(c, end);
+    }
+    return cursor;
+  }
+
+  /**
+   * True when any delete item targets a clock beyond the room's contiguous
+   * prefix after `decoded.structs` (rejects future deletes and deletes across
+   * missing clock gaps).
+   */
   private hasFutureDelete(decoded: ReturnType<typeof Y.decodeUpdate>): boolean {
     if (decoded.ds.clients.size === 0) return false;
-    const maxClock = new Map<number, number>();
-    for (const st of decoded.structs) {
-      const end = st.id.clock + st.length;
-      const prev = maxClock.get(st.id.client) ?? this.sv.get(st.id.client) ?? 0;
-      if (end > prev) maxClock.set(st.id.client, end);
-    }
+    const prefix = this.contiguousPrefixEnd(decoded.structs);
     for (const [client, items] of decoded.ds.clients) {
-      const bound = maxClock.get(client) ?? this.sv.get(client) ?? 0;
+      const bound = prefix.get(client) ?? this.sv.get(client) ?? 0;
       for (const item of items) {
         if (
           !Number.isSafeInteger(item.clock) ||
@@ -1703,6 +1898,26 @@ export class DocRoom extends DurableObject<Env> {
       }
     }
     return false;
+  }
+
+  /** Returns the running DeleteSet map, lazily backfilling once on pre-upgrade rooms. */
+  private ensureDs(): DeleteRangesMap {
+    if (this.ds !== null) return this.ds;
+    if (this.storedBytes() === 0) {
+      this.ds = new Map();
+      return this.ds;
+    }
+    const doc = this.loadDoc();
+    try {
+      this.ds = extractDocDeleteRanges(doc);
+    } finally {
+      doc.destroy();
+    }
+    this.sql.exec(
+      "INSERT OR REPLACE INTO meta (k, v) VALUES ('ds', ?)",
+      encodeDeleteRanges(this.ds),
+    );
+    return this.ds;
   }
 
   /**
@@ -1819,28 +2034,6 @@ export class DocRoom extends DurableObject<Env> {
       } catch {
         throw new BadFrame("undecodable update", "undecodable_update");
       }
-      // Y.diffUpdate keeps historical DeleteSets verbatim; strip deletes that
-      // are already applied in the room unless a future-clock delete is present
-      // (which must be rejected below).
-      if (effectiveDecoded.ds.clients.size > 0) {
-        const hasFuture = this.hasFutureDelete(effectiveDecoded);
-        if (hasFuture && effectiveRole !== "suggest") {
-          throw new BadFrame("pending delete", "pending_delete");
-        }
-        if (!hasFuture) {
-          const filtered = this.stripHistoricalDeletes(effectiveUpdate);
-          if (!filtered) {
-            if (att.updateAcks && acknowledge) ws.send('{"type":"update_ack"}');
-            return;
-          }
-          effectiveUpdate = filtered;
-          try {
-            effectiveDecoded = Y.decodeUpdate(effectiveUpdate);
-          } catch {
-            throw new BadFrame("undecodable update", "undecodable_update");
-          }
-        }
-      }
       ({ fresh } = this.checkClients(
         ws,
         att,
@@ -1848,6 +2041,51 @@ export class DocRoom extends DurableObject<Env> {
         effectiveDecoded.structs,
         { allowAlreadyHeldForeign: false, checkMaxStructLength: false },
       ));
+    }
+    // Strip already-applied historical DeleteSet ranges BEFORE storage-cap and
+    // quota checks so delete-only SYNC_STEP2/cached replays never grow storage,
+    // spend quota, or falsely trip doc_too_large (even 1 byte under the cap).
+    if (effectiveDecoded.ds.clients.size > 0) {
+      const hasFuture = this.hasFutureDelete(effectiveDecoded);
+      if (hasFuture && effectiveRole !== "suggest") {
+        throw new BadFrame("pending delete", "pending_delete");
+      }
+      if (!hasFuture) {
+        const knownDs = this.ensureDs();
+        const sub = subtractDeleteRanges(effectiveDecoded.ds, knownDs);
+        if (sub.hasHistorical) {
+          if (
+            effectiveDecoded.structs.length === 0 &&
+            sub.remainingCount === 0
+          ) {
+            if (att.updateAcks && acknowledge) ws.send('{"type":"update_ack"}');
+            return;
+          }
+          if (effectiveDecoded.structs.length === 0) {
+            effectiveUpdate = encodeDeleteOnlyUpdate(sub.remaining);
+          } else {
+            const filtered = this.stripHistoricalDeletes(effectiveUpdate);
+            if (!filtered) {
+              if (att.updateAcks && acknowledge)
+                ws.send('{"type":"update_ack"}');
+              return;
+            }
+            effectiveUpdate = filtered;
+          }
+          try {
+            effectiveDecoded = Y.decodeUpdate(effectiveUpdate);
+          } catch {
+            throw new BadFrame("undecodable update", "undecodable_update");
+          }
+          ({ fresh } = this.checkClients(
+            ws,
+            att,
+            effectiveUpdate,
+            effectiveDecoded.structs,
+            { allowAlreadyHeldForeign: false, checkMaxStructLength: false },
+          ));
+        }
+      }
     }
     // Apply the storage cap to the effective post-trim delta so duplicate
     // cached replays near the cap never falsely trip doc_too_large.
@@ -1931,21 +2169,7 @@ export class DocRoom extends DurableObject<Env> {
     // claim the clocks in between, or the real author's missing edits would
     // never be requested. Compaction recomputes the vector from the doc.
     // Unknown struct kinds do not advance (the safe direction).
-    const cursor = new Map<number, number>();
-    const stopped = new Set<number>();
-    for (const st of structs) {
-      const c = st.id.client;
-      if (stopped.has(c)) continue;
-      const at = cursor.get(c) ?? this.sv.get(c) ?? 0;
-      const end = st.id.clock + st.length;
-      if (end <= at) continue; // already held
-      const known = st instanceof Y.Item || st instanceof Y.GC;
-      if (!known || st.id.clock > at) {
-        stopped.add(c);
-        continue;
-      }
-      cursor.set(c, end);
-    }
+    const cursor = this.contiguousPrefixEnd(structs);
     // Stored before it is broadcast, in the same step as the ownership of the
     // clientIDs it claims: a restart must never lose structs that a peer holds
     // and an owner is recorded for (that peer's resync would be refused
@@ -1959,6 +2183,25 @@ export class DocRoom extends DurableObject<Env> {
     const svBefore = new Map<number, number | undefined>();
     for (const c of cursor.keys()) svBefore.set(c, this.sv.get(c));
     for (const [c, to] of cursor) this.sv.set(c, to);
+    const dsBefore = new Map<number, [number, number][] | undefined>();
+    if (this.ds !== null) {
+      const saveDs = (c: number) => {
+        if (!dsBefore.has(c)) {
+          const prev = this.ds?.get(c);
+          dsBefore.set(c, prev ? prev.map(([s, e]) => [s, e]) : undefined);
+        }
+      };
+      if (effectiveDecoded.ds.clients.size > 0) {
+        for (const c of effectiveDecoded.ds.clients.keys()) saveDs(c);
+        mergeDecodedDs(this.ds, effectiveDecoded.ds);
+      }
+      for (const st of structs) {
+        if (st instanceof Y.GC) {
+          saveDs(st.id.client);
+          mergeDeleteRange(this.ds, st.id.client, st.id.clock, st.length);
+        }
+      }
+    }
     this.buffer.push(effectiveUpdate);
     this.bufferBytes += effectiveUpdate.byteLength;
     let claimedSuggestionIds: string[] = [];
@@ -1976,6 +2219,11 @@ export class DocRoom extends DurableObject<Env> {
       for (const [c, was] of svBefore)
         if (was === undefined) this.sv.delete(c);
         else this.sv.set(c, was);
+      if (this.ds !== null) {
+        for (const [c, was] of dsBefore)
+          if (was === undefined) this.ds.delete(c);
+          else this.ds.set(c, was);
+      }
       for (const c of fresh) this.owners().delete(c);
       for (const sid of claimedSuggestionIds)
         this.suggestionAuthorMap?.delete(sid);
@@ -2519,6 +2767,12 @@ export class DocRoom extends DurableObject<Env> {
       "INSERT OR REPLACE INTO meta (k, v) VALUES ('sv', ?)",
       Y.encodeStateVector(this.sv),
     );
+    if (this.ds !== null) {
+      this.sql.exec(
+        "INSERT OR REPLACE INTO meta (k, v) VALUES ('ds', ?)",
+        encodeDeleteRanges(this.ds),
+      );
+    }
   }
 
   /**
@@ -2556,6 +2810,7 @@ export class DocRoom extends DurableObject<Env> {
       const state = Y.encodeStateAsUpdate(doc);
       const sv = Y.encodeStateVector(doc);
       this.sv = Y.decodeStateVector(sv);
+      this.ds = extractDocDeleteRanges(doc);
       let seededMap: Map<string, string> | null = null;
       this.ctx.storage.transactionSync(() => {
         if (legacyPairs !== null) {
@@ -3389,6 +3644,7 @@ export class DocRoom extends DurableObject<Env> {
         }
         this.claimSuggestionAuthors(extractDocSuggestionAuthors(doc));
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+        this.ds = extractDocDeleteRanges(doc);
         this.buffer.push(update);
         this.bufferBytes += update.byteLength;
         const out = encoding.createEncoder();
@@ -3741,6 +3997,7 @@ export class DocRoom extends DurableObject<Env> {
           );
         }
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+        this.ds = extractDocDeleteRanges(doc);
         applied = r.applied;
         changes = r.changes;
         if (flags["docs.enabled"] && by.kind === "agent" && r.changedRange) {
@@ -3903,6 +4160,7 @@ export class DocRoom extends DurableObject<Env> {
         }
         update = Y.encodeStateAsUpdate(doc, before);
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+        this.ds = extractDocDeleteRanges(doc);
       } finally {
         doc.destroy();
       }
@@ -4007,6 +4265,7 @@ export class DocRoom extends DurableObject<Env> {
           this.seedSuggestionAuthorsFromPairs(extractDocSuggestionAuthors(doc));
           const update = Y.encodeStateAsUpdate(doc);
           this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+          this.ds = extractDocDeleteRanges(doc);
           this.buffer.push(update);
           this.bufferBytes += update.byteLength;
           const out = encoding.createEncoder();

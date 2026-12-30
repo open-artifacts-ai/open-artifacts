@@ -552,6 +552,9 @@ describe("concurrent edit_doc and cached offline replay (#6089)", () => {
     cached.destroy();
     ws1.close();
     a.ws.close();
+    await inRoom(room, async (r) => {
+      await (r as unknown as { chain: Promise<unknown> }).chain;
+    });
   });
 
   it("strips historical DeleteSets, enforces cap on post-trim delta, and handles mixed cached replay for edit and suggest roles (#6089)", async () => {
@@ -757,5 +760,172 @@ describe("concurrent edit_doc and cached offline replay (#6089)", () => {
     sugCached.destroy();
     ws1.close();
     a.ws.close();
+    await inRoom(room, async (r) => {
+      await (r as unknown as { chain: Promise<unknown> }).chain;
+    });
+  });
+
+  it("strips delete-only historical replays on SYNC_STEP2 and SYNC_UPDATE at 1 byte under DOC_MAX_BYTES for owner and editor while keeping genuinely new deletes (#6089)", async () => {
+    const room = await fresh("# Plan\n\nShip it on Friday.\n");
+    const a = await connect(room);
+
+    // edit_doc creates a historical DeleteSet entry ("Friday" deleted, "Monday" inserted).
+    const editRes = await api(app, R.docOps(room.id), ownerPat, {
+      method: "POST",
+      body: { ops: [{ op: "replace", quote: "Friday", with: "Monday" }] },
+    });
+    expect(editRes.status).toBe(200);
+    await a.until(() => mdOf(a).includes("Monday"));
+
+    // Build a normal SYNC_STEP2 diff against the server's matching state vector:
+    // Y.encodeStateAsUpdate(cached, serverSV) emits 0 structs + 1 historical delete range.
+    const serverSv = await inRoom(room, (r) =>
+      Y.encodeStateVector((r as unknown as { sv: Map<number, number> }).sv),
+    );
+    const cached = new Y.Doc();
+    Y.applyUpdate(cached, Y.encodeStateAsUpdate(a.doc));
+    const deleteOnlyHistorical = Y.encodeStateAsUpdate(cached, serverSv);
+    const decodedDel = Y.decodeUpdate(deleteOnlyHistorical);
+    expect(decodedDel.structs).toHaveLength(0);
+    expect(decodedDel.ds.clients.size).toBeGreaterThan(0);
+    expect(deleteOnlyHistorical.byteLength).toBeGreaterThan(1);
+
+    // Leave EXACTLY 1 byte remaining under DOC_MAX_BYTES.
+    const beforeState = await inRoom(room, (r) => {
+      const x = r as unknown as {
+        bufferBytes: number;
+        rowBytes: number;
+        snapBytes: number;
+        storedBytes: () => number;
+        sql: SqlStorage;
+      };
+      x.bufferBytes = Math.max(0, DOC_MAX_BYTES - 1 - x.snapBytes - x.rowBytes);
+      return {
+        stored: x.storedBytes(),
+        rows: x.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+      };
+    });
+    expect(beforeState.stored).toBe(DOC_MAX_BYTES - 1);
+
+    let peerBinaryCount = 0;
+    const onPeerMsg = (e: MessageEvent) => {
+      if (e.data instanceof ArrayBuffer) peerBinaryCount++;
+    };
+    a.ws.addEventListener("message", onPeerMsg);
+
+    const openSocket = async (actor: string) => {
+      const res = await room.stub.fetch("https://room/ws?acks=1", {
+        headers: {
+          Upgrade: "websocket",
+          [ACTOR_HEADER]: actor,
+          [DOC_ROLE_HEADER]: "edit",
+          [AUTHZ_AT_HEADER]: String(Date.now()),
+        },
+      });
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      const frames: { type: string; [k: string]: unknown }[] = [];
+      let closed = false;
+      ws.addEventListener("close", () => {
+        closed = true;
+      });
+      ws.addEventListener("message", (e) => {
+        if (typeof e.data === "string") {
+          frames.push(
+            JSON.parse(e.data) as { type: string; [k: string]: unknown },
+          );
+        }
+      });
+      const waitAck = () =>
+        new Promise<void>((resolve) => {
+          const onMsg = (e: MessageEvent) => {
+            if (typeof e.data === "string") {
+              const f = JSON.parse(e.data) as { type: string };
+              if (f.type === "update_ack") {
+                ws.removeEventListener("message", onMsg);
+                resolve();
+              }
+            }
+          };
+          ws.addEventListener("message", onMsg);
+        });
+      return { ws, frames, isClosed: () => closed, waitAck };
+    };
+
+    const wsOwner = await openSocket(`u:${owner.userId}`);
+    const wsEditor = await openSocket(`u:${viewer.userId}`);
+
+    // Send delete-only historical replay as BOTH SYNC_STEP2 (sub=1) and SYNC_UPDATE (sub=2)
+    // from BOTH owner and another editor with only 1 byte left under DOC_MAX_BYTES.
+    for (const sock of [wsOwner, wsEditor]) {
+      const step2 = encoding.createEncoder();
+      encoding.writeVarUint(step2, 0); // messageSync
+      encoding.writeVarUint(step2, 1); // messageYjsSyncStep2
+      encoding.writeVarUint8Array(step2, deleteOnlyHistorical);
+      sock.ws.send(encoding.toUint8Array(step2));
+
+      const ackP = sock.waitAck();
+      const upd = encoding.createEncoder();
+      encoding.writeVarUint(upd, 0); // messageSync
+      syncProtocol.writeUpdate(upd, deleteOnlyHistorical);
+      sock.ws.send(encoding.toUint8Array(upd));
+      await ackP;
+
+      expect(sock.isClosed()).toBe(false);
+      expect(sock.frames.some((f) => f.code === "doc_too_large")).toBe(false);
+      expect(sock.frames.some((f) => f.code === "bad_update")).toBe(false);
+    }
+
+    const afterState = await inRoom(room, (r) => {
+      const x = r as unknown as {
+        storedBytes: () => number;
+        sql: SqlStorage;
+      };
+      return {
+        stored: x.storedBytes(),
+        rows: x.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+          .one().n,
+      };
+    });
+    expect(afterState).toEqual(beforeState);
+    expect(peerBinaryCount).toBe(0);
+    a.ws.removeEventListener("message", onPeerMsg);
+
+    // Now confirm genuinely new deletes combined with historical deletes in a
+    // delete-only replay ARE retained and broadcast after stripping historical ones.
+    await inRoom(room, (r) => {
+      (r as unknown as { bufferBytes: number }).bufferBytes = 0;
+    });
+    const delDoc = new Y.Doc();
+    Y.applyUpdate(delDoc, Y.encodeStateAsUpdate(cached));
+    const p = docFragment(delDoc).get(1) as Y.XmlElement;
+    const t = p.get(0) as Y.XmlText;
+    const mondayIdx = t.toString().indexOf("Monday");
+    expect(mondayIdx).toBeGreaterThanOrEqual(0);
+    t.delete(mondayIdx, "Monday".length);
+    const mixedDelOnly = Y.encodeStateAsUpdate(delDoc, serverSv);
+    expect(Y.decodeUpdate(mixedDelOnly).structs).toHaveLength(0);
+
+    const editorAck = wsEditor.waitAck();
+    const updNewDel = encoding.createEncoder();
+    encoding.writeVarUint(updNewDel, 0);
+    syncProtocol.writeUpdate(updNewDel, mixedDelOnly);
+    wsEditor.ws.send(encoding.toUint8Array(updNewDel));
+    await editorAck;
+
+    await a.until(() => !mdOf(a).includes("Monday"));
+    expect(await inRoom(room, (x) => x.markdown())).not.toContain("Monday");
+
+    cached.destroy();
+    delDoc.destroy();
+    wsOwner.ws.close();
+    wsEditor.ws.close();
+    a.ws.close();
+    await inRoom(room, async (r) => {
+      await (r as unknown as { chain: Promise<unknown> }).chain;
+    });
   });
 });

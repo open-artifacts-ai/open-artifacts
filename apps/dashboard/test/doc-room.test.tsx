@@ -1324,4 +1324,65 @@ describe("1007 bad_frame stability reset, forbidden_edit separation, and safe re
     freshServer.destroy();
     room.destroy();
   });
+
+  it.each([true, false])(
+    "preserves offline edits typed while disconnected across sync and 2x bad_update + 1007 on Try again (updateAcks=%s)",
+    (updateAcks) => {
+      const onResync = vi.fn();
+      const server = new Y.Doc();
+      const room = createDocRoom(
+        (ydoc) => {
+          fake = new FakeProvider(ydoc);
+          fake.autoHello = { role: "edit", updateAcks };
+          fake.server = server;
+          return fake;
+        },
+        { onResync },
+      );
+
+      // Connect initially, then go offline and type past UPDATE_BATCH_MS.
+      fake.connect();
+      fake.disconnect();
+      type(room, "offline typed edit");
+      vi.advanceTimersByTime(UPDATE_BATCH_MS + 10);
+
+      // Server will reject SYNC_STEP2 without storing or acknowledging it.
+      fake.server = null;
+      fake.connect();
+      fake.frame('{"type":"error","code":"bad_update"}');
+      fake.close(1007);
+      expect(room.getSnapshot().ended).toBeNull();
+      expect(room.getSnapshot().pendingWrites).toBe(true);
+
+      // 250ms later reconnect & sync, then second bad_update + 1007 (no ACK).
+      vi.advanceTimersByTime(BAD_FRAME_RETRY_MS);
+      fake.frame('{"type":"error","code":"bad_update"}');
+      fake.close(1007);
+
+      const snap = room.getSnapshot();
+      expect(snap.ended).toBe("bad_frame");
+      expect(snap.endSaved).toBe(false);
+      expect(holdsUnsaved(snap)).toBe(true);
+      expect(roomNotice(snap)).toEqual({
+        text: BAD_FRAME,
+        retry: BAD_FRAME_RETRY,
+        tone: "warning",
+      });
+
+      // Clicking Try again MUST keep ydoc intact (no onResync wipe) and deliver the offline edit.
+      const recoveredServer = new Y.Doc();
+      fake.server = recoveredServer;
+      room.reconnect();
+      expect(onResync).not.toHaveBeenCalled();
+      expect(room.getSnapshot().ended).toBeNull();
+      expect(room.ydoc.getText("t").toString()).toBe("offline typed edit");
+      expect(recoveredServer.getText("t").toString()).toBe(
+        "offline typed edit",
+      );
+
+      server.destroy();
+      recoveredServer.destroy();
+      room.destroy();
+    },
+  );
 });
