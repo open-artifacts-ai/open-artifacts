@@ -414,12 +414,15 @@ function extractBlockquoteAlert(
   return { alert, dropFirstParagraph: false };
 }
 
+const TABLE_NO_HEADER_MARKER = "<!-- oa:table-no-header -->";
+
 function rewriteTable(
   tokens: Token[],
   openIdx: number,
   closeIdx: number,
   changes: ImportChange[],
   definedFootnotes: ReadonlySet<string>,
+  headerless = false,
 ): Token[] {
   const out: Token[] = [tokens[openIdx]];
   for (let j = openIdx + 1; j < closeIdx; j++) {
@@ -433,8 +436,17 @@ function rewriteTable(
       continue;
     }
     if (tok.type === "th_open" || tok.type === "td_open") {
-      tok.meta = { textAlign: parseCellAlign(tok) };
-      out.push(tok);
+      const cellOpen =
+        headerless && tok.type === "th_open"
+          ? Object.assign(new TokenCtor("td_open", "td", 1), {
+              level: tok.level,
+              block: tok.block,
+              map: tok.map,
+              attrs: tok.attrs,
+            })
+          : tok;
+      cellOpen.meta = { textAlign: parseCellAlign(tok) };
+      out.push(cellOpen);
       const next = tokens[j + 1];
       if (next?.type === "inline") {
         rewriteInline(next, changes, {
@@ -454,6 +466,13 @@ function rewriteTable(
       } else {
         out.push(...emptyParagraphTokens(tok.level + 1, tok.map));
       }
+      continue;
+    }
+    if (headerless && tok.type === "th_close") {
+      const cellClose = new TokenCtor("td_close", "td", -1);
+      cellClose.level = tok.level;
+      cellClose.block = tok.block;
+      out.push(cellClose);
       continue;
     }
     out.push(tok);
@@ -487,6 +506,25 @@ function rewriteBlocks(
       node.meta = attrs;
       out.push(node);
       i += 2;
+    } else if (
+      t.type === "html_block" &&
+      t.content.trim() === TABLE_NO_HEADER_MARKER &&
+      tokens[i + 1]?.type === "table_open" &&
+      tokens[i + 1].level === t.level
+    ) {
+      const tableIdx = i + 1;
+      const close = matchingClose(tokens, tableIdx);
+      out.push(
+        ...rewriteTable(
+          tokens,
+          tableIdx,
+          close,
+          changes,
+          definedFootnotes,
+          true,
+        ),
+      );
+      i = close;
     } else if (t.type === "html_block") {
       changes.push({ kind: "html", line: lineOf(t), text: short(t.content) });
       out.push(...plainParagraphs(t.content, t.level, t.map));
@@ -1099,8 +1137,17 @@ const serializer = new MarkdownSerializer(
         }
         return `| ${cells.join(" | ")} |`;
       };
+      const firstRow = rows[0];
+      let hasHeaderRow = firstRow.childCount > 0;
+      for (let c = 0; c < firstRow.childCount; c++) {
+        if (firstRow.child(c).type !== docSchema.nodes.tableHeader) {
+          hasHeaderRow = false;
+          break;
+        }
+      }
       const lines: string[] = [
-        formatRow(rows[0]),
+        ...(hasHeaderRow ? [] : [TABLE_NO_HEADER_MARKER]),
+        formatRow(firstRow),
         `| ${aligns.join(" | ")} |`,
         ...rows.slice(1).map(formatRow),
       ];

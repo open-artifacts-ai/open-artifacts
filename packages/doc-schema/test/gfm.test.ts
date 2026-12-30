@@ -190,6 +190,104 @@ describe("GFM tables (#6117)", () => {
     expect(reRow?.content?.[1]?.content?.[0]?.content?.[0]?.text).toBe("ok");
   });
 
+  it("losslessly round-trips headerless tables (all tableCell rows) with alignment and inline code", () => {
+    const headerless = docFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  attrs: { textAlign: "left" },
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        {
+                          type: "text",
+                          text: "GET /v2/a",
+                          marks: [{ type: "code" }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  type: "tableCell",
+                  attrs: { textAlign: "right" },
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "42 ms" }],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  attrs: { textAlign: "left" },
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        {
+                          type: "text",
+                          text: "POST /v2/b",
+                          marks: [{ type: "code" }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  type: "tableCell",
+                  attrs: { textAlign: "right" },
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "118 ms" }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const exported = docToMarkdown(headerless);
+    expect(exported).toContain("<!-- oa:table-no-header -->");
+    expect(exported).toContain("| `GET /v2/a` | 42 ms |");
+    expect(exported).toContain("| :--- | ---: |");
+
+    const reimported = markdownToDoc(exported);
+    expect(reimported.changes).toEqual([]);
+    expect(reimported.doc.eq(headerless)).toBe(true);
+    const row0 = reimported.json.content?.[0]?.content?.[0];
+    expect(row0?.content?.[0]?.type).toBe("tableCell");
+    expect(row0?.content?.[1]?.type).toBe("tableCell");
+    expect(row0?.content?.[1]?.attrs?.textAlign).toBe("right");
+
+    const ydoc = new Y.Doc();
+    docToYXmlFragment(reimported.doc, docFragment(ydoc));
+    const fromYjs = yXmlFragmentToDoc(docFragment(ydoc));
+    expect(fromYjs.eq(headerless)).toBe(true);
+    expect(docToMarkdown(fromYjs)).toBe(exported);
+
+    // Standalone marker NOT followed by a table stays escaped raw HTML.
+    const stray = markdownToDoc("<!-- oa:table-no-header -->\n\nJust text\n");
+    expect(stray.changes.some((c) => c.kind === "html")).toBe(true);
+  });
+
   it("preserves smart chips inside table cells and escapes pipes in chip labels", () => {
     const doc = docFromJSON({
       type: "doc",

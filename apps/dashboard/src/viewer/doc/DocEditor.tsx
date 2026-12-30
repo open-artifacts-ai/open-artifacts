@@ -45,6 +45,8 @@ import {
 } from "./DocLoadingSkeleton";
 import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
+import { DOC_TABLE_REFRESH_META } from "./DocTable";
+import { DocTableToolbar } from "./DocTableToolbar";
 import {
   collabExtensions,
   contentExtensions,
@@ -580,7 +582,10 @@ function Loaded({
 
   const extensions = useMemo(
     () => [
-      ...contentExtensions({ suggestingEnabled }),
+      ...contentExtensions({
+        suggestingEnabled,
+        directEditingRef: imageDirectEditingRef,
+      }),
       DocImagePasteDrop.configure({
         artifactId,
         enabledRef: imagesEnabledRef,
@@ -640,7 +645,12 @@ function Loaded({
   );
   useEffect(() => {
     editor?.setEditable(editable);
-  }, [editor, editable]);
+    if (editor && !editor.isDestroyed) {
+      editor.view.dispatch(
+        editor.state.tr.setMeta(DOC_TABLE_REFRESH_META, { directEditing }),
+      );
+    }
+  }, [editor, editable, directEditing]);
   // Refresh inline comment & Ask anchor decorations when threads or selection change.
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -1048,6 +1058,12 @@ function Loaded({
               data-doc-editor-wrap=""
             >
               <EditorContent editor={editor} />
+              {editor && !loading && (
+                <DocTableToolbar
+                  editor={editor}
+                  directEditing={directEditing}
+                />
+              )}
             </div>
           </SmartChipContext.Provider>
           {hostedAiOn &&
