@@ -1,5 +1,6 @@
 import { isAllowedTableAlign, type TableAlign } from "@oa/doc-schema";
 import { type Editor, Extension, Node } from "@tiptap/core";
+import { closeHistory } from "@tiptap/pm/history";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import {
   type EditorState,
@@ -11,6 +12,7 @@ import {
 import {
   addColumnAfter,
   addRowAfter,
+  CellSelection,
   deleteColumn,
   deleteRow,
   deleteTable,
@@ -29,7 +31,50 @@ import {
 import type { MutableRefObject } from "react";
 
 export const DOC_TABLE_REFRESH_META = "oaDocTableRefresh$";
+const DOC_TABLE_DELETED_META = "oaDocTableDeleted$";
 const docTableDecoKey = new PluginKey("oaDocTableDecorations");
+const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
+const docTableDeletedBannerKey = new PluginKey<{ pos: number } | null>(
+  "oaDocTableDeletedBanner",
+);
+
+interface YUndoManagerLike {
+  stopCapturing?: () => void;
+}
+
+/** Flush the active Yjs UndoManager capture window so structural table edits stay isolated undo steps. */
+function stopUndoCapturing(editor: Editor): void {
+  for (const plugin of editor.state.plugins) {
+    const st = plugin.getState(editor.state) as
+      | { undoManager?: YUndoManagerLike }
+      | undefined;
+    if (typeof st?.undoManager?.stopCapturing === "function") {
+      st.undoManager.stopCapturing();
+    }
+  }
+}
+
+/** Dispatch a structural table transaction as its own atomic Undo/Redo step in both ProseMirror history and Yjs UndoManager. */
+function dispatchStructuralTableTr(editor: Editor, tr: Transaction): void {
+  stopUndoCapturing(editor);
+  editor.view.dispatch(closeHistory(tr));
+  stopUndoCapturing(editor);
+}
+
+/** Shared guard for Row Delete: refuses deleting the header row or erasing all remaining body rows. */
+function canDeleteSelectedRows(rect: ReturnType<typeof selectedRect>): boolean {
+  const hasHeader = tableHasHeaderRow(rect.table);
+  if (hasHeader && rect.top === 0) return false;
+  const selectedRows = Math.max(1, rect.bottom - rect.top);
+  const bodyRowCount = hasHeader ? rect.map.height - 1 : rect.map.height;
+  return bodyRowCount - selectedRows >= 1;
+}
+
+/** Shared guard for Column Delete: refuses deleting all columns in the table. */
+function canDeleteSelectedCols(rect: ReturnType<typeof selectedRect>): boolean {
+  const selectedCols = Math.max(1, rect.right - rect.left);
+  return rect.map.width - selectedCols >= 1;
+}
 
 export interface DocTableOptions {
   directEditingRef?: MutableRefObject<boolean> | null;
@@ -123,9 +168,8 @@ export function getActiveTableInfo(
     }
   }
 
-  const bodyRowCount = hasHeaderRow ? rowCount - 1 : rowCount;
-  const canDeleteRow = bodyRowCount > 1 && (!hasHeaderRow || rowIndex > 0);
-  const canDeleteCol = colCount > 1;
+  const canDeleteRow = canDeleteSelectedRows(rect);
+  const canDeleteCol = canDeleteSelectedCols(rect);
 
   return {
     stageEl,
@@ -205,13 +249,15 @@ export function insertTable(
     tr = tr.insert(insertPos, tableNode);
   }
 
-  // Place cursor inside the first cell's paragraph:
-  // table(+1) -> tableRow(+1) -> cell(+1) -> paragraph(+1) = insertPos + 4.
-  const caretPos = Math.min(insertPos + 4, tr.doc.content.size);
+  // Match DoR (dor-6117-v1.html:1872): when Header row is on, focus the first
+  // body cell (`td`), otherwise focus row 0 col 0 (`td`).
+  // table(+1) -> [headerRow.nodeSize if withHeaderRow] -> row(+1) -> cell(+1) -> para(+1).
+  const firstBodyOffset = opts.withHeaderRow ? rowNodes[0].nodeSize + 4 : 4;
+  const caretPos = Math.min(insertPos + firstBodyOffset, tr.doc.content.size);
   tr = tr
     .setSelection(TextSelection.near(tr.doc.resolve(caretPos)))
     .scrollIntoView();
-  view.dispatch(tr);
+  dispatchStructuralTableTr(editor, tr);
   view.focus();
   return true;
 }
@@ -270,7 +316,7 @@ export function setTableColumnAlign(
     }
   }
   if (tr.docChanged) {
-    view.dispatch(tr);
+    dispatchStructuralTableTr(editor, tr);
   }
   view.focus();
   return true;
@@ -319,7 +365,7 @@ export function addTableRowBelow(editor: Editor): boolean {
       }
     }
     dispatchedTr = tr.scrollIntoView();
-    view.dispatch(dispatchedTr);
+    dispatchStructuralTableTr(editor, dispatchedTr);
   });
   if (ok) view.focus();
   return ok;
@@ -360,12 +406,12 @@ export function addTableRowAtEnd(editor: Editor, tablePos?: number): boolean {
   // row(+1) -> cell(+1) -> para(+1) = insertPos + 3
   const caretPos = Math.min(insertPos + 3, tr.doc.content.size);
   tr = tr.setSelection(TextSelection.create(tr.doc, caretPos)).scrollIntoView();
-  view.dispatch(tr);
+  dispatchStructuralTableTr(editor, tr);
   view.focus();
   return true;
 }
 
-/** Delete the active row (refused if it is the header row or the last body row). */
+/** Delete the active row(s) (refused if selection includes header row or would erase all body rows). */
 export function deleteTableRow(editor: Editor): boolean {
   const { state, view } = editor;
   if (!isInTable(state)) return false;
@@ -375,10 +421,10 @@ export function deleteTableRow(editor: Editor): boolean {
   } catch {
     return false;
   }
-  const hasHeader = tableHasHeaderRow(rect.table);
-  const bodyRows = hasHeader ? rect.map.height - 1 : rect.map.height;
-  if (bodyRows <= 1 || (hasHeader && rect.top === 0)) return false;
-  const ok = deleteRow(state, (tr) => view.dispatch(tr.scrollIntoView()));
+  if (!canDeleteSelectedRows(rect)) return false;
+  const ok = deleteRow(state, (tr) =>
+    dispatchStructuralTableTr(editor, tr.scrollIntoView()),
+  );
   if (ok) view.focus();
   return ok;
 }
@@ -410,7 +456,7 @@ export function addTableColumnRight(editor: Editor): boolean {
         tr.setSelection(TextSelection.near(tr.doc.resolve(caretPos)));
       }
     }
-    view.dispatch(tr.scrollIntoView());
+    dispatchStructuralTableTr(editor, tr.scrollIntoView());
   });
   if (ok) view.focus();
   return ok;
@@ -462,12 +508,12 @@ export function addTableColumnAtEnd(editor: Editor, tablePos: number): boolean {
     const clamped = Math.min(focusCellPos, tr.doc.content.size);
     tr = tr.setSelection(TextSelection.near(tr.doc.resolve(clamped)));
   }
-  view.dispatch(tr.scrollIntoView());
+  dispatchStructuralTableTr(editor, tr.scrollIntoView());
   view.focus();
   return true;
 }
 
-/** Delete the active column (refused if only 1 column remains). */
+/** Delete the active column(s) (refused if deleting all columns in the table). */
 export function deleteTableColumn(editor: Editor): boolean {
   const { state, view } = editor;
   if (!isInTable(state)) return false;
@@ -477,8 +523,10 @@ export function deleteTableColumn(editor: Editor): boolean {
   } catch {
     return false;
   }
-  if (rect.map.width <= 1) return false;
-  const ok = deleteColumn(state, (tr) => view.dispatch(tr.scrollIntoView()));
+  if (!canDeleteSelectedCols(rect)) return false;
+  const ok = deleteColumn(state, (tr) =>
+    dispatchStructuralTableTr(editor, tr.scrollIntoView()),
+  );
   if (ok) view.focus();
   return ok;
 }
@@ -509,17 +557,30 @@ export function toggleTableHeaderRow(editor: Editor): boolean {
     tr.setNodeMarkup(rect.tableStart + cellOffset, nextType, cell.attrs);
   }
   if (tr.docChanged) {
-    view.dispatch(tr.scrollIntoView());
+    dispatchStructuralTableTr(editor, tr.scrollIntoView());
   }
   view.focus();
   return true;
 }
 
-/** Delete the active table in a single undoable transaction. */
+/** Delete the active table as an isolated undoable step and show the DoR recovery banner. */
 export function deleteCurrentTable(editor: Editor): boolean {
   const { state, view } = editor;
   if (!isInTable(state)) return false;
-  const ok = deleteTable(state, (tr) => view.dispatch(tr.scrollIntoView()));
+  let tablePos = 0;
+  try {
+    tablePos = Math.max(0, selectedRect(state).tableStart - 1);
+  } catch {
+    return false;
+  }
+  const ok = deleteTable(state, (tr) => {
+    const mappedPos = Math.max(
+      0,
+      Math.min(tr.mapping.map(tablePos, -1), tr.doc.content.size),
+    );
+    tr.setMeta(DOC_TABLE_DELETED_META, { pos: mappedPos });
+    dispatchStructuralTableTr(editor, tr.scrollIntoView());
+  });
   if (ok) view.focus();
   return ok;
 }
@@ -580,6 +641,7 @@ class DocTableNodeView implements NodeView {
   private wrap: HTMLDivElement;
   private addColBtn: HTMLButtonElement | null = null;
   private addRowBtn: HTMLButtonElement | null = null;
+  private hintEl: HTMLDivElement | null = null;
   private ro: ResizeObserver | null = null;
   private editor: Editor;
   private getPos: () => number | undefined;
@@ -706,6 +768,33 @@ class DocTableNodeView implements NodeView {
         this.addRowBtn = rowBtn;
         this.shell.appendChild(rowBtn);
       }
+      if (!this.hintEl) {
+        const hint = document.createElement("div");
+        hint.className = "oa-table-hint";
+        hint.contentEditable = "false";
+        hint.setAttribute("data-table-hint", "");
+
+        const s1 = document.createElement("span");
+        const k1 = document.createElement("kbd");
+        k1.textContent = "Click";
+        s1.append(k1, " cell to edit");
+
+        const s2 = document.createElement("span");
+        const k2 = document.createElement("kbd");
+        k2.textContent = "Tab";
+        const k3 = document.createElement("kbd");
+        k3.textContent = "Shift+Tab";
+        s2.append(k2, " / ", k3, " to navigate");
+
+        const s3 = document.createElement("span");
+        const k4 = document.createElement("kbd");
+        k4.textContent = "Tab";
+        s3.append(k4, " on last cell adds a row");
+
+        hint.append(s1, s2, s3);
+        this.hintEl = hint;
+        this.dom.appendChild(hint);
+      }
     } else {
       if (this.addColBtn) {
         this.addColBtn.remove();
@@ -714,6 +803,10 @@ class DocTableNodeView implements NodeView {
       if (this.addRowBtn) {
         this.addRowBtn.remove();
         this.addRowBtn = null;
+      }
+      if (this.hintEl) {
+        this.hintEl.remove();
+        this.hintEl = null;
       }
     }
 
@@ -750,7 +843,11 @@ class DocTableNodeView implements NodeView {
   stopEvent(event: Event): boolean {
     const target = event.target;
     if (!(target instanceof globalThis.Node)) return false;
-    if (this.addColBtn?.contains(target) || this.addRowBtn?.contains(target)) {
+    if (
+      this.addColBtn?.contains(target) ||
+      this.addRowBtn?.contains(target) ||
+      this.hintEl?.contains(target)
+    ) {
       return true;
     }
     if (target instanceof Element && target.closest(".oa-table-toolbar")) {
@@ -910,9 +1007,40 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
     };
   },
   addProseMirrorPlugins() {
+    const editor = this.editor;
     const directEditingRef = this.options.directEditingRef ?? null;
     let currentView: EditorView | null = null;
     return [
+      // Prevent prosemirror-tables CellSelection in read-only / suggesting modes
+      // so dragging across cells keeps native text selection with zero editing rings.
+      new Plugin({
+        key: docTableViewerGuardKey,
+        filterTransaction(tr) {
+          if (
+            !isTableDirectEditing(editor, directEditingRef) &&
+            tr.selection instanceof CellSelection
+          ) {
+            return false;
+          }
+          return true;
+        },
+        props: {
+          handleDOMEvents: {
+            mousedown(_view, event) {
+              if (isTableDirectEditing(editor, directEditingRef)) return false;
+              const target = event.target;
+              if (
+                target instanceof Element &&
+                target.closest("table.oa-doc-table")
+              ) {
+                // Skip prosemirror-tables mousedown drag handler while keeping native browser text selection.
+                return true;
+              }
+              return false;
+            },
+          },
+        },
+      }),
       tableEditing(),
       new Plugin({
         key: docTableDecoKey,
@@ -930,7 +1058,11 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
           },
           handleDOMEvents: {
             mousedown(view, event) {
-              if (event.button !== 0 || event.shiftKey || !view.editable) {
+              if (
+                event.button !== 0 ||
+                event.shiftKey ||
+                !isTableDirectEditing(editor, directEditingRef)
+              ) {
                 return false;
               }
               const target = event.target;
@@ -951,6 +1083,72 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                 return false;
               }
             },
+          },
+        },
+      }),
+      // DoR deleted-table recovery banner (dor-6117-v1.html:1377-1383): non-persistent
+      // widget decoration rendered at the deletion point until undone or superseded.
+      new Plugin<{ pos: number } | null>({
+        key: docTableDeletedBannerKey,
+        state: {
+          init: () => null,
+          apply(tr, prev) {
+            const deletedMeta = tr.getMeta(DOC_TABLE_DELETED_META) as
+              | { pos: number }
+              | null
+              | undefined;
+            if (deletedMeta !== undefined) {
+              return deletedMeta;
+            }
+            if (!isTableDirectEditing(editor, directEditingRef)) {
+              return null;
+            }
+            if (tr.docChanged) {
+              return null;
+            }
+            return prev;
+          },
+        },
+        props: {
+          decorations(state) {
+            if (!isTableDirectEditing(editor, directEditingRef)) return null;
+            const info = docTableDeletedBannerKey.getState(state);
+            if (!info) return null;
+            const safePos = Math.max(
+              0,
+              Math.min(info.pos, state.doc.content.size),
+            );
+            const widget = Decoration.widget(
+              safePos,
+              () => {
+                const banner = document.createElement("div");
+                banner.className = "oa-deleted-banner";
+                banner.contentEditable = "false";
+                banner.setAttribute("role", "status");
+                banner.setAttribute("aria-live", "polite");
+                banner.setAttribute("data-table-deleted-banner", "");
+
+                const msg = document.createElement("span");
+                msg.textContent = "Table removed from document.";
+
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.textContent = "Undo delete";
+                btn.setAttribute("data-table-undo-delete", "");
+                btn.addEventListener("mousedown", (e) => e.preventDefault());
+                btn.addEventListener("click", (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  editor.commands.undo();
+                  editor.view.focus();
+                });
+
+                banner.append(msg, btn);
+                return banner;
+              },
+              { side: -1, ignoreSelection: true },
+            );
+            return DecorationSet.create(state.doc, [widget]);
           },
         },
       }),

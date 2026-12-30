@@ -1162,13 +1162,11 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   position: relative;
   margin: 18px 0 24px;
   padding-top: 44px;
-  padding-bottom: 28px;
   min-width: 0;
   max-width: 100%;
 }
 .oa-table-stage.read-only {
   padding-top: 0;
-  padding-bottom: 0;
 }
 .oa-table-toolbar {
   position: absolute;
@@ -1371,25 +1369,38 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-doc-prose .oa-doc-table :is(th, td)[data-align="right"] {
   text-align: right;
 }
-.oa-doc-prose .oa-doc-table th.col-active {
+.oa-doc-prose .oa-table-stage:not(.read-only) .oa-doc-table th.col-active {
   background: var(--oa-tbl-head-active);
   color: var(--oa-accent-fg);
 }
-.oa-doc-prose .oa-doc-table td.col-active {
+.oa-doc-prose .oa-table-stage:not(.read-only) .oa-doc-table td.col-active {
   background: var(--oa-tbl-col-tint);
 }
-.oa-doc-prose .oa-doc-table tr.row-active td {
+.oa-doc-prose .oa-table-stage:not(.read-only) .oa-doc-table tr.row-active td {
   background: var(--oa-tbl-row-tint);
 }
-.oa-doc-prose .oa-doc-table tr.row-active td.col-active {
+.oa-doc-prose
+  .oa-table-stage:not(.read-only)
+  .oa-doc-table
+  tr.row-active
+  td.col-active {
   background: var(--oa-tbl-col-tint);
 }
-.oa-doc-prose .oa-doc-table :is(th, td).cell-selected,
-.oa-doc-prose .oa-doc-table :is(th, td).selectedCell {
+.oa-doc-prose
+  .oa-table-stage:not(.read-only)
+  .oa-doc-table
+  :is(th, td).cell-selected,
+.oa-doc-prose
+  .oa-table-stage:not(.read-only)
+  .oa-doc-table
+  :is(th, td).selectedCell {
   box-shadow: inset 0 0 0 2px var(--oa-focus);
   z-index: 2;
 }
-.oa-doc-prose .oa-doc-table :is(th, td).selectedCell::after {
+.oa-doc-prose
+  .oa-table-stage:not(.read-only)
+  .oa-doc-table
+  :is(th, td).selectedCell::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1451,6 +1462,64 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   border-radius: 6px;
   font-size: 11.5px;
   gap: 4px;
+}
+
+/* Keyboard navigation hint below editable tables (#6117 DoR) */
+.oa-table-hint {
+  margin-top: 30px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  user-select: none;
+}
+.oa-table-hint kbd {
+  font-family: var(--oa-font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+}
+
+/* Deleted table recovery banner (#6117 DoR) */
+.oa-deleted-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px dashed var(--oa-border);
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  font-size: 13px;
+  color: var(--oa-text-2);
+  margin: 16px 0 22px;
+  user-select: none;
+}
+.oa-deleted-banner button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-accent-fg);
+  font-family: var(--oa-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+}
+.oa-deleted-banner button:hover {
+  border-color: var(--oa-accent);
+  background: var(--oa-accent-soft);
+}
+.oa-deleted-banner button:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 1px;
 }
 
 /* Insert Table 4x4 Grid Picker Popover (#6117 DoR) */
@@ -1934,6 +2003,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-doc-img-alt-pop,
   .oa-table-toolbar,
   .oa-edge-add,
+  .oa-table-hint,
+  .oa-deleted-banner,
   .oa-scroll-fade,
   .oa-footnote-backref {
     display: none !important;
@@ -1949,17 +2020,31 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-doc-prose .oa-table-wrap.wide-cols .oa-doc-table {
     min-width: 0 !important;
     width: 100% !important;
+    max-width: 100% !important;
+    table-layout: fixed !important;
   }
-  .oa-doc-prose .oa-doc-table :is(th, td).cell-selected,
-  .oa-doc-prose .oa-doc-table :is(th, td).selectedCell {
+  .oa-doc-prose .oa-doc-table th,
+  .oa-doc-prose .oa-doc-table td {
+    min-width: 0 !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+  }
+  .oa-doc-prose .oa-doc-table :is(th, td) :not(pre) > code {
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-all !important;
+  }
+  .oa-doc-prose .oa-table-stage .oa-doc-table :is(th, td).cell-selected,
+  .oa-doc-prose .oa-table-stage .oa-doc-table :is(th, td).selectedCell {
     box-shadow: none !important;
   }
-  .oa-doc-prose .oa-doc-table th.col-active {
+  .oa-doc-prose .oa-table-stage .oa-doc-table th.col-active {
     background: var(--oa-surface-2) !important;
     color: var(--oa-text-2) !important;
   }
-  .oa-doc-prose .oa-doc-table td.col-active,
-  .oa-doc-prose .oa-doc-table tr.row-active td {
+  .oa-doc-prose .oa-table-stage .oa-doc-table td.col-active,
+  .oa-doc-prose .oa-table-stage .oa-doc-table tr.row-active td {
     background: transparent !important;
   }
   .oa-doc-img,

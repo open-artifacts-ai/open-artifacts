@@ -1,6 +1,7 @@
 // #6117 Slice 2: Real-server E2E verification (self-hosted and HOSTED=1)
 // for Editable Tables & Full GFM in Docs at 1280px & 390px, light & dark.
 // Zero sleeps; supports OA_SHOTS_6117_DIR for side-by-side DoR visual comparison.
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { R, viewerPath } from "@oa/shared";
@@ -175,6 +176,7 @@ test("Editable tables and full GFM render, edit, persist, and refuse read-only e
   await expect(table.locator("tr.row-active")).toHaveCount(1);
   await expect(page.locator('[data-table-edge="add-col"]')).toBeVisible();
   await expect(page.locator('[data-table-edge="add-row"]')).toBeVisible();
+  await expect(page.locator("[data-table-hint]").first()).toBeVisible();
   await assertNoHorizontalOverflow(page);
   await capture(page, testInfo, `${install}-editable-1280-light`);
 
@@ -253,11 +255,51 @@ test("Editable tables and full GFM render, edit, persist, and refuse read-only e
   await page.keyboard.type("NEW_ENDPOINT");
   await expect(table).toContainText("NEW_ENDPOINT");
 
-  // Insert a second 2x2 table via the 4x4 grid popover
+  // Insert a second 3x3 table (Header on) -> selects first body cell (td, not th), then immediate Delete -> Undo delete banner -> Undo -> Redo -> Undo
   await tableToolBtn.click();
   await expect(popover).toBeVisible();
-  await popover.locator('[data-gr="2"][data-gc="2"]').click();
+  await popover.locator('[data-gr="3"][data-gc="3"]').click();
   await expect(page.locator("table.oa-doc-table")).toHaveCount(2);
+  const secondTable = page.locator("table.oa-doc-table").nth(1);
+  await expect(secondTable.locator("td.cell-selected")).toHaveCount(1);
+  await expect(secondTable.locator("th.cell-selected")).toHaveCount(0);
+
+  // Blocker 1: Shift-click both body rows in a 1-header + 2-body table -> Row Delete MUST be disabled
+  const secondBodyRows = secondTable.locator("tr");
+  await secondBodyRows.nth(1).locator("td").first().click();
+  await secondBodyRows
+    .nth(2)
+    .locator("td")
+    .first()
+    .click({ modifiers: ["Shift"] });
+  await expect(toolbar.locator('[data-table-action="del-row"]')).toBeDisabled();
+
+  // Blocker 4 & 6: Immediately delete the newly inserted table -> DoR "Undo delete" banner appears, restores table on click, Redo removes it, Undo restores it
+  await secondBodyRows.nth(1).locator("td").first().click();
+  await toolbar.locator('[data-table-action="del-table"]').click();
+  await expect(page.locator("table.oa-doc-table")).toHaveCount(1);
+  const deletedBanner = page.locator("[data-table-deleted-banner]");
+  await expect(deletedBanner).toBeVisible();
+  await expect(deletedBanner).toContainText("Table removed from document.");
+  await capture(page, testInfo, `${install}-deleted-banner-1280-light`);
+  await setTheme(page, "dark");
+  await capture(page, testInfo, `${install}-deleted-banner-1280-dark`);
+  await setTheme(page, "light");
+
+  await deletedBanner.locator("[data-table-undo-delete]").click();
+  await expect(page.locator("table.oa-doc-table")).toHaveCount(2);
+  await expect(deletedBanner).toHaveCount(0);
+
+  // Redo removes it again, Undo restores it again
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(page.locator("table.oa-doc-table")).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.locator("table.oa-doc-table")).toHaveCount(2);
+
+  // Blocker 3: Toggle Header off on the 2nd table and verify it survives reload
+  await secondTable.locator("td").first().click();
+  await toolbar.locator('[data-table-action="toggle-header"]').click();
+  await expect(secondTable.locator("th")).toHaveCount(0);
 
   // Wait for server storage ACK (reload guard clears) then reload and verify persistence
   await expect(page.locator(".oa-doc")).not.toHaveAttribute(
@@ -272,6 +314,9 @@ test("Editable tables and full GFM render, edit, persist, and refuse read-only e
   await expect(
     page.locator("table.oa-doc-table").first().locator("th").first(),
   ).toHaveAttribute("data-align", "center");
+  await expect(
+    page.locator("table.oa-doc-table").nth(1).locator("th"),
+  ).toHaveCount(0);
 
   // 4. Read-only / Viewer mode check: share read-only with a second user and verify zero edit chrome & refusal
   const viewerEmail = freshEmail("viewer6117");
@@ -298,11 +343,26 @@ test("Editable tables and full GFM render, edit, persist, and refuse read-only e
     );
     await expect(viewerPage.locator("[data-doc-table-toolbar]")).toHaveCount(0);
     await expect(viewerPage.locator("[data-table-edge]")).toHaveCount(0);
+    await expect(viewerPage.locator("[data-table-hint]")).toHaveCount(0);
     await expect(viewerPage.locator("[data-doc-bottom-bar]")).toHaveCount(0);
     await expect(viewerPage.locator(".ProseMirror")).toHaveAttribute(
       "contenteditable",
       "false",
     );
+    // Blocker 5: Drag across two table cells as a viewer -> zero .selectedCell / editing highlights
+    const c1 = await roTable.locator("td").nth(0).boundingBox();
+    const c2 = await roTable.locator("td").nth(1).boundingBox();
+    if (c1 && c2) {
+      await viewerPage.mouse.move(c1.x + c1.width / 2, c1.y + c1.height / 2);
+      await viewerPage.mouse.down();
+      await viewerPage.mouse.move(c2.x + c2.width / 2, c2.y + c2.height / 2);
+      await viewerPage.mouse.up();
+    }
+    await expect(viewerPage.locator(".selectedCell")).toHaveCount(0);
+    await expect(viewerPage.locator(".cell-selected")).toHaveCount(0);
+    await expect(viewerPage.locator(".col-active")).toHaveCount(0);
+    await expect(viewerPage.locator(".row-active")).toHaveCount(0);
+
     await assertNoHorizontalOverflow(viewerPage);
     await capture(viewerPage, testInfo, `${install}-readonly-390-light`);
 
@@ -312,4 +372,52 @@ test("Editable tables and full GFM render, edit, persist, and refuse read-only e
   } finally {
     await viewerCtx.close();
   }
+
+  // 5. Blocker 2: Print / A4 PDF regression — 196-char inline code in col 1 must wrap so "end" in col 2 survives A4 PDF extraction
+  const longIdent = "a".repeat(196);
+  const printDoc = await publishViaApi(member.pat, {
+    title: "Print Table Width Regression",
+    format: "doc",
+    content: [
+      "| Identifier | Marker |",
+      "| :--- | :--- |",
+      `| \`${longIdent}\` | end |`,
+    ].join("\n"),
+  });
+  await page.setViewportSize({ width: 794, height: 1123 });
+  await setTheme(page, "light");
+  await page.goto(`${viewerPath(printDoc.id)}?panel=closed`);
+  const printTable = page.locator("table.oa-doc-table").first();
+  await expect(printTable).toBeVisible();
+  await page.evaluate(() => {
+    document.querySelector(".oa-viewer")?.setAttribute("data-print-doc", "");
+  });
+  await page.emulateMedia({ media: "print" });
+  const printMetrics = await printTable.evaluate((tbl) => {
+    const wrap = tbl.closest(".oa-table-wrap") as HTMLElement | null;
+    const endCell = tbl.querySelectorAll("td")[1];
+    const endRect = endCell?.getBoundingClientRect();
+    const wrapRect = wrap?.getBoundingClientRect();
+    return {
+      tblScrollWidth: tbl.scrollWidth,
+      wrapClientWidth: wrap?.clientWidth ?? 0,
+      endRight: endRect?.right ?? 0,
+      wrapRight: wrapRect?.right ?? 0,
+    };
+  });
+  expect(printMetrics.tblScrollWidth).toBeLessThanOrEqual(
+    printMetrics.wrapClientWidth + 1,
+  );
+  expect(printMetrics.endRight).toBeLessThanOrEqual(printMetrics.wrapRight + 1);
+  const pdfBuf = await page.pdf({ format: "A4" });
+  try {
+    const extracted = execFileSync("pdftotext", ["-", "-"], {
+      input: pdfBuf,
+      encoding: "utf8",
+    });
+    expect(extracted).toContain("end");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  await page.emulateMedia({ media: "screen" });
 });

@@ -11,6 +11,7 @@ import { act, fireEvent, render } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import { TextSelection } from "@tiptap/pm/state";
+import { CellSelection, TableMap } from "@tiptap/pm/tables";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
@@ -26,6 +27,7 @@ import {
   deleteCurrentTable,
   deleteTableColumn,
   deleteTableRow,
+  getActiveTableInfo,
   handleTableTab,
   insertTable,
   setTableColumnAlign,
@@ -540,6 +542,7 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
     ).toBe(true);
     expect(ro.container.querySelector("[data-doc-table-toolbar]")).toBeNull();
     expect(ro.container.querySelector("[data-table-edge]")).toBeNull();
+    expect(ro.container.querySelector("[data-table-hint]")).toBeNull();
     expect(ro.container.querySelector("[data-doc-bottom-bar]")).toBeNull();
     ro.unmount();
 
@@ -559,7 +562,226 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
     ).toBe(true);
     expect(sug.container.querySelector("[data-doc-table-toolbar]")).toBeNull();
     expect(sug.container.querySelector("[data-table-edge]")).toBeNull();
+    expect(sug.container.querySelector("[data-table-hint]")).toBeNull();
     expect(sug.container.querySelector("[data-tool='table']")).toBeNull();
+  });
+
+  it("refuses Row Delete when multi-row selection covers all body rows and refuses Col Delete when all cols are selected (#6117 R1 #1)", () => {
+    const { editor } = createCollabEditor(
+      [
+        "| Endpoint | Status |",
+        "| :--- | :---: |",
+        "| `GET /v2/a` | Stable |",
+        "| `POST /v2/b` | Beta |",
+      ].join("\n"),
+    );
+
+    const table = editor.state.doc.firstChild;
+    if (!table) throw new Error("Missing table");
+    const map = TableMap.get(table);
+    // Select both body rows (row 1 col 0 through row 2 col 0) like Shift-click.
+    const anchorPos = 1 + map.map[1 * map.width];
+    const headPos = 1 + map.map[2 * map.width];
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        CellSelection.create(editor.state.doc, anchorPos, headPos),
+      ),
+    );
+
+    const infoMultiRow = getActiveTableInfo(editor, true);
+    expect(infoMultiRow?.canDeleteRow).toBe(false);
+    expect(deleteTableRow(editor)).toBe(false);
+    // All 3 rows (1 header + 2 body) remain intact.
+    expect(editor.state.doc.firstChild?.childCount).toBe(3);
+
+    // Select all columns (row 1 col 0 through row 1 col 1).
+    const colAnchor = 1 + map.map[1 * map.width + 0];
+    const colHead = 1 + map.map[1 * map.width + 1];
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        CellSelection.create(editor.state.doc, colAnchor, colHead),
+      ),
+    );
+    const infoAllCols = getActiveTableInfo(editor, true);
+    expect(infoAllCols?.canDeleteCol).toBe(false);
+    expect(deleteTableColumn(editor)).toBe(false);
+    expect(editor.state.doc.firstChild?.child(0).childCount).toBe(2);
+  });
+
+  it("round-trips headerless tables cleanly for both creation (Header off) and toggle Header off (#6117 R1 #3)", () => {
+    // 1. Creation with Header row off
+    const created = createCollabEditor("Intro");
+    expect(
+      insertTable(created.editor, { rows: 2, cols: 2, withHeaderRow: false }),
+    ).toBe(true);
+    const createdMd = docToMarkdown(
+      yXmlFragmentToDoc(docFragment(created.ydoc)),
+    );
+    const reparsedCreated = markdownToDoc(createdMd);
+    expect(reparsedCreated.changes).toEqual([]);
+    const createdTable = reparsedCreated.json.content?.find(
+      (n) => n.type === "table",
+    );
+    expect(createdTable?.content?.[0]?.content?.[0]?.type).toBe("tableCell");
+    expect(createdTable?.content?.[0]?.content?.[1]?.type).toBe("tableCell");
+
+    // 2. Existing header table toggled Header off -> export -> reimport
+    const toggled = createCollabEditor(
+      [
+        "| Name | Role |",
+        "| :--- | ---: |",
+        "| Ada | Eng |",
+        "| Grace | Lead |",
+      ].join("\n"),
+    );
+    toggled.editor.view.dispatch(
+      toggled.editor.state.tr.setSelection(
+        TextSelection.near(toggled.editor.state.doc.resolve(4)),
+      ),
+    );
+    expect(toggleTableHeaderRow(toggled.editor)).toBe(true);
+    const toggledMd = docToMarkdown(
+      yXmlFragmentToDoc(docFragment(toggled.ydoc)),
+    );
+    const reparsedToggled = markdownToDoc(toggledMd);
+    expect(reparsedToggled.changes).toEqual([]);
+    const toggledTable = reparsedToggled.json.content?.[0];
+    expect(toggledTable?.content?.[0]?.content?.[0]?.type).toBe("tableCell");
+    expect(toggledTable?.content?.[0]?.content?.[1]?.type).toBe("tableCell");
+    expect(toggledTable?.content?.[0]?.content?.[1]?.attrs?.textAlign).toBe(
+      "right",
+    );
+  });
+
+  it("isolates structural table mutations in Undo/Redo so insert->delete and add-row->delete restore exact content (#6117 R1 #4)", () => {
+    // Scenario A: insert table -> immediately delete -> Undo restores table -> Redo deletes again
+    const a = createCollabEditor("Intro");
+    expect(
+      insertTable(a.editor, { rows: 3, cols: 2, withHeaderRow: true }),
+    ).toBe(true);
+    // Selection on insert with Header on lands in first body cell (`td`), not `th` (#6117 R1 #6).
+    const selCell = a.editor.state.selection.$from.node(-1);
+    expect(selCell.type.name).toBe("tableCell");
+
+    expect(deleteCurrentTable(a.editor)).toBe(true);
+    const hasTable = (ed: Editor) => {
+      let found = false;
+      ed.state.doc.descendants((n) => {
+        if (n.type.name === "table") found = true;
+      });
+      return found;
+    };
+    expect(hasTable(a.editor)).toBe(false);
+
+    // 1st Undo restores the inserted table (not absent!).
+    expect(a.editor.commands.undo()).toBe(true);
+    expect(hasTable(a.editor)).toBe(true);
+    // Redo removes it again.
+    expect(a.editor.commands.redo()).toBe(true);
+    expect(hasTable(a.editor)).toBe(false);
+    // Undo brings it back again.
+    expect(a.editor.commands.undo()).toBe(true);
+    expect(hasTable(a.editor)).toBe(true);
+
+    // Scenario B: existing 3-row table -> add row (4 rows) -> immediately delete -> Undo restores ALL 4 rows -> Redo deletes again
+    const b = createCollabEditor(
+      [
+        "| Name | Role |",
+        "| :--- | :--- |",
+        "| Ada | Eng |",
+        "| Grace | Lead |",
+      ].join("\n"),
+    );
+    b.editor.view.dispatch(
+      b.editor.state.tr.setSelection(
+        TextSelection.near(b.editor.state.doc.resolve(20)),
+      ),
+    );
+    expect(addTableRowBelow(b.editor)).toBe(true);
+    expect(b.editor.state.doc.firstChild?.childCount).toBe(4);
+    expect(deleteCurrentTable(b.editor)).toBe(true);
+    expect(hasTable(b.editor)).toBe(false);
+
+    // 1st Undo restores the table WITH the newly added 4th row intact.
+    expect(b.editor.commands.undo()).toBe(true);
+    expect(b.editor.state.doc.firstChild?.type.name).toBe("table");
+    expect(b.editor.state.doc.firstChild?.childCount).toBe(4);
+
+    // Redo re-deletes the table.
+    expect(b.editor.commands.redo()).toBe(true);
+    expect(hasTable(b.editor)).toBe(false);
+
+    // Undo restores 4 rows, then 2nd Undo reverts back to original 3 rows.
+    expect(b.editor.commands.undo()).toBe(true);
+    expect(b.editor.state.doc.firstChild?.childCount).toBe(4);
+    expect(b.editor.commands.undo()).toBe(true);
+    expect(b.editor.state.doc.firstChild?.childCount).toBe(3);
+  });
+
+  it("blocks CellSelection in read-only mode so viewer drag across cells shows zero editing highlights (#6117 R1 #5)", () => {
+    const { editor } = createCollabEditor(
+      [
+        "| Endpoint | Status |",
+        "| :--- | :---: |",
+        "| `GET /v2/a` | Stable |",
+        "| `POST /v2/b` | Beta |",
+      ].join("\n"),
+    );
+    editor.setEditable(false);
+    const table = editor.state.doc.firstChild;
+    if (!table) throw new Error("Missing table");
+    const map = TableMap.get(table);
+    const anchorPos = 1 + map.map[1 * map.width];
+    const headPos = 1 + map.map[2 * map.width];
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        CellSelection.create(editor.state.doc, anchorPos, headPos),
+      ),
+    );
+    expect(editor.state.selection instanceof CellSelection).toBe(false);
+    expect(editor.view.dom.querySelectorAll(".selectedCell").length).toBe(0);
+    expect(editor.view.dom.querySelectorAll(".cell-selected").length).toBe(0);
+  });
+
+  it("renders DoR keyboard hint and deleted-table Undo delete recovery banner that restores the table (#6117 R1 #6)", () => {
+    const { container } = renderDocWithMarkdown({
+      markdown: [
+        "| Endpoint | Status |",
+        "| :--- | :---: |",
+        "| `GET /v2/accounts` | Stable |",
+        "| `POST /v2/transfers` | Beta |",
+      ].join("\n"),
+    });
+
+    // Keyboard hint is visible below editable table
+    const hint = container.querySelector("[data-table-hint]");
+    expect(hint).not.toBeNull();
+    expect(hint?.textContent).toContain("Click cell to edit");
+    expect(hint?.textContent).toContain("Tab / Shift+Tab to navigate");
+    expect(hint?.textContent).toContain("Tab on last cell adds a row");
+
+    // Select a cell and click Delete table -> shows DoR recovery banner
+    focusTableCellInDom(container, "table.oa-doc-table td");
+    const delTableBtn = container.querySelector<HTMLButtonElement>(
+      '[data-table-action="del-table"]',
+    );
+    if (!delTableBtn) throw new Error("Missing delete table button");
+    fireEvent.click(delTableBtn);
+
+    expect(container.querySelector("table.oa-doc-table")).toBeNull();
+    const banner = container.querySelector("[data-table-deleted-banner]");
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain("Table removed from document.");
+    const undoBtn = container.querySelector<HTMLButtonElement>(
+      "[data-table-undo-delete]",
+    );
+    if (!undoBtn) throw new Error("Missing Undo delete button");
+    expect(undoBtn.textContent).toBe("Undo delete");
+
+    // Clicking Undo delete restores the table and clears the banner
+    fireEvent.click(undoBtn);
+    expect(container.querySelector("table.oa-doc-table")).not.toBeNull();
+    expect(container.querySelector("[data-table-deleted-banner]")).toBeNull();
   });
 
   it("resolves comment text anchors inside table cells cleanly", () => {
