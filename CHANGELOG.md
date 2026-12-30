@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.698.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.697.0...v0.698.0) (2026-12-30)
+
+
+### Features
+
+* **docs:** editable tables and full GFM editor UI (Slice 2, [#6117](https://github.com/open-artifacts-ai/open-artifacts/issues/6117)) ([#6128](https://github.com/open-artifacts-ai/open-artifacts/issues/6128)) ([2bf396f](https://github.com/open-artifacts-ai/open-artifacts/commit/2bf396f891ea73fe00dacfcb48cdf68cde4cf1c8))
+
 ## [0.697.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.696.0...v0.697.0) (2026-12-30)
 
 
