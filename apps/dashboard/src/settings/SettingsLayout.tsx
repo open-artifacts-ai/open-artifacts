@@ -24,7 +24,7 @@ import "./experimental.css";
     shadow and the underline sits on it, so a wrapping second row clips
     neither; the focus ring is inset for the same reason. */
 const TAB =
-  "relative inline-flex h-[34px] flex-none items-center rounded-sm px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] font-medium whitespace-nowrap text-muted-foreground transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-foreground after:opacity-0 hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring aria-[current=page]:text-foreground aria-[current=page]:after:opacity-100";
+  "relative inline-flex h-[34px] flex-none items-center rounded-sm px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] font-medium whitespace-nowrap text-muted-foreground transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-foreground after:opacity-0 hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring aria-[current=page]:text-foreground aria-[current=page]:after:opacity-100 max-[600px]:px-[9px] max-[600px]:text-[12.5px]";
 
 const TABS: {
   to: string;
@@ -77,7 +77,7 @@ const TABS: {
   },
   {
     to: "/settings/connections",
-    label: "Connections",
+    label: "AI Apps & Tokens",
     roles: ["owner", "admin", "member"],
   },
   // #3533: what the Agents page no longer carries (apps, projects, roles).
@@ -257,7 +257,7 @@ export function SettingsLayout({
         <>
           <nav
             aria-label="Settings sections"
-            className="relative mt-[-10px] mb-[var(--oa-space-5)] flex gap-x-[var(--oa-space-1)] overflow-x-auto md:flex-wrap"
+            className="relative mt-[-10px] mb-[var(--oa-space-5)] flex gap-x-[var(--oa-space-1)] overflow-x-auto max-[600px]:gap-x-[2px] md:flex-wrap"
           >
             {visible
               .filter((t) => personal(t.to) === account)

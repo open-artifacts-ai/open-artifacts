@@ -37,6 +37,26 @@ import { errorText, muted } from "./ui";
 
 export const LABEL_MAX = 60;
 
+/** Server fallback name for gateway grants recorded before clientName propagation (#6048). */
+const GATEWAY_SERVER_FALLBACK = "MCP gateway";
+
+/** True when a grant came through the hosted MCP gateway (cloud#869). */
+export function isGatewayGrant(c: OAuthClient): boolean {
+  return c.source === "gateway";
+}
+
+/** True when a gateway grant has no recorded client name (or server fallback). */
+export function isFallbackGatewayName(c: OAuthClient): boolean {
+  if (!isGatewayGrant(c)) return false;
+  const trimmed = c.clientName.trim();
+  return !trimmed || trimmed === GATEWAY_SERVER_FALLBACK;
+}
+
+/** User-facing app name for a gateway grant (falls back to "Connected app", never "MCP gateway"). */
+export function gatewayDisplayName(c: OAuthClient): string {
+  return isFallbackGatewayName(c) ? "Connected app" : c.clientName.trim();
+}
+
 /** Maps an OAuth grant's clientName to its canonical bus product, when known (#3143). */
 export function grantProduct(clientName: string): string | undefined {
   const n = clientName.trim().toLowerCase();
@@ -63,7 +83,7 @@ const shortFolder = (ns: string) => {
 };
 
 const ROW =
-  "flex min-w-0 items-start gap-[var(--oa-space-3)] border-0 border-t border-border py-[var(--oa-space-3)] first:border-t-0";
+  "flex min-w-0 items-start gap-[var(--oa-space-3)] border-0 border-t border-border py-[var(--oa-space-3)] first:border-t-0 first:pt-[2px] last:pb-[2px] max-[600px]:flex-wrap";
 
 const BROWSER: Record<string, string> = {
   chrome: "Chrome",
@@ -89,6 +109,30 @@ const day = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
  * connection's own hue for unknown apps.
  */
 function Face({ c }: { c: OAuthClient }) {
+  if (isFallbackGatewayName(c)) {
+    return (
+      <span
+        aria-hidden="true"
+        data-face
+        data-face-fallback=""
+        className="grid size-8 flex-none place-items-center rounded-md border border-dashed border-[var(--oa-border)] bg-[var(--oa-sunken)] text-muted-foreground"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          className="size-[18px]"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+        </svg>
+      </span>
+    );
+  }
   const product = grantProduct(c.clientName);
   if (product) {
     return (
@@ -218,6 +262,7 @@ export function AgentRow({
   liveAgents?: readonly BusAgent[];
 }) {
   const frozen = useFrozen();
+  const gateway = isGatewayGrant(c);
   const isMemory = isMemoryResource(c.resource);
   const endpoint = resourceEndpointPath(c.resource);
   const mute = useMuteToggle(
@@ -249,6 +294,49 @@ export function AgentRow({
     trigger.current?.focus();
     setRefocus(false);
   }, [editing, refocus]);
+
+  // Unified flat list row for gateway_grants (cloud#869, DoR xaF3JVQFv317pEFT v6):
+  // no subsection, no extra badge, plain "Connected · First seen ..." copy, direct Revoke.
+  if (gateway) {
+    const displayName = gatewayDisplayName(c);
+    const fallbackName = isFallbackGatewayName(c);
+    const firstSeen = day.format(new Date(c.createdAt));
+    return (
+      <li className={ROW} data-conn-scope="main" data-conn-source="gateway">
+        <Face c={c} />
+        <div className="grid min-w-0 flex-1 gap-[3px] text-[length:var(--oa-text-sm)]">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[3px]">
+            <b
+              className="min-w-0 truncate font-semibold text-foreground"
+              title={displayName}
+            >
+              {displayName}
+            </b>
+          </div>
+          <span className={muted}>
+            {fallbackName
+              ? `Connected · First seen ${firstSeen}, before app names were recorded`
+              : `Connected · First seen ${firstSeen}`}
+          </span>
+          <span className={muted}>
+            {c.lastUsedAt
+              ? `Last used ${relativeTime(c.lastUsedAt)}`
+              : "Never used"}
+          </span>
+        </div>
+        <div className="flex flex-none items-center gap-[var(--oa-space-1)] max-[600px]:ml-[44px] max-[600px]:basis-[calc(100%-44px)] max-[600px]:justify-start">
+          <button
+            type="button"
+            aria-label={`Revoke ${displayName}`}
+            className="cursor-pointer rounded-[6px] border border-transparent bg-transparent px-[10px] py-[4px] text-[12.5px] font-medium whitespace-nowrap text-[var(--oa-text-2)] transition-colors hover:border-[color-mix(in_srgb,var(--oa-danger)_25%,transparent)] hover:bg-[var(--oa-danger-soft)] hover:text-[var(--oa-danger)] focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] focus-visible:outline-offset-2 max-[600px]:border-[var(--oa-divider)] max-[600px]:bg-[var(--oa-surface-2)] max-[600px]:px-[12px] max-[600px]:py-[5px]"
+            onClick={onRevoke}
+          >
+            Revoke
+          </button>
+        </div>
+      </li>
+    );
+  }
   const edit = () => {
     setDraft(c.label ?? "");
     setError(null);
@@ -455,7 +543,7 @@ export function AgentRow({
           </div>
         )}
       </div>
-      <div className="flex flex-none items-center gap-[var(--oa-space-1)]">
+      <div className="flex flex-none items-center gap-[var(--oa-space-1)] max-[600px]:ml-[44px] max-[600px]:basis-[calc(100%-44px)]">
         {canLabel && !c.label && (
           <Button
             variant="link"

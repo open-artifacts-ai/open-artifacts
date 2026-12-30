@@ -37,7 +37,7 @@ Choose this path if you don't use Desktop for this app. Replace `artifacts.examp
 
 **OAuth** clients need only the URL. Sign in to the workspace in the browser when prompted. A direct URL doesn't install the [agent bus](/docs/agent-bus/) for live replies. To receive comments in T3 Code, [pair T3 Code with the bus](/docs/agent-bus/#t3-code).
 
-**Personal access tokens** are for clients without OAuth. Create one under **Settings → Connections** in the workspace. Use the client's secret store or a token file. Never paste the token into chat or a command. Don't run setup with `--new-owner-token` to connect another agent. That revokes the existing owner's token.
+**Personal access tokens** are for clients without OAuth. Create one under **Settings → AI Apps & Tokens** in the workspace. Use the client's secret store or a token file. Never paste the token into chat or a command. Don't run setup with `--new-owner-token` to connect another agent. That revokes the existing owner's token.
 
 For self-hosted installs, setup's `agent-config` step prints the following snippets with your URL filled in. It saves the owner's token to `~/.open-artifacts/<host-slug>-pat-token` (mode 0600). The slug is the app host in lowercase with each run of other characters replaced by `-`. Replace `<token file>` with the absolute path.
 
@@ -148,7 +148,7 @@ If you used Desktop, switch the app off in **Settings → Desktop → AI apps**.
    | OpenCode | Remove `open-artifacts` from `mcp.servers` in the v2 configuration, or from `mcp` in the original format. |
 
    Then restart the agent. If you used the token variant, the entry also holds the `<token file>` path, so deleting the entry removes that too.
-2. **Revoke the token, if the agent used one.** Revoking it in the dashboard under **Settings → Connections** is what cuts the agent off. Removing the entry only stops the agent from trying.
+2. **Revoke the token, if the agent used one.** Revoking it in the dashboard under **Settings → AI Apps & Tokens** is what cuts the agent off. Removing the entry only stops the agent from trying.
 3. **Delete the token file** `~/.open-artifacts/<host-slug>-pat-token` only when no other agent on this machine uses it. Deleting it doesn't revoke anything.
 
 ## Other clients

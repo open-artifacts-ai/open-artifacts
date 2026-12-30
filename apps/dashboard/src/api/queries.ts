@@ -334,7 +334,7 @@ export const useOAuthClients = (
 export const useRevokeToken = () =>
   useInvalidating(
     (id: string) => api.send("DELETE", R.token(id), undefined),
-    () => [qk.tokens],
+    () => [qk.tokens, qk.streams],
     "Couldn't revoke the token.",
   );
 /** PATCH a PAT's per-token GitHub repo reads opt-in (#2619). */
@@ -415,12 +415,54 @@ export const useToggleOAuthClientGithubReads = () =>
       failToast(e, "Couldn't update GitHub repo reads. Try again."),
   });
 
-export const useRevokeOAuthClient = () =>
-  useInvalidating(
-    (grantId: string) => api.send("DELETE", R.oauthClient(grantId), undefined),
-    () => [qk.oauthClients, CHROME_EXTENSION_STATUS_KEY],
-    "Couldn't revoke the agent.",
-  );
+export type RevokeOAuthClientInput =
+  | string
+  | { grantId: string; source?: OAuthClient["source"] };
+
+export const useRevokeOAuthClient = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: RevokeOAuthClientInput) => {
+      const grantId = typeof input === "string" ? input : input.grantId;
+      const source = typeof input === "string" ? undefined : input.source;
+      const path =
+        source === "gateway"
+          ? `${R.oauthClient(grantId)}?source=gateway`
+          : R.oauthClient(grantId);
+      return api.send("DELETE", path, undefined);
+    },
+    onMutate: async (input) => {
+      const grantId = typeof input === "string" ? input : input.grantId;
+      const source = typeof input === "string" ? undefined : input.source;
+      await qc.cancelQueries({ queryKey: qk.oauthClients });
+      const prev = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
+      if (prev) {
+        qc.setQueryData<OAuthClient[]>(
+          qk.oauthClients,
+          prev.filter(
+            (c) =>
+              !(
+                c.grantId === grantId &&
+                (source === undefined ||
+                  (c.source ?? "oauth") === (source ?? "oauth"))
+              ),
+          ),
+        );
+      }
+      return { prev };
+    },
+    onError: (e, _input, ctx) => {
+      if (ctx?.prev !== undefined) {
+        qc.setQueryData(qk.oauthClients, ctx.prev);
+      }
+      failureToast(qc, "Couldn't revoke the app.", e);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.oauthClients });
+      void qc.invalidateQueries({ queryKey: CHROME_EXTENSION_STATUS_KEY });
+    },
+  });
+};
 
 // --- GitHub integration (#2619, self-hosted owner/admin) ---
 

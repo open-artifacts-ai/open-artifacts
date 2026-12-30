@@ -503,10 +503,20 @@ async function startMocks() {
       ),
     );
   }
-  // ?mock=streams[&streams=empty] (with &flags=artifacts.streams): Settings › Connections with the live telemetry streams card; see mockStreams.ts.
+  // ?mock=streams[&streams=empty] (with &flags=artifacts.streams): Settings › AI Apps & Tokens with the live telemetry streams card; see mockStreams.ts.
   if (params.get("mock") === "streams") {
     const { streamsHandlers } = await import("./mockStreams");
     extra.push(...streamsHandlers(params.get("streams") === "empty"));
+  }
+  // ?mock=ai-apps[&aiapps=empty|error|long] (with &hosted=1&flags=auth.scoped_pats,artifacts.streams): unified Settings › AI Apps & Tokens; see mockAiApps.ts.
+  if (params.get("mock") === "ai-apps") {
+    const { aiAppsHandlers } = await import("./mockAiApps");
+    extra.push(
+      ...aiAppsHandlers({
+        hosted: Boolean(parseHostedParam(params.get("hosted"))),
+        variant: params.get("aiapps"),
+      }),
+    );
   }
   // ?mock=transfer-error (with ?hosted=1): a transfer's counts fail to load.
   if (params.get("mock") === "transfer-error")

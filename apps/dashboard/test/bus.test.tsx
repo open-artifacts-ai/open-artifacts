@@ -447,7 +447,7 @@ describe("gate: nothing unless canConnect and busOn (capped: revoke-only Machine
       .getAllByRole("link")
       .map((l) => l.textContent);
     // #3533: Machines follows Agents in Workspace.
-    expect(names).not.toContain("Connections");
+    expect(names).not.toContain("AI Apps & Tokens");
     expect(names.indexOf("Machines")).toBe(names.indexOf("Agents") + 1);
     expect(within(tabs).getByRole("link", { name: "Agents" })).toHaveAttribute(
       "href",
@@ -466,7 +466,7 @@ describe("Settings › Connections (formerly Agents)", () => {
     mount("/settings/connections");
     const tabs = await settingsTabs();
     expect(
-      await within(tabs).findByRole("link", { name: "Connections" }),
+      await within(tabs).findByRole("link", { name: "AI Apps & Tokens" }),
     ).toHaveAttribute("aria-current", "page");
     // The old #1293 redirect is gone: the Settings tab named Agents is a page.
     expect(await screen.findByText(CONNECTIONS_INTRO)).toBeInTheDocument();

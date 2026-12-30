@@ -139,7 +139,7 @@ const EMPTY: Record<Scope, [string, React.ReactNode]> = {
         href="/settings/connections"
         className="underline underline-offset-2"
       >
-        Connect an agent in Settings → Connections
+        Connect an agent in Settings → AI Apps &amp; Tokens
       </AppLink>
       .
     </>,

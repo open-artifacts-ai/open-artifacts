@@ -1,5 +1,6 @@
 import {
   isMemoryResource,
+  type OAuthClient,
   R,
   SCOPED_PATS_FLAG,
   STREAM_NAME_RE,
@@ -38,7 +39,12 @@ import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { AgentRequests } from "./AgentRequests";
-import { AgentRow, grantProduct } from "./AgentRow";
+import {
+  AgentRow,
+  gatewayDisplayName,
+  grantProduct,
+  isGatewayGrant,
+} from "./AgentRow";
 import {
   AgentSetupCard,
   useCanSetUpAgent,
@@ -126,9 +132,24 @@ const CardLine = ({ children }: { children: string }) => (
   <p className={`m-0 ${muted}`}>{children}</p>
 );
 
+function hostOfUrl(raw: string | undefined): string {
+  if (!raw) return "";
+  try {
+    return new URL(raw).host;
+  } catch {
+    return "";
+  }
+}
+
 function OAuthClients() {
   const state = useMe();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
+  const workspaceName =
+    state.status === "authed" ? state.me.instance.name : "this workspace";
+  const workspaceHost =
+    state.status === "authed"
+      ? hostOfUrl(state.me.instance.appUrl) || window.location.host
+      : "";
   const q = useOAuthClients();
   const revoke = useRevokeOAuthClient();
   const confirmLast = useConfirmLastRevoke();
@@ -138,13 +159,10 @@ function OAuthClients() {
   const [scopeFilter, setScopeFilter] = useState<"all" | "main" | "memory">(
     "all",
   );
-  const [target, setTarget] = useState<{
-    grantId: string;
-    clientName: string;
-    resource?: string;
-  } | null>(null);
+  const [target, setTarget] = useState<OAuthClient | null>(null);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
   useEffect(() => {
-    if (!target) return;
+    if (!target || isGatewayGrant(target)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -175,6 +193,22 @@ function OAuthClients() {
           (Date.parse(y.startedAt ?? y.updatedAt) || 0) -
           (Date.parse(x.startedAt ?? x.updatedAt) || 0),
       );
+  const runRevoke = (grant: OAuthClient) => {
+    setRevokeError(null);
+    const pending = revoke
+      .mutateAsync({ grantId: grant.grantId, source: grant.source })
+      .catch((e) => {
+        setRevokeError(
+          e instanceof ApiClientError
+            ? e.message
+            : "Couldn't revoke the app. Try again.",
+        );
+        throw e;
+      });
+    confirmLast(pending);
+  };
+  const gatewayTarget = target && isGatewayGrant(target) ? target : null;
+  const directTarget = target && !isGatewayGrant(target) ? target : null;
   return (
     <SettingsCard
       id="oa-oauth-h"
@@ -211,6 +245,11 @@ function OAuthClients() {
           ))}
         </fieldset>
       )}
+      {revokeError && (
+        <p role="alert" className={`m-0 ${errorText}`}>
+          {revokeError}
+        </p>
+      )}
       {q.isError ? (
         <p role="alert" className={errorText}>
           Couldn't load connected apps.
@@ -225,7 +264,7 @@ function OAuthClients() {
         </div>
       ) : (
         <>
-          {target && (
+          {directTarget && (
             <div
               className="oa-mem-confirm-banner"
               role="alert"
@@ -233,13 +272,14 @@ function OAuthClients() {
             >
               <div>
                 <b>
-                  Revoke {target.clientName} (
-                  {isMemoryResource(target.resource) ? "Memory" : "Main"})?
+                  Revoke {directTarget.clientName} (
+                  {isMemoryResource(directTarget.resource) ? "Memory" : "Main"}
+                  )?
                 </b>
                 <small>
-                  {isMemoryResource(target.resource)
-                    ? `${target.clientName} will stop reading or saving your memory. Your Main workspace connection stays active.`
-                    : `${target.clientName} will lose workspace access. Any Memory connection stays separate.`}
+                  {isMemoryResource(directTarget.resource)
+                    ? `${directTarget.clientName} will stop reading or saving your memory. Your Main workspace connection stays active.`
+                    : `${directTarget.clientName} will lose workspace access. Any Memory connection stays separate.`}
                 </small>
               </div>
               <div className="oa-mem-confirm-actions">
@@ -256,9 +296,9 @@ function OAuthClients() {
                   className="oa-mem-btn oa-mem-btn-danger"
                   disabled={revoke.isPending}
                   onClick={() => {
-                    const grantId = target.grantId;
+                    const grant = directTarget;
                     setTarget(null);
-                    confirmLast(revoke.mutateAsync(grantId));
+                    runRevoke(grant);
                   }}
                 >
                   Revoke
@@ -268,14 +308,19 @@ function OAuthClients() {
           )}
           <ul className="grid p-0">
             {shownGrants.map((c) => {
-              const product = grantProduct(c.clientName);
+              const product = isGatewayGrant(c)
+                ? undefined
+                : grantProduct(c.clientName);
               return (
                 <AgentRow
-                  key={c.grantId}
+                  key={`${c.source ?? "oauth"}:${c.grantId}`}
                   c={c}
                   canLabel={!revokeOnly}
                   canToggleGithubReads={!revokeOnly && !hosted}
-                  onRevoke={() => setTarget(c)}
+                  onRevoke={() => {
+                    setRevokeError(null);
+                    setTarget(c);
+                  }}
                   liveAgents={
                     !revokeOnly && bus.data && product
                       ? liveByProduct(product)
@@ -285,7 +330,7 @@ function OAuthClients() {
               );
             })}
           </ul>
-          {!revokeOnly && (
+          {!revokeOnly && memoryCount > 0 && (
             <p className={`m-0 ${muted}`} data-memory-revoke-note="">
               Revoking a <strong>Memory</strong> grant stops that app from
               reading or saving memory without disconnecting its{" "}
@@ -304,6 +349,40 @@ function OAuthClients() {
             </p>
           )}
         </>
+      )}
+      {gatewayTarget && (
+        <ConfirmDialog
+          open
+          onClose={() => setTarget(null)}
+          title={`Revoke "${gatewayDisplayName(gatewayTarget)}" for this workspace?`}
+          body={
+            <>
+              <p className="m-0">
+                {gatewayDisplayName(gatewayTarget)} loses access to{" "}
+                <strong className="font-semibold text-foreground">
+                  {workspaceName}
+                </strong>
+                {workspaceHost && (
+                  <>
+                    {" "}
+                    (
+                    <code className="font-mono text-[12px] whitespace-nowrap">
+                      {workspaceHost}
+                    </code>
+                    )
+                  </>
+                )}{" "}
+                immediately.
+              </p>
+              <p className="m-0 text-[12.5px] leading-[1.45] text-muted-foreground">
+                Other workspaces connected to this app won't be affected.
+              </p>
+            </>
+          }
+          confirm="Revoke access"
+          danger
+          onConfirm={() => runRevoke(gatewayTarget)}
+        />
       )}
     </SettingsCard>
   );
@@ -724,19 +803,23 @@ function Tokens({ onCreate }: { onCreate: () => void }) {
   );
 }
 
-/** The tokens card and the streams card (#3998) share one create dialog. */
+/** The tokens card and the streams card (#3998, #6107). When SCOPED_PATS_FLAG is on,
+ * live stream keys and inline health live inside ScopedTokensCard with no standalone StreamsCard. */
 function TokensAndStreams() {
   const scopedPatsOn = useFlag(SCOPED_PATS_FLAG);
   const [creating, setCreating] = useState(false);
-  // A stream's "New key" opens the dialog on that stream's name.
+  // A stream's "New key" opens the dialog on that stream's name (legacy mode).
   const [newStream, setNewStream] = useState<string | undefined>();
   const open = (streamName?: string) => {
     setNewStream(streamName);
     setCreating(true);
   };
+  if (scopedPatsOn) {
+    return <ScopedTokensCard />;
+  }
   return (
     <>
-      {scopedPatsOn ? <ScopedTokensCard /> : <Tokens onCreate={() => open()} />}
+      <Tokens onCreate={() => open()} />
       <StreamsCard onCreate={open} />
       {creating && (
         <CreateDialog
@@ -751,9 +834,9 @@ function TokensAndStreams() {
 export const CONNECTIONS_INTRO =
   "Connect an agent, and see the apps and tokens that act as you. Revoke any you don't recognize.";
 
-/** Settings › Connections (#1293: formerly Agents): setup, connected apps, tokens. */
+/** Settings › AI Apps & Tokens (#6106, formerly Connections): setup, connected apps, tokens. */
 export function Connections() {
-  useDocumentTitle("Connections");
+  useDocumentTitle("AI Apps & Tokens");
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
   const canConnect = useCanSetUpAgent();

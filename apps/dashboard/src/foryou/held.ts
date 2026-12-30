@@ -54,9 +54,9 @@ export function allowedText(o: {
     case "page":
       return `${got} ${who}'s later ones on "${o.page}" go straight to ${o.agent} until ${by}.`;
     case "space":
-      return `${got} ${who}'s later ones on pages in the "${o.space}" shared folder go straight to your agents until ${by}. Change it in Settings, Connections.`;
+      return `${got} ${who}'s later ones on pages in the "${o.space}" shared folder go straight to your agents until ${by}. Change it in Settings, AI Apps & Tokens.`;
     case "all":
-      return `${who}'s requests reach your agents on every page they work on, until ${by}. Change it in Settings, Connections.`;
+      return `${who}'s requests reach your agents on every page they work on, until ${by}. Change it in Settings, AI Apps & Tokens.`;
   }
 }
 

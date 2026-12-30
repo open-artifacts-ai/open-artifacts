@@ -28,7 +28,7 @@ import { isMember } from "./MemberGetStarted";
 
 export const FIRST_ASK = {
   title: "Let teammates ask your agents about pages they work on?",
-  hint: "Your agents run on your computer. You can change this any time in Settings, Connections.",
+  hint: "Your agents run on your computer. You can change this any time in Settings, AI Apps & Tokens.",
   yes: "Yes, my colleagues",
   choose: "Only people I choose",
   chooseHint:
@@ -108,7 +108,7 @@ export function FirstSetupAsk() {
       await markAsked();
       done(
         pick === "no"
-          ? "Your agents only answer you now. Change it in Settings, Connections."
+          ? "Your agents only answer you now. Change it in Settings, AI Apps & Tokens."
           : undefined,
       );
     } catch (e) {

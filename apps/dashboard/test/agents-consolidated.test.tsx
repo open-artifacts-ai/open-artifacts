@@ -71,7 +71,9 @@ describe("agents.consolidated_view: false (default production)", () => {
     expect(
       await within(nav).findByRole("link", { name: "Agents" }),
     ).toBeTruthy();
-    expect(within(nav).queryByRole("link", { name: "Connections" })).toBeNull();
+    expect(
+      within(nav).queryByRole("link", { name: "AI Apps & Tokens" }),
+    ).toBeNull();
     expect(within(nav).getByRole("link", { name: "Machines" })).toBeTruthy();
     expect(router.state.location.pathname).toBe("/settings/agents");
   });
@@ -109,7 +111,7 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
       name: "Settings sections",
     });
     expect(
-      await within(nav).findByRole("link", { name: "Connections" }),
+      await within(nav).findByRole("link", { name: "AI Apps & Tokens" }),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Workspace" }));
     await within(nav).findByRole("link", { name: "Machines" });

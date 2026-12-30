@@ -41,7 +41,7 @@ For regular Chat, follow the [Claude Desktop guide](/docs/connectors/claude-desk
 2. Click **+ New** and pick a folder you want Claude to work in, such as a new project folder inside **Documents**.
 3. Ask Claude to publish a private page. Open the link, type `@` in a comment and choose the session by name. Check for Claude's reply in the thread.
 
-If you're setting up Code without Open Artifacts Desktop, paste your workspace's setup prompt from **Settings → Connections** into a Code session and follow the browser instructions. A regular chat can't run those setup commands.
+If you're setting up Code without Open Artifacts Desktop, paste your workspace's setup prompt from **Settings → AI Apps & Tokens** into a Code session and follow the browser instructions. A regular chat can't run those setup commands.
 
 ## Manual setup for web chats
 
@@ -70,4 +70,4 @@ In web chats, give each workspace's connector a distinct name so you can choose 
 
 ## Disconnect
 
-Turn off the app in Open Artifacts Desktop or remove the web connector where you added it. For a manual OAuth connection, revoke its access under **Settings → Connections** in the workspace.
+Turn off the app in Open Artifacts Desktop or remove the web connector where you added it. For a manual OAuth connection, revoke its access under **Settings → AI Apps & Tokens** in the workspace.

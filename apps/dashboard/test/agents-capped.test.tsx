@@ -47,7 +47,7 @@ describe("capped caller on Settings › Connections", () => {
     expect(screen.queryByRole("button", { name: "Create token" })).toBeNull();
     expect(screen.getByRole("button", { name: "Revoke laptop" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /label/i })).toBeNull();
-    expect(tab("Connections")).not.toBeNull();
+    expect(tab("AI Apps & Tokens")).not.toBeNull();
   });
 
   it("no tokens: that card goes, with no empty line; the tab stays", async () => {
@@ -59,7 +59,7 @@ describe("capped caller on Settings › Connections", () => {
       ).toBeNull(),
     );
     expect(screen.queryByText(/No tokens/)).toBeNull();
-    expect(tab("Connections")).not.toBeNull();
+    expect(tab("AI Apps & Tokens")).not.toBeNull();
   });
 
   it("no agents: that card goes, with no empty line; the tab stays", async () => {
@@ -71,7 +71,7 @@ describe("capped caller on Settings › Connections", () => {
       ).toBeNull(),
     );
     expect(screen.queryByText(/No agents connected/)).toBeNull();
-    expect(tab("Connections")).not.toBeNull();
+    expect(tab("AI Apps & Tokens")).not.toBeNull();
   });
 
   it.each<[string, (m: Me) => Me, string]>([
@@ -88,7 +88,7 @@ describe("capped caller on Settings › Connections", () => {
     await waitFor(() =>
       expect(router.state.location.pathname).toBe("/settings/profile"),
     );
-    await waitFor(() => expect(tab("Connections")).toBeNull());
+    await waitFor(() => expect(tab("AI Apps & Tokens")).toBeNull());
     expect(tab("Profile")).not.toBeNull();
   });
 
@@ -114,7 +114,7 @@ describe("capped caller on Settings › Connections", () => {
       noHeld,
     ]);
     expect(await screen.findByText("Maya Chen")).toBeTruthy();
-    expect(tab("Connections")).not.toBeNull();
+    expect(tab("AI Apps & Tokens")).not.toBeNull();
   });
 
   it("a card that failed to load stays, so its error shows", async () => {
@@ -128,7 +128,7 @@ describe("capped caller on Settings › Connections", () => {
       ),
     ]);
     expect(await screen.findByText("Couldn't load tokens.")).toBeTruthy();
-    expect(tab("Connections")).not.toBeNull();
+    expect(tab("AI Apps & Tokens")).not.toBeNull();
   });
 
   it("revoking the last row leaves for Profile", async () => {
@@ -186,6 +186,6 @@ describe("uncapped caller on Settings › Connections: no change", () => {
     expect(screen.getByRole("button", { name: "Create token" })).toBeTruthy();
     expect(screen.queryByText(AGENTS_LINE)).toBeNull();
     expect(screen.queryByText(TOKENS_LINE)).toBeNull();
-    expect(tab("Connections")).not.toBeNull();
+    expect(tab("AI Apps & Tokens")).not.toBeNull();
   });
 });

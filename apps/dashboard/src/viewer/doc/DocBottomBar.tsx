@@ -1180,7 +1180,7 @@ export function AskAgentComposer({
           No live agent connected on{" "}
           <code className="oa-noagent-code">oa-bus</code>. Connect one in{" "}
           <a href="/settings/connections" className="oa-noagent-link">
-            Settings &gt; Connections
+            Settings &gt; AI Apps &amp; Tokens
           </a>
           , or post this prompt as a comment for teammates.
         </div>

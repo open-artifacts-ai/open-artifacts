@@ -15,7 +15,7 @@ describe("instance name", () => {
   it("is in document.title", async () => {
     mount("/settings/connections");
     await screen.findByRole("heading", { name: "Personal access tokens" });
-    expect(document.title).toBe(`Connections · ${NAME}`);
+    expect(document.title).toBe(`AI Apps & Tokens · ${NAME}`);
   });
 });
 

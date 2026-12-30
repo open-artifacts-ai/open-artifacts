@@ -47,7 +47,7 @@ Open Artifacts stores no passwords. Users sign in through the workspace's config
 
 ## Tokens
 
-Personal access tokens look like `oa_pat_` followed by 32 characters. Only a SHA-256 hash is stored. Tokens belong to one user and can be revoked from **Settings → Connections**.
+Personal access tokens look like `oa_pat_` followed by 32 characters. Only a SHA-256 hash is stored. Tokens belong to one user and can be revoked from **Settings → AI Apps & Tokens**.
 
 ## Audit log
 

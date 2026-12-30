@@ -11,7 +11,7 @@ test("hosted: Account and Workspace omit Spaces and default-off Directory", asyn
   await expect(nav.getByRole("link")).toHaveText([
     "Profile",
     "Notifications",
-    "Connections",
+    "AI Apps & Tokens",
   ]);
   await groups.getByRole("link", { name: "Workspace" }).click();
   await expect(nav.getByRole("link", { name: "Spaces" })).toHaveCount(0);
