@@ -1346,4 +1346,73 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
     reportApiError(lastClient, direct401);
     expect(lastClient.getQueryData(identityKey)).toBeUndefined();
   });
+
+  it("aborts with zero GET requests if a stale user A observer retries after /me switches to user B", async () => {
+    const meA = {
+      ...mockMe({ hosted: true, personalizationFlag: true }),
+      user: {
+        ...mockMe({ hosted: true, personalizationFlag: true }).user,
+        id: "user_stale_a",
+      },
+    } as Me;
+    const meB = {
+      ...meA,
+      user: {
+        ...meA.user,
+        id: "user_stale_b",
+        name: "Maya Chen",
+      },
+    } as Me;
+
+    let getCount = 0;
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json(
+            { error: { code: "unavailable", message: "Try again" } },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json(JARVIS_IDENTITY);
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      meA,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector("[data-personalization-load-error]"),
+      ).toBeTruthy();
+    });
+    expect(getCount).toBe(1);
+
+    // Switch live /me to user B BEFORE user A's observer updates, then trigger user A's stale Retry query
+    const keyA = assistantIdentityQk.identity(meA.user.id);
+    const staleQueryA = lastClient
+      .getQueryCache()
+      .find({ queryKey: keyA, exact: true });
+    expect(staleQueryA).toBeTruthy();
+
+    const meQuery = lastClient.getQueryCache().find({ queryKey: qk.me });
+    meQuery?.setState({
+      status: "success",
+      data: meB,
+      dataUpdatedAt: Date.now(),
+      error: null,
+      errorUpdatedAt: 0,
+      fetchStatus: "idle",
+    });
+
+    // Directly execute user A's stale observer fetch before React switches the observer to user B
+    const countBeforeStaleRetry = getCount;
+    await expect(staleQueryA?.fetch()).rejects.toThrow(
+      /Stale assistant identity discarded/,
+    );
+    // Zero GET requests were sent under user B's session by user A's stale observer!
+    expect(getCount).toBe(countBeforeStaleRetry);
+    expect(lastClient.getQueryData(keyA)).toBeUndefined();
+  });
 });

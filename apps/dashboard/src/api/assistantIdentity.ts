@@ -156,8 +156,14 @@ async function fetchAssistantIdentity(
   signal?: AbortSignal,
 ): Promise<AssistantIdentity> {
   const gen = identitySessionGeneration;
-  if (signal?.aborted || isMe401(qc)) {
-    throw new DOMException("Session expired", "AbortError");
+  const meBefore = qc.getQueryData<Me>(qk.me);
+  if (
+    signal?.aborted ||
+    isMe401(qc) ||
+    !expectedUserId ||
+    meBefore?.user.id !== expectedUserId
+  ) {
+    throw new DOMException("Stale assistant identity discarded", "AbortError");
   }
   const data = await api.get(
     R.assistantIdentity,
@@ -169,7 +175,7 @@ async function fetchAssistantIdentity(
     !signal?.aborted &&
     !isMe401(qc) &&
     gen === identitySessionGeneration &&
-    (!expectedUserId || currentMe?.user.id === expectedUserId);
+    currentMe?.user.id === expectedUserId;
   if (!stillCurrent) {
     throw new DOMException("Stale assistant identity discarded", "AbortError");
   }
