@@ -36,12 +36,14 @@ const docTableDecoKey = new PluginKey("oaDocTableDecorations");
 const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
 interface DeletedTableBannerState {
   visiblePos: number | null;
-  restoredTablePos: number | null;
+  undoStack: number[];
+  redoStack: number[];
 }
 
 const EMPTY_BANNER_STATE: DeletedTableBannerState = {
   visiblePos: null,
-  restoredTablePos: null,
+  undoStack: [],
+  redoStack: [],
 };
 
 const docTableDeletedBannerKey = new PluginKey<DeletedTableBannerState>(
@@ -72,31 +74,113 @@ function stopUndoCapturing(editor: Editor): void {
   }
 }
 
-function collectTablePositions(doc: PMNode): number[] {
-  const positions: number[] = [];
+interface TableEntry {
+  pos: number;
+  node: PMNode;
+}
+
+function collectTables(doc: PMNode): TableEntry[] {
+  const entries: TableEntry[] = [];
   doc.descendants((node, pos) => {
     if (node.type.name === "table") {
-      positions.push(pos);
+      entries.push({ pos, node });
       return false;
     }
     return true;
   });
-  return positions;
+  return entries;
 }
 
-function nearestTablePos(doc: PMNode, targetPos: number): number | null {
-  const positions = collectTablePositions(doc);
-  if (positions.length === 0) return null;
-  let best = positions[0];
-  let bestDist = Math.abs(best - targetPos);
-  for (let i = 1; i < positions.length; i++) {
-    const d = Math.abs(positions[i] - targetPos);
-    if (d < bestDist) {
-      best = positions[i];
-      bestDist = d;
+function clampMappedPos(
+  pos: number,
+  tr: Transaction,
+  doc: PMNode,
+  assoc: -1 | 1 = -1,
+): number {
+  return Math.max(0, Math.min(tr.mapping.map(pos, assoc), doc.content.size));
+}
+
+function findAddedTableIndex(
+  oldTables: readonly TableEntry[],
+  newTables: readonly TableEntry[],
+  tr: Transaction,
+  newDoc: PMNode,
+  preferredIndex: number,
+): number {
+  const mappedOld = new Set(
+    oldTables.map((t) => clampMappedPos(t.pos, tr, newDoc, 1)),
+  );
+  const addedIndices: number[] = [];
+  for (let i = 0; i < newTables.length; i++) {
+    if (!mappedOld.has(newTables[i].pos)) {
+      addedIndices.push(i);
     }
   }
-  return best;
+  if (addedIndices.length === 1) return addedIndices[0];
+
+  // Fallback when a bulk replace (e.g. y-prosemirror sync) remaps interior positions:
+  // match unchanged prefix and suffix tables by structural equality.
+  let left = 0;
+  while (
+    left < oldTables.length &&
+    oldTables[left].node.eq(newTables[left].node)
+  ) {
+    left++;
+  }
+  let rightOld = oldTables.length - 1;
+  let rightNew = newTables.length - 1;
+  while (
+    rightOld >= left &&
+    oldTables[rightOld].node.eq(newTables[rightNew].node)
+  ) {
+    rightOld--;
+    rightNew--;
+  }
+  if (preferredIndex >= left && preferredIndex <= rightNew) {
+    return preferredIndex;
+  }
+  return left;
+}
+
+function findRemovedTableIndex(
+  oldTables: readonly TableEntry[],
+  newTables: readonly TableEntry[],
+  tr: Transaction,
+  newDoc: PMNode,
+  preferredIndex: number,
+): number {
+  const newPosSet = new Set(newTables.map((t) => t.pos));
+  const removedIndices: number[] = [];
+  for (let i = 0; i < oldTables.length; i++) {
+    const res = tr.mapping.mapResult(oldTables[i].pos, 1);
+    const clamped = Math.max(0, Math.min(res.pos, newDoc.content.size));
+    if (res.deletedAfter || !newPosSet.has(clamped)) {
+      removedIndices.push(i);
+    }
+  }
+  if (removedIndices.length === 1) return removedIndices[0];
+
+  // Fallback for bulk replaces: match unchanged prefix and suffix tables by equality.
+  let left = 0;
+  while (
+    left < newTables.length &&
+    oldTables[left].node.eq(newTables[left].node)
+  ) {
+    left++;
+  }
+  let rightOld = oldTables.length - 1;
+  let rightNew = newTables.length - 1;
+  while (
+    rightNew >= left &&
+    oldTables[rightOld].node.eq(newTables[rightNew].node)
+  ) {
+    rightOld--;
+    rightNew--;
+  }
+  if (preferredIndex >= left && preferredIndex <= rightOld) {
+    return preferredIndex;
+  }
+  return left;
 }
 
 /** Dispatch a structural table transaction as its own atomic Undo/Redo step in both ProseMirror history and Yjs UndoManager. */
@@ -647,7 +731,13 @@ export function deleteCurrentTable(editor: Editor): boolean {
       0,
       Math.min(tr.mapping.map(tablePos, -1), tr.doc.content.size),
     );
-    tr.setMeta(DOC_TABLE_DELETED_META, { pos: mappedPos });
+    const tableIndex = collectTables(state.doc).findIndex(
+      (t) => t.pos === tablePos,
+    );
+    tr.setMeta(DOC_TABLE_DELETED_META, {
+      pos: mappedPos,
+      tableIndex: Math.max(0, tableIndex),
+    });
     dispatchStructuralTableTr(editor, tr.scrollIntoView());
   });
   if (ok) view.focus();
@@ -1157,20 +1247,23 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
       }),
       // DoR deleted-table recovery banner (dor-6117-v1.html:1377-1383): non-persistent
       // widget decoration rendered at the deletion point until undone or superseded,
-      // and restored when a table deletion is redone via Yjs UndoManager or PM history.
+      // and restored across multi-step undo/redo sequences in both Yjs and PM history.
       new Plugin<DeletedTableBannerState>({
         key: docTableDeletedBannerKey,
         state: {
           init: () => EMPTY_BANNER_STATE,
           apply(tr, prev, oldState, newState) {
             const deletedMeta = tr.getMeta(DOC_TABLE_DELETED_META) as
-              | { pos: number }
+              | { pos: number; tableIndex: number }
               | null
               | undefined;
             if (deletedMeta !== undefined) {
-              return deletedMeta
-                ? { visiblePos: deletedMeta.pos, restoredTablePos: null }
-                : EMPTY_BANNER_STATE;
+              if (!deletedMeta) return EMPTY_BANNER_STATE;
+              return {
+                visiblePos: deletedMeta.pos,
+                undoStack: [...prev.undoStack, deletedMeta.tableIndex],
+                redoStack: [],
+              };
             }
             if (!isTableDirectEditing(editor, directEditingRef)) {
               return EMPTY_BANNER_STATE;
@@ -1192,39 +1285,95 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
               yjsOp ??
               (historyMeta ? (historyMeta.redo ? "redo" : "undo") : null);
 
-            const oldCount = collectTablePositions(oldState.doc).length;
-            const newCount = collectTablePositions(newState.doc).length;
-
-            if (prev.visiblePos !== null) {
-              if (op === "undo" && newCount > oldCount) {
-                const mapped = Math.max(
-                  0,
-                  Math.min(
-                    tr.mapping.map(prev.visiblePos, -1),
-                    newState.doc.content.size,
-                  ),
-                );
-                const restored = nearestTablePos(newState.doc, mapped);
-                return { visiblePos: null, restoredTablePos: restored };
-              }
-              return EMPTY_BANNER_STATE;
+            // Preserve stacks across non-history normalizations and remote Yjs syncs.
+            if (
+              op === null &&
+              (tr.getMeta("addToHistory") === false ||
+                Boolean(tr.getMeta("y-sync$")))
+            ) {
+              return {
+                visiblePos:
+                  prev.visiblePos !== null
+                    ? clampMappedPos(prev.visiblePos, tr, newState.doc, -1)
+                    : null,
+                undoStack: prev.undoStack,
+                redoStack: prev.redoStack,
+              };
             }
 
-            if (prev.restoredTablePos !== null) {
-              if (op === "redo" && newCount < oldCount) {
-                const mapped = Math.max(
-                  0,
-                  Math.min(
-                    tr.mapping.map(prev.restoredTablePos, -1),
-                    newState.doc.content.size,
-                  ),
+            const oldTables = collectTables(oldState.doc);
+            const newTables = collectTables(newState.doc);
+
+            if (op === "undo") {
+              if (
+                newTables.length > oldTables.length &&
+                prev.undoStack.length > 0
+              ) {
+                const expectedIndex = prev.undoStack[prev.undoStack.length - 1];
+                const restoredIndex = findAddedTableIndex(
+                  oldTables,
+                  newTables,
+                  tr,
+                  newState.doc,
+                  expectedIndex,
                 );
-                return { visiblePos: mapped, restoredTablePos: null };
+                if (restoredIndex === expectedIndex) {
+                  return {
+                    visiblePos: null,
+                    undoStack: prev.undoStack.slice(0, -1),
+                    redoStack: [...prev.redoStack, restoredIndex],
+                  };
+                }
               }
-              return EMPTY_BANNER_STATE;
+              return {
+                visiblePos: null,
+                undoStack: prev.undoStack,
+                redoStack: prev.redoStack,
+              };
             }
 
-            return EMPTY_BANNER_STATE;
+            if (op === "redo") {
+              if (
+                newTables.length < oldTables.length &&
+                prev.redoStack.length > 0
+              ) {
+                const expectedIndex = prev.redoStack[prev.redoStack.length - 1];
+                const removedIndex = findRemovedTableIndex(
+                  oldTables,
+                  newTables,
+                  tr,
+                  newState.doc,
+                  expectedIndex,
+                );
+                if (removedIndex === expectedIndex) {
+                  const delPos = Math.max(
+                    0,
+                    Math.min(
+                      oldTables[removedIndex].pos,
+                      newState.doc.content.size,
+                    ),
+                  );
+                  return {
+                    visiblePos: delPos,
+                    undoStack: [...prev.undoStack, removedIndex],
+                    redoStack: prev.redoStack.slice(0, -1),
+                  };
+                }
+              }
+              return {
+                visiblePos: null,
+                undoStack: prev.undoStack,
+                redoStack: prev.redoStack,
+              };
+            }
+
+            // Fresh non-history edit invalidates redo and dismisses any visible banner,
+            // while keeping prior deleted-table undo markers for later undo/redo cycles.
+            return {
+              visiblePos: null,
+              undoStack: prev.undoStack,
+              redoStack: [],
+            };
           },
         },
         props: {

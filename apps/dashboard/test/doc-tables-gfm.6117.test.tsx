@@ -8,8 +8,14 @@ import {
 } from "@oa/doc-schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render } from "@testing-library/react";
-import { Editor } from "@tiptap/core";
+import { Editor, Extension } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
+import {
+  closeHistory,
+  history as pmHistory,
+  redo as pmRedo,
+  undo as pmUndo,
+} from "@tiptap/pm/history";
 import { TextSelection } from "@tiptap/pm/state";
 import { CellSelection, TableMap } from "@tiptap/pm/tables";
 import { afterEach, describe, expect, it } from "vitest";
@@ -105,6 +111,34 @@ function createCollabEditor(md: string) {
   });
   editors.push(editor);
   return { editor, ydoc };
+}
+
+function createHistoryEditor(md: string) {
+  const { json } = markdownToDoc(md);
+  const pmHistoryExt = Extension.create({
+    name: "testPmHistory",
+    addProseMirrorPlugins() {
+      return [pmHistory()];
+    },
+    addCommands() {
+      return {
+        undo:
+          () =>
+          ({ state, dispatch }) =>
+            pmUndo(state, dispatch),
+        redo:
+          () =>
+          ({ state, dispatch }) =>
+            pmRedo(state, dispatch),
+      };
+    },
+  });
+  const editor = new Editor({
+    extensions: [...contentExtensions(), pmHistoryExt],
+    content: json,
+  });
+  editors.push(editor);
+  return { editor, ydoc: null as Y.Doc | null };
 }
 
 function seedMarkdown(ydoc: Y.Doc, md: string, origin?: unknown) {
@@ -883,13 +917,295 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
       editor.view.dom.querySelector("[data-table-deleted-banner]"),
     ).toBeNull();
 
-    // 5. Subsequent unrelated edit clears restoredTablePos so later edits don't resurrect the banner
+    // 5. Subsequent unrelated edit clears redo state so later edits don't resurrect the banner
     editor.view.dispatch(
       editor.state.tr.insertText(" extra", editor.state.doc.content.size - 1),
     );
     expect(
       editor.view.dom.querySelector("[data-table-deleted-banner]"),
     ).toBeNull();
+  });
+
+  describe.each([
+    ["Yjs UndoManager", createCollabEditor],
+    ["ProseMirror history", createHistoryEditor],
+  ])(
+    "multi-step undo/redo recovery banner (%s) (#6117 R3)",
+    (_engine, makeEditor) => {
+      const findTablePosByText = (editor: Editor, needle: string): number => {
+        let found = -1;
+        editor.state.doc.descendants((node, pos) => {
+          if (node.type.name === "table" && node.textContent.includes(needle)) {
+            found = pos;
+            return false;
+          }
+          return true;
+        });
+        if (found < 0) {
+          throw new Error(`Could not find table containing ${needle}`);
+        }
+        return found;
+      };
+
+      const focusTableByText = (editor: Editor, needle: string) => {
+        const tablePos = findTablePosByText(editor, needle);
+        editor.view.dispatch(
+          editor.state.tr.setSelection(
+            TextSelection.near(editor.state.doc.resolve(tablePos + 4)),
+          ),
+        );
+      };
+
+      it("restores banners for two deleted tables across multi-step undo and redo in both deletion orders", () => {
+        const twoTablesMd = [
+          "| First | Value |",
+          "| :--- | :--- |",
+          "| Alpha | 100 |",
+          "",
+          "Middle paragraph",
+          "",
+          "| Second | Value |",
+          "| :--- | :--- |",
+          "| Beta | 200 |",
+          "",
+          "Footer",
+        ].join("\n");
+
+        for (const order of [
+          ["Beta", "Alpha"],
+          ["Alpha", "Beta"],
+        ] as const) {
+          const { editor } = makeEditor(twoTablesMd);
+          const initialJson = editor.getJSON();
+
+          // Delete first target table
+          focusTableByText(editor, order[0]);
+          expect(deleteCurrentTable(editor)).toBe(true);
+          const afterFirstDeleteJson = editor.getJSON();
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).not.toBeNull();
+
+          // Delete second target table
+          focusTableByText(editor, order[1]);
+          expect(deleteCurrentTable(editor)).toBe(true);
+          expect(
+            editor.view.dom.querySelectorAll("table.oa-doc-table").length,
+          ).toBe(0);
+          const bannerAfterSecond = editor.view.dom.querySelector(
+            "[data-table-deleted-banner]",
+          );
+          expect(bannerAfterSecond).not.toBeNull();
+
+          // Undo #1 via banner button -> restores second deleted table, clears banner
+          const undoBtn1 = bannerAfterSecond?.querySelector<HTMLButtonElement>(
+            "[data-table-undo-delete]",
+          );
+          if (!undoBtn1) throw new Error("Missing Undo delete button");
+          fireEvent.click(undoBtn1);
+          expect(editor.getJSON()).toEqual(afterFirstDeleteJson);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+
+          // Undo #2 -> restores first deleted table (back to exact initial doc)
+          expect(editor.commands.undo()).toBe(true);
+          expect(editor.getJSON()).toEqual(initialJson);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+
+          // Redo #1 -> re-deletes first target table AND shows recovery banner
+          expect(editor.commands.redo()).toBe(true);
+          expect(editor.getJSON()).toEqual(afterFirstDeleteJson);
+          const redoBanner1 = editor.view.dom.querySelector(
+            "[data-table-deleted-banner]",
+          );
+          expect(redoBanner1).not.toBeNull();
+
+          // Clicking "Undo delete" on Redo #1 banner restores exact initial doc
+          const redoUndoBtn1 = redoBanner1?.querySelector<HTMLButtonElement>(
+            "[data-table-undo-delete]",
+          );
+          if (!redoUndoBtn1)
+            throw new Error("Missing Redo #1 Undo delete button");
+          fireEvent.click(redoUndoBtn1);
+          expect(editor.getJSON()).toEqual(initialJson);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+
+          // Redo #1 again, then Redo #2 -> re-deletes second target table AND shows banner
+          expect(editor.commands.redo()).toBe(true);
+          expect(editor.commands.redo()).toBe(true);
+          expect(
+            editor.view.dom.querySelectorAll("table.oa-doc-table").length,
+          ).toBe(0);
+          const redoBanner2 = editor.view.dom.querySelector(
+            "[data-table-deleted-banner]",
+          );
+          expect(redoBanner2).not.toBeNull();
+
+          // Clicking "Undo delete" on Redo #2 banner restores the second table cleanly
+          const redoUndoBtn2 = redoBanner2?.querySelector<HTMLButtonElement>(
+            "[data-table-undo-delete]",
+          );
+          if (!redoUndoBtn2)
+            throw new Error("Missing Redo #2 Undo delete button");
+          fireEvent.click(redoUndoBtn2);
+          expect(editor.getJSON()).toEqual(afterFirstDeleteJson);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+        }
+      });
+
+      it("keeps banner hidden on intermediate text redo and restores it on table-delete redo", () => {
+        const { editor } = makeEditor(
+          [
+            "Hello",
+            "",
+            "| Endpoint | Status |",
+            "| :--- | :---: |",
+            "| `GET /v2/accounts` | Stable |",
+            "",
+            "Footer",
+          ].join("\n"),
+        );
+        const beforeEditJson = editor.getJSON();
+
+        // Edit earlier paragraph ("Hello" -> "Hello world") as its own history step
+        editor.view.dispatch(
+          closeHistory(editor.state.tr.insertText(" world", 6)),
+        );
+        const afterEditJson = editor.getJSON();
+        expect(editor.state.doc.firstChild?.textContent).toBe("Hello world");
+
+        // Delete the table
+        focusTableByText(editor, "GET /v2/accounts");
+        expect(deleteCurrentTable(editor)).toBe(true);
+        expect(editor.view.dom.querySelector("table.oa-doc-table")).toBeNull();
+        const deleteBanner = editor.view.dom.querySelector(
+          "[data-table-deleted-banner]",
+        );
+        expect(deleteBanner).not.toBeNull();
+
+        // Undo #1 via banner button -> restores table, keeps "Hello world"
+        const undoBtn = deleteBanner?.querySelector<HTMLButtonElement>(
+          "[data-table-undo-delete]",
+        );
+        if (!undoBtn) throw new Error("Missing Undo delete button");
+        fireEvent.click(undoBtn);
+        expect(editor.getJSON()).toEqual(afterEditJson);
+        expect(
+          editor.view.dom.querySelector("[data-table-deleted-banner]"),
+        ).toBeNull();
+
+        // Undo #2 -> reverts paragraph back to "Hello", banner stays hidden
+        expect(editor.commands.undo()).toBe(true);
+        expect(editor.getJSON()).toEqual(beforeEditJson);
+        expect(
+          editor.view.dom.querySelector("[data-table-deleted-banner]"),
+        ).toBeNull();
+
+        // Redo #1 -> re-applies paragraph edit ("Hello world"), banner MUST stay hidden
+        expect(editor.commands.redo()).toBe(true);
+        expect(editor.getJSON()).toEqual(afterEditJson);
+        expect(
+          editor.view.dom.querySelector("[data-table-deleted-banner]"),
+        ).toBeNull();
+
+        // Redo #2 -> re-deletes table AND restores the recovery banner
+        expect(editor.commands.redo()).toBe(true);
+        expect(editor.view.dom.querySelector("table.oa-doc-table")).toBeNull();
+        const redoBanner = editor.view.dom.querySelector(
+          "[data-table-deleted-banner]",
+        );
+        expect(redoBanner).not.toBeNull();
+
+        // Clicking "Undo delete" restores exact post-edit document ("Hello world" + table)
+        const redoUndoBtn = redoBanner?.querySelector<HTMLButtonElement>(
+          "[data-table-undo-delete]",
+        );
+        if (!redoUndoBtn) throw new Error("Missing Redo Undo delete button");
+        fireEvent.click(redoUndoBtn);
+        expect(editor.getJSON()).toEqual(afterEditJson);
+        expect(
+          editor.view.dom.querySelector("[data-table-deleted-banner]"),
+        ).toBeNull();
+      });
+
+      it("clears redo banner state after a fresh non-history edit", () => {
+        const { editor } = makeEditor(
+          [
+            "Hello",
+            "",
+            "| Endpoint | Status |",
+            "| :--- | :---: |",
+            "| `GET /v2/accounts` | Stable |",
+            "",
+            "Footer",
+          ].join("\n"),
+        );
+        focusTableByText(editor, "GET /v2/accounts");
+        expect(deleteCurrentTable(editor)).toBe(true);
+        expect(editor.commands.undo()).toBe(true);
+        // Fresh non-history edit invalidates redo stack
+        editor.view.dispatch(closeHistory(editor.state.tr.insertText("!", 6)));
+        expect(editor.commands.undo()).toBe(true);
+        expect(editor.commands.redo()).toBe(true);
+        expect(
+          editor.view.dom.querySelector("[data-table-deleted-banner]"),
+        ).toBeNull();
+      });
+    },
+  );
+
+  it("preserves redo recovery banner in Yjs even when the doc ends directly on a table with no trailing paragraph (#6117 R3)", () => {
+    const { editor } = createCollabEditor(
+      [
+        "Hello",
+        "",
+        "| Endpoint | Status |",
+        "| :--- | :---: |",
+        "| `GET /v2/accounts` | Stable |",
+      ].join("\n"),
+    );
+    editor.view.dispatch(closeHistory(editor.state.tr.insertText(" world", 6)));
+    const afterEditJson = editor.getJSON();
+
+    let tablePos = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "table") {
+        tablePos = pos;
+        return false;
+      }
+      return true;
+    });
+    expect(tablePos).toBeGreaterThan(0);
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.near(editor.state.doc.resolve(tablePos + 4)),
+      ),
+    );
+    expect(deleteCurrentTable(editor)).toBe(true);
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.commands.redo()).toBe(true);
+    expect(
+      editor.view.dom.querySelector("[data-table-deleted-banner]"),
+    ).toBeNull();
+    expect(editor.commands.redo()).toBe(true);
+    const redoBanner = editor.view.dom.querySelector(
+      "[data-table-deleted-banner]",
+    );
+    expect(redoBanner).not.toBeNull();
+    const redoUndoBtn = redoBanner?.querySelector<HTMLButtonElement>(
+      "[data-table-undo-delete]",
+    );
+    if (!redoUndoBtn) throw new Error("Missing Undo delete button");
+    fireEvent.click(redoUndoBtn);
+    expect(editor.getJSON()).toEqual(afterEditJson);
   });
 
   it("resolves comment text anchors inside table cells cleanly", () => {
