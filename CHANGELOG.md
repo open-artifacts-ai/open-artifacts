@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.697.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.696.0...v0.697.0) (2026-12-30)
+
+
+### Features
+
+* **assistant:** add per-member Assistant handle and avatar UI ([#6108](https://github.com/open-artifacts-ai/open-artifacts/issues/6108)) ([#6121](https://github.com/open-artifacts-ai/open-artifacts/issues/6121)) ([c0d87f3](https://github.com/open-artifacts-ai/open-artifacts/commit/c0d87f30c97534ad952d1659648c4fdd69119508))
+* **comments,render:** full GFM tables, lists, strikethrough, and alerts ([#6118](https://github.com/open-artifacts-ai/open-artifacts/issues/6118)) ([#6124](https://github.com/open-artifacts-ai/open-artifacts/issues/6124)) ([3479e3a](https://github.com/open-artifacts-ai/open-artifacts/commit/3479e3ad22d938db8626640d59e9875809a694bd))
+* **desktop:** branded macOS .dmg installer window layout ([#6099](https://github.com/open-artifacts-ai/open-artifacts/issues/6099)) ([#6120](https://github.com/open-artifacts-ai/open-artifacts/issues/6120)) ([e65c7c0](https://github.com/open-artifacts-ai/open-artifacts/commit/e65c7c096f97c4a595ee59557fb3a845c0849ffb))
+* **doc-schema:** add full GFM and table schema + lossless Markdown round-trip (Slice 1, [#6117](https://github.com/open-artifacts-ai/open-artifacts/issues/6117)) ([#6123](https://github.com/open-artifacts-ai/open-artifacts/issues/6123)) ([bba34dc](https://github.com/open-artifacts-ai/open-artifacts/commit/bba34dca019d8e72142070501dc13736f89d8145))
+
+
+### Bug Fixes
+
+* **library:** keep empty-library starter chips visible until send and reconcile FirstRunQuest ([#6090](https://github.com/open-artifacts-ai/open-artifacts/issues/6090)) ([#6125](https://github.com/open-artifacts-ai/open-artifacts/issues/6125)) ([054be38](https://github.com/open-artifacts-ai/open-artifacts/commit/054be3801b3dc2e45f5a1dcb353f10b7227d96a7))
+
 ## [0.696.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.695.1...v0.696.0) (2026-12-30)
 
 
