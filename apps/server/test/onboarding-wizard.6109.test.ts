@@ -1829,4 +1829,304 @@ describe("5-Screen Onboarding Wizard backend (#6109 Slice 1)", () => {
     expect(finished.commentId).toBe(parsedClaim.commentId);
     expect(finished.onboarding.status).toBe("completed");
   });
+
+  it("R4-1: real D1 publish & real DO addThread takeover collisions recover for the winner and return 409 to the stale writer in BOTH release orders", async () => {
+    resetFlagsMemoryCache();
+    const onEnv = wizardOnEnv();
+    const t0 = 1_800_000_000_000;
+
+    // --- 1a. Real D1 publish collision: release stale A BEFORE winner B ---
+    {
+      const o = await login(`wiz-r4-pub-ab-${tag()}@example.com`, "owner");
+      const member = (await getUser(env, o.userId)) as Member;
+      const reqCaller = mintRequestCaller(callerOf(member));
+
+      const aEntered = deferred<void>();
+      const aRelease = deferred<void>();
+      const bEntered = deferred<void>();
+      const bRelease = deferred<void>();
+      let aPauses = 0;
+      let bPauses = 0;
+
+      const reqA = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        {
+          now: t0,
+          deps: {
+            publish: async (...args) => {
+              aEntered.resolve();
+              await aRelease.promise;
+              return publishOrdinary(...args);
+            },
+            pauseHostedAi: async (...args) => {
+              aPauses++;
+              return pauseHostedAi(...args);
+            },
+          },
+        },
+      );
+      await aEntered.promise;
+
+      const reqB = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        {
+          now: t0 + 30_001,
+          deps: {
+            publish: async (...args) => {
+              bEntered.resolve();
+              await bRelease.promise;
+              return publishOrdinary(...args);
+            },
+            pauseHostedAi: async (...args) => {
+              bPauses++;
+              return pauseHostedAi(...args);
+            },
+          },
+        },
+      );
+      await bEntered.promise;
+
+      // Release stale A first -> A writes real D1 page, then loses CAS (409).
+      aRelease.resolve();
+      await expect(reqA).rejects.toMatchObject({ code: "conflict" });
+
+      // Now release winner B -> B hits real publishOrdinary collision, recovers exact owned page, completes!
+      bRelease.resolve();
+      const resB = await reqB;
+      expect(resB.created).toBe(true);
+      expect(resB.onboarding.starterArtifactId).toBe(resB.artifactId);
+      expect(resB.onboarding.status).toBe("completed");
+      expect(aPauses).toBe(0);
+      expect(bPauses).toBe(1);
+    }
+
+    // --- 1b. Real D1 publish collision: release winner B BEFORE stale A ---
+    {
+      const o = await login(`wiz-r4-pub-ba-${tag()}@example.com`, "owner");
+      const member = (await getUser(env, o.userId)) as Member;
+      const reqCaller = mintRequestCaller(callerOf(member));
+
+      const aEntered = deferred<void>();
+      const aRelease = deferred<void>();
+
+      const reqA = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        {
+          now: t0,
+          deps: {
+            publish: async (...args) => {
+              aEntered.resolve();
+              await aRelease.promise;
+              return publishOrdinary(...args);
+            },
+          },
+        },
+      );
+      await aEntered.promise;
+
+      // Winner B takes over and finishes real publish + Ask + hook first.
+      const resB = await createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "adr" },
+        { now: t0 + 30_001 },
+      );
+      expect(resB.created).toBe(true);
+
+      // Now release stale A -> A hits real publishOrdinary collision and MUST get 409 conflict (not bad_request).
+      aRelease.resolve();
+      await expect(reqA).rejects.toMatchObject({ code: "conflict" });
+    }
+
+    // --- 1c. Real DO addThread collision: release stale A BEFORE winner B ---
+    {
+      const o = await login(`wiz-r4-thr-ab-${tag()}@example.com`, "owner");
+      const member = (await getUser(env, o.userId)) as Member;
+      const reqCaller = mintRequestCaller(callerOf(member));
+
+      const aEntered = deferred<void>();
+      const aRelease = deferred<void>();
+      const bEntered = deferred<void>();
+      const bRelease = deferred<void>();
+      let aPauses = 0;
+      let bPauses = 0;
+
+      const reqA = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "spec" },
+        {
+          now: t0,
+          deps: {
+            addThread: async (...args) => {
+              aEntered.resolve();
+              await aRelease.promise;
+              return addThread(...args);
+            },
+            pauseHostedAi: async (...args) => {
+              aPauses++;
+              return pauseHostedAi(...args);
+            },
+          },
+        },
+      );
+      await aEntered.promise;
+
+      const reqB = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "spec" },
+        {
+          now: t0 + 30_001,
+          deps: {
+            addThread: async (...args) => {
+              bEntered.resolve();
+              await bRelease.promise;
+              return addThread(...args);
+            },
+            pauseHostedAi: async (...args) => {
+              bPauses++;
+              return pauseHostedAi(...args);
+            },
+          },
+        },
+      );
+      await bEntered.promise;
+
+      // Release stale A first -> A writes real DO Ask, then loses CAS (409).
+      aRelease.resolve();
+      await expect(reqA).rejects.toMatchObject({ code: "conflict" });
+
+      // Release winner B -> B hits real DO UNIQUE constraint, recovers exact matching Ask, arms hook, completes!
+      bRelease.resolve();
+      const resB = await reqB;
+      expect(resB.created).toBe(true);
+      expect(resB.onboarding.status).toBe("completed");
+      expect(aPauses).toBe(0);
+      expect(bPauses).toBe(1);
+    }
+
+    // --- 1d. Real DO addThread collision: release winner B BEFORE stale A ---
+    {
+      const o = await login(`wiz-r4-thr-ba-${tag()}@example.com`, "owner");
+      const member = (await getUser(env, o.userId)) as Member;
+      const reqCaller = mintRequestCaller(callerOf(member));
+
+      const aEntered = deferred<void>();
+      const aRelease = deferred<void>();
+
+      const reqA = createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "spec" },
+        {
+          now: t0,
+          deps: {
+            addThread: async (...args) => {
+              aEntered.resolve();
+              await aRelease.promise;
+              return addThread(...args);
+            },
+          },
+        },
+      );
+      await aEntered.promise;
+
+      const resB = await createOnboardingStarter(
+        onEnv,
+        member,
+        reqCaller,
+        { templateId: "spec" },
+        { now: t0 + 30_001 },
+      );
+      expect(resB.created).toBe(true);
+
+      // Release stale A -> A hits real DO UNIQUE constraint and MUST get 409 conflict.
+      aRelease.resolve();
+      await expect(reqA).rejects.toMatchObject({ code: "conflict" });
+    }
+  });
+
+  it("R4-2: fenced replay completion repair never overwrites a concurrent forceNew replacement", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`wiz-r4-replay-${tag()}@example.com`, "owner");
+    const member = (await getUser(env, o.userId)) as Member;
+    const reqCaller = mintRequestCaller(callerOf(member));
+    const onEnv = wizardOnEnv();
+
+    // 1. Create initial armed starter, then clear completed_at to trigger replay repair.
+    const first = await createOnboardingStarter(onEnv, member, reqCaller, {
+      templateId: "adr",
+    });
+    expect(first.created).toBe(true);
+    await env.DB.prepare(
+      "update user_onboarding set completed_at = null where user_id = ?1",
+    )
+      .bind(o.userId)
+      .run();
+
+    // 2. Start replay and pause it inside authorizePage(oldArtifactId).
+    const authEntered = deferred<void>();
+    const authRelease = deferred<void>();
+    const replayPromise = createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "adr" },
+      {
+        deps: {
+          authorizePage: async (e, c, id, action) => {
+            if (id === first.artifactId) {
+              authEntered.resolve();
+              await authRelease.promise;
+            }
+            return authorizePage(e, c, id, action);
+          },
+        },
+      },
+    );
+    await authEntered.promise;
+
+    // 3. Concurrent forceNew completes and replaces the starter with a brand-new artifact.
+    const replacement = await createOnboardingStarter(
+      onEnv,
+      member,
+      reqCaller,
+      { templateId: "postmortem", forceNew: true },
+    );
+    expect(replacement.created).toBe(true);
+    expect(replacement.artifactId).not.toBe(first.artifactId);
+
+    // 4. Release replay -> fenced repair observes CAS miss, re-reads live state, and NEVER reverts user_onboarding!
+    authRelease.resolve();
+    const replayOut = await replayPromise;
+    expect(replayOut.created).toBe(false);
+    expect(replayOut.artifactId).toBe(replacement.artifactId);
+    expect(replayOut.onboarding.starterArtifactId).toBe(replacement.artifactId);
+    expect(replayOut.onboarding.completedAt).toBeTruthy();
+
+    const obRow = await env.DB.prepare(
+      "select starter_artifact_id, completed_at from user_onboarding where user_id = ?1",
+    )
+      .bind(o.userId)
+      .first<{
+        starter_artifact_id: string | null;
+        completed_at: number | null;
+      }>();
+    expect(obRow?.starter_artifact_id).toBe(replacement.artifactId);
+    expect(obRow?.completed_at).not.toBeNull();
+  });
 });
