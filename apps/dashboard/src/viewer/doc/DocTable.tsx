@@ -34,9 +34,14 @@ export const DOC_TABLE_REFRESH_META = "oaDocTableRefresh$";
 const DOC_TABLE_DELETED_META = "oaDocTableDeleted$";
 const docTableDecoKey = new PluginKey("oaDocTableDecorations");
 const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
+interface UndoBannerEntry {
+  tableIndex: number;
+  pos: number;
+}
+
 interface DeletedTableBannerState {
   visiblePos: number | null;
-  undoStack: number[];
+  undoStack: UndoBannerEntry[];
   redoStack: number[];
 }
 
@@ -98,6 +103,177 @@ function clampMappedPos(
   assoc: -1 | 1 = -1,
 ): number {
   return Math.max(0, Math.min(tr.mapping.map(pos, assoc), doc.content.size));
+}
+
+function mapUndoStackPositions(
+  stack: readonly UndoBannerEntry[],
+  tr: Transaction,
+  doc: PMNode,
+  assoc: -1 | 1 = -1,
+): UndoBannerEntry[] {
+  return stack.map((entry) => ({
+    tableIndex: entry.tableIndex,
+    pos: clampMappedPos(entry.pos, tr, doc, assoc),
+  }));
+}
+
+/**
+ * Pair each surviving table in `oldTables` to its index in `newTables`,
+ * returning `null` for tables removed by `tr`. Uses ProseMirror StepMap first,
+ * falling back to LCS structural equality when a bulk replace remaps positions.
+ */
+function mapOldTableIndices(
+  oldTables: readonly TableEntry[],
+  newTables: readonly TableEntry[],
+  tr: Transaction,
+  newDoc: PMNode,
+): Array<number | null> {
+  if (oldTables.length === 0) return [];
+  if (newTables.length === 0) return oldTables.map(() => null);
+
+  const newIndexByPos = new Map<number, number>();
+  for (let j = 0; j < newTables.length; j++) {
+    newIndexByPos.set(newTables[j].pos, j);
+  }
+  const result: Array<number | null> = new Array(oldTables.length).fill(null);
+  const usedNew = new Set<number>();
+  let matchedCount = 0;
+  for (let i = 0; i < oldTables.length; i++) {
+    const res = tr.mapping.mapResult(oldTables[i].pos, 1);
+    if (res.deletedAfter) continue;
+    const clamped = Math.max(0, Math.min(res.pos, newDoc.content.size));
+    const j = newIndexByPos.get(clamped);
+    if (j !== undefined && !usedNew.has(j)) {
+      result[i] = j;
+      usedNew.add(j);
+      matchedCount++;
+    }
+  }
+  if (matchedCount === Math.min(oldTables.length, newTables.length)) {
+    return result;
+  }
+
+  const unmatchedOld: number[] = [];
+  for (let i = 0; i < oldTables.length; i++) {
+    if (result[i] === null) unmatchedOld.push(i);
+  }
+  const unmatchedNew: number[] = [];
+  for (let j = 0; j < newTables.length; j++) {
+    if (!usedNew.has(j)) unmatchedNew.push(j);
+  }
+  if (unmatchedOld.length === 0 || unmatchedNew.length === 0) {
+    return result;
+  }
+
+  const m = unmatchedOld.length;
+  const n = unmatchedNew.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () =>
+    new Array<number>(n + 1).fill(0),
+  );
+  for (let a = m - 1; a >= 0; a--) {
+    for (let b = n - 1; b >= 0; b--) {
+      if (oldTables[unmatchedOld[a]].node.eq(newTables[unmatchedNew[b]].node)) {
+        dp[a][b] = dp[a + 1][b + 1] + 1;
+      } else {
+        dp[a][b] = Math.max(dp[a + 1][b], dp[a][b + 1]);
+      }
+    }
+  }
+  let a = 0;
+  let b = 0;
+  while (a < m && b < n) {
+    if (oldTables[unmatchedOld[a]].node.eq(newTables[unmatchedNew[b]].node)) {
+      result[unmatchedOld[a]] = unmatchedNew[b];
+      a++;
+      b++;
+    } else if (dp[a + 1][b] >= dp[a][b + 1]) {
+      a++;
+    } else {
+      b++;
+    }
+  }
+  return result;
+}
+
+/** Detect Tiptap StarterKit's synthetic TrailingNode appendTransaction (inserts an empty paragraph at EOF without moving selection). */
+function isTrailingNodeAppendTr(
+  tr: Transaction,
+  oldState: EditorState,
+  newState: EditorState,
+): boolean {
+  if (tr.selectionSet || tr.getMeta("uiEvent") || tr.steps.length !== 1) {
+    return false;
+  }
+  const oldLast = oldState.doc.lastChild;
+  const newLast = newState.doc.lastChild;
+  if (
+    !oldLast ||
+    oldLast.type.name === "paragraph" ||
+    !newLast ||
+    newLast.type.name !== "paragraph" ||
+    newLast.content.size !== 0 ||
+    newState.doc.childCount !== oldState.doc.childCount + 1
+  ) {
+    return false;
+  }
+  const step = tr.steps[0] as { from?: number; to?: number };
+  return (
+    step.from === oldState.doc.content.size &&
+    step.to === oldState.doc.content.size
+  );
+}
+
+function rebaseStacksForExternalTr(
+  prev: DeletedTableBannerState,
+  oldTables: readonly TableEntry[],
+  newTables: readonly TableEntry[],
+  tr: Transaction,
+  newDoc: PMNode,
+): DeletedTableBannerState {
+  const visiblePos =
+    prev.visiblePos !== null
+      ? clampMappedPos(prev.visiblePos, tr, newDoc, 1)
+      : null;
+
+  if (prev.undoStack.length === 0 && prev.redoStack.length === 0) {
+    return { visiblePos, undoStack: prev.undoStack, redoStack: prev.redoStack };
+  }
+
+  const oldToNew = mapOldTableIndices(oldTables, newTables, tr, newDoc);
+  const matchedNew = new Set<number>();
+  for (const mapped of oldToNew) {
+    if (mapped !== null) matchedNew.add(mapped);
+  }
+
+  const redoStack: number[] = [];
+  for (const oldIdx of prev.redoStack) {
+    const mapped = oldToNew[oldIdx];
+    if (mapped !== null && mapped !== undefined) {
+      redoStack.push(mapped);
+    }
+  }
+
+  const undoStack: UndoBannerEntry[] = prev.undoStack.map((entry) => {
+    const mappedPos = clampMappedPos(entry.pos, tr, newDoc, 1);
+    let removedBefore = 0;
+    for (let i = 0; i < oldTables.length; i++) {
+      if (oldToNew[i] === null && oldTables[i].pos < entry.pos) {
+        removedBefore++;
+      }
+    }
+    let addedBefore = 0;
+    for (let j = 0; j < newTables.length; j++) {
+      if (!matchedNew.has(j) && newTables[j].pos < mappedPos) {
+        addedBefore++;
+      }
+    }
+    return {
+      tableIndex: Math.max(0, entry.tableIndex + addedBefore - removedBefore),
+      pos: mappedPos,
+    };
+  });
+
+  return { visiblePos, undoStack, redoStack };
 }
 
 function findAddedTableIndex(
@@ -1261,7 +1437,18 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
               if (!deletedMeta) return EMPTY_BANNER_STATE;
               return {
                 visiblePos: deletedMeta.pos,
-                undoStack: [...prev.undoStack, deletedMeta.tableIndex],
+                undoStack: [
+                  ...mapUndoStackPositions(
+                    prev.undoStack,
+                    tr,
+                    newState.doc,
+                    -1,
+                  ),
+                  {
+                    tableIndex: deletedMeta.tableIndex,
+                    pos: deletedMeta.pos,
+                  },
+                ],
                 redoStack: [],
               };
             }
@@ -1270,6 +1457,22 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
             }
             if (!tr.docChanged) {
               return prev;
+            }
+
+            const oldTables = collectTables(oldState.doc);
+            const newTables = collectTables(newState.doc);
+
+            // Tiptap StarterKit's TrailingNode can append an empty paragraph synchronously
+            // inside an undo/redo or remote y-sync$ dispatch when the doc ends in a table.
+            // Preserve the current banner and stacks across that synthetic normalization.
+            if (isTrailingNodeAppendTr(tr, oldState, newState)) {
+              return rebaseStacksForExternalTr(
+                prev,
+                oldTables,
+                newTables,
+                tr,
+                newState.doc,
+              );
             }
 
             const um = getYUndoManager(oldState);
@@ -1285,49 +1488,56 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
               yjsOp ??
               (historyMeta ? (historyMeta.redo ? "redo" : "undo") : null);
 
-            // Preserve stacks across non-history normalizations and remote Yjs syncs.
+            // Rebase ordinals and banner position across non-history / remote Yjs updates
+            // so prepended or removed peer tables never desync local undo/redo recovery banners.
             if (
               op === null &&
               (tr.getMeta("addToHistory") === false ||
                 Boolean(tr.getMeta("y-sync$")))
             ) {
-              return {
-                visiblePos:
-                  prev.visiblePos !== null
-                    ? clampMappedPos(prev.visiblePos, tr, newState.doc, -1)
-                    : null,
-                undoStack: prev.undoStack,
-                redoStack: prev.redoStack,
-              };
+              return rebaseStacksForExternalTr(
+                prev,
+                oldTables,
+                newTables,
+                tr,
+                newState.doc,
+              );
             }
-
-            const oldTables = collectTables(oldState.doc);
-            const newTables = collectTables(newState.doc);
 
             if (op === "undo") {
               if (
                 newTables.length > oldTables.length &&
                 prev.undoStack.length > 0
               ) {
-                const expectedIndex = prev.undoStack[prev.undoStack.length - 1];
+                const expected = prev.undoStack[prev.undoStack.length - 1];
                 const restoredIndex = findAddedTableIndex(
                   oldTables,
                   newTables,
                   tr,
                   newState.doc,
-                  expectedIndex,
+                  expected.tableIndex,
                 );
-                if (restoredIndex === expectedIndex) {
+                if (restoredIndex === expected.tableIndex) {
                   return {
                     visiblePos: null,
-                    undoStack: prev.undoStack.slice(0, -1),
+                    undoStack: mapUndoStackPositions(
+                      prev.undoStack.slice(0, -1),
+                      tr,
+                      newState.doc,
+                      -1,
+                    ),
                     redoStack: [...prev.redoStack, restoredIndex],
                   };
                 }
               }
               return {
                 visiblePos: null,
-                undoStack: prev.undoStack,
+                undoStack: mapUndoStackPositions(
+                  prev.undoStack,
+                  tr,
+                  newState.doc,
+                  -1,
+                ),
                 redoStack: prev.redoStack,
               };
             }
@@ -1345,24 +1555,35 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                   newState.doc,
                   expectedIndex,
                 );
-                if (removedIndex === expectedIndex) {
+                const removedTable = oldTables[removedIndex];
+                if (removedIndex === expectedIndex && removedTable) {
                   const delPos = Math.max(
                     0,
-                    Math.min(
-                      oldTables[removedIndex].pos,
-                      newState.doc.content.size,
-                    ),
+                    Math.min(removedTable.pos, newState.doc.content.size),
                   );
                   return {
                     visiblePos: delPos,
-                    undoStack: [...prev.undoStack, removedIndex],
+                    undoStack: [
+                      ...mapUndoStackPositions(
+                        prev.undoStack,
+                        tr,
+                        newState.doc,
+                        -1,
+                      ),
+                      { tableIndex: removedIndex, pos: delPos },
+                    ],
                     redoStack: prev.redoStack.slice(0, -1),
                   };
                 }
               }
               return {
                 visiblePos: null,
-                undoStack: prev.undoStack,
+                undoStack: mapUndoStackPositions(
+                  prev.undoStack,
+                  tr,
+                  newState.doc,
+                  -1,
+                ),
                 redoStack: prev.redoStack,
               };
             }
@@ -1371,7 +1592,12 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
             // while keeping prior deleted-table undo markers for later undo/redo cycles.
             return {
               visiblePos: null,
-              undoStack: prev.undoStack,
+              undoStack: mapUndoStackPositions(
+                prev.undoStack,
+                tr,
+                newState.doc,
+                -1,
+              ),
               redoStack: [],
             };
           },

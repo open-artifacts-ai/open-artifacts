@@ -1158,6 +1158,233 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
           editor.view.dom.querySelector("[data-table-deleted-banner]"),
         ).toBeNull();
       });
+
+      const insertExternalTables = (
+        editor: Editor,
+        ydoc: Y.Doc | null,
+        where: "prepend" | "before-footer" | "eof",
+        tables: ReadonlyArray<{ header: string; cell: string }>,
+      ) => {
+        if (ydoc) {
+          const peerDoc = new Y.Doc();
+          Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(ydoc));
+          const svBefore = Y.encodeStateVector(peerDoc);
+          const makeYTable = (header: string, cell: string) => {
+            const tbl = new Y.XmlElement("table");
+            const hRow = new Y.XmlElement("tableRow");
+            const th = new Y.XmlElement("tableHeader");
+            const hp = new Y.XmlElement("paragraph");
+            hp.insert(0, [new Y.XmlText(header)]);
+            th.insert(0, [hp]);
+            hRow.insert(0, [th]);
+
+            const bRow = new Y.XmlElement("tableRow");
+            const td = new Y.XmlElement("tableCell");
+            const bp = new Y.XmlElement("paragraph");
+            bp.insert(0, [new Y.XmlText(cell)]);
+            td.insert(0, [bp]);
+            bRow.insert(0, [td]);
+
+            tbl.insert(0, [hRow, bRow]);
+            return tbl;
+          };
+          peerDoc.transact(() => {
+            const frag = docFragment(peerDoc);
+            const yTables = tables.map((t) => makeYTable(t.header, t.cell));
+            const insertIdx =
+              where === "prepend"
+                ? 0
+                : where === "before-footer"
+                  ? Math.max(0, frag.length - 1)
+                  : frag.length;
+            frag.insert(insertIdx, yTables);
+          }, "peer-remote");
+          const delta = Y.encodeStateAsUpdate(peerDoc, svBefore);
+          Y.applyUpdate(ydoc, delta, "peer-remote");
+          return;
+        }
+
+        const { schema } = editor.state;
+        const nodes = tables.map((t) =>
+          schema.nodes.table.create(null, [
+            schema.nodes.tableRow.create(null, [
+              schema.nodes.tableHeader.create(
+                null,
+                schema.nodes.paragraph.create(null, schema.text(t.header)),
+              ),
+            ]),
+            schema.nodes.tableRow.create(null, [
+              schema.nodes.tableCell.create(
+                null,
+                schema.nodes.paragraph.create(null, schema.text(t.cell)),
+              ),
+            ]),
+          ]),
+        );
+        const lastChild = editor.state.doc.lastChild;
+        const pos =
+          where === "prepend"
+            ? 0
+            : where === "before-footer" && lastChild
+              ? editor.state.doc.content.size - lastChild.nodeSize
+              : editor.state.doc.content.size;
+        const tr = editor.state.tr.insert(pos, nodes);
+        tr.setMeta("addToHistory", false);
+        editor.view.dispatch(tr);
+      };
+
+      it.each(["after-first-undo", "before-first-undo"] as const)(
+        "rebases deleted-table ordinals when a peer/non-history table is prepended %s (#6117 R4)",
+        (timing) => {
+          const { editor, ydoc } = makeEditor(
+            [
+              "Hello",
+              "",
+              "| Endpoint | Status |",
+              "| :--- | :---: |",
+              "| `GET /v2/accounts` | Stable |",
+              "",
+              "Footer",
+            ].join("\n"),
+          );
+
+          // Edit earlier paragraph ("Hello" -> "Hello world")
+          editor.view.dispatch(
+            closeHistory(editor.state.tr.insertText(" world", 6)),
+          );
+          expect(editor.state.doc.firstChild?.textContent).toBe("Hello world");
+
+          // Delete target table
+          focusTableByText(editor, "GET /v2/accounts");
+          expect(deleteCurrentTable(editor)).toBe(true);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).not.toBeNull();
+
+          if (timing === "before-first-undo") {
+            // Repro 2: prepend a different table before the first undo
+            insertExternalTables(editor, ydoc, "prepend", [
+              { header: "PeerCol", cell: "PeerVal" },
+            ]);
+            expect(
+              editor.view.dom.querySelector("[data-table-deleted-banner]"),
+            ).not.toBeNull();
+          }
+
+          // Undo #1 via banner button -> restores target table
+          const undoBtn1 = editor.view.dom.querySelector<HTMLButtonElement>(
+            "[data-table-undo-delete]",
+          );
+          if (!undoBtn1) throw new Error("Missing Undo delete button");
+          fireEvent.click(undoBtn1);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+
+          if (timing === "after-first-undo") {
+            // Repro 1: prepend a different table after first undo, before second undo
+            insertExternalTables(editor, ydoc, "prepend", [
+              { header: "PeerCol", cell: "PeerVal" },
+            ]);
+          }
+
+          // Both tables now exist (PeerCol at ordinal 0, GET /v2/accounts at ordinal 1)
+          const postPrependJson = editor.getJSON();
+          expect(
+            editor.view.dom.querySelectorAll("table.oa-doc-table").length,
+          ).toBe(2);
+
+          // Undo #2 -> reverts paragraph edit to "Hello"
+          expect(editor.commands.undo()).toBe(true);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+
+          // Redo #1 -> re-applies paragraph edit ("Hello world"), banner stays hidden
+          expect(editor.commands.redo()).toBe(true);
+          expect(editor.getJSON()).toEqual(postPrependJson);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+
+          // Redo #2 -> re-deletes target table (now at ordinal 1) AND restores recovery banner
+          expect(editor.commands.redo()).toBe(true);
+          const remainingTables =
+            editor.view.dom.querySelectorAll("table.oa-doc-table");
+          expect(remainingTables.length).toBe(1);
+          expect(remainingTables[0]?.textContent).toContain("PeerVal");
+          const redoBanner = editor.view.dom.querySelector(
+            "[data-table-deleted-banner]",
+          );
+          expect(redoBanner).not.toBeNull();
+
+          // Clicking "Undo delete" restores exact post-prepend JSON cleanly
+          const redoUndoBtn = redoBanner?.querySelector<HTMLButtonElement>(
+            "[data-table-undo-delete]",
+          );
+          if (!redoUndoBtn) throw new Error("Missing Redo Undo delete button");
+          fireEvent.click(redoUndoBtn);
+          expect(editor.getJSON()).toEqual(postPrependJson);
+          expect(
+            editor.view.dom.querySelector("[data-table-deleted-banner]"),
+          ).toBeNull();
+        },
+      );
+
+      it("rebases ordinals cleanly across multi-table remote prepend and trailing append (#6117 R4)", () => {
+        const { editor, ydoc } = makeEditor(
+          [
+            "Hello",
+            "",
+            "| Endpoint | Status |",
+            "| :--- | :---: |",
+            "| `GET /v2/accounts` | Stable |",
+            "",
+            "Footer",
+          ].join("\n"),
+        );
+
+        focusTableByText(editor, "GET /v2/accounts");
+        expect(deleteCurrentTable(editor)).toBe(true);
+
+        // Prepend two tables in a single external batch AND append one trailing table
+        insertExternalTables(editor, ydoc, "prepend", [
+          { header: "Pre1", cell: "V1" },
+          { header: "Pre2", cell: "V2" },
+        ]);
+        insertExternalTables(editor, ydoc, ydoc ? "eof" : "before-footer", [
+          { header: "Post1", cell: "V3" },
+        ]);
+
+        // Undo restores target table at ordinal 2 (between Pre1/Pre2 and Post1)
+        const undoBtn1 = editor.view.dom.querySelector<HTMLButtonElement>(
+          "[data-table-undo-delete]",
+        );
+        if (!undoBtn1) throw new Error("Missing Undo delete button");
+        fireEvent.click(undoBtn1);
+        const restoredJson = editor.getJSON();
+        expect(
+          editor.view.dom.querySelectorAll("table.oa-doc-table").length,
+        ).toBe(4);
+
+        // Redo re-deletes ordinal 2 and shows the recovery banner
+        expect(editor.commands.redo()).toBe(true);
+        expect(
+          editor.view.dom.querySelectorAll("table.oa-doc-table").length,
+        ).toBe(3);
+        const redoBanner = editor.view.dom.querySelector(
+          "[data-table-deleted-banner]",
+        );
+        expect(redoBanner).not.toBeNull();
+
+        // Clicking "Undo delete" restores all 4 tables with exact JSON
+        const redoUndoBtn = redoBanner?.querySelector<HTMLButtonElement>(
+          "[data-table-undo-delete]",
+        );
+        if (!redoUndoBtn) throw new Error("Missing Redo Undo delete button");
+        fireEvent.click(redoUndoBtn);
+        expect(editor.getJSON()).toEqual(restoredJson);
+      });
     },
   );
 
