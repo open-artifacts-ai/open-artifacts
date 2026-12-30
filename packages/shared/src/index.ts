@@ -46,6 +46,7 @@ export * from "./meta.js";
 export * from "./navigation-shortcuts.js";
 export * from "./nonce.js";
 export * from "./onboarding-events.js";
+export * from "./onboarding-wizard.js";
 export * from "./passkeys.js";
 export * from "./paths.js";
 export * from "./person-handle.js";

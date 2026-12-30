@@ -72,6 +72,7 @@ describe("runtime flag registry (#3947)", () => {
       "mcp.instance_config",
       "onboarding.context_bootstrap",
       "onboarding.desktop_first",
+      "onboarding.wizard_v1",
       "search.semantic_library",
       "capture.email",
       "capture.url",
@@ -119,6 +120,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.byok",
     "ai.library_thread",
     "ai.assistant_personalization",
+    "onboarding.wizard_v1",
     "admin.support_access",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",

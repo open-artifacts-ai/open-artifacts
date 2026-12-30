@@ -25,6 +25,7 @@ import {
   MCP_INSTANCE_CONFIG_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
+  ONBOARDING_WIZARD_V1_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
   RELINK_AGENT_FLAG,
@@ -589,6 +590,19 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // The caller's own first-run checklist and optional setup telemetry.
   "GET /api/v1/onboarding": { org: "onboarding.own" },
   "PUT /api/v1/onboarding": { org: "onboarding.own" },
+  // #6109: 5-screen onboarding wizard (404 when onboarding.wizard_v1 is off).
+  "GET /api/v1/onboarding/wizard": {
+    org: "onboarding.own",
+    runtimeFlag: [ONBOARDING_WIZARD_V1_FLAG],
+  },
+  "PATCH /api/v1/onboarding": {
+    org: "onboarding.own",
+    runtimeFlag: [ONBOARDING_WIZARD_V1_FLAG],
+  },
+  "POST /api/v1/onboarding/starter": {
+    org: "onboarding.own",
+    runtimeFlag: [ONBOARDING_WIZARD_V1_FLAG],
+  },
   // The handler checks the rollout after the analytics-off 204 (#5032).
   "POST /api/v1/onboarding/events": { org: "onboarding.own" },
   // #2577: the team picker and the "listens to" asked flag: members, uncapped; the flag also a browser session.

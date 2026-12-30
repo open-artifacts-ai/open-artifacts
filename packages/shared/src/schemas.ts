@@ -24,6 +24,7 @@ import {
   LIMITS,
   VERSIONS_PAGE_SIZE,
 } from "./limits.js";
+import { OnboardingWizardStateSchema } from "./onboarding-wizard.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
 import {
@@ -2400,6 +2401,8 @@ export const OnboardingSchema = z.object({
   desktopConnected: z.boolean().optional(),
   /** #5851 (present only when `onboarding.desktop_first` is on): true when the caller permanently dismissed the returning-user Desktop line. */
   desktopNudgeDismissed: z.boolean().optional(),
+  /** #6109 (present only when `onboarding.wizard_v1` is on): 5-screen onboarding wizard state and starter catalog. */
+  wizard: OnboardingWizardStateSchema.optional(),
 });
 export type Onboarding = z.infer<typeof OnboardingSchema>;
 

@@ -1337,6 +1337,8 @@ const ERASE_WIPES = [
   `delete from connector_handoffs where user_id = ?1`,
   `delete from ai_turn_admissions where user_id = ?1`,
   `delete from assistant_prefs where user_id = ?1`,
+  `delete from user_onboarding where user_id = ?1`,
+  `delete from settings where key = 'onboarding:starter-claim:' || ?1`,
   `delete from workspace_bus_roles where user_id = ?1`,
   `delete from workspace_bus_role_sync where user_id = ?1`,
   // #5948/#6022: their Library conversation, picture links, summary, drafts and reply addresses

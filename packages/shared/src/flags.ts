@@ -79,6 +79,12 @@ import { z } from "zod";
  * web user nudge, Web -> Desktop single-use handoff (`POST /api/v1/desktop/handoff`),
  * and 3-step Desktop first-run flow (#5851). Off, every surface renders unchanged
  * and `/api/v1/desktop/handoff` 404s (fail closed).
+ * `onboarding.wizard_v1`: 5-screen server-persisted new-user onboarding wizard
+ * with Identity, Background chips, Assistant personalization, AI Apps + background
+ * memory opt-in, and role-matched starter artifact with live Ask reply (#6109).
+ * Off, `/api/v1/onboarding/wizard`, `PATCH /api/v1/onboarding`, and
+ * `POST /api/v1/onboarding/starter` 404 and `GET /api/v1/onboarding` returns the
+ * existing checklist with zero wizard state (fail closed).
  *
  * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
  * on the content host, chunked MCP upload, and the import skill v2 runtime
@@ -164,6 +170,8 @@ export const CONTEXT_BOOTSTRAP_FLAG = "onboarding.context_bootstrap" as const;
 /** Runtime flag key for Desktop-first onboarding across Landing, GetStarted, and Desktop first-run (#5851). */
 export const ONBOARDING_DESKTOP_FIRST_FLAG =
   "onboarding.desktop_first" as const;
+/** Runtime flag key for the 5-screen server-persisted onboarding wizard (#6109). */
+export const ONBOARDING_WIZARD_V1_FLAG = "onboarding.wizard_v1" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for APNs push to the member's iPhones (#4453). */
@@ -300,6 +308,7 @@ export const RUNTIME_FLAGS = [
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
+  ONBOARDING_WIZARD_V1_FLAG,
   SEMANTIC_LIBRARY_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_URL_FLAG,
@@ -382,6 +391,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
   [ONBOARDING_DESKTOP_FIRST_FLAG]: false,
+  [ONBOARDING_WIZARD_V1_FLAG]: false,
   [SEMANTIC_LIBRARY_FLAG]: false,
   [CAPTURE_EMAIL_FLAG]: false,
   [CAPTURE_URL_FLAG]: false,
@@ -452,6 +462,7 @@ export const RuntimeFlagsSchema = z.object({
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
   [ONBOARDING_DESKTOP_FIRST_FLAG]: z.boolean().default(false),
+  [ONBOARDING_WIZARD_V1_FLAG]: z.boolean().default(false),
   [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
   [CAPTURE_EMAIL_FLAG]: z.boolean().default(false),
   [CAPTURE_URL_FLAG]: z.boolean().default(false),
@@ -615,6 +626,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
   [ONBOARDING_DESKTOP_FIRST_FLAG]: { tier: "internal" },
+  [ONBOARDING_WIZARD_V1_FLAG]: { tier: "internal" },
   [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
   [CAPTURE_EMAIL_FLAG]: { tier: "internal" },
   [CAPTURE_URL_FLAG]: { tier: "internal" },

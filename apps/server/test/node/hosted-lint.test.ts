@@ -146,6 +146,8 @@ const READS: Record<string, string> = {
     "reports (cloud #1132): records allowlisted error-code counters only on hosted installs where internal platform telemetry is served",
   "services/support-access.ts: isSupportAccessEnabled":
     "fail closed (cloud #1132): support-access grants and impersonation are disabled (404) on self-hosted installs",
+  "services/onboarding-wizard.ts: patchOnboardingWizard":
+    "cloud #1192: syncs hosted workspace owner Screen 2 onboarding profile to Cloud Admin via LoginGate (self-hosted has no platform LoginGate)",
 };
 
 function files(dir: string): string[] {

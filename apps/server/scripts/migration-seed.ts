@@ -144,6 +144,7 @@ export const SHAPE = {
   signing_public_keys: 5,
   support_access_grants: 20, // cloud #1132: customer-consented support access grants
   api_error_counts: 200, // cloud #1132: hourly error-code buckets (14-day retention)
+  user_onboarding: 5_000, // #6109: per-member 5-screen onboarding wizard state
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -1488,6 +1489,46 @@ export const RULES: Record<string, Rule> = {
       return {
         user_id: u.id,
         synced_at: c.time(),
+      };
+    },
+  },
+  // #6109: per-member 5-screen onboarding wizard progress & profile.
+  user_onboarding: {
+    rows: (c) => Math.min(c.count("user_onboarding"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      const roles = [
+        "founder_exec",
+        "product",
+        "engineering",
+        "design",
+        "operations",
+        "research",
+        "other",
+      ] as const;
+      const useCases = [
+        "personal_notes",
+        "team_docs",
+        "product_engineering",
+        "client_deliverables",
+        "writing_kb",
+      ] as const;
+      const sizes = ["just_me", "2_10", "11_50", "51_200", "200_plus"] as const;
+      const useCase = useCases[i % useCases.length];
+      const t = c.time();
+      return {
+        user_id: u.id,
+        role: roles[i % roles.length],
+        use_case: useCase,
+        company_size: useCase === "team_docs" ? sizes[i % sizes.length] : null,
+        current_step: (i % 5) + 1,
+        completed_steps_json: "[1,2]",
+        starter_artifact_id: null,
+        bg_memory_opt_in: i % 2,
+        completed_at: i % 3 === 0 ? t : null,
+        dismissed_at: null,
+        updated_at: t,
       };
     },
   },

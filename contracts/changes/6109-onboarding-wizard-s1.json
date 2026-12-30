@@ -1,0 +1,11 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (onboarding-wizard.6109.test.ts, migration-0151.test.ts, flags.test.ts, authz.surface-matrix.test.ts) cover flag-off 404 fail-closed, owner vs invited teammate permissions, canonical enum allowlist validation, starter artifact idempotency, live personalized Assistant reply on Ask answer, and best-effort non-blocking Cloud Admin profile sync.",
+  "changes": [
+    "add migrations 0151_user_onboarding.sql",
+    "add routes GET /api/v1/onboarding/wizard",
+    "add routes PATCH /api/v1/onboarding",
+    "add routes POST /api/v1/onboarding/starter",
+    "add runtimeFlags onboarding.wizard_v1"
+  ]
+}
