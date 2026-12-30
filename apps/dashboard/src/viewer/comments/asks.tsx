@@ -1065,16 +1065,36 @@ function blockText(
               : inlineText(n.c),
       )
       .join("");
+  const listText = (b: Extract<Block, { t: "list" }>): string =>
+    b.items
+      .map((it) => {
+        const head = inlineText(it.c);
+        const kids = it.children?.length
+          ? it.children.map(listText).join(" ")
+          : "";
+        return kids ? `${head} ${kids}` : head;
+      })
+      .join(" ");
   return blocks
-    .map((b) =>
-      b.t === "pre"
-        ? b.s
-        : b.t === "list"
-          ? b.items.map(inlineText).join(" ")
-          : b.t === "q"
-            ? blockText(b.c, text)
-            : inlineText(b.c),
-    )
+    .map((b) => {
+      switch (b.t) {
+        case "pre":
+          return b.s;
+        case "hr":
+          return "";
+        case "list":
+          return listText(b);
+        case "q":
+          return blockText(b.c, text);
+        case "table":
+          return [
+            ...b.header.map(inlineText),
+            ...b.rows.flatMap((row) => row.map(inlineText)),
+          ].join(" ");
+        default:
+          return inlineText(b.c);
+      }
+    })
     .join(" ");
 }
 

@@ -1,35 +1,65 @@
-/** A safe markdown subset for comment bodies (#2338). Pure: the text goes in, a
-    small tree comes out, and the renderer (Markdown.tsx) builds React elements
-    from it. Nothing here is HTML, and the tree can hold only the node kinds below.
+/** A safe GFM subset for comment bodies and Library threads (#2338, #6118).
+    Pure: the text goes in, a small tree comes out, and the renderer
+    (Markdown.tsx) builds React elements from it. Nothing here is HTML, and
+    the tree can hold only the node kinds below.
 
-    Supported: **bold**, *italic*, `code`, fenced code, bulleted and numbered lists
-    (one level), block quotes, headings (a bold line), [text](url) and bare URLs
-    (linkify's rules: http and https only). Everything else stays literal text.
+    Supported: **bold**, *italic*, ~~strikethrough~~, `code`, fenced code,
+    GFM pipe tables (with column alignment and escaped pipes), bulleted,
+    numbered, task (- [x] / - [ ]) and nested lists (bounded depth),
+    horizontal rules, block quotes and GitHub alert callouts ([!NOTE], [!TIP],
+    [!IMPORTANT], [!WARNING], [!CAUTION]), headings (a bold line), [text](url)
+    and bare URLs (linkify's rules: http and https only). Everything else
+    stays literal text.
 
-    Cost is bounded: the input is capped, nesting is capped, and every scan that
-    can repeat spends from one step budget, so no input is worse than linear in
-    the budget. There is no regex with nested quantifiers. */
+    Cost is bounded: the input is capped, nesting is capped, and every scan
+    that can repeat spends from one step budget, so no input is worse than
+    linear in the budget. There is no regex with nested quantifiers. */
 import { linkify } from "./linkify";
+
+export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
+export type TableAlign = "left" | "center" | "right" | null;
 
 export type Inline =
   | { t: "text"; s: string }
-  | { t: "b" | "i"; c: Inline[] }
+  | { t: "b" | "i" | "s"; c: Inline[] }
   | { t: "code"; s: string }
   | { t: "a"; href: string; label: string };
+
+export interface ListItem {
+  c: Inline[];
+  checked?: boolean;
+  children?: ListBlock[];
+}
+
+export type ListBlock = {
+  t: "list";
+  ordered: boolean;
+  start: number;
+  items: ListItem[];
+};
 
 export type Block =
   | { t: "p" | "h"; c: Inline[] }
   | { t: "pre"; s: string }
-  | { t: "q"; c: Block[] }
-  | { t: "list"; ordered: boolean; start: number; items: Inline[][] };
+  | { t: "hr" }
+  | { t: "q"; c: Block[]; alert?: AlertKind }
+  | ListBlock
+  | {
+      t: "table";
+      align: TableAlign[];
+      header: Inline[][];
+      rows: Inline[][][];
+    };
 
 /** Past this the rest of the body is shown as plain text. Comments are 2,000 at most. */
 export const MAX_INPUT = 5000;
 const STEPS = 20000;
 const MAX_INLINE_DEPTH = 4;
 const MAX_QUOTE_DEPTH = 3;
+export const MAX_LIST_DEPTH = 6;
+export const MAX_TABLE_CELLS = 1000;
 
-type Ctx = { steps: number };
+type Ctx = { steps: number; tableCells: number };
 
 // Control, bidi, zero-width and other invisible formatting characters.
 const INVISIBLE_RANGES: [number, number][] = [
@@ -175,7 +205,7 @@ function findEmClose(
         r === n &&
         j > from &&
         !isSpace(s[j - 1]) &&
-        (ch === "*" || !isAlnum(s[j + n]))
+        (ch === "*" || ch === "~" || !isAlnum(s[j + n]))
       )
         return j;
       j += r;
@@ -236,6 +266,19 @@ function parseInline(s: string, ctx: Ctx, depth: number): Inline[] {
       flush();
       out.push({ t: "a", href: url, label: url });
       i += url.length;
+    } else if (ch === "~") {
+      const n = runLen(s, i, "~");
+      const canOpen = n === 2 && depth < MAX_INLINE_DEPTH && !isSpace(s[i + 2]);
+      const close = canOpen ? findEmClose(s, i + 2, "~", 2, ctx) : -1;
+      if (close < 0) {
+        buf += "~".repeat(n);
+        i += n;
+        continue;
+      }
+      flush();
+      const inner = parseInline(s.slice(i + 2, close), ctx, depth + 1);
+      out.push({ t: "s", c: inner });
+      i = close + 2;
     } else if (ch === "*" || ch === "_") {
       const n = runLen(s, i, ch);
       const canOpen =
@@ -272,7 +315,248 @@ const FENCE_OPEN = /^ {0,3}(`{3,})[^`]*$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,})[ \t]*$/;
 const HEADING = /^ {0,3}#{1,6}[ \t]+(.*)$/;
 const QUOTE = /^ {0,3}>/;
-const ITEM = /^ {0,3}([-*+]|\d{1,9}[.)])[ \t]+(\S.*)$/;
+const ALERT_HEADER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i;
+const LIST_LINE = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+const TASK_PREFIX = /^\[([ xX])\](?:[ \t]+(.*)|[ \t]*)$/;
+const SEP_CELL = /^:?-{1,}:?$/;
+
+/** CommonMark thematic break (`---`, `***`, `___`, optional internal spaces). */
+function isHorizontalRule(line: string): boolean {
+  let i = 0;
+  let lead = 0;
+  while (i < line.length && line[i] === " " && lead < 3) {
+    i++;
+    lead++;
+  }
+  if (i >= line.length) return false;
+  const ch = line[i];
+  if (ch !== "-" && ch !== "*" && ch !== "_") return false;
+  let count = 0;
+  for (; i < line.length; i++) {
+    const c = line[i];
+    if (c === ch) count++;
+    else if (c !== " " && c !== "\t") return false;
+  }
+  return count >= 3;
+}
+
+function indentWidth(prefix: string): number {
+  let w = 0;
+  for (let i = 0; i < prefix.length; i++) {
+    w += prefix[i] === "\t" ? 4 - (w % 4) : 1;
+  }
+  return w;
+}
+
+function leadingIndent(line: string): number {
+  let i = 0;
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) i++;
+  return indentWidth(line.slice(0, i));
+}
+
+/**
+ * Splits a GFM pipe table row into raw cell strings.
+ * Preserves `\\` for inline parsing and unescapes `\|` to literal `|`.
+ * When `requirePipe` is true (header/separator rows), returns null if the line
+ * contains no unescaped pipe. Body rows allow short lines with no pipe (GFM).
+ */
+function splitTableRow(
+  line: string,
+  ctx: Ctx,
+  requirePipe = true,
+): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  if (requirePipe && !trimmed.includes("|")) return null;
+  if (--ctx.steps < 0) return null;
+
+  let start = 0;
+  let end = trimmed.length;
+  let hasPipe = false;
+  if (trimmed[0] === "|") {
+    hasPipe = true;
+    start = 1;
+  }
+
+  // Strip an unescaped trailing pipe.
+  if (end > start && trimmed[end - 1] === "|") {
+    let slashes = 0;
+    for (let k = end - 2; k >= start && trimmed[k] === "\\"; k--) slashes++;
+    if (slashes % 2 === 0) {
+      hasPipe = true;
+      end--;
+    }
+  }
+
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = start; i < end; i++) {
+    if (--ctx.steps < 0) return null;
+    const ch = trimmed[i] as string;
+    if (ch === "\\" && i + 1 < end) {
+      const next = trimmed[i + 1] as string;
+      if (next === "|") {
+        cur += "|";
+        i++;
+        continue;
+      }
+      // Keep `\\` (and other escapes) intact so `\\|` splits cleanly and
+      // inline parsing handles escapes inside the cell.
+      cur += ch + next;
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      hasPipe = true;
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (requirePipe && !hasPipe) return null;
+  cells.push(cur.trim());
+  return cells;
+}
+
+/** Parses a GFM table delimiter row into column alignments, or null if invalid. */
+function parseTableSeparator(line: string, ctx: Ctx): TableAlign[] | null {
+  const cells = splitTableRow(line, ctx);
+  if (!cells || cells.length === 0) return null;
+  const align: TableAlign[] = [];
+  for (const cell of cells) {
+    if (!SEP_CELL.test(cell)) return null;
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    align.push(
+      left && right ? "center" : right ? "right" : left ? "left" : null,
+    );
+  }
+  return align;
+}
+
+function isBlockInterrupt(line: string): boolean {
+  if (!line.trim()) return true;
+  if (leadingIndent(line) >= 4) return true;
+  if (FENCE_OPEN.test(line)) return true;
+  if (isHorizontalRule(line)) return true;
+  if (HEADING.test(line)) return true;
+  if (QUOTE.test(line)) return true;
+  const lm = LIST_LINE.exec(line);
+  if (
+    lm &&
+    indentWidth(lm[1] ?? "") <= 3 &&
+    ((lm[3] ?? "").trim().length > 0 || TASK_PREFIX.test(lm[3] ?? ""))
+  )
+    return true;
+  return false;
+}
+
+function extractTask(raw: string): { text: string; checked?: boolean } {
+  const tm = TASK_PREFIX.exec(raw);
+  if (!tm) return { text: raw };
+  return {
+    text: tm[2] ?? "",
+    checked: tm[1] !== " ",
+  };
+}
+
+interface RawListItem {
+  text: string;
+  checked?: boolean;
+  children: ListBlock[];
+}
+
+function parseList(
+  lines: string[],
+  startIdx: number,
+  baseIndent: number,
+  ordered: boolean,
+  startNum: number,
+  ctx: Ctx,
+  depth: number,
+): [ListBlock, number] {
+  const rawItems: RawListItem[] = [];
+  let i = startIdx;
+
+  while (i < lines.length && --ctx.steps >= 0) {
+    const cur = lines[i] as string;
+    if (!cur.trim()) break;
+    if (isHorizontalRule(cur)) break;
+
+    const im = LIST_LINE.exec(cur);
+    if (im) {
+      const ind = indentWidth(im[1] ?? "");
+      const marker = im[2] ?? "";
+      const body = im[3] ?? "";
+      const itemOrdered = /\d/.test(marker);
+      const itemStart = itemOrdered ? Number.parseInt(marker, 10) : 1;
+
+      if (ind > baseIndent) {
+        if (rawItems.length === 0) break;
+        const parent = rawItems[rawItems.length - 1] as RawListItem;
+        if (depth < MAX_LIST_DEPTH) {
+          const [child, nextIdx] = parseList(
+            lines,
+            i,
+            ind,
+            itemOrdered,
+            itemStart,
+            ctx,
+            depth + 1,
+          );
+          parent.children.push(child);
+          i = nextIdx;
+          continue;
+        }
+        // Depth cap reached: preserve text inside the current item without deeper nesting.
+        parent.text += `\n${cur.trim()}`;
+        i++;
+        continue;
+      }
+
+      if (ind < baseIndent) break;
+
+      if (itemOrdered !== ordered) break;
+
+      // Require non-empty item text unless it's a task item like `- [x]`.
+      const task = extractTask(body);
+      if (task.checked === undefined && !body.trim()) break;
+      rawItems.push({
+        text: task.text,
+        checked: task.checked,
+        children: [],
+      });
+      i++;
+      continue;
+    }
+
+    // Continuation line for the current list item.
+    if (
+      rawItems.length > 0 &&
+      leadingIndent(cur) >= baseIndent + 2 &&
+      !FENCE_OPEN.test(cur) &&
+      !QUOTE.test(cur)
+    ) {
+      const last = rawItems[rawItems.length - 1] as RawListItem;
+      if (last.children.length === 0) {
+        last.text = last.text ? `${last.text}\n${cur.trim()}` : cur.trim();
+        i++;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const items: ListItem[] = rawItems.map((it) => {
+    const node: ListItem = { c: parseInline(it.text, ctx, 0) };
+    if (it.checked !== undefined) node.checked = it.checked;
+    if (it.children.length > 0) node.children = it.children;
+    return node;
+  });
+
+  return [{ t: "list", ordered, start: startNum, items }, i];
+}
 
 function parseBlocks(lines: string[], ctx: Ctx, qd: number): Block[] {
   const out: Block[] = [];
@@ -314,6 +598,63 @@ function parseBlocks(lines: string[], ctx: Ctx, qd: number): Block[] {
       i++;
       continue;
     }
+    // GFM pipe table: header row + matching delimiter row.
+    if (
+      line.includes("|") &&
+      leadingIndent(line) < 4 &&
+      i + 1 < lines.length &&
+      ctx.steps > 0 &&
+      ctx.tableCells > 0
+    ) {
+      const nextLine = lines[i + 1] as string;
+      const align =
+        leadingIndent(nextLine) < 4 && nextLine.includes("|")
+          ? parseTableSeparator(nextLine, ctx)
+          : null;
+      const headerCells = align ? splitTableRow(line, ctx, true) : null;
+      if (
+        align &&
+        headerCells &&
+        headerCells.length === align.length &&
+        align.length <= ctx.tableCells &&
+        align.length <= ctx.steps
+      ) {
+        flushPara();
+        const cols = align.length;
+        ctx.tableCells -= cols;
+        ctx.steps -= cols;
+        const header = headerCells.map((cell) => parseInline(cell, ctx, 0));
+        const rows: Inline[][][] = [];
+        i += 2;
+        while (
+          i < lines.length &&
+          ctx.steps >= cols &&
+          ctx.tableCells >= cols
+        ) {
+          const rowLine = lines[i] as string;
+          if (isBlockInterrupt(rowLine)) break;
+          const cells = splitTableRow(rowLine, ctx, false);
+          if (!cells) break;
+          ctx.tableCells -= cols;
+          ctx.steps -= cols;
+          const parsedRow: Inline[][] = [];
+          for (let col = 0; col < cols; col++) {
+            const rawCell = cells[col] ?? "";
+            parsedRow.push(rawCell ? parseInline(rawCell, ctx, 0) : []);
+          }
+          rows.push(parsedRow);
+          i++;
+        }
+        out.push({ t: "table", align, header, rows });
+        continue;
+      }
+    }
+    if (isHorizontalRule(line)) {
+      flushPara();
+      out.push({ t: "hr" });
+      i++;
+      continue;
+    }
     const h = HEADING.exec(line);
     if (h?.[1]?.trim()) {
       flushPara();
@@ -328,37 +669,56 @@ function parseBlocks(lines: string[], ctx: Ctx, qd: number): Block[] {
         inner.push((lines[i] as string).replace(/^ {0,3}> ?/, ""));
         i++;
       }
-      out.push({
-        t: "q",
-        c:
-          qd < MAX_QUOTE_DEPTH
-            ? parseBlocks(inner, ctx, qd + 1)
-            : [{ t: "p", c: [{ t: "text", s: inner.join("\n") }] }],
-      });
+      const alertMatch = ALERT_HEADER.exec((inner[0] ?? "").trim());
+      const bodyAfterAlert = alertMatch ? inner.slice(1) : null;
+      if (alertMatch && bodyAfterAlert?.some((l) => l.trim())) {
+        const alert = (alertMatch[1] ?? "note").toLowerCase() as AlertKind;
+        out.push({
+          t: "q",
+          alert,
+          c:
+            qd < MAX_QUOTE_DEPTH
+              ? parseBlocks(bodyAfterAlert, ctx, qd + 1)
+              : [{ t: "p", c: [{ t: "text", s: bodyAfterAlert.join("\n") }] }],
+        });
+      } else {
+        out.push({
+          t: "q",
+          c:
+            qd < MAX_QUOTE_DEPTH
+              ? parseBlocks(inner, ctx, qd + 1)
+              : [{ t: "p", c: [{ t: "text", s: inner.join("\n") }] }],
+        });
+      }
       continue;
     }
-    const m = ITEM.exec(line);
-    const ordered = m ? /\d/.test(m[1] ?? "") : false;
-    const startsAt = m && ordered ? Number.parseInt(m[1] ?? "1", 10) : 1;
-    if (m && !(para.length && ordered && startsAt !== 1)) {
+    const m = LIST_LINE.exec(line);
+    const ind = m ? indentWidth(m[1] ?? "") : 0;
+    const ordered = m ? /\d/.test(m[2] ?? "") : false;
+    const startsAt = m && ordered ? Number.parseInt(m[2] ?? "1", 10) : 1;
+    const body = m?.[3] ?? "";
+    const hasContent = body.trim().length > 0 || TASK_PREFIX.test(body);
+    if (
+      m &&
+      ind <= 3 &&
+      hasContent &&
+      !(para.length && ordered && startsAt !== 1)
+    ) {
       flushPara();
-      const items: string[] = [];
-      while (i < lines.length) {
-        const cur = lines[i] as string;
-        const im = ITEM.exec(cur);
-        if (im && /\d/.test(im[1] ?? "") === ordered) items.push(im[2] ?? "");
-        else if (!im && /^ {2,}\S/.test(cur) && items.length)
-          items[items.length - 1] += `\n${cur.trim()}`;
-        else break;
-        i++;
-      }
-      out.push({
-        t: "list",
+      const [listBlock, nextIdx] = parseList(
+        lines,
+        i,
+        ind,
         ordered,
-        start: startsAt,
-        items: items.map((x) => parseInline(x, ctx, 0)),
-      });
-      continue;
+        startsAt,
+        ctx,
+        1,
+      );
+      if (listBlock.items.length > 0) {
+        out.push(listBlock);
+        i = nextIdx;
+        continue;
+      }
     }
     para.push(line);
     i++;
@@ -368,7 +728,7 @@ function parseBlocks(lines: string[], ctx: Ctx, qd: number): Block[] {
 }
 
 export function parseMarkdown(body: string): Block[] {
-  const ctx: Ctx = { steps: STEPS };
+  const ctx: Ctx = { steps: STEPS, tableCells: MAX_TABLE_CELLS };
   const head = body.slice(0, MAX_INPUT);
   const blocks = parseBlocks(head.replace(/\r\n?/g, "\n").split("\n"), ctx, 0);
   if (body.length > MAX_INPUT)
@@ -378,7 +738,7 @@ export function parseMarkdown(body: string): Block[] {
 
 /** Inline markup only (no lists, quotes or fences), for text inside a button. */
 export function parseInlineOnly(body: string): Inline[] {
-  const ctx: Ctx = { steps: STEPS };
+  const ctx: Ctx = { steps: STEPS, tableCells: MAX_TABLE_CELLS };
   const out = parseInline(body.slice(0, MAX_INPUT), ctx, 0);
   if (body.length > MAX_INPUT)
     out.push({ t: "text", s: body.slice(MAX_INPUT) });

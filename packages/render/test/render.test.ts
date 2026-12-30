@@ -82,17 +82,105 @@ describe("renderMarkdown", () => {
     expect(out).toContain("A--&gt;B");
   });
 
-  it("renders GFM tables and task lists", () => {
+  it("renders GFM tables inside scroll wrapper and task lists", () => {
     const el = dom(
       renderMarkdown(
-        "| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo",
+        "| a | b |\n|:---|---:|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo",
       ),
     );
-    expect(el.querySelector("table td")?.textContent).toBe("1");
+    expect(el.querySelector(".oa-table-wrap > table td")?.textContent).toBe(
+      "1",
+    );
     const boxes = el.querySelectorAll('input[type="checkbox"]');
     expect(boxes).toHaveLength(2);
     expect((boxes[0] as HTMLInputElement).hasAttribute("checked")).toBe(true);
     expect((boxes[0] as HTMLInputElement).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("renders all five GitHub alert callouts safely without raw HTML injection (#6118)", () => {
+    const src = [
+      "> [!NOTE]",
+      "> Useful **context** and <script>alert(1)</script>.",
+      "",
+      "> [!TIP]",
+      ">",
+      "> Helpful advice after a blank line.",
+      "",
+      "> [!important]",
+      "> Key requirement.",
+      "",
+      "> [!WARNING]",
+      "> Potential pitfall.",
+      "",
+      "> [!CAUTION]",
+      "> Destructive action.",
+      "",
+      "> [!NOTE]",
+    ].join("\n");
+    const el = dom(renderMarkdown(src));
+    const alerts = [...el.querySelectorAll("blockquote.oa-alert")];
+    expect(alerts.map((a) => a.getAttribute("data-oa-alert"))).toEqual([
+      "note",
+      "tip",
+      "important",
+      "warning",
+      "caution",
+    ]);
+    expect(
+      alerts.map((a) => a.querySelector(".oa-alert-title span")?.textContent),
+    ).toEqual(["Note", "Tip", "Important", "Warning", "Caution"]);
+    // Title must stay non-editable for inline-edit.
+    for (const a of alerts) {
+      expect(
+        a.querySelector(".oa-alert-title")?.getAttribute("data-oa-editable"),
+      ).toBe("false");
+    }
+    // Raw HTML inside alert body stays escaped.
+    expect(el.querySelector("script")).toBeNull();
+    expect(alerts[0]?.textContent).toContain("<script>alert(1)</script>");
+    // Trailing bare `> [!NOTE]` without a body stays a plain blockquote.
+    const plainQuotes = [...el.querySelectorAll("blockquote:not(.oa-alert)")];
+    expect(plainQuotes).toHaveLength(1);
+    expect(plainQuotes[0]?.textContent).toContain("[!NOTE]");
+  });
+
+  it("matches GFM table short-row continuation, list interruption, and escaped formatting (#6118 R2)", () => {
+    const shortRow = dom(
+      renderMarkdown("Name | Status\n--- | ---\nAlice | done\nBob"),
+    );
+    expect(shortRow.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(
+      [
+        ...(shortRow.querySelectorAll("tbody tr")[1]?.querySelectorAll("td") ??
+          []),
+      ].map((td) => td.textContent),
+    ).toEqual(["Bob", ""]);
+
+    const listInterrupt = dom(
+      renderMarkdown(
+        "Name | Status\n--- | ---\nAlice | done\n- [ ] review | publish",
+      ),
+    );
+    expect(listInterrupt.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(
+      listInterrupt.querySelectorAll('input[type="checkbox"]'),
+    ).toHaveLength(1);
+    expect(listInterrupt.querySelector("li")?.textContent).toContain(
+      "review | publish",
+    );
+
+    const escaped = dom(
+      renderMarkdown(
+        "Name | Status\n--- | ---\nA | \\*literal\\* and \\~\\~plain\\~\\~ and `\\*code\\*` and \\\\*italic*",
+      ),
+    );
+    const cell = escaped.querySelectorAll("tbody td")[1];
+    expect(cell?.textContent).toBe(
+      "*literal* and ~~plain~~ and \\*code\\* and \\italic",
+    );
+    expect(cell?.querySelector("em")?.textContent).toBe("italic");
+    expect(cell?.querySelector("code")?.textContent).toBe("\\*code\\*");
+    expect(cell?.querySelector("s")).toBeNull();
   });
 
   it("highlights fences with shiki once languages are prepared", async () => {

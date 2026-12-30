@@ -12,10 +12,12 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseMarkdown as parseCommentMarkdown } from "../src/viewer/comments/mdparse";
 import { InlineEditBanner } from "../src/viewer/InlineEditBanner";
 import {
   buildHtmlPreviewDoc,
   buildMarkdownPreviewDoc,
+  MAX_PREVIEW_TABLE_CELLS,
 } from "../src/viewer/source/preview";
 import { useEditSource } from "../src/viewer/useEditSource";
 import { installHarness, mount, server } from "./harness";
@@ -106,6 +108,143 @@ describe("Edit Source preview builders (#4143 Slice 4)", () => {
     expect(doc).toContain("<p>Paragraph after LS</p>");
     expect(doc).toContain("<h2>Second</h2>");
     expect(doc).toContain("<p>Paragraph after PS</p>");
+  });
+
+  it("renders full GFM parity (tables, alignment, escaped pipes, strikethrough, task lists, nested lists, footnotes, autolinks, and GitHub alerts) safely (#6118)", () => {
+    const md = [
+      "# Parity Check",
+      "",
+      "See https://example.com/foo_bar_baz and <https://docs.example.com> plus snake_case_name and ~~deprecated~~[^1].",
+      "",
+      "| Metric | Center | Value | Escaped |",
+      "|:-------|:------:|------:|---------|",
+      "| **Latency** | `p95` | 42 | a \\| b |",
+      "",
+      "- [x] Ship tables",
+      "  - Nested bullet",
+      "- [ ] Ship alerts",
+      "",
+      "> [!NOTE]",
+      "> Safe note with <img src=x onerror=alert(1)>",
+      "",
+      "> [!TIP]",
+      "> Pro tip",
+      "",
+      "> [!IMPORTANT]",
+      "> Must know",
+      "",
+      "> [!WARNING]",
+      "> Heads up",
+      "",
+      "> [!CAUTION]",
+      "> Danger zone",
+      "",
+      "[^1]: Footnote body with [safe](https://example.com/fn) and [bad](javascript:alert(1)).",
+    ].join("\n");
+
+    const doc = buildMarkdownPreviewDoc(md, "light");
+    // Table wrapped for 390px horizontal scroll with alignment and escaped pipe
+    expect(doc).toContain('<div class="oa-table-wrap"><table>');
+    expect(doc).toContain('<th align="left">Metric</th>');
+    expect(doc).toContain('<th align="center">Center</th>');
+    expect(doc).toContain('<th align="right">Value</th>');
+    expect(doc).toContain("<td>a | b</td>");
+    // Strikethrough + underscore word safety
+    expect(doc).toContain("<del>deprecated</del>");
+    expect(doc).toContain("snake_case_name");
+    expect(doc).not.toContain("<em>case</em>");
+    // Autolinks (bare + angle bracket) with underscores preserved
+    expect(doc).toContain('href="https://example.com/foo_bar_baz"');
+    expect(doc).toContain('href="https://docs.example.com"');
+    // Task lists & nested list
+    expect(doc).toContain(
+      '<input class="task-list-item-checkbox" type="checkbox" checked disabled />',
+    );
+    expect(doc).toContain(
+      '<input class="task-list-item-checkbox" type="checkbox" disabled />',
+    );
+    expect(doc).toContain("<ul><li>Nested bullet</li></ul>");
+    // Footnotes
+    expect(doc).toContain(
+      '<sup class="footnote-ref"><a href="#fn1" id="fnref1">[1]</a></sup>',
+    );
+    expect(doc).toContain('<section class="footnotes">');
+    expect(doc).toContain('href="https://example.com/fn"');
+    expect(doc).not.toContain("javascript:alert");
+    // All 5 GitHub alerts + XSS escaping inside alert
+    for (const kind of ["note", "tip", "important", "warning", "caution"]) {
+      expect(doc).toContain(`data-oa-alert="${kind}"`);
+    }
+    expect(doc).not.toContain("<img src=x");
+    expect(doc).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+
+  it("matches @oa/render and comment parser on table short-row continuation, list interruption, escaped formatting, and bounded table cell padding (#6118 R2)", () => {
+    const parseHtml = (html: string) => {
+      const el = document.createElement("div");
+      el.innerHTML = html;
+      return el;
+    };
+
+    // 1. Short row continuation ("Bob" without pipe continues table row 2 with empty Status)
+    const shortRowMd = "Name | Status\n--- | ---\nAlice | done\nBob";
+    const prevShort = parseHtml(buildMarkdownPreviewDoc(shortRowMd, "light"));
+    const commentShort = parseCommentMarkdown(shortRowMd);
+    expect(prevShort.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(
+      [
+        ...(prevShort.querySelectorAll("tbody tr")[1]?.querySelectorAll("td") ??
+          []),
+      ].map((td) => td.textContent),
+    ).toEqual(["Bob", ""]);
+    expect(prevShort.querySelector("article > p")).toBeNull();
+    expect(commentShort).toHaveLength(1);
+    expect(commentShort[0]?.t).toBe("table");
+    if (commentShort[0]?.t === "table") {
+      expect(commentShort[0].rows).toHaveLength(2);
+    }
+
+    // 2. List interruption ("- [ ] review | publish" ends table and renders a task list)
+    const listInterruptMd =
+      "Name | Status\n--- | ---\nAlice | done\n- [ ] review | publish";
+    const prevList = parseHtml(
+      buildMarkdownPreviewDoc(listInterruptMd, "light"),
+    );
+    const commentList = parseCommentMarkdown(listInterruptMd);
+    expect(prevList.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(prevList.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+    expect(prevList.querySelector("li.task-list-item")?.textContent).toContain(
+      "review | publish",
+    );
+    expect(commentList.map((b) => b.t)).toEqual(["table", "list"]);
+
+    // 3. Escaped punctuation in table cells and prose
+    const escapedMd = [
+      "Name | Status",
+      "--- | ---",
+      "A | \\*literal\\* and \\~\\~plain\\~\\~ and `\\*code\\*` and \\\\*italic*",
+    ].join("\n");
+    const prevEsc = parseHtml(buildMarkdownPreviewDoc(escapedMd, "light"));
+    const prevCell = prevEsc.querySelectorAll("tbody td")[1];
+    expect(prevCell?.textContent).toBe(
+      "*literal* and ~~plain~~ and \\*code\\* and \\italic",
+    );
+    expect(prevCell?.querySelector("em")?.textContent).toBe("italic");
+    expect(prevCell?.querySelector("code")?.textContent).toBe("\\*code\\*");
+    expect(prevCell?.querySelector("del")).toBeNull();
+
+    // 4. Bounded total generated table cells including padding (quadratic DoS guard)
+    const cols = 200;
+    const header = Array.from({ length: cols }, (_, i) => `c${i}`).join("|");
+    const sep = Array.from({ length: cols }, () => "-").join("|");
+    const rows = Array.from({ length: 100 }, (_, i) => `tailrow${i}`);
+    const bigMd = [header, sep, ...rows].join("\n");
+    const bigPrev = parseHtml(buildMarkdownPreviewDoc(bigMd, "light"));
+    expect(bigPrev.querySelectorAll("th, td").length).toBeLessThanOrEqual(
+      MAX_PREVIEW_TABLE_CELLS,
+    );
+    // Remaining source lines past the cell cap are preserved cleanly.
+    expect(bigPrev.textContent).toContain("tailrow99");
   });
 });
 

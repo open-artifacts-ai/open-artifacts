@@ -64,6 +64,137 @@ function countFrontmatterLines(src: string): number {
   return 0;
 }
 
+const ALERT_HEADER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i;
+
+type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
+
+const ALERT_META: Record<AlertKind, { label: string; icon: string }> = {
+  note: {
+    label: "Note",
+    icon: '<svg class="oa-alert-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 7.5v3.5"/><circle cx="8" cy="5.25" r="0.5" fill="currentColor" stroke="none"/></svg>',
+  },
+  tip: {
+    label: "Tip",
+    icon: '<svg class="oa-alert-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 12.25h4"/><path d="M6.5 14h3"/><path d="M5.75 10.5c-.4-.9-1.75-1.75-1.75-3.75a4 4 0 1 1 8 0c0 2-1.35 2.85-1.75 3.75z"/></svg>',
+  },
+  important: {
+    label: "Important",
+    icon: '<svg class="oa-alert-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H6.5l-3 2.25V12h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M8 5.75v2.75"/><circle cx="8" cy="10.25" r="0.5" fill="currentColor" stroke="none"/></svg>',
+  },
+  warning: {
+    label: "Warning",
+    icon: '<svg class="oa-alert-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.14 2.75a1 1 0 0 1 1.72 0l5.4 9.25A1 1 0 0 1 13.4 13.5H2.6a1 1 0 0 1-.86-1.5z"/><path d="M8 6v3.25"/><circle cx="8" cy="11.25" r="0.5" fill="currentColor" stroke="none"/></svg>',
+  },
+  caution: {
+    label: "Caution",
+    icon: '<svg class="oa-alert-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5.2 2 10.8 2 14 5.2 14 10.8 10.8 14 5.2 14 2 10.8 2 5.2"/><path d="M8 5.25v3.5"/><circle cx="8" cy="10.75" r="0.5" fill="currentColor" stroke="none"/></svg>',
+  },
+};
+
+md.core.ruler.push("oa_github_alerts", (state) => {
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length; i++) {
+    const open = tokens[i];
+    if (open?.type !== "blockquote_open") continue;
+
+    // Locate the matching blockquote_close for this blockquote.
+    let depth = 0;
+    let closeIdx = -1;
+    for (let j = i; j < tokens.length; j++) {
+      const t = tokens[j];
+      if (t?.type === "blockquote_open") depth++;
+      else if (t?.type === "blockquote_close") {
+        depth--;
+        if (depth === 0) {
+          closeIdx = j;
+          break;
+        }
+      }
+    }
+    if (closeIdx < 0) continue;
+
+    const pOpen = tokens[i + 1];
+    const inline = tokens[i + 2];
+    const pClose = tokens[i + 3];
+    if (
+      pOpen?.type !== "paragraph_open" ||
+      inline?.type !== "inline" ||
+      pClose?.type !== "paragraph_close" ||
+      !inline.children ||
+      inline.children.length === 0
+    ) {
+      continue;
+    }
+
+    // Collect leading text tokens up to the first softbreak/hardbreak or non-text token.
+    let firstLine = "";
+    let breakIdx = 0;
+    while (breakIdx < inline.children.length) {
+      const child = inline.children[breakIdx];
+      if (child?.type === "text") {
+        firstLine += child.content;
+        breakIdx++;
+      } else {
+        break;
+      }
+    }
+    const match = ALERT_HEADER.exec(firstLine.trim());
+    if (!match) continue;
+
+    const kind = (match[1] ?? "note").toLowerCase() as AlertKind;
+    const nextChild = inline.children[breakIdx];
+    const isLineBreak =
+      nextChild?.type === "softbreak" || nextChild?.type === "hardbreak";
+    const hasSiblingBlocks = i + 4 < closeIdx;
+
+    if (
+      isLineBreak &&
+      (breakIdx + 1 < inline.children.length || hasSiblingBlocks)
+    ) {
+      inline.children.splice(0, breakIdx + 1);
+      const nl = inline.content.indexOf("\n");
+      inline.content = nl >= 0 ? inline.content.slice(nl + 1) : "";
+      if (pOpen.map && pOpen.map[1] > pOpen.map[0] + 1) {
+        pOpen.map = [pOpen.map[0] + 1, pOpen.map[1]];
+      }
+      open.attrJoin("class", `oa-alert oa-alert-${kind}`);
+      open.attrSet("data-oa-alert", kind);
+      const titleToken = new state.Token("oa_alert_title", "p", 0);
+      titleToken.block = true;
+      titleToken.meta = { kind };
+      tokens.splice(i + 1, 0, titleToken);
+      i++;
+    } else if (breakIdx === inline.children.length && hasSiblingBlocks) {
+      open.attrJoin("class", `oa-alert oa-alert-${kind}`);
+      open.attrSet("data-oa-alert", kind);
+      const titleToken = new state.Token("oa_alert_title", "p", 0);
+      titleToken.block = true;
+      titleToken.meta = { kind };
+      tokens.splice(i + 1, 3, titleToken);
+      i++;
+    }
+  }
+});
+
+md.renderer.rules.oa_alert_title = (tokens, idx) => {
+  const kind = (tokens[idx]?.meta?.kind ?? "note") as AlertKind;
+  const meta = ALERT_META[kind] ?? ALERT_META.note;
+  return `<p class="oa-alert-title" data-oa-editable="false">${meta.icon}<span>${meta.label}</span></p>\n`;
+};
+
+const defaultTableOpen =
+  md.renderer.rules.table_open ??
+  ((tokens, idx, options, _env, self) =>
+    self.renderToken(tokens, idx, options));
+const defaultTableClose =
+  md.renderer.rules.table_close ??
+  ((tokens, idx, options, _env, self) =>
+    self.renderToken(tokens, idx, options));
+md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
+  `<div class="oa-table-wrap">${defaultTableOpen(tokens, idx, options, env, self)}`;
+md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
+  `${defaultTableClose(tokens, idx, options, env, self)}</div>\n`;
+
 md.core.ruler.push("oa_inline_edit_locators", (state) => {
   const fmEnd = (state.env as Env | undefined)?.frontmatterEndLine ?? 0;
   let blockquoteDepth = 0;
