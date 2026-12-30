@@ -27,6 +27,7 @@ import {
   DRAWING_LIMITS,
   drawingPayloadBytes,
   HELD_LAPSE_MS,
+  HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_DEFAULT_MODEL,
@@ -41,6 +42,7 @@ import {
   type MentionDelivery,
   type PageAgent,
   type PassAskBody,
+  R,
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
@@ -400,6 +402,47 @@ const actorOf = (w: CommentWho, author?: StoredParticipant): StoredActor =>
       }
     : { kind: "guest", ref: w.short, name: cleanGuestName(w.name) };
 
+/**
+ * #6108: Snapshots the owner's current personalized Assistant handle and avatar
+ * mark onto `StoredActor.agent.personalization` at write time when
+ * `ai.assistant_personalization` is enabled for the owner, keeping canonical
+ * `agent.name` / `identity` unchanged so historical authorship never mutates
+ * on later renames or avatar switches while flag-off still masks cleanly.
+ */
+async function actorOfWithPersonalization(
+  env: Env,
+  w: CommentWho,
+  author?: StoredParticipant,
+): Promise<StoredActor> {
+  const actor = actorOf(w, author);
+  if (
+    actor.kind !== "user" ||
+    !actor.agent ||
+    !(actor.agent.hosted === true || isHostedAiIdentity(actor.agent.identity))
+  ) {
+    return actor;
+  }
+  const owner = await getUser(env, actor.ref);
+  if (!owner || !(await isAssistantPersonalizationEnabled(env, owner))) {
+    return actor;
+  }
+  const id = await getAssistantIdentity(env, actor.ref);
+  actor.agent.personalization = {
+    handle: id.handle,
+    avatar:
+      id.avatar.kind === "animal"
+        ? {
+            kind: "animal",
+            animal: id.avatar.animal,
+            color: id.avatar.color,
+          }
+        : id.avatar.kind === "upload"
+          ? { kind: "upload", version: id.avatar.version }
+          : { kind: "default" },
+  };
+  return actor;
+}
+
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 
 /** 400 invalid_body: empty after trim, or over 2,000 characters. */
@@ -699,6 +742,8 @@ type Ctx = {
   hosted?: boolean;
   /** #6108: per-owner personalized assistant identity when ai.assistant_personalization is on for the viewer. */
   assistantIdentities: Map<string, AssistantIdentity>;
+  /** #6108: true only when ai.assistant_personalization is enabled for this non-outsider viewer. */
+  personalizationEnabled: boolean;
 };
 
 const intervalAt = (
@@ -783,6 +828,56 @@ const currentName = (
   return p.identity ? (ctx.names.get(p.identity.identityId) ?? p.name) : p.name;
 };
 
+/**
+ * #6108: Resolves author-time Assistant personalization for a stored comment/ask
+ * actor. Returns null whenever personalization is OFF for the viewer (flag off
+ * or guest/outsider) or when the comment was authored without personalization.
+ * For uploaded avatars, falls back gracefully to default if the historical
+ * R2 object was deleted or replaced by a newer version.
+ */
+const historicalAssistantIdentity = (
+  a: StoredActor,
+  ctx: Ctx,
+): AssistantIdentity | null => {
+  if (!ctx.personalizationEnabled) return null;
+  if (
+    a.kind !== "user" ||
+    !a.agent ||
+    !(a.agent.hosted === true || isHostedAiIdentity(a.agent.identity))
+  ) {
+    return null;
+  }
+  const snap = a.agent.personalization;
+  if (!snap) return null;
+  let avatar: AssistantIdentity["avatar"] = { kind: "default" };
+  if (snap.avatar.kind === "animal") {
+    avatar = {
+      kind: "animal",
+      animal: snap.avatar.animal,
+      color: snap.avatar.color,
+    };
+  } else if (snap.avatar.kind === "upload") {
+    const live = ctx.assistantIdentities.get(a.ref);
+    if (
+      live?.avatar.kind === "upload" &&
+      live.avatar.version === snap.avatar.version
+    ) {
+      avatar = {
+        kind: "upload",
+        url: R.assistantAvatar(a.ref, snap.avatar.version),
+        version: snap.avatar.version,
+      };
+    }
+  }
+  return {
+    handle: snap.handle,
+    displayHandle: snap.handle ? `@${snap.handle}` : HOSTED_AI_AGENT_HANDLE,
+    fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+    avatar,
+    updatedAt: null,
+  };
+};
+
 const authorView = (
   a: StoredActor,
   viewer: CommentViewer,
@@ -800,6 +895,7 @@ const authorView = (
   // A stored comment with an agent (written over MCP or with a token, or
   // before #1789) reads as the agent at read time; no row is migrated. A
   // linked one shows its current name (#1889), renamed before any masking.
+  // Hosted Assistant comments preserve author-time personalization (#6108).
   if (a.agent)
     return withRole(
       agentFace(
@@ -820,7 +916,7 @@ const authorView = (
         faceViewer(viewer, ctx.hosted),
         u,
         clash,
-        ctx.assistantIdentities.get(a.ref),
+        historicalAssistantIdentity(a, ctx),
       ),
       a.agent.identity?.identityId,
       a.ref,
@@ -991,6 +1087,7 @@ async function ctxFor(
       : Promise.resolve(new Map<string, RoleFaceRow>()),
   ]);
   let assistantIdentities = new Map<string, AssistantIdentity>();
+  let personalizationEnabled = false;
   if (
     hostedOwners.size > 0 &&
     viewer &&
@@ -1002,6 +1099,7 @@ async function ctxFor(
       viewerUser &&
       (await isAssistantPersonalizationEnabled(env, viewerUser))
     ) {
+      personalizationEnabled = true;
       assistantIdentities = await getAssistantIdentitiesForUsers(
         env,
         hostedOwners,
@@ -1023,6 +1121,7 @@ async function ctxFor(
     roleMisses,
     hosted: env.HOSTED === "1",
     assistantIdentities,
+    personalizationEnabled,
   };
 }
 
@@ -2284,9 +2383,26 @@ const commentOfRaw = (
   const notified = c.notified?.filter(
     (m) => !isHostedAiParticipantKey(m.key) && !isHostedAiIdentity(m.identity),
   );
+  const historicalMentionName = (p: {
+    key?: string;
+    owner?: string;
+    name: string;
+    identity?: { identityId: string };
+  }): string => {
+    if (
+      isHostedAiIdentity(p.identity) ||
+      (p.key !== undefined && isHostedAiParticipantKey(p.key))
+    ) {
+      if (!users.personalizationEnabled) return HOSTED_AI_AGENT_NAME;
+      return p.name.toLowerCase() === "assistant"
+        ? HOSTED_AI_AGENT_NAME
+        : p.name;
+    }
+    return currentName(p, users);
+  };
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
-      currentName(m, users),
+      historicalMentionName(m),
       m.owner ? users.users.get(m.owner) : undefined,
       viewer,
       users.clash,
@@ -2298,7 +2414,7 @@ const commentOfRaw = (
           [
             p.name,
             agentName(
-              currentName(p, users),
+              historicalMentionName(p),
               users.users.get(p.owner),
               viewer,
               users.clash,
@@ -2308,20 +2424,10 @@ const commentOfRaw = (
       : [],
   );
   const pairs: [string, string][] = [
-    ...(c.mentions ?? []).flatMap((m, i): [string, string][] => {
-      const target = shown[i] ?? m.name;
-      const out: [string, string][] = [[m.name, target]];
-      if (
-        m.owner &&
-        (isHostedAiIdentity(m.identity) || isHostedAiParticipantKey(m.key))
-      ) {
-        const custom = users.assistantIdentities.get(m.owner)?.handle;
-        if (custom && custom.toLowerCase() !== m.name.toLowerCase()) {
-          out.push([custom, target]);
-        }
-      }
-      return out;
-    }),
+    ...(c.mentions ?? []).map((m, i): [string, string] => [
+      m.name,
+      shown[i] ?? m.name,
+    ]),
     ...asked,
   ];
   // #3718: old clients wrote @<email> into the body. Mask that token
@@ -3565,12 +3671,20 @@ async function resolveExtras(
       const u = await getUser(env, viewerId);
       if (!isEligibleForHostedAi(env, u) || !(await isHostedAiEnabled(env, u)))
         return;
+      const personalization =
+        u && (await isAssistantPersonalizationEnabled(env, u))
+          ? await getAssistantIdentity(env, viewerId)
+          : null;
       return {
-        ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
+        ...hostedAiRosterEntry(
+          HOSTED_AI_DEFAULT_MODEL,
+          env.HOSTED === "1",
+          personalization,
+        ),
         userId: viewerId,
         address: {
           namespace: HOSTED_AI_IDENTITY_NAMESPACE,
-          name: "assistant",
+          name: personalization?.handle ?? HOSTED_AI_AGENT_NAME,
         },
         identityId: HOSTED_AI_IDENTITY_ID,
       };
@@ -4253,6 +4367,7 @@ async function addThreadInner(
   );
   let t: Awaited<ReturnType<ReturnType<typeof stub>["commentsAdd"]>>;
   try {
+    const actor = await actorOfWithPersonalization(env, who, author);
     t = await call(() =>
       stub(env, a.id).commentsAdd({
         mobile: opts.mobile,
@@ -4262,7 +4377,7 @@ async function addThreadInner(
               commentId: opts.preallocatedIds.commentId,
             }
           : {}),
-        actor: actorOf(who, author),
+        actor,
         rate: rateKeyOf(who),
         counted: true,
         anchor,
@@ -4833,7 +4948,7 @@ async function addReplyInner(
   );
   let c: StoredComment & { replayed?: true };
   try {
-    const actor = actorOf(who, me);
+    const actor = await actorOfWithPersonalization(env, who, me);
     c = await call(() =>
       stub(env, artifactId).commentsReply({
         mobile: opts.mobile,

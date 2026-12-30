@@ -104,6 +104,15 @@ create index if not exists comment_answer_locks_thread on comment_answer_locks (
  * the connection's label and the grant or token behind it (`via`, as
  * versions.agent_via), so the label's privacy follows agent-display.ts.
  */
+/** #6108: author-time snapshot of a member's personalized Assistant handle and avatar mark. */
+export type StoredAssistantPersonalization = {
+  handle: string | null;
+  avatar:
+    | { kind: "default" }
+    | { kind: "animal"; animal: string; color: number }
+    | { kind: "upload"; version: number };
+};
+
 export type StoredActor = {
   kind: "user" | "guest";
   ref: string;
@@ -115,6 +124,8 @@ export type StoredActor = {
     hosted?: true;
     /** #5211: server-verified Workers AI model identifier. */
     model?: string;
+    /** #6108: author-time Assistant handle & avatar snapshot (immutable across later renames). */
+    personalization?: StoredAssistantPersonalization;
     /** The bus session the connection proved (#1822), set by the server at write time. */
     identity?: {
       identityId: string;

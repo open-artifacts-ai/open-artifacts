@@ -1376,4 +1376,671 @@ describe("Assistant personalization backend (#6108 Slice 1)", () => {
       (await mutedSet(eOff, leo.userId)).agents.has(HOSTED_AI_IDENTITY_ID),
     ).toBe(true);
   });
+
+  it("R2-1: rejects uppercased teammate display names and prevents cross-table handle collisions under concurrent races", async () => {
+    const leo = await makeMember("r2-race-leo", "owner", "Leo");
+    const upperDisplay = `VALKYRIE_${newId().slice(0, 4).toUpperCase()}`;
+    await makeMember("r2-race-upper", "member", upperDisplay);
+    // Also test a teammate with only an uppercased SSO `name` (display_name IS NULL, handle IS NULL).
+    const ssoOnly = await makeMember("r2-race-sso", "member");
+    const upperSsoName = `APOLLO_${newId().slice(0, 4).toUpperCase()}`;
+    await stmt(
+      env.DB,
+      "update users set name = ?1, display_name = null, handle = null where id = ?2",
+    )
+      .bind(upperSsoName, ssoOnly.userId)
+      .run();
+
+    const maya = await makeMember("r2-race-maya", "member", "Maya");
+    const eOn = makeEnv(FLAGS_ON, fakeAi().AI);
+
+    // 1. Uppercased teammate display_name (with handle = null) blocks both GET /handle and PATCH.
+    const upperCheck = await api(
+      app as never,
+      `${R.assistantIdentityHandle}?handle=${encodeURIComponent(upperDisplay.toLowerCase())}`,
+      leo.cookie,
+      {},
+      eOn,
+    );
+    expect(upperCheck.status).toBe(200);
+    expect((await upperCheck.json()) as AssistantHandleCheck).toMatchObject({
+      available: false,
+      reason: "taken_member",
+    });
+    expect(
+      (
+        await api(
+          app as never,
+          R.assistantIdentity,
+          leo.cookie,
+          { method: "PATCH", body: { handle: upperDisplay.toLowerCase() } },
+          eOn,
+        )
+      ).status,
+    ).toBe(409);
+
+    // SSO-only uppercased name also blocks both GET /handle and PATCH.
+    expect(
+      (await (
+        await api(
+          app as never,
+          `${R.assistantIdentityHandle}?handle=${encodeURIComponent(upperSsoName.toLowerCase())}`,
+          leo.cookie,
+          {},
+          eOn,
+        )
+      ).json()) as AssistantHandleCheck,
+    ).toMatchObject({
+      available: false,
+      reason: "taken_member",
+    });
+    expect(
+      (
+        await api(
+          app as never,
+          R.assistantIdentity,
+          leo.cookie,
+          { method: "PATCH", body: { handle: upperSsoName.toLowerCase() } },
+          eOn,
+        )
+      ).status,
+    ).toBe(409);
+
+    // 2. Interleaved concurrent race: Maya claims `raceHandle` in `users` WHILE Leo's PATCH
+    //    is paused inside the bus snapshot callback -> Leo's PATCH MUST return 409 with zero partial write!
+    await stmt(
+      eOn.DB,
+      `insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at)
+       values (?1, ?2, 'mac', ?3, ?4, ?4)`,
+    )
+      .bind(newId(), leo.userId, `hash-${newId()}`, Date.now())
+      .run();
+
+    const raceHandle = `Race_${newId().slice(0, 4)}`;
+    let didInterleave = false;
+    const raceEnv: Env = {
+      ...eOn,
+      BUS_HUB: {
+        idFromName: () => "hub-race",
+        get: () => ({
+          async snapshot() {
+            if (!didInterleave) {
+              didInterleave = true;
+              await setDisplayName(
+                eOn,
+                maya.userId,
+                { handle: raceHandle.toLowerCase() },
+                { checkAssistantHandles: true },
+              );
+            }
+            return { connected: ["m1"], agents: [], roles: [] };
+          },
+        }),
+      } as unknown as Env["BUS_HUB"],
+    };
+
+    // Combined handle + avatar PATCH losing the race must NOT write either handle or avatar.
+    const leoRaceRes = await api(
+      app as never,
+      R.assistantIdentity,
+      leo.cookie,
+      {
+        method: "PATCH",
+        body: {
+          handle: raceHandle,
+          avatar: { kind: "animal", animal: "fox", color: 3 },
+        },
+      },
+      raceEnv,
+    );
+    expect(didInterleave).toBe(true);
+    expect(leoRaceRes.status).toBe(409);
+
+    // Verify ZERO partial write on Leo's assistant_prefs and Maya cleanly owns the handle.
+    const leoRow = await stmt(
+      eOn.DB,
+      "select handle, handle_lower, avatar_kind, avatar_animal from assistant_prefs where user_id = ?1",
+    )
+      .bind(leo.userId)
+      .first<{
+        handle: string | null;
+        handle_lower: string | null;
+        avatar_kind: string | null;
+        avatar_animal: string | null;
+      }>();
+    expect(leoRow?.handle_lower ?? null).toBeNull();
+    expect(leoRow?.avatar_animal ?? null).toBeNull();
+    const mayaRow = await stmt(eOn.DB, "select handle from users where id = ?1")
+      .bind(maya.userId)
+      .first<{ handle: string | null }>();
+    expect(mayaRow?.handle).toBe(raceHandle.toLowerCase());
+
+    // 3. Reverse direction: Leo claims `raceHandle2` first -> Maya's setDisplayName MUST fail with 409.
+    const raceHandle2 = `RaceTwo_${newId().slice(0, 4)}`;
+    const leoWin = await api(
+      app as never,
+      R.assistantIdentity,
+      leo.cookie,
+      { method: "PATCH", body: { handle: raceHandle2 } },
+      raceEnv,
+    );
+    expect(leoWin.status).toBe(200);
+    await expect(
+      setDisplayName(
+        eOn,
+        maya.userId,
+        { handle: raceHandle2.toLowerCase() },
+        { checkAssistantHandles: true },
+      ),
+    ).rejects.toThrow(/is taken/);
+  });
+
+  it("R2-2: fails closed on throwing bus role lookup and checks owners beyond 50 without per-keystroke fanout", async () => {
+    const leo = await makeMember("r2-bus-leo", "owner", "Leo");
+    const eOn = makeEnv(FLAGS_ON, fakeAi().AI);
+
+    // Seed a connected machine for Leo and make the hub throw.
+    await stmt(
+      eOn.DB,
+      `insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at)
+       values (?1, ?2, 'mac', ?3, ?4, ?4)`,
+    )
+      .bind(newId(), leo.userId, `hash-${newId()}`, Date.now())
+      .run();
+
+    const throwingEnv: Env = {
+      ...eOn,
+      BUS_HUB: {
+        idFromName: () => "hub-throw",
+        get: () => ({
+          async snapshot() {
+            throw new Error("DO unavailable");
+          },
+        }),
+      } as unknown as Env["BUS_HUB"],
+    };
+
+    const candidate = `Orion_${newId().slice(0, 4)}`;
+    const getFail = await api(
+      app as never,
+      `${R.assistantIdentityHandle}?handle=${candidate}`,
+      leo.cookie,
+      {},
+      throwingEnv,
+    );
+    expect(getFail.status).toBe(503);
+
+    const patchFail = await api(
+      app as never,
+      R.assistantIdentity,
+      leo.cookie,
+      { method: "PATCH", body: { handle: candidate } },
+      throwingEnv,
+    );
+    expect(patchFail.status).toBe(503);
+
+    // Seed 55 distinct workspace members with connected bus machines (beyond the old 50-owner cap);
+    // owner #55 holds active role `Scout_<tag>`.
+    const now = Date.now();
+    const scoutRole = `Scout_${newId().slice(0, 4)}`;
+    const ownerIds: string[] = [];
+    for (let i = 0; i < 55; i++) {
+      const uid = newId();
+      ownerIds.push(uid);
+      await stmt(
+        eOn.DB,
+        `insert into users (id, email, name, role, created_at)
+         values (?1, ?2, ?3, 'member', ?4)`,
+      )
+        .bind(uid, `bus55-${i}-${uid.slice(0, 4)}@x.com`, `BusUser${i}`, now)
+        .run();
+      await stmt(
+        eOn.DB,
+        `insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at)
+         values (?1, ?2, 'mac', ?3, ?4, ?4)`,
+      )
+        .bind(newId(), uid, `tok-${uid}`, now)
+        .run();
+    }
+    const targetOwnerId = ownerIds[54] as string;
+    let hubSnapshotCalls = 0;
+    const manyHubsEnv: Env = {
+      ...eOn,
+      BUS_HUB: {
+        idFromName: (name: string) => name,
+        get: (hubId: unknown) => ({
+          async snapshot() {
+            hubSnapshotCalls++;
+            const idStr = String(hubId);
+            if (idStr.includes(targetOwnerId)) {
+              return {
+                connected: ["m55"],
+                agents: [],
+                roles: [
+                  {
+                    id: "role-55",
+                    name: scoutRole,
+                    namespace: "oa",
+                    autoName: false,
+                  },
+                ],
+              };
+            }
+            return { connected: ["m"], agents: [], roles: [] };
+          },
+        }),
+      } as unknown as Env["BUS_HUB"],
+    };
+
+    // Owner #55's role MUST block both availability check and PATCH!
+    const scoutCheck = await api(
+      app as never,
+      `${R.assistantIdentityHandle}?handle=${scoutRole.toLowerCase()}`,
+      leo.cookie,
+      {},
+      manyHubsEnv,
+    );
+    expect(scoutCheck.status).toBe(200);
+    expect((await scoutCheck.json()) as AssistantHandleCheck).toMatchObject({
+      available: false,
+      reason: "reserved_role",
+    });
+    expect(hubSnapshotCalls).toBeGreaterThanOrEqual(55);
+
+    // Subsequent keystroke GET /handle within TTL performs ZERO hub RPCs (served from D1 sync cache)!
+    const callsAfterWarm = hubSnapshotCalls;
+    const secondKeystroke = await api(
+      app as never,
+      `${R.assistantIdentityHandle}?handle=${candidate}`,
+      leo.cookie,
+      {},
+      manyHubsEnv,
+    );
+    expect(secondKeystroke.status).toBe(200);
+    expect(
+      (await secondKeystroke.json()) as AssistantHandleCheck,
+    ).toMatchObject({
+      available: true,
+      reason: "ok",
+    });
+    expect(hubSnapshotCalls).toBe(callsAfterWarm);
+
+    // PATCH claiming owner #55's role MUST return 409 conflict.
+    const scoutPatch = await api(
+      app as never,
+      R.assistantIdentity,
+      leo.cookie,
+      { method: "PATCH", body: { handle: scoutRole } },
+      manyHubsEnv,
+    );
+    expect(scoutPatch.status).toBe(409);
+
+    // Clean up synthetic bus_machines so later tests in the file don't pay extra hub calls.
+    for (const uid of ownerIds) {
+      await stmt(eOn.DB, "delete from bus_machines where user_id = ?1")
+        .bind(uid)
+        .run();
+    }
+    await stmt(eOn.DB, "delete from bus_machines where user_id = ?1")
+      .bind(leo.userId)
+      .run();
+  });
+
+  it("R2-3: concurrent handle-only PATCH and avatar updates never clobber each other in either order", async () => {
+    const leo = await makeMember("r2-lost-leo", "owner", "Leo");
+    const eOn = makeEnv(FLAGS_ON, fakeAi().AI);
+
+    await stmt(
+      eOn.DB,
+      `insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at)
+       values (?1, ?2, 'mac', ?3, ?4, ?4)`,
+    )
+      .bind(newId(), leo.userId, `hash-${newId()}`, Date.now())
+      .run();
+
+    // Order A: handle-only PATCH pauses inside bus snapshot while animal avatar (owl) commits.
+    const h1 = `Atlas_${newId().slice(0, 4)}`;
+    let ranOwl = false;
+    const envOrderA: Env = {
+      ...eOn,
+      BUS_HUB: {
+        idFromName: () => "hub-a",
+        get: () => ({
+          async snapshot() {
+            if (!ranOwl) {
+              ranOwl = true;
+              const owlRes = await api(
+                app as never,
+                R.assistantIdentity,
+                leo.cookie,
+                {
+                  method: "PATCH",
+                  body: { avatar: { kind: "animal", animal: "owl", color: 4 } },
+                },
+                eOn,
+              );
+              expect(owlRes.status).toBe(200);
+            }
+            return { connected: ["m1"], agents: [], roles: [] };
+          },
+        }),
+      } as unknown as Env["BUS_HUB"],
+    };
+
+    const resA = await api(
+      app as never,
+      R.assistantIdentity,
+      leo.cookie,
+      { method: "PATCH", body: { handle: h1 } },
+      envOrderA,
+    );
+    expect(ranOwl).toBe(true);
+    expect(resA.status).toBe(200);
+    expect((await resA.json()) as AssistantIdentity).toMatchObject({
+      handle: h1,
+      avatar: { kind: "animal", animal: "owl", color: 4 },
+    });
+
+    // Order B: handle-only PATCH pauses inside bus snapshot while custom PNG upload commits.
+    const h2 = `Echo_${newId().slice(0, 4)}`;
+    let ranUpload = false;
+    const envOrderB: Env = {
+      ...eOn,
+      BUS_HUB: {
+        idFromName: () => "hub-b",
+        get: () => ({
+          async snapshot() {
+            if (!ranUpload) {
+              ranUpload = true;
+              const upRes = await putRawAvatar(
+                eOn,
+                leo.cookie,
+                png(),
+                "image/png",
+              );
+              expect(upRes.status).toBe(200);
+            }
+            return { connected: ["m1"], agents: [], roles: [] };
+          },
+        }),
+      } as unknown as Env["BUS_HUB"],
+    };
+
+    const resB = await api(
+      app as never,
+      R.assistantIdentity,
+      leo.cookie,
+      { method: "PATCH", body: { handle: h2 } },
+      envOrderB,
+    );
+    expect(ranUpload).toBe(true);
+    expect(resB.status).toBe(200);
+    const idB = (await resB.json()) as AssistantIdentity;
+    expect(idB.handle).toBe(h2);
+    expect(idB.avatar.kind).toBe("upload");
+
+    // Order C: avatar-only PATCH (fox) preserves `h2` without touching handle.
+    const resC = await api(
+      app as never,
+      R.assistantIdentity,
+      leo.cookie,
+      {
+        method: "PATCH",
+        body: { avatar: { kind: "animal", animal: "fox", color: 6 } },
+      },
+      eOn,
+    );
+    expect(resC.status).toBe(200);
+    expect((await resC.json()) as AssistantIdentity).toMatchObject({
+      handle: h2,
+      avatar: { kind: "animal", animal: "fox", color: 6 },
+    });
+
+    await stmt(eOn.DB, "delete from bus_machines where user_id = ?1")
+      .bind(leo.userId)
+      .run();
+  });
+
+  it("R2-4: preserves author-time Assistant handle & avatar on posted comments across renames, avatar switches, deleted uploads, and flag-off", async () => {
+    const leoName = `LeoHist${newId().slice(0, 4)}`;
+    const leo = await makeMember("r2-hist-leo", "owner", leoName);
+    const maya = await makeMember(
+      "r2-hist-maya",
+      "member",
+      `MayaHist${newId().slice(0, 4)}`,
+    );
+    const eOn = makeEnv(FLAGS_ON, fakeAi().AI);
+    const eOff = makeEnv(FLAGS_OFF, fakeAi().AI);
+
+    const jarvis = `Jarvis_${newId().slice(0, 4)}`;
+    const nova = `Nova_${newId().slice(0, 4)}`;
+
+    // 1. Set Leo's assistant to Jarvis + owl (color 4).
+    expect(
+      (
+        await api(
+          app as never,
+          R.assistantIdentity,
+          leo.cookie,
+          {
+            method: "PATCH",
+            body: {
+              handle: jarvis,
+              avatar: { kind: "animal", animal: "owl", color: 4 },
+            },
+          },
+          eOn,
+        )
+      ).status,
+    ).toBe(200);
+
+    const page = await publish(
+      eOn,
+      leo.member,
+      {
+        title: "Historical Authorship Page",
+        format: "html",
+        content: "<p>Immutable history</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    await putShare(eOn, leo.member, page.id, {
+      email: maya.email,
+      role: "editor",
+    });
+
+    const leoJob = await mintHostedAiJobCaller(eOn, leo.userId);
+    if (!leoJob) throw new Error("expected job caller");
+
+    // Leo mentions @Jarvis, and Jarvis (owl) posts reply #1.
+    const thread = await addThread(
+      eOn,
+      { id: page.id, format: "html", currentVersion: 1 },
+      { kind: "user", id: leo.userId, typed: true },
+      {
+        userId: leo.userId,
+        short: null,
+        caller: leoJob.caller,
+        moderator: true,
+        owner: true,
+      },
+      {
+        anchor: { kind: "note" },
+        body: `@${jarvis} summarize v1`,
+        mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+      },
+    );
+    const reply1 = await addReply(
+      eOn,
+      page.id,
+      thread.id,
+      { kind: "user", id: leo.userId, agent: hostedAiAgentAttr() },
+      {
+        userId: leo.userId,
+        short: null,
+        agent: hostedAiAgentAttr(),
+        caller: leoJob.caller,
+        moderator: true,
+        owner: true,
+      },
+      "Reply from Jarvis.",
+    );
+
+    // 2. Rename Jarvis -> Nova AND switch owl -> fox (color 7).
+    expect(
+      (
+        await api(
+          app as never,
+          R.assistantIdentity,
+          leo.cookie,
+          {
+            method: "PATCH",
+            body: {
+              handle: nova,
+              avatar: { kind: "animal", animal: "fox", color: 7 },
+            },
+          },
+          eOn,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Post reply #2 as Nova (fox).
+    const reply2 = await addReply(
+      eOn,
+      page.id,
+      thread.id,
+      { kind: "user", id: leo.userId, agent: hostedAiAgentAttr() },
+      {
+        userId: leo.userId,
+        short: null,
+        agent: hostedAiAgentAttr(),
+        caller: leoJob.caller,
+        moderator: true,
+        owner: true,
+      },
+      "Reply from Nova.",
+    );
+
+    // 3. Reread as Maya (flag ON): reply #1 MUST STILL show Jarvis + owl; reply #2 shows Nova + fox!
+    const mayaThreadsOn = (await (
+      await api(app as never, R.comments(page.id), maya.cookie, {}, eOn)
+    ).json()) as { threads: CommentThread[] };
+    const tOn = mayaThreadsOn.threads.find((t) => t.id === thread.id);
+    const r1On = tOn?.comments.find((c) => c.id === reply1.id);
+    const r2On = tOn?.comments.find((c) => c.id === reply2.id);
+
+    expect(r1On?.author).toMatchObject({
+      kind: "agent",
+      id: leo.userId,
+      name: jarvis,
+      for: leoName,
+      hosted: true,
+      animal: { id: "owl", color: 4 },
+      avatar: { kind: "animal", animal: "owl", color: 4 },
+    });
+    expect(r2On?.author).toMatchObject({
+      kind: "agent",
+      id: leo.userId,
+      name: nova,
+      for: leoName,
+      hosted: true,
+      animal: { id: "fox", color: 7 },
+      avatar: { kind: "animal", animal: "fox", color: 7 },
+    });
+    // Original human comment mention stays `@Jarvis` (not rewritten to `@Nova`).
+    expect(tOn?.comments[0]?.body).toBe(`@${jarvis} summarize v1`);
+
+    // 4. Reread as Maya with flag OFF: BOTH historical replies mask cleanly to `Assistant` + default mark,
+    //    and `@Jarvis` in the body masks cleanly to `@Assistant`!
+    const mayaThreadsOff = (await (
+      await api(app as never, R.comments(page.id), maya.cookie, {}, eOff)
+    ).json()) as { threads: CommentThread[] };
+    const tOff = mayaThreadsOff.threads.find((t) => t.id === thread.id);
+    const r1Off = tOff?.comments.find((c) => c.id === reply1.id);
+    const r2Off = tOff?.comments.find((c) => c.id === reply2.id);
+    expect(r1Off?.author).toMatchObject({
+      kind: "agent",
+      id: leo.userId,
+      name: "Assistant",
+      for: leoName,
+      hosted: true,
+    });
+    expect(r1Off?.author.avatar).toBeUndefined();
+    expect(r2Off?.author).toMatchObject({
+      kind: "agent",
+      id: leo.userId,
+      name: "Assistant",
+      for: leoName,
+      hosted: true,
+    });
+    expect(r2Off?.author.avatar).toBeUndefined();
+    expect(tOff?.comments[0]?.body).toBe("@Assistant summarize v1");
+
+    // 5. Upload a custom PNG avatar (v=1) for Nova, post reply #3, then replace/delete the upload:
+    //    reply #3 gracefully falls back to default mark (no broken URL) and old `?v=1` returns 404!
+    const up1Res = await putRawAvatar(eOn, leo.cookie, png(), "image/png");
+    expect(up1Res.status).toBe(200);
+    const up1 = (await up1Res.json()) as AssistantIdentity;
+    if (up1.avatar.kind !== "upload") throw new Error("expected upload");
+    const v1Url = up1.avatar.url;
+    const v1Num = up1.avatar.version;
+
+    const reply3 = await addReply(
+      eOn,
+      page.id,
+      thread.id,
+      { kind: "user", id: leo.userId, agent: hostedAiAgentAttr() },
+      {
+        userId: leo.userId,
+        short: null,
+        agent: hostedAiAgentAttr(),
+        caller: leoJob.caller,
+        moderator: true,
+        owner: true,
+      },
+      "Reply with uploaded avatar.",
+    );
+
+    // While v1 upload is current, reply #3 serves v1 upload URL and GET returns 200.
+    const beforeDel = (await (
+      await api(app as never, R.comments(page.id), maya.cookie, {}, eOn)
+    ).json()) as { threads: CommentThread[] };
+    const r3Before = beforeDel.threads
+      .find((t) => t.id === thread.id)
+      ?.comments.find((c) => c.id === reply3.id);
+    expect(r3Before?.author).toMatchObject({
+      name: nova,
+      avatar: { kind: "upload", url: v1Url, version: v1Num },
+    });
+    expect((await api(app as never, v1Url, maya.cookie, {}, eOn)).status).toBe(
+      200,
+    );
+
+    // Replace upload with a new PNG (v2): old `?v=1` MUST return 404 (never serve v2!),
+    // and reply #3 gracefully falls back to default mark while preserving `name: nova`!
+    const up2Res = await putRawAvatar(eOn, leo.cookie, png(), "image/png");
+    expect(up2Res.status).toBe(200);
+    expect((await api(app as never, v1Url, maya.cookie, {}, eOn)).status).toBe(
+      404,
+    );
+
+    const afterReplace = (await (
+      await api(app as never, R.comments(page.id), maya.cookie, {}, eOn)
+    ).json()) as { threads: CommentThread[] };
+    const r3After = afterReplace.threads
+      .find((t) => t.id === thread.id)
+      ?.comments.find((c) => c.id === reply3.id);
+    expect(r3After?.author).toMatchObject({
+      kind: "agent",
+      id: leo.userId,
+      name: nova,
+      for: leoName,
+      hosted: true,
+    });
+    expect(r3After?.author.avatar).toBeUndefined();
+  });
 });

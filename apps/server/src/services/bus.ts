@@ -121,6 +121,10 @@ import {
   roleBinding,
   systemAsksOn,
 } from "./system-ask-bindings.js";
+import {
+  invalidateWorkspaceBusRoleSync,
+  syncWorkspaceBusRolesForUser,
+} from "./workspace-bus-roles.js";
 
 // The bus's D1 side and the dashboard's reads of a member's BusHub (#1291).
 // A BusHub exists only for a member with a machine that has connected at
@@ -2457,6 +2461,23 @@ export async function listBusRoles(
   }
 }
 
+async function syncUserBusRolesIndex(
+  env: Env,
+  userId: string,
+  hub: BusHubRpc,
+): Promise<void> {
+  try {
+    const roles = await within(hub.listRoles(), BUS_HUB_TIMEOUT_MS);
+    if (roles) {
+      await syncWorkspaceBusRolesForUser(env, userId, roles);
+      return;
+    }
+  } catch (err) {
+    logWarn("workspace_bus_roles_sync_failed", err);
+  }
+  await invalidateWorkspaceBusRoleSync(env, userId).catch(() => {});
+}
+
 /**
  * #1296: sets, re-points or (agentId null) vacates the member's role. The
  * route validated the body; the hub checks again. 409 conflict with details
@@ -2487,6 +2508,7 @@ export async function putBusRole(
   );
   if (r.ok) {
     if (r.moved !== null) await auditRoleMoves(env, userId, hub, r.moved);
+    await syncUserBusRolesIndex(env, userId, hub);
     return r.role;
   }
   if (r.reason === "invalid")
@@ -2523,6 +2545,7 @@ export async function handOverBusRole(
   );
   if (r.ok) {
     if (r.moved !== null) await auditRoleMoves(env, userId, hub, r.moved);
+    await syncUserBusRolesIndex(env, userId, hub);
     return r.role;
   }
   if (r.reason === "not_holder") return null;
@@ -2563,6 +2586,7 @@ export async function actOnAwayBusRole(
       "The holder or destination has changed. Choose again.",
     );
   if (result.moved) await auditRoleMoves(env, userId, hub, result.moved);
+  await syncUserBusRolesIndex(env, userId, hub);
 }
 
 /** #1296: removes the member's role `id`. Idempotent: unknown is fine. */
@@ -2576,6 +2600,7 @@ export async function deleteBusRole(
   const hub = busHub(env, userId);
   if (!hub) return;
   await roleCall(hub.deleteRole(id));
+  await syncUserBusRolesIndex(env, userId, hub);
 }
 
 // ------------------------------------------------------- cleared roles
@@ -2616,7 +2641,9 @@ export async function restoreClearedBusRole(
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
   const hub = busHub(env, userId);
   if (!hub) return null;
-  return roleCall(hub.restoreClearedRole(id));
+  const restored = await roleCall(hub.restoreClearedRole(id));
+  if (restored) await syncUserBusRolesIndex(env, userId, hub);
+  return restored;
 }
 
 /** #3933: dismisses one cleared role. Idempotent: unknown is fine. */
@@ -3376,6 +3403,7 @@ export async function decideBusRoleProposal(
       detail: detailOf(r.audit),
     }).run();
     if (r.moved !== null) await auditRoleMoves(env, userId, hub, r.moved);
+    await syncUserBusRolesIndex(env, userId, hub);
   } else if (r.proposal !== null)
     // A link already used or expired is a refusal too; an unknown one has
     // nothing to name (the page answers the same).

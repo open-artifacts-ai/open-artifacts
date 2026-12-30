@@ -1,5 +1,6 @@
 import {
   BusAddressSchema,
+  HOSTED_AI_AGENT_NAME,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_NAMESPACE,
@@ -71,7 +72,7 @@ async function hostedAiPageAgent(
     userId: who.id,
     address: {
       namespace: HOSTED_AI_IDENTITY_NAMESPACE,
-      name: "assistant",
+      name: personalization?.handle ?? HOSTED_AI_AGENT_NAME,
     },
     identityId: HOSTED_AI_IDENTITY_ID,
   };

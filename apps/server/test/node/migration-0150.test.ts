@@ -74,6 +74,25 @@ it("adds personalization columns and case-insensitive unique handle index to ass
         "update assistant_prefs set handle = 'JARVIS', handle_lower = 'jarvis' where user_id = 'u2'",
       ),
     ).toThrow(/UNIQUE constraint failed/);
+
+    // Workspace bus role index tables exist and enforce primary key + lowercase lookup index.
+    db.exec(
+      "insert into workspace_bus_roles(user_id,role_id,role_name,role_name_lower,updated_at) values('u1','r1','Design','design',100)",
+    );
+    db.exec(
+      "insert into workspace_bus_role_sync(user_id,synced_at) values('u1',100)",
+    );
+    const roleRow = db
+      .prepare(
+        "select user_id, role_id, role_name, role_name_lower from workspace_bus_roles where role_name_lower = 'design'",
+      )
+      .get();
+    expect(roleRow).toEqual({
+      user_id: "u1",
+      role_id: "r1",
+      role_name: "Design",
+      role_name_lower: "design",
+    });
   } finally {
     closeDb(db);
   }

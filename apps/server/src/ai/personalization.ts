@@ -24,16 +24,26 @@ import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import {
+  deleteAssistantAvatarBlob,
+  getAssistantAvatarBlob,
+  putAssistantAvatarBlob,
+} from "../page-reads/index.js";
 import { busOn, busView } from "../services/bus.js";
 import { readPicture } from "../services/picture-image.js";
+import { syncWorkspaceBusRolesForUser } from "../services/workspace-bus-roles.js";
 
 /** Max declared image side/pixel count to stop decompression bombs. */
 const MAX_AVATAR_SIDE = 16_384;
 const MAX_AVATAR_PIXELS = 50_000_000;
 /** Max custom avatar uploads per member per day. */
 const AVATAR_UPLOADS_PER_DAY = 30;
-/** Bounded number of workspace bus hubs checked for active role collisions. */
-const BUS_ROLE_HUB_CHECK_LIMIT = 50;
+/** TTL for cached per-owner bus role snapshots on non-authoritative availability checks. */
+const BUS_ROLE_SYNC_TTL_MS = 30_000;
+/** Bounded parallel DO reads per batch when syncing workspace bus roles. */
+const BUS_ROLE_SYNC_CONCURRENCY = 10;
+/** Max live hub RPCs allowed in a single request before failing closed instead of truncating. */
+const BUS_ROLE_MAX_HUB_SYNC_PER_REQ = 100;
 
 const ALLOWED_AVATAR_MIMES = new Set<string>(ASSISTANT_AVATAR_TYPES);
 
@@ -57,6 +67,20 @@ export type AssistantPersonalizationRow = {
 };
 
 const PERSONALIZATION_COLS = `user_id, handle, handle_lower, avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version, updated_at`;
+
+/**
+ * Matches any non-erased workspace member whose explicit handle OR effective
+ * display name collides case-insensitively with `?handleLower`.
+ */
+const USER_COLLIDES_WITH_HANDLE_SQL = (param: string) => `exists (
+  select 1 from users
+   where erased_at is null
+     and (
+       lower(handle) = ${param}
+       or lower(trim(display_name)) = ${param}
+       or (display_name is null and lower(trim(name)) = ${param})
+     )
+)`;
 
 /** Fail-closed evaluation of `ai.assistant_personalization` (also requires `agents.hosted_ai`). */
 export async function isAssistantPersonalizationEnabled(
@@ -203,46 +227,123 @@ export async function findOtherAssistantHandles(
   return out;
 }
 
-/** Returns true if any active workspace bus role matches `handleLower`. */
-async function matchesActiveBusRole(
-  env: Env,
-  callerUserId: string,
-  handleLower: string,
-): Promise<boolean> {
-  if (!busOn(env)) return false;
-  const userIds = new Set<string>([callerUserId]);
-  try {
-    const { results } = await stmt(
-      env.DB,
-      `select distinct user_id from bus_machines where revoked_at is null limit ?1`,
-    )
-      .bind(BUS_ROLE_HUB_CHECK_LIMIT)
-      .all<{ user_id: string }>();
-    for (const r of results) {
-      if (r.user_id) userIds.add(r.user_id);
-    }
-  } catch (err) {
-    logWarn("assistant_handle_bus_machines_read_failed", err);
-  }
-  const checks = await Promise.allSettled(
-    [...userIds].map(async (uid) => {
-      const view = await busView(env, uid, { roles: true });
-      return (view.roles ?? []).some(
-        (r) => !r.autoName && r.name.toLowerCase() === handleLower,
-      );
-    }),
+function busRolesUnavailable(): ApiError {
+  return new ApiError(
+    "storage_unavailable",
+    "Couldn't verify workspace bus roles right now. Try again in a moment.",
+    { reason: "bus_roles_unavailable" },
   );
-  return checks.some((c) => c.status === "fulfilled" && c.value === true);
 }
 
 /**
- * Checks handle syntax, reserved words, member handles, other members'
- * assistant handles, and active workspace bus roles (`unique_workspace_wide`).
+ * Authoritative, bounded, fail-closed workspace bus role lookup:
+ * - Backed by D1 `workspace_bus_roles` + `workspace_bus_role_sync` (updated on
+ *   role mutations in `services/bus.ts`), eliminating per-keystroke fanout on
+ *   repeated `GET /handle` checks while never silently truncating at 50 owners.
+ * - On `authoritative: true` (`PATCH`), verifies connected hubs directly (up to
+ *   the per-request bound; fails closed if more stale hubs remain than can be
+ *   verified) so any throwing/unreachable hub refuses the save instead of
+ *   returning 200 or `available: true`.
+ */
+async function matchesActiveBusRole(
+  env: Env,
+  handleLower: string,
+  opts: { authoritative: boolean; now: number },
+): Promise<boolean> {
+  if (!busOn(env)) return false;
+
+  // Fast D1 index hit on non-authoritative checks (zero hub RPCs).
+  if (!opts.authoritative) {
+    const cachedHit = await stmt(
+      env.DB,
+      `select 1 as hit from workspace_bus_roles where role_name_lower = ?1 limit 1`,
+    )
+      .bind(handleLower)
+      .first<{ hit: number }>();
+    if (cachedHit) return true;
+  }
+
+  let owners: { user_id: string; synced_at: number | null }[];
+  try {
+    const res = await stmt(
+      env.DB,
+      `select m.user_id, s.synced_at
+         from (
+           select distinct user_id
+             from bus_machines
+            where revoked_at is null
+              and last_used_at is not null
+         ) m
+         join users u on u.id = m.user_id and u.erased_at is null
+         left join workspace_bus_role_sync s on s.user_id = m.user_id
+        order by coalesce(s.synced_at, 0) asc`,
+    ).all<{ user_id: string; synced_at: number | null }>();
+    owners = res.results;
+  } catch (err) {
+    logWarn("assistant_handle_bus_machines_read_failed", err);
+    throw busRolesUnavailable();
+  }
+
+  const stale = owners.filter(
+    (o) =>
+      o.synced_at === null || opts.now - o.synced_at >= BUS_ROLE_SYNC_TTL_MS,
+  );
+  // On PATCH (authoritative): live-verify every connected owner when within the
+  // per-request RPC bound so newly created roles or failing hubs are caught
+  // immediately; for huge workspaces, verify all stale owners and fail closed if
+  // even stale owners exceed the bound (never silently truncate).
+  const toSync =
+    opts.authoritative && owners.length <= BUS_ROLE_MAX_HUB_SYNC_PER_REQ
+      ? owners
+      : stale;
+  if (toSync.length > BUS_ROLE_MAX_HUB_SYNC_PER_REQ) {
+    throw busRolesUnavailable();
+  }
+
+  let matched = false;
+  for (let i = 0; i < toSync.length; i += BUS_ROLE_SYNC_CONCURRENCY) {
+    const batch = toSync.slice(i, i + BUS_ROLE_SYNC_CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map(async ({ user_id }) => {
+        const view = await busView(env, user_id, { roles: true });
+        if (!view.read) {
+          throw busRolesUnavailable();
+        }
+        const roles = view.roles ?? [];
+        await syncWorkspaceBusRolesForUser(env, user_id, roles, opts.now);
+        return roles.some(
+          (r) => !r.autoName && r.name.trim().toLowerCase() === handleLower,
+        );
+      }),
+    );
+    for (const outcome of settled) {
+      if (outcome.status === "rejected") {
+        throw busRolesUnavailable();
+      }
+      if (outcome.value) matched = true;
+    }
+  }
+
+  if (matched) return true;
+
+  const hit = await stmt(
+    env.DB,
+    `select 1 as hit from workspace_bus_roles where role_name_lower = ?1 limit 1`,
+  )
+    .bind(handleLower)
+    .first<{ hit: number }>();
+  return Boolean(hit);
+}
+
+/**
+ * Checks handle syntax, reserved words, member handles/display names, other
+ * members' assistant handles, and active workspace bus roles (`unique_workspace_wide`).
  */
 export async function checkAssistantHandleAvailability(
   env: Env,
   userId: string,
   raw: string,
+  opts?: { authoritative?: boolean; now?: number },
 ): Promise<AssistantHandleCheck> {
   const fmt = validateAssistantHandleFormat(raw);
   if (!fmt.ok) {
@@ -254,13 +355,13 @@ export async function checkAssistantHandleAvailability(
   }
   const { handle, handleLower } = fmt;
 
-  // 1. Reject collision with any non-erased workspace member handle (including caller's own).
+  // 1. Reject collision with any non-erased workspace member handle OR display name.
   const memberHit = await stmt(
     env.DB,
-    `select id from users where lower(handle) = ?1 and erased_at is null limit 1`,
+    `select 1 as hit where ${USER_COLLIDES_WITH_HANDLE_SQL("?1")}`,
   )
     .bind(handleLower)
-    .first<{ id: string }>();
+    .first<{ hit: number }>();
   if (memberHit) {
     return {
       available: false,
@@ -284,8 +385,13 @@ export async function checkAssistantHandleAvailability(
     };
   }
 
-  // 3. Reject collision with any active workspace bus role.
-  if (await matchesActiveBusRole(env, userId, handleLower)) {
+  // 3. Reject collision with any active workspace bus role (fail-closed on lookup failure).
+  if (
+    await matchesActiveBusRole(env, handleLower, {
+      authoritative: opts?.authoritative === true,
+      now: opts?.now ?? Date.now(),
+    })
+  ) {
     return {
       available: false,
       reason: "reserved_role",
@@ -300,9 +406,67 @@ export async function checkAssistantHandleAvailability(
   };
 }
 
+/** Classifies why a conditional atomic handle write matched 0 rows (race lost). */
+async function classifyHandleConflict(
+  env: Env,
+  userId: string,
+  handle: string,
+  handleLower: string,
+): Promise<ApiError> {
+  const memberHit = await stmt(
+    env.DB,
+    `select 1 as hit where ${USER_COLLIDES_WITH_HANDLE_SQL("?1")}`,
+  )
+    .bind(handleLower)
+    .first<{ hit: number }>();
+  if (memberHit) {
+    return new ApiError(
+      "conflict",
+      `@${handle} is already taken by a teammate in this workspace.`,
+      { path: "handle", reason: "taken_member" },
+    );
+  }
+  const roleHit = await stmt(
+    env.DB,
+    `select 1 as hit from workspace_bus_roles where role_name_lower = ?1 limit 1`,
+  )
+    .bind(handleLower)
+    .first<{ hit: number }>();
+  if (roleHit) {
+    return new ApiError(
+      "conflict",
+      `@${handle} is reserved for a workspace bus role.`,
+      { path: "handle", reason: "reserved_role" },
+    );
+  }
+  const assistantHit = await stmt(
+    env.DB,
+    `select user_id from assistant_prefs where handle_lower = ?1 and user_id <> ?2 limit 1`,
+  )
+    .bind(handleLower, userId)
+    .first<{ user_id: string }>();
+  if (assistantHit) {
+    return new ApiError(
+      "conflict",
+      `@${handle} is already taken by a teammate in this workspace.`,
+      { path: "handle", reason: "taken_assistant" },
+    );
+  }
+  return new ApiError(
+    "conflict",
+    `@${handle} is already taken by a teammate in this workspace.`,
+    { path: "handle", reason: "taken_member" },
+  );
+}
+
 /**
  * Updates the caller's assistant handle and/or non-upload avatar (default or animal),
  * or resets both to default. Retains `model` and `custom_instructions`.
+ *
+ * Uses partial, field-scoped SQL updates so a handle-only PATCH can never
+ * overwrite a concurrent avatar update (or vice versa), and enforces cross-table
+ * handle uniqueness (`users`, `assistant_prefs`, `workspace_bus_roles`) inside
+ * the same atomic SQL write statement.
  */
 export async function updateAssistantIdentity(
   env: Env,
@@ -310,49 +474,47 @@ export async function updateAssistantIdentity(
   patch: AssistantIdentityPatch,
   now = Date.now(),
 ): Promise<AssistantIdentity> {
-  const existing = await stmt(
-    env.DB,
-    `select ${PERSONALIZATION_COLS} from assistant_prefs where user_id = ?1`,
-  )
-    .bind(user.id)
-    .first<AssistantPersonalizationRow>();
-
-  const oldAvatarKey = existing?.avatar_key ?? null;
-
   if (patch.reset === true) {
-    const nextVersion =
-      existing && (existing.avatar_version ?? 0) > 0
-        ? (existing.avatar_version ?? 0) + 1
-        : 0;
-    await stmt(
-      env.DB,
-      `insert into assistant_prefs (
-         user_id, model, custom_instructions, updated_at,
-         handle, handle_lower, avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
-       ) values (?1, null, '', ?2, null, null, 'default', null, null, null, null, ?3)
-       on conflict (user_id) do update set
-         handle = null,
-         handle_lower = null,
-         avatar_kind = 'default',
-         avatar_key = null,
-         avatar_type = null,
-         avatar_animal = null,
-         avatar_color = null,
-         avatar_version = excluded.avatar_version,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(user.id, now, nextVersion)
-      .run();
+    const [beforeRes] = await env.DB.batch([
+      stmt(
+        env.DB,
+        `select avatar_key from assistant_prefs where user_id = ?1`,
+      ).bind(user.id),
+      stmt(
+        env.DB,
+        `insert into assistant_prefs (
+           user_id, model, custom_instructions, updated_at,
+           handle, handle_lower, avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
+         ) values (?1, null, '', ?2, null, null, 'default', null, null, null, null, 0)
+         on conflict (user_id) do update set
+           handle = null,
+           handle_lower = null,
+           avatar_kind = 'default',
+           avatar_key = null,
+           avatar_type = null,
+           avatar_animal = null,
+           avatar_color = null,
+           avatar_version = case
+             when coalesce(assistant_prefs.avatar_version, 0) > 0
+             then assistant_prefs.avatar_version + 1
+             else 0
+           end,
+           updated_at = excluded.updated_at`,
+      ).bind(user.id, now),
+    ]);
+    const oldAvatarKey =
+      (beforeRes?.results?.[0] as { avatar_key: string | null } | undefined)
+        ?.avatar_key ?? null;
     if (oldAvatarKey) {
-      await env.FILES.delete(oldAvatarKey).catch((err) => {
+      await deleteAssistantAvatarBlob(env, oldAvatarKey).catch((err) => {
         logWarn("assistant_avatar_r2_delete_failed", err);
       });
     }
     return getAssistantIdentity(env, user.id);
   }
 
-  let nextHandle: string | null = existing?.handle ?? null;
-  let nextHandleLower: string | null = existing?.handle_lower ?? null;
+  let nextHandle: string | null | undefined;
+  let nextHandleLower: string | null | undefined;
 
   if (patch.handle !== undefined) {
     if (patch.handle === null) {
@@ -363,6 +525,7 @@ export async function updateAssistantIdentity(
         env,
         user.id,
         patch.handle,
+        { authoritative: true, now },
       );
       if (!check.available) {
         const code =
@@ -388,68 +551,196 @@ export async function updateAssistantIdentity(
     }
   }
 
-  let nextAvatarKind = existing?.avatar_kind ?? "default";
-  let nextAvatarKey = existing?.avatar_key ?? null;
-  let nextAvatarType = existing?.avatar_type ?? null;
-  let nextAvatarAnimal = existing?.avatar_animal ?? null;
-  let nextAvatarColor = existing?.avatar_color ?? null;
-  let nextAvatarVersion = existing?.avatar_version ?? 0;
-  let shouldDeleteOldKey = false;
+  const updatingHandle = patch.handle !== undefined;
+  const updatingAvatar = patch.avatar !== undefined;
 
-  if (patch.avatar !== undefined) {
-    if (patch.avatar.kind === "default") {
-      if (oldAvatarKey) shouldDeleteOldKey = true;
-      nextAvatarKind = "default";
-      nextAvatarKey = null;
-      nextAvatarType = null;
-      nextAvatarAnimal = null;
-      nextAvatarColor = null;
-      if (nextAvatarVersion > 0) nextAvatarVersion += 1;
-    } else if (patch.avatar.kind === "animal") {
-      if (oldAvatarKey) shouldDeleteOldKey = true;
-      nextAvatarKind = "animal";
-      nextAvatarKey = null;
-      nextAvatarType = null;
-      nextAvatarAnimal = patch.avatar.animal;
-      nextAvatarColor = patch.avatar.color;
-      if (nextAvatarVersion > 0) nextAvatarVersion += 1;
-    }
+  if (!updatingHandle && !updatingAvatar) {
+    return getAssistantIdentity(env, user.id);
   }
 
+  const avatarKind = patch.avatar?.kind === "animal" ? "animal" : "default";
+  const avatarAnimal =
+    patch.avatar?.kind === "animal" ? patch.avatar.animal : null;
+  const avatarColor =
+    patch.avatar?.kind === "animal" ? patch.avatar.color : null;
+
+  let oldAvatarKeyToDelete: string | null = null;
+
   try {
-    await stmt(
-      env.DB,
-      `insert into assistant_prefs (
-         user_id, model, custom_instructions, updated_at,
-         handle, handle_lower, avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
-       ) values (?1, null, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-       on conflict (user_id) do update set
-         handle = excluded.handle,
-         handle_lower = excluded.handle_lower,
-         avatar_kind = excluded.avatar_kind,
-         avatar_key = excluded.avatar_key,
-         avatar_type = excluded.avatar_type,
-         avatar_animal = excluded.avatar_animal,
-         avatar_color = excluded.avatar_color,
-         avatar_version = excluded.avatar_version,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(
-        user.id,
-        now,
-        nextHandle,
-        nextHandleLower,
-        nextAvatarKind,
-        nextAvatarKey,
-        nextAvatarType,
-        nextAvatarAnimal,
-        nextAvatarColor,
-        nextAvatarVersion,
-      )
-      .run();
+    if (updatingHandle && !updatingAvatar) {
+      if (
+        typeof nextHandleLower !== "string" ||
+        typeof nextHandle !== "string"
+      ) {
+        await stmt(
+          env.DB,
+          `insert into assistant_prefs (
+             user_id, model, custom_instructions, updated_at,
+             handle, handle_lower
+           ) values (?1, null, '', ?2, null, null)
+           on conflict (user_id) do update set
+             handle = null,
+             handle_lower = null,
+             updated_at = excluded.updated_at`,
+        )
+          .bind(user.id, now)
+          .run();
+      } else {
+        const res = await stmt(
+          env.DB,
+          `insert into assistant_prefs (
+             user_id, model, custom_instructions, updated_at,
+             handle, handle_lower
+           )
+           select ?1, null, '', ?2, ?3, ?4
+            where not ${USER_COLLIDES_WITH_HANDLE_SQL("?4")}
+              and not exists (
+                    select 1 from assistant_prefs
+                     where handle_lower = ?4 and user_id <> ?1
+                  )
+              and not exists (
+                    select 1 from workspace_bus_roles
+                     where role_name_lower = ?4
+                  )
+           on conflict (user_id) do update set
+             handle = excluded.handle,
+             handle_lower = excluded.handle_lower,
+             updated_at = excluded.updated_at`,
+        )
+          .bind(user.id, now, nextHandle, nextHandleLower)
+          .run();
+        if (!res.meta.changes) {
+          throw await classifyHandleConflict(
+            env,
+            user.id,
+            nextHandle,
+            nextHandleLower,
+          );
+        }
+      }
+    } else if (!updatingHandle && updatingAvatar) {
+      const [beforeRes] = await env.DB.batch([
+        stmt(
+          env.DB,
+          `select avatar_key from assistant_prefs where user_id = ?1`,
+        ).bind(user.id),
+        stmt(
+          env.DB,
+          `insert into assistant_prefs (
+             user_id, model, custom_instructions, updated_at,
+             avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
+           ) values (?1, null, '', ?2, ?3, null, null, ?4, ?5, 0)
+           on conflict (user_id) do update set
+             avatar_kind = excluded.avatar_kind,
+             avatar_key = null,
+             avatar_type = null,
+             avatar_animal = excluded.avatar_animal,
+             avatar_color = excluded.avatar_color,
+             avatar_version = case
+               when coalesce(assistant_prefs.avatar_version, 0) > 0
+               then assistant_prefs.avatar_version + 1
+               else 0
+             end,
+             updated_at = excluded.updated_at`,
+        ).bind(user.id, now, avatarKind, avatarAnimal, avatarColor),
+      ]);
+      oldAvatarKeyToDelete =
+        (beforeRes?.results?.[0] as { avatar_key: string | null } | undefined)
+          ?.avatar_key ?? null;
+    } else {
+      // Both handle and avatar specified in one PATCH: atomic conditional batch.
+      const hasHandle =
+        typeof nextHandle === "string" && typeof nextHandleLower === "string";
+      const writeStmt = !hasHandle
+        ? stmt(
+            env.DB,
+            `insert into assistant_prefs (
+                 user_id, model, custom_instructions, updated_at,
+                 handle, handle_lower,
+                 avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
+               ) values (?1, null, '', ?2, null, null, ?3, null, null, ?4, ?5, 0)
+               on conflict (user_id) do update set
+                 handle = null,
+                 handle_lower = null,
+                 avatar_kind = excluded.avatar_kind,
+                 avatar_key = null,
+                 avatar_type = null,
+                 avatar_animal = excluded.avatar_animal,
+                 avatar_color = excluded.avatar_color,
+                 avatar_version = case
+                   when coalesce(assistant_prefs.avatar_version, 0) > 0
+                   then assistant_prefs.avatar_version + 1
+                   else 0
+                 end,
+                 updated_at = excluded.updated_at`,
+          ).bind(user.id, now, avatarKind, avatarAnimal, avatarColor)
+        : stmt(
+            env.DB,
+            `insert into assistant_prefs (
+                 user_id, model, custom_instructions, updated_at,
+                 handle, handle_lower,
+                 avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
+               )
+               select ?1, null, '', ?2, ?3, ?4, ?5, null, null, ?6, ?7, 0
+                where not ${USER_COLLIDES_WITH_HANDLE_SQL("?4")}
+                  and not exists (
+                        select 1 from assistant_prefs
+                         where handle_lower = ?4 and user_id <> ?1
+                      )
+                  and not exists (
+                        select 1 from workspace_bus_roles
+                         where role_name_lower = ?4
+                      )
+               on conflict (user_id) do update set
+                 handle = excluded.handle,
+                 handle_lower = excluded.handle_lower,
+                 avatar_kind = excluded.avatar_kind,
+                 avatar_key = null,
+                 avatar_type = null,
+                 avatar_animal = excluded.avatar_animal,
+                 avatar_color = excluded.avatar_color,
+                 avatar_version = case
+                   when coalesce(assistant_prefs.avatar_version, 0) > 0
+                   then assistant_prefs.avatar_version + 1
+                   else 0
+                 end,
+                 updated_at = excluded.updated_at`,
+          ).bind(
+            user.id,
+            now,
+            nextHandle,
+            nextHandleLower,
+            avatarKind,
+            avatarAnimal,
+            avatarColor,
+          );
+      const [beforeRes, writeRes] = await env.DB.batch([
+        stmt(
+          env.DB,
+          `select avatar_key from assistant_prefs where user_id = ?1`,
+        ).bind(user.id),
+        writeStmt,
+      ]);
+      if (
+        typeof nextHandle === "string" &&
+        typeof nextHandleLower === "string" &&
+        !writeRes?.meta.changes
+      ) {
+        throw await classifyHandleConflict(
+          env,
+          user.id,
+          nextHandle,
+          nextHandleLower,
+        );
+      }
+      oldAvatarKeyToDelete =
+        (beforeRes?.results?.[0] as { avatar_key: string | null } | undefined)
+          ?.avatar_key ?? null;
+    }
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("UNIQUE constraint failed")) {
+    if (msg.includes("UNIQUE constraint failed") && nextHandle) {
       throw new ApiError(
         "conflict",
         `@${nextHandle} is already taken by a teammate in this workspace.`,
@@ -459,8 +750,8 @@ export async function updateAssistantIdentity(
     throw err;
   }
 
-  if (shouldDeleteOldKey && oldAvatarKey) {
-    await env.FILES.delete(oldAvatarKey).catch((err) => {
+  if (oldAvatarKeyToDelete) {
+    await deleteAssistantAvatarBlob(env, oldAvatarKeyToDelete).catch((err) => {
       logWarn("assistant_avatar_r2_delete_failed", err);
     });
   }
@@ -555,45 +846,42 @@ export async function uploadAssistantAvatar(
 
   await requireFreeStorage(env, parsed.bytes.byteLength);
 
-  const existing = await stmt(
-    env.DB,
-    `select avatar_key, avatar_version from assistant_prefs where user_id = ?1`,
-  )
-    .bind(user.id)
-    .first<{ avatar_key: string | null; avatar_version: number | null }>();
-  const oldKey = existing?.avatar_key ?? null;
-  const nextVersion = (existing?.avatar_version ?? 0) + 1;
   const newKey = `assistant-avatars/${user.id}/${newId()}`;
+  await putAssistantAvatarBlob(env, newKey, parsed.bytes, parsed.type);
 
-  await env.FILES.put(newKey, parsed.bytes, {
-    httpMetadata: { contentType: parsed.type },
-  });
-
+  let oldKey: string | null = null;
   try {
-    await stmt(
-      env.DB,
-      `insert into assistant_prefs (
-         user_id, model, custom_instructions, updated_at,
-         avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
-       ) values (?1, null, '', ?2, 'upload', ?3, ?4, null, null, ?5)
-       on conflict (user_id) do update set
-         avatar_kind = 'upload',
-         avatar_key = excluded.avatar_key,
-         avatar_type = excluded.avatar_type,
-         avatar_animal = null,
-         avatar_color = null,
-         avatar_version = coalesce(assistant_prefs.avatar_version, 0) + 1,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(user.id, now, newKey, parsed.type, nextVersion)
-      .run();
+    const [beforeRes] = await env.DB.batch([
+      stmt(
+        env.DB,
+        `select avatar_key from assistant_prefs where user_id = ?1`,
+      ).bind(user.id),
+      stmt(
+        env.DB,
+        `insert into assistant_prefs (
+           user_id, model, custom_instructions, updated_at,
+           avatar_kind, avatar_key, avatar_type, avatar_animal, avatar_color, avatar_version
+         ) values (?1, null, '', ?2, 'upload', ?3, ?4, null, null, 1)
+         on conflict (user_id) do update set
+           avatar_kind = 'upload',
+           avatar_key = excluded.avatar_key,
+           avatar_type = excluded.avatar_type,
+           avatar_animal = null,
+           avatar_color = null,
+           avatar_version = coalesce(assistant_prefs.avatar_version, 0) + 1,
+           updated_at = excluded.updated_at`,
+      ).bind(user.id, now, newKey, parsed.type),
+    ]);
+    oldKey =
+      (beforeRes?.results?.[0] as { avatar_key: string | null } | undefined)
+        ?.avatar_key ?? null;
   } catch (err) {
-    await env.FILES.delete(newKey).catch(() => {});
+    await deleteAssistantAvatarBlob(env, newKey).catch(() => {});
     throw err;
   }
 
   if (oldKey && oldKey !== newKey) {
-    await env.FILES.delete(oldKey).catch((err) => {
+    await deleteAssistantAvatarBlob(env, oldKey).catch((err) => {
       logWarn("assistant_avatar_r2_delete_failed", err);
     });
   }
@@ -626,6 +914,7 @@ export type AssistantAvatarObject = {
 export async function getAssistantAvatarObject(
   env: Env,
   targetUserId: string,
+  expectedVersion?: number,
 ): Promise<AssistantAvatarObject> {
   const row = await stmt(
     env.DB,
@@ -652,8 +941,12 @@ export async function getAssistantAvatarObject(
     throw new ApiError("not_found", "Not found");
   }
 
-  const obj = await env.FILES.get(row.avatar_key);
-  if (!obj?.body) {
+  if (expectedVersion !== undefined && row.avatar_version !== expectedVersion) {
+    throw new ApiError("not_found", "Not found");
+  }
+
+  const obj = await getAssistantAvatarBlob(env, row.avatar_key);
+  if (!obj) {
     throw new ApiError("not_found", "Not found");
   }
 
@@ -677,7 +970,7 @@ export async function deleteAssistantAvatarForUser(
     .bind(userId)
     .first<{ avatar_key: string | null }>();
   if (row?.avatar_key) {
-    await env.FILES.delete(row.avatar_key).catch((err) => {
+    await deleteAssistantAvatarBlob(env, row.avatar_key).catch((err) => {
       logWarn("assistant_avatar_erase_r2_delete_failed", err);
     });
   }

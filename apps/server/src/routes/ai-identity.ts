@@ -91,7 +91,19 @@ export function mountAssistantIdentity(app: AppType): void {
     ownerMember(c);
     const targetUserId = c.req.param("userId") ?? "";
     if (!isId(targetUserId)) throw new ApiError("not_found", "Not found");
-    const obj = await getAssistantAvatarObject(c.env, targetUserId);
+    const rawV = c.req.query("v");
+    let expectedVersion: number | undefined;
+    if (rawV !== undefined) {
+      if (!/^[1-9]\d{0,9}$/.test(rawV)) {
+        throw new ApiError("not_found", "Not found");
+      }
+      expectedVersion = Number(rawV);
+    }
+    const obj = await getAssistantAvatarObject(
+      c.env,
+      targetUserId,
+      expectedVersion,
+    );
     const etag = `"${targetUserId}:${obj.version}"`;
     if (c.req.header("if-none-match") === etag) {
       await obj.body.cancel().catch(() => {});

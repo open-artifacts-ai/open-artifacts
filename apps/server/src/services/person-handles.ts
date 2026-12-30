@@ -13,7 +13,7 @@ export async function handleAvailability(
   const taken = async (candidate: string) => {
     const userHit = await stmt(
       env.DB,
-      "select 1 from users where handle = ? and id <> ?",
+      "select 1 from users where lower(handle) = lower(?) and id <> ?",
     )
       .bind(candidate, userId)
       .first<number>("1");

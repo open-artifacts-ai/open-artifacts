@@ -681,8 +681,8 @@ export async function setDisplayName(
         patch.handle === undefined
           ? undefined
           : opts?.checkAssistantHandles
-            ? sql`not exists (select 1 from users where handle = ${patch.handle} and id <> ${id}) and not exists (select 1 from assistant_prefs where handle_lower = lower(${patch.handle}))`
-            : sql`not exists (select 1 from users where handle = ${patch.handle} and id <> ${id})`,
+            ? sql`not exists (select 1 from users where lower(handle) = lower(${patch.handle}) and id <> ${id}) and not exists (select 1 from assistant_prefs where handle_lower = lower(${patch.handle}))`
+            : sql`not exists (select 1 from users where lower(handle) = lower(${patch.handle}) and id <> ${id})`,
       ),
     )
     .returning();

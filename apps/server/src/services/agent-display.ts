@@ -646,5 +646,12 @@ type StoredActorAgent = {
   via: string | null;
   hosted?: true;
   model?: string;
+  personalization?: {
+    handle: string | null;
+    avatar:
+      | { kind: "default" }
+      | { kind: "animal"; animal: string; color: number }
+      | { kind: "upload"; version: number };
+  };
   identity?: { identityId: string; name: string; kind: string };
 };

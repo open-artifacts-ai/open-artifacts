@@ -565,6 +565,11 @@ export {
   resolveMeetingFolder,
 } from "./meeting-capture.js";
 export {
+  deleteAssistantAvatarBlob,
+  getAssistantAvatarBlob,
+  putAssistantAvatarBlob,
+} from "./assistant-avatars.js";
+export {
   claimLibraryPictures,
   deleteLibraryThreadPictures,
   getLibraryPicture,
