@@ -290,10 +290,31 @@ test("Editable tables and full GFM render, edit, persist, and refuse read-only e
   await expect(page.locator("table.oa-doc-table")).toHaveCount(2);
   await expect(deletedBanner).toHaveCount(0);
 
-  // Redo removes it again, Undo restores it again
+  // Redo removes it again and restores the DoR "Undo delete" recovery banner; clicking Undo delete restores the table
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect(page.locator("table.oa-doc-table")).toHaveCount(1);
-  await page.keyboard.press("ControlOrMeta+z");
+  await expect(deletedBanner).toBeVisible();
+  await deletedBanner.locator("[data-table-undo-delete]").click();
+  await expect(page.locator("table.oa-doc-table")).toHaveCount(2);
+  await expect(deletedBanner).toHaveCount(0);
+
+  // R2 #1: 1-row headerless table -> toggling Header ON preserves a body row (td) and focuses it
+  await tableToolBtn.click();
+  await expect(popover).toBeVisible();
+  await popover.locator('input[type="checkbox"]').uncheck();
+  await popover.locator('[data-gr="1"][data-gc="2"]').click();
+  await expect(page.locator("table.oa-doc-table")).toHaveCount(3);
+  const thirdTable = page.locator("table.oa-doc-table").nth(2);
+  await expect(thirdTable.locator("tr")).toHaveCount(1);
+  await expect(thirdTable.locator("th")).toHaveCount(0);
+  await thirdTable.locator("td").first().click();
+  await toolbar.locator('[data-table-action="toggle-header"]').click();
+  await expect(thirdTable.locator("tr")).toHaveCount(2);
+  await expect(thirdTable.locator("th")).toHaveCount(2);
+  await expect(thirdTable.locator("td")).toHaveCount(2);
+  await expect(thirdTable.locator("td.cell-selected")).toHaveCount(1);
+  // Delete the temporary 3rd table so the remaining persistence assertions check tables 1 & 2 cleanly
+  await toolbar.locator('[data-table-action="del-table"]').click();
   await expect(page.locator("table.oa-doc-table")).toHaveCount(2);
 
   // Blocker 3: Toggle Header off on the 2nd table and verify it survives reload

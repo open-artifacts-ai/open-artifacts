@@ -784,6 +784,114 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
     expect(container.querySelector("[data-table-deleted-banner]")).toBeNull();
   });
 
+  it("appends a body row and focuses its first td when toggling Header ON on a 1-row headerless table, with atomic undo/redo (#6117 R2 #1)", () => {
+    const { editor } = createCollabEditor("Intro");
+    expect(
+      insertTable(editor, { rows: 1, cols: 2, withHeaderRow: false }),
+    ).toBe(true);
+    const findTable = () => {
+      let tbl = null as ReturnType<typeof editor.state.doc.nodeAt>;
+      editor.state.doc.descendants((n) => {
+        if (n.type.name === "table") {
+          tbl = n;
+          return false;
+        }
+        return true;
+      });
+      return tbl;
+    };
+    const before = findTable();
+    expect(before?.childCount).toBe(1);
+    expect(before?.child(0).child(0).type.name).toBe("tableCell");
+
+    // Toggle Header ON -> row 0 becomes tableHeader AND a 2nd body row (tableCell) is appended, focused on its first td
+    expect(toggleTableHeaderRow(editor)).toBe(true);
+    const after = findTable();
+    expect(after?.childCount).toBe(2);
+    expect(after?.child(0).child(0).type.name).toBe("tableHeader");
+    expect(after?.child(0).child(1).type.name).toBe("tableHeader");
+    expect(after?.child(1).child(0).type.name).toBe("tableCell");
+    expect(after?.child(1).child(1).type.name).toBe("tableCell");
+    expect(editor.state.selection.$from.node(-1).type.name).toBe("tableCell");
+
+    // Single atomic Undo reverts both header conversion and appended body row
+    expect(editor.commands.undo()).toBe(true);
+    const undone = findTable();
+    expect(undone?.childCount).toBe(1);
+    expect(undone?.child(0).child(0).type.name).toBe("tableCell");
+
+    // Redo reapplies both cleanly
+    expect(editor.commands.redo()).toBe(true);
+    const redone = findTable();
+    expect(redone?.childCount).toBe(2);
+    expect(redone?.child(0).child(0).type.name).toBe("tableHeader");
+    expect(redone?.child(1).child(0).type.name).toBe("tableCell");
+  });
+
+  it("restores the Undo delete recovery banner on Redo after Undo delete, and restores the exact table when clicked again (#6117 R2 #2)", () => {
+    const { editor } = createCollabEditor(
+      [
+        "| Endpoint | Status |",
+        "| :--- | :---: |",
+        "| `GET /v2/accounts` | Stable |",
+      ].join("\n"),
+    );
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.near(editor.state.doc.resolve(20)),
+      ),
+    );
+
+    // 1. Delete table -> recovery banner appears
+    expect(deleteCurrentTable(editor)).toBe(true);
+    expect(editor.view.dom.querySelector("table.oa-doc-table")).toBeNull();
+    const banner1 = editor.view.dom.querySelector(
+      "[data-table-deleted-banner]",
+    );
+    expect(banner1).not.toBeNull();
+
+    // 2. Click "Undo delete" -> table returns, banner clears
+    const undoBtn1 = banner1?.querySelector<HTMLButtonElement>(
+      "[data-table-undo-delete]",
+    );
+    if (!undoBtn1) throw new Error("Missing first Undo delete button");
+    fireEvent.click(undoBtn1);
+    expect(editor.view.dom.querySelector("table.oa-doc-table")).not.toBeNull();
+    expect(
+      editor.view.dom.querySelector("[data-table-deleted-banner]"),
+    ).toBeNull();
+
+    // 3. Redo -> table disappears again AND recovery banner reappears!
+    expect(editor.commands.redo()).toBe(true);
+    expect(editor.view.dom.querySelector("table.oa-doc-table")).toBeNull();
+    const banner2 = editor.view.dom.querySelector(
+      "[data-table-deleted-banner]",
+    );
+    expect(banner2).not.toBeNull();
+    expect(banner2?.textContent).toContain("Table removed from document.");
+
+    // 4. Clicking "Undo delete" on the redone banner restores the exact table again
+    const undoBtn2 = banner2?.querySelector<HTMLButtonElement>(
+      "[data-table-undo-delete]",
+    );
+    if (!undoBtn2) throw new Error("Missing second Undo delete button");
+    fireEvent.click(undoBtn2);
+    const restoredTable = editor.view.dom.querySelector("table.oa-doc-table");
+    expect(restoredTable).not.toBeNull();
+    expect(restoredTable?.textContent).toContain("GET /v2/accounts");
+    expect(
+      editor.view.dom.querySelector("[data-table-deleted-banner]"),
+    ).toBeNull();
+
+    // 5. Subsequent unrelated edit clears restoredTablePos so later edits don't resurrect the banner
+    editor.view.dispatch(
+      editor.state.tr.insertText(" extra", editor.state.doc.content.size - 1),
+    );
+    expect(
+      editor.view.dom.querySelector("[data-table-deleted-banner]"),
+    ).toBeNull();
+  });
+
   it("resolves comment text anchors inside table cells cleanly", () => {
     const { editor, ydoc } = createCollabEditor(FINQORE_GFM_DOC);
     let from = -1;

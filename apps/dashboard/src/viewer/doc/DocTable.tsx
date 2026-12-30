@@ -1,6 +1,6 @@
 import { isAllowedTableAlign, type TableAlign } from "@oa/doc-schema";
 import { type Editor, Extension, Node } from "@tiptap/core";
-import { closeHistory } from "@tiptap/pm/history";
+import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import {
   type EditorState,
@@ -34,24 +34,69 @@ export const DOC_TABLE_REFRESH_META = "oaDocTableRefresh$";
 const DOC_TABLE_DELETED_META = "oaDocTableDeleted$";
 const docTableDecoKey = new PluginKey("oaDocTableDecorations");
 const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
-const docTableDeletedBannerKey = new PluginKey<{ pos: number } | null>(
+interface DeletedTableBannerState {
+  visiblePos: number | null;
+  restoredTablePos: number | null;
+}
+
+const EMPTY_BANNER_STATE: DeletedTableBannerState = {
+  visiblePos: null,
+  restoredTablePos: null,
+};
+
+const docTableDeletedBannerKey = new PluginKey<DeletedTableBannerState>(
   "oaDocTableDeletedBanner",
 );
 
 interface YUndoManagerLike {
   stopCapturing?: () => void;
+  undoing?: boolean;
+  redoing?: boolean;
+}
+
+function getYUndoManager(state: EditorState): YUndoManagerLike | null {
+  for (const plugin of state.plugins) {
+    const st = plugin.getState(state) as
+      | { undoManager?: YUndoManagerLike }
+      | undefined;
+    if (st?.undoManager) return st.undoManager;
+  }
+  return null;
 }
 
 /** Flush the active Yjs UndoManager capture window so structural table edits stay isolated undo steps. */
 function stopUndoCapturing(editor: Editor): void {
-  for (const plugin of editor.state.plugins) {
-    const st = plugin.getState(editor.state) as
-      | { undoManager?: YUndoManagerLike }
-      | undefined;
-    if (typeof st?.undoManager?.stopCapturing === "function") {
-      st.undoManager.stopCapturing();
+  const um = getYUndoManager(editor.state);
+  if (typeof um?.stopCapturing === "function") {
+    um.stopCapturing();
+  }
+}
+
+function collectTablePositions(doc: PMNode): number[] {
+  const positions: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "table") {
+      positions.push(pos);
+      return false;
+    }
+    return true;
+  });
+  return positions;
+}
+
+function nearestTablePos(doc: PMNode, targetPos: number): number | null {
+  const positions = collectTablePositions(doc);
+  if (positions.length === 0) return null;
+  let best = positions[0];
+  let bestDist = Math.abs(best - targetPos);
+  for (let i = 1; i < positions.length; i++) {
+    const d = Math.abs(positions[i] - targetPos);
+    if (d < bestDist) {
+      best = positions[i];
+      bestDist = d;
     }
   }
+  return best;
 }
 
 /** Dispatch a structural table transaction as its own atomic Undo/Redo step in both ProseMirror history and Yjs UndoManager. */
@@ -531,13 +576,20 @@ export function deleteTableColumn(editor: Editor): boolean {
   return ok;
 }
 
-/** Toggle row 0 between header cells (`tableHeader`) and body cells (`tableCell`). */
+/**
+ * Toggle row 0 between header cells (`tableHeader`) and body cells (`tableCell`).
+ * When enabling a header row on a 1-row headerless table, appends a body row in
+ * the same atomic transaction and focuses its first body cell (`td`) so every
+ * table with a header keeps at least one editable body row.
+ */
 export function toggleTableHeaderRow(editor: Editor): boolean {
   const { state, view } = editor;
   if (!isInTable(state)) return false;
   const headerType = state.schema.nodes.tableHeader;
   const cellType = state.schema.nodes.tableCell;
-  if (!headerType || !cellType) return false;
+  const rowType = state.schema.nodes.tableRow;
+  const paraType = state.schema.nodes.paragraph;
+  if (!headerType || !cellType || !rowType || !paraType) return false;
   let rect: ReturnType<typeof selectedRect>;
   try {
     rect = selectedRect(state);
@@ -555,6 +607,23 @@ export function toggleTableHeaderRow(editor: Editor): boolean {
     const cell = rect.table.nodeAt(cellOffset);
     if (!cell || cell.type === nextType) continue;
     tr.setNodeMarkup(rect.tableStart + cellOffset, nextType, cell.attrs);
+  }
+  // Enabling Header on a 1-row headerless table: append 1 body row and focus its first `td`.
+  if (!hasHeader && rect.table.childCount <= 1) {
+    const aligns = columnAlignsOf(rect.table, rect.map.width);
+    const bodyCells = Array.from({ length: rect.map.width }, (_, c) =>
+      cellType.create(
+        aligns[c] ? { textAlign: aligns[c] } : null,
+        paraType.create(),
+      ),
+    );
+    const bodyRow = rowType.create(null, bodyCells);
+    const tablePos = rect.tableStart - 1;
+    const insertPos = tr.mapping.map(tablePos + rect.table.nodeSize - 1);
+    tr.insert(insertPos, bodyRow);
+    // row(+1) -> cell(+1) -> para(+1) = insertPos + 3
+    const caretPos = Math.min(insertPos + 3, tr.doc.content.size);
+    tr.setSelection(TextSelection.create(tr.doc, caretPos));
   }
   if (tr.docChanged) {
     dispatchStructuralTableTr(editor, tr.scrollIntoView());
@@ -1087,36 +1156,85 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
         },
       }),
       // DoR deleted-table recovery banner (dor-6117-v1.html:1377-1383): non-persistent
-      // widget decoration rendered at the deletion point until undone or superseded.
-      new Plugin<{ pos: number } | null>({
+      // widget decoration rendered at the deletion point until undone or superseded,
+      // and restored when a table deletion is redone via Yjs UndoManager or PM history.
+      new Plugin<DeletedTableBannerState>({
         key: docTableDeletedBannerKey,
         state: {
-          init: () => null,
-          apply(tr, prev) {
+          init: () => EMPTY_BANNER_STATE,
+          apply(tr, prev, oldState, newState) {
             const deletedMeta = tr.getMeta(DOC_TABLE_DELETED_META) as
               | { pos: number }
               | null
               | undefined;
             if (deletedMeta !== undefined) {
-              return deletedMeta;
+              return deletedMeta
+                ? { visiblePos: deletedMeta.pos, restoredTablePos: null }
+                : EMPTY_BANNER_STATE;
             }
             if (!isTableDirectEditing(editor, directEditingRef)) {
-              return null;
+              return EMPTY_BANNER_STATE;
             }
-            if (tr.docChanged) {
-              return null;
+            if (!tr.docChanged) {
+              return prev;
             }
-            return prev;
+
+            const um = getYUndoManager(oldState);
+            const yjsOp: "undo" | "redo" | null = um?.undoing
+              ? "undo"
+              : um?.redoing
+                ? "redo"
+                : null;
+            const historyMeta = isHistoryTransaction(tr)
+              ? (tr.getMeta("history$") as { redo?: boolean } | undefined)
+              : undefined;
+            const op: "undo" | "redo" | null =
+              yjsOp ??
+              (historyMeta ? (historyMeta.redo ? "redo" : "undo") : null);
+
+            const oldCount = collectTablePositions(oldState.doc).length;
+            const newCount = collectTablePositions(newState.doc).length;
+
+            if (prev.visiblePos !== null) {
+              if (op === "undo" && newCount > oldCount) {
+                const mapped = Math.max(
+                  0,
+                  Math.min(
+                    tr.mapping.map(prev.visiblePos, -1),
+                    newState.doc.content.size,
+                  ),
+                );
+                const restored = nearestTablePos(newState.doc, mapped);
+                return { visiblePos: null, restoredTablePos: restored };
+              }
+              return EMPTY_BANNER_STATE;
+            }
+
+            if (prev.restoredTablePos !== null) {
+              if (op === "redo" && newCount < oldCount) {
+                const mapped = Math.max(
+                  0,
+                  Math.min(
+                    tr.mapping.map(prev.restoredTablePos, -1),
+                    newState.doc.content.size,
+                  ),
+                );
+                return { visiblePos: mapped, restoredTablePos: null };
+              }
+              return EMPTY_BANNER_STATE;
+            }
+
+            return EMPTY_BANNER_STATE;
           },
         },
         props: {
           decorations(state) {
             if (!isTableDirectEditing(editor, directEditingRef)) return null;
             const info = docTableDeletedBannerKey.getState(state);
-            if (!info) return null;
+            if (!info || info.visiblePos === null) return null;
             const safePos = Math.max(
               0,
-              Math.min(info.pos, state.doc.content.size),
+              Math.min(info.visiblePos, state.doc.content.size),
             );
             const widget = Decoration.widget(
               safePos,
