@@ -370,75 +370,85 @@ describe("Branded macOS .dmg artwork, .DS_Store, Retina TIFF & layout verificati
     },
   );
 
-  it("stages the branded DMG directory and fails closed when any layout asset or coordinate regresses", () => {
-    const tmp = makeTempDir("oa-dmg-stage-");
-    const fakeApp = join(tmp, "Open Artifacts.app");
-    mkdirSync(join(fakeApp, "Contents", "MacOS"), { recursive: true });
-    writeFileSync(join(fakeApp, "Contents", "MacOS", "Open Artifacts"), "bin");
+  it.skipIf(process.platform === "win32")(
+    "stages the branded DMG directory and fails closed when any layout asset or coordinate regresses",
+    () => {
+      const tmp = makeTempDir("oa-dmg-stage-");
+      const fakeApp = join(tmp, "Open Artifacts.app");
+      mkdirSync(join(fakeApp, "Contents", "MacOS"), { recursive: true });
+      writeFileSync(
+        join(fakeApp, "Contents", "MacOS", "Open Artifacts"),
+        "bin",
+      );
 
-    const icnsPath = join(tmp, "OpenArtifacts.icns");
-    writeFileSync(icnsPath, makeValidIcns());
+      const icnsPath = join(tmp, "OpenArtifacts.icns");
+      writeFileSync(icnsPath, makeValidIcns());
 
-    const stageDir = join(tmp, "stage");
-    stageBrandedDmgContents({
-      stageDir,
-      appBundlePath: fakeApp,
-      volumeIconIcnsPath: icnsPath,
-      desktopRoot: DESKTOP_ROOT,
-      useTiffutil: false,
-      copyApp: (_src: string, dest: string) => {
-        mkdirSync(dest, { recursive: true });
-      },
-    });
+      const stageDir = join(tmp, "stage");
+      stageBrandedDmgContents({
+        stageDir,
+        appBundlePath: fakeApp,
+        volumeIconIcnsPath: icnsPath,
+        desktopRoot: DESKTOP_ROOT,
+        useTiffutil: false,
+        copyApp: (_src: string, dest: string) => {
+          mkdirSync(dest, { recursive: true });
+        },
+      });
 
-    const verified = assertMacDmgLayout(stageDir, {
-      expectedVolumeIconPath: icnsPath,
-      checkFinderInfo: false,
-    });
-    expect(verified.appIloc).toEqual(DMG_LAYOUT.appPosition);
-    expect(verified.appsIloc).toEqual(DMG_LAYOUT.applicationsPosition);
-    expect(verified.tiffPages).toHaveLength(2);
-
-    // Mismatched .VolumeIcon.icns fails closed.
-    const otherIcns = join(tmp, "other.icns");
-    writeFileSync(otherIcns, makeValidIcns("ic09"));
-    expect(() =>
-      assertMacDmgLayout(stageDir, {
-        expectedVolumeIconPath: otherIcns,
-        checkFinderInfo: false,
-      }),
-    ).toThrow(/VolumeIcon\.icns differs/);
-
-    // Wrong icon coordinates in .DS_Store fail closed.
-    const badDsStore = encodeDsStore([
-      ...parseDsStore(readFileSync(join(stageDir, ".DS_Store"))).records.filter(
-        (r) =>
-          !(r.filename === "Open Artifacts.app" && r.structureId === "Iloc"),
-      ),
-      {
-        filename: "Open Artifacts.app",
-        structureId: "Iloc",
-        dataType: "blob",
-        value: encodeIlocBlob(100, 100),
-      },
-    ]);
-    writeFileSync(join(stageDir, ".DS_Store"), badDsStore);
-    expect(() =>
-      assertMacDmgLayout(stageDir, {
+      const verified = assertMacDmgLayout(stageDir, {
         expectedVolumeIconPath: icnsPath,
         checkFinderInfo: false,
-      }),
-    ).toThrow(/Expected Open Artifacts\.app at \(168, 190\), got \(100, 100\)/);
+      });
+      expect(verified.appIloc).toEqual(DMG_LAYOUT.appPosition);
+      expect(verified.appsIloc).toEqual(DMG_LAYOUT.applicationsPosition);
+      expect(verified.tiffPages).toHaveLength(2);
 
-    // Missing .DS_Store fails closed.
-    unlinkSync(join(stageDir, ".DS_Store"));
-    expect(() =>
-      assertMacDmgLayout(stageDir, {
-        expectedVolumeIconPath: icnsPath,
-        checkFinderInfo: false,
-      }),
-    ).toThrow(/missing \.DS_Store/);
-  });
+      // Mismatched .VolumeIcon.icns fails closed.
+      const otherIcns = join(tmp, "other.icns");
+      writeFileSync(otherIcns, makeValidIcns("ic09"));
+      expect(() =>
+        assertMacDmgLayout(stageDir, {
+          expectedVolumeIconPath: otherIcns,
+          checkFinderInfo: false,
+        }),
+      ).toThrow(/VolumeIcon\.icns differs/);
+
+      // Wrong icon coordinates in .DS_Store fail closed.
+      const badDsStore = encodeDsStore([
+        ...parseDsStore(
+          readFileSync(join(stageDir, ".DS_Store")),
+        ).records.filter(
+          (r) =>
+            !(r.filename === "Open Artifacts.app" && r.structureId === "Iloc"),
+        ),
+        {
+          filename: "Open Artifacts.app",
+          structureId: "Iloc",
+          dataType: "blob",
+          value: encodeIlocBlob(100, 100),
+        },
+      ]);
+      writeFileSync(join(stageDir, ".DS_Store"), badDsStore);
+      expect(() =>
+        assertMacDmgLayout(stageDir, {
+          expectedVolumeIconPath: icnsPath,
+          checkFinderInfo: false,
+        }),
+      ).toThrow(
+        /Expected Open Artifacts\.app at \(168, 190\), got \(100, 100\)/,
+      );
+
+      // Missing .DS_Store fails closed.
+      unlinkSync(join(stageDir, ".DS_Store"));
+      expect(() =>
+        assertMacDmgLayout(stageDir, {
+          expectedVolumeIconPath: icnsPath,
+          checkFinderInfo: false,
+        }),
+      ).toThrow(/missing \.DS_Store/);
+    },
+  );
 
   it("never uses flaky Finder AppleScript UI scripting in macOS packaging scripts", () => {
     for (const rel of [
