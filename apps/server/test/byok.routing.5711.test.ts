@@ -65,7 +65,7 @@ import {
 } from "./byok-helpers.js";
 import { NO_CHARGE } from "./helpers.js";
 
-const NOW = Date.UTC(2026, 11, 23, 18);
+let NOW = Date.now();
 const DAY = 86_400_000;
 const SECRET_KEY = "sk-byok-slice2-super-secret-value-ZZZZ-9q8R";
 void DAY;
@@ -321,6 +321,7 @@ async function saveKey(
 }
 
 beforeEach(async () => {
+  NOW = Date.now();
   await clearByok();
   await clearBilling();
   billingFake = fakeBilling();
