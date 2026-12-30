@@ -3134,24 +3134,24 @@ export function atomicBackspace(
   return s ? { start: s.start, end: s.end } : null;
 }
 
-/** The text with code spans and every matched `@name` masked by spaces, keeping positions. */
+/** The text with code spans and every matched `@name` (including fallback aliases) masked by spaces, keeping positions. */
 function maskedRest(text: string, agents: readonly ArtifactAgent[]): string {
   let rest = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (m) =>
     " ".repeat(m.length),
   );
-  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(
-      `(^|\\s)@${escapeMention(a.name)}${MENTION_END}`,
-      "i",
-    );
+  const names = [...new Set(agents.flatMap((a) => agentMatchNames(a)))].sort(
+    (x, y) => y.length - x.length,
+  );
+  for (const name of names) {
+    const re = new RegExp(`(^|\\s)@${escapeMention(name)}${MENTION_END}`, "i");
     for (;;) {
       const m = re.exec(rest);
       if (!m) break;
       const at = m.index + (m[1]?.length ?? 0);
       rest =
         rest.slice(0, at) +
-        " ".repeat(a.name.length + 1) +
-        rest.slice(at + a.name.length + 1);
+        " ".repeat(name.length + 1) +
+        rest.slice(at + name.length + 1);
     }
   }
   return rest;

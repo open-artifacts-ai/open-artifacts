@@ -139,7 +139,7 @@ export function HostedAssistantSettingsCard() {
     ? "Self-hosted AI"
     : byokActive
       ? `Workspace ${byokProviderLabel} key`
-      : "DeepSeek v4.1 Flash";
+      : "Built-in assistant";
 
   const middleSections = (
     <>

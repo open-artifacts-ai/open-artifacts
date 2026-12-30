@@ -29,7 +29,7 @@ test.describe("Assistant personalization (#6108)", () => {
     page,
   }) => {
     for (const mode of [
-      { qs: "&hosted=plan-team", sub: "DeepSeek v4.1 Flash" },
+      { qs: "&hosted=plan-team", sub: "Built-in assistant" },
       { qs: "", sub: "Self-hosted AI" },
     ]) {
       await page.goto(`/settings/agents?${FLAGS_ON}${mode.qs}`);

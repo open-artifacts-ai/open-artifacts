@@ -51,6 +51,9 @@ export function AssistantPersonalizationFrame({
   children: ReactNode;
 }) {
   const { query } = useAssistantIdentity(true);
+  const loaded = query.isSuccess && query.data !== undefined;
+  const loadPending = query.isPending && !query.data;
+  const loadError = query.isError && !query.data;
   const saved = query.data ?? DEFAULT_ASSISTANT_IDENTITY;
   const updateMut = useUpdateAssistantIdentity(userId);
   const uploadMut = useUploadAssistantAvatar(userId);
@@ -71,14 +74,15 @@ export function AssistantPersonalizationFrame({
   const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(
     null,
   );
+  const [failedCropSrc, setFailedCropSrc] = useState<string | null>(null);
   const [cropZoom, setCropZoom] = useState<number>(1);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [justSavedMsg, setJustSavedMsg] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
 
-  // Sync draft fields when initial server identity arrives (only while clean).
-  const hydratedRef = useRef(false);
+  // Sync draft fields once the confirmed server baseline arrives.
+  const hydratedRef = useRef(Boolean(query.data));
   useEffect(() => {
     if (!query.data || hydratedRef.current) return;
     hydratedRef.current = true;
@@ -99,15 +103,21 @@ export function AssistantPersonalizationFrame({
 
   const busy =
     updateMut.isPending || uploadMut.isPending || deleteMut.isPending;
+  const controlsDisabled = busy || !loaded;
 
   const cleanDraftHandle = normalizeAssistantHandleInput(draftHandle);
   const savedHandle = saved.handle ?? "";
-  const handleChanged = cleanDraftHandle !== savedHandle;
+  const handleChanged = loaded && cleanDraftHandle !== savedHandle;
 
-  const handleCheck = useCheckAssistantHandle(draftHandle, true, saved.handle);
+  const handleCheck = useCheckAssistantHandle(
+    draftHandle,
+    loaded,
+    saved.handle,
+  );
 
   // Determine whether avatar selection differs from saved server state.
   const avatarChanged = (() => {
+    if (!loaded) return false;
     if (avatarTab === "default") return saved.avatar.kind !== "default";
     if (avatarTab === "animal") {
       return (
@@ -120,11 +130,11 @@ export function AssistantPersonalizationFrame({
     return pendingFile !== null;
   })();
 
-  const dirty = handleChanged || avatarChanged;
+  const dirty = loaded && (handleChanged || avatarChanged);
 
   const hasSavedCustom =
-    saved.handle !== null || saved.avatar.kind !== "default";
-  const canReset = !busy && (hasSavedCustom || dirty);
+    loaded && (saved.handle !== null || saved.avatar.kind !== "default");
+  const canReset = loaded && !busy && (hasSavedCustom || dirty);
 
   // Live preview avatar (mirrors current selection in real time).
   const previewAvatar: AssistantAvatar = (() => {
@@ -161,7 +171,8 @@ export function AssistantPersonalizationFrame({
     pendingFile === null &&
     saved.avatar.kind !== "upload";
 
-  const canSave = !busy && dirty && !handleBlocksSave && !uploadMissingPhoto;
+  const canSave =
+    loaded && !busy && dirty && !handleBlocksSave && !uploadMissingPhoto;
 
   const clearPendingPhoto = () => {
     setPendingFile(null);
@@ -228,6 +239,7 @@ export function AssistantPersonalizationFrame({
       return;
     }
     setUploadError(null);
+    setFailedCropSrc(null);
     setPendingFile(file);
     setCropZoom(1.1);
     setAvatarTab("upload");
@@ -363,8 +375,32 @@ export function AssistantPersonalizationFrame({
     <div
       className="oa-ai-assistant-card"
       data-assistant-personalization=""
-      data-personalization-loaded={query.isSuccess ? "true" : undefined}
+      data-personalization-loaded={loaded ? "true" : undefined}
+      aria-busy={loadPending || undefined}
     >
+      {loadError && (
+        <div
+          className="oa-ai-error-banner oa-ai-load-error"
+          role="alert"
+          data-personalization-load-error=""
+        >
+          <span className="oa-ai-error-bang" aria-hidden="true">
+            !
+          </span>
+          <span className="flex-1">
+            Couldn&apos;t load your assistant identity.
+          </span>
+          <button
+            type="button"
+            className="oa-ai-pers-btn sm"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Live Identity Preview Banner */}
       <div className="oa-ai-preview-banner" data-assistant-preview="">
         <div className="oa-ai-preview-id">
@@ -428,7 +464,7 @@ export function AssistantPersonalizationFrame({
               placeholder="Assistant"
               autoComplete="off"
               spellCheck={false}
-              disabled={busy}
+              disabled={controlsDisabled}
               aria-invalid={isHandleError || undefined}
               onChange={(e) => {
                 const raw = e.target.value;
@@ -492,7 +528,7 @@ export function AssistantPersonalizationFrame({
               className="oa-ai-avatar-tab"
               role="tab"
               aria-selected={avatarTab === tabKey}
-              disabled={busy}
+              disabled={controlsDisabled}
               onClick={() => {
                 setAvatarTab(tabKey);
                 setSaveError(null);
@@ -533,7 +569,7 @@ export function AssistantPersonalizationFrame({
                   className="oa-ai-animal-btn"
                   data-animal-opt={item.id}
                   aria-pressed={animal === item.id}
-                  disabled={busy}
+                  disabled={controlsDisabled}
                   onClick={() => {
                     setAnimal(item.id);
                     setSaveError(null);
@@ -560,7 +596,7 @@ export function AssistantPersonalizationFrame({
                   data-color-opt={idx}
                   aria-label={`Color ${idx + 1}`}
                   aria-pressed={color === idx}
-                  disabled={busy}
+                  disabled={controlsDisabled}
                   style={{
                     background: `var(--oa-presence-${idx}, ${hex})`,
                   }}
@@ -580,9 +616,13 @@ export function AssistantPersonalizationFrame({
           <div className="oa-ai-avatar-panel" role="tabpanel">
             <div className="oa-ai-upload-layout">
               <div
-                className={`oa-ai-crop-box${cropPreviewSrc ? " has-photo" : ""}`}
+                className={`oa-ai-crop-box${
+                  cropPreviewSrc && failedCropSrc !== cropPreviewSrc
+                    ? " has-photo"
+                    : ""
+                }`}
               >
-                {cropPreviewSrc ? (
+                {cropPreviewSrc && failedCropSrc !== cropPreviewSrc ? (
                   <>
                     <img
                       src={cropPreviewSrc}
@@ -596,9 +636,15 @@ export function AssistantPersonalizationFrame({
                             }
                           : undefined
                       }
+                      onError={() => setFailedCropSrc(cropPreviewSrc)}
                     />
                     <div className="oa-ai-crop-ring" aria-hidden="true" />
                   </>
+                ) : cropPreviewSrc && failedCropSrc === cropPreviewSrc ? (
+                  <div className="oa-ai-crop-empty" data-crop-photo-fallback="">
+                    <HostedAiMark size="48" avatar={{ kind: "default" }} />
+                    <span>Photo unavailable</span>
+                  </div>
                 ) : (
                   <div className="oa-ai-crop-empty" aria-hidden="true">
                     <ImagePlus className="size-6" />
@@ -618,7 +664,7 @@ export function AssistantPersonalizationFrame({
                       ref={fileInputRef}
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
-                      disabled={busy}
+                      disabled={controlsDisabled}
                       onChange={onFileChange}
                     />
                   </label>
@@ -626,7 +672,7 @@ export function AssistantPersonalizationFrame({
                     <button
                       type="button"
                       className="oa-ai-pers-btn sm ghost"
-                      disabled={busy}
+                      disabled={controlsDisabled}
                       onClick={() => void onRemovePhoto()}
                     >
                       Remove photo
@@ -643,7 +689,7 @@ export function AssistantPersonalizationFrame({
                       max={1.6}
                       step={0.05}
                       value={cropZoom}
-                      disabled={busy}
+                      disabled={controlsDisabled}
                       onChange={(e) => setCropZoom(Number(e.target.value))}
                     />
                     <span className="oa-ai-zoom-val">
@@ -689,13 +735,17 @@ export function AssistantPersonalizationFrame({
         >
           {busy
             ? "Saving…"
-            : dirty
-              ? "Unsaved changes"
-              : justSavedMsg
-                ? `✓ ${justSavedMsg}`
-                : saved.handle
-                  ? `Saved · visible as ${saved.displayHandle} (fallback @Assistant)`
-                  : "Saved · using default @Assistant"}
+            : loadPending
+              ? "Loading assistant identity…"
+              : loadError
+                ? "Assistant identity unavailable"
+                : dirty
+                  ? "Unsaved changes"
+                  : justSavedMsg
+                    ? `✓ ${justSavedMsg}`
+                    : saved.handle
+                      ? `Saved · visible as ${saved.displayHandle} (fallback @Assistant)`
+                      : "Saved · using default @Assistant"}
         </span>
         <div className="oa-ai-save-actions">
           <button

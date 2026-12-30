@@ -31,7 +31,10 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostedAiMark } from "../src/ai/HostedAiBits";
 import { HostedAssistantSettingsCard } from "../src/ai/HostedAssistantSettingsCard";
-import { assistantIdentityQk } from "../src/api/assistantIdentity";
+import {
+  assistantIdentityQk,
+  useUploadAssistantAvatar,
+} from "../src/api/assistantIdentity";
 import { qk } from "../src/api/queries";
 import { LibraryAssistant } from "../src/library/assistant/LibraryAssistant";
 import {
@@ -45,6 +48,8 @@ import {
   MentionMenu,
   matchAgents,
   mentionSpans,
+  unmatchedMentionSpans,
+  unmatchedMentions,
 } from "../src/viewer/comments/asks";
 import { CommentsBody } from "../src/viewer/comments/CommentsBody";
 import { CommentsProvider } from "../src/viewer/comments/useComments";
@@ -213,7 +218,13 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
         ),
       ).toBeTruthy();
     });
-    expect(screen.getByText("for Leo · DeepSeek v4.1 Flash")).toBeVisible();
+    expect(screen.getByText("for Leo · Built-in assistant")).toBeVisible();
+    const previewEl = hostedView.container.querySelector(
+      "[data-assistant-preview]",
+    ) as HTMLElement;
+    expect(previewEl.textContent ?? "").not.toMatch(
+      /\b(DeepSeek|OpenAI|Anthropic|Gemini|Claude)\b/i,
+    );
     assertCleanCopy(hostedView.container);
 
     const input = screen.getByLabelText("Assistant handle");
@@ -585,7 +596,7 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
       document.querySelector('.oa-lib-open [data-animal="fox"]'),
     ).toBeTruthy();
 
-    // Open drawer -> header shows @Jarvis, for Leo · DeepSeek v4.1 Flash, Personalize link, and personalized placeholder
+    // Open drawer -> header shows @Jarvis, for Leo · Built-in assistant, Personalize link, and personalized placeholder
     const rootRoute = createRootRoute({
       component: () => (
         <LibraryAssistant
@@ -615,8 +626,9 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
       within(dialog).getByRole("heading", { name: "@Jarvis" }),
     ).toBeVisible();
     expect(
-      within(dialog).getByText("for Leo · DeepSeek v4.1 Flash"),
+      within(dialog).getByText("for Leo · Built-in assistant"),
     ).toBeVisible();
+    expect(dialog.textContent ?? "").not.toMatch(/\bDeepSeek\b/i);
     const personalizeLink = within(dialog).getByRole("link", {
       name: "Personalize",
     });
@@ -901,5 +913,275 @@ describe("Per-member Assistant personalization UI (#6108)", () => {
     expect(bodyEl.textContent).toContain("for Leo");
     expect(bodyEl.textContent).toContain("Nova");
     expect(bodyEl.textContent).toContain("for Maya");
+  });
+
+  it("gates Settings controls while loading, recovers on GET error with Retry, and clears empty cache on failed avatar upload (no revoked blob:)", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let resolveInitial!: (res: Response) => void;
+    const initialPromise = new Promise<Response>((resolve) => {
+      resolveInitial = resolve;
+    });
+    let getCount = 0;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return initialPromise;
+        }
+        return HttpResponse.json(JARVIS_IDENTITY);
+      }),
+    );
+
+    const pendingView = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    // While GET is pending: controls disabled, loading status shown, never fake "Saved · using default @Assistant"
+    await waitFor(() => {
+      expect(getCount).toBe(1);
+    });
+    expect(screen.getByLabelText("Assistant handle")).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Save identity" }),
+    ).toBeDisabled();
+    expect(screen.getByText("Loading assistant identity…")).toBeVisible();
+    expect(screen.queryByText(/Saved · using default/)).toBeNull();
+
+    // Resolve initial GET with 503 error -> inline load error banner + Retry
+    resolveInitial(
+      HttpResponse.json(
+        { error: { code: "unavailable", message: "Try again" } },
+        { status: 503 },
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        pendingView.container.querySelector(
+          "[data-personalization-load-error]",
+        ),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText("Assistant identity unavailable")).toBeVisible();
+    expect(screen.queryByText(/Saved · using default/)).toBeNull();
+    expect(screen.getByLabelText("Assistant handle")).toBeDisabled();
+
+    // Click Retry -> recovers and hydrates saved Jarvis identity
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        pendingView.container.querySelector(
+          '[data-personalization-loaded="true"]',
+        ),
+      ).toBeTruthy();
+    });
+    expect(screen.getByLabelText("Assistant handle")).toHaveValue("Jarvis");
+    expect(screen.getByLabelText("Assistant handle")).toBeEnabled();
+    pendingView.unmount();
+
+    // Failed PUT /avatar when identity cache is empty (prev === undefined) removes optimistic blob: URL
+    const emptyUserId = "user_empty_cache_blob";
+    const createObjSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:https://hq.open-artifacts.app/optimistic-test");
+    const revokeObjSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+
+    server.use(
+      http.put(`*${R.assistantIdentityAvatar}`, () =>
+        HttpResponse.json(
+          { error: { code: "unavailable", message: "Storage offline" } },
+          { status: 503 },
+        ),
+      ),
+    );
+
+    function UploadProbe() {
+      const upload = useUploadAssistantAvatar(emptyUserId);
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            const f = new File([new Uint8Array([137, 80, 78, 71])], "a.png", {
+              type: "image/png",
+            });
+            upload.mutate({ file: f, zoom: 1 });
+          }}
+        >
+          Trigger upload
+        </button>
+      );
+    }
+
+    lastClient.removeQueries({
+      queryKey: assistantIdentityQk.identity(emptyUserId),
+      exact: true,
+    });
+    render(
+      <QueryClientProvider client={lastClient}>
+        <UploadProbe />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Trigger upload" }));
+    await waitFor(() => {
+      expect(revokeObjSpy).toHaveBeenCalledWith(
+        "blob:https://hq.open-artifacts.app/optimistic-test",
+      );
+    });
+    // Cache must be completely cleared (undefined), never left pointing at the revoked blob: URL
+    expect(
+      lastClient.getQueryData(assistantIdentityQk.identity(emptyUserId)),
+    ).toBeUndefined();
+
+    createObjSpy.mockRestore();
+    revokeObjSpy.mockRestore();
+  });
+
+  it("treats fallback @Assistant as matched in unmatchedMentions and unmatchedMentionSpans when renamed", () => {
+    const jarvisAgent: ArtifactAgent = {
+      key: HOSTED_AI_AGENT_KEY,
+      name: "Jarvis",
+      online: true,
+      state: "online",
+      hosted: true,
+      avatar: { kind: "animal", animal: "fox", color: 8 },
+      fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+    };
+
+    expect(unmatchedMentions("@Assistant hello", [jarvisAgent])).toEqual([]);
+    expect(unmatchedMentionSpans("@Assistant hello", [jarvisAgent])).toEqual(
+      [],
+    );
+    expect(unmatchedMentions("@Jarvis hello", [jarvisAgent])).toEqual([]);
+    expect(unmatchedMentions("@Assistant and @Ghost", [jarvisAgent])).toEqual([
+      "Ghost",
+    ]);
+    expect(
+      unmatchedMentionSpans("@Assistant and @Ghost", [jarvisAgent]),
+    ).toHaveLength(1);
+  });
+
+  it("invalidates warm ['comment-agents', id] roster caches on save without touching historical comment caches", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let saved: AssistantIdentity = JARVIS_IDENTITY;
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () => HttpResponse.json(saved)),
+      http.get(`*${R.assistantIdentityHandle}`, ({ request }) => {
+        const h = new URL(request.url).searchParams.get("handle") ?? "";
+        return HttpResponse.json({
+          available: true,
+          reason: "ok",
+          message: `@${h} is available. @Assistant continues to work as your fallback alias.`,
+        });
+      }),
+      http.patch(`*${R.assistantIdentity}`, async ({ request }) => {
+        const body = (await request.json()) as { handle?: string | null };
+        saved = {
+          ...saved,
+          handle: body.handle ?? null,
+          displayHandle: body.handle ? `@${body.handle}` : "@Assistant",
+        };
+        return HttpResponse.json(saved);
+      }),
+    );
+
+    // Warm both comment-agents roster cache and historical comments snapshot cache
+    lastClient.setQueryData(["comment-agents", "art_warm"], {
+      agents: [{ key: HOSTED_AI_AGENT_KEY, name: "Jarvis", online: true }],
+    });
+    const historicalSnapshot = { threads: [{ id: "t_hist_1" }] };
+    lastClient.setQueryData(["comments", "art_warm"], historicalSnapshot);
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText("Assistant handle"), {
+      target: { value: "Nova" },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save identity" }),
+      ).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save identity" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved identity as @Nova/)).toBeVisible();
+    });
+
+    const agentsState = lastClient.getQueryState([
+      "comment-agents",
+      "art_warm",
+    ]);
+    const commentsState = lastClient.getQueryState(["comments", "art_warm"]);
+    expect(agentsState?.isInvalidated).toBe(true);
+    expect(commentsState?.isInvalidated).toBe(false);
+    expect(lastClient.getQueryData(["comments", "art_warm"])).toEqual(
+      historicalSnapshot,
+    );
+  });
+
+  it("shows a fallback in the Settings upload crop pane if the saved uploaded photo 404s, while keeping replace and remove available", async () => {
+    const me = mockMe({ hosted: true, personalizationFlag: true });
+    let deleteCount = 0;
+    const uploadedIdentity: AssistantIdentity = {
+      ...JARVIS_IDENTITY,
+      avatar: {
+        kind: "upload",
+        url: `/api/v1/assistant/avatars/${me.user.id}?v=7`,
+        version: 7,
+      },
+    };
+
+    server.use(
+      http.get(`*${R.assistantIdentity}`, () =>
+        HttpResponse.json(uploadedIdentity),
+      ),
+      http.delete(`*${R.assistantIdentityAvatar}`, () => {
+        deleteCount += 1;
+        return HttpResponse.json({
+          ...JARVIS_IDENTITY,
+          avatar: { kind: "default" },
+        });
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-personalization-loaded="true"]'),
+      ).toBeTruthy();
+    });
+
+    const cropImg = container.querySelector(
+      ".oa-ai-crop-img",
+    ) as HTMLImageElement;
+    expect(cropImg).toBeTruthy();
+
+    fireEvent.error(cropImg);
+    expect(container.querySelector("[data-crop-photo-fallback]")).toBeTruthy();
+    expect(screen.getByText("Photo unavailable")).toBeVisible();
+    expect(container.querySelector(".oa-ai-crop-img")).toBeNull();
+
+    // Both replace ("Choose image" file input) and "Remove photo" remain usable
+    expect(screen.getByLabelText("Choose image")).toBeEnabled();
+    const removeBtn = screen.getByRole("button", { name: "Remove photo" });
+    expect(removeBtn).toBeEnabled();
+    fireEvent.click(removeBtn);
+    await waitFor(() => {
+      expect(deleteCount).toBe(1);
+    });
   });
 });

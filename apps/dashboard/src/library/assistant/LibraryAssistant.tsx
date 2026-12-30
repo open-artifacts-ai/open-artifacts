@@ -230,10 +230,10 @@ export function LibraryAssistant({
   const identity = useEffectiveAssistantIdentity();
   const displayHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
   const ownerFirst = (me?.user.name ?? "").trim().split(/\s+/)[0] || "you";
-  const modelLabel = byok
+  const headerSubLabel = byok
     ? byokComposerCueText(byok)
     : hosted
-      ? "DeepSeek v4.1 Flash"
+      ? "Built-in assistant"
       : "Self-hosted AI";
   const forget = useForgetLibraryAvailability();
   const column = useColumn();
@@ -457,7 +457,7 @@ export function LibraryAssistant({
                         <h3>{displayHandle}</h3>
                       </Dialog.Title>
                       <small>
-                        for {ownerFirst} · {modelLabel}
+                        for {ownerFirst} · {headerSubLabel}
                       </small>
                     </div>
                   </div>
@@ -512,7 +512,6 @@ export function LibraryAssistant({
                     <div className="oa-lib-asst-turn-h">
                       <AssistantMark avatar={identity.avatar} size="sm" />
                       <b>{displayHandle}</b>
-                      <small>· {modelLabel}</small>
                     </div>
                   )}
                   <div className="oa-lib-reply">

@@ -287,12 +287,7 @@ function syncIdentityCaches(
 }
 
 function invalidateRelatedSurfaces(qc: QueryClient) {
-  void qc.invalidateQueries({
-    predicate: (q) =>
-      Array.isArray(q.queryKey) &&
-      q.queryKey[0] === "artifact" &&
-      q.queryKey[2] === "agents",
-  });
+  void qc.invalidateQueries({ queryKey: ["comment-agents"] });
 }
 
 function applyOptimisticPatch(
@@ -427,6 +422,11 @@ export function useUploadAssistantAvatar(userId?: string) {
       if (ctx?.previewUrl) URL.revokeObjectURL(ctx.previewUrl);
       if (ctx?.prev !== undefined) {
         qc.setQueryData(assistantIdentityQk.identity(userId), ctx.prev);
+      } else {
+        qc.removeQueries({
+          queryKey: assistantIdentityQk.identity(userId),
+          exact: true,
+        });
       }
       if (ctx?.prevLib !== undefined) {
         qc.setQueryData(
@@ -476,6 +476,11 @@ export function useDeleteAssistantAvatar(userId?: string) {
     onError: (_err, _v, ctx) => {
       if (ctx?.prev !== undefined) {
         qc.setQueryData(assistantIdentityQk.identity(userId), ctx.prev);
+      } else {
+        qc.removeQueries({
+          queryKey: assistantIdentityQk.identity(userId),
+          exact: true,
+        });
       }
       if (ctx?.prevLib !== undefined) {
         qc.setQueryData(
