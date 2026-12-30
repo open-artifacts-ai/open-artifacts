@@ -82,13 +82,21 @@ for (const scheme of ["light", "dark"] as const) {
         name: "Floating bottom bar",
       });
       await expect(bottomBar).toBeVisible();
-      // Design parity (#4142): desktop dock includes Table, Image, and Mention (@).
+      // Design parity (#4142 / #6117): desktop dock includes live Table picker, Image, and Mention (@).
       await expect(bottomBar.locator("[data-tool='table']")).toBeVisible();
-      await expect(bottomBar.locator("[data-tool='table']")).toBeDisabled();
+      await expect(bottomBar.locator("[data-tool='table']")).toBeEnabled();
       await expect(bottomBar.locator("[data-tool='image']")).toBeVisible();
       await expect(bottomBar.locator("[data-tool='image']")).toBeDisabled();
       await expect(bottomBar.locator("[data-tool='mention']")).toBeVisible();
       await snap(page, `s2-desktop-${scheme}-bottom-bar`);
+
+      // Open 4x4 Table insert popover and dismiss with Escape.
+      await bottomBar.locator("[data-tool='table']").click();
+      const tablePopover = page.locator("[data-table-insert-popover]");
+      await expect(tablePopover).toBeVisible();
+      await expect(tablePopover.locator(".oa-grid-cell")).toHaveCount(16);
+      await page.keyboard.press("Escape");
+      await expect(tablePopover).toBeHidden();
 
       // Open Text/Headings submenu & More formatting submenu.
       await bottomBar.locator("[data-tool='headings']").click();
