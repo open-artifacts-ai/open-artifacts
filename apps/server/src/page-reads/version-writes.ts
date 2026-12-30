@@ -468,6 +468,7 @@ export async function publishNative(
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
   opts: {
     noCreator?: boolean;
+    now?: number;
     viewerAgent?: ViewerAgent;
     assistantCaller?: RequestCaller;
     sealedFolderId?: string;
@@ -570,7 +571,7 @@ export async function publishNative(
     };
   }
   const db = env.DB;
-  const now = Date.now();
+  const now = opts.now ?? Date.now();
   const uploadCutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
   const asDoc = input.format === "doc";
   if (!design && input.uploadId !== undefined && !asDoc) {
@@ -633,7 +634,7 @@ export async function publishNative(
       : planFiles(input));
   // Wall ms per step (D1 checks, R2, the batch, the DO calls): hosted
   // publishes stall at low CPU and the step must be visible. Ids and ms only.
-  const at: number[] = [now];
+  const at: number[] = [Date.now()];
   const mark = () => at.push(Date.now());
   const notFound = () => new ApiError("not_found", "Not found");
   let id: string;
@@ -1196,11 +1197,12 @@ export async function publishNative(
   if (restoredFrom === undefined) await requireFreeStorage(env, 1);
   mark();
   const { manifest, written, uploadIds } = await (design
-    ? materializeNative
-    : materialize)(env, id, user.id, plan, {
-    digest: true,
-    presenterNotes: input.presenterNotes,
-  });
+    ? materializeNative(env, id, user.id, plan, { digest: true })
+    : materialize(env, id, user.id, plan, {
+        digest: true,
+        presenterNotes: input.presenterNotes,
+        now,
+      }));
   mark();
   // #4263: an importKey re-publish of byte-identical content (same entry,
   // format and per-file digests, no title or visibility change) writes no
@@ -2222,6 +2224,7 @@ export async function publishOrdinary(
   mode: PublishMode = "any",
   opts: {
     noCreator?: boolean;
+    now?: number;
     sealedFolderId?: string;
     viewerAgent?: ViewerAgent;
     assistantCaller?: RequestCaller;

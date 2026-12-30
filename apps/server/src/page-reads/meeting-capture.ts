@@ -237,6 +237,7 @@ export async function publishMeetingMarkdown(
       null,
       ctx,
       "create",
+      { now },
     );
     committed = true;
     return published;

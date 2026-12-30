@@ -673,7 +673,7 @@ export async function materialize(
   userId: string,
   plan: Plan,
   /** Record each inline file's digest (hosted: the free storage cap). */
-  o: { digest?: boolean; presenterNotes?: PresenterNotes } = {},
+  o: { digest?: boolean; presenterNotes?: PresenterNotes; now?: number } = {},
 ): Promise<{
   manifest: ManifestEntry[];
   written: string[];
@@ -691,7 +691,7 @@ export async function materialize(
       .all<UploadRow>();
     for (const row of r.results) rows.set(row.id, row);
   }
-  const cutoff = Date.now() - LIMITS.uploadTtlHours * 3600 * 1000;
+  const cutoff = (o.now ?? Date.now()) - LIMITS.uploadTtlHours * 3600 * 1000;
   let total = 0;
   for (const f of plan.files) {
     if ("keep" in f.source) {

@@ -78,6 +78,7 @@ export async function publishCapturedAttachment(
       null,
       ctx,
       "create",
+      { now },
     );
     committed = true;
     return true;
@@ -182,6 +183,7 @@ export async function publishCapturedPdf(
       null,
       ctx,
       "create",
+      { now },
     );
     committed = true;
     return { id: published.id, url: published.url };
