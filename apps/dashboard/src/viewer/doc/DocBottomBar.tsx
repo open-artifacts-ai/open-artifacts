@@ -39,6 +39,9 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
+  Heading5,
+  Heading6,
   Image as ImageIcon,
   Link as LinkIcon,
   List,
@@ -51,7 +54,6 @@ import {
   Sparkles,
   SquareCode,
   Strikethrough,
-  Table2,
   Undo2,
   Users,
 } from "lucide-react";
@@ -109,6 +111,7 @@ import {
   docImageSource,
   insertDocImage,
 } from "./DocImageNode";
+import { InsertTableButton } from "./DocTableToolbar";
 import { LINK_REFUSED, toAllowedHref } from "./extensions";
 import type { DocMode } from "./suggestions";
 import { ariaShortcut, LINK_KEYS, shortcutText } from "./Toolbar";
@@ -1449,6 +1452,9 @@ export function DocBottomBar({
       h1: e.isActive("heading", { level: 1 }),
       h2: e.isActive("heading", { level: 2 }),
       h3: e.isActive("heading", { level: 3 }),
+      h4: e.isActive("heading", { level: 4 }),
+      h5: e.isActive("heading", { level: 5 }),
+      h6: e.isActive("heading", { level: 6 }),
       bold: e.isActive("bold"),
       italic: e.isActive("italic"),
       strike: e.isActive("strike"),
@@ -1458,6 +1464,7 @@ export function DocBottomBar({
       bullet: e.isActive("bulletList"),
       ordered: e.isActive("orderedList"),
       task: e.isActive("taskList"),
+      table: e.isActive("table"),
       link: e.isActive("link"),
       canUndo: e.can().undo(),
       canRedo: e.can().redo(),
@@ -1577,8 +1584,20 @@ export function DocBottomBar({
       ? "H2"
       : editorState.h3
         ? "H3"
-        : "Aa";
-  const headingActive = editorState.h1 || editorState.h2 || editorState.h3;
+        : editorState.h4
+          ? "H4"
+          : editorState.h5
+            ? "H5"
+            : editorState.h6
+              ? "H6"
+              : "Aa";
+  const headingActive =
+    editorState.h1 ||
+    editorState.h2 ||
+    editorState.h3 ||
+    editorState.h4 ||
+    editorState.h5 ||
+    editorState.h6;
   const askShortcut = shortcutText(ASK_KEYS, mac);
 
   return (
@@ -1679,14 +1698,27 @@ export function DocBottomBar({
                           />
                         )}
                       </DropdownMenuItem>
-                      {([1, 2, 3] as const).map((level) => {
-                        const Icon = [Heading1, Heading2, Heading3][level - 1];
+                      {([1, 2, 3, 4, 5, 6] as const).map((level) => {
+                        const Icon = [
+                          Heading1,
+                          Heading2,
+                          Heading3,
+                          Heading4,
+                          Heading5,
+                          Heading6,
+                        ][level - 1];
                         const active =
                           level === 1
                             ? editorState.h1
                             : level === 2
                               ? editorState.h2
-                              : editorState.h3;
+                              : level === 3
+                                ? editorState.h3
+                                : level === 4
+                                  ? editorState.h4
+                                  : level === 5
+                                    ? editorState.h5
+                                    : editorState.h6;
                         return (
                           <DropdownMenuItem
                             key={level}
@@ -1804,25 +1836,11 @@ export function DocBottomBar({
                     </TooltipContent>
                   </Tooltip>
 
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span className="oa-mob-hide inline-flex">
-                        <button
-                          type="button"
-                          className="oa-fb-btn"
-                          aria-label="Table"
-                          title="Tables — coming soon"
-                          disabled
-                          data-tool="table"
-                        >
-                          <Table2 className="size-3.5" aria-hidden="true" />
-                        </button>
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent side="top" sideOffset={8}>
-                      Tables — coming soon
-                    </TooltipContent>
-                  </Tooltip>
+                  <InsertTableButton
+                    editor={editor}
+                    side="top"
+                    active={editorState.table}
+                  />
 
                   <Tooltip>
                     <TooltipTrigger asChild>

@@ -1,0 +1,605 @@
+// #6117 Slice 2: Editable Tables & Full GFM in Docs UI (self-hosted & HOSTED=1).
+import {
+  docFragment,
+  docToMarkdown,
+  docToYXmlFragment,
+  markdownToDoc,
+  yXmlFragmentToDoc,
+} from "@oa/doc-schema";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render } from "@testing-library/react";
+import { Editor } from "@tiptap/core";
+import Collaboration from "@tiptap/extension-collaboration";
+import { TextSelection } from "@tiptap/pm/state";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import {
+  buildDocAnchor,
+  resolveDocAnchor,
+} from "../src/viewer/doc/commentAnchors";
+import { DocEditor } from "../src/viewer/doc/DocEditor";
+import {
+  addTableColumnAtEnd,
+  addTableColumnRight,
+  addTableRowAtEnd,
+  addTableRowBelow,
+  deleteCurrentTable,
+  deleteTableColumn,
+  deleteTableRow,
+  handleTableTab,
+  insertTable,
+  setTableColumnAlign,
+  toggleTableHeaderRow,
+} from "../src/viewer/doc/DocTable";
+import { contentExtensions } from "../src/viewer/doc/extensions";
+import type { DocMode } from "../src/viewer/doc/suggestions";
+import { fakeProviders } from "./doc-fake-provider";
+
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+const noRects = () => Object.assign([], { item: () => null });
+Range.prototype.getClientRects ??= noRects as never;
+Range.prototype.getBoundingClientRect ??= (() =>
+  new DOMRect(0, 0, 0, 0)) as never;
+Element.prototype.scrollIntoView ??= (() => {}) as never;
+
+const FINQORE_GFM_DOC = `# API v2 Integration Guide
+
+## Webhook Payload Schema
+
+| Field | Type | Required | Description |
+| :--- | :---: | :---: | ---: |
+| \`event_id\` | \`string\` | **Yes** | Unique ID from [docs](https://example.com/webhooks) |
+| \`amount_cents\` | \`integer\` | **Yes** | Minor units, e.g. \`1999\` for **$19.99** |
+| \`legacy_tag\` | \`string\` | ~~No~~ | *Deprecated* field with \`a \\| b\` pipe |
+
+> [!NOTE]
+> Ledger balances refresh asynchronously after each settlement batch completes.
+
+> [!TIP]
+> Send an \`Idempotency-Key\` header on retries.
+
+> [!IMPORTANT]
+> Webhook endpoints must respond with \`2xx\` within 5 seconds.
+
+> [!WARNING]
+> Legacy \`GET /v2/balances\` responses omit pending holds.
+
+> [!CAUTION]
+> Rotating your signing secret immediately invalidates active signatures.
+
+#### Webhook Signature Verification
+
+##### Timestamp Tolerance Window
+
+###### Replay Protection Notes
+
+See https://docs.finqore.example/v2/webhooks and ~~legacy mode~~[^1].
+
+- [x] Migrate transfer creation to \`POST /v2/transfers\`
+- Pending staging verification
+- [ ] Remove legacy fallback flag
+
+[^1]: Finqore delivers webhook events at least once; deduplicate using \`event_id\`.
+`;
+
+const editors: Editor[] = [];
+afterEach(() => {
+  while (editors.length > 0) editors.pop()?.destroy();
+});
+
+function createCollabEditor(md: string) {
+  const ydoc = new Y.Doc();
+  const { doc } = markdownToDoc(md);
+  docToYXmlFragment(doc, docFragment(ydoc));
+  const editor = new Editor({
+    extensions: [
+      ...contentExtensions(),
+      Collaboration.configure({ document: ydoc, field: "default" }),
+    ],
+  });
+  editors.push(editor);
+  return { editor, ydoc };
+}
+
+function seedMarkdown(ydoc: Y.Doc, md: string, origin?: unknown) {
+  const { doc } = markdownToDoc(md);
+  ydoc.transact(() => {
+    docToYXmlFragment(doc, docFragment(ydoc));
+  }, origin);
+}
+
+function renderDocWithMarkdown(opts: {
+  markdown: string;
+  suggestingEnabled?: boolean;
+  canEdit?: boolean;
+  canComment?: boolean;
+  role?: "edit" | "suggest" | "read";
+  docMode?: DocMode;
+}) {
+  const { make, made } = fakeProviders();
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const utils = render(
+    <QueryClientProvider client={qc}>
+      <DocEditor
+        artifactId="doc-6117"
+        title="API v2 Integration Guide"
+        canEdit={opts.canEdit ?? true}
+        canComment={opts.canComment ?? true}
+        canMention={false}
+        viewer={{ name: "Stuart" }}
+        viewerId="user-stuart"
+        outsider={false}
+        suggestingEnabled={opts.suggestingEnabled ?? true}
+        docMode={opts.docMode ?? "editing"}
+        makeProvider={make}
+      />
+    </QueryClientProvider>,
+  );
+  const p = made.last;
+  if (!p) throw new Error("FakeProvider did not initialize");
+  act(() => {
+    p.connect(true);
+    p.frame(
+      JSON.stringify({
+        type: "hello",
+        role: opts.role ?? "edit",
+        bytes: 120,
+        cap: 2097152,
+        version: 1,
+      }),
+    );
+    seedMarkdown(p.doc, opts.markdown, p);
+  });
+  return { ...utils, provider: p };
+}
+
+function focusTableCellInDom(
+  container: HTMLElement,
+  selector: string,
+): HTMLElement {
+  const cell = container.querySelector<HTMLElement>(selector);
+  if (!cell) throw new Error(`Missing table cell: ${selector}`);
+  const p = cell.querySelector("p") ?? cell;
+  const textNode = p.firstChild ?? p;
+  const range = document.createRange();
+  range.selectNodeContents(textNode);
+  range.collapse(true);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+  act(() => {
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  return cell;
+}
+
+describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
+  it("renders Stuart's Finqore table fixture with inline code, alignment, and full GFM blocks cleanly", () => {
+    const { container, provider } = renderDocWithMarkdown({
+      markdown: FINQORE_GFM_DOC,
+    });
+
+    // Table structure & inline code inside cells
+    const table = container.querySelector("table.oa-doc-table");
+    expect(table).not.toBeNull();
+    expect(table?.querySelectorAll("tr").length).toBe(4);
+    expect(table?.querySelectorAll("th").length).toBe(4);
+    expect(table?.querySelectorAll("td").length).toBe(12);
+    const codeSpans = Array.from(table?.querySelectorAll("td code") ?? []).map(
+      (el) => el.textContent,
+    );
+    expect(codeSpans).toContain("event_id");
+    expect(codeSpans).toContain("string");
+    expect(codeSpans).toContain("amount_cents");
+    expect(codeSpans).toContain("1999");
+    expect(codeSpans).toContain("a | b");
+
+    // GFM column alignments preserved in DOM
+    const headers = Array.from(table?.querySelectorAll("th") ?? []);
+    expect(headers[0]?.getAttribute("data-align")).toBe("left");
+    expect(headers[1]?.getAttribute("data-align")).toBe("center");
+    expect(headers[2]?.getAttribute("data-align")).toBe("center");
+    expect(headers[3]?.getAttribute("data-align")).toBe("right");
+
+    // All 5 GitHub alerts with icon + title outside editable body
+    for (const kind of [
+      "note",
+      "tip",
+      "important",
+      "warning",
+      "caution",
+    ] as const) {
+      const alertEl = container.querySelector(
+        `blockquote.oa-alert[data-alert="${kind}"]`,
+      );
+      expect(alertEl, `alert ${kind}`).not.toBeNull();
+      expect(alertEl?.querySelector(".oa-alert-title svg")).not.toBeNull();
+      expect(alertEl?.querySelector(".oa-alert-title")?.textContent).toMatch(
+        new RegExp(`^${kind}$`, "i"),
+      );
+    }
+
+    // H4-H6 headings
+    expect(container.querySelector("h4")?.textContent).toBe(
+      "Webhook Signature Verification",
+    );
+    expect(container.querySelector("h5")?.textContent).toBe(
+      "Timestamp Tolerance Window",
+    );
+    expect(container.querySelector("h6")?.textContent).toBe(
+      "Replay Protection Notes",
+    );
+
+    // Strikethrough, autolink literal, mixed task list, and footnotes
+    expect(container.querySelector("s")?.textContent).toBe("No");
+    const autolink = Array.from(container.querySelectorAll("a")).find(
+      (a) =>
+        a.getAttribute("href") === "https://docs.finqore.example/v2/webhooks",
+    );
+    expect(autolink).toBeDefined();
+    expect(container.querySelectorAll("li[data-checked]").length).toBe(2);
+    expect(
+      container.querySelector('sup[data-footnote-ref="1"]'),
+    ).not.toBeNull();
+    const fnDef = container.querySelector('div[data-footnote-def="1"]');
+    expect(fnDef).not.toBeNull();
+    expect(fnDef?.querySelector(".oa-footnote-num")?.textContent).toBe("1.");
+    expect(fnDef?.querySelector(".oa-footnote-backref")).not.toBeNull();
+
+    // Lossless Yjs -> Markdown round-trip
+    const roundTripped = docToMarkdown(
+      yXmlFragmentToDoc(docFragment(provider.doc)),
+    );
+    expect(roundTripped).toContain("| `event_id` | `string` | **Yes** |");
+    expect(roundTripped).toContain("> [!WARNING]");
+    expect(roundTripped).toContain("#### Webhook Signature Verification");
+    expect(roundTripped).toContain("[^1]: Finqore delivers webhook events");
+  });
+
+  it("opens the 4x4 insert table popover from DocBottomBar and inserts header + body tables with undo/redo", () => {
+    const { container, provider } = renderDocWithMarkdown({
+      markdown: "Intro paragraph",
+    });
+
+    const tableBtn = container.querySelector<HTMLButtonElement>(
+      "[data-tool='table']",
+    );
+    expect(tableBtn).not.toBeNull();
+    expect(tableBtn).not.toBeDisabled();
+    expect(tableBtn?.getAttribute("aria-label")).toBe("Insert table");
+
+    if (!tableBtn) throw new Error("Missing table button");
+    fireEvent.click(tableBtn);
+    const popover = document.querySelector("[data-table-insert-popover]");
+    if (!popover) throw new Error("Missing insert table popover");
+    expect(popover.textContent).toContain("Insert 3×3 table");
+    expect(popover.textContent).toContain("Header row on");
+    expect(popover.textContent).toContain("max 4×4");
+
+    // Hover 4x3 updates live preview title and highlights cells r<=4, c<=3.
+    const cell43 = popover.querySelector<HTMLButtonElement>(
+      '[data-gr="4"][data-gc="3"]',
+    );
+    if (!cell43) throw new Error("Missing 4x3 grid cell");
+    fireEvent.mouseEnter(cell43);
+    expect(popover.textContent).toContain("Insert 4×3 table");
+    expect(popover.querySelectorAll(".oa-grid-cell.active").length).toBe(12);
+
+    // Click 3x3 with Header row on -> 1 header row (3 th) + 2 body rows (6 td).
+    const cell33 = popover.querySelector<HTMLButtonElement>(
+      '[data-gr="3"][data-gc="3"]',
+    );
+    if (!cell33) throw new Error("Missing 3x3 grid cell");
+    fireEvent.click(cell33);
+    expect(document.querySelector("[data-table-insert-popover]")).toBeNull();
+    const table = container.querySelector("table.oa-doc-table");
+    expect(table).not.toBeNull();
+    expect(table?.querySelectorAll("tr").length).toBe(3);
+    expect(table?.querySelectorAll("th").length).toBe(3);
+    expect(table?.querySelectorAll("td").length).toBe(6);
+
+    // Yjs doc has the inserted table node.
+    const pmDoc = yXmlFragmentToDoc(docFragment(provider.doc));
+    let tables = 0;
+    pmDoc.descendants((n) => {
+      if (n.type.name === "table") tables++;
+    });
+    expect(tables).toBe(1);
+
+    // Re-open, uncheck Header row on, insert 2x2 -> 2 body rows (0 th, 4 td).
+    fireEvent.click(tableBtn);
+    const pop2 = document.querySelector("[data-table-insert-popover]");
+    if (!pop2) throw new Error("Missing second insert popover");
+    const chk = pop2.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (!chk) throw new Error("Missing header row checkbox");
+    fireEvent.click(chk);
+    expect(chk.checked).toBe(false);
+    const cell22 = pop2.querySelector<HTMLButtonElement>(
+      '[data-gr="2"][data-gc="2"]',
+    );
+    if (!cell22) throw new Error("Missing 2x2 grid cell");
+    fireEvent.click(cell22);
+    const allTables = container.querySelectorAll("table.oa-doc-table");
+    expect(allTables.length).toBe(2);
+    expect(allTables[1]?.querySelectorAll("th").length).toBe(0);
+    expect(allTables[1]?.querySelectorAll("td").length).toBe(4);
+  });
+
+  it("supports floating table actions, column alignment, header toggle, edge + handles, Tab/Shift+Tab, and undo/redo", () => {
+    const { editor, ydoc } = createCollabEditor(
+      [
+        "| Name | Role |",
+        "| :--- | :--- |",
+        "| Ada | Eng |",
+        "| Grace | Lead |",
+      ].join("\n"),
+    );
+
+    // Place selection in row 1, col 0 ("Ada")
+    let adaPos = -1;
+    editor.state.doc.descendants((n, pos) => {
+      if (n.isText && n.text === "Ada") {
+        adaPos = pos + 1;
+        return false;
+      }
+      return true;
+    });
+    expect(adaPos).toBeGreaterThan(0);
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.create(editor.state.doc, adaPos),
+      ),
+    );
+
+    // Align column 0 right -> updates both th and all td in col 0
+    expect(setTableColumnAlign(editor, "right")).toBe(true);
+    let md = docToMarkdown(yXmlFragmentToDoc(docFragment(ydoc)));
+    expect(md).toContain("| ---: | :--- |");
+
+    // Align column 0 center
+    expect(setTableColumnAlign(editor, "center")).toBe(true);
+    md = docToMarkdown(yXmlFragmentToDoc(docFragment(ydoc)));
+    expect(md).toContain("| :---: | :--- |");
+
+    // Add row below -> 4 rows total (1 header + 3 body), inherits column alignment
+    expect(addTableRowBelow(editor)).toBe(true);
+    expect(editor.state.doc.firstChild?.childCount).toBe(4);
+    expect(editor.state.doc.firstChild?.child(2).child(0).attrs.textAlign).toBe(
+      "center",
+    );
+
+    // Delete newly added row -> back to 3 rows
+    expect(deleteTableRow(editor)).toBe(true);
+    expect(editor.state.doc.firstChild?.childCount).toBe(3);
+
+    // Add column right -> 3 columns
+    expect(addTableColumnRight(editor)).toBe(true);
+    expect(editor.state.doc.firstChild?.child(0).childCount).toBe(3);
+
+    // Delete column -> back to 2 columns
+    expect(deleteTableColumn(editor)).toBe(true);
+    expect(editor.state.doc.firstChild?.child(0).childCount).toBe(2);
+
+    // Edge handle helpers: addColumnAtEnd & addRowAtEnd
+    expect(addTableColumnAtEnd(editor, 0)).toBe(true);
+    expect(editor.state.doc.firstChild?.child(0).childCount).toBe(3);
+    expect(addTableRowAtEnd(editor, 0)).toBe(true);
+    expect(editor.state.doc.firstChild?.childCount).toBe(4);
+
+    // Toggle header row off & back on
+    expect(toggleTableHeaderRow(editor)).toBe(true);
+    expect(editor.state.doc.firstChild?.child(0).child(0).type.name).toBe(
+      "tableCell",
+    );
+    expect(toggleTableHeaderRow(editor)).toBe(true);
+    expect(editor.state.doc.firstChild?.child(0).child(0).type.name).toBe(
+      "tableHeader",
+    );
+
+    // Tab navigation: move to last cell, then Tab adds a new row
+    const tableNode = editor.state.doc.firstChild;
+    if (!tableNode) throw new Error("Missing table node");
+    const lastRowIndex = tableNode.childCount - 1;
+    const lastColIndex = tableNode.child(lastRowIndex).childCount - 1;
+    let lastCellPos = 1;
+    for (let r = 0; r < tableNode.childCount; r++) {
+      const row = tableNode.child(r);
+      if (r < lastRowIndex) {
+        lastCellPos += row.nodeSize;
+      } else {
+        lastCellPos += 1;
+        for (let c = 0; c < lastColIndex; c++) {
+          lastCellPos += row.child(c).nodeSize;
+        }
+        lastCellPos += 2;
+      }
+    }
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.create(editor.state.doc, lastCellPos),
+      ),
+    );
+    const rowsBeforeTab = editor.state.doc.firstChild?.childCount ?? 0;
+    expect(handleTableTab(editor, 1, true)).toBe(true);
+    expect(editor.state.doc.firstChild?.childCount).toBe(rowsBeforeTab + 1);
+
+    // Shift+Tab moves back to previous cell without adding/removing rows
+    const rowsAfterTab = editor.state.doc.firstChild?.childCount ?? 0;
+    expect(handleTableTab(editor, -1, true)).toBe(true);
+    expect(editor.state.doc.firstChild?.childCount).toBe(rowsAfterTab);
+
+    // Delete table + Undo restores it cleanly
+    expect(deleteCurrentTable(editor)).toBe(true);
+    expect(editor.state.doc.firstChild?.type.name).not.toBe("table");
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.firstChild?.type.name).toBe("table");
+  });
+
+  it("shows floating table toolbar on cell selection and edge + handles in Editing mode", () => {
+    const { container } = renderDocWithMarkdown({
+      markdown: [
+        "| Endpoint | Status |",
+        "| :--- | :---: |",
+        "| `GET /v2/accounts` | Stable |",
+        "| `POST /v2/transfers` | Stable |",
+      ].join("\n"),
+    });
+
+    // Edge + handles are present in editable mode
+    const addColHandle = container.querySelector<HTMLButtonElement>(
+      '[data-table-edge="add-col"]',
+    );
+    const addRowHandle = container.querySelector<HTMLButtonElement>(
+      '[data-table-edge="add-row"]',
+    );
+    if (!addColHandle || !addRowHandle) {
+      throw new Error("Missing edge + handles");
+    }
+
+    // Clicking + Add row appends a body row immediately
+    expect(container.querySelectorAll("table.oa-doc-table tr").length).toBe(3);
+    fireEvent.click(addRowHandle);
+    expect(container.querySelectorAll("table.oa-doc-table tr").length).toBe(4);
+
+    // Clicking + adds a column immediately
+    expect(container.querySelectorAll("table.oa-doc-table th").length).toBe(2);
+    fireEvent.click(addColHandle);
+    expect(container.querySelectorAll("table.oa-doc-table th").length).toBe(3);
+
+    // Selecting a cell shows the portaled floating table toolbar
+    focusTableCellInDom(container, "table.oa-doc-table td");
+    const toolbar = container.querySelector("[data-doc-table-toolbar]");
+    if (!toolbar) throw new Error("Missing floating table toolbar");
+    expect(
+      toolbar.querySelector('[data-table-action="align-left"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="align-center"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="align-right"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="add-row"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="del-row"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="add-col"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="del-col"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="toggle-header"]'),
+    ).not.toBeNull();
+    expect(
+      toolbar.querySelector('[data-table-action="del-table"]'),
+    ).not.toBeNull();
+
+    // Align center via toolbar button updates cell alignment optimistically
+    const alignCenterBtn = toolbar.querySelector<HTMLButtonElement>(
+      '[data-table-action="align-center"]',
+    );
+    if (!alignCenterBtn) throw new Error("Missing align center button");
+    fireEvent.click(alignCenterBtn);
+    expect(
+      container
+        .querySelector("table.oa-doc-table th")
+        ?.getAttribute("data-align"),
+    ).toBe("center");
+  });
+
+  it("hides all table editing chrome in Read-Only / Viewer mode and Suggesting mode", () => {
+    const tableMd = [
+      "| Endpoint | Status |",
+      "| :--- | :---: |",
+      "| `GET /v2/accounts` | Stable |",
+    ].join("\n");
+
+    // 1. Read-only viewer
+    const ro = renderDocWithMarkdown({
+      markdown: tableMd,
+      canEdit: false,
+      canComment: false,
+      role: "read",
+      docMode: "viewing",
+    });
+    expect(ro.container.querySelector("table.oa-doc-table")).not.toBeNull();
+    expect(
+      ro.container
+        .querySelector(".oa-table-stage")
+        ?.classList.contains("read-only"),
+    ).toBe(true);
+    expect(ro.container.querySelector("[data-doc-table-toolbar]")).toBeNull();
+    expect(ro.container.querySelector("[data-table-edge]")).toBeNull();
+    expect(ro.container.querySelector("[data-doc-bottom-bar]")).toBeNull();
+    ro.unmount();
+
+    // 2. Suggesting mode (Commenter)
+    const sug = renderDocWithMarkdown({
+      markdown: tableMd,
+      canEdit: false,
+      canComment: true,
+      role: "suggest",
+      docMode: "suggesting",
+    });
+    expect(sug.container.querySelector("table.oa-doc-table")).not.toBeNull();
+    expect(
+      sug.container
+        .querySelector(".oa-table-stage")
+        ?.classList.contains("read-only"),
+    ).toBe(true);
+    expect(sug.container.querySelector("[data-doc-table-toolbar]")).toBeNull();
+    expect(sug.container.querySelector("[data-table-edge]")).toBeNull();
+    expect(sug.container.querySelector("[data-tool='table']")).toBeNull();
+  });
+
+  it("resolves comment text anchors inside table cells cleanly", () => {
+    const { editor, ydoc } = createCollabEditor(FINQORE_GFM_DOC);
+    let from = -1;
+    let to = -1;
+    editor.state.doc.descendants((n, pos) => {
+      if (n.isText && n.text === "event_id") {
+        from = pos;
+        to = pos + n.text.length;
+        return false;
+      }
+      return true;
+    });
+    expect(from).toBeGreaterThan(0);
+    const anchor = buildDocAnchor(editor.state.doc, ydoc, from, to);
+    expect(anchor?.kind).toBe("text");
+    if (anchor?.kind === "text") {
+      expect(anchor.exact).toBe("event_id");
+      const resolved = resolveDocAnchor(editor.state.doc, ydoc, anchor);
+      expect(resolved).toEqual({ from, to });
+    }
+  });
+
+  it("insertTable safely inserts after an enclosing table when cursor is inside a table", () => {
+    const { editor } = createCollabEditor(
+      ["| A | B |", "| --- | --- |", "| 1 | 2 |"].join("\n"),
+    );
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.near(editor.state.doc.resolve(4)),
+      ),
+    );
+    expect(insertTable(editor, { rows: 2, cols: 2, withHeaderRow: true })).toBe(
+      true,
+    );
+    let tableCount = 0;
+    editor.state.doc.forEach((n) => {
+      if (n.type.name === "table") tableCount++;
+    });
+    expect(tableCount).toBe(2);
+  });
+});

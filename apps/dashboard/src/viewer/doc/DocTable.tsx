@@ -1,0 +1,959 @@
+import { isAllowedTableAlign, type TableAlign } from "@oa/doc-schema";
+import { type Editor, Extension, Node } from "@tiptap/core";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Transaction,
+} from "@tiptap/pm/state";
+import {
+  addColumnAfter,
+  addRowAfter,
+  deleteColumn,
+  deleteRow,
+  deleteTable,
+  goToNextCell,
+  isInTable,
+  selectedRect,
+  TableMap,
+  tableEditing,
+} from "@tiptap/pm/tables";
+import {
+  Decoration,
+  DecorationSet,
+  type EditorView,
+  type NodeView,
+} from "@tiptap/pm/view";
+import type { MutableRefObject } from "react";
+
+export const DOC_TABLE_REFRESH_META = "oaDocTableRefresh$";
+const docTableDecoKey = new PluginKey("oaDocTableDecorations");
+
+export interface DocTableOptions {
+  directEditingRef?: MutableRefObject<boolean> | null;
+}
+
+export interface ActiveTableInfo {
+  /** DOM element of `.oa-table-stage` for portaling the floating toolbar. */
+  stageEl: HTMLElement;
+  /** Table node position in the ProseMirror document. */
+  tablePos: number;
+  /** Current column alignment (defaults to "left" when unset). */
+  align: TableAlign;
+  /** Active row index (0-based). */
+  rowIndex: number;
+  /** Active column index (0-based). */
+  colIndex: number;
+  /** Total row count in the table. */
+  rowCount: number;
+  /** Total column count in the table. */
+  colCount: number;
+  /** Whether row 0 consists of header cells (`tableHeader`). */
+  hasHeaderRow: boolean;
+  /** Whether Row Delete is permitted (keeps header & at least 1 body row). */
+  canDeleteRow: boolean;
+  /** Whether Column Delete is permitted (keeps at least 1 column). */
+  canDeleteCol: boolean;
+}
+
+export function isTableDirectEditing(
+  editor: Editor | null | undefined,
+  directEditingRef?: MutableRefObject<boolean> | null,
+): boolean {
+  if (!editor || editor.isDestroyed || !editor.isEditable) return false;
+  if (directEditingRef && !directEditingRef.current) return false;
+  return true;
+}
+
+/** Check if the first row of a table node is a header row. */
+export function tableHasHeaderRow(tableNode: PMNode): boolean {
+  if (tableNode.childCount === 0) return false;
+  const firstRow = tableNode.child(0);
+  if (firstRow.childCount === 0) return false;
+  for (let i = 0; i < firstRow.childCount; i++) {
+    if (firstRow.child(i).type.name !== "tableHeader") return false;
+  }
+  return true;
+}
+
+/** Compute the active table cell/column/row state for the floating toolbar. */
+export function getActiveTableInfo(
+  editor: Editor | null | undefined,
+  directEditing: boolean,
+): ActiveTableInfo | null {
+  if (!editor || editor.isDestroyed || !directEditing) return null;
+  const { state, view } = editor;
+  if (!isInTable(state)) return null;
+
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return null;
+  }
+
+  const tablePos = rect.tableStart - 1;
+  const tableDom = view.nodeDOM(tablePos);
+  const stageEl =
+    tableDom instanceof HTMLElement
+      ? tableDom.classList.contains("oa-table-stage")
+        ? tableDom
+        : tableDom.closest<HTMLElement>(".oa-table-stage")
+      : null;
+  if (!stageEl) return null;
+
+  const hasHeaderRow = tableHasHeaderRow(rect.table);
+  const rowCount = rect.map.height;
+  const colCount = rect.map.width;
+  const rowIndex = rect.top;
+  const colIndex = rect.left;
+
+  // Determine active column alignment from the active cell (falling back to any cell in that column).
+  let align: TableAlign = "left";
+  for (let r = 0; r < rowCount; r++) {
+    const cellOffset = rect.map.map[r * colCount + colIndex];
+    if (cellOffset === undefined) continue;
+    const cell = rect.table.nodeAt(cellOffset);
+    const ta = cell?.attrs.textAlign;
+    if (typeof ta === "string" && isAllowedTableAlign(ta)) {
+      align = ta;
+      if (r === rowIndex) break;
+    }
+  }
+
+  const bodyRowCount = hasHeaderRow ? rowCount - 1 : rowCount;
+  const canDeleteRow = bodyRowCount > 1 && (!hasHeaderRow || rowIndex > 0);
+  const canDeleteCol = colCount > 1;
+
+  return {
+    stageEl,
+    tablePos,
+    align,
+    rowIndex,
+    colIndex,
+    rowCount,
+    colCount,
+    hasHeaderRow,
+    canDeleteRow,
+    canDeleteCol,
+  };
+}
+
+/** Insert a new rows x cols GFM table at the current block (or after the enclosing table). */
+export function insertTable(
+  editor: Editor,
+  opts: { rows: number; cols: number; withHeaderRow: boolean },
+): boolean {
+  const rows = Math.max(1, Math.min(20, Math.floor(opts.rows)));
+  const cols = Math.max(1, Math.min(20, Math.floor(opts.cols)));
+  const { state, view } = editor;
+  const { schema } = state;
+  const tableType = schema.nodes.table;
+  const rowType = schema.nodes.tableRow;
+  const headerType = schema.nodes.tableHeader;
+  const cellType = schema.nodes.tableCell;
+  const paraType = schema.nodes.paragraph;
+  if (!tableType || !rowType || !headerType || !cellType || !paraType) {
+    return false;
+  }
+
+  // Match DoR: when Header row is on, ensure at least 1 body row (so 1xC -> 1 header + 1 body; 3x3 -> 1 header + 2 body).
+  const bodyRows = opts.withHeaderRow ? Math.max(1, rows - 1) : rows;
+  const rowNodes: PMNode[] = [];
+  if (opts.withHeaderRow) {
+    const headerCells = Array.from({ length: cols }, () =>
+      headerType.create(null, paraType.create()),
+    );
+    rowNodes.push(rowType.create(null, headerCells));
+  }
+  for (let r = 0; r < bodyRows; r++) {
+    const bodyCells = Array.from({ length: cols }, () =>
+      cellType.create(null, paraType.create()),
+    );
+    rowNodes.push(rowType.create(null, bodyCells));
+  }
+  const tableNode = tableType.create(null, rowNodes);
+
+  let tr: Transaction = state.tr;
+  const { $from } = state.selection;
+
+  // If already inside a table, insert the new table right after the enclosing table.
+  let tableDepth = -1;
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type === tableType) {
+      tableDepth = d;
+      break;
+    }
+  }
+
+  let insertPos: number;
+  if (tableDepth >= 0) {
+    insertPos = $from.after(tableDepth);
+    tr = tr.insert(insertPos, tableNode);
+  } else if (
+    $from.parent.type === paraType &&
+    $from.parent.content.size === 0 &&
+    $from.depth === 1
+  ) {
+    // Replace an empty top-level paragraph cleanly so we don't leave a blank line above.
+    insertPos = $from.before(1);
+    tr = tr.replaceWith(insertPos, $from.after(1), tableNode);
+  } else {
+    insertPos = $from.depth >= 1 ? $from.after(1) : state.doc.content.size;
+    tr = tr.insert(insertPos, tableNode);
+  }
+
+  // Place cursor inside the first cell's paragraph:
+  // table(+1) -> tableRow(+1) -> cell(+1) -> paragraph(+1) = insertPos + 4.
+  const caretPos = Math.min(insertPos + 4, tr.doc.content.size);
+  tr = tr
+    .setSelection(TextSelection.near(tr.doc.resolve(caretPos)))
+    .scrollIntoView();
+  view.dispatch(tr);
+  view.focus();
+  return true;
+}
+
+/** Collect the column alignment array for a table node. */
+function columnAlignsOf(
+  tableNode: PMNode,
+  colCount: number,
+): (TableAlign | null)[] {
+  const map = TableMap.get(tableNode);
+  const aligns: (TableAlign | null)[] = Array(colCount).fill(null);
+  for (let c = 0; c < colCount; c++) {
+    for (let r = 0; r < map.height; r++) {
+      const offset = map.map[r * map.width + c];
+      if (offset === undefined) continue;
+      const cell = tableNode.nodeAt(offset);
+      const ta = cell?.attrs.textAlign;
+      if (typeof ta === "string" && isAllowedTableAlign(ta)) {
+        aligns[c] = ta;
+        break;
+      }
+    }
+  }
+  return aligns;
+}
+
+/** Apply a GFM column alignment (`left` | `center` | `right`) to every cell in the active column(s). */
+export function setTableColumnAlign(
+  editor: Editor,
+  align: TableAlign,
+): boolean {
+  if (!isAllowedTableAlign(align)) return false;
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return false;
+  }
+  const seen = new Set<number>();
+  const tr = state.tr;
+  for (let r = 0; r < rect.map.height; r++) {
+    for (let c = rect.left; c < rect.right; c++) {
+      const cellOffset = rect.map.map[r * rect.map.width + c];
+      if (cellOffset === undefined || seen.has(cellOffset)) continue;
+      seen.add(cellOffset);
+      const cell = rect.table.nodeAt(cellOffset);
+      if (!cell) continue;
+      if (cell.attrs.textAlign !== align) {
+        tr.setNodeMarkup(rect.tableStart + cellOffset, undefined, {
+          ...cell.attrs,
+          textAlign: align,
+        });
+      }
+    }
+  }
+  if (tr.docChanged) {
+    view.dispatch(tr);
+  }
+  view.focus();
+  return true;
+}
+
+/** Add a row directly below the active row, preserving column alignments and focusing the new row's first cell. */
+export function addTableRowBelow(editor: Editor): boolean {
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return false;
+  }
+  const aligns = columnAlignsOf(rect.table, rect.map.width);
+  const newRowIndex = rect.bottom;
+  let dispatchedTr: Transaction | null = null;
+  const ok = addRowAfter(state, (tr) => {
+    // Propagate column alignments onto the newly inserted row and place caret in col 0.
+    const tablePos = tr.mapping.map(rect.tableStart - 1);
+    const updatedTable = tr.doc.nodeAt(tablePos);
+    if (updatedTable && updatedTable.type.name === "table") {
+      const updatedMap = TableMap.get(updatedTable);
+      const tableStart = tablePos + 1;
+      for (let c = 0; c < updatedMap.width; c++) {
+        const align = aligns[c];
+        const cellOffset = updatedMap.map[newRowIndex * updatedMap.width + c];
+        if (align && cellOffset !== undefined) {
+          const cell = updatedTable.nodeAt(cellOffset);
+          if (cell && cell.attrs.textAlign !== align) {
+            tr.setNodeMarkup(tableStart + cellOffset, undefined, {
+              ...cell.attrs,
+              textAlign: align,
+            });
+          }
+        }
+      }
+      const firstOffset = updatedMap.map[newRowIndex * updatedMap.width];
+      if (firstOffset !== undefined) {
+        const caretPos = Math.min(
+          tableStart + firstOffset + 2,
+          tr.doc.content.size,
+        );
+        tr.setSelection(TextSelection.near(tr.doc.resolve(caretPos)));
+      }
+    }
+    dispatchedTr = tr.scrollIntoView();
+    view.dispatch(dispatchedTr);
+  });
+  if (ok) view.focus();
+  return ok;
+}
+
+/** Append a new row at the bottom of the table at `tablePos` (used by `+ Add row` handle and Tab on last cell). */
+export function addTableRowAtEnd(editor: Editor, tablePos?: number): boolean {
+  const { state, view } = editor;
+  const { schema } = state;
+  const rowType = schema.nodes.tableRow;
+  const cellType = schema.nodes.tableCell;
+  const paraType = schema.nodes.paragraph;
+  if (!rowType || !cellType || !paraType) return false;
+
+  let pos = tablePos;
+  if (pos === undefined) {
+    if (!isInTable(state)) return false;
+    try {
+      pos = selectedRect(state).tableStart - 1;
+    } catch {
+      return false;
+    }
+  }
+  const tableNode = state.doc.nodeAt(pos);
+  if (tableNode?.type.name !== "table") return false;
+
+  const map = TableMap.get(tableNode);
+  const aligns = columnAlignsOf(tableNode, map.width);
+  const cells = Array.from({ length: map.width }, (_, c) =>
+    cellType.create(
+      aligns[c] ? { textAlign: aligns[c] } : null,
+      paraType.create(),
+    ),
+  );
+  const newRow = rowType.create(null, cells);
+  const insertPos = pos + tableNode.nodeSize - 1;
+  let tr = state.tr.insert(insertPos, newRow);
+  // row(+1) -> cell(+1) -> para(+1) = insertPos + 3
+  const caretPos = Math.min(insertPos + 3, tr.doc.content.size);
+  tr = tr.setSelection(TextSelection.create(tr.doc, caretPos)).scrollIntoView();
+  view.dispatch(tr);
+  view.focus();
+  return true;
+}
+
+/** Delete the active row (refused if it is the header row or the last body row). */
+export function deleteTableRow(editor: Editor): boolean {
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return false;
+  }
+  const hasHeader = tableHasHeaderRow(rect.table);
+  const bodyRows = hasHeader ? rect.map.height - 1 : rect.map.height;
+  if (bodyRows <= 1 || (hasHeader && rect.top === 0)) return false;
+  const ok = deleteRow(state, (tr) => view.dispatch(tr.scrollIntoView()));
+  if (ok) view.focus();
+  return ok;
+}
+
+/** Add a column directly to the right of the active column and focus it. */
+export function addTableColumnRight(editor: Editor): boolean {
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return false;
+  }
+  const targetRow = rect.top;
+  const targetCol = rect.right;
+  const ok = addColumnAfter(state, (tr) => {
+    const tablePos = tr.mapping.map(rect.tableStart - 1);
+    const updatedTable = tr.doc.nodeAt(tablePos);
+    if (updatedTable && updatedTable.type.name === "table") {
+      const updatedMap = TableMap.get(updatedTable);
+      const cellOffset =
+        updatedMap.map[targetRow * updatedMap.width + targetCol];
+      if (cellOffset !== undefined) {
+        const caretPos = Math.min(
+          tablePos + 1 + cellOffset + 2,
+          tr.doc.content.size,
+        );
+        tr.setSelection(TextSelection.near(tr.doc.resolve(caretPos)));
+      }
+    }
+    view.dispatch(tr.scrollIntoView());
+  });
+  if (ok) view.focus();
+  return ok;
+}
+
+/** Append a new column at the right edge of the table at `tablePos` (used by `+` column edge handle). */
+export function addTableColumnAtEnd(editor: Editor, tablePos: number): boolean {
+  const { state, view } = editor;
+  const { schema } = state;
+  const headerType = schema.nodes.tableHeader;
+  const cellType = schema.nodes.tableCell;
+  const paraType = schema.nodes.paragraph;
+  if (!headerType || !cellType || !paraType) return false;
+
+  const tableNode = state.doc.nodeAt(tablePos);
+  if (tableNode?.type.name !== "table") return false;
+
+  // Determine which row to focus (keep current row if cursor is already inside this table).
+  let focusRow = 0;
+  if (isInTable(state)) {
+    try {
+      const rect = selectedRect(state);
+      if (rect.tableStart - 1 === tablePos) focusRow = rect.top;
+    } catch {
+      focusRow = 0;
+    }
+  }
+
+  let tr = state.tr;
+  let rowPos = tablePos + 1;
+  let focusCellPos: number | null = null;
+  for (let r = 0; r < tableNode.childCount; r++) {
+    const row = tableNode.child(r);
+    const isHeader =
+      row.childCount > 0 && row.child(0).type.name === "tableHeader";
+    const newCell = (isHeader ? headerType : cellType).create(
+      null,
+      paraType.create(),
+    );
+    const mappedRowEnd = tr.mapping.map(rowPos + row.nodeSize - 1);
+    tr = tr.insert(mappedRowEnd, newCell);
+    if (r === focusRow) {
+      focusCellPos = mappedRowEnd + 2;
+    }
+    rowPos += row.nodeSize;
+  }
+
+  if (focusCellPos !== null) {
+    const clamped = Math.min(focusCellPos, tr.doc.content.size);
+    tr = tr.setSelection(TextSelection.near(tr.doc.resolve(clamped)));
+  }
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
+  return true;
+}
+
+/** Delete the active column (refused if only 1 column remains). */
+export function deleteTableColumn(editor: Editor): boolean {
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return false;
+  }
+  if (rect.map.width <= 1) return false;
+  const ok = deleteColumn(state, (tr) => view.dispatch(tr.scrollIntoView()));
+  if (ok) view.focus();
+  return ok;
+}
+
+/** Toggle row 0 between header cells (`tableHeader`) and body cells (`tableCell`). */
+export function toggleTableHeaderRow(editor: Editor): boolean {
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  const headerType = state.schema.nodes.tableHeader;
+  const cellType = state.schema.nodes.tableCell;
+  if (!headerType || !cellType) return false;
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return false;
+  }
+  const hasHeader = tableHasHeaderRow(rect.table);
+  const nextType = hasHeader ? cellType : headerType;
+  const tr = state.tr;
+  const seen = new Set<number>();
+  for (let c = 0; c < rect.map.width; c++) {
+    const cellOffset = rect.map.map[c];
+    if (cellOffset === undefined || seen.has(cellOffset)) continue;
+    seen.add(cellOffset);
+    const cell = rect.table.nodeAt(cellOffset);
+    if (!cell || cell.type === nextType) continue;
+    tr.setNodeMarkup(rect.tableStart + cellOffset, nextType, cell.attrs);
+  }
+  if (tr.docChanged) {
+    view.dispatch(tr.scrollIntoView());
+  }
+  view.focus();
+  return true;
+}
+
+/** Delete the active table in a single undoable transaction. */
+export function deleteCurrentTable(editor: Editor): boolean {
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  const ok = deleteTable(state, (tr) => view.dispatch(tr.scrollIntoView()));
+  if (ok) view.focus();
+  return ok;
+}
+
+/** Move to next/previous cell via Tab / Shift+Tab; Tab on the last cell adds a new row when directEditing is true. */
+export function handleTableTab(
+  editor: Editor,
+  direction: 1 | -1,
+  directEditing: boolean,
+): boolean {
+  const { state, view } = editor;
+  if (!isInTable(state)) return false;
+  const moved = goToNextCell(direction)(state, (tr) =>
+    view.dispatch(tr.scrollIntoView()),
+  );
+  if (moved) return true;
+  if (direction === 1 && directEditing) {
+    return addTableRowAtEnd(editor);
+  }
+  // Stay inside the table at the boundary instead of losing focus out of the editor.
+  return true;
+}
+
+/** Shared table cell attributes matching @oa/doc-schema exactly. */
+const tableCellSchemaAttrs = () => ({
+  colspan: { default: 1 },
+  rowspan: { default: 1 },
+  colwidth: { default: null },
+  textAlign: {
+    default: null,
+    parseHTML: (el: HTMLElement) => {
+      const v = (
+        el.getAttribute("data-align") ||
+        el.getAttribute("align") ||
+        el.style.textAlign ||
+        ""
+      )
+        .trim()
+        .toLowerCase();
+      return isAllowedTableAlign(v) ? v : null;
+    },
+    renderHTML: (attrs: Record<string, unknown>) =>
+      typeof attrs.textAlign === "string" &&
+      isAllowedTableAlign(attrs.textAlign)
+        ? {
+            "data-align": attrs.textAlign,
+            style: `text-align: ${attrs.textAlign}`,
+          }
+        : {},
+  },
+});
+
+/** Native ProseMirror NodeView for `table` rendering the DoR stage/shell/wrap/scroll-fade/edge-handles. */
+class DocTableNodeView implements NodeView {
+  dom: HTMLDivElement;
+  contentDOM: HTMLTableSectionElement;
+  private shell: HTMLDivElement;
+  private wrap: HTMLDivElement;
+  private addColBtn: HTMLButtonElement | null = null;
+  private addRowBtn: HTMLButtonElement | null = null;
+  private ro: ResizeObserver | null = null;
+  private editor: Editor;
+  private getPos: () => number | undefined;
+  private directEditingRef: MutableRefObject<boolean> | null;
+  private node: PMNode;
+  private onWrapScroll: () => void;
+  private onWindowResize: () => void;
+  private onTx: () => void;
+
+  constructor(
+    node: PMNode,
+    editor: Editor,
+    getPos: () => number | undefined,
+    directEditingRef: MutableRefObject<boolean> | null,
+  ) {
+    this.node = node;
+    this.editor = editor;
+    this.getPos = getPos;
+    this.directEditingRef = directEditingRef;
+
+    const stage = document.createElement("div");
+    stage.className = "oa-table-stage";
+    stage.setAttribute("data-oa-table-stage", "");
+
+    const shell = document.createElement("div");
+    shell.className = "oa-table-shell";
+
+    const wrap = document.createElement("div");
+    wrap.className = "oa-table-wrap";
+
+    const table = document.createElement("table");
+    table.className = "oa-doc-table";
+
+    const tbody = document.createElement("tbody");
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    shell.appendChild(wrap);
+
+    const fade = document.createElement("div");
+    fade.className = "oa-scroll-fade";
+    fade.setAttribute("aria-hidden", "true");
+    shell.appendChild(fade);
+
+    stage.appendChild(shell);
+
+    this.dom = stage;
+    this.shell = shell;
+    this.wrap = wrap;
+    this.contentDOM = tbody;
+
+    this.onWrapScroll = () => this.updateScrollFade();
+    this.onWindowResize = () => this.updateScrollFade();
+    this.onTx = () => this.syncModeAndSelection();
+
+    wrap.addEventListener("scroll", this.onWrapScroll, { passive: true });
+    window.addEventListener("resize", this.onWindowResize);
+    if (typeof ResizeObserver !== "undefined") {
+      this.ro = new ResizeObserver(() => this.updateScrollFade());
+      this.ro.observe(wrap);
+      this.ro.observe(table);
+    }
+    editor.on("transaction", this.onTx);
+
+    this.syncWidthClass();
+    this.syncModeAndSelection();
+    this.updateScrollFade();
+  }
+
+  private getColCount(): number {
+    let max = 0;
+    for (let r = 0; r < this.node.childCount; r++) {
+      const c = this.node.child(r).childCount;
+      if (c > max) max = c;
+    }
+    return max;
+  }
+
+  private syncWidthClass() {
+    const cols = this.getColCount();
+    this.wrap.classList.toggle("wide-cols", cols >= 4);
+    this.wrap.setAttribute("data-col-count", String(cols));
+  }
+
+  private syncModeAndSelection() {
+    const editable = isTableDirectEditing(this.editor, this.directEditingRef);
+    this.dom.classList.toggle("read-only", !editable);
+
+    if (editable) {
+      if (!this.addColBtn) {
+        const colBtn = document.createElement("button");
+        colBtn.type = "button";
+        colBtn.className = "oa-edge-add add-col";
+        colBtn.contentEditable = "false";
+        colBtn.title = "Add column";
+        colBtn.setAttribute("aria-label", "Add column");
+        colBtn.setAttribute("data-table-edge", "add-col");
+        colBtn.textContent = "+";
+        colBtn.addEventListener("mousedown", (e) => e.preventDefault());
+        colBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const pos = this.getPos();
+          if (pos !== undefined) addTableColumnAtEnd(this.editor, pos);
+        });
+        this.addColBtn = colBtn;
+        this.shell.appendChild(colBtn);
+      }
+      if (!this.addRowBtn) {
+        const rowBtn = document.createElement("button");
+        rowBtn.type = "button";
+        rowBtn.className = "oa-edge-add add-row";
+        rowBtn.contentEditable = "false";
+        rowBtn.title = "Add row";
+        rowBtn.setAttribute("aria-label", "Add row");
+        rowBtn.setAttribute("data-table-edge", "add-row");
+        rowBtn.textContent = "+ Add row";
+        rowBtn.addEventListener("mousedown", (e) => e.preventDefault());
+        rowBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const pos = this.getPos();
+          if (pos !== undefined) addTableRowAtEnd(this.editor, pos);
+        });
+        this.addRowBtn = rowBtn;
+        this.shell.appendChild(rowBtn);
+      }
+    } else {
+      if (this.addColBtn) {
+        this.addColBtn.remove();
+        this.addColBtn = null;
+      }
+      if (this.addRowBtn) {
+        this.addRowBtn.remove();
+        this.addRowBtn = null;
+      }
+    }
+
+    let hasSelection = false;
+    if (editable && !this.editor.isDestroyed && isInTable(this.editor.state)) {
+      const pos = this.getPos();
+      if (pos !== undefined) {
+        try {
+          const rect = selectedRect(this.editor.state);
+          hasSelection = rect.tableStart - 1 === pos;
+        } catch {
+          hasSelection = false;
+        }
+      }
+    }
+    this.shell.classList.toggle("has-selection", hasSelection);
+  }
+
+  private updateScrollFade() {
+    const canScroll =
+      this.wrap.scrollWidth - this.wrap.clientWidth - this.wrap.scrollLeft > 4;
+    this.shell.classList.toggle("can-scroll-right", canScroll);
+  }
+
+  update(node: PMNode): boolean {
+    if (node.type !== this.node.type) return false;
+    this.node = node;
+    this.syncWidthClass();
+    this.syncModeAndSelection();
+    this.updateScrollFade();
+    return true;
+  }
+
+  stopEvent(event: Event): boolean {
+    const target = event.target;
+    if (!(target instanceof globalThis.Node)) return false;
+    if (this.addColBtn?.contains(target) || this.addRowBtn?.contains(target)) {
+      return true;
+    }
+    if (target instanceof Element && target.closest(".oa-table-toolbar")) {
+      return true;
+    }
+    return false;
+  }
+
+  ignoreMutation(
+    mutation: MutationRecord | { type: "selection"; target: globalThis.Node },
+  ): boolean {
+    if (mutation.type === "selection") return false;
+    return !this.contentDOM.contains(mutation.target);
+  }
+
+  destroy() {
+    this.wrap.removeEventListener("scroll", this.onWrapScroll);
+    window.removeEventListener("resize", this.onWindowResize);
+    this.ro?.disconnect();
+    this.editor.off("transaction", this.onTx);
+  }
+}
+
+/** Build ProseMirror decorations highlighting the active cell, column, and row matching the DoR. */
+function buildTableDecorations(
+  state: EditorState,
+  view: EditorView | null,
+  directEditingRef?: MutableRefObject<boolean> | null,
+): DecorationSet | null {
+  if (view && !view.editable) return null;
+  if (directEditingRef && !directEditingRef.current) return null;
+  if (!isInTable(state)) return null;
+
+  let rect: ReturnType<typeof selectedRect>;
+  try {
+    rect = selectedRect(state);
+  } catch {
+    return null;
+  }
+
+  const decos: Decoration[] = [];
+  const { map, table, tableStart } = rect;
+  const activeRow = rect.top;
+  const activeCol = rect.left;
+
+  // Highlight active row (body rows only, matching DoR `tr.row-active td`).
+  const isHeaderActiveRow = activeRow === 0 && tableHasHeaderRow(table);
+  if (!isHeaderActiveRow) {
+    let rowPos = tableStart;
+    for (let r = 0; r < table.childCount; r++) {
+      const rowNode = table.child(r);
+      if (r === activeRow) {
+        decos.push(
+          Decoration.node(rowPos, rowPos + rowNode.nodeSize, {
+            class: "row-active",
+          }),
+        );
+        break;
+      }
+      rowPos += rowNode.nodeSize;
+    }
+  }
+
+  // Highlight active column cells and the selected cell's cobalt focus ring.
+  const seen = new Set<number>();
+  for (let r = 0; r < map.height; r++) {
+    const cellOffset = map.map[r * map.width + activeCol];
+    if (cellOffset === undefined || seen.has(cellOffset)) continue;
+    seen.add(cellOffset);
+    const cellNode = table.nodeAt(cellOffset);
+    if (!cellNode) continue;
+    const isSelected = r === activeRow;
+    decos.push(
+      Decoration.node(
+        tableStart + cellOffset,
+        tableStart + cellOffset + cellNode.nodeSize,
+        {
+          class: isSelected ? "col-active cell-selected" : "col-active",
+        },
+      ),
+    );
+  }
+
+  return decos.length > 0 ? DecorationSet.create(state.doc, decos) : null;
+}
+
+export const DocTable = Node.create<DocTableOptions>({
+  name: "table",
+  group: "block",
+  content: "tableRow+",
+  isolating: true,
+  addOptions() {
+    return { directEditingRef: null };
+  },
+  extendNodeSchema: (ext) =>
+    ext.name === "table" ? { tableRole: "table" } : {},
+  parseHTML: () => [{ tag: "table" }],
+  renderHTML: () => ["table", { class: "oa-doc-table" }, ["tbody", 0]],
+  addNodeView() {
+    const directEditingRef = this.options.directEditingRef ?? null;
+    return ({ node, editor, getPos }) =>
+      new DocTableNodeView(node, editor, getPos, directEditingRef);
+  },
+});
+
+export const DocTableRow = Node.create({
+  name: "tableRow",
+  content: "(tableCell | tableHeader)+",
+  extendNodeSchema: (ext) =>
+    ext.name === "tableRow" ? { tableRole: "row" } : {},
+  parseHTML: () => [{ tag: "tr" }],
+  renderHTML: () => ["tr", 0],
+});
+
+export const DocTableHeader = Node.create({
+  name: "tableHeader",
+  content: "paragraph+",
+  isolating: true,
+  extendNodeSchema: (ext) =>
+    ext.name === "tableHeader" ? { tableRole: "header_cell" } : {},
+  addAttributes: tableCellSchemaAttrs,
+  parseHTML: () => [{ tag: "th" }],
+  renderHTML: ({ HTMLAttributes }) => ["th", HTMLAttributes, 0],
+});
+
+export const DocTableCell = Node.create({
+  name: "tableCell",
+  content: "paragraph+",
+  isolating: true,
+  extendNodeSchema: (ext) =>
+    ext.name === "tableCell" ? { tableRole: "cell" } : {},
+  addAttributes: tableCellSchemaAttrs,
+  parseHTML: () => [{ tag: "td" }],
+  renderHTML: ({ HTMLAttributes }) => ["td", HTMLAttributes, 0],
+});
+
+/** ProseMirror tableEditing + Tab/Shift+Tab navigation + active cell/row/column decorations. */
+export const DocTableEditing = Extension.create<DocTableOptions>({
+  name: "docTableEditing",
+  addOptions() {
+    return { directEditingRef: null };
+  },
+  addKeyboardShortcuts() {
+    return {
+      Tab: () =>
+        handleTableTab(
+          this.editor,
+          1,
+          isTableDirectEditing(this.editor, this.options.directEditingRef),
+        ),
+      "Shift-Tab": () =>
+        handleTableTab(
+          this.editor,
+          -1,
+          isTableDirectEditing(this.editor, this.options.directEditingRef),
+        ),
+    };
+  },
+  addProseMirrorPlugins() {
+    const directEditingRef = this.options.directEditingRef ?? null;
+    let currentView: EditorView | null = null;
+    return [
+      tableEditing(),
+      new Plugin({
+        key: docTableDecoKey,
+        view(view) {
+          currentView = view;
+          return {
+            destroy() {
+              currentView = null;
+            },
+          };
+        },
+        props: {
+          decorations(state) {
+            return buildTableDecorations(state, currentView, directEditingRef);
+          },
+          handleDOMEvents: {
+            mousedown(view, event) {
+              if (event.button !== 0 || event.shiftKey || !view.editable) {
+                return false;
+              }
+              const target = event.target;
+              if (!(target instanceof HTMLElement)) return false;
+              if (target.tagName !== "TD" && target.tagName !== "TH") {
+                return false;
+              }
+              try {
+                const pos = view.posAtDOM(target, target.childNodes.length);
+                const $pos = view.state.doc.resolve(pos);
+                event.preventDefault();
+                view.dispatch(
+                  view.state.tr.setSelection(TextSelection.near($pos, -1)),
+                );
+                view.focus();
+                return true;
+              } catch {
+                return false;
+              }
+            },
+          },
+        },
+      }),
+    ];
+  },
+});
