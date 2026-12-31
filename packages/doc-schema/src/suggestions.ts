@@ -269,7 +269,8 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
       const imgSug = imageSuggestionOf(node);
       if (imgSug) {
         const caption =
-          typeof node.attrs.caption === "string" ? node.attrs.caption : "";
+          (typeof node.attrs.caption === "string" && node.attrs.caption) ||
+          (typeof node.attrs.alt === "string" ? node.attrs.alt : "");
         const info: ImageSuggestionInfo = {
           op: imgSug.type,
           label: docImageLabel(node.attrs),
@@ -611,11 +612,13 @@ export function applyAcceptSuggestion(
       if (imgSug?.type === "insert") {
         insChips.push({ pos, attrs: clearImageSuggestionAttrs(node.attrs) });
       } else if (imgSug?.type === "caption") {
+        const nextCaption = pendingCaptionOf(node);
         insChips.push({
           pos,
           attrs: {
             ...clearImageSuggestionAttrs(node.attrs),
-            caption: pendingCaptionOf(node),
+            caption: nextCaption,
+            alt: nextCaption,
           },
         });
       } else if (imgSug?.type === "delete") {

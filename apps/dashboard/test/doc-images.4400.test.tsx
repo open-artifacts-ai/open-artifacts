@@ -36,9 +36,13 @@ let lastEditor: ReturnType<typeof useEditor> | null = null;
 function Harness({
   artifactId = "art_test_4400",
   enabled = true,
+  canComment = true,
+  onComment = null,
 }: {
   artifactId?: string;
   enabled?: boolean;
+  canComment?: boolean;
+  onComment?: ((quote: string) => void) | null;
 }) {
   const editor = useEditor({
     extensions: [
@@ -46,6 +50,8 @@ function Harness({
       DocImagePasteDrop.configure({
         artifactId,
         enabledRef: { current: enabled },
+        canCommentRef: { current: canComment },
+        onCommentRef: { current: onComment },
       }),
     ],
     content: "<p>Hello world</p>",
@@ -193,8 +199,8 @@ describe("DocImageNode (#4400 Slice 1)", () => {
     expect(attempt).toBe(2);
   });
 
-  it("supports Fit/Wide/Full width presets, Alt popover, and Delete when selected", async () => {
-    render(<Harness />);
+  it("supports Fit/Wide/Full/Comment/Ask Agent/Delete toolbar without Alt button or popover, and syncs inline caption to alt (#6166)", async () => {
+    render(<Harness onComment={vi.fn()} />);
     await waitFor(() => expect(lastEditor).not.toBeNull());
 
     lastEditor!
@@ -226,6 +232,11 @@ describe("DocImageNode (#4400 Slice 1)", () => {
       name: "Selected image controls",
     });
     expect(toolbar).toBeInTheDocument();
+    expect(
+      Array.from(toolbar.querySelectorAll("button")).map((b) => b.textContent),
+    ).toEqual(["Fit", "Wide", "Full", "Comment", "Ask Agent", "Delete"]);
+    expect(screen.queryByRole("button", { name: "Alt" })).toBeNull();
+    expect(document.querySelector(".oa-doc-img-alt-pop")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Wide" }));
     await waitFor(() => {
@@ -233,20 +244,120 @@ describe("DocImageNode (#4400 Slice 1)", () => {
       expect(wrapper?.getAttribute("data-width")).toBe("wide");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Alt" }));
-    const altInput = screen.getByLabelText(/Alt text/);
-    fireEvent.change(altInput, { target: { value: "R2 upload flow" } });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    const getAttrs = () => {
+      let attrs: Record<string, unknown> = {};
+      lastEditor!.state.doc.descendants((node) => {
+        if (node.type.name === "docImage") attrs = node.attrs;
+        return undefined;
+      });
+      return attrs;
+    };
+
+    const captionInput = screen.getByLabelText("Image caption");
+    fireEvent.change(captionInput, { target: { value: "R2 upload flow" } });
     await waitFor(() => {
+      expect(getAttrs()).toMatchObject({
+        caption: "R2 upload flow",
+        alt: "R2 upload flow",
+      });
       const img = document.querySelector<HTMLImageElement>(
         "[data-doc-image] img",
       );
       expect(img?.getAttribute("alt")).toBe("R2 upload flow");
     });
 
+    // Clearing the caption clears both caption and alt (no ghost alt reappears).
+    fireEvent.change(captionInput, { target: { value: "" } });
+    await waitFor(() => {
+      expect(getAttrs()).toMatchObject({ caption: null, alt: null });
+      expect((captionInput as HTMLInputElement).value).toBe("");
+      const img = document.querySelector<HTMLImageElement>(
+        "[data-doc-image] img",
+      );
+      expect(img?.getAttribute("alt")).toBe("");
+    });
+
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => {
       expect(document.querySelector("[data-doc-image]")).toBeNull();
+    });
+  });
+
+  it("displays legacy alt-only image in the single Caption field/figcaption and clears both on clear (#6166)", async () => {
+    render(<Harness />);
+    await waitFor(() => expect(lastEditor).not.toBeNull());
+
+    lastEditor!
+      .chain()
+      .focus()
+      .insertContent({
+        type: "docImage",
+        attrs: {
+          imageId: "img_legacy",
+          alt: "Legacy chart",
+          caption: null,
+          width: "fit",
+        },
+      })
+      .run();
+
+    // Unselected: renders figcaption and <img alt> from legacy alt.
+    await waitFor(() => {
+      const cap = document.querySelector<HTMLElement>(
+        "figcaption.oa-doc-img-caption",
+      );
+      expect(cap?.textContent).toBe("Legacy chart");
+      const img = document.querySelector<HTMLImageElement>(
+        "[data-doc-image] img",
+      );
+      expect(img?.getAttribute("alt")).toBe("Legacy chart");
+    });
+
+    // Select the legacy image: Caption input pre-fills with legacy alt.
+    let imgPos = -1;
+    lastEditor!.state.doc.descendants((node, pos) => {
+      if (node.type.name === "docImage") {
+        imgPos = pos;
+        return false;
+      }
+      return undefined;
+    });
+    lastEditor!.commands.setNodeSelection(imgPos);
+
+    const captionInput = (await screen.findByLabelText(
+      "Image caption",
+    )) as HTMLInputElement;
+    expect(captionInput.value).toBe("Legacy chart");
+
+    const getAttrs = () => {
+      let attrs: Record<string, unknown> = {};
+      lastEditor!.state.doc.descendants((node) => {
+        if (node.type.name === "docImage") attrs = node.attrs;
+        return undefined;
+      });
+      return attrs;
+    };
+
+    // Editing updates both caption and alt.
+    fireEvent.change(captionInput, { target: { value: "Updated chart" } });
+    await waitFor(() => {
+      expect(getAttrs()).toMatchObject({
+        caption: "Updated chart",
+        alt: "Updated chart",
+      });
+      expect(
+        document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+      ).toBe("Updated chart");
+    });
+
+    // Clearing removes both caption and alt so legacy alt never resurfaces.
+    fireEvent.change(captionInput, { target: { value: "" } });
+    await waitFor(() => {
+      expect(getAttrs()).toMatchObject({ caption: null, alt: null });
+      expect(captionInput.value).toBe("");
+      expect(
+        document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+      ).toBe("");
     });
   });
 });

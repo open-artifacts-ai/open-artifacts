@@ -194,7 +194,7 @@ export function extractAskAnchor(
     (picked.attrs.imageId || isAllowedExternalImageUrl(picked.attrs.src))
   ) {
     const exact = docImageSource(
-      picked.attrs.alt,
+      picked.attrs.alt || picked.attrs.caption || null,
       picked.attrs.imageId,
       picked.attrs.src,
     );
@@ -210,7 +210,7 @@ export function extractAskAnchor(
     );
     return {
       kind: "block",
-      label: `Image: "${truncateLabel(picked.attrs.alt || picked.attrs.caption || "Untitled image")}"`,
+      label: `Image: "${truncateLabel(picked.attrs.caption || picked.attrs.alt || "Untitled image")}"`,
       exact: exact.slice(0, ANCHOR_LIMITS.exact),
       prefix: before.slice(-ANCHOR_LIMITS.context),
       suffix: after.slice(0, ANCHOR_LIMITS.context),

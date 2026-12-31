@@ -507,10 +507,12 @@ function validateCreatedAt(value: unknown): void {
 export const SMART_CHIP_NODE = "smartChip" as const;
 export const DOC_IMAGE_NODE = "docImage" as const;
 
-/** Plain-text label for a docImage in suggestion cards: its alt text, else "image". */
+/** Plain-text label for a docImage in suggestion cards: its alt/caption text, else "image". */
 export function docImageLabel(attrs: Record<string, unknown>): string {
   const alt = typeof attrs.alt === "string" ? attrs.alt.trim() : "";
   if (alt) return alt;
+  const caption = typeof attrs.caption === "string" ? attrs.caption.trim() : "";
+  if (caption) return caption;
   return "image";
 }
 

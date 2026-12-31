@@ -59,6 +59,35 @@ describe("docImage markdown (#4400)", () => {
     });
   });
 
+  it("falls back to caption for markdown alt text when alt is empty (#6166)", () => {
+    const capOnly = docToMarkdown(
+      img({ imageId: "img_cap", alt: null, caption: "Only caption" }),
+    );
+    expect(capOnly).toBe(
+      "Before\n\n![Only caption](oa-doc-image://img_cap)\n*Only caption*\n\nAfter\n",
+    );
+
+    const unified = docToMarkdown(
+      img({ imageId: "img_sync", alt: "Same text", caption: "Same text" }),
+    );
+    expect(unified).toBe(
+      "Before\n\n![Same text](oa-doc-image://img_sync)\n*Same text*\n\nAfter\n",
+    );
+    const back = markdownToDoc(unified);
+    expect(back.json.content?.[1]?.attrs).toMatchObject({
+      imageId: "img_sync",
+      alt: "Same text",
+      caption: "Same text",
+    });
+
+    const altOnly = docToMarkdown(
+      img({ imageId: "img_alt", alt: "Legacy alt", caption: null }),
+    );
+    expect(altOnly).toBe(
+      "Before\n\n![Legacy alt](oa-doc-image://img_alt)\n\nAfter\n",
+    );
+  });
+
   it("writes nothing for an image still uploading (no imageId)", () => {
     expect(docToMarkdown(img({ src: null }))).toBe("Before\n\nAfter\n");
   });

@@ -85,7 +85,7 @@ describe("doc render images (#4400)", () => {
       "art_1",
     );
     expect(out).toContain(
-      '<figure data-width="220px" style="width:220px;max-width:100%"><img src="/api/v1/artifacts/art_1/doc/images/img_small" alt="Small chart"></figure>',
+      '<figure data-width="220px" style="width:220px;max-width:100%"><img src="/api/v1/artifacts/art_1/doc/images/img_small" alt="Small chart"><figcaption>Small chart</figcaption></figure>',
     );
     expect(
       docToHtml(doc({ imageId: "img_small", width: "40px" }), "T", "art_1"),
@@ -97,6 +97,35 @@ describe("doc render images (#4400)", () => {
         "art_1",
       ),
     ).toContain('<figure data-width="fit">');
+  });
+
+  it("falls back between caption and alt cleanly for new and legacy images (#6166)", () => {
+    const capOnly = docToHtml(
+      doc({ imageId: "img_cap", alt: null, caption: "Unified caption" }),
+      "T",
+      "art_1",
+    );
+    expect(capOnly).toContain(
+      '<figure data-width="fit"><img src="/api/v1/artifacts/art_1/doc/images/img_cap" alt="Unified caption"><figcaption>Unified caption</figcaption></figure>',
+    );
+
+    const legacyAltOnly = docToHtml(
+      doc({ imageId: "img_alt", alt: "Legacy chart", caption: null }),
+      "T",
+      "art_1",
+    );
+    expect(legacyAltOnly).toContain(
+      '<figure data-width="fit"><img src="/api/v1/artifacts/art_1/doc/images/img_alt" alt="Legacy chart"><figcaption>Legacy chart</figcaption></figure>',
+    );
+
+    const synced = docToHtml(
+      doc({ imageId: "img_sync", alt: "Synced text", caption: "Synced text" }),
+      "T",
+      "art_1",
+    );
+    expect(synced).toContain(
+      '<figure data-width="fit"><img src="/api/v1/artifacts/art_1/doc/images/img_sync" alt="Synced text"><figcaption>Synced text</figcaption></figure>',
+    );
   });
 
   it("omits the figcaption without a caption and drops a bad id or unknown artifact", () => {

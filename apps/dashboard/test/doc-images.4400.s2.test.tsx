@@ -147,23 +147,31 @@ describe("docImage inline controls (#4400 Slice 2)", () => {
     await waitFor(() => expect(imageAttrs().width).toBe("fit"));
   });
 
-  it("edits the caption inline and the alt text in a popover, never showing Saving", async () => {
+  it("edits the unified caption inline (syncing alt under the hood, no Alt button/popover or Saving chrome)", async () => {
     await mountWithImage();
+    expect(screen.queryByRole("button", { name: "Alt" })).toBeNull();
+    expect(document.querySelector(".oa-doc-img-alt-pop")).toBeNull();
+
     fireEvent.change(screen.getByLabelText("Image caption"), {
       target: { value: "Figure 1" },
     });
-    await waitFor(() => expect(imageAttrs().caption).toBe("Figure 1"));
+    await waitFor(() => {
+      expect(imageAttrs().caption).toBe("Figure 1");
+      expect(imageAttrs().alt).toBe("Figure 1");
+      expect(
+        document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+      ).toBe("Figure 1");
+    });
     fireEvent.change(screen.getByLabelText("Image caption"), {
       target: { value: "" },
     });
-    await waitFor(() => expect(imageAttrs().caption).toBeNull());
-
-    fireEvent.click(screen.getByRole("button", { name: "Alt" }));
-    fireEvent.change(screen.getByLabelText(/Alt text/), {
-      target: { value: "  R2 flow " },
+    await waitFor(() => {
+      expect(imageAttrs().caption).toBeNull();
+      expect(imageAttrs().alt).toBeNull();
+      expect(
+        document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+      ).toBe("");
     });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(imageAttrs().alt).toBe("R2 flow"));
     expect(document.body.textContent).not.toMatch(/Saving|Saved/);
   });
 

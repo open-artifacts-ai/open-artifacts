@@ -1629,7 +1629,10 @@ const serializer = new MarkdownSerializer(
         state.closeBlock(node);
         return;
       }
-      const alt = state.esc(String(node.attrs.alt ?? ""));
+      const rawAlt =
+        (typeof node.attrs.alt === "string" && node.attrs.alt) ||
+        (typeof node.attrs.caption === "string" ? node.attrs.caption : "");
+      const alt = state.esc(rawAlt);
       state.write(`![${alt}](${dest})`);
       const caption = String(node.attrs.caption ?? "").trim();
       if (caption) state.write(`\n*${state.esc(caption)}*`);

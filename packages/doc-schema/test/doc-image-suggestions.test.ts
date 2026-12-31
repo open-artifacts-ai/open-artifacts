@@ -61,9 +61,32 @@ describe("docImage suggestions (#4400 S3)", () => {
       image: { op: "insert", label: "Architecture", imageId: "img1" },
     });
     const del = extractSuggestions(
-      doc(para("a"), image({ suggestionType: "delete", ...WHO, alt: null })),
+      doc(
+        para("a"),
+        image({
+          suggestionType: "delete",
+          ...WHO,
+          alt: null,
+          caption: null,
+        }),
+      ),
     );
     expect(del[0]).toMatchObject({ kind: "delete", image: { label: "image" } });
+    const delCaptionOnly = extractSuggestions(
+      doc(
+        para("a"),
+        image({
+          suggestionType: "delete",
+          ...WHO,
+          alt: null,
+          caption: "Caption label",
+        }),
+      ),
+    );
+    expect(delCaptionOnly[0]).toMatchObject({
+      kind: "delete",
+      image: { label: "Caption label" },
+    });
     const cap = extractSuggestions(
       doc(
         para("a"),
@@ -112,20 +135,26 @@ describe("docImage suggestions (#4400 S3)", () => {
     expect(rej.child(0).type.name).toBe("paragraph");
   });
 
-  it("applies or drops a pending caption", () => {
+  it("applies or drops a pending caption (syncing alt on accept, #6166)", () => {
     const d = doc(
       para("a"),
       image({ suggestionType: "caption", pendingCaption: "New", ...WHO }),
     );
-    expect(accept(d).child(1).attrs.caption).toBe("New");
-    expect(accept(d).child(1).attrs.pendingCaption).toBeNull();
-    expect(reject(d).child(1).attrs.caption).toBe("Old caption");
-    expect(reject(d).child(1).attrs.suggestionType).toBeNull();
+    const accepted = accept(d);
+    expect(accepted.child(1).attrs.caption).toBe("New");
+    expect(accepted.child(1).attrs.alt).toBe("New");
+    expect(accepted.child(1).attrs.pendingCaption).toBeNull();
+    const rejected = reject(d);
+    expect(rejected.child(1).attrs.caption).toBe("Old caption");
+    expect(rejected.child(1).attrs.alt).toBe("Architecture");
+    expect(rejected.child(1).attrs.suggestionType).toBeNull();
     const cleared = doc(
       para("a"),
       image({ suggestionType: "caption", pendingCaption: "", ...WHO }),
     );
-    expect(accept(cleared).child(1).attrs.caption).toBeNull();
+    const clearedAccepted = accept(cleared);
+    expect(clearedAccepted.child(1).attrs.caption).toBeNull();
+    expect(clearedAccepted.child(1).attrs.alt).toBeNull();
   });
 
   it("round-trips through Yjs with its suggestion attrs", () => {
