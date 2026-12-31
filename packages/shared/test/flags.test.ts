@@ -71,6 +71,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.assistant_personalization",
       "ai.frontier_models",
       "mcp.instance_config",
+      "mcp.unified_memory",
       "onboarding.context_bootstrap",
       "onboarding.desktop_first",
       "onboarding.wizard_v1",
@@ -101,6 +102,16 @@ describe("runtime flag registry (#3947)", () => {
 
   it("keeps comments.freehand_drawings off by default, on older servers, and out of Early Access (#1468)", () => {
     const key = "comments.freehand_drawings";
+    expect(DEFAULT_RUNTIME_FLAGS[key]).toBe(false);
+    const { [key]: _, ...older } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(older)[key]).toBe(false);
+    expect(runtimeFlagTier(key)).toBe("internal");
+    expect(parseFlagOverrides(key)[key]).toBe(true);
+    expect(parseFlagOverrides(`${key}=false`)[key]).toBe(false);
+  });
+
+  it("keeps mcp.unified_memory off by default, on older servers, and out of Early Access (#6135)", () => {
+    const key = "mcp.unified_memory";
     expect(DEFAULT_RUNTIME_FLAGS[key]).toBe(false);
     const { [key]: _, ...older } = DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(older)[key]).toBe(false);

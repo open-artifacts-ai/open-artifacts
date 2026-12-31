@@ -719,11 +719,12 @@ describe("#6135 flag ON (mcp.unified_memory=true): Unified Private Memory on /mc
     }
   });
 
-  it("scoped legacy Memory dedup supersedes same-installation unused grants without sweeping unrelated generic Memory clients", async () => {
+  it("scoped legacy Memory dedup supersedes only the exact same clientId and preserves distinct same-OS loopback clients", async () => {
     const email = uniq("dedup-mem-scoped", "x.com");
     const member = await login(email);
-    const authorizeMemory = async (clientName: string) => {
-      const clientId = await register(clientName);
+    const macUa =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36";
+    const authorizeMemoryWithClientId = async (clientId: string) => {
       const { challenge } = await pkce();
       const url = `${APP}/oauth/authorize?${new URLSearchParams({
         response_type: "code",
@@ -736,36 +737,100 @@ describe("#6135 flag ON (mcp.unified_memory=true): Unified Private Memory on /mc
       })}`;
       const page = await consentPage(url, member.cookie);
       expect(page.r.status).toBe(200);
-      const r = await decide([member.cookie, ...page.cookies].join("; "), {
-        csrf: page.csrf,
-        request: page.request,
-        decision: "approve",
-      });
+      const r = await decide(
+        [member.cookie, ...page.cookies].join("; "),
+        {
+          csrf: page.csrf,
+          request: page.request,
+          decision: "approve",
+        },
+        { "user-agent": macUa },
+      );
       expect(r.status).toBe(302);
     };
 
-    // Machine A connects with legacy generic "Open Artifacts Memory" (unused).
-    await authorizeMemory("Open Artifacts Memory");
-    // Re-authorizing the SAME client/installation deduplicates the first unused grant -> still 1!
-    await authorizeMemory("Open Artifacts Memory");
+    // Laptop A registers "Open Artifacts Memory" on loopback and authorizes twice with the SAME clientId -> supersedes stale unused grant (1 survivor).
+    const laptopAClientId = await register("Open Artifacts Memory");
+    await authorizeMemoryWithClientId(laptopAClientId);
+    await authorizeMemoryWithClientId(laptopAClientId);
     let list = (await (
       await api(app, R.oauthClients, member.cookie)
     ).json()) as OAuthClient[];
     expect(list.filter((g) => isMemoryResource(g.resource))).toHaveLength(1);
 
-    // Machine B connects as a DIFFERENT client ("Open Artifacts CLI (work-mac)") -> MUST NOT sweep Machine A's grant!
-    await authorizeMemory("Open Artifacts CLI (work-mac)");
+    // Laptop B (same OS, same loopback redirect, SAME generic name "Open Artifacts Memory", DIFFERENT clientId) -> MUST preserve Laptop A's unused grant (2 survivors)!
+    const laptopBClientId = await register("Open Artifacts Memory");
+    expect(laptopBClientId).not.toBe(laptopAClientId);
+    await authorizeMemoryWithClientId(laptopBClientId);
     list = (await (
       await api(app, R.oauthClients, member.cookie)
     ).json()) as OAuthClient[];
-    const memNames = list
-      .filter((g) => isMemoryResource(g.resource))
-      .map((g) => g.clientName)
-      .sort();
-    expect(memNames).toEqual([
-      "Open Artifacts CLI (work-mac)",
+    const memGrants = list.filter((g) => isMemoryResource(g.resource));
+    expect(memGrants).toHaveLength(2);
+    expect(memGrants.map((g) => g.clientName)).toEqual([
+      "Open Artifacts Memory",
       "Open Artifacts Memory",
     ]);
+  });
+
+  it("PATCH /api/v1/oauth-clients toggles a 51-grant group atomically ON and OFF (#6135)", async () => {
+    const id = newId();
+    const email = uniq("bulk-51-grants", "x.com");
+    await env.DB.prepare(
+      "insert into users (id, email, name, role, created_at) values (?, ?, ?, 'member', 1)",
+    )
+      .bind(id, email, "bulk-51")
+      .run();
+
+    // Seed 51 active gateway grants for the same canonical app ("Claude").
+    const grantIds: string[] = [];
+    const inserts: D1PreparedStatement[] = [];
+    for (let i = 0; i < 51; i++) {
+      const grantId = `g51_${String(i).padStart(3, "0")}_${crypto.randomUUID().slice(0, 6)}`;
+      grantIds.push(grantId);
+      inserts.push(
+        env.DB.prepare(
+          `insert into gateway_grants (grant_id, user_id, client_name, first_seen_at, last_seen_at)
+           values (?, ?, 'Claude', ?, ?)`,
+        ).bind(grantId, id, 10_000 + i, 20_000 + i),
+      );
+    }
+    await env.DB.batch(inserts);
+
+    const cookie = await cookieFor(HOSTED_ENV, id, { provider: "google" });
+    const refs = grantIds.map((grantId) => ({
+      grantId,
+      source: "gateway" as const,
+    }));
+
+    // Toggle all 51 OFF atomically.
+    const offRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: { enabled: false, grants: refs },
+    });
+    expect(offRes.status).toBe(200);
+    const offBody = (await offRes.json()) as OAuthClient[];
+    expect(offBody).toHaveLength(51);
+    expect(offBody.every((g) => Boolean(g.disabledAt))).toBe(true);
+
+    // Verify all 51 persisted disabled in GET /api/v1/oauth-clients.
+    const listedOff = (await (
+      await callApi(HOSTED_ENV, R.oauthClients, cookie, { hosted: true })
+    ).json()) as OAuthClient[];
+    expect(listedOff).toHaveLength(51);
+    expect(listedOff.every((g) => Boolean(g.disabledAt))).toBe(true);
+
+    // Toggle all 51 back ON atomically.
+    const onRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: { enabled: true, grants: refs },
+    });
+    expect(onRes.status).toBe(200);
+    const onBody = (await onRes.json()) as OAuthClient[];
+    expect(onBody).toHaveLength(51);
+    expect(onBody.every((g) => g.disabledAt === undefined)).toBe(true);
   });
 
   it("Desktop /auth/desktop/token and /api/v1/desktop/connections omit memory_oauth & connections.memory when mcp.unified_memory=1", async () => {

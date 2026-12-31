@@ -2357,7 +2357,7 @@ export type OAuthClientGrantRef = z.infer<typeof OAuthClientGrantRefSchema>;
  */
 export const OAuthClientsToggleSchema = z.strictObject({
   enabled: z.boolean(),
-  grants: z.array(OAuthClientGrantRefSchema).min(1).max(50),
+  grants: z.array(OAuthClientGrantRefSchema).min(1).max(1000),
 });
 export type OAuthClientsToggle = z.infer<typeof OAuthClientsToggleSchema>;
 

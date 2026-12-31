@@ -215,91 +215,93 @@ function OAuthClients() {
   };
 
   return (
-    <SettingsCard
-      id="oa-oauth-h"
-      title="Connected apps"
-      subtitle={
-        revokeOnly
-          ? AGENTS_LINE
-          : "Apps you approved can act as you in this workspace."
-      }
-    >
-      {toggleToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-app-toggle-toast=""
-          className="flex items-center justify-between gap-[10px] rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface-2)] px-3 py-2 text-[12.5px] text-foreground"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              aria-hidden="true"
-              className={`size-[7px] flex-none rounded-full ${
-                toggleToast.tone === "on"
-                  ? "bg-[var(--oa-success-fg)]"
-                  : "bg-muted-foreground"
-              }`}
-            />
-            <span>{toggleToast.text}</span>
-          </div>
-          {!revokeOnly && !frozen && (
-            <button
-              type="button"
-              className="cursor-pointer rounded-[4px] border-0 bg-transparent px-[6px] py-[2px] text-[12px] font-medium whitespace-nowrap text-[var(--oa-accent-fg)] hover:bg-[var(--oa-accent-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              onClick={handleUndo}
-            >
-              Undo
-            </button>
-          )}
-        </div>
-      )}
-      {toggleError && (
-        <p role="alert" className={`m-0 ${errorText}`}>
-          {toggleError}
-        </p>
-      )}
-      {q.isError ? (
-        <p role="alert" className={errorText}>
-          Couldn't load connected apps.
-        </p>
-      ) : q.data && apps.length === 0 ? (
-        revokeOnly ? null : (
-          <div className="grid gap-[var(--oa-space-1)]">
-            <p className="m-0">No apps connected yet.</p>
-            <p className={`m-0 ${muted}`}>
-              Connect any AI agent with the MCP server above. It shows here once
-              you approve it.
-            </p>
-          </div>
-        )
-      ) : (
-        <>
-          <ul className="m-0 grid min-w-0 list-none p-0">
-            {apps.map((row) => (
-              <AgentRow
-                key={row.id}
-                row={row}
-                canToggleGithubReads={!revokeOnly && !hosted}
-                revokeOnly={revokeOnly}
-                togglePending={toggleEnabled.isPending}
-                onToggleEnabled={(next) => runToggle(row, next)}
-                liveAgents={
-                  !revokeOnly && bus.data && row.product
-                    ? liveByProduct(row.product)
-                    : undefined
-                }
+    <div className="min-w-0 max-[600px]:-mx-px">
+      <SettingsCard
+        id="oa-oauth-h"
+        title="Connected apps"
+        subtitle={
+          revokeOnly
+            ? AGENTS_LINE
+            : "Apps you approved can act as you in this workspace."
+        }
+      >
+        {toggleToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-app-toggle-toast=""
+            className="flex items-center justify-between gap-[10px] rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface-2)] px-3 py-2 text-[12.5px] text-foreground"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden="true"
+                className={`size-[7px] flex-none rounded-full ${
+                  toggleToast.tone === "on"
+                    ? "bg-[var(--oa-success-fg)]"
+                    : "bg-muted-foreground"
+                }`}
               />
-            ))}
-          </ul>
-          {!revokeOnly && (
-            <p className="m-0 border-t border-[var(--oa-divider)] pt-[var(--oa-space-3)] text-[length:var(--oa-text-xs)] leading-[1.45] text-muted-foreground">
-              Each switch controls both artifacts and memory access for that
-              app.
-            </p>
-          )}
-        </>
-      )}
-    </SettingsCard>
+              <span>{toggleToast.text}</span>
+            </div>
+            {!revokeOnly && !frozen && (
+              <button
+                type="button"
+                className="cursor-pointer rounded-[4px] border-0 bg-transparent px-[6px] py-[2px] text-[12px] font-medium whitespace-nowrap text-[var(--oa-accent-fg)] hover:bg-[var(--oa-accent-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                onClick={handleUndo}
+              >
+                Undo
+              </button>
+            )}
+          </div>
+        )}
+        {toggleError && (
+          <p role="alert" className={`m-0 ${errorText}`}>
+            {toggleError}
+          </p>
+        )}
+        {q.isError ? (
+          <p role="alert" className={errorText}>
+            Couldn't load connected apps.
+          </p>
+        ) : q.data && apps.length === 0 ? (
+          revokeOnly ? null : (
+            <div className="grid gap-[var(--oa-space-1)]">
+              <p className="m-0">No apps connected yet.</p>
+              <p className={`m-0 ${muted}`}>
+                Connect any AI agent with the MCP server above. It shows here
+                once you approve it.
+              </p>
+            </div>
+          )
+        ) : (
+          <>
+            <ul className="m-0 grid min-w-0 list-none p-0">
+              {apps.map((row) => (
+                <AgentRow
+                  key={row.id}
+                  row={row}
+                  canToggleGithubReads={!revokeOnly && !hosted}
+                  revokeOnly={revokeOnly}
+                  togglePending={toggleEnabled.isPending}
+                  onToggleEnabled={(next) => runToggle(row, next)}
+                  liveAgents={
+                    !revokeOnly && bus.data && row.product
+                      ? liveByProduct(row.product)
+                      : undefined
+                  }
+                />
+              ))}
+            </ul>
+            {!revokeOnly && (
+              <p className="m-0 border-t border-[var(--oa-divider)] pt-[var(--oa-space-3)] text-[length:var(--oa-text-xs)] leading-[1.45] text-muted-foreground">
+                Each switch controls both artifacts and memory access for that
+                app.
+              </p>
+            )}
+          </>
+        )}
+      </SettingsCard>
+    </div>
   );
 }
 

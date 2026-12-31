@@ -998,32 +998,22 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       ),
     ]);
     // #6135: supersede stale Never-used legacy /memory/mcp grants ONLY when
-    // there is evidence of the same client/installation (same clientId, or same
-    // client name + redirect kind/host + approving OS), never sweeping unrelated
-    // machines' generic Memory configs.
+    // re-authorizing the exact same OAuth clientId. Never sweep grants with a
+    // distinct clientId (loopback redirects all normalize to kind="computer"
+    // with no host, so two same-OS laptops registering "Open Artifacts Memory"
+    // would otherwise collide and lose an unused grant).
     if (
       approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH) &&
       newGrantId
     ) {
       try {
         const { items } = await listAllUserGrants(c.env, user.id);
-        const normName = props.clientName.trim().toLowerCase();
-        const candidates = items.filter((g) => {
-          if (g.id === newGrantId) return false;
-          if (resourceEndpointPath(g.resource) !== MEMORY_MCP_PATH)
-            return false;
-          if (g.clientId === approved.request.clientId) return true;
-          const m = g.metadata as GrantMetadata | undefined;
-          const metaName = clientNameOf(m?.clientName, g.clientId)
-            .trim()
-            .toLowerCase();
-          if (metaName !== normName) return false;
-          return (
-            m?.redirectKind === metadata.redirectKind &&
-            m?.redirectHost === metadata.redirectHost &&
-            m?.approvedFrom?.os === metadata.approvedFrom?.os
-          );
-        });
+        const candidates = items.filter(
+          (g) =>
+            g.id !== newGrantId &&
+            resourceEndpointPath(g.resource) === MEMORY_MCP_PATH &&
+            g.clientId === approved.request.clientId,
+        );
         if (candidates.length > 0) {
           const usage = await grantUsage(
             c.env,
@@ -1233,12 +1223,16 @@ export function mountOAuth(app: AppType): void {
       seen.add(k);
       return true;
     });
+    for (const ref of refs) {
+      if (!GRANT_ID.test(ref.grantId)) throw notFound();
+    }
     const resolved: Array<
       | { kind: "gateway"; gw: GatewayGrantRow }
       | { kind: "oauth"; grant: OAuthClient }
     > = [];
-    for (const ref of refs) {
-      if (!GRANT_ID.test(ref.grantId)) throw notFound();
+    if (refs.length === 1) {
+      const ref = refs[0];
+      if (!ref) throw notFound();
       if (ref.source === "gateway") {
         const gw = await lookupActiveGatewayGrant(c.env, user.id, ref.grantId);
         if (!gw) throw notFound();
@@ -1257,6 +1251,61 @@ export function mountOAuth(app: AppType): void {
           resolved.push({ kind: "gateway", gw });
         } else {
           throw notFound();
+        }
+      }
+    } else {
+      const needKv = refs.some((r) => r.source !== "gateway");
+      const needGw = refs.some((r) => r.source !== "oauth");
+      const [kvList, gwList] = await Promise.all([
+        needKv
+          ? listAllUserGrants(c.env, user.id)
+          : Promise.resolve({ items: [] as GrantSummary[], complete: true }),
+        needGw
+          ? listActiveGatewayGrants(c.env, user.id)
+          : Promise.resolve([] as GatewayGrantRow[]),
+      ]);
+      const kvById = new Map(kvList.items.map((g) => [g.id, g]));
+      const gwById = new Map(gwList.map((g) => [g.grantId, g]));
+      const matched: Array<
+        | { kind: "gateway"; gw: GatewayGrantRow }
+        | { kind: "oauth"; summary: GrantSummary }
+      > = [];
+      for (const ref of refs) {
+        if (ref.source === "gateway") {
+          const gw = gwById.get(ref.grantId);
+          if (!gw) throw notFound();
+          matched.push({ kind: "gateway", gw });
+          continue;
+        }
+        let summary = kvById.get(ref.grantId) ?? null;
+        if (!summary && !kvList.complete) {
+          summary = await lookupUserGrant(c.env, user.id, ref.grantId);
+        }
+        if (summary) {
+          matched.push({ kind: "oauth", summary });
+        } else if (ref.source !== "oauth") {
+          const gw = gwById.get(ref.grantId);
+          if (!gw) throw notFound();
+          matched.push({ kind: "gateway", gw });
+        } else {
+          throw notFound();
+        }
+      }
+      const oauthIds = matched
+        .filter(
+          (m): m is { kind: "oauth"; summary: GrantSummary } =>
+            m.kind === "oauth",
+        )
+        .map((m) => m.summary.id);
+      const usage = await grantUsage(c.env, user.id, oauthIds);
+      for (const item of matched) {
+        if (item.kind === "gateway") {
+          resolved.push(item);
+        } else {
+          resolved.push({
+            kind: "oauth",
+            grant: toClient(item.summary, usage.get(item.summary.id)),
+          });
         }
       }
     }
