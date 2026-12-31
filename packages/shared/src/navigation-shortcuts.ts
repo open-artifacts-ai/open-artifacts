@@ -1,21 +1,40 @@
-export const isMacPlatform = (): boolean =>
-  typeof navigator !== "undefined" &&
-  /mac|darwin|iphone|ipad|ipod/i.test(
-    (navigator as Navigator & { userAgentData?: { platform?: string } })
-      .userAgentData?.platform ??
-      navigator.platform ??
-      "",
-  );
+type PlatformNavigator = {
+  platform?: string;
+  userAgent?: string;
+  userAgentData?: { platform?: string };
+};
 
-/** Leave Ctrl+K to native text editing on macOS, including inside frames. */
-export function isPaletteKey(e: KeyboardEvent): boolean {
+export const isMacPlatform = (
+  nav: PlatformNavigator | undefined = typeof navigator !== "undefined"
+    ? (navigator as PlatformNavigator)
+    : undefined,
+): boolean => {
+  if (!nav) return false;
+  const platform = nav.userAgentData?.platform || nav.platform;
+  if (platform) return /mac|darwin|iphone|ipad|ipod|\bios\b/i.test(platform);
+  return /macintosh|mac os|iphone|ipad|ipod/i.test(nav.userAgent ?? "");
+};
+
+export function isPlatformShortcut(
+  e: Pick<
+    KeyboardEvent,
+    "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey"
+  > & { isComposing?: boolean },
+  key: string,
+  mac: boolean = isMacPlatform(),
+): boolean {
   return (
     !e.isComposing &&
     !e.altKey &&
     !e.shiftKey &&
-    (isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
-    e.key.toLowerCase() === "k"
+    (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+    e.key.toLowerCase() === key
   );
+}
+
+/** Leave Ctrl+K to native text editing on macOS, including inside frames. */
+export function isPaletteKey(e: KeyboardEvent): boolean {
+  return isPlatformShortcut(e, "k");
 }
 
 export const NAV_SHORTCUT: Record<string, string[]> = {
