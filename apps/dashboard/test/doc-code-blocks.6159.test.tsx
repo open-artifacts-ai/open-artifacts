@@ -24,6 +24,7 @@ import {
   filterCodeLanguages,
   normalizeCodeLang,
   preloadCodeLanguages,
+  setCodeHighlightModuleForTest,
 } from "../src/viewer/doc/DocCodeBlock";
 import { contentExtensions } from "../src/viewer/doc/extensions";
 
@@ -38,6 +39,7 @@ afterEach(() => {
   while (editorsToClean.length > 0) {
     editorsToClean.pop()?.destroy();
   }
+  setCodeHighlightModuleForTest(null);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -276,10 +278,148 @@ describe("#6159 Doc fenced code blocks — highlighting, header, language picker
     expect(copyBtn.querySelector(".copy-label")?.textContent).toBe("Copied");
     expect(writeText).toHaveBeenCalledWith("echo hello");
 
+    await Promise.resolve();
+    await Promise.resolve();
     vi.advanceTimersByTime(1800);
     expect(copyBtn.getAttribute("data-copied")).toBeNull();
     expect(copyBtn.querySelector(".copy-label")?.textContent).toBe("Copy");
     host.remove();
+  });
+
+  it("rolls back optimistic Copied state on clipboard failure, surfaces accessible error feedback, and restores focus", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommand,
+      configurable: true,
+    });
+
+    const { host } = createCollabEditor("```bash\necho fail\n```\n", {
+      directEditing: false,
+      editable: false,
+    });
+    const block = host.querySelector<HTMLElement>(".oa-cb") as HTMLElement;
+    const copyBtn = block.querySelector<HTMLButtonElement>(
+      ".oa-cb-copy",
+    ) as HTMLButtonElement;
+    const statusEl = block.querySelector<HTMLElement>(
+      "[data-cb-copy-status]",
+    ) as HTMLElement;
+
+    // Focus the Copy button as a keyboard/touch user would before activating
+    copyBtn.focus();
+    expect(document.activeElement).toBe(copyBtn);
+
+    fireEvent.click(copyBtn);
+    // Immediate optimistic confirmation before async rejection settles
+    expect(copyBtn.getAttribute("data-copied")).toBe("true");
+    expect(copyBtn.querySelector(".copy-label")?.textContent).toBe("Copied");
+
+    // Flush rejected clipboard writeText + synchronous execCommand fallback
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(writeText).toHaveBeenCalledWith("echo fail");
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(copyBtn.getAttribute("data-copied")).toBeNull();
+    expect(copyBtn.getAttribute("data-copy-error")).toBe("true");
+    expect(copyBtn.querySelector(".copy-label")?.textContent).toBe(
+      "Copy failed",
+    );
+    expect(copyBtn.getAttribute("aria-label")).toBe("Copy failed");
+    expect(statusEl.textContent).toBe("Copy failed");
+    // Focus must be restored to copyBtn rather than stranded on document.body
+    expect(document.activeElement).toBe(copyBtn);
+
+    // Resets back to idle Copy after COPY_RESET_MS
+    vi.advanceTimersByTime(1800);
+    expect(copyBtn.getAttribute("data-copy-error")).toBeNull();
+    expect(copyBtn.querySelector(".copy-label")?.textContent).toBe("Copy");
+    expect(copyBtn.getAttribute("aria-label")).toBe("Copy code");
+    expect(statusEl.textContent).toBe("");
+    host.remove();
+  });
+
+  it("settles cleanly in plain text on failed grammar import and mixed success/failure batches with zero refresh loops", async () => {
+    const loaded = new Set<string>();
+    const loadCalls: string[][] = [];
+    setCodeHighlightModuleForTest({
+      isLanguageLoaded: (lang) => loaded.has(lang),
+      loadLanguages: async (langs) => {
+        const batch = [...langs];
+        loadCalls.push(batch);
+        // Simulate python grammar chunk rejection (swallowed by loadLanguages),
+        // while typescript loads cleanly.
+        for (const l of batch) {
+          if (l === "typescript") loaded.add(l);
+        }
+      },
+      tokenizeSync: (src, lang) => {
+        if (!loaded.has(lang)) return null;
+        const idx = src.indexOf("export");
+        return idx >= 0 ? [{ from: idx, to: idx + 6, cls: "tok-k" }] : [];
+      },
+    });
+
+    // Case 1: pure failure (python only) -> 0 decoration refresh dispatches, 1 load attempt
+    const { editor: pyEditor, host: pyHost } = createCollabEditor(
+      "```python\ndef f(): return 1\n```\n",
+    );
+    let pyRefreshCount = 0;
+    const origPyDispatch = pyEditor.view.dispatch.bind(pyEditor.view);
+    pyEditor.view.dispatch = (tr) => {
+      if (tr.getMeta(DOC_CODE_HIGHLIGHT_KEY)) pyRefreshCount++;
+      origPyDispatch(tr);
+    };
+
+    await waitFor(() => {
+      expect(loadCalls).toEqual([["python"]]);
+    });
+    // Flush any queued microtasks to confirm zero runaway dispatches
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pyRefreshCount).toBe(0);
+    expect(pyHost.querySelectorAll(".tok-k")).toHaveLength(0);
+
+    // Subsequent edits in the same editor must not re-enqueue the failed grammar
+    pyEditor.commands.insertContentAt(2, "# ");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadCalls).toEqual([["python"]]);
+    expect(pyRefreshCount).toBe(0);
+    pyHost.remove();
+
+    // Case 2: mixed batch (typescript succeeds, python fails) -> exactly 1 refresh dispatch
+    loadCalls.length = 0;
+    loaded.clear();
+    const { editor: mixEditor, host: mixHost } = createCollabEditor(
+      "```typescript\nexport const x = 1;\n```\n\n```python\ndef g(): return 2\n```\n",
+    );
+    let mixRefreshCount = 0;
+    const origMixDispatch = mixEditor.view.dispatch.bind(mixEditor.view);
+    mixEditor.view.dispatch = (tr) => {
+      if (tr.getMeta(DOC_CODE_HIGHLIGHT_KEY)) mixRefreshCount++;
+      origMixDispatch(tr);
+    };
+
+    await waitFor(() => {
+      expect(mixHost.querySelector(".tok-k")?.textContent).toBe("export");
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadCalls).toHaveLength(1);
+    expect(loadCalls[0]?.sort()).toEqual(["python", "typescript"]);
+    expect(mixRefreshCount).toBe(1);
+    const blocks = mixHost.querySelectorAll<HTMLElement>(".oa-cb");
+    expect(blocks[0]?.querySelectorAll(".tok-k")).toHaveLength(1);
+    expect(blocks[1]?.querySelectorAll("[class^='tok-']")).toHaveLength(0);
+    mixHost.remove();
   });
 
   it("renders Code block button in DocBottomBar with anchored Insert code block popover", async () => {

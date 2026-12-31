@@ -543,7 +543,11 @@ describe("tokenizeSync (#6159)", () => {
     expect(isLanguageLoaded("typescript")).toBe(true);
     expect(isLanguageLoaded("ts")).toBe(true);
     expect(isLanguageLoaded("not-a-lang")).toBe(false);
+    expect(isLanguageLoaded("constructor")).toBe(false);
+    expect(isLanguageLoaded("__proto__")).toBe(false);
     expect(tokenizeSync("const x = 1;", "not-a-lang")).toBeNull();
+    expect(tokenizeSync("const x = 1;", "constructor")).toBeNull();
+    expect(tokenizeSync("const x = 1;", "__proto__")).toBeNull();
 
     const code = "// note\nexport const n: number = 42;\n";
     const spans = tokenizeSync(code, "typescript");

@@ -95,8 +95,8 @@ const ALIASES: Record<string, string> = {
 /** Canonical grammar id for a fence/file language, or null when unsupported. */
 export function resolveLang(lang: string): string | null {
   const l = lang.trim().toLowerCase();
-  const id = ALIASES[l] ?? l;
-  return id in LOADERS ? id : null;
+  const id = Object.hasOwn(ALIASES, l) ? (ALIASES[l] as string) : l;
+  return Object.hasOwn(LOADERS, id) ? id : null;
 }
 
 const DISPLAY: Record<string, string> = {
@@ -128,7 +128,9 @@ const DISPLAY: Record<string, string> = {
 export function displayLang(lang: string): string {
   const id = resolveLang(lang);
   if (!id) return lang ? lang : "Text";
-  return DISPLAY[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+  return Object.hasOwn(DISPLAY, id)
+    ? (DISPLAY[id] as string)
+    : id.charAt(0).toUpperCase() + id.slice(1);
 }
 
 let highlighter: HighlighterCore | null = null;
@@ -160,7 +162,12 @@ export async function loadLanguages(langs: Iterable<string>): Promise<void> {
       let p = loading.get(id);
       if (!p) {
         const loader = LOADERS[id] as Loader;
-        p = loader().then((m) => h.loadLanguage(...m.default));
+        p = loader()
+          .then((m) => h.loadLanguage(...m.default))
+          .catch((err) => {
+            loading.delete(id);
+            throw err;
+          });
         loading.set(id, p);
       }
       return p.catch(() => undefined);
@@ -243,9 +250,11 @@ export function tokenizeSync(
         const from = t.offset;
         const to = from + len;
         if (from < 0 || to > src.length) continue;
-        const base = t.color
-          ? LIGHT_COLOR_TO_CLASS[t.color.toLowerCase()]
-          : undefined;
+        const colorKey = t.color ? t.color.toLowerCase() : "";
+        const base =
+          colorKey && Object.hasOwn(LIGHT_COLOR_TO_CLASS, colorKey)
+            ? LIGHT_COLOR_TO_CLASS[colorKey]
+            : undefined;
         const style = t.fontStyle ?? 0;
         const parts: string[] = [];
         if (base) parts.push(base);

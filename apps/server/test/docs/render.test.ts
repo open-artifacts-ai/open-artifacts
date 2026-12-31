@@ -282,4 +282,37 @@ describe("doc render fenced code blocks (#6159)", () => {
       '<div class="oa-cb" data-lang="plaintext"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code>const x = 1;</code></pre></div>',
     );
   });
+
+  it("handles Object.prototype property names like constructor and __proto__ safely as plain labels", () => {
+    const protoDoc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "codeBlock",
+          attrs: { language: "constructor" },
+          content: [{ type: "text", text: "alpha" }],
+        },
+        {
+          type: "codeBlock",
+          attrs: { language: "__proto__" },
+          content: [{ type: "text", text: "beta" }],
+        },
+        {
+          type: "codeBlock",
+          attrs: { language: "toString" },
+          content: [{ type: "text", text: "gamma" }],
+        },
+      ],
+    };
+    const out = docToHtml(protoDoc, "Prototype Safe");
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="constructor"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code class="language-constructor">alpha</code></pre></div>',
+    );
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="__proto__"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code class="language-__proto__">beta</code></pre></div>',
+    );
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="tostring"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code class="language-toString">gamma</code></pre></div>',
+    );
+  });
 });

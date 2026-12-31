@@ -165,17 +165,33 @@ export function filterCodeLanguages(
 }
 
 /** Lazy `@oa/render/highlight` bridge so initial dashboard bundle pays zero Shiki cost. */
-type HighlightModule = typeof import("@oa/render/highlight");
+type HighlightModule = Pick<
+  typeof import("@oa/render/highlight"),
+  "isLanguageLoaded" | "loadLanguages" | "tokenizeSync"
+>;
 let highlightMod: HighlightModule | null = null;
 let highlightModPromise: Promise<HighlightModule> | null = null;
 
 function ensureHighlightModule(): Promise<HighlightModule> {
   if (highlightMod) return Promise.resolve(highlightMod);
-  highlightModPromise ??= import("@oa/render/highlight").then((m) => {
-    highlightMod = m;
-    return m;
-  });
+  highlightModPromise ??= import("@oa/render/highlight")
+    .then((m) => {
+      highlightMod = m;
+      return m;
+    })
+    .catch((err) => {
+      highlightModPromise = null;
+      throw err;
+    });
   return highlightModPromise;
+}
+
+/** Test seam: override the highlight module loader for deterministic failure-path tests. */
+export function setCodeHighlightModuleForTest(
+  mod: HighlightModule | null,
+): void {
+  highlightMod = mod;
+  highlightModPromise = mod ? Promise.resolve(mod) : null;
 }
 
 function shikiLangFor(raw: unknown): string | null {
@@ -195,6 +211,7 @@ const spanCache = new WeakMap<
 export function buildCodeBlockDecorations(
   doc: PMNode,
   missingLangs: Set<string>,
+  failedLangs?: ReadonlySet<string>,
 ): DecorationSet {
   const decos: Decoration[] = [];
   let usedBytes = 0;
@@ -215,7 +232,7 @@ export function buildCodeBlockDecorations(
     usedBytes += bytes;
 
     if (!highlightMod?.isLanguageLoaded(lang)) {
-      missingLangs.add(lang);
+      if (!failedLangs?.has(lang)) missingLangs.add(lang);
       return false;
     }
 
@@ -223,7 +240,7 @@ export function buildCodeBlockDecorations(
     if (!cached || cached.lang !== lang) {
       const spans = highlightMod.tokenizeSync(text, lang);
       if (spans === null) {
-        missingLangs.add(lang);
+        if (!failedLangs?.has(lang)) missingLangs.add(lang);
         return false;
       }
       cached = { lang, spans };
@@ -274,7 +291,7 @@ function stopUndoCapturing(state: EditorState): void {
   }
 }
 
-/** Copy plain text using Clipboard API with execCommand fallback. */
+/** Copy plain text using Clipboard API with execCommand fallback, preserving focus & selection. */
 export async function copyCodeText(text: string): Promise<boolean> {
   try {
     if (
@@ -289,6 +306,25 @@ export async function copyCodeText(text: string): Promise<boolean> {
     // Fall through to execCommand fallback.
   }
   if (typeof document === "undefined") return false;
+  const prevActive =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const sel =
+    typeof window !== "undefined" && typeof window.getSelection === "function"
+      ? window.getSelection()
+      : null;
+  const savedRanges: Range[] = [];
+  if (sel) {
+    for (let i = 0; i < sel.rangeCount; i++) {
+      try {
+        savedRanges.push(sel.getRangeAt(i).cloneRange());
+      } catch {
+        // Ignore detached ranges.
+      }
+    }
+  }
+
   const ta = document.createElement("textarea");
   ta.value = text;
   ta.setAttribute("readonly", "");
@@ -304,6 +340,26 @@ export async function copyCodeText(text: string): Promise<boolean> {
     ok = false;
   }
   document.body.removeChild(ta);
+
+  if (sel) {
+    try {
+      sel.removeAllRanges();
+      for (const r of savedRanges) {
+        if (r.startContainer.isConnected && r.endContainer.isConnected) {
+          sel.addRange(r);
+        }
+      }
+    } catch {
+      // Ignore selection restoration errors in detached DOMs.
+    }
+  }
+  if (prevActive?.isConnected && prevActive !== document.body) {
+    try {
+      prevActive.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus errors.
+    }
+  }
   return ok;
 }
 
@@ -348,19 +404,24 @@ function closeOtherCodeMenus(except?: () => void): void {
 export function createDocCodeHighlightPlugin(): Plugin<DecorationSet> {
   const pendingLoad = new Set<string>();
   const inflight = new Set<string>();
+  const failedLangs = new Set<string>();
 
   return new Plugin<DecorationSet>({
     key: DOC_CODE_HIGHLIGHT_KEY,
     state: {
       init(_cfg, state) {
-        return buildCodeBlockDecorations(state.doc, pendingLoad);
+        return buildCodeBlockDecorations(state.doc, pendingLoad, failedLangs);
       },
       apply(tr, prev, _oldState, newState) {
         if (tr.getMeta(DOC_CODE_REFRESH_META)) {
           for (const sync of modeSyncListeners) sync();
         }
         if (tr.docChanged || tr.getMeta(DOC_CODE_HIGHLIGHT_KEY)) {
-          return buildCodeBlockDecorations(newState.doc, pendingLoad);
+          return buildCodeBlockDecorations(
+            newState.doc,
+            pendingLoad,
+            failedLangs,
+          );
         }
         return prev;
       },
@@ -377,7 +438,7 @@ export function createDocCodeHighlightPlugin(): Plugin<DecorationSet> {
         if (destroyed || pendingLoad.size === 0) return;
         const toLoad: string[] = [];
         for (const lang of pendingLoad) {
-          if (!inflight.has(lang)) {
+          if (!inflight.has(lang) && !failedLangs.has(lang)) {
             inflight.add(lang);
             toLoad.push(lang);
           }
@@ -385,17 +446,32 @@ export function createDocCodeHighlightPlugin(): Plugin<DecorationSet> {
         pendingLoad.clear();
         if (toLoad.length === 0) return;
         void ensureHighlightModule()
-          .then((mod) => mod.loadLanguages(toLoad))
-          .then(() => {
-            for (const lang of toLoad) inflight.delete(lang);
-            if (!destroyed && !editorView.isDestroyed) {
+          .then(async (mod) => {
+            await mod.loadLanguages(toLoad);
+            return mod;
+          })
+          .then((mod) => {
+            let newlyLoaded = false;
+            for (const lang of toLoad) {
+              inflight.delete(lang);
+              if (mod.isLanguageLoaded(lang)) {
+                failedLangs.delete(lang);
+                newlyLoaded = true;
+              } else {
+                failedLangs.add(lang);
+              }
+            }
+            if (newlyLoaded && !destroyed && !editorView.isDestroyed) {
               editorView.dispatch(
                 editorView.state.tr.setMeta(DOC_CODE_HIGHLIGHT_KEY, true),
               );
             }
           })
           .catch(() => {
-            for (const lang of toLoad) inflight.delete(lang);
+            for (const lang of toLoad) {
+              inflight.delete(lang);
+              failedLangs.add(lang);
+            }
           });
       };
 
@@ -428,6 +504,8 @@ export function createDocCodeBlockNodeView(
 ): NodeView {
   let currentNode = initialNode;
   let menuOpen = false;
+  let destroyed = false;
+  let copySeq = 0;
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let activeOptionIdx = -1;
 
@@ -518,8 +596,15 @@ export function createDocCodeBlockNodeView(
   copyLabel.textContent = "Copy";
   copyBtn.appendChild(copyLabel);
 
+  const copyStatus = document.createElement("span");
+  copyStatus.className = "oa-cb-sr-only";
+  copyStatus.setAttribute("role", "status");
+  copyStatus.setAttribute("aria-live", "polite");
+  copyStatus.setAttribute("data-cb-copy-status", "");
+
   head.appendChild(langWrap);
   head.appendChild(copyBtn);
+  head.appendChild(copyStatus);
 
   const pre = document.createElement("pre");
   pre.className = "shiki oa-cb-pre";
@@ -705,24 +790,59 @@ export function createDocCodeBlockNodeView(
   });
   menu.addEventListener("click", (e) => e.stopPropagation());
 
+  const resetCopyUi = () => {
+    copyBtn.removeAttribute("data-copied");
+    copyBtn.removeAttribute("data-copy-error");
+    copyLabel.textContent = "Copy";
+    copyBtn.setAttribute("aria-label", "Copy code");
+    copyStatus.textContent = "";
+  };
+
   copyBtn.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse") e.preventDefault();
   });
   copyBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     const rawText = currentNode.textContent;
+    const seq = ++copySeq;
+    const prevFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     // Optimistic immediate Copied confirmation per DoR v2 & AGENTS.md.
+    copyBtn.removeAttribute("data-copy-error");
     copyBtn.setAttribute("data-copied", "true");
     copyLabel.textContent = "Copied";
     copyBtn.setAttribute("aria-label", "Copied");
-    if (copyTimer !== null) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
+    copyStatus.textContent = "Copied to clipboard";
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
       copyTimer = null;
-      copyBtn.removeAttribute("data-copied");
-      copyLabel.textContent = "Copy";
-      copyBtn.setAttribute("aria-label", "Copy code");
-    }, COPY_RESET_MS);
-    void copyCodeText(rawText);
+    }
+    void copyCodeText(rawText).then((ok) => {
+      if (destroyed || seq !== copySeq) return;
+      if (!ok) {
+        copyBtn.removeAttribute("data-copied");
+        copyBtn.setAttribute("data-copy-error", "true");
+        copyLabel.textContent = "Copy failed";
+        copyBtn.setAttribute("aria-label", "Copy failed");
+        copyStatus.textContent = "Copy failed";
+        if (
+          document.activeElement === document.body ||
+          document.activeElement === null
+        ) {
+          const target =
+            prevFocused?.isConnected && prevFocused !== document.body
+              ? prevFocused
+              : copyBtn;
+          if (target.isConnected) target.focus({ preventScroll: true });
+        }
+      }
+      copyTimer = setTimeout(() => {
+        copyTimer = null;
+        if (!destroyed && seq === copySeq) resetCopyUi();
+      }, COPY_RESET_MS);
+    });
   });
 
   const onDocClick = (e: MouseEvent) => {
@@ -763,6 +883,7 @@ export function createDocCodeBlockNodeView(
       return !codeEl.contains(mutation.target);
     },
     destroy() {
+      destroyed = true;
       closeMenu(false);
       if (copyTimer !== null) {
         clearTimeout(copyTimer);
