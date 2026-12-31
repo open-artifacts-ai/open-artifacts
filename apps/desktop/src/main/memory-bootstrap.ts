@@ -677,6 +677,13 @@ export interface MemoryBootstrapControllerOptions {
     receiptId: string;
     pending: number;
   }) => void;
+  readonly onWizardBackgroundSubmitReady?: (info: {
+    origin: string;
+    generation: number;
+    token: string;
+    receiptId: string;
+    pending: number;
+  }) => void;
 }
 
 export interface MemoryBootstrapController {
@@ -691,6 +698,7 @@ export interface MemoryBootstrapController {
     scanId: string;
     keptSignalIndices: readonly number[];
     receiptId?: string;
+    wizardBackgroundImport?: boolean;
   }): Promise<MemoryScanSubmitResponse>;
   checkReceipt(receiptId: string): Promise<MemoryScanReceiptResponse>;
   getPendingReceipt(): PendingDistillReceipt | null;
@@ -887,6 +895,7 @@ export function createMemoryBootstrapController(
     scanId: string;
     keptSignalIndices: readonly number[];
     receiptId?: string;
+    wizardBackgroundImport?: boolean;
   }): Promise<MemoryScanSubmitResponse> => {
     if (!opts.isEnabled()) return failDisabled();
     const origin = opts.getOrigin();
@@ -1020,6 +1029,14 @@ export function createMemoryBootstrapController(
         unknown
       > | null;
 
+      if (generation !== opts.getGeneration() || origin !== opts.getOrigin()) {
+        return {
+          ok: false,
+          code: "cancelled",
+          error: "Workspace changed while waiting.",
+        };
+      }
+
       if (!response.ok) {
         const errObj =
           body && typeof body.error === "object" && body.error
@@ -1130,6 +1147,15 @@ export function createMemoryBootstrapController(
           receiptId: confirmedReceiptId,
           pending,
         });
+        if (input.wizardBackgroundImport === true) {
+          opts.onWizardBackgroundSubmitReady?.({
+            origin,
+            generation,
+            token,
+            receiptId: confirmedReceiptId,
+            pending,
+          });
+        }
       }
 
       return {
@@ -1225,6 +1251,13 @@ export function createMemoryBootstrapController(
       }
 
       const receipt = (await response.json()) as MemoryDistillReceipt;
+      if (generation !== opts.getGeneration() || origin !== opts.getOrigin()) {
+        return {
+          ok: false,
+          code: "unavailable",
+          error: "Status unavailable. Check again later. No new request sent.",
+        };
+      }
       if (receipt.status === "completed") {
         if (pendingReceipt?.receiptId === receiptId) setPendingReceipt(null);
         const pending = receipt.result?.pending ?? 0;

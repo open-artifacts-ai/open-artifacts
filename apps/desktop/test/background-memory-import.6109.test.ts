@@ -200,7 +200,7 @@ describe("Background memory import real-controller integration (#6109)", () => {
     await expect(runBPromise).resolves.toEqual({ status: "no_sources" });
   });
 
-  it("real createDesktopRuntime: persists bgMemoryOptIn=true via PATCH /api/v1/onboarding ONLY after submit succeeds with wizard ON", async () => {
+  it("real createDesktopRuntime: persists bgMemoryOptIn=true ONLY on wizard background submit success, never on manual submit, receipt check, or 503 failure", async () => {
     const dir = mkdtempSync(join(tmpdir(), "oa-bg-mem-6109-"));
     tempDirs.push(dir);
     const origin = "https://atlas.open-artifacts.app";
@@ -253,6 +253,16 @@ describe("Background memory import real-controller integration (#6109)", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
+      }
+      if (url.includes("/api/v1/memory/proposals/distill/")) {
+        return new Response(
+          JSON.stringify({
+            receiptId: "rcpt_manual_6109",
+            status: "completed",
+            result: { pending: 1, staged: 1, skipped: 0 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       if (url.endsWith("/api/v1/memory/proposals/distill")) {
         if (submitStatus !== 200) {
@@ -386,10 +396,12 @@ describe("Background memory import real-controller integration (#6109)", () => {
 
     const runHandler = handlers.get("memory-scan:run");
     const submitHandler = handlers.get("memory-scan:submit");
+    const checkReceiptHandler = handlers.get("memory-scan:check-receipt");
     expect(runHandler).toBeDefined();
     expect(submitHandler).toBeDefined();
+    expect(checkReceiptHandler).toBeDefined();
 
-    // 1. Failed submit (503) MUST NOT persist bgMemoryOptIn
+    // 1. Failed wizard background submit (503) MUST NOT persist bgMemoryOptIn
     const run1 = (await runHandler?.(VALID_EVENT, {
       harnesses: ["claude-code"],
       sinceDays: 90,
@@ -401,12 +413,42 @@ describe("Background memory import real-controller integration (#6109)", () => {
     const failSubmit = await submitHandler?.(VALID_EVENT, {
       scanId: run1.scanId,
       keptSignalIndices: [0],
+      wizardBackgroundImport: true,
     });
     expect(failSubmit).toMatchObject({ ok: false });
     expect(onboardingPatches).toHaveLength(0);
 
-    // 2. Successful submit (200) persists bgMemoryOptIn: true via PATCH /api/v1/onboarding
+    // 2. Manual MemoryBootstrapView submit (with client receiptId, no wizardBackgroundImport) succeeds (200)
+    //    and MUST NOT overwrite wizard bgMemoryOptIn!
     submitStatus = 200;
+    const runManual = (await runHandler?.(VALID_EVENT, {
+      harnesses: ["claude-code"],
+      sinceDays: 90,
+      transcriptsOnly: true,
+    })) as MemoryScanRunResponse;
+    expect(runManual.ok).toBe(true);
+    if (!runManual.ok) return;
+
+    const manualSubmit = await submitHandler?.(VALID_EVENT, {
+      scanId: runManual.scanId,
+      keptSignalIndices: [0],
+      receiptId: "rcpt_manual_6109",
+    });
+    expect(manualSubmit).toMatchObject({ ok: true, pending: 1 });
+    expect(onboardingPatches).toHaveLength(0);
+
+    // 3. Receipt check completing with pending > 0 MUST NOT overwrite wizard bgMemoryOptIn
+    const receiptRes = await checkReceiptHandler?.(VALID_EVENT, {
+      receiptId: "rcpt_manual_6109",
+    });
+    expect(receiptRes).toMatchObject({
+      ok: true,
+      status: "completed",
+      pending: 1,
+    });
+    expect(onboardingPatches).toHaveLength(0);
+
+    // 4. Successful wizard background submit (wizardBackgroundImport: true) persists bgMemoryOptIn: true
     const run2 = (await runHandler?.(VALID_EVENT, {
       harnesses: ["claude-code"],
       sinceDays: 90,
@@ -418,6 +460,7 @@ describe("Background memory import real-controller integration (#6109)", () => {
     const okSubmit = await submitHandler?.(VALID_EVENT, {
       scanId: run2.scanId,
       keptSignalIndices: [0],
+      wizardBackgroundImport: true,
     });
     expect(okSubmit).toMatchObject({ ok: true, pending: 1 });
     await vi.waitFor(() => {
@@ -426,5 +469,113 @@ describe("Background memory import real-controller integration (#6109)", () => {
     expect(JSON.parse(onboardingPatches[0]?.body ?? "{}")).toEqual({
       bgMemoryOptIn: true,
     });
+  });
+
+  it("rechecks session generation after awaiting response.json() on same-origin re-login so neither state nor onSuggestionsReady leaks", async () => {
+    let generation = 1;
+    const origin = "https://atlas.open-artifacts.app";
+    let activeToken = "oa_pat_session_one";
+    const onSuggestionsReady = vi.fn();
+    const onWizardBackgroundSubmitReady = vi.fn();
+    let resolveSubmitJson!: (v: unknown) => void;
+    let resolveReceiptJson!: (v: unknown) => void;
+
+    const fetchFn: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/memory/proposals/distill")) {
+        return {
+          ok: true,
+          status: 200,
+          json: () =>
+            new Promise((resolve) => {
+              resolveSubmitJson = resolve;
+            }),
+        } as unknown as Response;
+      }
+      if (url.includes("/api/v1/memory/proposals/distill/")) {
+        return {
+          ok: true,
+          status: 200,
+          json: () =>
+            new Promise((resolve) => {
+              resolveReceiptJson = resolve;
+            }),
+        } as unknown as Response;
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const controller = createMemoryBootstrapController({
+      isEnabled: () => true,
+      isDistillEnabled: () => true,
+      getOrigin: () => origin,
+      getToken: async () => activeToken,
+      getGeneration: () => generation,
+      fetchFn,
+      scanMemoriesFn: async () => makeNonEmptyScanReport(),
+      onSuggestionsReady,
+      onWizardBackgroundSubmitReady,
+    });
+    cleanups.push(() => controller.dispose());
+
+    // Case A: same-origin re-login occurs while submit is awaiting response.json()
+    const runRes = await controller.run({
+      harnesses: ["claude-code"],
+      sinceDays: 90,
+      transcriptsOnly: true,
+    });
+    expect(runRes.ok).toBe(true);
+    if (!runRes.ok) return;
+
+    const submitPromise = controller.submit({
+      scanId: runRes.scanId,
+      keptSignalIndices: [0],
+      receiptId: "rcpt_relogin_1",
+      wizardBackgroundImport: true,
+    });
+    await vi.waitFor(() => {
+      expect(resolveSubmitJson).toBeTypeOf("function");
+    });
+
+    // Same-origin re-login: origin unchanged, generation bumped, token rotated
+    generation += 1;
+    activeToken = "oa_pat_session_two";
+
+    resolveSubmitJson({
+      receiptId: "rcpt_relogin_1",
+      batchId: "batch_1",
+      staged: [{ id: "prop_1" }],
+      skipped: [],
+      pending: 1,
+      replayed: false,
+    });
+
+    await expect(submitPromise).resolves.toMatchObject({
+      ok: false,
+      code: "cancelled",
+    });
+    expect(onSuggestionsReady).not.toHaveBeenCalled();
+    expect(onWizardBackgroundSubmitReady).not.toHaveBeenCalled();
+
+    // Case B: same-origin re-login occurs while checkReceipt is awaiting response.json()
+    const receiptPromise = controller.checkReceipt("rcpt_relogin_2");
+    await vi.waitFor(() => {
+      expect(resolveReceiptJson).toBeTypeOf("function");
+    });
+
+    generation += 1;
+    activeToken = "oa_pat_session_three";
+
+    resolveReceiptJson({
+      receiptId: "rcpt_relogin_2",
+      status: "completed",
+      result: { pending: 2, staged: 2, skipped: 0 },
+    });
+
+    await expect(receiptPromise).resolves.toMatchObject({
+      ok: false,
+      code: "unavailable",
+    });
+    expect(onSuggestionsReady).not.toHaveBeenCalled();
   });
 });

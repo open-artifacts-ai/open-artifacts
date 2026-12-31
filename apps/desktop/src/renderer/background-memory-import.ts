@@ -148,6 +148,7 @@ export async function runBackgroundMemoryImport(
     const submitRes = (await memoryScan.submit({
       scanId: runRes.scanId,
       keptSignalIndices,
+      wizardBackgroundImport: true,
     })) as MemoryScanSubmitResponse | undefined;
     if (signal?.aborted) return { status: "cancelled" };
     if (submitRes?.ok) {

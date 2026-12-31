@@ -202,6 +202,7 @@ const MemoryScanSubmitPayloadSchema = z
       .max(200)
       .refine((arr) => new Set(arr).size === arr.length, "duplicate index"),
     receiptId: z.string().regex(DISTILL_RECEIPT_ID_RE).optional(),
+    wizardBackgroundImport: z.boolean().optional(),
   })
   .strict();
 const MemoryScanCheckReceiptPayloadSchema = z

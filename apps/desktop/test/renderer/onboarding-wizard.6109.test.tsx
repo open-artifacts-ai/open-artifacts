@@ -390,6 +390,7 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
       expect(memoryScan.submit).toHaveBeenCalledWith({
         scanId: "scan_6109_1",
         keptSignalIndices: [0, 1],
+        wizardBackgroundImport: true,
       });
     });
   });
@@ -536,6 +537,7 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
       expect(memoryScan.submit).toHaveBeenCalledWith({
         scanId: "scan_ws_two",
         keptSignalIndices: [0],
+        wizardBackgroundImport: true,
       });
       expect(
         document.querySelector('[data-wizard-memory-status="submitted"]'),
