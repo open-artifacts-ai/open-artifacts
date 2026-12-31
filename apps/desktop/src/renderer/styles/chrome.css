@@ -2123,6 +2123,135 @@ html.oa-tray-root,
   color: var(--oa-accent-fg);
 }
 
+/* #6109 Screen 4 Desktop Wizard wrapper around pixel-for-pixel ConnectorSetup */
+.oa-wiz4-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.oa-wiz4-progress {
+  padding: 16px 26px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oa-wiz4-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-wiz4-step-label {
+  font-weight: 600;
+  color: var(--oa-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-wiz4-track {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.oa-wiz4-seg {
+  appearance: none;
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+}
+
+.oa-wiz4-seg:disabled {
+  cursor: default;
+}
+
+.oa-wiz4-bar {
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--oa-divider);
+}
+
+.oa-wiz4-seg.done .oa-wiz4-bar {
+  background: color-mix(in srgb, var(--oa-accent) 62%, transparent);
+}
+
+.oa-wiz4-seg.active .oa-wiz4-bar {
+  background: var(--oa-accent);
+}
+
+.oa-wiz4-lbl {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--oa-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oa-wiz4-seg.active .oa-wiz4-lbl {
+  color: var(--oa-accent-fg);
+  font-weight: 600;
+}
+
+.oa-wiz4-optin {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 14px;
+  margin-top: 14px;
+  border-radius: 9px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  cursor: pointer;
+}
+
+.oa-wiz4-optin input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--oa-accent);
+  flex: none;
+}
+
+.oa-wiz4-optin-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.oa-wiz4-optin-sub {
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.oa-wiz4-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-wiz4-foot-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .oa-btn,
   .oa-switch,

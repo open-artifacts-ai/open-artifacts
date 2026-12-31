@@ -520,6 +520,7 @@ function readBusStatus(raw: unknown): BusState | undefined {
 function parseAppStatus(raw: unknown): {
   localSyncEnabled?: boolean;
   desktopFirstOnboarding?: boolean;
+  wizardOnboarding?: boolean;
   contextBootstrapEnabled?: boolean;
   memoryDistillEnabled?: boolean;
   workspaceHosted?: boolean;
@@ -535,6 +536,7 @@ function parseAppStatus(raw: unknown): {
   return {
     localSyncEnabled: obj.localSyncEnabled === true,
     desktopFirstOnboarding: obj.desktopFirstOnboarding === true,
+    wizardOnboarding: obj.wizardOnboarding === true,
     contextBootstrapEnabled: obj.contextBootstrapEnabled === true,
     memoryDistillEnabled: obj.memoryDistillEnabled === true,
     workspaceHosted: obj.workspaceHosted === true,
@@ -755,6 +757,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const signInWaitingAttemptRef = useRef<symbol | null>(null);
   const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
   const [desktopFirstOnboarding, setDesktopFirstOnboarding] = useState(false);
+  const [wizardOnboarding, setWizardOnboarding] = useState(false);
   const [contextBootstrapEnabled, setContextBootstrapEnabled] = useState(false);
   const [memoryDistillEnabled, setMemoryDistillEnabled] = useState(false);
   const [workspaceHosted, setWorkspaceHosted] = useState(false);
@@ -923,6 +926,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             const status = parseAppStatus(raw);
             setLocalSyncEnabled(status.localSyncEnabled === true);
             setDesktopFirstOnboarding(status.desktopFirstOnboarding === true);
+            setWizardOnboarding(status.wizardOnboarding === true);
             const bootstrapOn = status.contextBootstrapEnabled === true;
             setContextBootstrapEnabled(bootstrapOn);
             setMemoryDistillEnabled(
@@ -1182,6 +1186,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             typeof payload.desktopFirstOnboarding === "boolean"
           ) {
             setDesktopFirstOnboarding(payload.desktopFirstOnboarding);
+          }
+          if (
+            "wizardOnboarding" in payload &&
+            typeof payload.wizardOnboarding === "boolean"
+          ) {
+            setWizardOnboarding(payload.wizardOnboarding);
           }
           if (
             "contextBootstrapEnabled" in payload &&
@@ -2499,6 +2509,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       offline={offline}
       localSyncEnabled={localSyncEnabled}
       desktopFirstOnboarding={desktopFirstOnboarding}
+      wizardOnboarding={wizardOnboarding}
       contextBootstrapEnabled={contextBootstrapEnabled}
       memoryDistillEnabled={memoryDistillEnabled}
       workspaceHosted={workspaceHosted}
@@ -2509,6 +2520,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           : undefined
       }
       onOpenMemoryUrl={(path) => {
+        if (!bridge || !workspaceOrigin) return;
+        const target = `${workspaceOrigin.replace(/\/$/, "")}${path}`;
+        void bridge.tabs
+          .open(target)
+          .then(() => {
+            setScreen("workspace");
+            return refreshState();
+          })
+          .catch(() => undefined);
+      }}
+      onOpenWizardStepUrl={(path) => {
         if (!bridge || !workspaceOrigin) return;
         const target = `${workspaceOrigin.replace(/\/$/, "")}${path}`;
         void bridge.tabs

@@ -89,6 +89,7 @@ const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("notification-status") }),
   z.strictObject({ action: z.literal("notification-test") }),
   z.strictObject({ action: z.literal("agents") }),
+  z.strictObject({ action: z.literal("onboarding-connect") }),
   z.strictObject({ action: z.literal("settings") }),
   z.strictObject({
     action: z.literal("settings-slot"),
@@ -141,7 +142,7 @@ export function registerWorkspaceIpc(opts: {
   contents(): Iterable<WorkspaceContents>;
   state(): DesktopSidebarState;
   showPanel(
-    screen: "connectors" | "folder" | "settings",
+    screen: "connectors" | "folder" | "settings" | "onboarding",
     folderId?: string,
   ): void;
   addFolder(path: string): Promise<unknown>;
@@ -198,6 +199,8 @@ export function registerWorkspaceIpc(opts: {
         return opts.showPanel("settings");
       case "agents":
         return opts.showPanel("connectors");
+      case "onboarding-connect":
+        return opts.showPanel("onboarding");
       case "folders":
         if (
           data.folderId &&

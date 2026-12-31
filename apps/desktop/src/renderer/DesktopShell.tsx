@@ -101,6 +101,8 @@ export interface DesktopShellProps {
   selectedFolderPath?: string | null;
   localSyncEnabled?: boolean;
   desktopFirstOnboarding?: boolean;
+  /** #6109: When true (`onboarding.wizard_v1`), Screen 4 embeds ConnectorSetup + background memory opt-in. */
+  wizardOnboarding?: boolean;
   contextBootstrapEnabled?: boolean;
   memoryDistillEnabled?: boolean;
   workspaceHosted?: boolean;
@@ -109,6 +111,7 @@ export interface DesktopShellProps {
   onOpenMemoryUrl?: (
     path: "/memory" | "/memory/import" | "/memory/review",
   ) => void;
+  onOpenWizardStepUrl?: (path: string) => void;
   offline?: boolean;
   busState?: BusState;
   onDisconnectConnector?: (id: ConnectorId) => void;
@@ -223,12 +226,14 @@ export function DesktopShell({
   selectedFolderPath = null,
   localSyncEnabled = false,
   desktopFirstOnboarding = false,
+  wizardOnboarding = false,
   contextBootstrapEnabled = false,
   memoryDistillEnabled = false,
   workspaceHosted = false,
   memoryScan,
   onOpenMemoryBootstrap,
   onOpenMemoryUrl,
+  onOpenWizardStepUrl,
   offline = false,
   busState,
   onDisconnectConnector,
@@ -551,7 +556,19 @@ export function DesktopShell({
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
           desktopFirst={desktopFirstOnboarding}
+          wizardV1={wizardOnboarding}
+          memoryScan={memoryScan}
           contextBootstrapEnabled={contextBootstrapEnabled}
+          onWizardStep={(nextStep, opts) => {
+            if (onOpenWizardStepUrl) {
+              const qs = `/?wizardStep=${nextStep}${
+                opts.bgMemoryOptIn ? "&bgMemory=1" : "&bgMemory=0"
+              }${opts.skipped ? "&skipped=1" : ""}`;
+              onOpenWizardStepUrl(qs);
+            } else {
+              onActivateTab?.(tabSnapshot.homeTab.id);
+            }
+          }}
           onImportMemories={onOpenMemoryBootstrap}
           guided={guided}
           scanFailed={scanFailed}

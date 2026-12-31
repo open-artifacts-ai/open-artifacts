@@ -1,4 +1,11 @@
+import type { MemoryScanHarnessId } from "@oa/desktop-core";
 import { type RefObject, useState } from "react";
+import type {
+  MemoryScanDetectResponse,
+  MemoryScanRunResponse,
+  MemoryScanSubmitResponse,
+} from "../../main/memory-bootstrap.ts";
+import type { ChromeDesktopApi } from "../../preload/chrome-bridge.ts";
 import type { BusState, ConnectorItemState, DesktopOs } from "../types.ts";
 import {
   ConnectorSetup,
@@ -13,6 +20,72 @@ export type DesktopFirstStep = "connect" | "memories" | "first-page";
 export const DESKTOP_STARTER_PROMPT =
   "Publish a private starter page in Open Artifacts with a short summary of what we can work on together.";
 
+const WIZARD_STEP_LABELS = [
+  "1. Identity",
+  "2. Background",
+  "3. Assistant",
+  "4. AI Apps",
+  "5. First Artifact",
+] as const;
+
+export type BackgroundMemoryScanApi = NonNullable<
+  ChromeDesktopApi["memoryScan"]
+>;
+
+/**
+ * #6109 Screen 4 Desktop automatic background memory import:
+ * runs `memory-scan:detect` -> `memory-scan:run` (with local secret redaction
+ * from #5643) -> `memory-scan:submit` asynchronously without blocking navigation.
+ */
+export async function runBackgroundMemoryImport(
+  memoryScan: BackgroundMemoryScanApi,
+): Promise<{ submitted: boolean; stagedCount: number }> {
+  try {
+    const detected = (await memoryScan.detect(90)) as
+      | MemoryScanDetectResponse
+      | undefined;
+    if (!detected?.ok) {
+      return { submitted: false, stagedCount: 0 };
+    }
+    const harnesses: MemoryScanHarnessId[] = detected.sources
+      .filter((s) => s.sessions > 0)
+      .map((s) => s.harness);
+    if (harnesses.length === 0) {
+      return { submitted: false, stagedCount: 0 };
+    }
+    const runRes = (await memoryScan.run({
+      harnesses,
+      sinceDays: 90,
+      transcriptsOnly: true,
+    })) as MemoryScanRunResponse | undefined;
+    if (!runRes?.ok || runRes.items.length === 0) {
+      return { submitted: false, stagedCount: 0 };
+    }
+    const keptSet = new Set<number>();
+    for (const item of runRes.items) {
+      for (const idx of item.signalIndices) {
+        if (keptSet.size >= runRes.maxSignals) break;
+        keptSet.add(idx);
+      }
+      if (keptSet.size >= runRes.maxSignals) break;
+    }
+    const keptSignalIndices = [...keptSet].sort((a, b) => a - b);
+    if (keptSignalIndices.length === 0) {
+      return { submitted: false, stagedCount: 0 };
+    }
+    const submitRes = (await memoryScan.submit({
+      scanId: runRes.scanId,
+      keptSignalIndices,
+    })) as MemoryScanSubmitResponse | undefined;
+    if (submitRes?.ok) {
+      return { submitted: true, stagedCount: submitRes.stagedCount };
+    }
+    return { submitted: false, stagedCount: 0 };
+  } catch {
+    return { submitted: false, stagedCount: 0 };
+  }
+}
+
 export interface OnboardingConnectViewProps extends SwitchProps {
   os: DesktopOs;
   workspaceHost: string;
@@ -20,6 +93,15 @@ export interface OnboardingConnectViewProps extends SwitchProps {
   connectors: readonly ConnectorItemState[];
   /** #5851: When true (`onboarding.desktop_first`), renders the 3-step Desktop first-run flow. Off renders Variation A v4 unchanged. */
   desktopFirst?: boolean;
+  /** #6109: When true (`onboarding.wizard_v1`), wraps the pixel-for-pixel ConnectorSetup in Screen 4 with background memory opt-in. */
+  wizardV1?: boolean;
+  /** Desktop memory scan IPC bridge for #6109 background memory import. */
+  memoryScan?: BackgroundMemoryScanApi;
+  /** Called when advancing/returning from #6109 Desktop Screen 4. */
+  onWizardStep?: (
+    nextStep: 3 | 5,
+    opts: { bgMemoryOptIn: boolean; skipped?: boolean },
+  ) => void;
   /** Optional initial step for testing/direct entry when `desktopFirst` is true. */
   initialStep?: DesktopFirstStep;
   onOpenMemoryImport?: () => void;
@@ -326,6 +408,9 @@ export function OnboardingConnectView({
   mcpUrl,
   connectors,
   desktopFirst = false,
+  wizardV1 = false,
+  memoryScan,
+  onWizardStep,
   initialStep,
   onOpenMemoryImport,
   onCopyStarterPrompt,
@@ -346,6 +431,26 @@ export function OnboardingConnectView({
 }: OnboardingConnectViewProps) {
   const ready = busState === "running" && !offline;
   const starting = busState === "starting" || busState === "restarting";
+  const [bgMemoryOptIn, setBgMemoryOptIn] = useState(true);
+
+  const handleWizardAdvance = (
+    nextStep: 3 | 5,
+    opts?: { skipped?: boolean },
+  ) => {
+    const optIn = nextStep === 5 && !opts?.skipped && bgMemoryOptIn;
+    if (optIn && contextBootstrapEnabled && memoryScan) {
+      void runBackgroundMemoryImport(memoryScan);
+    }
+    if (onWizardStep) {
+      onWizardStep(nextStep, {
+        bgMemoryOptIn: optIn,
+        skipped: opts?.skipped,
+      });
+    } else {
+      onOpenWorkspace();
+    }
+  };
+
   return (
     <SoloShell
       os={os}
@@ -379,7 +484,106 @@ export function OnboardingConnectView({
         </button>
       }
     >
-      {desktopFirst ? (
+      {wizardV1 ? (
+        <div className="oa-wiz4-wrap" data-onboarding-wizard-desktop-s4="">
+          <div className="oa-wiz4-progress">
+            <div className="oa-wiz4-progress-meta">
+              <span className="oa-wiz4-step-label">Step 4 of 5</span>
+              <span>About 25 seconds</span>
+            </div>
+            <nav className="oa-wiz4-track" aria-label="Onboarding steps">
+              {WIZARD_STEP_LABELS.map((lbl, idx) => {
+                const n = idx + 1;
+                const cls =
+                  n === 4
+                    ? "oa-wiz4-seg active"
+                    : n < 4
+                      ? "oa-wiz4-seg done"
+                      : "oa-wiz4-seg";
+                return (
+                  <button
+                    key={lbl}
+                    type="button"
+                    className={cls}
+                    aria-current={n === 4 ? "step" : undefined}
+                    disabled={n === 4}
+                    onClick={() => {
+                      if (n < 4) handleWizardAdvance(3);
+                      else if (n > 4) handleWizardAdvance(5);
+                    }}
+                  >
+                    <span className="oa-wiz4-bar" />
+                    <span className="oa-wiz4-lbl">{lbl}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+          <ConnectorSetup
+            heading="h1"
+            connectors={connectors}
+            emptyFooter={
+              <div className="oa-connection-link">
+                <code>{mcpUrl}</code>
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={() => onCopyMcpUrl(mcpUrl)}
+                >
+                  Copy connection link
+                </button>
+              </div>
+            }
+            host={workspaceHost}
+            theme={theme}
+            os={os}
+            {...props}
+          >
+            <label className="oa-wiz4-optin" data-wizard-bg-memory-optin="">
+              <input
+                type="checkbox"
+                checked={bgMemoryOptIn}
+                onChange={(e) => setBgMemoryOptIn(e.target.checked)}
+              />
+              <div>
+                <div className="oa-wiz4-optin-title">
+                  Also import context &amp; memory from these apps in the
+                  background
+                </div>
+                <div className="oa-wiz4-optin-sub">
+                  Runs quietly after you start. Review and approve any proposals
+                  later before they save.
+                </div>
+              </div>
+            </label>
+            <div className="oa-wiz4-foot">
+              <button
+                type="button"
+                className="oa-btn ghost"
+                onClick={() => handleWizardAdvance(5, { skipped: true })}
+              >
+                Skip
+              </button>
+              <div className="oa-wiz4-foot-r">
+                <button
+                  type="button"
+                  className="oa-btn"
+                  onClick={() => handleWizardAdvance(3)}
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  className="oa-btn accent"
+                  onClick={() => handleWizardAdvance(5)}
+                >
+                  Continue →
+                </button>
+              </div>
+            </div>
+          </ConnectorSetup>
+        </div>
+      ) : desktopFirst ? (
         <DesktopFirstFlow
           connectors={connectors}
           mcpUrl={mcpUrl}

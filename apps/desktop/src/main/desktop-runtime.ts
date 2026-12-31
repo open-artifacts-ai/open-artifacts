@@ -40,6 +40,7 @@ import {
 import {
   CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
+  ONBOARDING_WIZARD_V1_FLAG,
   type OnboardingEvent,
   OnboardingEventSchema,
   R,
@@ -423,6 +424,7 @@ type DesktopFlags = {
   sync: LocalSyncFlagState;
   onboarding?: boolean;
   desktopFirst?: boolean;
+  wizardV1?: boolean;
   contextBootstrap?: boolean;
   memoryDistill?: boolean;
   hosted?: boolean;
@@ -452,6 +454,7 @@ async function fetchDesktopFlags(
       return {
         sync: "off",
         desktopFirst: false,
+        wizardV1: false,
         contextBootstrap: false,
         memoryDistill: false,
         hosted: false,
@@ -477,6 +480,7 @@ async function fetchDesktopFlags(
     return {
       sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
       desktopFirst: body?.flags?.[ONBOARDING_DESKTOP_FIRST_FLAG] === true,
+      wizardV1: body?.flags?.[ONBOARDING_WIZARD_V1_FLAG] === true,
       onboarding:
         hosted && body?.user?.role !== "guest" && body?.auth?.readOnly !== true,
       contextBootstrap,
@@ -1022,6 +1026,7 @@ export function createDesktopRuntime(
   const pendingDocs = new Map<string, Set<string>>();
   let syncDisabled = opts.localSyncEnabled === false;
   let desktopFirstOnboarding = false;
+  let wizardOnboarding = false;
   let contextBootstrapFlag = false;
   let memoryDistillFlag = false;
   let workspaceHostedFlag = false;
@@ -1297,6 +1302,7 @@ export function createDesktopRuntime(
 
   const resetBootstrapState = (): void => {
     desktopFirstOnboarding = false;
+    wizardOnboarding = false;
     contextBootstrapFlag = false;
     memoryDistillFlag = false;
     workspaceHostedFlag = false;
@@ -1305,6 +1311,7 @@ export function createDesktopRuntime(
 
   const stopBootstrapRuntime = (): void => {
     desktopFirstOnboarding = false;
+    wizardOnboarding = false;
     contextBootstrapFlag = false;
     memoryDistillFlag = false;
     workspaceHostedFlag = false;
@@ -1401,7 +1408,7 @@ export function createDesktopRuntime(
         surface: "desktop",
       });
     const resolvedFlags = await flags;
-    const { sync: flagState, desktopFirst } = resolvedFlags;
+    const { sync: flagState, desktopFirst, wizardV1 } = resolvedFlags;
     if (
       stopped ||
       checkGen !== flagCheckGeneration ||
@@ -1415,6 +1422,10 @@ export function createDesktopRuntime(
       desktopFirst !== desktopFirstOnboarding
     ) {
       desktopFirstOnboarding = desktopFirst;
+      flagsChanged = true;
+    }
+    if (typeof wizardV1 === "boolean" && wizardV1 !== wizardOnboarding) {
+      wizardOnboarding = wizardV1;
       flagsChanged = true;
     }
     if (
@@ -1868,6 +1879,7 @@ export function createDesktopRuntime(
         opts.windowHost.sendToChrome("app:state-changed", {
           screen: "onboarding",
           desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+          wizardOnboarding: signedIn && wizardOnboarding,
           contextBootstrapEnabled: isContextBootstrapEnabled(),
         });
       } catch {
@@ -2796,7 +2808,17 @@ export function createDesktopRuntime(
       ),
     }),
     showPanel: (screen, folderId) =>
-      opts.windowHost.sendToChrome("app:state-changed", { screen, folderId }),
+      opts.windowHost.sendToChrome(
+        "app:state-changed",
+        screen === "onboarding"
+          ? {
+              screen,
+              desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+              wizardOnboarding: signedIn && wizardOnboarding,
+              contextBootstrapEnabled: isContextBootstrapEnabled(),
+            }
+          : { screen, folderId },
+      ),
     openTab: openWorkspaceTab,
     addFolder: addPickedFolder,
   });
@@ -3171,6 +3193,7 @@ export function createDesktopRuntime(
         signInCommittingGeneration = null;
         signedIn = false;
         desktopFirstOnboarding = false;
+        wizardOnboarding = false;
         const busStop = opts.busSupervisor?.stop(true);
         const origin = currentInstanceOrigin;
         const stdioStop = opts.localStdioRelay
@@ -3576,6 +3599,7 @@ export function createDesktopRuntime(
           liveSyncEngine !== null &&
           liveSyncActiveOrigin === currentInstanceOrigin,
         desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+        wizardOnboarding: signedIn && wizardOnboarding,
         contextBootstrapEnabled: isContextBootstrapEnabled(),
         memoryDistillEnabled: isMemoryDistillEnabled(),
         workspaceHosted: isWorkspaceHosted(),
