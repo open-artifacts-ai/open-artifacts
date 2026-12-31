@@ -1046,13 +1046,15 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           if (
             t.onDocEditError &&
             e instanceof ApiError &&
-            e.code === "bad_request" &&
             e.details &&
             typeof e.details === "object" &&
             !Array.isArray(e.details)
           ) {
             const d = e.details as Record<string, unknown>;
-            if (
+            if (e.code === "conflict" && d.reason === "doc_unreadable") {
+              t.onDocEditError({ reason: "doc_unreadable" });
+            } else if (
+              e.code === "bad_request" &&
               d.reason === "invalid_op" &&
               typeof d.tableCount === "number" &&
               Number.isInteger(d.tableCount) &&

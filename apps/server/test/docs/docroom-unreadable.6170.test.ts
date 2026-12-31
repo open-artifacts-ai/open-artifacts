@@ -13,15 +13,21 @@ import {
   markdownToDoc,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
-import { type Member, newId, R } from "@oa/shared";
+import { HOSTED_AI_DEFAULT_MODEL, type Member, newId, R } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { hostedAiAgentAttr } from "../../src/ai/identity.js";
+import { TurnImages } from "../../src/ai/images.js";
+import { executeDocEdit } from "../../src/ai/mcp-doc.js";
+import type { HostedAiToolContext } from "../../src/ai/tools.js";
 import { createApp } from "../../src/app.js";
+import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
 import { DOC_ROLE_HEADER, type DocRoom } from "../../src/docs/room.js";
+import { mintRequestCaller } from "../../src/page-reads/caller.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { getUser } from "../../src/services/users.js";
@@ -346,6 +352,50 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
       errSpy.mockRestore();
     }
   });
+
+  it.each([false, true])(
+    "reports only a fixed Assistant refusal for unreadable Docs (hosted=%s)",
+    async (hosted) => {
+      const { id, stub } = await mkDoc();
+      await sendEditorYjsUpdate(stub, (doc) => {
+        const first = docFragment(doc).get(0) as Y.XmlElement;
+        first.setAttribute("private_attr", "private_value");
+      });
+      const ctx: HostedAiToolContext = {
+        env: {
+          ...env,
+          HOSTED: hosted ? "1" : undefined,
+          TIER: hosted ? "team" : undefined,
+          FLAG_OVERRIDES:
+            "agents.hosted_ai=true,ai.tool_search=true,docs.enabled=true",
+        },
+        user: owner.member,
+        caller: mintRequestCaller(callerOf(owner.member)),
+        agent: hostedAiAgentAttr(),
+        images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+        effects: {
+          postedComments: [],
+          published: [],
+          editedDocs: [],
+          savedMemories: 0,
+        },
+      };
+      const args = {
+        id,
+        ops: [{ op: "insert", at: "end", markdown: "Note." }],
+      };
+      for (const suggest of [false, true]) {
+        expect(await executeDocEdit(ctx, { ...args, suggest })).toEqual({
+          ok: false,
+          output: {
+            error: "doc_unreadable",
+            message: "Part of the Doc could not be read. No edit was applied.",
+          },
+        });
+      }
+      expect(ctx.effects.editedDocs).toEqual([]);
+    },
+  );
 
   it("applyDocOps returns doc_unreadable with masked unknown attrKey on corrupt Y.Doc", () => {
     const ydoc = new Y.Doc();

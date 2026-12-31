@@ -83,6 +83,11 @@ import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
 
+/** Only allowlisted fields may cross from edit_doc to the Assistant. */
+export type DocEditDiagnostic =
+  | { reason: "doc_unreadable" }
+  | { reason: "invalid_op"; tableCount: number; opIndex?: number };
+
 export type McpContext = {
   env: Env;
   user: Member;
@@ -204,12 +209,7 @@ export type McpContext = {
   /** Record the committed comment before tool result formatting or transport. */
   onAssistantPost?: (threadId: string, comment: Comment) => void;
   onFolderChange?: () => void;
-  /** Internal Assistant diagnostic for typed numeric doc-op refusals (never raw error text or doc excerpts). */
-  onDocEditError?: (detail: {
-    reason: "invalid_op";
-    tableCount: number;
-    opIndex?: number;
-  }) => void;
+  onDocEditError?: (detail: DocEditDiagnostic) => void;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
