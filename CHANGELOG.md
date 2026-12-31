@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.703.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.3...v0.703.0) (2026-12-31)
+
+
+### Features
+
+* **ai,connectors:** support personal connector elicitations and write approvals in Library thread ([#6139](https://github.com/open-artifacts-ai/open-artifacts/issues/6139)) ([#6167](https://github.com/open-artifacts-ai/open-artifacts/issues/6167)) ([4074e17](https://github.com/open-artifacts-ai/open-artifacts/commit/4074e17f9a95e22e1b297b2703196d08197f48d8))
+
 ## [0.702.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.2...v0.702.3) (2026-12-31)
 
 
