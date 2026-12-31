@@ -123,6 +123,23 @@ export function Handoff({ children }: { children: ReactNode }) {
     }
   }, [me.status, key, loc.pathname, loc.searchStr]);
 
+  useEffect(() => {
+    const normalizedPath = loc.pathname.toLowerCase();
+    if (normalizedPath === "/sign-in" || normalizedPath.startsWith("/auth/")) {
+      return;
+    }
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && readPostLoginHandoff() !== null) {
+        // Restoring any non-auth route from bfcache (e.g. Back after a cancelled
+        // OAuth click) does not rerun mount effects and is never a fresh login
+        // completion; drop only the stale marker.
+        clearPostLoginHandoff();
+      }
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [loc.pathname]);
+
   const stay = useCallback(() => {
     markWebStay();
     setVisit((prev) => ({ key: prev.key, auto: false }));

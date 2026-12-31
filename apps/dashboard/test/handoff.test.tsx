@@ -611,6 +611,52 @@ describe("web handoff (#4656, #6092)", () => {
     expect(readWebStay()).toBe(true);
   });
 
+  it("clears a stale post-login marker on bfcache pageshow restore on /settings/profile and /shared without touching stay-in-browser", async () => {
+    server.use(...createHandlers({ flags: { "desktop.app": true } }));
+    localStorage.setItem(AUTO_OPEN, "true");
+    markWebStay();
+
+    const dispatchPageShow = (persisted: boolean) => {
+      const event = new Event("pageshow");
+      Object.defineProperty(event, "persisted", { value: persisted });
+      window.dispatchEvent(event);
+    };
+
+    // Case 1: non-handoff route (/settings/profile) restored from bfcache.
+    mount("/settings/profile");
+    await screen.findByRole("heading", { name: "Settings" });
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Preferences" })).toBeVisible(),
+    );
+
+    // Simulate a stale marker left behind when returning via bfcache (no remount).
+    markPostLoginHandoff("/shared");
+    dispatchPageShow(false);
+    expect(readPostLoginHandoff()).toBe("/shared");
+    dispatchPageShow(true);
+    expect(hasPostLoginHandoff()).toBe(false);
+    expect(readWebStay()).toBe(true);
+    cleanup();
+
+    // Case 2: handoff route (/shared) restored from bfcache while staying in browser.
+    const launches = stubDesktopLaunches();
+    mount("/shared");
+    await screen.findByRole("heading", { name: "Library" });
+    expect(launches).toEqual([]);
+
+    markPostLoginHandoff("/shared");
+    dispatchPageShow(true);
+    expect(hasPostLoginHandoff()).toBe(false);
+    expect(readWebStay()).toBe(true);
+    cleanup();
+
+    // A later fresh visit to /shared still honors Continue in browser.
+    mount("/shared");
+    await screen.findByRole("heading", { name: "Library" });
+    expect(launches).toEqual([]);
+    expect(readWebStay()).toBe(true);
+  });
+
   it("arms post-login auto-handoff only after confirmed email-code authentication", async () => {
     server.use(
       http.get("*/auth/providers", () =>

@@ -348,6 +348,68 @@ test("cancelled Google login -> Back to /settings clears stale marker so later v
   expect(await launches(page)).toEqual([firstUrl]);
 });
 
+test("bfcache pageshow restore on /settings/profile and /shared clears stale marker without clearing Continue in browser", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.goto(enabled);
+  const firstUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  await stay(page).click();
+  await expect(openApp(page)).toBeVisible();
+
+  const targetPath = `/shared?${flags}`;
+
+  // 1. Settled /settings/profile restored from bfcache (no React remount).
+  await page.goto(`/settings/profile?${flags}`);
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Preferences" })).toBeVisible();
+
+  const afterSettingsRestore = await page.evaluate((target) => {
+    sessionStorage.setItem("oa.desktop.postLogin", target);
+    // Non-persisted pageshow must not interfere.
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: false }),
+    );
+    const afterNonPersisted = sessionStorage.getItem("oa.desktop.postLogin");
+    // Persisted bfcache restore clears only the stale post-login marker.
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    return {
+      afterNonPersisted,
+      afterPersisted: sessionStorage.getItem("oa.desktop.postLogin"),
+      webStay: sessionStorage.getItem("oa.desktop.webStay"),
+    };
+  }, targetPath);
+  expect(afterSettingsRestore.afterNonPersisted).toBe(targetPath);
+  expect(afterSettingsRestore.afterPersisted).toBeNull();
+  expect(afterSettingsRestore.webStay).toBe("1");
+
+  // 2. Subsequent visit to /shared stays in browser and bfcache restore there also clears stale markers.
+  await page.goto(targetPath);
+  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl]);
+
+  const afterSharedRestore = await page.evaluate((target) => {
+    sessionStorage.setItem("oa.desktop.postLogin", target);
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    return {
+      afterPersisted: sessionStorage.getItem("oa.desktop.postLogin"),
+      webStay: sessionStorage.getItem("oa.desktop.webStay"),
+    };
+  }, targetPath);
+  expect(afterSharedRestore.afterPersisted).toBeNull();
+  expect(afterSharedRestore.webStay).toBe("1");
+
+  // Fresh visit to /shared after bfcache restore still honors Continue in browser.
+  await page.goto(targetPath);
+  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl]);
+});
+
 test("confirmed email-code sign-in completion triggers post-login auto-handoff with 4s fallback", async ({
   page,
 }) => {
