@@ -25,6 +25,7 @@ import {
   type Member,
   newId,
   R,
+  type VersionInfo,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -47,6 +48,7 @@ import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../src/runtime/do.js";
+import { contributorFor } from "../src/services/doc-edit.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
 import { makeFolder } from "../src/services/folders.js";
 import { saveMemory } from "../src/services/memory.js";
@@ -374,6 +376,29 @@ describe.each([false, true])(
       expect(mdAfterEdits).toContain("Intro revised by Assistant.");
       expect(mdAfterEdits).toContain("Details edited live by human.");
 
+      const history = async () =>
+        (await (
+          await api(app, R.versions(id), cookie, {}, testEnv)
+        ).json()) as VersionInfo[];
+      const assistant = {
+        name: "Assistant",
+        hosted: true,
+        model: HOSTED_AI_DEFAULT_MODEL,
+      };
+      const [revision, checkpoint] = await history();
+      expect(revision).toMatchObject({
+        agent: assistant,
+        docSave: { by: assistant },
+      });
+      // The unsaved work belonged to the person. Only the checkpoint marker names Assistant.
+      expect(checkpoint).toMatchObject({
+        agent: null,
+        docSave: { kind: "before_agent", by: assistant },
+      });
+      expect(
+        await (await api(app, R.artifact(id), cookie, {}, testEnv)).json(),
+      ).toMatchObject({ lastAgent: assistant });
+
       // Stale edit with old expectedVersion returns readable version_conflict!
       const stale = await executePublish(ctx, {
         id,
@@ -387,6 +412,8 @@ describe.each([false, true])(
 
       // Revise once by full content (`content`) with format: "markdown" (and format: "doc")!
       const curVer = (byEdits.output as { version: number }).version;
+      const model = `workspace/${"a".repeat(64)}`;
+      ctx.agent = hostedAiAgentAttr(model);
       const byContent = await executePublish(ctx, {
         id,
         expectedVersion: curVer,
@@ -395,6 +422,24 @@ describe.each([false, true])(
       });
       expect(byContent.ok, JSON.stringify(byContent.output)).toBe(true);
       expect(await room.markdown()).toContain("Full replacement content.");
+
+      expect((await history())[0]).toMatchObject({
+        agent: { ...assistant, model, version: model },
+        docSave: { by: { ...assistant, model, version: model } },
+      });
+
+      // The same display name and version on an ordinary agent carry no hosted marker.
+      await room.saveVersion({
+        name: "Manual snapshot",
+        by: contributorFor(actor, {
+          name: "Assistant",
+          version: HOSTED_AI_DEFAULT_MODEL,
+        }),
+      });
+      const [ordinary] = await history();
+      expect(ordinary?.agent?.name).toBe("Assistant");
+      expect(ordinary?.agent).not.toHaveProperty("hosted");
+      expect(ordinary?.docSave?.by).not.toHaveProperty("hosted");
 
       // Sealed Memory note stays excluded and cannot be revised by Assistant!
       const mem = await saveMemory(

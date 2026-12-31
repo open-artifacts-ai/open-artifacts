@@ -12,6 +12,8 @@ import {
   type DocVersionResult,
   type EditDocBody,
   type EditDocResult,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
   type Member,
 } from "@oa/shared";
 import {
@@ -68,6 +70,14 @@ export function contributorFor(
       null,
     ).name,
     agentVersion: agent.version,
+    ...(agent.hosted === true &&
+    !agent.via &&
+    agent.identity?.identityId === HOSTED_AI_IDENTITY_ID &&
+    agent.identity.kind === HOSTED_AI_IDENTITY_KIND &&
+    agent.version &&
+    agent.version === agent.model
+      ? { agentHosted: true as const }
+      : {}),
     agentVia: agent.via ? viaKey(agent.via) : null,
   };
 }
