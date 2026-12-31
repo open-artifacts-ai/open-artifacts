@@ -414,7 +414,12 @@ const refinePublish =
     if (
       v.id === undefined &&
       v.title === undefined &&
-      !(v.format === "doc" && hasPayload)
+      !(v.format === "doc" && hasPayload) &&
+      !(
+        v.format === "markdown" &&
+        typeof v.content === "string" &&
+        /^---\r?\n/.test(v.content)
+      )
     ) {
       issue("title is required when id is absent", ["title"]);
     }
@@ -687,6 +692,13 @@ export const ArtifactSummarySchema = z.object({
    * the owner only, while `artifacts.react_runtime` is on.
    */
   importKey: z.string().nullable().optional(),
+  /**
+   * #6162: present ONLY when `docs.unify_markdown` is on and a non-sealed
+   * legacy Markdown artifact stays in read-only backup mode because its
+   * Markdown entry exceeds 1.5 MB (`"oversized"`) or it includes non-image
+   * companion files (`"companion_files"`). Absent while the flag is off.
+   */
+  markdownReadOnly: z.enum(["oversized", "companion_files"]).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 

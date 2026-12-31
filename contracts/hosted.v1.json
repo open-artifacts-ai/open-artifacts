@@ -1303,6 +1303,14 @@
       "auth": "artifact",
       "readOnlyToken": true
     },
+    "GET /api/v1/artifacts/:id/versions/:v/archive": {
+      "action": "version.file",
+      "auth": "artifact",
+      "readOnlyToken": true,
+      "runtimeFlags": [
+        "docs.unify_markdown"
+      ]
+    },
     "GET /api/v1/artifacts/:id/versions/:v/files/*": {
       "action": "version.file",
       "auth": "artifact",
@@ -3359,6 +3367,10 @@
       "tier": "internal"
     },
     "docs.images": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "docs.unify_markdown": {
       "defaultEnabled": false,
       "tier": "internal"
     },

@@ -321,6 +321,24 @@ export {
 export { readPresenterNotes } from "./slides.js";
 
 export { slidesFilterConditions } from "./slide-writes.js";
+export {
+  applyPublishRevisionToDoc,
+  buildStoreZip,
+  buildVersionArchive,
+  classifyMarkdownVersionManifest,
+  isUnifyMarkdownEnabled,
+  isUnifyMarkdownOn,
+  type MarkdownManifestClassification,
+  type MarkdownReadOnlyReason,
+  type MigrateMarkdownResult,
+  markdownReadOnlyReason,
+  markdownReadOnlyRefusal,
+  migrateEligibleMarkdownBatch,
+  migrateMarkdownArtifactToDoc,
+  planTransparentMarkdownAlias,
+  readLiveDocCurrentVersion,
+  withMarkdownUnification,
+} from "./doc-migrate.js";
 export { allocateVersion } from "./version-writes.js";
 export {
   CONFIRM_TOKEN_TTL_MS,

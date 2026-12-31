@@ -4,6 +4,7 @@ import {
   DesignApplySchema,
   type DesignResolvedNode,
   DOC_ENTRY,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   designArtboardPreset,
   designHtmlFilePath,
   designHtmlServedPath,
@@ -438,7 +439,13 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "publish_artifact",
-    toolConfig("publish_artifact", sp, docsCreationOpenFor(env, t.flags ?? {})),
+    toolConfig(
+      "publish_artifact",
+      sp,
+      docsCreationOpenFor(env, t.flags ?? {}),
+      docsCreationOpenFor(env, t.flags ?? {}) &&
+        t.flags?.[DOCS_UNIFY_MARKDOWN_FLAG] === true,
+    ),
     (input) =>
       guard(async () => {
         const scopeErr = scopedPatArtifactWriteError(

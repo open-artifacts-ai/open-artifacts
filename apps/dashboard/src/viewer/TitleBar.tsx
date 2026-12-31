@@ -1,6 +1,7 @@
 import {
   type ArtifactSummary,
   AUTH,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   PdfExportResultSchema,
   R,
   viewerPath,
@@ -75,6 +76,7 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
+import { ReadOnlyPill } from "./ReadOnlyMarkdownBanner";
 import { BAR, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
@@ -670,12 +672,18 @@ export function TitleBar({
         ? { person: v1.createdBy, createdAt: v1.createdAt }
         : { person: artifact.owner, createdAt: artifact.createdAt };
   const knownViewer = useKnownViewer();
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const entry = info?.entry;
   const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
   const iconFormat =
-    rawFormat === "slides" && !knownViewer ? "html" : rawFormat;
+    rawFormat === "slides" && !knownViewer
+      ? "html"
+      : unifyMarkdown && rawFormat === "markdown"
+        ? "doc"
+        : rawFormat;
+  const showReadOnlyPill = Boolean(unifyMarkdown && artifact.markdownReadOnly);
   const deleting = useRef(false);
   const deleted = useRef(false);
   // Dropped only once the viewer has unmounted, so nothing refetches the 404.
@@ -913,6 +921,7 @@ export function TitleBar({
           </TitleTooltip>
         )}
         {!phone && !titleEditing && docSync}
+        {!hideCompactPills && showReadOnlyPill && <ReadOnlyPill />}
         {!hideCompactPills &&
           authed &&
           artifact.folder &&

@@ -6,7 +6,6 @@ import {
   type Page,
   type SearchHit,
   type SearchQuery,
-  SLIDES_MANIFEST_PATH,
   SNIPPET_MARK,
 } from "@oa/shared";
 import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
@@ -38,6 +37,7 @@ import {
   decodeLibraryCursor,
   folderRefsBatch,
   folderSubtreeSql,
+  isUnifyMarkdownEnabled,
   pageOpeningSql,
   pageVectorSql,
   type SearchCredential,
@@ -45,6 +45,7 @@ import {
   seedPageSearch,
   stillReadable,
   syncPageTitle,
+  withMarkdownUnification,
 } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
@@ -612,6 +613,7 @@ export function searchQuery(
   nowMs = Date.now(),
   /** The one whose database ranks and reads together (#5706). */
   db: Pick<ReturnType<typeof getDb>, "select"> = getDb(env),
+  unifyMarkdown = false,
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -675,6 +677,7 @@ export function searchQuery(
           caller,
           { ...filters, agentVia },
           designEnabled,
+          unifyMarkdown,
         ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
         // #4339: only pages with an open ask for the caller.
@@ -730,6 +733,11 @@ export async function search(
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
   const designOn = await isDesignEnabled(env, caller);
+  const { unify: unifyOn } = await isUnifyMarkdownEnabled(
+    env,
+    caller,
+    opts?.ctx,
+  );
   if (opts?.format === "design" && !designOn)
     throw new ApiError("not_found", "Design is not enabled on this instance.");
   const m = sanitizeQuery(q);
@@ -798,6 +806,7 @@ export async function search(
         designOn,
         undefined,
         db,
+        unifyOn,
       ),
   });
   const page = slice.rows.map(({ r }) => r);
@@ -880,6 +889,9 @@ export async function search(
     itemOffsets.push(at);
   }
   await resolveCopiedDescriptions(env, caller, copiedPairs);
+  if (unifyOn) {
+    await withMarkdownUnification(env, caller, items, opts?.ctx);
+  }
   if (slice.fused) {
     // The last read before the answer: nothing is fetched after it.
     const open = await stillReadable(

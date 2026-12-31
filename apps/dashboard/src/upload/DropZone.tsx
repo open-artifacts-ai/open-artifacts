@@ -1,3 +1,4 @@
+import { DOCS_UNIFY_MARKDOWN_FLAG } from "@oa/shared";
 import {
   Button,
   Popover,
@@ -9,10 +10,11 @@ import {
   TooltipTrigger,
 } from "@oa/ui/shadcn";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useFlag } from "../api/useFlag";
 import { filesFromDrop, filterIgnored } from "./collect";
 import { isExternalFileDrag } from "./fileDrag";
 import { convertHeicPhotos } from "./heic";
-import { KINDS_LINE } from "./openable";
+import { KINDS_LINE, KINDS_LINE_UNIFIED } from "./openable";
 import { UploadDialog } from "./UploadDialog";
 import "./upload.css";
 import { toast } from "../layout/toast";
@@ -92,6 +94,8 @@ export function DropZone({
   filePickerRef?: React.RefObject<HTMLInputElement | null>;
 }) {
   const enabled = allowed;
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
+  const kindsLine = unifyMarkdown ? KINDS_LINE_UNIFIED : KINDS_LINE;
   const [dragging, setDragging] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [popoverDragOver, setPopoverDragOver] = useState(false);
@@ -422,7 +426,7 @@ export function DropZone({
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom" collisionPadding={8}>
-                {KINDS_LINE}
+                {kindsLine}
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
@@ -462,7 +466,7 @@ export function DropZone({
             One file makes one artifact; several files dropped together make one
             multi-file artifact.
           </p>
-          <p className="up-kinds">{KINDS_LINE}</p>
+          <p className="up-kinds">{kindsLine}</p>
           <div className="up-foot">
             Up to 25 MB per file and 100 MB per drop · Visibility starts as
             Private

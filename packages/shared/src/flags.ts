@@ -57,6 +57,13 @@ import { z } from "zod";
  * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
  * doc image upload and fetch routes 404, the Image trigger is omitted from
  * the floating bottom bar, and paste/drop ignores images (fail closed).
+ * `docs.unify_markdown`: retire Markdown as a separate format in human UI,
+ * transparently alias `format: "markdown"` and `.md` uploads to Collaborative
+ * Docs, route `publish_artifact` revisions on Docs through DocRoom, serve
+ * oversized (>1.5 MB) or non-image multi-file legacy Markdown in read-only
+ * backup mode, and auto-migrate eligible existing Markdown pages with lazy
+ * DocRoom seeding (#6162). Off, all existing server, MCP, upload, skill, and
+ * UI behavior remains unchanged (fail closed).
  * `viewer.permission_requests`: the interactive page permission prompt below
  * the viewer toolbar and the gold dot on Share when a page calls a runtime
  * capability that is not enabled (#5710, DoR KM84VGVaxBGjbJgC v3). Off, the
@@ -169,6 +176,8 @@ export const CROSS_INSTANCE_SHARING_FLAG = "sharing.cross_instance" as const;
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 /** Runtime flag key for inline images in Docs (#4400). */
 export const DOCS_IMAGES_FLAG = "docs.images" as const;
+/** Runtime flag key for unifying Markdown into Collaborative Docs (#6162). */
+export const DOCS_UNIFY_MARKDOWN_FLAG = "docs.unify_markdown" as const;
 /** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 /** Runtime flag key for Day-One Context Bootstrap (#5643). */
@@ -286,6 +295,7 @@ export const RUNTIME_FLAGS = [
   CROSS_INSTANCE_SHARING_FLAG,
   RELINK_AGENT_FLAG,
   DOCS_IMAGES_FLAG,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   ONBOARDING_INSPIRATION_FLAG,
   REACT_RUNTIME_FLAG,
   MOBILE_APNS_PUSH_FLAG,
@@ -370,6 +380,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [CROSS_INSTANCE_SHARING_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
   [DOCS_IMAGES_FLAG]: false,
+  [DOCS_UNIFY_MARKDOWN_FLAG]: false,
   [ONBOARDING_INSPIRATION_FLAG]: false,
   [REACT_RUNTIME_FLAG]: false,
   [MOBILE_APNS_PUSH_FLAG]: false,
@@ -442,6 +453,7 @@ export const RuntimeFlagsSchema = z.object({
   [CROSS_INSTANCE_SHARING_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
+  [DOCS_UNIFY_MARKDOWN_FLAG]: z.boolean().default(false),
   [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
   [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
@@ -607,6 +619,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [CROSS_INSTANCE_SHARING_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
+  [DOCS_UNIFY_MARKDOWN_FLAG]: { tier: "internal" },
   [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
   [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },

@@ -451,6 +451,20 @@ const API = [
   "deleteAssistantAvatarBlob",
   "getAssistantAvatarBlob",
   "putAssistantAvatarBlob",
+  // #6162 Unified Markdown -> Collaborative Docs
+  "applyPublishRevisionToDoc",
+  "buildStoreZip",
+  "buildVersionArchive",
+  "classifyMarkdownVersionManifest",
+  "isUnifyMarkdownEnabled",
+  "isUnifyMarkdownOn",
+  "markdownReadOnlyReason",
+  "markdownReadOnlyRefusal",
+  "migrateEligibleMarkdownBatch",
+  "migrateMarkdownArtifactToDoc",
+  "planTransparentMarkdownAlias",
+  "readLiveDocCurrentVersion",
+  "withMarkdownUnification",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

@@ -1,4 +1,4 @@
-import type { ArtifactSummary } from "@oa/shared";
+import { type ArtifactSummary, DOCS_UNIFY_MARKDOWN_FLAG } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import type {
   DragEvent,
@@ -7,9 +7,11 @@ import type {
   PointerEvent,
   ReactNode,
 } from "react";
+import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { SyncedPill } from "../layout/DesktopWorkspace";
 import { SpaceMarker } from "../spaces/SpaceMarker";
+import { ReadOnlyPill } from "../viewer/ReadOnlyMarkdownBanner";
 import { AppLink } from "./AppLink";
 import { Snippet } from "./Snippet";
 import { relativeTime } from "./time";
@@ -119,7 +121,10 @@ export function ArtifactRow({
   onPointerCancel?: () => void;
   onClickCapture?: (e: MouseEvent<HTMLElement>) => void;
 }) {
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const isSlides = a.format === "slides";
+  const displayFormat =
+    unifyMarkdown && a.format === "markdown" ? "doc" : a.format;
   const extraClass =
     (draggable ? " oa-dnd-draggable" : "") +
     (dragging ? " oa-dnd-dragging-src" : "") +
@@ -157,8 +162,9 @@ export function ArtifactRow({
             data-row-title-line=""
           >
             {controls}
-            <FormatIcon format={a.format} decorative={isSlides} />
+            <FormatIcon format={displayFormat} decorative={isSlides} />
             {isSlides && <span className="shrink-0">Slides</span>}
+            {unifyMarkdown && a.markdownReadOnly && <ReadOnlyPill />}
             <AppLink
               className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
               href={`/a/${a.id}`}
@@ -193,7 +199,7 @@ export function ArtifactRow({
           className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1"
           data-row-title-cell=""
         >
-          <FormatIcon format={a.format} decorative={isSlides} />
+          <FormatIcon format={displayFormat} decorative={isSlides} />
           {isSlides && <span>Slides</span>}
           <div className="min-w-0 flex-1 overflow-hidden">
             <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
@@ -204,6 +210,7 @@ export function ArtifactRow({
               >
                 {a.title}
               </AppLink>
+              {unifyMarkdown && a.markdownReadOnly && <ReadOnlyPill />}
               {showSync && <SyncedPill artifactId={a.id} />}
               <LibraryAsks a={a} />
               {a.lastAgent && (

@@ -8,6 +8,9 @@ import { isHeicPath } from "./heic";
 export const KINDS = "a web page, Markdown, code, a PDF or an image";
 /** The DropZone's muted line. */
 export const KINDS_LINE = "Web pages, Markdown, code, PDFs and images";
+/** DropZone muted line when `docs.unify_markdown` is enabled (#6162). */
+export const KINDS_LINE_UNIFIED =
+  "Web pages, Docs (.md), code, PDFs and images";
 
 /** Images the viewer opens standalone (#779): the entry is the picture. */
 const IMAGES = new Set([

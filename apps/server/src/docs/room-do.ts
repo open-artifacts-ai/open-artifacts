@@ -28,6 +28,7 @@ const METHODS = [
   "restore",
   "matchesQuote",
   "applyOps",
+  "applyPublishRevision",
   "rollbackSuggestions",
   "markdown",
   "json",

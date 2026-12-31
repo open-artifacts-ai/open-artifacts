@@ -78,11 +78,13 @@ import {
   authorizeInlineEdit,
   authorizePage,
   authorizeSlidesEdit,
+  buildVersionArchive,
   connectInlineEditRoom,
   mintHostedAiJobCaller,
   readPresenterNotes,
   recheck,
   touchViewerAgentLater,
+  withMarkdownUnification,
 } from "../page-reads/index.js";
 import { ipKey } from "../runtime/routes.js";
 import { restViewerAgent } from "../runtime/viewer-presence-agent.js";
@@ -378,10 +380,21 @@ export function mountArtifacts(app: AppType): void {
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
     /** #3929: `pinned` and `pinnedAt` on each page while library.pins is on. */
-    const pinned = async <P extends { items: { id: string }[] }>(page: P) => {
+    const pinned = async <
+      P extends { items: import("@oa/shared").ArtifactSummary[] },
+    >(
+      page: P,
+    ) => {
       if (pinsOn) await withPins(c.env, callerOf(user), page.items, execCtx(c));
       // #4263: the owner's importKey on each page while artifacts.react_runtime is on.
       await withImportKeys(c.env, callerOf(user), page.items, execCtx(c));
+      // #6162: auto-migrate eligible legacy Markdown rows and tag read-only backups when docs.unify_markdown is on.
+      await withMarkdownUnification(
+        c.env,
+        callerOf(user),
+        page.items,
+        execCtx(c),
+      );
       return page;
     };
     // #1499, #4198: a folder's direct children (without `q`), or subtree search
@@ -869,8 +882,28 @@ export function mountArtifacts(app: AppType): void {
     });
   });
 
+  // #6162: exact-byte ZIP archive of every file in a version (for multi-file
+  // read-only Markdown backup downloads). Gated on `docs.unify_markdown` in
+  // route-policy-table.ts (404 when off).
+  app.get(`${VERSIONS}/:v/archive`, async (c) => {
+    const id = idParam(c);
+    const v = versionParam(c);
+    await authorizePage(c.env, requestCaller(c), id, "version.file");
+    const { bytes, filename } = await buildVersionArchive(c.env, id, v);
+    const ascii = filename.replace(/[^\x20-\x7e]|["\\%;]/g, "_");
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Length": String(bytes.byteLength),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(filename)}`,
+        "Cache-Control": "private, no-store",
+      },
+    });
+  });
+
   app.post(`${VERSIONS}/:v/restore`, async (c) => {
-    const user = requireUser(c);
+    requireUser(c);
     const id = idParam(c);
     const v = versionParam(c);
     return c.json(

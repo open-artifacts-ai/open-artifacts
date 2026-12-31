@@ -1,4 +1,4 @@
-import type { ArtifactSummary } from "@oa/shared";
+import { type ArtifactSummary, DOCS_UNIFY_MARKDOWN_FLAG } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import type {
   DragEvent,
@@ -7,10 +7,12 @@ import type {
   PointerEvent,
   ReactNode,
 } from "react";
+import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { SyncedPill } from "../layout/DesktopWorkspace";
 import { UserAvatar } from "../layout/UserAvatar";
 import { SpaceMarker } from "../spaces/SpaceMarker";
+import { ReadOnlyPill } from "../viewer/ReadOnlyMarkdownBanner";
 import { AppLink } from "./AppLink";
 import { relativeTime } from "./time";
 import { META, STRETCH, TITLE_LINK } from "./ui";
@@ -52,16 +54,20 @@ function Meta({
   showSpace,
   selecting,
   hideFormatIcon = false,
-}: CardProps & { hideFormatIcon?: boolean }) {
+  unifyMarkdown = false,
+}: CardProps & { hideFormatIcon?: boolean; unifyMarkdown?: boolean }) {
   const isSlides = a.format === "slides";
+  const displayFormat =
+    unifyMarkdown && a.format === "markdown" ? "doc" : a.format;
   return (
     <div
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
       {!hideFormatIcon && (
-        <FormatIcon format={a.format} size={14} decorative={isSlides} />
+        <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
       )}
       {isSlides && <span>Slides</span>}
+      {unifyMarkdown && a.markdownReadOnly && <ReadOnlyPill />}
       {!selecting && <SyncedPill artifactId={a.id} />}
       <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
@@ -83,8 +89,11 @@ function Meta({
 const CARD = `lib-card ${STRETCH} flex min-w-0 flex-col gap-[var(--oa-space-2)] rounded-lg bg-card p-[var(--oa-space-3)] text-card-foreground shadow-[var(--oa-shadow-1)] transition-[box-shadow,transform] duration-(--oa-duration-fast) ease-(--oa-ease) hover:-translate-y-px hover:shadow-[var(--oa-shadow-2)] has-[a:focus-visible]:-translate-y-px has-[a:focus-visible]:shadow-[var(--oa-shadow-2)] has-[a:focus-visible]:outline-offset-2 active:translate-y-0 active:bg-[var(--oa-surface-2)] active:shadow-[var(--oa-shadow-1)] motion-reduce:hover:translate-y-0 motion-reduce:has-[a:focus-visible]:translate-y-0`;
 
 export function ArtifactCard(p: CardProps) {
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const a = p.artifact;
   const isSlides = a.format === "slides";
+  const displayFormat =
+    unifyMarkdown && a.format === "markdown" ? "doc" : a.format;
   const extraClass =
     (p.draggable ? " oa-dnd-draggable" : "") +
     (p.dragging ? " oa-dnd-dragging-src" : "") +
@@ -119,7 +128,7 @@ export function ArtifactCard(p: CardProps) {
             className="flex h-full flex-col gap-[var(--oa-space-2)] overflow-hidden p-[var(--oa-space-3)] text-muted-foreground"
             aria-hidden={a.thumbnailUrl ? true : undefined}
           >
-            <FormatIcon format={a.format} size={20} decorative />
+            <FormatIcon format={displayFormat} size={20} decorative />
             <span className="line-clamp-3 text-[length:var(--oa-text-md)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-foreground">
               {a.title}
             </span>
@@ -149,7 +158,11 @@ export function ArtifactCard(p: CardProps) {
                 {p.controls}
               </span>
             )}
-            <FormatIcon format={a.format} size={14} decorative={isSlides} />
+            <FormatIcon
+              format={displayFormat}
+              size={14}
+              decorative={isSlides}
+            />
             <h3 className="min-w-0 flex-1 overflow-hidden text-[length:var(--oa-text-sm)] font-semibold">
               <AppLink
                 className={`${TITLE_LINK} block min-w-0 truncate [overflow-wrap:anywhere] max-[600px]:line-clamp-2 max-[600px]:whitespace-normal`}
@@ -181,7 +194,13 @@ export function ArtifactCard(p: CardProps) {
           </AppLink>
         </h3>
       )}
-      {!p.pinRank && <Meta {...p} hideFormatIcon={Boolean(p.selecting)} />}
+      {!p.pinRank && (
+        <Meta
+          {...p}
+          hideFormatIcon={Boolean(p.selecting)}
+          unifyMarkdown={unifyMarkdown}
+        />
+      )}
       {!p.selecting && p.controls && (
         <div
           className={

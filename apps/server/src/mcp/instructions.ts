@@ -79,13 +79,22 @@ export type FormatFeatures = {
   instanceConfig?: boolean;
   /** Day-One Context Bootstrap (#5643) via `onboarding.context_bootstrap`. */
   contextBootstrap?: boolean;
+  /** Unified Markdown -> Collaborative Docs (#6162) via `docs.unify_markdown`. */
+  unifyMarkdown?: boolean;
 };
 
 /** Formats section bullet for Collaborative Docs; empty when docs are disabled. */
-export function docFormatLine(docs: boolean, creation = true): string {
+export function docFormatLine(
+  docs: boolean,
+  creation = true,
+  unifyMarkdown = false,
+): string {
   if (!docs) return "";
   if (!creation)
     return "- Existing Docs remain editable with edit_doc. New Docs creation is off.\n";
+  if (unifyMarkdown) {
+    return '- doc: the single collaborative prose format for writing, specs, memos, proposals, notes and Mermaid diagrams (rendered with syntax highlighting). People co-edit inline or review with suggestions. Prefer edit_doc for changes (pass suggest: true on human-authored docs); format: "markdown" and .md uploads transparently alias to doc, and publish_artifact with edits or content also updates Docs safely through DocRoom (files over 1.5 MB or bundles with non-image companion files stay in read-only backup mode).\n';
+  }
   return "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline or review with suggestions. Prefer edit_doc for changes, and pass suggest: true when proposing edits to a human-authored doc rather than silently overwriting.\n";
 }
 
@@ -103,7 +112,9 @@ export function coreFormatHabits(f: FormatFeatures): string {
   ];
   if (f.docs && f.docCreation !== false) {
     formats.push(
-      "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)",
+      f.unifyMarkdown
+        ? '`doc` for prose, specs, memos, notes and Mermaid (`format: "markdown"` aliases to `doc`; `edit_doc`, `suggest: true` on human-authored docs)'
+        : "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)",
     );
   }
   formats.push(
@@ -123,7 +134,9 @@ export function instructionFormats(f: FormatFeatures): string {
   ];
   if (f.docs && f.docCreation !== false) {
     formats.push(
-      '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)',
+      f.unifyMarkdown
+        ? '"doc" for all prose/specs/memos/notes ("markdown" aliases to "doc"; edit_doc or suggest: true)'
+        : '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)',
     );
   }
   formats.push(
@@ -133,7 +146,7 @@ export function instructionFormats(f: FormatFeatures): string {
 }
 
 const featureKey = (f: FormatFeatures): string =>
-  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}`;
+  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}${f.unifyMarkdown ? 1 : 0}`;
 
 /** PlanWords plus what the sections branch on (never a skill token). */
 export type PlanText = PlanWords & {
@@ -145,6 +158,8 @@ export type PlanText = PlanWords & {
   spaces?: boolean;
   /** Rendered line or {{token}} placeholder for flag-gated Collaborative Docs. */
   docFormat?: string;
+  /** Unified Markdown -> Doc mode (#6162). */
+  unifyMarkdown?: boolean;
 };
 
 /** Bytes as "N MB" when a whole MB, else as formatKb ("N KB", or exact bytes). */
@@ -184,12 +199,11 @@ export const SECTIONS = {
     body: (
       p,
     ) => `- html: a web page or a small site for interactive dashboards, prototypes, comparisons, status pages and data visualizations. Scripts run in a sandboxed iframe on a separate origin.
-${p.docFormat ?? ""}- markdown: rendered with code highlighting and mermaid diagrams.
-- code: one source file shown with syntax highlighting; set language (for example "python").
+${p.docFormat ?? ""}${p.unifyMarkdown ? "" : "- markdown: rendered with code highlighting and mermaid diagrams.\n"}- code: one source file shown with syntax highlighting; set language (for example "python").
 - pdf: an uploaded PDF document.
 - image: one PNG, JPEG, GIF, WebP or SVG image, shown as is. An image artifact is that one file; to combine images with text, publish html.
-- If format is omitted it is inferred from the entry file's extension: .html, .md, .pdf, .png, .jpg, .jpeg, .gif, .webp, .svg, or a known text file (source code, .txt, .csv, .log, config) as code. Any other name (LICENSE, .gitignore) publishes as code when the file is UTF-8 text; anything else (an archive) is refused with unsupported_format. HEIC photos are refused with unsupported_format: save them as JPEG first.
-${SLIDES_FORMAT_LINE}- The entry's content must fit its format: code, markdown and html are UTF-8 text, a pdf starts with %PDF, an image starts with its extension's signature (an .svg is UTF-8 text with an <svg> root), and an upload's contentType must match the image's extension. A mismatch is refused with binary_entry.
+- If format is omitted it is inferred from the entry file's extension: .html, .md${p.unifyMarkdown ? " (routed to doc)" : ""}, .pdf, .png, .jpg, .jpeg, .gif, .webp, .svg, or a known text file (source code, .txt, .csv, .log, config) as code. Any other name (LICENSE, .gitignore) publishes as code when the file is UTF-8 text; anything else (an archive) is refused with unsupported_format. HEIC photos are refused with unsupported_format: save them as JPEG first.
+${SLIDES_FORMAT_LINE}- The entry's content must fit its format: code, ${p.unifyMarkdown ? "doc, " : ""}markdown and html are UTF-8 text, a pdf starts with %PDF, an image starts with its extension's signature (an .svg is UTF-8 text with an <svg> root), and an upload's contentType must match the image's extension. A mismatch is refused with binary_entry.
 - Search matches an image by its title and description, never its content.`,
   },
   publishing: {
@@ -339,7 +353,9 @@ ${renderSections(
     docFormat: docFormatLine(
       Boolean(features.docs),
       features.docCreation !== false,
+      Boolean(features.unifyMarkdown),
     ),
+    ...(features.unifyMarkdown ? { unifyMarkdown: true } : {}),
   },
   (t) => t,
 )}
