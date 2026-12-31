@@ -19,16 +19,21 @@ import { installHarness, mount, mountHosted, page, server } from "./harness";
 installHarness();
 
 // No artifacts, and the server (which knows the same) has no first one either.
-const none = () => [
-  http.get("*/api/v1/artifacts", () => page([], null)),
-  http.get("*/api/v1/onboarding", () =>
-    HttpResponse.json({
-      dismissed: false,
-      completed: false,
-      firstArtifact: null,
+const none = () => {
+  const state: Record<string, unknown> = {
+    dismissed: false,
+    completed: false,
+    firstArtifact: null,
+  };
+  return [
+    http.get("*/api/v1/artifacts", () => page([], null)),
+    http.get("*/api/v1/onboarding", () => HttpResponse.json(state)),
+    http.put("*/api/v1/onboarding", async ({ request }) => {
+      Object.assign(state, (await request.json()) as Record<string, unknown>);
+      return HttpResponse.json(state);
     }),
-  ),
-];
+  ];
+};
 const noTokens = () => [
   http.get("*/api/v1/tokens", () => HttpResponse.json([])),
   http.get("*/api/v1/oauth-clients", () => HttpResponse.json([])),
@@ -598,9 +603,8 @@ describe("Get started checklist", () => {
   });
 
   it("does not show once the server says it was hidden", async () => {
+    server.use(...none(), ...noTokens());
     server.use(
-      ...none(),
-      ...noTokens(),
       http.get("*/api/v1/onboarding", () =>
         HttpResponse.json({ dismissed: true, completed: false }),
       ),

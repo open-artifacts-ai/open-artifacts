@@ -248,7 +248,9 @@ function Layout() {
     new URLSearchParams(loc.searchStr).get("space")?.trim(),
   );
   const wizardEntryRoute =
-    (path === "/" || path === "/mine" || path === "/team") && !hasSpaceDeepLink;
+    !dead &&
+    (path === "/" || path === "/mine" || path === "/team") &&
+    !hasSpaceDeepLink;
   const wizardEligible =
     !embed &&
     !bareRoute(path) &&
