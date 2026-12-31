@@ -146,50 +146,84 @@ export function CheckingSession() {
 
 function Automatic({ kind, stay }: { kind: Destination; stay: () => void }) {
   const attempted = useRef(false);
-  const handedOff = useRef(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (attempted.current) return;
     attempted.current = true;
     launch();
   }, []);
 
-  // Clean 4-second foreground fallback to the web page if Desktop does not
-  // take focus (blur) or hide the browser tab (visibilitychange).
+  // Only count focused, visible foreground time toward the 4-second fallback.
+  // If Desktop or an OS protocol prompt steals focus (`blur` / `document.hidden`),
+  // pause the timer; if focus/visibility returns to this tab (e.g. prompt canceled
+  // or Desktop did not take over), resume counting and fall back cleanly with the
+  // tab stay marker so reload never loops.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt resets the 4s fallback window when the user retries.
   useEffect(() => {
+    let remaining = AUTO_FALLBACK_MS;
+    let since: number | undefined;
     let timer: number | undefined;
+    let blurred = false;
 
-    function cancelFallback() {
-      handedOff.current = true;
+    function pause() {
       window.clearTimeout(timer);
       timer = undefined;
+      if (since !== undefined) {
+        remaining = Math.max(0, remaining - (Date.now() - since));
+        since = undefined;
+      }
+    }
+
+    function schedule() {
+      if (document.hidden || blurred || timer !== undefined) return;
+      if (remaining <= 0) {
+        stay();
+        return;
+      }
+      since = Date.now();
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        since = undefined;
+        remaining = 0;
+        if (!document.hidden && !blurred) stay();
+      }, remaining);
     }
 
     function onVisibilityChange() {
-      if (document.hidden) cancelFallback();
+      if (document.hidden) pause();
+      else schedule();
     }
 
     function onBlur() {
-      cancelFallback();
+      blurred = true;
+      pause();
     }
 
-    if (!document.hidden && !handedOff.current) {
-      timer = window.setTimeout(() => {
-        if (!handedOff.current && !document.hidden) stay();
-      }, AUTO_FALLBACK_MS);
+    function onFocus() {
+      blurred = false;
+      schedule();
     }
 
+    schedule();
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [stay]);
+  }, [stay, attempt]);
 
   return (
     <main id="oa-main" className="oa-handoff launchpad">
-      <Card kind={kind} stay={stay} auto />
+      <Card
+        kind={kind}
+        stay={stay}
+        auto
+        onRetry={() => setAttempt((n) => n + 1)}
+      />
     </main>
   );
 }
@@ -230,6 +264,7 @@ type CardProps = {
   title?: string;
   stay: () => void;
   auto?: boolean;
+  onRetry?: () => void;
 };
 function Manual(props: CardProps) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -278,7 +313,7 @@ function useStillHere(attempt: number) {
   return expired === attempt;
 }
 
-function Card({ kind, title, stay, auto = false }: CardProps) {
+function Card({ kind, title, stay, auto = false, onRetry }: CardProps) {
   const prefs = usePreferencesAvailable();
   const [attempt, setAttempt] = useState(0);
   const slow = useStillHere(attempt);
@@ -333,6 +368,7 @@ function Card({ kind, title, stay, auto = false }: CardProps) {
           className="link"
           onClick={() => {
             setAttempt((n) => n + 1);
+            onRetry?.();
             launch();
             current.current?.focus();
           }}
@@ -440,7 +476,7 @@ function Preference({
         onClick={() => save(!enabled)}
       >
         <span>
-          Always open links in Desktop app
+          Always open Open Artifacts links in the Desktop app
           <small>Only in this browser for {location.host}.</small>
         </span>
         <i className="switch" aria-hidden="true" />

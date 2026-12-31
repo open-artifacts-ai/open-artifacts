@@ -45,7 +45,11 @@ function workspacePath(path: string): boolean {
     case "folders":
       return parts.length >= 2;
     default:
-      return /^@[^@]+$/.test(route) && parts.length >= 2;
+      return (
+        /^(?:@|%40)/i.test(route) &&
+        /^@[^@]+$/.test(decodeURIComponent(route)) &&
+        parts.length >= 2
+      );
   }
 }
 

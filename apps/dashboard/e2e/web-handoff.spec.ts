@@ -1,4 +1,4 @@
-import { createHandlers } from "@oa/shared/mocks";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { expect, type Page, test } from "@playwright/test";
 import { getResponse } from "msw";
 
@@ -61,7 +61,11 @@ const openApp = (page: Page) =>
   page.getByRole("button", { name: "Open in app", exact: true });
 const stay = (page: Page) =>
   page.getByRole("button", { name: "Continue in browser" });
-const toggle = (page: Page) =>
+const dialogToggle = (page: Page) =>
+  page.getByRole("switch", {
+    name: /Always open Open Artifacts links in the Desktop app/,
+  });
+const prefToggle = (page: Page) =>
   page.getByRole("switch", { name: /Always open links in Desktop app/ });
 async function noOverflow(page: Page) {
   expect(
@@ -103,7 +107,7 @@ test("manual, retry after four visible seconds, Escape, preference and immediate
   const url = link(page);
   expect(await launches(page)).toEqual([url]);
   await expect(stay(page)).toBeFocused();
-  await expect(toggle(page)).not.toBeChecked();
+  await expect(dialogToggle(page)).not.toBeChecked();
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", {
       value: true,
@@ -123,7 +127,7 @@ test("manual, retry after four visible seconds, Escape, preference and immediate
   await page.getByText("Try opening again").click();
   await expect(page.getByText("Opening in Open Artifacts...")).toBeVisible();
   expect(await launches(page)).toEqual([url, url]);
-  await toggle(page).click();
+  await dialogToggle(page).click();
   await page.keyboard.press("Escape");
   await expect(openApp(page)).toBeFocused();
   expect(await launches(page)).toEqual([url, url]);
@@ -147,12 +151,12 @@ test("Settings persists across reload, auto-opens on next link, and can be turne
   await expect(
     page.getByText("Choose how Open Artifacts links behave in this browser."),
   ).toBeVisible();
-  await toggle(page).click();
+  await prefToggle(page).click();
   await expect(
     page.getByText("Auto-open enabled for this browser."),
   ).toBeVisible();
   await page.goto(`/settings/preferences?${flags}`);
-  await expect(toggle(page)).toBeChecked();
+  await expect(prefToggle(page)).toBeChecked();
   expect(await launches(page)).toEqual([]);
   await page.getByRole("link", { name: "Inbox" }).click();
   await expect(stay(page)).toBeVisible();
@@ -190,23 +194,70 @@ test("?web=1 bypasses automatic handoff while keeping manual Open in app", async
   expect(await launches(page)).toEqual([]);
 });
 
-test("post-login navigation triggers automatic handoff even after an earlier stay-in-browser", async ({
+test("auto-handoff resumes 4s fallback after blur -> focus and stays in browser on reload", async ({
   page,
 }) => {
   await capture(page, { auto: true });
   await page.clock.install();
+  await page.goto(enabled);
+  const url = link(page);
+  await expect(stay(page)).toBeVisible();
+  expect(await launches(page)).toEqual([url]);
+
+  // Simulate OS protocol prompt stealing focus, then user canceling and returning focus.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await page.clock.fastForward(5000);
+  await expect(stay(page)).toBeVisible();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.clock.fastForward(5000);
+  await expect(stay(page)).toHaveCount(0);
+  await expect(openApp(page)).toBeVisible();
+
+  // Reloading does not loop.
+  await page.reload();
+  await expect(openApp(page)).toBeVisible();
+  expect(await launches(page)).toEqual([url]);
+});
+
+test("abandoned /sign-in -> Back honors Continue in browser without re-launching", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
   await page.goto(enabled);
   const firstUrl = link(page);
   await expect(stay(page)).toBeVisible();
   await stay(page).click();
   await expect(openApp(page)).toBeVisible();
 
-  // Visiting /sign-in clears prior stay suppression so post-login return re-opens Desktop.
-  await page.goto(
-    `/sign-in?mock=signed-out&next=${encodeURIComponent(`/?${flags}`)}`,
-  );
+  await page.goto(`/sign-in?next=${encodeURIComponent(enabled)}`);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await page.goto(`/?${flags}`);
+  await page.goBack();
+  await expect(openApp(page)).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl]);
+});
+
+test("confirmed email-code sign-in completion triggers post-login auto-handoff with 4s fallback", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.clock.install();
+
+  await page.goto(enabled);
+  const firstUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  await stay(page).click();
+  await expect(openApp(page)).toBeVisible();
+
+  await page.goto(
+    `/sign-in?hosted=email-only&next=${encodeURIComponent(`/?${flags}`)}`,
+  );
+  await page.getByLabel("Email").fill(fixtures.members[0].email);
+  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Code").fill("24681357");
+  await page.getByRole("button", { name: "Log in" }).click();
+
+  await page.waitForURL(`**/?${flags}`);
   const libraryUrl = link(page);
   await expect(stay(page)).toBeVisible();
   expect(await launches(page)).toEqual([firstUrl, libraryUrl]);
@@ -258,7 +309,7 @@ test.describe("self-hosted Safari", () => {
     expect(await launches(page)).toEqual([]);
     await openApp(page).tap();
     await expect(stay(page)).toBeVisible();
-    await expect(toggle(page)).toHaveCount(0);
+    await expect(dialogToggle(page)).toHaveCount(0);
     expect(await launches(page)).toEqual([link(page)]);
   });
   for (const theme of ["light", "dark"] as const) {
@@ -273,7 +324,7 @@ test.describe("self-hosted Safari", () => {
       await noOverflow(page);
       await openApp(page).tap();
       await expect(stay(page)).toBeVisible();
-      await expect(toggle(page)).toHaveCount(0);
+      await expect(dialogToggle(page)).toHaveCount(0);
       expect(await launches(page)).toEqual([link(page)]);
       await noOverflow(page);
       await stay(page).tap();
@@ -300,7 +351,7 @@ test("failed storage write leaves auto-open enabled and Continue still works", a
   await expect(page.getByRole("alert")).toHaveText(
     /Couldn’t save this preference/,
   );
-  await expect(toggle(page)).toBeChecked();
+  await expect(dialogToggle(page)).toBeChecked();
   await noOverflow(page);
   await stay(page).click();
   await expect(openApp(page)).toBeVisible();

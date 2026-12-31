@@ -54,7 +54,6 @@ export function clearWebStay() {
 export function markPostLoginHandoff() {
   try {
     sessionStorage.setItem(POST_LOGIN_HANDOFF, "1");
-    sessionStorage.removeItem(WEB_STAY_SESSION);
   } catch {
     // Session storage unavailable.
   }

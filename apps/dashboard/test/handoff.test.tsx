@@ -1,5 +1,6 @@
-import { createHandlers } from "@oa/shared/mocks";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AUTO_FALLBACK_MS,
@@ -9,6 +10,7 @@ import {
   clearWebStay,
   destination,
   handoffPlatform,
+  hasPostLoginHandoff,
   hasWebBypass,
   isManualButtonDestination,
   markPostLoginHandoff,
@@ -154,7 +156,9 @@ describe("web handoff (#4656, #6092)", () => {
 
     markWebStay();
     markPostLoginHandoff();
-    expect(readWebStay()).toBe(false);
+    // Arming post-login handoff must NOT delete the tab's stay choice prematurely.
+    expect(readWebStay()).toBe(true);
+    expect(hasPostLoginHandoff()).toBe(true);
     clearPostLoginHandoff();
     clearWebStay();
   });
@@ -301,7 +305,7 @@ describe("web handoff (#4656, #6092)", () => {
     },
   );
 
-  it("cancels the 4-second fallback when Desktop takes focus via blur", async () => {
+  it("pauses fallback on blur and resumes cleanly when focus returns, recording stay so reload does not loop", async () => {
     server.use(...createHandlers({ flags: { "desktop.app": true } }));
     localStorage.setItem(AUTO_OPEN, "true");
     const launches = stubDesktopLaunches();
@@ -311,6 +315,7 @@ describe("web handoff (#4656, #6092)", () => {
     await screen.findByRole("button", { name: "Continue in browser" });
     expect(launches).toHaveLength(1);
 
+    // Desktop or OS protocol prompt steals focus: fallback pauses while blurred.
     act(() => {
       window.dispatchEvent(new Event("blur"));
     });
@@ -321,10 +326,28 @@ describe("web handoff (#4656, #6092)", () => {
       screen.getByRole("button", { name: "Continue in browser" }),
     ).toBeVisible();
     expect(readWebStay()).toBe(false);
+
+    // Focus returns (e.g. user canceled the OS prompt): fallback resumes and completes.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(AUTO_FALLBACK_MS + 1_000);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Continue in browser" }),
+    ).toBeNull();
+    expect(readWebStay()).toBe(true);
+    expect(launches).toHaveLength(1);
+
+    // Reloading in the same tab stays in the browser without re-launching.
+    cleanup();
+    mount("/a/Cd5fGhJkLm6nPqRs");
+    await screen.findByRole("button", { name: "Open in app" });
     expect(launches).toHaveLength(1);
   });
 
-  it("cancels the 4-second fallback when the tab hides via visibilitychange", async () => {
+  it("pauses fallback while tab is hidden and resumes when visible again", async () => {
     server.use(...createHandlers({ flags: { "desktop.app": true } }));
     localStorage.setItem(AUTO_OPEN, "true");
     const launches = stubDesktopLaunches();
@@ -348,6 +371,45 @@ describe("web handoff (#4656, #6092)", () => {
       screen.getByRole("button", { name: "Continue in browser" }),
     ).toBeVisible();
     expect(readWebStay()).toBe(false);
+
+    act(() => {
+      Reflect.deleteProperty(document, "hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(AUTO_FALLBACK_MS + 1_000);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Continue in browser" }),
+    ).toBeNull();
+    expect(readWebStay()).toBe(true);
+  });
+
+  it("keeps the pre-PR manual dialog switch copy untouched outside Preferences", async () => {
+    server.use(...createHandlers({ flags: { "desktop.app": true } }));
+    stubDesktopLaunches();
+    const origShowModal = HTMLDialogElement.prototype.showModal;
+    const origClose = HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.showModal = function () {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.removeAttribute("open");
+    };
+    try {
+      mount("/a/Cd5fGhJkLm6nPqRs");
+      const btn = await screen.findByRole("button", { name: "Open in app" });
+      fireEvent.click(btn);
+      expect(
+        screen.getByRole("switch", {
+          name: /Always open Open Artifacts links in the Desktop app/,
+        }),
+      ).toBeVisible();
+      cleanup();
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal;
+      HTMLDialogElement.prototype.close = origClose;
+    }
   });
 
   it("skips automatic handoff when ?web=1 is set", async () => {
@@ -382,27 +444,96 @@ describe("web handoff (#4656, #6092)", () => {
     expect(screen.queryByRole("button", { name: "Open in app" })).toBeNull();
   });
 
-  it("triggers post-login auto-handoff to Desktop after /sign-in even if the tab previously chose stay-in-browser", async () => {
+  it("does NOT clear Continue in browser when visiting /sign-in and returning without authenticating", async () => {
     server.use(...createHandlers({ flags: { "desktop.app": true } }));
     localStorage.setItem(AUTO_OPEN, "true");
     markWebStay();
-    expect(readWebStay()).toBe(true);
 
-    // Visiting /sign-in marks post-login return intent and clears stale web-stay suppression.
+    // Visiting /sign-in without authenticating leaves stay choice intact and does not arm handoff.
     mount("/sign-in?next=%2Fa%2FCd5fGhJkLm6nPqRs");
     await act(async () => {});
+    expect(readWebStay()).toBe(true);
+    expect(hasPostLoginHandoff()).toBe(false);
     cleanup();
 
     const launches = stubDesktopLaunches();
+    mount("/a/Cd5fGhJkLm6nPqRs");
+    await screen.findByRole("button", { name: "Open in app" });
+    expect(launches).toEqual([]);
+    expect(readWebStay()).toBe(true);
+  });
+
+  it("arms post-login auto-handoff only after confirmed email-code authentication", async () => {
+    server.use(
+      http.get("*/auth/providers", () =>
+        HttpResponse.json({
+          mode: "direct",
+          hosted: true,
+          providers: [{ id: "email", domainCodes: true, guests: true }],
+        }),
+      ),
+      http.post("*/auth/code/request", () =>
+        HttpResponse.json({
+          maskedEmail: "a***@example.com",
+          expiresIn: 600,
+          resendAfter: 30,
+          codeLength: 8,
+        }),
+      ),
+      http.post("*/auth/code/verify", () =>
+        HttpResponse.json({
+          next: "/",
+          user: fixtures.members[1],
+          readOnly: false,
+        }),
+      ),
+      ...createHandlers({ flags: { "desktop.app": true } }),
+    );
+    localStorage.setItem(AUTO_OPEN, "true");
+    markWebStay();
+    const origLocation = window.location;
+    const assign = vi.fn();
+    vi.stubGlobal("location", {
+      href: origLocation.href,
+      origin: origLocation.origin,
+      protocol: origLocation.protocol,
+      host: origLocation.host,
+      hostname: origLocation.hostname,
+      pathname: origLocation.pathname,
+      search: origLocation.search,
+      hash: origLocation.hash,
+      assign,
+    });
+
+    try {
+      mount("/sign-in?next=%2F");
+      const emailInput = await screen.findByRole("textbox", { name: "Email" });
+      fireEvent.change(emailInput, { target: { value: "ada@example.com" } });
+      fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+
+      const codeInput = await screen.findByRole("textbox", { name: "Code" });
+      // Before verification succeeds, stay choice is still intact and post-login handoff is NOT armed.
+      expect(hasPostLoginHandoff()).toBe(false);
+      expect(readWebStay()).toBe(true);
+
+      fireEvent.change(codeInput, { target: { value: "12345678" } });
+      fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+      await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
+      expect(hasPostLoginHandoff()).toBe(true);
+      cleanup();
+    } finally {
+      vi.stubGlobal("location", origLocation);
+    }
+
+    const launches = stubDesktopLaunches();
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    // After OAuth / email-code sign-in lands on Library (/) or target link:
+    // After confirmed sign-in lands on Library (/), auto-handoff fires with 4s fallback.
     mount("/");
     await screen.findByRole("button", { name: "Continue in browser" });
     expect(launches).toEqual([
       `open-artifacts://open?url=${encodeURIComponent(window.location.href)}`,
     ]);
 
-    // Clean 4-second fallback if Desktop doesn't answer.
     await act(async () => {
       vi.advanceTimersByTime(AUTO_FALLBACK_MS);
     });

@@ -12,7 +12,10 @@ import {
 } from "../api/contract";
 import { PROVIDER_LABEL, ProviderGlyph } from "../auth/ProviderIcon";
 import { safeNext } from "../auth/safeNext";
-import { markPostLoginHandoff } from "../handoff/browser";
+import {
+  clearPostLoginHandoff,
+  markPostLoginHandoff,
+} from "../handoff/browser";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
 import {
   KeyIcon,
@@ -165,6 +168,7 @@ function AccessSignIn({
         <a
           className="b pri"
           href={next === "/" ? AUTH.login : startHref(AUTH.login, next)}
+          onClick={markPostLoginHandoff}
         >
           <KeyIcon />
           Continue with single sign-on
@@ -306,6 +310,7 @@ function HostedSignIn({
       <a
         className={primary ? "b pri" : "b sec"}
         href={startHref(access.start, next)}
+        onClick={markPostLoginHandoff}
       >
         <KeyIcon />
         Continue with single sign-on
@@ -320,6 +325,7 @@ function HostedSignIn({
       key={p.id}
       className={primary ? "b pri" : "b sec"}
       href={startHref(p.start, next)}
+      onClick={markPostLoginHandoff}
     >
       <ProviderGlyph provider={p.id} />
       <span>{label}</span>
@@ -402,7 +408,11 @@ function HostedSignIn({
         {/* Design: a quiet way to try again with Google when Google-only; otherwise all enabled providers + back link so never a dead end. */}
         {googleOnly && googleHref ? (
           <div className="stack">
-            <a className="b sec" href={googleHref}>
+            <a
+              className="b sec"
+              href={googleHref}
+              onClick={markPostLoginHandoff}
+            >
               Try another account
             </a>
           </div>
@@ -499,7 +509,11 @@ function HostedSignIn({
           />
         ) : (
           <div className="stack">
-            <a className="b pri" href={googleHref}>
+            <a
+              className="b pri"
+              href={googleHref}
+              onClick={markPostLoginHandoff}
+            >
               Try another account
             </a>
             {email && (
@@ -542,7 +556,11 @@ function HostedSignIn({
               {domain
                 ? `Have a Google account at ${domain}?`
                 : "Have a work Google account?"}{" "}
-              <a href={googleHref} className="lk">
+              <a
+                href={googleHref}
+                className="lk"
+                onClick={markPostLoginHandoff}
+              >
                 Continue with Google
               </a>
               .
@@ -675,7 +693,11 @@ function Invited({
           </p>
           {google && (
             <div className="stack">
-              <a className="b pri" href={startHref(google.start, next)}>
+              <a
+                className="b pri"
+                href={startHref(google.start, next)}
+                onClick={markPostLoginHandoff}
+              >
                 <ProviderGlyph provider="google" />
                 <span>Join with Google</span>
               </a>
@@ -731,8 +753,13 @@ export function SignIn({
   relay?: boolean;
 }) {
   useDocumentTitle("Log in");
+  // Visiting or returning to /sign-in without finishing login must never clear
+  // a tab's "Continue in browser" choice or leave a stale post-login handoff armed.
   useEffect(() => {
-    markPostLoginHandoff();
+    clearPostLoginHandoff();
+    const onPageShow = () => clearPostLoginHandoff();
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
   }, []);
   const providers = useAuthProviders();
   const parsed =
