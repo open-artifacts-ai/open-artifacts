@@ -3646,10 +3646,17 @@ export class DocRoom extends DurableObject<Env> {
         row,
       );
       if (!loaded) throw new Error("version_not_found");
-      const node =
-        loaded.json !== null
-          ? docFromJSON(loaded.json as Parameters<typeof docFromJSON>[0])
-          : markdownToDoc(loaded.md).doc;
+      let node: ReturnType<typeof docFromJSON>;
+      if (loaded.json !== null) {
+        try {
+          node = docFromJSON(loaded.json as Parameters<typeof docFromJSON>[0]);
+        } catch (e) {
+          logError("doc_room_restore_bad_json", e);
+          node = markdownToDoc(loaded.md).doc;
+        }
+      } else {
+        node = markdownToDoc(loaded.md).doc;
+      }
       const doc = this.serverDoc();
       try {
         const before = Y.encodeStateVector(doc);

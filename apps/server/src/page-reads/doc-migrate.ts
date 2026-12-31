@@ -284,22 +284,23 @@ export async function loadVersionMarkdownForDoc(
     const o = f ? await env.FILES.get(f.key) : null;
     return o ? await o.text() : null;
   };
+  const paths = new Set(files.map((e) => e.path));
+  const hasNativeFullManifest =
+    paths.size === 4 &&
+    paths.has("index.html") &&
+    paths.has(DOC_ENTRY) &&
+    paths.has("doc.json") &&
+    paths.has("doc.yjs");
   // Only treat a version as a native Doc JSON snapshot when its declared entry
-  // IS `doc.md` and it carries `doc.json` from a real Doc save (or pure Doc
-  // snapshot manifest). Legacy Markdown versions with `entry !== "doc.md"` (or
-  // extra companion files) must NEVER prefer a companion `doc.json`/`doc.md`
-  // over their declared `row.entry` (#6162).
+  // IS `doc.md` and `doc.json` comes from a real DocRoom save (`docSave != null`),
+  // a complete 4-file Doc snapshot manifest (`index.html`, `doc.md`, `doc.json`,
+  // `doc.yjs`), or a `doc.json`-only snapshot without `doc.md`. A legacy
+  // `[doc.md, doc.json]` bundle with `docSave == null` must NEVER prefer its
+  // companion `doc.json` over the declared `doc.md` (#6162).
   const isNativeDocSnapshot =
     row.entry === DOC_ENTRY &&
-    files.some((e) => e.path === "doc.json") &&
-    (row.docSave != null ||
-      files.every(
-        (e) =>
-          e.path === DOC_ENTRY ||
-          e.path === "doc.json" ||
-          e.path === "doc.yjs" ||
-          e.path === "index.html",
-      ));
+    paths.has("doc.json") &&
+    (row.docSave != null || hasNativeFullManifest || !paths.has(DOC_ENTRY));
   if (isNativeDocSnapshot) {
     const raw = await read("doc.json");
     let json: unknown | null = null;

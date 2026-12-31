@@ -926,4 +926,69 @@ describe("Phase 3 — lossless auto-migration with lazy DocRoom.seedOnce", () =>
     expect(restoredMd).not.toContain("Wrong Companion Doc");
     expect(restoredMd).not.toContain("Wrong companion JSON");
   });
+
+  it("Codex R4 regression: restoring legacy entry `doc.md` + `docSave == null` + `[doc.md, doc.json]` restores `doc.md` for both valid ProseMirror and `{}` `doc.json`", async () => {
+    setFlags(false, true);
+
+    const cases: Array<{ label: string; docJson: string }> = [
+      {
+        label: "valid-pm",
+        docJson: JSON.stringify({
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Companion ProseMirror JSON" }],
+            },
+          ],
+        }),
+      },
+      {
+        label: "empty-obj",
+        docJson: "{}",
+      },
+    ];
+
+    for (const tc of cases) {
+      setFlags(false, true);
+      const v1Res = await post(R.artifacts, {
+        title: `DocMd CompanionJson ${tc.label} ${tag}`,
+        format: "markdown",
+        entry: "doc.md",
+        files: {
+          "doc.md": `# Declared DocMd ${tc.label}\n\nRestored from doc.md.\n`,
+          "doc.json": tc.docJson,
+        },
+      });
+      expect(v1Res.status).toBe(201);
+      const { id } = (await v1Res.json()) as { id: string };
+
+      const v2Res = await post(R.versions(id), {
+        format: "markdown",
+        entry: "doc.md",
+        files: {
+          "doc.md": `# V2 Clean ${tc.label}\n\nSingle-file doc.md.\n`,
+        },
+      });
+      expect(v2Res.status).toBe(201);
+
+      setFlags(true, true);
+      const batch = await migrateEligibleMarkdownBatch(env, {
+        limit: 50,
+        imagesOn: true,
+      });
+      expect(batch.migrated).toBeGreaterThanOrEqual(1);
+
+      if (!env.DOC_ROOM) throw new Error("DOC_ROOM binding missing");
+      const room = env.DOC_ROOM.get(env.DOC_ROOM.idFromName(id));
+      expect(await room.markdown()).toContain(`Single-file doc.md.`);
+
+      const restoreRes = await post(R.docRestore(id, 1), {});
+      expect(restoreRes.status, await restoreRes.clone().text()).toBe(201);
+      const restoredMd = await room.markdown();
+      expect(restoredMd).toContain(`Declared DocMd ${tc.label}`);
+      expect(restoredMd).toContain("Restored from doc.md.");
+      expect(restoredMd).not.toContain("Companion ProseMirror JSON");
+    }
+  });
 });
