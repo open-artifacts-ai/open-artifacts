@@ -932,23 +932,46 @@ function Viewer({
 
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;
-    let presenterSilence: ReturnType<typeof setTimeout> | undefined;
+    const livePresenters = new Map<
+      string | undefined,
+      ReturnType<typeof setTimeout>
+    >();
     presenterContentRevRef.current = 0;
     lastPresenterBroadcastVerRef.current = presenterChannelVersion;
     lastPresenterBroadcastRevRef.current = 0;
+    const dropPresenter = (peerId?: string) => {
+      const timer = livePresenters.get(peerId);
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      livePresenters.delete(peerId);
+      if (livePresenters.size === 0) {
+        setPresenterConnected(false);
+        setSlideBlank(null);
+      }
+    };
+    const markPresenterAlive = (peerId?: string) => {
+      const existing = livePresenters.get(peerId);
+      if (existing !== undefined) clearTimeout(existing);
+      livePresenters.set(
+        peerId,
+        setTimeout(() => {
+          livePresenters.delete(peerId);
+          if (livePresenters.size === 0) {
+            setPresenterConnected(false);
+            setSlideBlank(null);
+          }
+        }, 3_000),
+      );
+      setPresenterConnected(true);
+    };
     const channel = connectSlidesPresenterChannel(
       artifact.id,
       presenterChannelVersion,
       presenterToken,
       "audience",
-      (message) => {
+      (message, peerId) => {
         if (message.type === "ready") {
-          setPresenterConnected(true);
-          clearTimeout(presenterSilence);
-          presenterSilence = setTimeout(() => {
-            setPresenterConnected(false);
-            setSlideBlank(null);
-          }, 3_000);
+          markPresenterAlive(peerId);
           const liveVer = effectiveSessionVerRef.current;
           const liveRev = presenterContentRevRef.current;
           const presenterKnownVer = message.version ?? presenterChannelVersion;
@@ -976,16 +999,30 @@ function Viewer({
             channel.send({ type: "notes", notes: latestSlideNotesRef.current });
           }
         } else if (message.type === "command") {
+          markPresenterAlive(peerId);
           sendSlideCommand(message.command, message.target);
         } else if (message.type === "blank") {
+          markPresenterAlive(peerId);
           setSlideBlank(message.color);
+        } else if (message.type === "bye") {
+          dropPresenter(peerId);
         }
       },
     );
     presenterChannel.current = channel;
+    const sendBye = () => {
+      channel.send({ type: "bye" });
+    };
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) sendBye();
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      clearTimeout(presenterSilence);
+      window.removeEventListener("pagehide", onPageHide);
+      for (const timer of livePresenters.values()) clearTimeout(timer);
+      livePresenters.clear();
       setPresenterConnected(false);
+      sendBye();
       channel.close();
       presenterChannel.current = null;
     };
