@@ -30,7 +30,7 @@ import {
 } from "../auth/codes.js";
 import { authConfig, type IdentityProvider } from "../auth/config.js";
 import { safeNext } from "../auth/oidc.js";
-import { isGuestRole } from "../auth/policy.js";
+import { isGuestRole, isMemberRole, isOwnerRole } from "../auth/policy.js";
 import {
   isLinkOnlyProvider,
   providerGeneration,
@@ -429,9 +429,9 @@ async function ensureUser(
 ): Promise<string | null> {
   const now = Date.now();
   const name = email.slice(0, email.lastIndexOf("@")) || email;
-  if (role === "owner")
+  if (isOwnerRole(role))
     await insertBootstrapOwner(c.env, { email, name, now }).run();
-  else if (seatGuard && role === "member")
+  else if (seatGuard && isMemberRole(role))
     await insertJoiningMember(c.env, {
       email,
       name,
@@ -792,7 +792,7 @@ export function mountCodes(app: AppType): void {
     const joining =
       first?.kind === "member" &&
       first.userId === null &&
-      first.role === "member";
+      isMemberRole(first.role);
     const seatRefusal = async (limit: number | null) => {
       if (limit !== null) await seatLimitRefused(c.env, email, limit);
       logAuth({ provider: "code", outcome: "refused", stage: "seat_limit" });
@@ -812,7 +812,7 @@ export function mountCodes(app: AppType): void {
             email,
             first.kind === "guest"
               ? "guest"
-              : first.role === "owner"
+              : isOwnerRole(first.role)
                 ? "owner"
                 : "member",
             joining,
