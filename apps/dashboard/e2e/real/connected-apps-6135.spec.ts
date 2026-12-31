@@ -16,6 +16,12 @@ async function mcpToolsListStatus(token: string): Promise<number> {
   return res.status;
 }
 
+// OAuth consent uses a `__Host-; Secure` cookie, which WebKit drops over http localhost.
+test.skip(
+  ({ browserName }) => browserName === "webkit",
+  "WebKit drops the provider's Secure consent cookie over http; chromium covers the OAuth connected apps journey",
+);
+
 test("#6135: unified Private Memory on /mcp, single ON/OFF switch, reload persistence, error rollback, and visual capture", async ({
   page,
 }, testInfo) => {
