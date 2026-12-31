@@ -939,6 +939,13 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/versions/:v/files/*`],
     read((id) => `${A(id)}/versions/1/files/index.html`, 200),
   ),
+  // #6162: gated on docs.unify_markdown (off in authz fixture -> 404 for all).
+  rest(
+    "rest version archive",
+    "version.file",
+    [`GET ${ARTS}/versions/:v/archive`],
+    read((id) => `${A(id)}/versions/1/archive`, 200),
+  ),
   {
     ...rest(
       "rest presenter notes",

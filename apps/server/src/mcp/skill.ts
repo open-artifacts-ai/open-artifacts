@@ -3,6 +3,7 @@
 // regex pass, memoized by host, limits and enabled features: no D1, no session, no Zod or Markdown work per request.
 import {
   CONTEXT_BOOTSTRAP_FLAG,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   dataDocLimit,
   dataLimits,
   type Harness,
@@ -122,19 +123,25 @@ export function formatFeaturesOf(
     ...(flags[CONTEXT_BOOTSTRAP_FLAG] === true
       ? { contextBootstrap: true }
       : {}),
+    ...(docs &&
+    docsCreationOpenFor(env, flags) &&
+    flags[DOCS_UNIFY_MARKDOWN_FLAG] === true
+      ? { unifyMarkdown: true }
+      : {}),
     ...(flags[MCP_UNIFIED_MEMORY_FLAG] === true ? { unifiedMemory: true } : {}),
   };
 }
 
 /** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
 const flagMemoKey = (f: FormatFeatures): string =>
-  `${f.docCreation ? 1 : 0}${f.instanceConfig ? 1 : 0}${f.unifiedMemory ? 1 : 0}${f.contextBootstrap ? 1 : 0}`;
+  `${f.docCreation ? 1 : 0}${f.instanceConfig ? 1 : 0}${f.unifiedMemory ? 1 : 0}${f.contextBootstrap ? 1 : 0}${f.unifyMarkdown ? "u" : ""}`;
 
 const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
   Boolean(
     f.docCreation === false ||
       f.docCreation ||
       f.instanceConfig ||
+      f.unifyMarkdown ||
       f.unifiedMemory ||
       f.contextBootstrap,
   );
@@ -205,9 +212,27 @@ export const applyFeatureGates = (
         return (neg === "!" ? !on : on) ? inner : "";
       },
     );
-    if (next === out) return out;
+    if (next === out) break;
     out = next;
   }
+  // #6162: apply Markdown -> Doc unification copy ONLY when flag is ON so
+  // emitted templates and flag-OFF ETags stay byte-identical to main.
+  if (features.unifyMarkdown) {
+    out = out
+      .replace(
+        "- markdown: rendered with code highlighting and mermaid diagrams.\n",
+        "",
+      )
+      .replace(
+        '- **Markdown or documents**: `format: "markdown"`.',
+        '- **Documents or Markdown**: `format: "doc"` (`format: "markdown"` transparently aliases to `"doc"`).',
+      )
+      .replace(
+        '- **Mermaid**: `format: "markdown"` inside a fenced ```mermaid block.',
+        '- **Mermaid**: `format: "doc"` inside a fenced ```mermaid block.',
+      );
+  }
+  return out;
 };
 
 /**
@@ -361,6 +386,7 @@ const fillSkillTokens = (
       docFormat: docFormatLine(
         Boolean(features.docs),
         features.docCreation !== false,
+        Boolean(features.unifyMarkdown),
       ),
     };
     // Before the values go in: an install value containing the marker text
@@ -493,16 +519,17 @@ export const skillPartEtag = (
     part === "import"
       ? features.reactRuntime ||
         features.contextBootstrap ||
+        features.unifyMarkdown ||
         features.unifiedMemory ||
         (features.docs && features.docCreation === false)
         ? fnv(
-            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}${features.unifiedMemory ? "\0unified-memory" : ""}`,
+            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}${features.unifiedMemory ? "\0unified-memory" : ""}${features.unifyMarkdown ? "\0unify-markdown" : ""}`,
           )
         : baseHash
       : flagAware && hasRuntimeFormatFlag(features)
         ? fnv(
             part === "files"
-              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), features.docCreation !== false)}`
+              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), features.docCreation !== false, Boolean(features.unifyMarkdown))}${features.unifyMarkdown ? "\0unify-markdown" : ""}`
               : `${baseHash}\0tools\0${flagMemoKey(features)}`,
           )
         : baseHash;

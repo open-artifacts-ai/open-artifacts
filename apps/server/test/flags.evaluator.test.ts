@@ -83,6 +83,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.relink_agent": false,
       "artifacts.agent_actions": false,
       "docs.images": false,
+      "docs.unify_markdown": false,
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
       "mobile.apns_push": false,

@@ -86,7 +86,7 @@ export async function executeDocEdit(
           },
         };
       }
-      if (docEditError) {
+      if (docEditError?.reason === "invalid_op") {
         const count = docEditError.tableCount;
         return {
           ok: false,

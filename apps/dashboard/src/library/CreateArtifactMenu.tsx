@@ -6,6 +6,7 @@ import {
   type AccessChangePreview,
   CAPTURE_MEETINGS_FLAG,
   CAPTURE_URL_FLAG,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   PublishResultSchema,
   R,
   SLIDES_MANIFEST_PATH,
@@ -817,6 +818,7 @@ function useCreateArtifactItems(
   ]);
 
   const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const canUseExt = useCanUseChromeExtensionStatus();
   const isChromeDesktop = useMemo(() => canRunChromeExtension(), []);
   const extEligible = canCreateArtifacts && canUseExt && isChromeDesktop;
@@ -893,7 +895,9 @@ function useCreateArtifactItems(
         iconClass: "util",
         icon: <UploadSvg />,
         name: "Upload files",
-        hint: "HTML, PDF, Markdown, images",
+        hint: unifyMarkdown
+          ? "HTML, PDF, .md files, images"
+          : "HTML, PDF, Markdown, images",
         onSelect: () => {
           onSelectClose();
           props.onUploadFiles?.();
@@ -921,6 +925,7 @@ function useCreateArtifactItems(
     props.canCreateFolder,
     props.onNewFolder,
     props.onUploadFiles,
+    unifyMarkdown,
   ]);
 
   const tooltipTitle = useMemo(() => {

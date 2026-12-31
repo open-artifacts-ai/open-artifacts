@@ -16,6 +16,13 @@ export const FORMATS = [...STORED_FORMATS, "doc", "slides"] as const;
 export type Format = (typeof FORMATS)[number];
 /** A doc's one Markdown file (its entry) until the doc room lands (#1100). */
 export const DOC_ENTRY = "doc.md";
+/**
+ * Maximum Markdown source size (UTF-8 bytes) eligible for automatic Markdown ->
+ * Doc aliasing and migration under `docs.unify_markdown` (#6162): 1.5 MiB.
+ * Live Yjs Docs keep `DOC_MAX_BYTES = 2 MiB` (out-of-band images do not count
+ * toward it); Markdown files over 1.5 MiB stay in safe read-only backup mode.
+ */
+export const DOC_UNIFY_MAX_MD_BYTES = Math.floor(1.5 * 1024 * 1024);
 
 function basename(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);

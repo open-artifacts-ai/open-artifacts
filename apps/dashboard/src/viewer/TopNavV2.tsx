@@ -2,6 +2,7 @@ import {
   type ArtifactSummary,
   AUTH,
   type Capabilities,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   PdfExportResultSchema,
   R,
   viewerPath,
@@ -94,6 +95,10 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
+import {
+  type MarkdownReadOnlyReason,
+  ReadOnlyPill,
+} from "./ReadOnlyMarkdownBanner";
 import { EditableTitle } from "./TitleBar";
 import { VisibilityBadge } from "./ui";
 import type { Swapped } from "./useLiveVersions";
@@ -208,6 +213,7 @@ export function TopNavV2({
   artifact,
   version,
   explicitVersion,
+  markdownReadOnlyReason,
   authed,
   shareOpen,
   onShare,
@@ -268,6 +274,8 @@ export function TopNavV2({
   artifact: ArtifactSummary;
   version: number;
   explicitVersion: boolean;
+  /** #6162: version-aware read-only backup status from Shell when `docs.unify_markdown` is on. */
+  markdownReadOnlyReason?: MarkdownReadOnlyReason | null;
   authed: boolean;
   shareOpen?: boolean;
   onShare: (open: boolean) => void;
@@ -412,11 +420,22 @@ export function TopNavV2({
   );
 
   const knownViewer = useKnownViewer();
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
   const iconFormat =
-    rawFormat === "slides" && !knownViewer ? "html" : rawFormat;
+    rawFormat === "slides" && !knownViewer
+      ? "html"
+      : unifyMarkdown && rawFormat === "markdown"
+        ? "doc"
+        : rawFormat;
+  const showReadOnlyPill = Boolean(
+    unifyMarkdown &&
+      (markdownReadOnlyReason !== undefined
+        ? markdownReadOnlyReason !== null
+        : Boolean(artifact.markdownReadOnly)),
+  );
   const entry = info?.entry;
 
   const next = viewerPath(artifact.id, explicitVersion ? version : undefined);
@@ -1189,6 +1208,7 @@ export function TopNavV2({
         {phone && (
           <>
             <div className="mob-sub-left">
+              {showReadOnlyPill && <ReadOnlyPill />}
               {versionChip}
               {newVersionButton}
             </div>
@@ -1243,6 +1263,7 @@ export function TopNavV2({
             </TooltipProvider>
           )}
           {!phone && !editingTitle && docSync}
+          {!phone && !editingTitle && showReadOnlyPill && <ReadOnlyPill />}
           <VisibilityCue
             visibility={artifact.visibility}
             org={org}

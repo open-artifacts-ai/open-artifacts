@@ -5,6 +5,8 @@ import {
   type CommentThread,
   commentHref,
   DESIGN_HTML_ARTBOARDS_FLAG,
+  DOC_UNIFY_MAX_MD_BYTES,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   HOSTED_AI_FLAG,
   INBOX_READ_MAX_THREADS,
   isExpiredMessage,
@@ -176,6 +178,10 @@ import {
   usePermissionPrompt,
 } from "./permissionRequests";
 import { ViewerPresence } from "./presence/ViewerPresence";
+import {
+  type MarkdownReadOnlyReason,
+  ReadOnlyMarkdownBanner,
+} from "./ReadOnlyMarkdownBanner";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
 import { SlidesControls } from "./SlidesControls";
@@ -1142,6 +1148,48 @@ function Viewer({
       ? artifact.format
       : undefined);
   const docsRollout = useFlag("docs.enabled");
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
+  const markdownReadOnlyReason = useMemo<MarkdownReadOnlyReason | null>(() => {
+    if (!unifyMarkdown || artifact.folderSealed) return null;
+    if (explicitVersion && version !== artifact.currentVersion) {
+      if (fmt !== "markdown" || !versionInfo) return null;
+      const hasCompanion = versionInfo.files.some(
+        (f) =>
+          f.path !== versionInfo.entry &&
+          !/\.(?:png|jpe?g|gif|webp)$/i.test(f.path),
+      );
+      if (hasCompanion) return "companion_files";
+      const entryFile = versionInfo.files.find(
+        (f) => f.path === versionInfo.entry,
+      );
+      if ((entryFile?.size ?? 0) > DOC_UNIFY_MAX_MD_BYTES) return "oversized";
+      return null;
+    }
+    if (artifact.markdownReadOnly) return artifact.markdownReadOnly;
+    if (fmt !== "markdown") return null;
+    if (versionInfo) {
+      const hasCompanion = versionInfo.files.some(
+        (f) =>
+          f.path !== versionInfo.entry &&
+          !/\.(?:png|jpe?g|gif|webp)$/i.test(f.path),
+      );
+      if (hasCompanion) return "companion_files";
+      const entryFile = versionInfo.files.find(
+        (f) => f.path === versionInfo.entry,
+      );
+      if ((entryFile?.size ?? 0) > DOC_UNIFY_MAX_MD_BYTES) return "oversized";
+    }
+    return null;
+  }, [
+    artifact.currentVersion,
+    artifact.folderSealed,
+    artifact.markdownReadOnly,
+    explicitVersion,
+    fmt,
+    unifyMarkdown,
+    version,
+    versionInfo,
+  ]);
   const isDocEarly =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
@@ -1166,6 +1214,7 @@ function Viewer({
     !isDocEarly &&
     !slides &&
     !artifact.folderSealed &&
+    markdownReadOnlyReason === null &&
     canSourceFormat;
   const inlineEdit = useInlineEdit({
     artifactId: artifact.id,
@@ -3713,6 +3762,7 @@ function Viewer({
                     artifact={artifact}
                     version={effectiveVersion}
                     explicitVersion={explicitVersion}
+                    markdownReadOnlyReason={markdownReadOnlyReason}
                     authed={authed}
                     inlineEdit={
                       canInlineEdit
@@ -3888,6 +3938,7 @@ function Viewer({
                     artifact={artifact}
                     version={effectiveVersion}
                     explicitVersion={explicitVersion}
+                    markdownReadOnlyReason={markdownReadOnlyReason}
                     authed={authed}
                     inlineEdit={
                       canInlineEdit
@@ -3979,6 +4030,15 @@ function Viewer({
                 artifact.attachedTo.length > 0 && (
                   <BacklinkBar artifact={artifact} />
                 )}
+              {markdownReadOnlyReason && gone === null && (
+                <ReadOnlyMarkdownBanner
+                  reason={markdownReadOnlyReason}
+                  artifactId={artifact.id}
+                  version={version}
+                  entry={versionInfo?.entry ?? "README.md"}
+                  fileCount={versionInfo?.files.length ?? 1}
+                />
+              )}
               {canInlineEdit && (
                 <InlineEditBanner
                   active={anyEditActive}

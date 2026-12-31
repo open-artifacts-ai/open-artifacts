@@ -7,6 +7,7 @@ import {
   type ArtifactAgent,
   type ArtifactSummary,
   ArtifactSummarySchema,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   type MentionCandidate,
   PageSchema,
   R,
@@ -29,6 +30,7 @@ import { createPortal } from "react-dom";
 import { HostedAiMark } from "../../ai/HostedAiBits";
 import { isHostedAiAgent } from "../../api/ai";
 import { api } from "../../api/client";
+import { useOptionalFlag } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
 import {
   isRoleKey,
@@ -74,14 +76,14 @@ export function createDocMentionKeyExtension(
   });
 }
 
-function formatShortLabel(format: string): string {
+function formatShortLabel(format: string, unifyMarkdown = false): string {
   switch (format) {
     case "doc":
       return "Doc";
     case "html":
       return "HTML";
     case "markdown":
-      return "Markdown";
+      return unifyMarkdown ? "Doc" : "Markdown";
     case "code":
       return "Code";
     case "json":
@@ -254,6 +256,7 @@ export function DocMentionMenu({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  const unifyMarkdown = useOptionalFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   // Sync active `@query` trigger from ProseMirror editor state.
   useEffect(() => {
     if (!enabled) {
@@ -952,8 +955,8 @@ export function DocMentionMenu({
                   const art = opt.artifact;
                   const age = relativeTimeShort(art.updatedAt);
                   const sub = age
-                    ? `${formatShortLabel(art.format)} · ${age}`
-                    : formatShortLabel(art.format);
+                    ? `${formatShortLabel(art.format, unifyMarkdown)} · ${age}`
+                    : formatShortLabel(art.format, unifyMarkdown);
                   return (
                     <button
                       key={opt.id}

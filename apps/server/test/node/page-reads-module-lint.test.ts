@@ -257,6 +257,7 @@ const API = [
   "loadAlwaysOnForInstructions",
   "loadMemory",
   "loadPdfExportRow",
+  "loadVersionMarkdownForDoc",
   "makeFolder",
   "markArtifactInboxUpdatesRead",
   "markInboxItemsRead",
@@ -451,6 +452,21 @@ const API = [
   "deleteAssistantAvatarBlob",
   "getAssistantAvatarBlob",
   "putAssistantAvatarBlob",
+  // #6162 Unified Markdown -> Collaborative Docs
+  "applyPublishRevisionToDoc",
+  "buildStoreZip",
+  "buildVersionArchive",
+  "classifyMarkdownVersionManifest",
+  "isUnifyMarkdownEnabled",
+  "isUnifyMarkdownOn",
+  "markdownReadOnlyReason",
+  "markdownReadOnlyRefusal",
+  "migrateEligibleMarkdownBatch",
+  "migrateMarkdownArtifactToDoc",
+  "migratedDocSeedKey",
+  "planTransparentMarkdownAlias",
+  "readLiveDocCurrentVersion",
+  "withMarkdownUnification",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

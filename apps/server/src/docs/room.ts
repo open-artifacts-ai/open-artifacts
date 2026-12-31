@@ -28,6 +28,7 @@ import {
   docFragment,
   docFromJSON,
   docSchema,
+  docToMarkdown,
   docToYXmlFragment,
   extractSuggestions,
   isAllowedAuthorId,
@@ -67,7 +68,11 @@ import {
   importSnapshot,
   migrateExclusively,
 } from "../multitenant/do-snapshot.js";
-import { docImageExists } from "../page-reads/index.js";
+import {
+  docImageExists,
+  loadVersionMarkdownForDoc,
+  readLiveDocCurrentVersion,
+} from "../page-reads/index.js";
 import {
   ACTOR_HEADER,
   AUTHZ_AT_HEADER,
@@ -3629,25 +3634,29 @@ export class DocRoom extends DurableObject<Env> {
         });
       await this.ensureSeeded();
       const row = await this.env.DB.prepare(
-        "select manifest from versions where artifact_id = ? and version = ?",
+        "select entry, manifest, doc_save as docSave from versions where artifact_id = ? and version = ?",
       )
         .bind(this.artifactId(), from)
-        .first<{ manifest: string }>();
+        .first<{ entry: string; manifest: string; docSave: string | null }>();
       if (!row) throw new Error("version_not_found");
-      const files = JSON.parse(row.manifest) as { path: string; key: string }[];
-      const read = async (path: string) => {
-        const f = files.find((e) => e.path === path);
-        const obj = f ? await this.env.FILES.get(f.key) : null;
-        return obj ? await obj.text() : null;
-      };
-      // doc.json, else doc.md (a version made by publish has only doc.md; #2496).
-      const json = await read("doc.json");
-      const md = json === null ? await read("doc.md") : null;
-      if (json === null && md === null) throw new Error("version_not_found");
-      const node =
-        json !== null
-          ? docFromJSON(JSON.parse(json))
-          : markdownToDoc(md ?? "").doc;
+      const loaded = await loadVersionMarkdownForDoc(
+        this.env,
+        this.artifactId(),
+        from,
+        row,
+      );
+      if (!loaded) throw new Error("version_not_found");
+      let node: ReturnType<typeof docFromJSON>;
+      if (loaded.json !== null) {
+        try {
+          node = docFromJSON(loaded.json as Parameters<typeof docFromJSON>[0]);
+        } catch (e) {
+          logError("doc_room_restore_bad_json", e);
+          node = markdownToDoc(loaded.md).doc;
+        }
+      } else {
+        node = markdownToDoc(loaded.md).doc;
+      }
       const doc = this.serverDoc();
       try {
         const before = Y.encodeStateVector(doc);
@@ -4242,36 +4251,489 @@ export class DocRoom extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Backward-compatible `publish_artifact({ id, edits | content })` against a
+   * Collaborative Doc (#6162), serialized through the live Yjs room so
+   * concurrent unsaved human edits are preserved and stale edits fail cleanly.
+   */
+  async applyPublishRevision(o: {
+    mode: "edits" | "content";
+    edits?: ReadonlyArray<{ old: string; new: string }>;
+    markdown?: string;
+    expectedVersion?: number;
+    message?: string | null;
+    by: Contributor;
+    flagUser?: FlagUser;
+  }): Promise<
+    | { ok: true; version: number; bytes: number; savedBeforeVersion?: number }
+    | {
+        ok: false;
+        error:
+          | { code: "rate_limited"; message: string }
+          | { code: "feature_disabled"; message: string }
+          | {
+              code: "version_conflict";
+              message: string;
+              currentVersion: number;
+            }
+          | {
+              code: "edit_failed";
+              message: string;
+              index: number;
+              reason: "not_found" | "ambiguous";
+              count: number;
+            }
+          | {
+              code: "doc_too_large";
+              message: string;
+              limitBytes: number;
+              sizeBytes: number;
+            }
+          | { code: "doc_not_ready"; message: string }
+          | {
+              code: "doc_unreadable";
+              message: string;
+              diagnostic?: DocUnreadableDiagnostic;
+            };
+      }
+  > {
+    const by = parseContributor(o?.by);
+    const flagUser: FlagUser = o.flagUser ?? {
+      id: by.userId ?? by.key,
+      role: "member",
+      email: "",
+    };
+    const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
+      allowStale: false,
+    });
+    if (this.isFreePlan() && !flags["docs.enabled"]) {
+      return {
+        ok: false as const,
+        error: {
+          code: "feature_disabled" as const,
+          message: "Docs editing is disabled on this instance.",
+        },
+      };
+    }
+    if (this.overEditRate(by)) {
+      return {
+        ok: false as const,
+        error: {
+          code: "rate_limited" as const,
+          message: "Too many edits; try again in a minute.",
+        },
+      };
+    }
+    return this.serial(async () => {
+      await this.ensureSeeded();
+      if (!this.takeFreeWrite(false)) {
+        return {
+          ok: false as const,
+          error: {
+            code: "rate_limited" as const,
+            message: "Daily doc write budget reached.",
+          },
+        };
+      }
+      const currentVersion = await readLiveDocCurrentVersion(
+        this.env,
+        this.artifactId(),
+      );
+      if (
+        o.expectedVersion !== undefined &&
+        o.expectedVersion !== currentVersion
+      ) {
+        return {
+          ok: false as const,
+          error: {
+            code: "version_conflict" as const,
+            message: `Version ${currentVersion} is current. Read it with get_artifact and apply your change to it.`,
+            currentVersion,
+          },
+        };
+      }
+
+      const hasUnsavedHuman = [...this.vs.who.values()].some(
+        (w) => w.c.kind === "person",
+      );
+      let savedBeforeVersion: number | undefined;
+
+      if (o.mode === "content") {
+        // Never overwrite concurrent unsaved human edits when the caller passed
+        // an expectedVersion: checkpoint the human's work and return a readable
+        // version_conflict so the caller reads the merged text first.
+        if (hasUnsavedHuman) {
+          try {
+            const saved = await this.doSave({
+              name: null,
+              by: null,
+              frame: "saved",
+              auto: true,
+              docSave: { kind: "before_agent", by },
+            });
+            savedBeforeVersion = saved?.version;
+          } catch (e) {
+            if (isDocUnreadableError(e)) {
+              return {
+                ok: false as const,
+                error: {
+                  code: "doc_unreadable" as const,
+                  message: e.message,
+                  diagnostic: e.diagnostic,
+                },
+              };
+            }
+            throw e;
+          }
+          if (o.expectedVersion !== undefined) {
+            const nextVer = savedBeforeVersion ?? currentVersion;
+            return {
+              ok: false as const,
+              error: {
+                code: "version_conflict" as const,
+                message: `Version ${nextVer} is current (unsaved human edits were preserved). Read it with get_artifact and apply your change to it.`,
+                currentVersion: nextVer,
+              },
+            };
+          }
+        }
+
+        const nextNode = markdownToDoc(o.markdown ?? "").doc;
+        const doc = this.serverDoc();
+        let update: Uint8Array;
+        try {
+          if (hasPendingDocUpdates(doc)) {
+            return {
+              ok: false as const,
+              error: {
+                code: "doc_not_ready" as const,
+                message:
+                  "The doc is still syncing. Wait for its pending updates before editing.",
+              },
+            };
+          }
+          const before = Y.encodeStateVector(doc);
+          doc.transact(() => {
+            const frag = docFragment(doc);
+            frag.delete(0, frag.length);
+            docToYXmlFragment(nextNode, frag);
+          });
+          update = Y.encodeStateAsUpdate(doc, before);
+          if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
+            this.compact();
+            if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
+              const size = this.storedBytes() + update.byteLength;
+              return {
+                ok: false as const,
+                error: {
+                  code: "doc_too_large" as const,
+                  message: `The doc would be about ${size} bytes; the limit is ${DOC_MAX_BYTES}. Remove content, or start a new doc for the rest.`,
+                  limitBytes: DOC_MAX_BYTES,
+                  sizeBytes: size,
+                },
+              };
+            }
+          }
+          this.claimSuggestionAuthors(extractDocSuggestionAuthors(doc));
+          this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+          this.ds = extractDocDeleteRanges(doc);
+        } finally {
+          doc.destroy();
+        }
+        if (update.byteLength > 0) {
+          this.buffer.push(update);
+          this.bufferBytes += update.byteLength;
+          const out = encoding.createEncoder();
+          encoding.writeVarUint(out, MSG_SYNC);
+          encoding.writeVarUint(out, SYNC_UPDATE);
+          encoding.writeVarUint8Array(out, update);
+          this.broadcast(encoding.toUint8Array(out), null);
+          this.noteEdit(by);
+        }
+        this.flush();
+        const saved = await this.doSave({
+          name: o.message?.trim() || null,
+          by,
+          frame: "saved",
+          auto: false,
+        });
+        return {
+          ok: true as const,
+          version: saved?.version ?? currentVersion,
+          bytes: this.storedBytes(),
+          ...(savedBeforeVersion === undefined ? {} : { savedBeforeVersion }),
+        };
+      }
+
+      // mode === "edits": apply surgical { old, new }[] edits to the LIVE doc
+      // (preserving concurrent unsaved human edits in all untouched regions!).
+      const edits = o.edits ?? [];
+      const countOccurrences = (haystack: string, needle: string): number => {
+        if (!needle) return 0;
+        let n = 0;
+        for (
+          let i = haystack.indexOf(needle);
+          i >= 0;
+          i = haystack.indexOf(needle, i + 1)
+        ) {
+          n++;
+        }
+        return n;
+      };
+
+      // Preflight on a read-only probe so a stale/unmatched edit fails before
+      // any checkpoint save or live mutation occurs.
+      const probe = this.loadDoc();
+      let liveMd: string;
+      let nextMd: string;
+      let useSurgicalDocOps = false;
+      const candidateOps: Array<
+        | { op: "replace"; quote: string; with: string }
+        | { op: "delete"; quote: string }
+      > = [];
+      try {
+        if (hasPendingDocUpdates(probe)) {
+          return {
+            ok: false as const,
+            error: {
+              code: "doc_not_ready" as const,
+              message:
+                "The doc is still syncing. Wait for its pending updates before editing.",
+            },
+          };
+        }
+        let beforePm: ReturnType<typeof yXmlFragmentToDoc>;
+        try {
+          beforePm = yXmlFragmentToDoc(docFragment(probe));
+          liveMd = readDoc(probe);
+        } catch (e) {
+          if (isDocUnreadableError(e)) {
+            logError("doc_room_unreadable", e, {
+              artifactId: this.artifactId(),
+              ...unreadableDiagnosticExtra(e),
+            });
+            return {
+              ok: false as const,
+              error: {
+                code: "doc_unreadable" as const,
+                message: e.message,
+                diagnostic: e.diagnostic,
+              },
+            };
+          }
+          throw e;
+        }
+        nextMd = liveMd;
+        for (const [index, edit] of edits.entries()) {
+          const count = countOccurrences(nextMd, edit.old);
+          if (count !== 1) {
+            return {
+              ok: false as const,
+              error: {
+                code: "edit_failed" as const,
+                index,
+                reason:
+                  count === 0 ? ("not_found" as const) : ("ambiguous" as const),
+                count,
+                message: `edits[${index}] was not applied and nothing was published: its old text was ${
+                  count === 0 ? "not found" : `found ${count} times`
+                }. Read the current text with get_artifact and copy old exactly${
+                  count === 0 ? "" : ", with enough around it to match once"
+                }.`,
+              },
+            };
+          }
+          nextMd = nextMd.replace(edit.old, () => edit.new);
+        }
+        // Prefer surgical Yjs ops when every edit targets plain prose text
+        // cleanly without markdown block syntax or frontmatter changes.
+        const opsCandidate = edits.map((e) =>
+          e.new === ""
+            ? ({ op: "delete", quote: e.old } as const)
+            : ({ op: "replace", quote: e.old, with: e.new } as const),
+        );
+        const canTryOps =
+          edits.length > 0 &&
+          edits.every(
+            (e) =>
+              !e.old.includes("\n") &&
+              !e.new.includes("\n") &&
+              !/^---\s*$/.test(e.old.trim()),
+          );
+        if (canTryOps) {
+          const opsPlan = applyOpsToDoc(beforePm, opsCandidate);
+          if (opsPlan.ok) {
+            // Verify the planned ProseMirror op produces the exact expected
+            // serialized Markdown (guards against frontmatter vs formatted body
+            // collisions such as `---\ntitle: Alpha\n---\n\nAl**ph**a`).
+            const plannedMd = docToMarkdown(opsPlan.doc);
+            const expectedMd = docToMarkdown(markdownToDoc(nextMd).doc);
+            if (plannedMd === nextMd || plannedMd === expectedMd) {
+              useSurgicalDocOps = true;
+              candidateOps.push(...opsCandidate);
+            }
+          }
+        }
+      } finally {
+        probe.destroy();
+      }
+
+      if (hasUnsavedHuman) {
+        try {
+          const saved = await this.doSave({
+            name: null,
+            by: null,
+            frame: "saved",
+            auto: true,
+            docSave: { kind: "before_agent", by },
+          });
+          savedBeforeVersion = saved?.version;
+        } catch (e) {
+          if (isDocUnreadableError(e)) {
+            return {
+              ok: false as const,
+              error: {
+                code: "doc_unreadable" as const,
+                message: e.message,
+                diagnostic: e.diagnostic,
+              },
+            };
+          }
+          throw e;
+        }
+      }
+
+      const doc = this.loadDoc();
+      let update: Uint8Array;
+      try {
+        if (hasPendingDocUpdates(doc)) {
+          return {
+            ok: false as const,
+            error: {
+              code: "doc_not_ready" as const,
+              message:
+                "The doc is still syncing. Wait for its pending updates before editing.",
+            },
+          };
+        }
+        doc.clientID = this.serverClientId();
+        if (useSurgicalDocOps) {
+          const freshUpdates: Uint8Array[] = [];
+          const capture = (delta: Uint8Array) => freshUpdates.push(delta);
+          doc.on("update", capture);
+          let r: ReturnType<typeof applyDocOps>;
+          try {
+            r = applyDocOps(doc, candidateOps, {
+              maxBytes: DOC_MAX_BYTES,
+              origin: "edit_doc",
+              disposable: true,
+            });
+          } finally {
+            doc.off("update", capture);
+          }
+          if (!r.ok) {
+            return {
+              ok: false as const,
+              error: {
+                code: "edit_failed" as const,
+                index: 0,
+                reason: "not_found" as const,
+                count: 0,
+                message: r.error.message,
+              },
+            };
+          }
+          update =
+            freshUpdates.length === 0
+              ? new Uint8Array(0)
+              : Y.mergeUpdates(freshUpdates);
+        } else {
+          // Markdown-syntax edit: nextMd was computed from liveMd (which
+          // already contains any concurrent unsaved human edits!).
+          const nextNode = markdownToDoc(nextMd).doc;
+          const before = Y.encodeStateVector(doc);
+          doc.transact(() => {
+            const frag = docFragment(doc);
+            frag.delete(0, frag.length);
+            docToYXmlFragment(nextNode, frag);
+          });
+          update = Y.encodeStateAsUpdate(doc, before);
+        }
+        if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
+          this.compact();
+          if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
+            const size = this.storedBytes() + update.byteLength;
+            return {
+              ok: false as const,
+              error: {
+                code: "doc_too_large" as const,
+                message: `The doc would be about ${size} bytes; the limit is ${DOC_MAX_BYTES}. Remove content, or start a new doc for the rest.`,
+                limitBytes: DOC_MAX_BYTES,
+                sizeBytes: size,
+              },
+            };
+          }
+        }
+        this.claimSuggestionAuthors(extractDocSuggestionAuthors(doc));
+        this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+        this.ds = extractDocDeleteRanges(doc);
+      } finally {
+        doc.destroy();
+      }
+      if (update.byteLength > 0) {
+        this.buffer.push(update);
+        this.bufferBytes += update.byteLength;
+        const out = encoding.createEncoder();
+        encoding.writeVarUint(out, MSG_SYNC);
+        encoding.writeVarUint(out, SYNC_UPDATE);
+        encoding.writeVarUint8Array(out, update);
+        this.broadcast(encoding.toUint8Array(out), null);
+        this.noteEdit(by);
+      }
+      this.flush();
+      const saved = await this.doSave({
+        name: o.message?.trim() || null,
+        by,
+        frame: "saved",
+        auto: false,
+      });
+      return {
+        ok: true as const,
+        version: saved?.version ?? currentVersion,
+        bytes: this.storedBytes(),
+        ...(savedBeforeVersion === undefined ? {} : { savedBeforeVersion }),
+      };
+    });
+  }
+
   /** The current version's saved text: Markdown, and doc.json when it has one. */
   private async currentSaved(): Promise<{
     md: string;
     json: unknown | null;
   } | null> {
     const row = await this.env.DB.prepare(
-      `select v.manifest from versions v join artifacts a
+      `select v.version, v.entry, v.manifest, v.doc_save as docSave from versions v join artifacts a
          on a.id = v.artifact_id and a.current_version = v.version
        where a.id = ?`,
     )
       .bind(this.artifactId())
-      .first<{ manifest: string }>();
+      .first<{
+        version: number;
+        entry: string;
+        manifest: string;
+        docSave: string | null;
+      }>();
     if (!row) return null;
-    const files = JSON.parse(row.manifest) as { path: string; key: string }[];
-    const read = async (path: string) => {
-      const f = files.find((e) => e.path === path);
-      const o = f ? await this.env.FILES.get(f.key) : null;
-      return o ? await o.text() : null;
-    };
-    const raw = await read("doc.json");
-    let json: unknown | null = null;
-    if (raw !== null) {
-      try {
-        json = JSON.parse(raw);
-      } catch (e) {
+    return loadVersionMarkdownForDoc(
+      this.env,
+      this.artifactId(),
+      row.version,
+      row,
+      (e) => {
         // Seed from doc.md instead of failing every open.
         logError("doc_room_seed_bad_json", e);
-      }
-    }
-    return { md: (await read("doc.md")) ?? "", json };
+      },
+    );
   }
 
   private seeding: Promise<void> | null = null;

@@ -1344,8 +1344,18 @@ export const NO_SPACES_TEXT: Readonly<
 };
 
 /** `name`'s description; `spaces` false drops the spaces wording (NO_SPACES_TEXT). */
-export const descriptionFor = (name: ToolName, spaces = true): string => {
+export const descriptionFor = (
+  name: ToolName,
+  spaces = true,
+  unifyMarkdown = false,
+): string => {
   let d: string = defOf(name).description;
+  if (unifyMarkdown && name === "publish_artifact") {
+    d = d.replace(
+      "Otherwise the entry decides the format: html, markdown, code",
+      'Use `format: "doc"` for collaborative prose documents (`format: "markdown"` and `.md` uploads transparently alias to `doc`; files over 1.5 MB or bundles with non-image companion files stay in read-only backup mode). Existing Docs accept `edit_doc` or backward-compatible `publish_artifact` with `edits` or `content` through DocRoom. Otherwise the entry decides the format: html, doc, code',
+    );
+  }
   if (!spaces)
     for (const r of NO_SPACES_TEXT[name] ?? []) d = d.replace(r.from, r.to);
   return d;
@@ -1359,11 +1369,12 @@ export const toolConfig = <N extends ToolName>(
   name: N,
   spaces = true,
   docs: boolean = false,
+  unifyMarkdown = false,
 ) => {
   const d = defOf(name);
   return {
     title: d.annotations.title,
-    description: descriptionFor(name, spaces),
+    description: descriptionFor(name, spaces, unifyMarkdown),
     annotations: { ...d.annotations },
     // A deployment with docs on (DOCS_ENABLED) takes the schema that names doc.
     inputSchema: (docs === true && name === "publish_artifact"

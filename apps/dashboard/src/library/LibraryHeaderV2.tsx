@@ -2,7 +2,11 @@
 // bottom sheet (390px phone), active removable filter chips, and unified
 // searchable Agent picker (#3984).
 
-import type { AudienceFilter, Format } from "@oa/shared";
+import {
+  type AudienceFilter,
+  DOCS_UNIFY_MARKDOWN_FLAG,
+  type Format,
+} from "@oa/shared";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -301,6 +305,7 @@ export function getActiveLibraryChips(
     | "onAgent"
     | "onAsks"
   >,
+  unifyMarkdown = false,
 ): ActiveChip[] {
   const selectedAgentEntry = p.agent
     ? p.agentCatalog.find(
@@ -309,9 +314,13 @@ export function getActiveLibraryChips(
     : undefined;
   const activeChips: ActiveChip[] = [];
   if (p.format) {
+    const label =
+      unifyMarkdown && (p.format === "doc" || p.format === "markdown")
+        ? "Docs"
+        : FORMAT_LABEL[p.format];
     activeChips.push({
       key: "format",
-      label: `Format: ${FORMAT_LABEL[p.format]}`,
+      label: `Format: ${label}`,
       remove: () => p.onFormat(undefined),
     });
   }
@@ -638,13 +647,21 @@ export function StickyFilterChips({
 
 export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   const designOn = useFlag("design.enabled");
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const isPhone = useIsPhoneViewport();
   const [filterOpen, setFilterOpen] = useState(false);
   const [agentQuery, setAgentQuery] = useState("");
 
   const formats = useMemo(
-    () => FORMAT_OPTIONS.filter((f) => f.value !== "design" || designOn),
-    [designOn],
+    () =>
+      FORMAT_OPTIONS.filter(
+        (f) =>
+          (f.value !== "design" || designOn) &&
+          (!unifyMarkdown || f.value !== "markdown"),
+      ).map((f) =>
+        unifyMarkdown && f.value === "doc" ? { ...f, label: "Docs" } : f,
+      ),
+    [designOn, unifyMarkdown],
   );
   const visOptions = useMemo(
     () => VISIBILITY_OPTIONS.filter((v) => v.value !== "team" || p.multiMember),
@@ -655,7 +672,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
     [p.agentCatalog, agentQuery],
   );
 
-  const activeChips = getActiveLibraryChips(p);
+  const activeChips = getActiveLibraryChips(p, unifyMarkdown);
 
   const activeCount = activeChips.length;
   const sortLabel =
@@ -758,20 +775,23 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
           className="libv2-opt-chips m-0 border-0 p-0"
           aria-label="Format"
         >
-          {formats.map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              className="libv2-opt-chip"
-              data-filter-format={f.value}
-              aria-pressed={p.format === f.value}
-              onClick={() =>
-                p.onFormat(p.format === f.value ? undefined : f.value)
-              }
-            >
-              {f.label}
-            </button>
-          ))}
+          {formats.map((f) => {
+            const selected =
+              p.format === f.value ||
+              (unifyMarkdown && f.value === "doc" && p.format === "markdown");
+            return (
+              <button
+                key={f.value}
+                type="button"
+                className="libv2-opt-chip"
+                data-filter-format={f.value}
+                aria-pressed={selected}
+                onClick={() => p.onFormat(selected ? undefined : f.value)}
+              >
+                {f.label}
+              </button>
+            );
+          })}
         </fieldset>
       </div>
 

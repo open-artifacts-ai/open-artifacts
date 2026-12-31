@@ -27,6 +27,7 @@ import {
   broadcastAiStatus,
   enqueueHostedAiCommentReply,
   folderTarget,
+  isUnifyMarkdownEnabled,
   mintHostedAiJobCaller,
   type PageProof,
   type RequestCaller,
@@ -428,7 +429,15 @@ export async function runHostedAiDraft(args: {
     requireTeamPlan(planOfMember(user));
     await publishTarget(env, callerOf(user), spaceId, "create");
   }
-  const requestedFormat = input.format ?? "markdown";
+  const { unify: unifyMarkdown } = await isUnifyMarkdownEnabled(
+    env,
+    user,
+    exec,
+  );
+  const requestedFormat =
+    unifyMarkdown && (input.format === undefined || input.format === "markdown")
+      ? "doc"
+      : (input.format ?? "markdown");
   const requestedVisibility = input.visibility ?? "private";
   const titleHint = input.title ?? deriveDraftTitle(input.prompt);
 

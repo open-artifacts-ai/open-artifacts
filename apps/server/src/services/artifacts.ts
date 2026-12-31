@@ -4,6 +4,7 @@ import {
   allocateVersion,
   artifactColumns,
   distinctGranteeCountSql,
+  isUnifyMarkdownEnabled,
   listSortSpec,
   listWhereConditions,
   type PinnedScope,
@@ -11,6 +12,7 @@ import {
   slidesFilterConditions,
   type TrashDecision,
   trashBatch,
+  withMarkdownUnification,
 } from "../page-reads/index.js";
 
 export { allocateVersion } from "../page-reads/index.js";
@@ -759,6 +761,7 @@ export async function getSummary(
     r.sealed,
     decorated,
   );
+  await withMarkdownUnification(env, caller, [withFolder]);
   return withSlugMetadata(env, caller, withFolder, r.artifact.slug);
 }
 
@@ -1109,9 +1112,10 @@ export function artifactFilterConditions(
   caller: Caller,
   q: ArtifactFilters,
   designEnabled = true,
+  unifyMarkdown = false,
 ) {
   const conds: SQL[] = [];
-  conds.push(...slidesFilterConditions(q.format, designEnabled));
+  conds.push(...slidesFilterConditions(q.format, designEnabled, unifyMarkdown));
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
     conds.push(
@@ -1168,6 +1172,7 @@ export function listQuery(
   opts?: {
     excludeMemory?: boolean;
     designEnabled?: boolean;
+    unifyMarkdown?: boolean;
     ids?: readonly string[];
   },
 ) {
@@ -1177,7 +1182,12 @@ export function listQuery(
   const me = caller.kind === "user" ? caller.user.id : "";
   const conds: (SQL | undefined)[] = [
     ...listWhereConditions(caller, q, opts),
-    ...artifactFilterConditions(caller, q, opts?.designEnabled ?? true),
+    ...artifactFilterConditions(
+      caller,
+      q,
+      opts?.designEnabled ?? true,
+      opts?.unifyMarkdown ?? false,
+    ),
     // Full-text over title/description/body (same sanitizer as search).
     q.q?.trim() ? ftsFilter(q.q) : undefined,
   ];
@@ -1239,6 +1249,7 @@ export async function list(
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
   const designOn = await isDesignEnabled(env, caller);
+  const { unify: unifyOn } = await isUnifyMarkdownEnabled(env, caller);
   if (qIn.format === "design" && !designOn)
     throw new ApiError("not_found", "Design is not enabled on this instance.");
   let q = qIn;
@@ -1284,13 +1295,14 @@ export async function list(
     caller,
     q,
     [
-      ...artifactFilterConditions(caller, q, designOn),
+      ...artifactFilterConditions(caller, q, designOn, unifyOn),
       q.q?.trim() ? ftsFilter(q.q) : undefined,
     ],
     (batchQ, ids) =>
       listQuery(env, caller, batchQ, {
         excludeMemory: opts?.excludeMemory,
         designEnabled: designOn,
+        unifyMarkdown: unifyOn,
         ids,
       }),
     async (rawBatch, moreInSql, round, encodeCursor) => {

@@ -16,6 +16,7 @@ import {
   type Member,
   newId,
   normalizePresenterNotes,
+  type PublishInput,
   type PublishResult,
   projectDesignComponents,
   resolveDataWriters,
@@ -109,6 +110,13 @@ import {
   materializeDocImport,
   planDocImport,
 } from "./doc-import.js";
+import {
+  applyPublishRevisionToDoc,
+  isUnifyMarkdownEnabled,
+  markdownReadOnlyRefusal,
+  migrateMarkdownArtifactToDoc,
+  planTransparentMarkdownAlias,
+} from "./doc-migrate.js";
 import { callerNow, sameUserSql } from "./guard.js";
 import { artifactByImportKey } from "./import-keys.js";
 import { clearMemoryAlwaysOnStmts, versionWrittenGuard } from "./memory.js";
@@ -578,7 +586,12 @@ export async function publishNative(
   const db = env.DB;
   const now = opts.now ?? Date.now();
   const uploadCutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
-  const asDoc = input.format === "doc";
+  let asDoc = input.format === "doc";
+  const unifyState =
+    !design && !opts.sealedFolderId
+      ? await isUnifyMarkdownEnabled(env, user, ctx)
+      : { unify: false, imagesOn: false };
+  const unifyOn = unifyState.unify;
   if (!design && input.uploadId !== undefined) {
     if (
       input.content !== undefined ||
@@ -843,6 +856,58 @@ export async function publishNative(
       prevOwnerId = a.ownerId;
       prevTitle = a.title;
       prevSlug = a.slug;
+      // #6162: when docs.unify_markdown is on, route publish_artifact revisions
+      // on existing Docs through DocRoom, auto-migrate eligible legacy Markdown
+      // before revising, and explicitly refuse edits on read-only Markdown
+      // backups (>1.5 MB or non-image companion files). Sealed Memory stays
+      // completely excluded.
+      let existingIsDoc = a.doc === 1;
+      if (unifyOn && !sealedPage && !design) {
+        if (
+          !existingIsDoc &&
+          a.format === "markdown" &&
+          a.nativeDesign === 0 &&
+          a.slides === 0
+        ) {
+          const mig = await migrateMarkdownArtifactToDoc(env, id, {
+            imagesOn: unifyState.imagesOn,
+          });
+          if (mig.status === "read_only") {
+            throw markdownReadOnlyRefusal(mig.reason);
+          }
+          if (mig.status === "migrated" || mig.status === "already_doc") {
+            existingIsDoc = true;
+          }
+        }
+        if (existingIsDoc) {
+          const sharing =
+            input.visibility !== undefined ||
+            input.capabilities !== undefined ||
+            input.dataWriters !== undefined ||
+            input.allowAnonymousWrites !== undefined ||
+            input.comments !== undefined;
+          if (sharing && !can(level, "visibility", canCtx(who, a)))
+            throw new ApiError(
+              "bad_request",
+              "only the owner can change sharing",
+            );
+          await refusePublicLinksOff(env, a, input.visibility);
+          return await applyPublishRevisionToDoc(
+            env,
+            user,
+            agent,
+            id,
+            input as PublishInput,
+            {
+              now,
+              uploadCutoff,
+              imagesOn: unifyState.imagesOn,
+              prevTitle: a.title,
+              ctx,
+            },
+          );
+        }
+      }
       // #1100: a doc changes through edit_doc; other artifacts never become docs.
       if (a.doc === 1) throw useEditDoc();
       if (asDoc) throw notConvertible();
@@ -995,13 +1060,53 @@ export async function publishNative(
       format: decodeVersionFormat(cur),
     });
   }
+  // #6162: transparent alias of new `format: "markdown"` and `.md` uploads to
+  // Collaborative Docs when `docs.unify_markdown` is ON, with safe read-only
+  // backup fallback for oversized (>1.5 MB) or non-image multi-file bundles.
+  // Never touches sealed Private Memory notes.
+  let docImportPlan: DocImportPlan | null = null;
+  if (create && !asDoc && unifyOn && !design && !opts.sealedFolderId) {
+    const aliased = await planTransparentMarkdownAlias(
+      env,
+      user,
+      id,
+      input as PublishInput,
+      {
+        now,
+        uploadCutoff,
+        ctx,
+      },
+    );
+    if (aliased.alias) {
+      asDoc = true;
+      docImportPlan = aliased.plan;
+      const fallbackTitle = input.title ?? docImportPlan.frontmatterMeta.title;
+      const fallbackDescription =
+        input.description ?? docImportPlan.frontmatterMeta.description;
+      if (fallbackTitle !== undefined && input.title === undefined) {
+        title = fallbackTitle;
+        input = { ...input, title: fallbackTitle };
+      }
+      if (
+        fallbackDescription !== undefined &&
+        input.description === undefined
+      ) {
+        input = { ...input, description: fallbackDescription };
+      }
+      plan = {
+        files: [],
+        entry: DOC_ENTRY,
+        format: "markdown",
+        language: null,
+      };
+    }
+  }
   // Gate actual new creation, including owned reserved IDs, before materialization.
   if (create && asDoc && !(await docsCreationEnabled(env, user, ctx)))
     throw docsUnavailable();
   // A new doc (#6161): extract YAML frontmatter metadata (fallback title and
   // description when omitted) and plan R2 image ingestion (relative bundle
   // images + raster data: URIs) before any R2 writes occur.
-  let docImportPlan: DocImportPlan | null = null;
   if (!plan && asDoc) {
     docImportPlan = await planDocImport(
       env,

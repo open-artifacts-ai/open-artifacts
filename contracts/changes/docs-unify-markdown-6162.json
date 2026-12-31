@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Server (unify-markdown.6162.test.ts, assistant-unify-markdown.6162.test.ts, authz.surface-matrix.test.ts, flags.test.ts), dashboard (unify-markdown.6162.test.tsx, mobile-button-height-guardrail.test.ts), and Playwright E2E (unify-markdown.6162.spec.ts in real & hosted modes) cover docs.unify_markdown flag-off parity/404, markdown-to-doc aliasing, auto-migration + lazy DocRoom seed, read-only backup + ZIP archive download, and Assistant flows.",
+  "changes": [
+    "add routes GET /api/v1/artifacts/:id/versions/:v/archive",
+    "add runtimeFlags docs.unify_markdown"
+  ]
+}

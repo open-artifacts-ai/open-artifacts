@@ -64,6 +64,11 @@ import { getUser } from "../services/users.js";
 import { sha256Sink } from "../util/digest.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
 import { mintRequestCaller, type RequestCaller } from "./caller.js";
+import {
+  isUnifyMarkdownEnabled,
+  markdownReadOnlyReason,
+  markdownReadOnlyRefusal,
+} from "./doc-migrate.js";
 import { authorizePage, type PageProof, pageOf } from "./proof.js";
 import { clearPreviousSlidesBodyStmt } from "./slide-writes.js";
 
@@ -490,6 +495,27 @@ export async function authorizeInlineEdit(
     !(await isSlidesManualEditEnabled(env, who, ctx))
   ) {
     throw notFound();
+  }
+  // #6162: refuse inline/source editing on read-only legacy Markdown backups
+  // when `docs.unify_markdown` is enabled (never silently overwrite >1.5 MB or
+  // companion-file backups).
+  if (
+    !proof.sealed &&
+    proof.artifact.doc === 0 &&
+    proof.artifact.format === "markdown" &&
+    proof.artifact.nativeDesign === 0 &&
+    proof.artifact.slides === 0
+  ) {
+    const { unify, imagesOn } = await isUnifyMarkdownEnabled(env, user, ctx);
+    if (unify) {
+      const reason = await markdownReadOnlyReason(
+        env,
+        proof.artifact.id,
+        proof.artifact.currentVersion,
+        { imagesOn },
+      );
+      if (reason) throw markdownReadOnlyRefusal(reason);
+    }
   }
   if (!can(proof.level, "publish", accessCtx(who, proof))) {
     const memberLock = planOfMember(user)?.lock ?? null;

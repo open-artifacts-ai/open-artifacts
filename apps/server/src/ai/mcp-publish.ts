@@ -2,6 +2,8 @@ import {
   AI_GUARDED_AUTHORING_FLAG,
   AI_TOOL_SEARCH_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
+  DOCS_IMAGES_FLAG,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   HOSTED_AI_FLAG,
   type PublishInput,
   PublishResultSchema,
@@ -9,9 +11,13 @@ import {
 import { capOfCaller, suspendedMember } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
-import { createServer } from "../mcp/server.js";
+import { createServer, type DocEditDiagnostic } from "../mcp/server.js";
 import { toolConfig } from "../mcp/tool-defs.js";
-import { authorizePage, refuseMemoryWrite } from "../page-reads/index.js";
+import {
+  authorizePage,
+  markdownReadOnlyReason,
+  refuseMemoryWrite,
+} from "../page-reads/index.js";
 import { listVersions } from "../services/artifacts.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { planFiles } from "../services/manifest.js";
@@ -123,10 +129,13 @@ export async function executePublish(
       return failure(
         "For edits send only id, expectedVersion, edits and optional message.",
       );
+    const docsOn = docsAvailable(env, flags);
+    const unifyOn = flags[DOCS_UNIFY_MARKDOWN_FLAG] === true && docsOn;
     const config = toolConfig(
       "publish_artifact",
       spacesOn(env),
-      docsAvailable(env, flags),
+      docsOn,
+      unifyOn,
     );
     const args =
       raw.format === "slides" && slidesOn(flags)
@@ -144,6 +153,7 @@ export async function executePublish(
       !["html", "markdown", "code", "doc"].includes(input.format)
     )
       return denied;
+    let isDocTarget = false;
     if (input.id) {
       const original = await authorizePage(
         env,
@@ -162,29 +172,69 @@ export async function executePublish(
         input.spaceId !== undefined
       )
         return denied;
-      if (!input.edits && input.format !== "slides") {
-        if (input.format === "doc")
-          return failure("Use edit_doc for a Live Doc.");
-        const [head] = await listVersions(
+      const isLegacyMarkdown =
+        live.artifact.doc === 0 &&
+        live.artifact.format === "markdown" &&
+        live.artifact.nativeDesign === 0 &&
+        live.artifact.slides === 0;
+      isDocTarget = live.artifact.doc === 1 || isLegacyMarkdown;
+      if (unifyOn && isLegacyMarkdown) {
+        const roReason = await markdownReadOnlyReason(
           env,
-          caller,
           input.id,
-          live.artifact.currentVersion + 1,
+          live.artifact.currentVersion,
+          { imagesOn: flags[DOCS_IMAGES_FLAG] },
         );
-        if (!head || head.version !== input.expectedVersion) return changed;
-        const plan = planFiles(input);
-        const paths = new Set(plan.files.map((file) => file.path));
-        if (
-          head.format !== plan.format ||
-          head.entry !== plan.entry ||
-          head.files.some((f) => !paths.has(f.path))
-        )
+        if (roReason) {
           return failure(
-            "Preserve the format, entry and every current path. Use edits to change just the entry.",
+            roReason === "companion_files"
+              ? "This document is in read-only backup mode because it includes companion files and cannot be edited. Download the original archive instead."
+              : "This document is in read-only backup mode because it exceeds the 1.5 MB collaborative Doc limit and cannot be edited. Download the original .md file instead.",
+            "read_only",
           );
+        }
+      }
+      if (!input.edits && input.format !== "slides") {
+        if (unifyOn && (live.artifact.doc === 1 || isLegacyMarkdown)) {
+          if (
+            input.format !== undefined &&
+            input.format !== "doc" &&
+            input.format !== "markdown"
+          ) {
+            return failure(
+              "Preserve the format, entry and every current path. Use edits to change just the entry.",
+            );
+          }
+          if (input.files !== undefined) {
+            return failure(
+              "Pass content or edits to revise a Doc, not a multi-file bundle.",
+            );
+          }
+        } else {
+          if (input.format === "doc")
+            return failure("Use edit_doc for a Live Doc.");
+          const [head] = await listVersions(
+            env,
+            caller,
+            input.id,
+            live.artifact.currentVersion + 1,
+          );
+          if (!head || head.version !== input.expectedVersion) return changed;
+          const plan = planFiles(input);
+          const paths = new Set(plan.files.map((file) => file.path));
+          if (
+            head.format !== plan.format ||
+            head.entry !== plan.entry ||
+            head.files.some((f) => !paths.has(f.path))
+          )
+            return failure(
+              "Preserve the format, entry and every current path. Use edits to change just the entry.",
+            );
+        }
       }
     } else {
       input.visibility = "private";
+      isDocTarget = input.format === "doc" || input.format === "markdown";
       // Pin the personal space even when a folder fixes the destination.
       if (input.folderId !== undefined || input.folderPath !== undefined)
         input.spaceId = user.id;
@@ -197,6 +247,7 @@ export async function executePublish(
     // Private speaker notes are merged only in the trusted server path.
     const plan =
       input.format === "slides" ? (await prepareSlides(ctx, args)).plan : input;
+    let docEditError: DocEditDiagnostic | undefined;
     const server = createServer({
       env,
       agent,
@@ -204,9 +255,50 @@ export async function executePublish(
       user,
       sessionEpoch: fresh.sessionEpoch,
       flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+      onDocEditError: (detail) => {
+        docEditError = detail;
+      },
     });
-    const result = await callRegisteredTool(server, "publish_artifact", plan);
-    if (!result) return denied;
+    let errorCode: string | undefined;
+    const result = await callRegisteredTool(
+      server,
+      "publish_artifact",
+      plan,
+      (code) => {
+        errorCode = code;
+      },
+    );
+    if (!result) {
+      if (unifyOn && isDocTarget) {
+        if (docEditError?.reason === "doc_unreadable") {
+          return {
+            ok: false,
+            output: {
+              error: "doc_unreadable",
+              message:
+                "Part of the Doc could not be read. No edit was applied.",
+            },
+          };
+        }
+        if (docEditError?.reason === "markdown_read_only")
+          return failure(
+            "This document is in read-only backup mode and cannot be edited. Download the original file instead.",
+            "read_only",
+          );
+        if (errorCode === "version_conflict") return changed;
+        if (errorCode === "edit_failed")
+          return failure(
+            "That edit did not match the current document. Read the current version and try again.",
+            "edit_failed",
+          );
+        if (errorCode === "too_large")
+          return failure(
+            "The document exceeds the collaborative Doc size limit.",
+            "too_large",
+          );
+      }
+      return denied;
+    }
     const { id, version, url } = PublishResultSchema.parse(
       result.structuredContent,
     );

@@ -3,7 +3,7 @@ import {
   GRANDFATHERED_PRICING_FLAG,
   type Me,
 } from "@oa/shared";
-import { heicCopy, KINDS } from "../upload/openable";
+import { heicCopy, KINDS, KINDS_UNIFIED } from "../upload/openable";
 import { ApiClientError } from "./client";
 
 /** The UI's own copy for the hosted error codes (Design's final strings, 2026-10-21). */
@@ -175,6 +175,8 @@ export type ErrorContext = {
   onDirectoryPage?: boolean;
   /** Settings > Directory is hidden behind `settings.directory` (Refs #4838). */
   directoryHidden?: boolean;
+  /** #6162: Markdown retired into Docs behind `docs.unify_markdown`. */
+  unifyMarkdown?: boolean;
 };
 
 /**
@@ -234,6 +236,12 @@ export const errorCopy = (
         ? d.path.slice(d.path.lastIndexOf("/") + 1)
         : "This photo",
     );
+  if (ctx?.unifyMarkdown) {
+    if (e.code === "unsupported_format")
+      return `This type of file can't be opened yet. Upload ${KINDS_UNIFIED}.`;
+    if (e.code === "binary_entry")
+      return "This file isn't text, so it can't open as a web page, a Doc or code. Check that its file extension matches what it is.";
+  }
   return (e.code !== "cpu_limit" && COPY[e.code]) || e.message || fallback;
 };
 

@@ -6,6 +6,7 @@ import {
   ASSISTANT_HANDLE_RE,
   type ConnectorPrompt,
   type ConnectorTrace,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
@@ -33,6 +34,7 @@ import {
   type RequestCaller,
 } from "../page-reads/index.js";
 import { busOn, within } from "../services/bus.js";
+import { docsAvailable } from "../services/docs-available.js";
 import { getAssistantPrefs } from "../services/instance-config-apply.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import {
@@ -309,7 +311,10 @@ const OFF_PAGE_FIELDS = [
 
 // Describe the same write boundary we enforce below. Never mutate the shared
 // schemas, which also serve ordinary page turns in this worker.
-function privatePageTools(tools: AiToolDefinition[]): AiToolDefinition[] {
+function privatePageTools(
+  tools: AiToolDefinition[],
+  unifyMarkdown = false,
+): AiToolDefinition[] {
   return tools
     .filter(
       ({ function: fn }) => isLocalRead(fn.name) || PAGE_WRITES.has(fn.name),
@@ -332,7 +337,9 @@ function privatePageTools(tools: AiToolDefinition[]): AiToolDefinition[] {
         function: {
           ...fn,
           description: publish
-            ? "Revise this private page only. Read it first. Prefer edits with expectedVersion for HTML, Markdown or code to preserve other files. Each old string must match exactly once. Read again after conflicts." +
+            ? (unifyMarkdown
+                ? "Revise this private page only. Read it first. Prefer edit_doc for Docs, or edits with expectedVersion for HTML, code or Doc updates to preserve concurrent work. Each old string must match exactly once. Read-only backup documents cannot be edited. Read again after conflicts."
+                : "Revise this private page only. Read it first. Prefer edits with expectedVersion for HTML, Markdown or code to preserve other files. Each old string must match exactly once. Read again after conflicts.") +
               (properties.files ? slideRevisionDescription : "")
             : "Post a plain comment only on the current private page.",
           parameters: {
@@ -1480,7 +1487,13 @@ export async function runHostedAiTurn(
           // cached prompt prefix.
           ...(scratch ? [readScratchTool] : []),
         ];
-    const available = opts.privateThread ? privatePageTools(offered) : offered;
+    const available = opts.privateThread
+      ? privatePageTools(
+          offered,
+          flags?.[DOCS_UNIFY_MARKDOWN_FLAG] === true &&
+            docsAvailable(env, flags),
+        )
+      : offered;
     const tools = opts.toolless
       ? []
       : draft

@@ -21,6 +21,8 @@ export type UploadInput = {
   spaceId?: string;
   /** #1499: file the created artifact directly into this folder. */
   folderId?: string;
+  /** #6162: Markdown retired into Docs behind `docs.unify_markdown`. */
+  unifyMarkdown?: boolean;
 };
 export type Progress = { done: number; total: number };
 
@@ -168,7 +170,11 @@ export async function uploadFiles(
   const refusal =
     opened === undefined
       ? null
-      : await entryRefusal(opened, input.files[paths.indexOf(opened)] as File);
+      : await entryRefusal(
+          opened,
+          input.files[paths.indexOf(opened)] as File,
+          input.unifyMarkdown,
+        );
   if (refusal) throw new UploadValidationError(refusal);
 
   const total = paths.length;

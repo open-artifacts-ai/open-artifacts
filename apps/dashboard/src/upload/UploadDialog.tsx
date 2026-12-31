@@ -1,5 +1,6 @@
 import {
   ArtifactSummarySchema,
+  DOCS_UNIFY_MARKDOWN_FLAG,
   normalizePath,
   R,
   viewerPath,
@@ -55,6 +56,7 @@ export function UploadDialog({
   folderName?: string;
 }) {
   const hosted = useHosted();
+  const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const { features, personalSpaceId, spaces: sharedSpaces } = hosted;
   const spaces = features.includes("spaces");
   const targets = publishTargets(hosted);
@@ -205,6 +207,7 @@ export function UploadDialog({
         ? { spaceId: space }
         : {}),
       ...(targetFolderId ? { folderId: targetFolderId } : {}),
+      unifyMarkdown,
     };
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -282,7 +285,7 @@ export function UploadDialog({
       }
       setError(
         e instanceof ApiClientError
-          ? errorCopy(e, e.message)
+          ? errorCopy(e, e.message, { unifyMarkdown })
           : e instanceof UploadValidationError
             ? e.message
             : "Upload failed. Try again.",
