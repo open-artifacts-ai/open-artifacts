@@ -515,10 +515,10 @@ function enqueueAssistantModelUpdate(
   // Record if a Library availability GET is already in flight before this write
   // so its late settlement cannot overwrite the newer optimistic/confirmed model.
   if (
-    state.libFetchStartSeq === null &&
+    state.libFetchStart === null &&
     qc.isFetching({ queryKey: libKey, exact: true }) > 0
   ) {
-    state.libFetchStartSeq = state.latestSeq;
+    state.libFetchStart = { seq: state.latestSeq, duringWrite: false };
   }
   const seq = ++state.latestSeq;
 

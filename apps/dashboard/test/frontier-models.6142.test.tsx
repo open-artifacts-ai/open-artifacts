@@ -22,6 +22,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -30,7 +31,7 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { createRef, type ReactNode } from "react";
+import { createRef, type ReactNode, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostedAiModelPicker } from "../src/ai/HostedAiBits";
 import { BlankDocAssistantPrompt } from "../src/ai/HostedAiOnboarding";
@@ -829,6 +830,125 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         model: "gpt-6-luna",
         updatedAt: "2026-12-31T00:05:00.000Z",
       });
+    });
+
+    it("guards a Library availability GET started mid-PATCH and accepts a fresh GET started after confirmation", async () => {
+      const me = mockMe({ hosted: true, tier: "team", frontierFlag: true });
+      const libKey = [...libraryAssistantQk, "availability", me.user.id];
+
+      let resolveSonnetPatch!: () => void;
+      let resolveMidPatchLibGet!: () => void;
+      let libGetCount = 0;
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({
+            model: "gpt-6.1-terra",
+            updatedAt: "2026-12-30T23:00:00.000Z",
+          }),
+        ),
+        http.get(`*${R.aiLibrary}`, async () => {
+          libGetCount += 1;
+          if (libGetCount === 1) {
+            await new Promise<void>((resolve) => {
+              resolveMidPatchLibGet = resolve;
+            });
+            return HttpResponse.json({
+              available: true,
+              docs: true,
+              slides: true,
+              defaultModel: "gpt-6.1-terra",
+            });
+          }
+          return HttpResponse.json({
+            available: true,
+            docs: true,
+            slides: false,
+            defaultModel: "gpt-6-luna",
+          });
+        }),
+        http.patch(`*${R.assistantModel}`, async ({ request }) => {
+          const body = (await request.json()) as { model: string };
+          await new Promise<void>((resolve) => {
+            resolveSonnetPatch = resolve;
+          });
+          return HttpResponse.json({
+            model: body.model,
+            updatedAt: "2026-12-31T00:06:00.000Z",
+          });
+        }),
+      );
+
+      let enableLibObserver!: () => void;
+      function ControlledLibObserver() {
+        const [active, setActive] = useState(false);
+        enableLibObserver = () => setActive(true);
+        useLibraryAvailabilityQuery(active);
+        return null;
+      }
+
+      await renderWithApp(
+        <>
+          <ControlledLibObserver />
+          <HostedAssistantSettingsCard />
+        </>,
+        me,
+      );
+
+      const grid = await screen.findByRole("radiogroup", {
+        name: "Assistant model",
+      });
+      const terraRadio = within(grid).getByRole("radio", {
+        name: /GPT Terra/i,
+      }) as HTMLInputElement;
+      const sonnetRadio = within(grid).getByRole("radio", {
+        name: /Sonnet 5\.5/i,
+      }) as HTMLInputElement;
+      await waitFor(() => expect(terraRadio.checked).toBe(true));
+
+      // 1. Start Sonnet PATCH (held in flight).
+      fireEvent.click(sonnetRadio);
+      await waitFor(() => expect(resolveSonnetPatch).toBeTypeOf("function"));
+
+      // 2. Start Library availability GET *during* the in-flight Sonnet PATCH.
+      act(() => enableLibObserver());
+      await waitFor(() => expect(resolveMidPatchLibGet).toBeTypeOf("function"));
+
+      // 3. Confirm Sonnet PATCH while the mid-PATCH Library GET is still in flight.
+      resolveSonnetPatch();
+      await waitFor(() =>
+        expect(
+          lastClient.getQueryData(aiQk.assistantModel(me.user.id)),
+        ).toEqual({
+          model: "claude-sonnet-5-5",
+          updatedAt: "2026-12-31T00:06:00.000Z",
+        }),
+      );
+
+      // 4. Settle the mid-PATCH Library GET with stale Terra -> MUST stay Sonnet while keeping unrelated fields.
+      resolveMidPatchLibGet();
+      await waitFor(() =>
+        expect(lastClient.getQueryData(libKey)).toEqual({
+          available: true,
+          docs: true,
+          slides: true,
+          defaultModel: "claude-sonnet-5-5",
+        }),
+      );
+
+      // 5. Follow with a fresh Library GET started *after* confirmation returning Luna -> MUST update cleanly to Luna.
+      await lastClient.refetchQueries({ queryKey: libKey, exact: true });
+      await waitFor(() =>
+        expect(lastClient.getQueryData(libKey)).toEqual({
+          available: true,
+          docs: true,
+          slides: false,
+          defaultModel: "gpt-6-luna",
+        }),
+      );
     });
 
     it("keeps self-hosted info card unchanged and makes zero /assistant/model calls when hosted=false", async () => {

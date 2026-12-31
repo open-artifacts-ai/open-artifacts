@@ -14,6 +14,11 @@ export type QueuedAssistantModelSave = {
   }>;
 };
 
+export type AvailabilityFetchSnapshot = {
+  seq: number;
+  duringWrite: boolean;
+};
+
 export type AssistantModelSyncState = {
   latestSeq: number;
   inFlight: boolean;
@@ -21,8 +26,8 @@ export type AssistantModelSyncState = {
   pending: QueuedAssistantModelSave | null;
   confirmed: AssistantModelPref | null;
   errorListeners: Set<(err: unknown) => void>;
-  /** `latestSeq` captured when the current Library availability GET started, if any. */
-  libFetchStartSeq: number | null;
+  /** Snapshot captured when the current Library availability GET started, if any. */
+  libFetchStart: AvailabilityFetchSnapshot | null;
   /** True while our coordinator is updating QueryClient caches directly. */
   applyingCache: boolean;
 };
@@ -63,20 +68,24 @@ function ensureQueryCacheGuard(qc: QueryClient) {
     if (!st || st.applyingCache) return;
 
     if (event.action.type === "fetch") {
-      st.libFetchStartSeq = st.latestSeq;
+      st.libFetchStart = {
+        seq: st.latestSeq,
+        duringWrite: st.inFlight || st.pending !== null,
+      };
       return;
     }
     if (event.action.type === "error") {
-      st.libFetchStartSeq = null;
+      st.libFetchStart = null;
       return;
     }
     if (event.action.type === "success") {
       const data = event.query.state.data as LibraryAvailability | undefined;
+      const start = st.libFetchStart;
       const overlapped =
         st.inFlight ||
         st.pending !== null ||
-        (st.libFetchStartSeq !== null && st.libFetchStartSeq !== st.latestSeq);
-      st.libFetchStartSeq = null;
+        (start !== null && (start.duringWrite || start.seq !== st.latestSeq));
+      st.libFetchStart = null;
       if (!overlapped || !data) return;
       const authoritative = authoritativeModelOf(st);
       if (authoritative && data.defaultModel !== authoritative) {
@@ -114,7 +123,7 @@ export function getAssistantModelSyncState(
       pending: null,
       confirmed: null,
       errorListeners: new Set(),
-      libFetchStartSeq: null,
+      libFetchStart: null,
       applyingCache: false,
     };
     byUser.set(key, state);
@@ -122,20 +131,35 @@ export function getAssistantModelSyncState(
   return state;
 }
 
+export function captureAvailabilityFetchSnapshot(
+  qc: QueryClient,
+  userId: string | undefined,
+): AvailabilityFetchSnapshot {
+  const st = getAssistantModelSyncState(qc, userId);
+  return {
+    seq: st.latestSeq,
+    duringWrite: st.inFlight || st.pending !== null,
+  };
+}
+
 /**
  * Reconciles a settled `GET /api/v1/ai/library` payload if a default-model write
- * overlapped the read, preserving all unrelated availability fields while
- * preventing a stale `defaultModel` from splitting the caches (#6142).
+ * was active when the read started or overlapped the read before settlement,
+ * preserving all unrelated availability fields while preventing a stale
+ * `defaultModel` from splitting the caches (#6142).
  */
 export function reconcileAvailabilityRead(
   qc: QueryClient,
   userId: string | undefined,
-  startSeq: number,
+  start: AvailabilityFetchSnapshot,
   avail: LibraryAvailability,
 ): LibraryAvailability {
   const st = getAssistantModelSyncState(qc, userId);
   const overlapped =
-    st.inFlight || st.pending !== null || st.latestSeq !== startSeq;
+    st.inFlight ||
+    st.pending !== null ||
+    start.duringWrite ||
+    st.latestSeq !== start.seq;
   if (!overlapped) return avail;
   const authoritative = authoritativeModelOf(st);
   if (!authoritative || avail.defaultModel === authoritative) return avail;

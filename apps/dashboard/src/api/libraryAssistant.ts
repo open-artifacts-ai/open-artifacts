@@ -11,7 +11,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isEmbed } from "../embed";
 import {
-  getAssistantModelSyncState,
+  captureAvailabilityFetchSnapshot,
   reconcileAvailabilityRead,
 } from "./assistantModelSync";
 import { api } from "./client";
@@ -38,13 +38,13 @@ export function useLibraryAvailabilityQuery(active = true) {
     retry: false,
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
-      const startSeq = getAssistantModelSyncState(qc, userId).latestSeq;
+      const start = captureAvailabilityFetchSnapshot(qc, userId);
       const avail = await api.get(
         R.aiLibrary,
         LibraryAvailabilitySchema,
         signal,
       );
-      return reconcileAvailabilityRead(qc, userId, startSeq, avail);
+      return reconcileAvailabilityRead(qc, userId, start, avail);
     },
   });
   return { eligible, query };
