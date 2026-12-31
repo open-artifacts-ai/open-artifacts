@@ -461,18 +461,40 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
         const agent = t.agentNow();
-        const r = await publish(
-          env,
-          user,
-          input,
-          agent,
-          t.exec,
-          agent?.hosted && input.id ? "version" : "any",
-          {
-            viewerAgent: t.viewerAgent,
-            assistantCaller: agent?.hosted ? t.caller : undefined,
-          },
-        );
+        let r: Awaited<ReturnType<typeof publish>>;
+        try {
+          r = await publish(
+            env,
+            user,
+            input,
+            agent,
+            t.exec,
+            agent?.hosted && input.id ? "version" : "any",
+            {
+              viewerAgent: t.viewerAgent,
+              assistantCaller: agent?.hosted ? t.caller : undefined,
+            },
+          );
+        } catch (e) {
+          if (
+            t.onDocEditError &&
+            e instanceof ApiError &&
+            e.details &&
+            typeof e.details === "object" &&
+            !Array.isArray(e.details)
+          ) {
+            const d = e.details as Record<string, unknown>;
+            if (e.code === "conflict" && d.reason === "doc_unreadable") {
+              t.onDocEditError({ reason: "doc_unreadable" });
+            } else if (
+              e.code === "forbidden" &&
+              d.reason === "markdown_read_only"
+            ) {
+              t.onDocEditError({ reason: "markdown_read_only" });
+            }
+          }
+          throw e;
+        }
         if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);

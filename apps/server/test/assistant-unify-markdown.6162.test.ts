@@ -11,7 +11,9 @@
 // 3. Read-only fallback (>1.5 MB and non-image multi-file bundle) — identical
 //    original bytes on download, explicit read_only refusal when Assistant
 //    attempts to revise, and a cropped preview never replaces the larger source.
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { docFragment } from "@oa/doc-schema";
 import {
   AI_GUARDED_AUTHORING_FLAG,
   AI_TOOL_SEARCH_FLAG,
@@ -24,7 +26,11 @@ import {
   newId,
   R,
 } from "@oa/shared";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
 import { runHostedAiDraft } from "../src/ai/dispatch.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
@@ -36,9 +42,11 @@ import {
 } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import { DOC_ROLE_HEADER, type DocRoom } from "../src/docs/room.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../src/runtime/do.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
 import { makeFolder } from "../src/services/folders.js";
 import { saveMemory } from "../src/services/memory.js";
@@ -575,6 +583,137 @@ describe.each([false, true])(
       expect((failedEdit.output as { error: string }).error).toBe(
         "unavailable",
       );
+    });
+
+    it("Audit R3 regression (#6187 parity): unreadable Doc returns fixed doc_unreadable refusal when flag ON, and flag-OFF stays unchanged", async () => {
+      const testEnv = makeEnv(hosted, FLAGS_ON);
+      const created = await api(
+        app,
+        R.artifacts,
+        cookie,
+        {
+          method: "POST",
+          body: {
+            title: `Unreadable Doc ${hosted ? "H" : "S"} ${tag}`,
+            format: "doc",
+            content: "# Notes\n\nKeep existing settings clear.\n",
+          },
+        },
+        testEnv,
+      );
+      expect(created.status).toBe(201);
+      const { id } = (await created.json()) as { id: string };
+
+      if (!env.DOC_ROOM) throw new Error("DOC_ROOM binding missing");
+      const stub = env.DOC_ROOM.get(env.DOC_ROOM.idFromName(id));
+      await runInDurableObject(stub, (room: DocRoom) => {
+        (room as unknown as { budgetCap: number }).budgetCap = 1_000_000;
+      });
+
+      // Inject the exact #6187 unreadable Yjs state (unknown ProseMirror attr).
+      const wsRes = await stub.fetch("https://room/ws", {
+        headers: {
+          Upgrade: "websocket",
+          [DOC_ROLE_HEADER]: "edit",
+          [ACTOR_HEADER]: `u:${actor.id}`,
+          [AUTHZ_AT_HEADER]: String(Date.now()),
+        },
+      });
+      const ws = wsRes.webSocket;
+      if (!ws) throw new Error(`no ws (status=${wsRes.status})`);
+      ws.accept();
+      const ydoc = new Y.Doc();
+      let pongs = 0;
+      let step1 = 0;
+      const checks = new Set<() => void>();
+      ws.addEventListener("message", (e) => {
+        if (typeof e.data !== "string") {
+          const dec = decoding.createDecoder(
+            new Uint8Array(e.data as ArrayBuffer),
+          );
+          if (decoding.readVarUint(dec) === 0) {
+            const sub = decoding.peekVarUint(dec);
+            if (sub === 0) step1++;
+            const enc = encoding.createEncoder();
+            encoding.writeVarUint(enc, 0);
+            syncProtocol.readSyncMessage(dec, enc, ydoc, "remote");
+            if (encoding.length(enc) > 1) ws.send(encoding.toUint8Array(enc));
+            if (sub === 1) pongs++;
+          }
+        }
+        for (const c of [...checks]) c();
+      });
+      const until = (pred: () => boolean) =>
+        new Promise<void>((resolve) => {
+          const check = () => {
+            if (pred()) {
+              checks.delete(check);
+              resolve();
+            }
+          };
+          checks.add(check);
+          check();
+        });
+      const ping = async () => {
+        const want = pongs + 1;
+        const enc = encoding.createEncoder();
+        encoding.writeVarUint(enc, 0);
+        syncProtocol.writeSyncStep1(enc, ydoc);
+        ws.send(encoding.toUint8Array(enc));
+        await until(() => pongs >= want);
+      };
+      await until(() => step1 >= 1);
+      await ping();
+      const beforeSv = Y.encodeStateVector(ydoc);
+      const first = docFragment(ydoc).get(0) as Y.XmlElement;
+      first.setAttribute("private_attr", "private_value");
+      const delta = Y.encodeStateAsUpdate(ydoc, beforeSv);
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, 0);
+      syncProtocol.writeUpdate(enc, delta);
+      ws.send(encoding.toUint8Array(enc));
+      await ping();
+      await stub.flush();
+      ws.close(1000, "done");
+      ydoc.destroy();
+
+      // Flag ON: narrow typed unreadable-Doc refusal identical to #6187 edit_doc,
+      // with zero raw error text or diagnostic details leaked to the model.
+      const ctxOn = makeCtx(actor, testEnv);
+      const resOn = await executePublish(ctxOn, {
+        id,
+        expectedVersion: 1,
+        edits: [{ old: "Keep existing settings clear.", new: "Updated." }],
+      });
+      expect(resOn).toEqual({
+        ok: false,
+        output: {
+          error: "doc_unreadable",
+          message: "Part of the Doc could not be read. No edit was applied.",
+        },
+      });
+      expect(JSON.stringify(resOn)).not.toContain("private_attr");
+      expect(JSON.stringify(resOn)).not.toContain("private_value");
+      expect(ctxOn.effects.published).toEqual([]);
+
+      // Flag OFF: stays unchanged (standard denied error, never doc_unreadable/read_only).
+      const flagsOff = [
+        `${HOSTED_AI_FLAG}=true`,
+        `${AI_TOOL_SEARCH_FLAG}=true`,
+        `${AI_GUARDED_AUTHORING_FLAG}=true`,
+        "docs.enabled=true",
+        `${DOCS_IMAGES_FLAG}=true`,
+        `${DOCS_UNIFY_MARKDOWN_FLAG}=false`,
+      ].join(",");
+      const ctxOff = makeCtx(actor, makeEnv(hosted, flagsOff));
+      const resOff = await executePublish(ctxOff, {
+        id,
+        expectedVersion: 1,
+        edits: [{ old: "Keep existing settings clear.", new: "Updated." }],
+      });
+      expect(resOff.ok).toBe(false);
+      expect((resOff.output as { error: string }).error).toBe("unavailable");
+      expect(ctxOff.effects.published).toEqual([]);
     });
   },
 );

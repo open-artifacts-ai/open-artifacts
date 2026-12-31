@@ -28,7 +28,6 @@ import {
   isHeic,
   LIMITS,
   type Member,
-  newId,
   type PublishInput,
   type PublishResult,
   type RuntimeFlags,
@@ -240,29 +239,32 @@ export async function markdownReadOnlyReason(
 }
 
 /**
- * Deterministic R2 key under `files/<artifactId>/` storing the Doc-normalized
- * Markdown seed (with `oa-doc-image://` rewrites) for a pre-migration Markdown
- * version. Lives outside `versions.manifest` so every original version's
- * manifest and archive stay 100% untouched, and under `files/<artifactId>/` so
- * artifact purge removes it automatically (#6162).
+ * Deterministic internal R2 key under `files/<artifactId>/__oa_internal/`
+ * storing the Doc-normalized Markdown seed (with `oa-doc-image://` rewrites)
+ * for a pre-migration Markdown version.
+ * - Cannot collide with user uploads (`files/<artifactId>/<newId()>` has no
+ *   sub-path after `<artifactId>/`).
+ * - Lives outside `versions.manifest` so every original version's manifest and
+ *   archive stay 100% untouched and `GET /versions/:v/files/*` can never serve it.
+ * - Starts with `files/<artifactId>/` so artifact purge removes it automatically (#6162).
  */
 export function migratedDocSeedKey(
   artifactId: string,
   version: number,
 ): string {
-  return `files/${artifactId}/_doc-seed-v${version}.md`;
+  return `files/${artifactId}/__oa_internal/doc-seed-v${version}.md`;
 }
 
 /**
  * Loads the Markdown (and optional `doc.json`) for any version of a Doc
- * artifact, including pre-migration Markdown versions whose entry is not
- * `doc.md` and whose bundle may contain relative images (`./assets/chart.png`)
- * or inline `data:image/*` URIs (#6162).
+ * artifact, including pre-migration Markdown versions regardless of whether
+ * their entry filename is `README.md` or `doc.md`, and whose bundle may contain
+ * relative images (`./assets/chart.png`) or inline `data:image/*` URIs (#6162).
  *
- * Never mutates `versions.manifest`. Uses the cached `_doc-seed-v<N>.md` when
- * present; otherwise ingests bundle/inline images on demand into
- * `doc-images/<artifactId>/<imageId>` and caches the rewritten Markdown so
- * repeated opens/restores never duplicate image blobs.
+ * Never mutates `versions.manifest`. For versions without `doc.json`, always
+ * checks the cached internal seed first; otherwise ingests bundle/inline images
+ * on demand into `doc-images/<artifactId>/<imageId>` and caches the rewritten
+ * Markdown so repeated opens/restores never duplicate image blobs.
  */
 export async function loadVersionMarkdownForDoc(
   env: Env,
@@ -292,24 +294,26 @@ export async function loadVersionMarkdownForDoc(
     }
   }
   const hasDocMd = files.some((e) => e.path === DOC_ENTRY);
-  if (json !== null || hasDocMd) {
+  if (json !== null) {
     const md = hasDocMd ? ((await read(DOC_ENTRY)) ?? "") : "";
     return { md, json };
   }
 
-  // Pre-migration Markdown version: check cached normalized seed first.
+  // Always check cached normalized seed first (covers legacy Markdown whose
+  // entry happens to be named `doc.md` as well as `README.md`, etc.).
   const seedKey = migratedDocSeedKey(artifactId, version);
   const cachedSeed = await env.FILES.get(seedKey);
   if (cachedSeed) {
     return { md: await cachedSeed.text(), json: null };
   }
 
-  const originalMd = await read(row.entry);
+  const mdPath = hasDocMd ? DOC_ENTRY : row.entry;
+  const originalMd = await read(mdPath);
   if (originalMd === null) return null;
 
   const bundleImages = files.filter(
     (f) =>
-      f.path !== row.entry &&
+      f.path !== mdPath &&
       !SVG_EXT_RE.test(f.path) &&
       RASTER_IMAGE_EXT_RE.test(f.path),
   );
@@ -336,7 +340,7 @@ export async function loadVersionMarkdownForDoc(
       originalMd,
       {
         bundleFiles: loaders,
-        entryPath: row.entry,
+        entryPath: mdPath,
         maxImages: MAX_IMPORT_DOC_IMAGES,
       },
     );

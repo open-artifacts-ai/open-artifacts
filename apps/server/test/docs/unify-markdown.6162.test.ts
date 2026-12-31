@@ -762,4 +762,112 @@ describe("Phase 3 — lossless auto-migration with lazy DocRoom.seedOnce", () =>
     expect(compSummary.format).toBe("markdown");
     expect(compSummary.markdownReadOnly).toBe("companion_files");
   });
+
+  it("Codex R2 regression: legacy Markdown with entry named `doc.md` + images ingests images on both first open and historical v1 restore, without exposing internal seed key", async () => {
+    setFlags(false, true);
+
+    // 1. Single-version legacy Markdown whose entry is literally `doc.md` + `./assets/chart.png`.
+    const singleDocMd = "# Single DocMd\n\n![Chart](./assets/chart.png)\n";
+    const singleCreate = await uploadAndPublish(
+      [
+        {
+          path: "doc.md",
+          bytes: new TextEncoder().encode(singleDocMd),
+          contentType: "text/markdown",
+        },
+        {
+          path: "assets/chart.png",
+          bytes: PNG_BYTES,
+          contentType: "image/png",
+        },
+      ],
+      { title: `DocMd Solo ${tag}`, format: "markdown", entry: "doc.md" },
+    );
+    expect(singleCreate.status).toBe(201);
+    const { id: singleId } = (await singleCreate.json()) as { id: string };
+    const singleBefore = await env.DB.prepare(
+      "select entry, manifest from versions where artifact_id = ? and version = 1",
+    )
+      .bind(singleId)
+      .first<{ entry: string; manifest: string }>();
+
+    // 2. Multi-version legacy Markdown where v1 ALSO has entry `doc.md` + `./assets/v1-chart.png`.
+    const v1DocMd = "# Hist V1 DocMd\n\n![V1](./assets/v1-chart.png)\n";
+    const histCreate = await uploadAndPublish(
+      [
+        {
+          path: "doc.md",
+          bytes: new TextEncoder().encode(v1DocMd),
+          contentType: "text/markdown",
+        },
+        {
+          path: "assets/v1-chart.png",
+          bytes: PNG_BYTES,
+          contentType: "image/png",
+        },
+      ],
+      { title: `DocMd Hist ${tag}`, format: "markdown", entry: "doc.md" },
+    );
+    expect(histCreate.status).toBe(201);
+    const { id: histId } = (await histCreate.json()) as { id: string };
+
+    // Push v2 (also entry `doc.md`, plain prose) while flag OFF.
+    const v2Res = await post(R.versions(histId), {
+      format: "markdown",
+      entry: "doc.md",
+      files: { "doc.md": "# Hist V2 DocMd\n\nUpdated text.\n" },
+    });
+    expect(v2Res.status).toBe(201);
+
+    // Flip flag ON & migrate both artifacts.
+    setFlags(true, true);
+    const batch = await migrateEligibleMarkdownBatch(env, {
+      limit: 50,
+      imagesOn: true,
+    });
+    expect(batch.migrated).toBeGreaterThanOrEqual(2);
+
+    if (!env.DOC_ROOM) throw new Error("DOC_ROOM binding missing");
+
+    // 1a. Single-version `doc.md` + `assets/chart.png`: manifest untouched, internal seed unservable,
+    // and first open hydrates `oa-doc-image://` (NOT literal `./assets/chart.png`)!
+    const singleAfter = await env.DB.prepare(
+      "select entry, manifest from versions where artifact_id = ? and version = 1",
+    )
+      .bind(singleId)
+      .first<{ entry: string; manifest: string }>();
+    expect(singleAfter).toEqual(singleBefore);
+    const leakRes = await get(
+      R.versionFile(singleId, 1, "__oa_internal/doc-seed-v1.md"),
+    );
+    expect(leakRes.status).toBe(404);
+
+    const singleRoom = env.DOC_ROOM.get(env.DOC_ROOM.idFromName(singleId));
+    const singleOpenMd = await singleRoom.markdown();
+    expect(singleOpenMd).not.toContain("./assets/chart.png");
+    const singleImg = singleOpenMd.match(/oa-doc-image:\/\/([A-Za-z0-9_-]+)/);
+    expect(singleImg?.[1]).toBeTruthy();
+    const singleImgRes = await get(
+      `/api/v1/artifacts/${singleId}/doc/images/${singleImg?.[1] ?? ""}`,
+    );
+    expect(singleImgRes.status).toBe(200);
+    expect(new Uint8Array(await singleImgRes.arrayBuffer())).toEqual(PNG_BYTES);
+
+    // 2a. Multi-version `doc.md`: restore historical v1 (`doc.md` + `assets/v1-chart.png`)
+    // MUST ingest v1's image and serve real PNG bytes!
+    const histRoom = env.DOC_ROOM.get(env.DOC_ROOM.idFromName(histId));
+    expect(await histRoom.markdown()).toContain("Updated text.");
+    const restoreRes = await post(R.docRestore(histId, 1), {});
+    expect(restoreRes.status, await restoreRes.clone().text()).toBe(201);
+    const restoredMd = await histRoom.markdown();
+    expect(restoredMd).toContain("Hist V1 DocMd");
+    expect(restoredMd).not.toContain("./assets/v1-chart.png");
+    const histImg = restoredMd.match(/oa-doc-image:\/\/([A-Za-z0-9_-]+)/);
+    expect(histImg?.[1]).toBeTruthy();
+    const histImgRes = await get(
+      `/api/v1/artifacts/${histId}/doc/images/${histImg?.[1] ?? ""}`,
+    );
+    expect(histImgRes.status).toBe(200);
+    expect(new Uint8Array(await histImgRes.arrayBuffer())).toEqual(PNG_BYTES);
+  });
 });

@@ -83,9 +83,10 @@ import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
 
-/** Only allowlisted fields may cross from edit_doc to the Assistant. */
+/** Only allowlisted fields may cross from edit_doc / publish_artifact to the Assistant. */
 export type DocEditDiagnostic =
   | { reason: "doc_unreadable" }
+  | { reason: "markdown_read_only" }
   | { reason: "invalid_op"; tableCount: number; opIndex?: number };
 
 export type McpContext = {

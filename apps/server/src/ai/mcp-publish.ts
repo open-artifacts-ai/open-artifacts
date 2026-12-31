@@ -11,7 +11,7 @@ import {
 import { capOfCaller, suspendedMember } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
-import { createServer } from "../mcp/server.js";
+import { createServer, type DocEditDiagnostic } from "../mcp/server.js";
 import { toolConfig } from "../mcp/tool-defs.js";
 import {
   authorizePage,
@@ -247,6 +247,7 @@ export async function executePublish(
     // Private speaker notes are merged only in the trusted server path.
     const plan =
       input.format === "slides" ? (await prepareSlides(ctx, args)).plan : input;
+    let docEditError: DocEditDiagnostic | undefined;
     const server = createServer({
       env,
       agent,
@@ -254,6 +255,9 @@ export async function executePublish(
       user,
       sessionEpoch: fresh.sessionEpoch,
       flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+      onDocEditError: (detail) => {
+        docEditError = detail;
+      },
     });
     let errorCode: string | undefined;
     const result = await callRegisteredTool(
@@ -266,6 +270,21 @@ export async function executePublish(
     );
     if (!result) {
       if (unifyOn && isDocTarget) {
+        if (docEditError?.reason === "doc_unreadable") {
+          return {
+            ok: false,
+            output: {
+              error: "doc_unreadable",
+              message:
+                "Part of the Doc could not be read. No edit was applied.",
+            },
+          };
+        }
+        if (docEditError?.reason === "markdown_read_only")
+          return failure(
+            "This document is in read-only backup mode and cannot be edited. Download the original file instead.",
+            "read_only",
+          );
         if (errorCode === "version_conflict") return changed;
         if (errorCode === "edit_failed")
           return failure(
@@ -276,11 +295,6 @@ export async function executePublish(
           return failure(
             "The document exceeds the collaborative Doc size limit.",
             "too_large",
-          );
-        if (errorCode === "forbidden")
-          return failure(
-            "This document is in read-only backup mode and cannot be edited. Download the original file instead.",
-            "read_only",
           );
       }
       return denied;
