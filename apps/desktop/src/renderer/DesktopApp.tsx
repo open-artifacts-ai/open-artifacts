@@ -26,6 +26,10 @@ import {
   parseKnownSignupOrigin,
   SIGNUP_ORIGIN,
 } from "../signup-origin.ts";
+import {
+  connectedMemoryHarnessesOf,
+  useBackgroundMemoryImport,
+} from "./background-memory-import.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
   type ConnectorGrantOption,
@@ -520,6 +524,8 @@ function readBusStatus(raw: unknown): BusState | undefined {
 function parseAppStatus(raw: unknown): {
   localSyncEnabled?: boolean;
   desktopFirstOnboarding?: boolean;
+  wizardOnboarding?: boolean;
+  wizardResumeStep4?: boolean;
   contextBootstrapEnabled?: boolean;
   memoryDistillEnabled?: boolean;
   workspaceHosted?: boolean;
@@ -535,6 +541,8 @@ function parseAppStatus(raw: unknown): {
   return {
     localSyncEnabled: obj.localSyncEnabled === true,
     desktopFirstOnboarding: obj.desktopFirstOnboarding === true,
+    wizardOnboarding: obj.wizardOnboarding === true,
+    wizardResumeStep4: obj.wizardResumeStep4 === true,
     contextBootstrapEnabled: obj.contextBootstrapEnabled === true,
     memoryDistillEnabled: obj.memoryDistillEnabled === true,
     workspaceHosted: obj.workspaceHosted === true,
@@ -755,6 +763,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const signInWaitingAttemptRef = useRef<symbol | null>(null);
   const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
   const [desktopFirstOnboarding, setDesktopFirstOnboarding] = useState(false);
+  const [wizardOnboarding, setWizardOnboarding] = useState(false);
+  const [wizardResumeStep4, setWizardResumeStep4] = useState(false);
   const [contextBootstrapEnabled, setContextBootstrapEnabled] = useState(false);
   const [memoryDistillEnabled, setMemoryDistillEnabled] = useState(false);
   const [workspaceHosted, setWorkspaceHosted] = useState(false);
@@ -789,6 +799,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     () => applyConnectorOutcomes(connectors, connectorOutcomes),
     [connectors, connectorOutcomes],
   );
+  const bgMemoryImport = useBackgroundMemoryImport({
+    workspaceKey: workspaceOrigin,
+    memoryScan: bridge?.memoryScan,
+    connectedHarnesses: connectedMemoryHarnessesOf(shownConnectors),
+    active: Boolean(workspaceOrigin) && screen !== "signin",
+  });
   const rememberOutcome = useCallback(
     (id: ConnectorId, outcome: ConnectorOutcome | null) => {
       setConnectorOutcomes((prev) => {
@@ -864,7 +880,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   }, []);
 
   const refreshState = useCallback(
-    async (targetAfterSignIn: DesktopChromeScreen = "workspace") => {
+    async (
+      targetAfterSignIn: DesktopChromeScreen = "workspace",
+      opts?: { forceScreen?: boolean },
+    ) => {
       if (!bridge) return;
       try {
         const auth = parseAuthStatus(await bridge.auth.status());
@@ -923,6 +942,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             const status = parseAppStatus(raw);
             setLocalSyncEnabled(status.localSyncEnabled === true);
             setDesktopFirstOnboarding(status.desktopFirstOnboarding === true);
+            setWizardOnboarding(status.wizardOnboarding === true);
+            setWizardResumeStep4(
+              status.wizardResumeStep4 === true ||
+                (opts?.forceScreen === true &&
+                  targetAfterSignIn === "onboarding" &&
+                  status.wizardOnboarding === true),
+            );
             const bootstrapOn = status.contextBootstrapEnabled === true;
             setContextBootstrapEnabled(bootstrapOn);
             setMemoryDistillEnabled(
@@ -1023,10 +1049,19 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setUpdateDetail(appStatus.updateDescription);
         }
 
+        const resolvedTarget: DesktopChromeScreen =
+          targetAfterSignIn === "onboarding" &&
+          !opts?.forceScreen &&
+          appStatus.wizardOnboarding &&
+          !appStatus.wizardResumeStep4
+            ? "workspace"
+            : targetAfterSignIn;
+
         setScreen((prev) =>
+          opts?.forceScreen ||
           prev === "signin" ||
           (prev === "switch" && targetAfterSignIn === "onboarding")
-            ? targetAfterSignIn
+            ? resolvedTarget
             : prev,
         );
       } catch {
@@ -1184,12 +1219,25 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             setDesktopFirstOnboarding(payload.desktopFirstOnboarding);
           }
           if (
+            "wizardOnboarding" in payload &&
+            typeof payload.wizardOnboarding === "boolean"
+          ) {
+            setWizardOnboarding(payload.wizardOnboarding);
+          }
+          if (
+            "wizardResumeStep4" in payload &&
+            typeof payload.wizardResumeStep4 === "boolean"
+          ) {
+            setWizardResumeStep4(payload.wizardResumeStep4);
+          }
+          if (
             "contextBootstrapEnabled" in payload &&
             typeof payload.contextBootstrapEnabled === "boolean"
           ) {
             setContextBootstrapEnabled(payload.contextBootstrapEnabled);
           }
-          void refreshState("onboarding");
+          const force = "force" in payload && payload.force === true;
+          void refreshState("onboarding", { forceScreen: force });
           return;
         }
         if ("screen" in payload && payload.screen === "quick-open") {
@@ -2325,6 +2373,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     },
     [workspaceOrigin],
   );
+  const showBgMemoryError =
+    bgMemoryImport.state.status === "failed" &&
+    screen === "workspace" &&
+    !importState &&
+    !dialogOpen &&
+    !showQuickCapture &&
+    instanceDialogMode === null &&
+    !showWorkspaceInstanceError;
   const shell = (
     <DesktopShell
       dockedSettings={portal !== null}
@@ -2333,7 +2389,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         dialogOpen ||
         showQuickCapture ||
         instanceDialogMode !== null ||
-        showWorkspaceInstanceError
+        showWorkspaceInstanceError ||
+        showBgMemoryError
       }
       instances={multiInstances.length > 0 ? multiInstances : undefined}
       activeInstanceId={activeInstanceId}
@@ -2499,16 +2556,32 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       offline={offline}
       localSyncEnabled={localSyncEnabled}
       desktopFirstOnboarding={desktopFirstOnboarding}
+      wizardOnboarding={wizardOnboarding && wizardResumeStep4}
       contextBootstrapEnabled={contextBootstrapEnabled}
       memoryDistillEnabled={memoryDistillEnabled}
       workspaceHosted={workspaceHosted}
       memoryScan={bridge?.memoryScan}
+      bgMemoryImportState={bgMemoryImport.state}
+      onStartBgMemoryImport={bgMemoryImport.start}
+      onRetryBgMemoryImport={bgMemoryImport.retry}
+      onDismissBgMemoryImport={bgMemoryImport.dismiss}
       onOpenMemoryBootstrap={
         contextBootstrapEnabled
           ? () => setScreen("memory-bootstrap")
           : undefined
       }
       onOpenMemoryUrl={(path) => {
+        if (!bridge || !workspaceOrigin) return;
+        const target = `${workspaceOrigin.replace(/\/$/, "")}${path}`;
+        void bridge.tabs
+          .open(target)
+          .then(() => {
+            setScreen("workspace");
+            return refreshState();
+          })
+          .catch(() => undefined);
+      }}
+      onOpenWizardStepUrl={(path) => {
         if (!bridge || !workspaceOrigin) return;
         const target = `${workspaceOrigin.replace(/\/$/, "")}${path}`;
         void bridge.tabs
@@ -2923,6 +2996,38 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                   onClick={() => setInstanceError("")}
                 >
                   Dismiss
+                </button>
+              </footer>
+            </div>
+          </div>
+        )}
+        {showBgMemoryError && bgMemoryImport.state.status === "failed" && (
+          <div className="oa-inst-veil">
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="oa-bg-memory-error-heading"
+              className="oa-inst-modal"
+              data-bg-memory-error-dialog=""
+            >
+              <h2 id="oa-bg-memory-error-heading">Memory import failed</h2>
+              <div className="oa-inst-feedback" role="alert">
+                {bgMemoryImport.state.error}
+              </div>
+              <footer className="oa-inst-modal-footer">
+                <button
+                  type="button"
+                  className="oa-inst-btn"
+                  onClick={() => bgMemoryImport.dismiss()}
+                >
+                  Dismiss
+                </button>
+                <button
+                  type="button"
+                  className="oa-inst-btn primary"
+                  onClick={() => bgMemoryImport.retry()}
+                >
+                  Retry import
                 </button>
               </footer>
             </div>

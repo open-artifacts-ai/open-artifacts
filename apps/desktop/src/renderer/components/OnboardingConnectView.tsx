@@ -1,4 +1,13 @@
+import type { MemoryScanHarnessId } from "@oa/desktop-core";
 import { type RefObject, useState } from "react";
+import {
+  type BackgroundMemoryImportResult,
+  type BackgroundMemoryImportState,
+  type BackgroundMemoryScanApi,
+  connectedMemoryHarnessesOf,
+  runBackgroundMemoryImport,
+  useBackgroundMemoryImport,
+} from "../background-memory-import.ts";
 import type { BusState, ConnectorItemState, DesktopOs } from "../types.ts";
 import {
   ConnectorSetup,
@@ -8,10 +17,25 @@ import {
 
 import { SoloShell } from "./SoloShell.tsx";
 
+export type {
+  BackgroundMemoryImportResult,
+  BackgroundMemoryImportState,
+  BackgroundMemoryScanApi,
+};
+export { connectedMemoryHarnessesOf, runBackgroundMemoryImport };
+
 export type DesktopFirstStep = "connect" | "memories" | "first-page";
 
 export const DESKTOP_STARTER_PROMPT =
   "Publish a private starter page in Open Artifacts with a short summary of what we can work on together.";
+
+const WIZARD_STEP_LABELS = [
+  "1. Identity",
+  "2. Background",
+  "3. Assistant",
+  "4. AI Apps",
+  "5. First Artifact",
+] as const;
 
 export interface OnboardingConnectViewProps extends SwitchProps {
   os: DesktopOs;
@@ -20,6 +44,23 @@ export interface OnboardingConnectViewProps extends SwitchProps {
   connectors: readonly ConnectorItemState[];
   /** #5851: When true (`onboarding.desktop_first`), renders the 3-step Desktop first-run flow. Off renders Variation A v4 unchanged. */
   desktopFirst?: boolean;
+  /** #6109: When true (`onboarding.wizard_v1`), wraps the pixel-for-pixel ConnectorSetup in Screen 4 with background memory opt-in. */
+  wizardV1?: boolean;
+  /** Desktop memory scan IPC bridge for #6109 background memory import. */
+  memoryScan?: BackgroundMemoryScanApi;
+  /** Session-scoped background memory import state owned by DesktopApp (survives Screen 4 -> Screen 5 navigation). */
+  bgMemoryImportState?: BackgroundMemoryImportState;
+  /** Starts the non-blocking session-scoped background memory import for connected harnesses. */
+  onStartBgMemoryImport?: (harnesses: readonly MemoryScanHarnessId[]) => void;
+  /** Retries a failed session-scoped background memory import. */
+  onRetryBgMemoryImport?: () => void;
+  /** Dismisses a completed/failed session-scoped background memory import notice. */
+  onDismissBgMemoryImport?: () => void;
+  /** Called when advancing/returning from #6109 Desktop Screen 4. */
+  onWizardStep?: (
+    nextStep: 3 | 5,
+    opts: { bgMemoryOptIn?: boolean; skipped?: boolean },
+  ) => void;
   /** Optional initial step for testing/direct entry when `desktopFirst` is true. */
   initialStep?: DesktopFirstStep;
   onOpenMemoryImport?: () => void;
@@ -326,6 +367,13 @@ export function OnboardingConnectView({
   mcpUrl,
   connectors,
   desktopFirst = false,
+  wizardV1 = false,
+  memoryScan,
+  bgMemoryImportState,
+  onStartBgMemoryImport,
+  onRetryBgMemoryImport,
+  onDismissBgMemoryImport,
+  onWizardStep,
   initialStep,
   onOpenMemoryImport,
   onCopyStarterPrompt,
@@ -346,6 +394,93 @@ export function OnboardingConnectView({
 }: OnboardingConnectViewProps) {
   const ready = busState === "running" && !offline;
   const starting = busState === "starting" || busState === "restarting";
+  const [bgMemoryOptIn, setBgMemoryOptIn] = useState(true);
+
+  const connectedHarnesses = connectedMemoryHarnessesOf(connectors);
+  const canImportMemory =
+    contextBootstrapEnabled &&
+    Boolean(memoryScan) &&
+    connectedHarnesses.length > 0;
+
+  const hasExternalOwner = Boolean(onStartBgMemoryImport);
+  const localBgImport = useBackgroundMemoryImport({
+    workspaceKey: workspaceHost,
+    memoryScan: hasExternalOwner ? undefined : memoryScan,
+    connectedHarnesses,
+    active: !hasExternalOwner,
+  });
+  const importState = bgMemoryImportState ?? localBgImport.state;
+  const importingInBackground = importState.status === "running";
+  const memoryError =
+    importState.status === "failed" ? importState.error : null;
+
+  const startBgImport = (harnesses: readonly MemoryScanHarnessId[]) => {
+    if (onStartBgMemoryImport) {
+      onStartBgMemoryImport(harnesses);
+    } else {
+      localBgImport.start(harnesses);
+    }
+  };
+
+  const retryBgImport = () => {
+    if (onRetryBgMemoryImport) {
+      onRetryBgMemoryImport();
+    } else {
+      localBgImport.retry();
+    }
+  };
+
+  const dismissBgImport = () => {
+    if (onDismissBgMemoryImport) {
+      onDismissBgMemoryImport();
+    } else {
+      localBgImport.dismiss();
+    }
+  };
+
+  const navigateWizard = (
+    nextStep: 3 | 5,
+    opts: { bgMemoryOptIn?: boolean; skipped?: boolean },
+  ) => {
+    if (onWizardStep) {
+      onWizardStep(nextStep, opts);
+    } else {
+      onOpenWorkspace();
+    }
+  };
+
+  const handleWizardAdvance = (
+    nextStep: 3 | 5,
+    opts?: { skipped?: boolean; skipMemoryImport?: boolean },
+  ) => {
+    if (nextStep === 3 || opts?.skipped || opts?.skipMemoryImport) {
+      dismissBgImport();
+      navigateWizard(nextStep, {
+        bgMemoryOptIn: false,
+        skipped: opts?.skipped,
+      });
+      return;
+    }
+
+    const shouldStartImport =
+      nextStep === 5 &&
+      bgMemoryOptIn &&
+      canImportMemory &&
+      memoryScan !== undefined;
+
+    if (shouldStartImport) {
+      // Spec v6 Screen 4: start local memory import asynchronously in the
+      // session-scoped background owner and advance immediately to Screen 5.
+      // Never prematurely mark `bgMemoryOptIn: true` before real submit succeeds.
+      startBgImport(connectedHarnesses);
+      navigateWizard(5, {});
+      return;
+    }
+
+    dismissBgImport();
+    navigateWizard(5, { bgMemoryOptIn: false });
+  };
+
   return (
     <SoloShell
       os={os}
@@ -379,7 +514,169 @@ export function OnboardingConnectView({
         </button>
       }
     >
-      {desktopFirst ? (
+      {wizardV1 ? (
+        <div className="oa-wiz4-wrap" data-onboarding-wizard-desktop-s4="">
+          <div className="oa-wiz4-progress">
+            <div className="oa-wiz4-progress-meta">
+              <span className="oa-wiz4-step-label">Step 4 of 5</span>
+              <span>About 25 seconds</span>
+            </div>
+            <nav className="oa-wiz4-track" aria-label="Onboarding steps">
+              {WIZARD_STEP_LABELS.map((lbl, idx) => {
+                const n = idx + 1;
+                const cls =
+                  n === 4
+                    ? "oa-wiz4-seg active"
+                    : n < 4
+                      ? "oa-wiz4-seg done"
+                      : "oa-wiz4-seg";
+                return (
+                  <button
+                    key={lbl}
+                    type="button"
+                    className={cls}
+                    aria-current={n === 4 ? "step" : undefined}
+                    disabled={n === 4}
+                    onClick={() => {
+                      if (n < 4) handleWizardAdvance(3);
+                      else if (n > 4)
+                        handleWizardAdvance(5, { skipMemoryImport: true });
+                    }}
+                  >
+                    <span className="oa-wiz4-bar" />
+                    <span className="oa-wiz4-lbl">{lbl}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+          <ConnectorSetup
+            heading="h1"
+            connectors={connectors}
+            emptyFooter={
+              <div className="oa-connection-link">
+                <code>{mcpUrl}</code>
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={() => onCopyMcpUrl(mcpUrl)}
+                >
+                  Copy connection link
+                </button>
+              </div>
+            }
+            host={workspaceHost}
+            theme={theme}
+            os={os}
+            {...props}
+          >
+            {contextBootstrapEnabled && memoryScan && (
+              <label className="oa-wiz4-optin" data-wizard-bg-memory-optin="">
+                <input
+                  type="checkbox"
+                  checked={canImportMemory ? bgMemoryOptIn : false}
+                  disabled={!canImportMemory}
+                  onChange={(e) => {
+                    setBgMemoryOptIn(e.target.checked);
+                    dismissBgImport();
+                  }}
+                />
+                <div>
+                  <div className="oa-wiz4-optin-title">
+                    Also import context &amp; memory from connected apps in the
+                    background
+                  </div>
+                  <div className="oa-wiz4-optin-sub">
+                    {canImportMemory
+                      ? "Scans only the apps you connected above. Review and approve any proposals later before they save."
+                      : "Connect at least one supported AI app above to import memories from its local conversations."}
+                  </div>
+                </div>
+              </label>
+            )}
+            {importingInBackground && (
+              <div
+                className="oa-row-bar"
+                role="status"
+                data-wizard-memory-status="running"
+              >
+                <span>
+                  Importing memories from your connected apps in the
+                  background...
+                </span>
+              </div>
+            )}
+            {importState.status === "submitted" &&
+              importState.stagedCount > 0 && (
+                <div
+                  className="oa-row-bar"
+                  role="status"
+                  data-wizard-memory-status="submitted"
+                >
+                  <span>
+                    Drafted {importState.stagedCount}{" "}
+                    {importState.stagedCount === 1
+                      ? "memory proposal"
+                      : "memory proposals"}
+                    . Review them in your Library when ready.
+                  </span>
+                </div>
+              )}
+            {memoryError && (
+              <div
+                className="oa-row-bar bad"
+                role="alert"
+                data-wizard-memory-error=""
+              >
+                <span>{memoryError}</span>
+                <div className="oa-app-actions">
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    onClick={() => retryBgImport()}
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    onClick={() =>
+                      handleWizardAdvance(5, { skipMemoryImport: true })
+                    }
+                  >
+                    Continue without importing
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="oa-wiz4-foot">
+              <button
+                type="button"
+                className="oa-btn ghost"
+                onClick={() => handleWizardAdvance(5, { skipped: true })}
+              >
+                Skip
+              </button>
+              <div className="oa-wiz4-foot-r">
+                <button
+                  type="button"
+                  className="oa-btn"
+                  onClick={() => handleWizardAdvance(3)}
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  className="oa-btn accent"
+                  onClick={() => handleWizardAdvance(5)}
+                >
+                  Continue →
+                </button>
+              </div>
+            </div>
+          </ConnectorSetup>
+        </div>
+      ) : desktopFirst ? (
         <DesktopFirstFlow
           connectors={connectors}
           mcpUrl={mcpUrl}

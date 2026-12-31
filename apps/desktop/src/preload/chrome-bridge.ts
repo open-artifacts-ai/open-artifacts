@@ -169,6 +169,7 @@ export interface ChromeDesktopApi {
       scanId: string;
       keptSignalIndices: readonly number[];
       receiptId?: string;
+      wizardBackgroundImport?: boolean;
     }) => Promise<unknown>;
     readonly checkReceipt: (receiptId: string) => Promise<unknown>;
     readonly getReceipt: () => Promise<unknown>;
@@ -441,6 +442,7 @@ export function createChromeBridge(
         scanId: string;
         keptSignalIndices: readonly number[];
         receiptId?: string;
+        wizardBackgroundImport?: boolean;
       }) =>
         invoke("memory-scan:submit", {
           scanId: clampString(input?.scanId, MAX_ID_LEN),
@@ -451,6 +453,9 @@ export function createChromeBridge(
             : [],
           ...(input?.receiptId !== undefined
             ? { receiptId: clampString(input.receiptId, 128) }
+            : {}),
+          ...(input?.wizardBackgroundImport === true
+            ? { wizardBackgroundImport: true }
             : {}),
         }),
       checkReceipt: (receiptId: string) =>

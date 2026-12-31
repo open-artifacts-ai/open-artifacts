@@ -103,6 +103,7 @@ export function install(
     reportThemePreference: (preference) => request("theme", { preference }),
     openDesktopSettings: () => request("settings"),
     openAgentsPanel: () => request("agents"),
+    openOnboardingConnect: () => request("onboarding-connect"),
     openSyncedFolders: (folderId) => request("folders", { folderId }),
     pickAndAddFolder: () => request("pick"),
     openTab: (url, title) => request("tab", { url, title }),

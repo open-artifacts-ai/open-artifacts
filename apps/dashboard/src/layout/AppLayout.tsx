@@ -57,6 +57,10 @@ import {
 import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
 import { useDesktopDownloadClick } from "../api/onboardingEvents";
+import {
+  useOnboardingWizard,
+  useOnboardingWizardFlag,
+} from "../api/onboardingWizard";
 import { qk } from "../api/queries";
 import { useFlag, useKnownViewer } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
@@ -91,6 +95,7 @@ import {
 } from "../library/CreateArtifactMenu";
 import { canMeCreate } from "../library/NewDoc";
 import { SearchBox } from "../library/SearchBox";
+import { OnboardingWizard } from "../onboarding/OnboardingWizard";
 import { EdgePanel } from "../pages/Edge";
 import { NotPublic } from "../pages/NotPublic";
 import { PaletteHost } from "../palette/CommandPalette";
@@ -242,6 +247,15 @@ function Layout() {
     state.status === "authed" &&
     state.me.user.role === "guest" &&
     ["/", "/inbox", "/mine", "/team"].includes(path);
+  const wizardEligible =
+    !embed &&
+    !bareRoute(path) &&
+    state.status === "authed" &&
+    state.me.user.role !== "guest";
+  const wizardState = useOnboardingWizard(wizardEligible);
+  const [wizardBannerError, setWizardBannerError] = useState<string | null>(
+    null,
+  );
   useEffect(() => {
     if (guestHome) void navigate({ to: "/shared" as string, replace: true });
   }, [guestHome, navigate]);
@@ -295,6 +309,25 @@ function Layout() {
       </main>
     );
   const me = state.status === "authed" ? state.me : null;
+  const showWizard =
+    me !== null &&
+    wizardState.flagOn &&
+    wizardState.query.data?.shouldShow === true &&
+    (path === "/" || path === "/mine" || path === "/team");
+  if (showWizard && wizardState.query.data) {
+    return (
+      <>
+        <ImpersonationBanner me={me} />
+        <OnboardingWizard
+          me={me}
+          wizard={wizardState.query.data}
+          externalError={wizardBannerError}
+          onExternalError={setWizardBannerError}
+          onRefresh={() => void wizardState.query.refetch()}
+        />
+      </>
+    );
+  }
   return (
     <>
       <ImpersonationBanner me={me} />
@@ -310,6 +343,7 @@ function Layout() {
 }
 
 function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
+  const wizardFlagOn = useOnboardingWizardFlag();
   const desktopScope = useContext(DesktopScope);
   const bannerMeasure =
     desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
@@ -524,7 +558,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
           </div>
         </main>
       </div>
-      {me && <DisplayNamePrompt key={me.user.id} me={me} />}
+      {me && !wizardFlagOn && <DisplayNamePrompt key={me.user.id} me={me} />}
       {canCreate && (
         <>
           <input

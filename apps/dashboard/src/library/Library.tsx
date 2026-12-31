@@ -16,6 +16,7 @@ import { useTopFolders } from "../api/folders";
 import { useLibraryAvailability } from "../api/libraryAssistant";
 import { usePrefetchLibraryThread } from "../api/libraryThread";
 import { useOnboardingEvents } from "../api/onboardingEvents";
+import { useOnboardingWizardFlag } from "../api/onboardingWizard";
 import {
   qk,
   useBusAgents,
@@ -38,6 +39,7 @@ import {
 } from "../folders/SharedBreadcrumb";
 import { StickyTopBar } from "../layout/stickyTopBar";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { FinishSetupBanner } from "../onboarding/FinishSetupCard";
 import {
   AgentSetupBody,
   canConnectAgents,
@@ -213,8 +215,9 @@ export function Library({ scope }: { scope: Scope }) {
   };
   const designEnabled = useFlag("design.enabled");
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
+  const wizardEnabled = useOnboardingWizardFlag();
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
-  useWelcomeRedirect(scope === "all" && !inspirationEnabled);
+  useWelcomeRedirect(scope === "all" && !inspirationEnabled && !wizardEnabled);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const promptClipboard = usePromptCopy();
 
@@ -476,7 +479,8 @@ export function Library({ scope }: { scope: Scope }) {
       )
     : [];
   const libraryRoot = !filtered && !space && scope === "all" && !showRevoked;
-  const inspirationRoot = inspirationEnabled && libraryRoot && canSetUpAgent;
+  const inspirationRoot =
+    !wizardEnabled && inspirationEnabled && libraryRoot && canSetUpAgent;
   const onboarding = useOnboarding(inspirationRoot);
   const checkingInspiration =
     inspirationRoot &&
@@ -584,14 +588,22 @@ export function Library({ scope }: { scope: Scope }) {
       {libraryRoot && (
         // Your own artifacts only: ones shared with you aren't your first.
         <>
-          <GetStarted
-            ownIds={items.filter((a) => a.owner.id === meId).map((a) => a.id)}
-            loaded={q.isSuccess}
-          />
-          {/* #2632: a member's own card (the owner's is GetStarted). */}
-          <MemberGetStarted />
-          {/* #5851: quiet dismissible returning-user Desktop line (macOS/Windows only, behind onboarding.desktop_first). */}
-          <DesktopReturnNudge />
+          {wizardEnabled ? (
+            <FinishSetupBanner />
+          ) : (
+            <>
+              <GetStarted
+                ownIds={items
+                  .filter((a) => a.owner.id === meId)
+                  .map((a) => a.id)}
+                loaded={q.isSuccess}
+              />
+              {/* #2632: a member's own card (the owner's is GetStarted). */}
+              <MemberGetStarted />
+              {/* #5851: quiet dismissible returning-user Desktop line (macOS/Windows only, behind onboarding.desktop_first). */}
+              <DesktopReturnNudge />
+            </>
+          )}
           {/* #2577: asked once, after the first agent is connected. */}
           <FirstSetupAsk />
           {/* cloud#862: the owner's invites, under Get started. */}

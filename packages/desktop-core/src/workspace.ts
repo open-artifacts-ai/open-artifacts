@@ -39,6 +39,8 @@ export interface WorkspaceBridge {
   openPresenter?(url: string): Promise<void>;
   openDesktopSettings?(): Promise<void>;
   openAgentsPanel(): Promise<void>;
+  /** #6109: opens the native Desktop Screen 4 ConnectorSetup + background memory view. */
+  openOnboardingConnect?(): Promise<void>;
   openSyncedFolders(folderId?: string): Promise<void>;
   pickAndAddFolder(): Promise<void>;
   openTab(url: string, title?: string): Promise<void>;

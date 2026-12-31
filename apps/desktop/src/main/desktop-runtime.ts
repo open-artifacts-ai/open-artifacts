@@ -40,6 +40,7 @@ import {
 import {
   CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
+  ONBOARDING_WIZARD_V1_FLAG,
   type OnboardingEvent,
   OnboardingEventSchema,
   R,
@@ -423,6 +424,8 @@ type DesktopFlags = {
   sync: LocalSyncFlagState;
   onboarding?: boolean;
   desktopFirst?: boolean;
+  wizardV1?: boolean;
+  wizardResumeStep4?: boolean;
   contextBootstrap?: boolean;
   memoryDistill?: boolean;
   hosted?: boolean;
@@ -452,6 +455,8 @@ async function fetchDesktopFlags(
       return {
         sync: "off",
         desktopFirst: false,
+        wizardV1: false,
+        wizardResumeStep4: false,
         contextBootstrap: false,
         memoryDistill: false,
         hosted: false,
@@ -474,9 +479,44 @@ async function fetchDesktopFlags(
       body?.auth?.readOnly !== true;
     const memoryDistill =
       contextBootstrap && body?.flags?.["agents.hosted_ai"] === true;
+    const wizardV1 = body?.flags?.[ONBOARDING_WIZARD_V1_FLAG] === true;
+    let wizardResumeStep4 = false;
+    if (
+      wizardV1 &&
+      body?.user?.role !== "guest" &&
+      body?.auth?.readOnly !== true
+    ) {
+      try {
+        const wizRes = await fetchImpl(
+          new URL("/api/v1/onboarding/wizard", instanceOrigin).href,
+          {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+            },
+            redirect: "error",
+            signal: controller.signal,
+          },
+        );
+        if (wizRes.ok) {
+          const wizBody = (await wizRes.json()) as {
+            shouldShow?: unknown;
+            currentStep?: unknown;
+          };
+          wizardResumeStep4 =
+            wizBody?.shouldShow === true && wizBody?.currentStep === 4;
+        }
+      } catch {
+        // Fail closed to workspace on transient error; never trap returning users in Step 4.
+        wizardResumeStep4 = false;
+      }
+    }
     return {
       sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
       desktopFirst: body?.flags?.[ONBOARDING_DESKTOP_FIRST_FLAG] === true,
+      wizardV1,
+      wizardResumeStep4,
       onboarding:
         hosted && body?.user?.role !== "guest" && body?.auth?.readOnly !== true,
       contextBootstrap,
@@ -1022,6 +1062,8 @@ export function createDesktopRuntime(
   const pendingDocs = new Map<string, Set<string>>();
   let syncDisabled = opts.localSyncEnabled === false;
   let desktopFirstOnboarding = false;
+  let wizardOnboarding = false;
+  let wizardResumeStep4 = false;
   let contextBootstrapFlag = false;
   let memoryDistillFlag = false;
   let workspaceHostedFlag = false;
@@ -1293,10 +1335,34 @@ export function createDesktopRuntime(
         snooze: () => {},
       });
     },
+    onWizardBackgroundSubmitReady: ({ origin, generation, token }) => {
+      if (
+        stopped ||
+        !signedIn ||
+        !wizardOnboarding ||
+        generation !== signInGeneration ||
+        origin !== signedInOrigin() ||
+        !token
+      ) {
+        return;
+      }
+      void (opts.fetchFn ?? fetch)(new URL(R.onboarding, origin).href, {
+        method: "PATCH",
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ bgMemoryOptIn: true }),
+      }).catch(() => {});
+    },
   });
 
   const resetBootstrapState = (): void => {
     desktopFirstOnboarding = false;
+    wizardOnboarding = false;
+    wizardResumeStep4 = false;
     contextBootstrapFlag = false;
     memoryDistillFlag = false;
     workspaceHostedFlag = false;
@@ -1305,6 +1371,8 @@ export function createDesktopRuntime(
 
   const stopBootstrapRuntime = (): void => {
     desktopFirstOnboarding = false;
+    wizardOnboarding = false;
+    wizardResumeStep4 = false;
     contextBootstrapFlag = false;
     memoryDistillFlag = false;
     workspaceHostedFlag = false;
@@ -1401,7 +1469,12 @@ export function createDesktopRuntime(
         surface: "desktop",
       });
     const resolvedFlags = await flags;
-    const { sync: flagState, desktopFirst } = resolvedFlags;
+    const {
+      sync: flagState,
+      desktopFirst,
+      wizardV1,
+      wizardResumeStep4: nextResumeStep4,
+    } = resolvedFlags;
     if (
       stopped ||
       checkGen !== flagCheckGeneration ||
@@ -1415,6 +1488,17 @@ export function createDesktopRuntime(
       desktopFirst !== desktopFirstOnboarding
     ) {
       desktopFirstOnboarding = desktopFirst;
+      flagsChanged = true;
+    }
+    if (typeof wizardV1 === "boolean" && wizardV1 !== wizardOnboarding) {
+      wizardOnboarding = wizardV1;
+      flagsChanged = true;
+    }
+    if (
+      typeof nextResumeStep4 === "boolean" &&
+      nextResumeStep4 !== wizardResumeStep4
+    ) {
+      wizardResumeStep4 = nextResumeStep4;
       flagsChanged = true;
     }
     if (
@@ -1865,9 +1949,20 @@ export function createDesktopRuntime(
           ++signInGeneration,
           { awaitFlags: true },
         );
+        const wizardOn = signedIn && wizardOnboarding;
+        const resumeStep4 = wizardOn && wizardResumeStep4;
+        const handoffScreen =
+          wizardOn && !resumeStep4 ? "workspace" : "onboarding";
         opts.windowHost.sendToChrome("app:state-changed", {
-          screen: "onboarding",
+          screen: handoffScreen,
           desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+          ...(wizardOn
+            ? {
+                wizardOnboarding: true,
+                wizardResumeStep4: resumeStep4,
+                ...(resumeStep4 ? { force: true } : {}),
+              }
+            : {}),
           contextBootstrapEnabled: isContextBootstrapEnabled(),
         });
       } catch {
@@ -2795,8 +2890,28 @@ export function createDesktopRuntime(
         workspaceFolder(folder, folderSnapshots.get(folder.id)),
       ),
     }),
-    showPanel: (screen, folderId) =>
-      opts.windowHost.sendToChrome("app:state-changed", { screen, folderId }),
+    showPanel: (screen, folderId) => {
+      if (screen === "onboarding" && signedIn && wizardOnboarding) {
+        wizardResumeStep4 = true;
+      }
+      opts.windowHost.sendToChrome(
+        "app:state-changed",
+        screen === "onboarding"
+          ? {
+              screen,
+              desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+              ...(signedIn && wizardOnboarding
+                ? {
+                    force: true,
+                    wizardOnboarding: true,
+                    wizardResumeStep4: true,
+                  }
+                : {}),
+              contextBootstrapEnabled: isContextBootstrapEnabled(),
+            }
+          : { screen, folderId },
+      );
+    },
     openTab: openWorkspaceTab,
     addFolder: addPickedFolder,
   });
@@ -3171,6 +3286,8 @@ export function createDesktopRuntime(
         signInCommittingGeneration = null;
         signedIn = false;
         desktopFirstOnboarding = false;
+        wizardOnboarding = false;
+        wizardResumeStep4 = false;
         const busStop = opts.busSupervisor?.stop(true);
         const origin = currentInstanceOrigin;
         const stdioStop = opts.localStdioRelay
@@ -3576,6 +3693,8 @@ export function createDesktopRuntime(
           liveSyncEngine !== null &&
           liveSyncActiveOrigin === currentInstanceOrigin,
         desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+        wizardOnboarding: signedIn && wizardOnboarding,
+        wizardResumeStep4: signedIn && wizardOnboarding && wizardResumeStep4,
         contextBootstrapEnabled: isContextBootstrapEnabled(),
         memoryDistillEnabled: isMemoryDistillEnabled(),
         workspaceHosted: isWorkspaceHosted(),

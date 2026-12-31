@@ -677,6 +677,7 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
             scanId: string;
             keptSignalIndices: number[];
             receiptId?: string;
+            wizardBackgroundImport?: boolean;
           },
         );
       case "memory-scan:check-receipt":
