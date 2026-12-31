@@ -63,10 +63,33 @@ describe("docImage markdown (#4400)", () => {
     expect(docToMarkdown(img({ src: null }))).toBe("Before\n\nAfter\n");
   });
 
-  it("leaves other image links as plain text", () => {
-    const back = markdownToDoc("![x](https://example.com/a.png)\n");
-    expect(back.json.content?.[0]?.type).toBe("paragraph");
-    expect(back.changes.map((c) => c.kind)).toContain("image");
+  it("preserves safe external https:// images as docImage and leaves unsafe/relative images as plain text (#6161)", () => {
+    const safe = markdownToDoc("![x](https://example.com/a.png)\n");
+    expect(safe.changes).toEqual([]);
+    expect(safe.json.content?.[0]?.type).toBe("docImage");
+    expect(safe.json.content?.[0]?.attrs).toMatchObject({
+      imageId: null,
+      src: "https://example.com/a.png",
+      alt: "x",
+      caption: null,
+    });
+    expect(docToMarkdown(safe.doc)).toBe("![x](https://example.com/a.png)\n");
+
+    for (const bad of [
+      "![x](javascript:alert(1))\n",
+      "![x](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)\n",
+      "![x](data:text/html,<script>alert(1)</script>)\n",
+      "![x](http://insecure.example/a.png)\n",
+      "![x](file:///etc/passwd)\n",
+      "![x](./local.png)\n",
+    ]) {
+      const res = markdownToDoc(bad);
+      expect(res.json.content?.[0]?.type, bad).toBe("paragraph");
+      expect(
+        res.changes.map((c) => c.kind),
+        bad,
+      ).toContain("image");
+    }
   });
 
   it("validates and round-trips custom pixel widths through Yjs (#5785)", () => {

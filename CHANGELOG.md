@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.705.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.704.0...v0.705.0) (2026-12-31)
+
+
+### Features
+
+* **docs:** preserve Markdown images and YAML frontmatter on Doc import ([#6161](https://github.com/open-artifacts-ai/open-artifacts/issues/6161)) ([#6168](https://github.com/open-artifacts-ai/open-artifacts/issues/6168)) ([00a65fb](https://github.com/open-artifacts-ai/open-artifacts/commit/00a65fbd514063951ce5f9e462815aca7ed465b8))
+
 ## [0.704.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.703.0...v0.704.0) (2026-12-31)
 
 

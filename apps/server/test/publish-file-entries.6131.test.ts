@@ -153,7 +153,7 @@ describe("#6131: MCP publish_artifact with fileEntries", () => {
     expect(g2.content).toBe("<h1>Version 2</h1>");
   });
 
-  it("enforces inline size cap, reserved names, and rejects doc format", async () => {
+  it("enforces inline size cap, reserved names, and rejects invalid doc fileEntries", async () => {
     const half = "x".repeat(LIMITS.inlineBytes / 2);
     const big = await tool(client, "publish_artifact", {
       title: "Too big",
@@ -202,13 +202,34 @@ describe("#6131: MCP publish_artifact with fileEntries", () => {
     expect(travEntries.isError).toBe(true);
     expect(textOf(travEntries)).toContain("traversal");
 
-    const docRes = await tool(client, "publish_artifact", {
-      title: "Bad doc",
+    // #6161: format "doc" accepts a single Markdown entry (+ optional raster
+    // images) via fileEntries, and strictly rejects non-Markdown entries or
+    // non-image extra files.
+    const badDocEntry = await tool(client, "publish_artifact", {
+      title: "Bad doc non-md",
+      format: "doc",
+      fileEntries: [{ path: "index.html", content: "<p>hi</p>" }],
+    });
+    expect(badDocEntry.isError).toBe(true);
+    expect(textOf(badDocEntry)).toMatch(/A doc is one Markdown file/);
+
+    const badDocExtra = await tool(client, "publish_artifact", {
+      title: "Bad doc extra file",
+      format: "doc",
+      fileEntries: [
+        { path: "doc.md", content: "# hi" },
+        { path: "extra.js", content: "console.log(1)" },
+      ],
+    });
+    expect(badDocExtra.isError).toBe(true);
+    expect(textOf(badDocExtra)).toMatch(/A doc is one Markdown file/);
+
+    const okDoc = await tool(client, "publish_artifact", {
+      title: "Valid doc fileEntries",
       format: "doc",
       fileEntries: [{ path: "doc.md", content: "# hi" }],
     });
-    expect(docRes.isError).toBe(true);
-    expect(textOf(docRes)).toContain("fileEntries");
+    expect(okDoc.isError, textOf(okDoc)).toBeFalsy();
   });
 });
 

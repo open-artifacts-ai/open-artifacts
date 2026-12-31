@@ -244,6 +244,12 @@ export function contentExtensions(opts?: {
     }).extend({
       addExtensions() {
         return (this.parent?.() ?? []).map((ext) => {
+          if (ext.name === "doc")
+            return ext.extend({
+              addAttributes() {
+                return { frontmatter: { default: null, rendered: false } };
+              },
+            });
           if (ext.name === "code") return ext.extend({ excludes: "code" });
           if (ext.name === "codeBlock")
             return ext.extend({

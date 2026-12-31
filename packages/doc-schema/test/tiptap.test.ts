@@ -63,6 +63,10 @@ const tiptapSchema = getSchema([
   }).extend({
     addExtensions() {
       return (this.parent?.() ?? []).map((ext) => {
+        if (ext.name === "doc")
+          return ext.extend({
+            addAttributes: () => ({ frontmatter: { default: null } }),
+          });
         if (ext.name === "code") return ext.extend({ excludes: "code" });
         if (ext.name === "heading") return ext.extend({ content: "text*" });
         if (ext.name === "blockquote")
@@ -358,6 +362,7 @@ describe("Tiptap compatibility", () => {
     const doc = yXmlFragmentToDoc(fragment);
     expect(doc.toJSON()).toEqual({
       type: "doc",
+      attrs: { frontmatter: null },
       content: [
         {
           type: "orderedList",

@@ -1,7 +1,9 @@
 import {
   DOC_IMAGE_WIDTH_PRESETS,
   type DocImageWidth,
+  isAllowedDocImageSrc,
   isAllowedDocImageWidth,
+  isAllowedExternalImageUrl,
   MAX_DOC_IMAGE_WIDTH_PX,
   MIN_DOC_IMAGE_WIDTH_PX,
   parseDocImageWidthPx,
@@ -474,7 +476,7 @@ export const DocImage = Node.create({
         default: null,
         parseHTML: (el: HTMLElement) => {
           const v = el.getAttribute("src");
-          return v !== null && v.length <= 2048 ? v : null;
+          return v !== null && isAllowedDocImageSrc(v) ? v : null;
         },
       },
       alt: {
@@ -594,8 +596,17 @@ export function cleanImageText(value: string): string | null {
 }
 
 /** An image as the Markdown line doc.md holds, the anchor text of a comment on it. */
-export function docImageSource(alt: string | null, imageId: string): string {
-  return `![${alt ?? ""}](oa-doc-image://${imageId})`;
+export function docImageSource(
+  alt: string | null,
+  imageId: string | null,
+  src?: string | null,
+): string {
+  if (imageId) return `![${alt ?? ""}](oa-doc-image://${imageId})`;
+  if (isAllowedExternalImageUrl(src)) {
+    const dest = /[()]/.test(src) ? `<${src}>` : src;
+    return `![${alt ?? ""}](${dest})`;
+  }
+  return "";
 }
 
 /** Direct editing, or Suggesting mode (where an image is a tracked insert). */
@@ -699,6 +710,21 @@ export function docImageRoute(
   return `/api/v1/artifacts/${encodeURIComponent(artifactId)}/doc/images/${imageId}`;
 }
 
+/**
+ * The URL a docImage node renders from (#4400, #6161):
+ * - When `imageId` is present, ALWAYS this artifact's private image route
+ *   (attrs.src is never used, preventing spoofing or cross-artifact reads).
+ * - Otherwise, only a strictly validated external `https://` URL.
+ */
+export function docImageDisplaySrc(
+  artifactId: string | undefined,
+  imageId: string | null | undefined,
+  rawSrc: string | null | undefined,
+): string | null {
+  if (imageId) return docImageRoute(artifactId, imageId);
+  return isAllowedExternalImageUrl(rawSrc) ? rawSrc : null;
+}
+
 function DocImageView({
   node,
   selected,
@@ -707,17 +733,25 @@ function DocImageView({
   deleteNode,
   getPos,
 }: NodeViewProps) {
-  const { alt, caption, width, imageId } = node.attrs as {
+  const {
+    alt,
+    caption,
+    width,
+    imageId,
+    src: rawSrc,
+  } = node.attrs as {
     alt: string | null;
     caption: string | null;
     width: DocImageWidth;
     imageId: string | null;
+    src: string | null;
   };
 
   const opts = pasteDropOptions(editor);
   const controlsOn = opts?.enabledRef.current === true;
   const canComment = controlsOn && opts?.canCommentRef?.current === true;
-  const src = docImageRoute(opts?.artifactId, imageId);
+  const src = docImageDisplaySrc(opts?.artifactId, imageId, rawSrc);
+  const isExternal = !imageId && src !== null;
 
   const [altOpen, setAltOpen] = useState(false);
   const [altDraft, setAltDraft] = useState(alt ?? "");
@@ -800,8 +834,9 @@ function DocImageView({
   };
 
   const commentOnImage = () => {
-    if (!imageId) return;
-    const quote = quoteLines(docImageSource(alt, imageId));
+    const line = docImageSource(alt, imageId, rawSrc);
+    if (!line) return;
+    const quote = quoteLines(line);
     if (quote) opts?.onCommentRef?.current?.(quote);
   };
 
@@ -935,7 +970,7 @@ function DocImageView({
                 </button>
               </>
             )}
-            {canComment && imageId && (
+            {canComment && (imageId || isExternal) && (
               <>
                 <span className="oa-doc-img-tb-sep" aria-hidden="true" />
                 {opts?.onCommentRef?.current && (
@@ -989,7 +1024,14 @@ function DocImageView({
             {sug.authorName ? ` · ${sug.authorName}` : ""}
           </span>
         )}
-        {src && <img src={src} alt={alt ?? ""} draggable={false} />}
+        {src && (
+          <img
+            src={src}
+            alt={alt ?? ""}
+            referrerPolicy={isExternal ? "no-referrer" : undefined}
+            draggable={false}
+          />
+        )}
         {selected && canEditImage && src && (
           <>
             {([-1, 1] as const).map((sign) => (
