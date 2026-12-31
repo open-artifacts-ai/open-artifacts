@@ -635,6 +635,38 @@ const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
     category: "primary-fullwidth-action",
     reason: "Full-width handoff sheet primary CTA (OA Design #5589 allowlist)",
   },
+  {
+    file: "apps/dashboard/src/library/assistant/libraryThread.css",
+    selector: ".oa-lib-approval .oa-ask-quiet-btn",
+    property: "min-height",
+    category: "primary-fullwidth-action",
+    reason:
+      "Full-width mobile approval deny CTA per approved DoR gQGWxnVNPVXfYcJQ v3 (#6139)",
+  },
+  {
+    file: "apps/dashboard/src/library/assistant/libraryThread.css",
+    selector: ".oa-lib-approval .oa-ask-primary-btn",
+    property: "min-height",
+    category: "primary-fullwidth-action",
+    reason:
+      "Full-width mobile approval confirm CTA per approved DoR gQGWxnVNPVXfYcJQ v3 (#6139)",
+  },
+  {
+    file: "apps/dashboard/src/library/assistant/libraryThread.css",
+    selector: ".oa-split-main",
+    property: "min-height",
+    category: "primary-fullwidth-action",
+    reason:
+      "Full-width mobile split-approval primary CTA per approved DoR gQGWxnVNPVXfYcJQ v3 (#6139)",
+  },
+  {
+    file: "apps/dashboard/src/library/assistant/libraryThread.css",
+    selector: ".oa-split-caret",
+    property: "min-height",
+    category: "primary-fullwidth-action",
+    reason:
+      "Full-width mobile split-approval scope caret paired with .oa-split-main per DoR gQGWxnVNPVXfYcJQ v3 (#6139)",
+  },
 
   // Transparent touch targets with separately painted compact faces
   {
