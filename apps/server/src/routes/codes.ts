@@ -60,6 +60,7 @@ import {
 } from "../services/seat-limit.js";
 import {
   getUserWithEpoch,
+  insertBootstrapOwner,
   insertJoiningMember,
   insertSharedGuest,
   insertUser,
@@ -422,13 +423,15 @@ async function authLimit(c: Context<AppEnv>, installKey: string, ip: string) {
 async function ensureUser(
   c: Context<AppEnv>,
   email: string,
-  role: "member" | "guest",
+  role: "owner" | "member" | "guest",
   /** #2580: a new member by the domain join, made only while a seat is left. */
   seatGuard = false,
 ): Promise<string | null> {
   const now = Date.now();
   const name = email.slice(0, email.lastIndexOf("@")) || email;
-  if (seatGuard && role === "member")
+  if (role === "owner")
+    await insertBootstrapOwner(c.env, { email, name, now }).run();
+  else if (seatGuard && role === "member")
     await insertJoiningMember(c.env, {
       email,
       name,
@@ -785,8 +788,11 @@ export function mountCodes(app: AppType): void {
     // #2580: a new member by the domain join stops at the seat limit: read
     // first, then enforced again in the insert (ensureUser's seat guard), so
     // two joins can't both take the last seat. The mailbox is proven, so the
-    // refusal can say why.
-    const joining = first?.kind === "member" && first.userId === null;
+    // refusal can say why. First-owner bootstrap (#6172) is never a domain join.
+    const joining =
+      first?.kind === "member" &&
+      first.userId === null &&
+      first.role === "member";
     const seatRefusal = async (limit: number | null) => {
       if (limit !== null) await seatLimitRefused(c.env, email, limit);
       logAuth({ provider: "code", outcome: "refused", stage: "seat_limit" });
@@ -804,7 +810,11 @@ export function mountCodes(app: AppType): void {
         ? await ensureUser(
             c,
             email,
-            first.kind === "guest" ? "guest" : "member",
+            first.kind === "guest"
+              ? "guest"
+              : first.role === "owner"
+                ? "owner"
+                : "member",
             joining,
           )
         : null;
