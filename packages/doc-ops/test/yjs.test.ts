@@ -1,4 +1,9 @@
-import { docFragment } from "@oa/doc-schema";
+import {
+  docFragment,
+  docSchema,
+  docToYXmlFragment,
+  yXmlFragmentToDoc,
+} from "@oa/doc-schema";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
@@ -274,4 +279,70 @@ it("recognizes pending deletes and normal empty V2 update representations", () =
   doc.destroy();
   remote.destroy();
   empty.destroy();
+});
+
+describe("empty tables in Yjs round-trip (#6150)", () => {
+  function emptyTableDoc(includeSurrounding = true): Y.Doc {
+    const { doc, paragraph, table, tableRow, tableHeader, tableCell } =
+      docSchema.nodes;
+    const emptyTable = table.create(null, [
+      tableRow.create(null, [
+        tableHeader.create(null, [paragraph.create()]),
+        tableHeader.create(null, [paragraph.create()]),
+        tableHeader.create(null, [paragraph.create()]),
+      ]),
+      tableRow.create(null, [
+        tableCell.create(null, [paragraph.create()]),
+        tableCell.create(null, [paragraph.create()]),
+        tableCell.create(null, [paragraph.create()]),
+      ]),
+    ]);
+    const blocks = includeSurrounding
+      ? [
+          paragraph.create(null, docSchema.text("Top")),
+          emptyTable,
+          paragraph.create(null, docSchema.text("Bottom")),
+        ]
+      : [emptyTable];
+    const ydoc = new Y.Doc();
+    docToYXmlFragment(doc.create(null, blocks), docFragment(ydoc));
+    return ydoc;
+  }
+
+  it("reads empty tables as GFM Markdown and deletes/replaces them cleanly in Yjs", () => {
+    const ydoc = emptyTableDoc(true);
+    expect(readDoc(ydoc)).toBe(
+      "Top\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n\nBottom\n",
+    );
+
+    const replaced = applyDocOps(ydoc, [
+      {
+        op: "replace",
+        tableIndex: 0,
+        with: "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |",
+      },
+    ]);
+    expect(replaced.ok).toBe(true);
+    expect(readDoc(ydoc)).toBe(
+      "Top\n\n| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n\nBottom\n",
+    );
+
+    const deleted = applyDocOps(ydoc, [{ op: "delete", tableIndex: 0 }]);
+    expect(deleted.ok).toBe(true);
+    expect(readDoc(ydoc)).toBe("Top\n\nBottom\n");
+    ydoc.destroy();
+  });
+
+  it("deletes the sole empty table in a Y.Doc leaving a valid ProseMirror doc", () => {
+    const ydoc = emptyTableDoc(false);
+    expect(readDoc(ydoc)).toBe("|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n");
+    const deleted = applyDocOps(ydoc, [{ op: "delete", tableIndex: 0 }]);
+    expect(deleted.ok).toBe(true);
+    const pm = yXmlFragmentToDoc(docFragment(ydoc));
+    expect(() => pm.check()).not.toThrow();
+    expect(pm.childCount).toBe(1);
+    expect(pm.firstChild?.type.name).toBe("paragraph");
+    expect(readDoc(ydoc)).toBe("");
+    ydoc.destroy();
+  });
 });

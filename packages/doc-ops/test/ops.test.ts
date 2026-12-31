@@ -664,3 +664,226 @@ describe("link titles and code languages", () => {
     expect(bad).toContain("x");
   });
 });
+
+describe("tableIndex structural table operations (#6150)", () => {
+  const EMPTY_TABLE = "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |";
+  const HEADERLESS_EMPTY_TABLE =
+    "<!-- oa:table-no-header -->\n|  |  |\n| --- | --- |\n|  |  |";
+
+  it("deletes an empty table by tableIndex: 0 while preserving surrounding prose", () => {
+    const md = `Before\n\n${EMPTY_TABLE}\n\nAfter\n`;
+    expect(edit(md, [{ op: "delete", tableIndex: 0 }])).toBe(
+      "Before\n\nAfter\n",
+    );
+  });
+
+  it("deletes the sole empty table in a doc leaving a valid single empty paragraph", () => {
+    const doc = markdownToDoc(`${EMPTY_TABLE}\n`).doc;
+    const res = applyOpsToDoc(doc, [{ op: "delete", tableIndex: 0 }]);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.doc.childCount).toBe(1);
+    expect(res.doc.firstChild?.type.name).toBe("paragraph");
+    expect(res.doc.firstChild?.content.size).toBe(0);
+    expect(docToMarkdown(res.doc)).toBe("");
+  });
+
+  it("deletes the 2nd table (tableIndex: 1) while preserving the 1st table including headerless tables", () => {
+    const md = [
+      "Intro",
+      "",
+      HEADERLESS_EMPTY_TABLE,
+      "",
+      "Middle",
+      "",
+      EMPTY_TABLE,
+      "",
+      "Outro",
+      "",
+    ].join("\n");
+    const out = edit(md, [{ op: "delete", tableIndex: 1 }]);
+    expect(out).toBe(`Intro\n\n${HEADERLESS_EMPTY_TABLE}\n\nMiddle\n\nOutro\n`);
+  });
+
+  it("deletes a headerless empty table by tableIndex: 0", () => {
+    const md = `${HEADERLESS_EMPTY_TABLE}\n\nKeep me.\n`;
+    expect(edit(md, [{ op: "delete", tableIndex: 0 }])).toBe("Keep me.\n");
+  });
+
+  it("deletes a table inside a blockquote (removing an emptied blockquote) and inside a list item", () => {
+    // Table is the sole block inside a blockquote -> removes the empty blockquote cleanly.
+    const quoted = markdownToDoc(
+      `Before\n\n> |  |  |\n> | --- | --- |\n> |  |  |\n\nAfter\n`,
+    ).doc;
+    const delQuoted = applyOpsToDoc(quoted, [{ op: "delete", tableIndex: 0 }]);
+    expect(delQuoted.ok).toBe(true);
+    if (delQuoted.ok) {
+      expect(docToMarkdown(delQuoted.doc)).toBe("Before\n\nAfter\n");
+    }
+
+    // Table as the sole child of a sole blockquote in the doc -> leaves a valid empty paragraph.
+    const onlyQuoted = markdownToDoc(
+      `> |  |  |\n> | --- | --- |\n> |  |  |\n`,
+    ).doc;
+    const delOnlyQuoted = applyOpsToDoc(onlyQuoted, [
+      { op: "delete", tableIndex: 0 },
+    ]);
+    expect(delOnlyQuoted.ok).toBe(true);
+    if (delOnlyQuoted.ok) {
+      expect(delOnlyQuoted.doc.childCount).toBe(1);
+      expect(delOnlyQuoted.doc.firstChild?.type.name).toBe("paragraph");
+      expect(docToMarkdown(delOnlyQuoted.doc)).toBe("");
+    }
+
+    // Table inside a list item keeps the list item's leading paragraph intact.
+    const inList = markdownToDoc(
+      "- Item heading\n\n  |  |  |\n  | --- | --- |\n  |  |  |\n",
+    ).doc;
+    const delInList = applyOpsToDoc(inList, [{ op: "delete", tableIndex: 0 }]);
+    expect(delInList.ok).toBe(true);
+    if (delInList.ok) {
+      expect(docToMarkdown(delInList.doc)).toBe("- Item heading\n");
+    }
+  });
+
+  it("replaces an empty table with a populated GFM table, headerless table, prose, multi-block Markdown, or empty string", () => {
+    const md = `Intro\n\n${EMPTY_TABLE}\n\nOutro\n`;
+
+    const withPopulated = edit(md, [
+      {
+        op: "replace",
+        tableIndex: 0,
+        with: "| Name | Score |\n| :--- | ---: |\n| Ada | 42 |",
+      },
+    ]);
+    expect(withPopulated).toBe(
+      "Intro\n\n| Name | Score |\n| :--- | ---: |\n| Ada | 42 |\n\nOutro\n",
+    );
+
+    const withHeaderless = edit(md, [
+      {
+        op: "replace",
+        tableIndex: 0,
+        with: "<!-- oa:table-no-header -->\n| Key | Val |\n| --- | --- |\n| k | v |",
+      },
+    ]);
+    expect(withHeaderless).toBe(
+      "Intro\n\n<!-- oa:table-no-header -->\n| Key | Val |\n| --- | --- |\n| k | v |\n\nOutro\n",
+    );
+
+    const withProse = edit(md, [
+      { op: "replace", tableIndex: 0, with: "Replaced with **prose**." },
+    ]);
+    expect(withProse).toBe("Intro\n\nReplaced with **prose**.\n\nOutro\n");
+
+    const withBlocks = edit(md, [
+      { op: "replace", tableIndex: 0, with: "## Summary\n\n- One\n- Two" },
+    ]);
+    expect(withBlocks).toBe("Intro\n\n## Summary\n\n- One\n- Two\n\nOutro\n");
+
+    // Empty replacement deletes the table cleanly (including when it is the sole block).
+    expect(edit(md, [{ op: "replace", tableIndex: 0, with: "" }])).toBe(
+      "Intro\n\nOutro\n",
+    );
+    expect(
+      edit(`${EMPTY_TABLE}\n`, [{ op: "replace", tableIndex: 0, with: "   " }]),
+    ).toBe("");
+  });
+
+  it("applies sequential multi-op batches in document order and rolls back atomically on failure", () => {
+    const md = [
+      "Top",
+      "",
+      "| T0 |\n| --- |\n| a |",
+      "",
+      "| T1 |\n| --- |\n| b |",
+      "",
+      "| T2 |\n| --- |\n| c |",
+      "",
+    ].join("\n");
+
+    // Deleting tableIndex 0 shifts T1 -> 0 and T2 -> 1.
+    expect(
+      edit(md, [
+        { op: "delete", tableIndex: 0 },
+        { op: "replace", tableIndex: 1, with: "Replaced T2." },
+      ]),
+    ).toBe("Top\n\n| T1 |\n| --- |\n| b |\n\nReplaced T2.\n");
+
+    // Out-of-bounds on op 1 after op 0 shifted tables fails atomically with tableCount.
+    const doc = markdownToDoc(md).doc;
+    const failed = applyOpsToDoc(doc, [
+      { op: "delete", tableIndex: 0 },
+      { op: "delete", tableIndex: 2 },
+    ]);
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.error).toMatchObject({
+        code: "invalid_op",
+        opIndex: 1,
+        tableCount: 2,
+      });
+      expect(failed.error.message).toContain("tableIndex 2 is out of range");
+      expect(failed.error.message).toContain("2 tables");
+    }
+    // Original doc untouched.
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("reports tableCount cleanly on out-of-range tableIndex (0 tables, 1 table, N tables)", () => {
+    const noTables = failure("Just prose.\n", [
+      { op: "delete", tableIndex: 0 },
+    ]);
+    expect(noTables).toMatchObject({
+      code: "invalid_op",
+      opIndex: 0,
+      tableCount: 0,
+    });
+    expect(noTables.message).toContain("0 tables");
+
+    const oneTable = failure(`${EMPTY_TABLE}\n`, [
+      { op: "replace", tableIndex: 2, with: "nope" },
+    ]);
+    expect(oneTable).toMatchObject({
+      code: "invalid_op",
+      opIndex: 0,
+      tableCount: 1,
+    });
+    expect(oneTable.message).toContain("1 table)");
+  });
+
+  it("rejects invalid, ambiguous, negative, non-integer, and mismatched tableIndex ops", () => {
+    const cases: [unknown, RegExp][] = [
+      [[{ op: "delete" }], /either quote or tableIndex/],
+      [[{ op: "replace", with: "x" }], /either quote or tableIndex/],
+      [
+        [{ op: "delete", quote: "a", tableIndex: 0 }],
+        /either quote or tableIndex, not both/,
+      ],
+      [
+        [{ op: "replace", quote: "a", tableIndex: 0, with: "x" }],
+        /either quote or tableIndex, not both/,
+      ],
+      [[{ op: "delete", tableIndex: -1 }], /non-negative integer/],
+      [[{ op: "delete", tableIndex: 1.5 }], /non-negative integer/],
+      [[{ op: "delete", tableIndex: Number.NaN }], /non-negative integer/],
+      [
+        [{ op: "delete", tableIndex: Number.POSITIVE_INFINITY }],
+        /non-negative integer/,
+      ],
+      [[{ op: "delete", tableIndex: "0" }], /non-negative integer/],
+      [[{ op: "delete", tableIndex: null }], /non-negative integer/],
+      [[{ op: "replace", tableIndex: 0 }], /with must be/],
+      [[{ op: "delete", tableIndex: 0, prefix: "x" }], /prefix and suffix/],
+      [
+        [{ op: "replace", tableIndex: 0, with: "x", suffix: "y" }],
+        /prefix and suffix/,
+      ],
+    ];
+    for (const [ops, re] of cases) {
+      const err = failure(`${EMPTY_TABLE}\n`, ops);
+      expect(err.code, JSON.stringify(ops)).toBe("invalid_op");
+      expect(err.message, JSON.stringify(ops)).toMatch(re);
+    }
+  });
+});

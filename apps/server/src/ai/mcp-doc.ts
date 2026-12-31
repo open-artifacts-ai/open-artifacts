@@ -62,6 +62,26 @@ export async function executeDocEdit(
           message: "Read the current Doc before editing.",
         },
       };
+    if (
+      args.suggest === true &&
+      Array.isArray(args.ops) &&
+      args.ops.some(
+        (op) =>
+          typeof op === "object" &&
+          op !== null &&
+          !Array.isArray(op) &&
+          "tableIndex" in op &&
+          (op as Record<string, unknown>).tableIndex !== undefined,
+      )
+    )
+      return {
+        ok: false,
+        output: {
+          error: "invalid_op",
+          message:
+            "Table operations using tableIndex require direct edits. Omit suggest and retry if you have edit access.",
+        },
+      };
     const server = createServer({
       env,
       agent,

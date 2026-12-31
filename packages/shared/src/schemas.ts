@@ -2988,9 +2988,10 @@ export const RestoreVersionInputSchema = z.strictObject({
 export type RestoreVersionInput = z.infer<typeof RestoreVersionInputSchema>;
 
 /**
- * edit_doc (#1100): small anchored operations on a doc, applied through its
- * room. The operations are validated by @oa/doc-ops (too_many_ops,
- * invalid_op, quote_not_found, ...), so here each is only an object.
+ * edit_doc (#1100, #6150): small anchored operations (quote-based or 0-based
+ * `tableIndex` for whole tables) on a doc, applied through its room. The
+ * operations are validated by @oa/doc-ops (too_many_ops, invalid_op,
+ * quote_not_found, ...), so here each is only an object.
  */
 export const EditDocBodySchema = z.strictObject({
   ops: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
