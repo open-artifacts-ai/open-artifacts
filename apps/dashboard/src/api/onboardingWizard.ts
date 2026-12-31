@@ -44,6 +44,10 @@ export function useOnboardingWizard(active = true) {
     queryKey: onboardingWizardQk.state(me?.user.id),
     enabled: eligible,
     retry: false,
+    // Mounting a second consumer (e.g. FinishSetupBanner in Library after
+    // AppLayout fails open on error) must not retry an already-errored query
+    // and bounce AppLayout back into its loading gate in a loop (#6165).
+    retryOnMount: false,
     staleTime: 30_000,
     queryFn: ({ signal }) =>
       api.get(R.onboardingWizard, OnboardingWizardStateSchema, signal),

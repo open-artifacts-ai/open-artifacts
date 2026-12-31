@@ -3,6 +3,7 @@ import {
   type Member,
   type MemberInviteResult,
   ONBOARDING_INSPIRATION_FLAG,
+  ONBOARDING_WIZARD_V1_FLAG,
   R,
   type ShareResult,
   TEST_HOOKS,
@@ -187,6 +188,60 @@ test("an invited member outside the domain signs in by code and lands on Library
   const me = (await meRes.json()) as Me;
   expect(me.user).toMatchObject({ id: r.id, email: invited, role: "member" });
   expect(me.auth).toMatchObject({ method: "code", readOnly: false, cap: null });
+
+  if (me.flags[ONBOARDING_WIZARD_V1_FLAG]) {
+    // #6109 / #6165: when onboarding.wizard_v1 is on, a newly invited member
+    // lands on Screen 1 ("Confirm your name") instead of DisplayNamePrompt or
+    // Welcome. Complete Step 1 and skip to Library.
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Confirm your name" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("dialog", { name: "What do you like to be called?" }),
+    ).toHaveCount(0);
+    const name = page.getByRole("textbox", { name: "Your name" });
+    await name.fill(`T19 ${RUN} invited`);
+    await expect(name).toHaveValue(`T19 ${RUN} invited`);
+    await page.getByRole("button", { name: "Continue →" }).click();
+    await expect(
+      page.getByRole("heading", {
+        level: 1,
+        name: "Tell us what brings you here",
+      }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Go to step 5: First Artifact" })
+      .click();
+    const dismissed = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === R.onboarding &&
+        res.request().method() === "PATCH",
+    );
+    await page
+      .getByRole("button", { name: "Skip straight to team Library" })
+      .click();
+    expect((await dismissed).status()).toBe(200);
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Library" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("dialog", { name: "What do you like to be called?" }),
+    ).toHaveCount(0);
+    const onboarding = await page.request.get(`${A.app}${R.onboarding}`, {
+      headers: { "x-oa-request": "1" },
+    });
+    expect(onboarding.status()).toBe(200);
+    expect(await onboarding.json()).toMatchObject({
+      hasArtifacts: false,
+      wizard: {
+        status: "dismissed",
+        shouldShow: false,
+        displayName: `T19 ${RUN} invited`,
+      },
+    });
+    await expect(page).toHaveURL(`${A.app}/`);
+    return;
+  }
 
   // The name prompt shows only when the server says a name is needed (an
   // invite may already carry one); /me decides, so the test never races it.
