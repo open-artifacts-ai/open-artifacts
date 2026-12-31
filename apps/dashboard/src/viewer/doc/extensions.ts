@@ -9,7 +9,7 @@ import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import type { Fragment, Mark, Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
-import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import type { MutableRefObject } from "react";
 import type * as Y from "yjs";
@@ -25,6 +25,10 @@ import {
   renderCaret,
   renderSelection,
 } from "./cursors";
+import {
+  createDocCodeBlockNodeView,
+  createDocCodeHighlightPlugin,
+} from "./DocCodeBlock";
 import {
   createAlertBlockquoteNodeView,
   DocFootnoteDef,
@@ -236,6 +240,32 @@ export function contentExtensions(opts?: {
       addExtensions() {
         return (this.parent?.() ?? []).map((ext) => {
           if (ext.name === "code") return ext.extend({ excludes: "" });
+          if (ext.name === "codeBlock")
+            return ext.extend({
+              addNodeView() {
+                return ({
+                  node,
+                  view,
+                  getPos,
+                }: {
+                  node: PMNode;
+                  view: EditorView;
+                  getPos: () => number | undefined;
+                }) =>
+                  createDocCodeBlockNodeView(
+                    node,
+                    view,
+                    getPos,
+                    directEditingRef,
+                  );
+              },
+              addProseMirrorPlugins() {
+                return [
+                  ...(this.parent?.() ?? []),
+                  createDocCodeHighlightPlugin(),
+                ];
+              },
+            });
           if (ext.name === "blockquote")
             return ext.extend({
               addAttributes() {

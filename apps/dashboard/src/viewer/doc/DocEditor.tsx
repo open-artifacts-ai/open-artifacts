@@ -37,6 +37,7 @@ import {
 } from "./commentAnchors";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
+import { DOC_CODE_REFRESH_META } from "./DocCodeBlock";
 import { DOC_IMAGE_ERROR_EVENT, DocImagePasteDrop } from "./DocImageNode";
 import {
   DocLoadingSkeleton,
@@ -575,6 +576,8 @@ function Loaded({
   imagesEnabledRef.current = imagesEnabled;
   const imageCanCommentRef = useRef(canComment);
   imageCanCommentRef.current = canComment;
+  const directEditingRef = useRef(directEditing);
+  directEditingRef.current = directEditing;
   const imageDirectEditingRef = useRef(true);
   imageDirectEditingRef.current = !suggestingEnabled || directEditing;
   const imageOnCommentRef = useRef<((quote: string) => void) | null>(null);
@@ -584,7 +587,7 @@ function Loaded({
     () => [
       ...contentExtensions({
         suggestingEnabled,
-        directEditingRef: imageDirectEditingRef,
+        directEditingRef,
       }),
       DocImagePasteDrop.configure({
         artifactId,
@@ -647,7 +650,9 @@ function Loaded({
     editor?.setEditable(editable);
     if (editor && !editor.isDestroyed) {
       editor.view.dispatch(
-        editor.state.tr.setMeta(DOC_TABLE_REFRESH_META, { directEditing }),
+        editor.state.tr
+          .setMeta(DOC_TABLE_REFRESH_META, { directEditing })
+          .setMeta(DOC_CODE_REFRESH_META, { directEditing }),
       );
     }
   }, [editor, editable, directEditing]);

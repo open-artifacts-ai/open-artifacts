@@ -11,6 +11,7 @@ import {
   isAllowedFootnoteLabel,
   isAllowedHref,
   isAllowedIsoDate,
+  isAllowedLanguage,
   isAllowedTableAlign,
   parseDocImageWidthPx,
 } from "@oa/doc-schema";
@@ -194,6 +195,101 @@ function renderTable(n: DocJSON): string {
   return `<div class="oa-table-wrap"><table>${thead}${tbody}</table></div>`;
 }
 
+const CODE_LANG_LABELS = new Map<string, string>([
+  ["typescript", "TypeScript"],
+  ["ts", "TypeScript"],
+  ["mts", "TypeScript"],
+  ["cts", "TypeScript"],
+  ["javascript", "JavaScript"],
+  ["js", "JavaScript"],
+  ["mjs", "JavaScript"],
+  ["cjs", "JavaScript"],
+  ["node", "JavaScript"],
+  ["python", "Python"],
+  ["py", "Python"],
+  ["python3", "Python"],
+  ["sql", "SQL"],
+  ["json", "JSON"],
+  ["jsonc", "JSONC"],
+  ["bash", "Bash"],
+  ["sh", "Bash"],
+  ["zsh", "Bash"],
+  ["shell", "Bash"],
+  ["shellscript", "Bash"],
+  ["console", "Shell session"],
+  ["shellsession", "Shell session"],
+  ["c", "C"],
+  ["h", "C"],
+  ["cpp", "C++"],
+  ["c++", "C++"],
+  ["cc", "C++"],
+  ["hpp", "C++"],
+  ["csharp", "C#"],
+  ["cs", "C#"],
+  ["c#", "C#"],
+  ["css", "CSS"],
+  ["dart", "Dart"],
+  ["diff", "Diff"],
+  ["patch", "Diff"],
+  ["dockerfile", "Dockerfile"],
+  ["docker", "Dockerfile"],
+  ["elixir", "Elixir"],
+  ["ex", "Elixir"],
+  ["exs", "Elixir"],
+  ["go", "Go"],
+  ["golang", "Go"],
+  ["graphql", "GraphQL"],
+  ["gql", "GraphQL"],
+  ["hcl", "HCL"],
+  ["tf", "HCL"],
+  ["terraform", "HCL"],
+  ["html", "HTML"],
+  ["htm", "HTML"],
+  ["ini", "INI"],
+  ["java", "Java"],
+  ["jsx", "JSX"],
+  ["kotlin", "Kotlin"],
+  ["kt", "Kotlin"],
+  ["kts", "Kotlin"],
+  ["lua", "Lua"],
+  ["makefile", "Makefile"],
+  ["make", "Makefile"],
+  ["mk", "Makefile"],
+  ["markdown", "Markdown"],
+  ["md", "Markdown"],
+  ["mdx", "MDX"],
+  ["php", "PHP"],
+  ["r", "R"],
+  ["ruby", "Ruby"],
+  ["rb", "Ruby"],
+  ["rust", "Rust"],
+  ["rs", "Rust"],
+  ["scss", "SCSS"],
+  ["svelte", "Svelte"],
+  ["swift", "Swift"],
+  ["toml", "TOML"],
+  ["tsx", "TSX"],
+  ["vue", "Vue"],
+  ["xml", "XML"],
+  ["svg", "XML"],
+  ["yaml", "YAML"],
+  ["yml", "YAML"],
+  ["zig", "Zig"],
+]);
+
+function renderCodeBlock(n: DocJSON): string {
+  const raw = n.attrs?.language;
+  const lang = typeof raw === "string" && isAllowedLanguage(raw) ? raw : null;
+  const normKey = lang ? lang.toLowerCase() : null;
+  const label =
+    (normKey ? CODE_LANG_LABELS.get(normKey) : undefined) ?? "Plain text";
+  const dataLang = lang
+    ? ` data-lang="${esc(normKey ?? lang)}"`
+    : ' data-lang="plaintext"';
+  const codeClass = lang ? ` class="language-${esc(lang)}"` : "";
+  return `<div class="oa-cb"${dataLang}><div class="oa-cb-head"><span class="oa-cb-lang">${esc(label)}</span></div><pre class="oa-cb-pre"><code${codeClass}>${kids(n)}</code></pre></div>`;
+}
+
 // The id of the artifact being rendered, for image URLs (set per render: the
 // walk is synchronous).
 let renderArtifactId: string | null = null;
@@ -233,12 +329,8 @@ function node(n: DocJSON): string {
       }
       return `<blockquote>${kids(n)}</blockquote>`;
     }
-    case "codeBlock": {
-      const lang = n.attrs?.language
-        ? ` class="language-${esc(String(n.attrs.language))}"`
-        : "";
-      return `<pre><code${lang}>${kids(n)}</code></pre>`;
-    }
+    case "codeBlock":
+      return renderCodeBlock(n);
     case "horizontalRule":
       return "<hr>";
     case "bulletList":
@@ -267,7 +359,7 @@ function node(n: DocJSON): string {
 }
 
 const CSS =
-  ":root{color-scheme:light dark}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}h4{font-size:1rem;margin:1.5rem 0 .25rem}h5,h6{font-size:.875rem;margin:1.25rem 0 .25rem;color:#5f6670}pre{overflow-x:auto;padding:.75rem;background:#8881;border-radius:6px}code{font-family:ui-monospace,monospace}:not(pre)>code{padding:.1em .35em;border:1px solid #8883;border-radius:4px;background:#8881;font-size:.875em}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}blockquote.oa-alert{padding:.75rem 1rem;border-radius:0 6px 6px 0;background:#8881}blockquote.oa-alert .oa-alert-title{margin:0 0 .25rem;font-size:.8rem;font-weight:600}blockquote.oa-alert-note{border-left-color:#2350d0;background:rgba(35,80,208,.06)}blockquote.oa-alert-note .oa-alert-title{color:#1d45b8}blockquote.oa-alert-tip{border-left-color:#157a3a;background:rgba(21,122,58,.06)}blockquote.oa-alert-tip .oa-alert-title{color:#157a3a}blockquote.oa-alert-important{border-left-color:#7c3aed;background:rgba(124,58,237,.06)}blockquote.oa-alert-important .oa-alert-title{color:#6d28d9}blockquote.oa-alert-warning{border-left-color:#b45309;background:rgba(180,83,9,.07)}blockquote.oa-alert-warning .oa-alert-title{color:#b45309}blockquote.oa-alert-caution{border-left-color:#be2f1c;background:rgba(190,47,28,.07)}blockquote.oa-alert-caution .oa-alert-title{color:#be2f1c}ul.tasks,li.oa-task-item{list-style:none}ul.tasks{padding-left:0}.oa-table-wrap{max-width:100%;overflow-x:auto;margin:.75rem 0 1.5rem}table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}th{padding:8px 16px 8px 0;border-bottom:1px solid #8886;color:#5f6670;font-weight:500;text-align:left;vertical-align:top;white-space:nowrap}td{padding:9px 16px 9px 0;border-bottom:1px solid #8883;vertical-align:top}th:last-child,td:last-child{padding-right:0}th>p,td>p{margin:0}sup.oa-footnote-ref{font-size:.72em;line-height:0}sup.oa-footnote-ref a{padding:0 2px;text-decoration:none}.oa-footnote-def{display:flex;gap:.5rem;margin:.5rem 0;font-size:.875rem;color:#5f6670}.oa-footnote-def p{margin:0 0 .5rem}.oa-footnote-def p:last-child{margin-bottom:0}.oa-footnote-label{font-weight:500;font-variant-numeric:tabular-nums}img{max-width:100%}figure{margin:1.25rem auto;text-align:center;width:76%}figure[data-width=wide]{width:100%}figure[data-width=full]{width:100vw;max-width:100vw;margin-left:calc(50% - 50vw)}figure img{display:block;width:100%;height:auto;border-radius:6px}figcaption{margin-top:.4rem;font-size:.85em;color:#6b7280}@media(max-width:520px){figure{width:100%}}@media print{.oa-table-wrap{overflow:visible}tr{break-inside:avoid}figure{break-inside:avoid;width:100%!important;margin-left:0!important}figure img{max-width:100%}}ins.oa-sug-ins{background:#e3f3e8;color:#157a3a;text-decoration:none;border-bottom:1.5px solid #157a3a;padding:1px 3px;border-radius:3px}figure.oa-sug-fig-insert img{outline:2px solid #157a3a;outline-offset:2px}figure.oa-sug-fig-delete img{outline:2px dashed #be2f1c;outline-offset:2px;opacity:.62}del.oa-sug-del{background:#fbe7e3;color:#be2f1c;text-decoration:line-through;padding:1px 3px;border-radius:3px}.oa-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:6px;border:1px solid #8884;font-size:.9em;text-decoration:none;color:inherit}.oa-chip-agent{background:#e7edfc;color:#1d45b8;border-color:#2350d04d}.oa-chip-date{font-family:ui-monospace,monospace;font-size:.85em}";
+  ":root{color-scheme:light dark;--cb-bg:#f6f7f9;--cb-head:#f1f3f6;--cb-border:#e2e6ec;--cb-muted:#5f6670;--cb-fg:#15181c}@media(prefers-color-scheme:dark){:root{--cb-bg:#161b22;--cb-head:#1c222b;--cb-border:#2a313c;--cb-muted:#8b94a2;--cb-fg:#e9ebee}}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}h4{font-size:1rem;margin:1.5rem 0 .25rem}h5,h6{font-size:.875rem;margin:1.25rem 0 .25rem;color:#5f6670}.oa-cb{margin:1.125rem 0 1.25rem;border:1px solid var(--cb-border);border-radius:8px;background:var(--cb-bg)}.oa-cb-head{display:flex;align-items:center;height:36px;padding:0 12px;background:var(--cb-head);border-bottom:1px solid var(--cb-border);border-radius:7px 7px 0 0}.oa-cb-lang{font-size:12px;font-weight:500;color:var(--cb-muted)}.oa-cb pre{margin:0;padding:14px 16px;overflow-x:auto;background:transparent;border-radius:0 0 7px 7px;color:var(--cb-fg);font:400 13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2}.oa-cb pre code{white-space:pre;display:block}pre{overflow-x:auto;padding:.75rem;background:var(--cb-bg);border-radius:6px}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}:not(pre)>code{padding:.1em .35em;border:1px solid var(--cb-border);border-radius:4px;background:var(--cb-bg);font-size:.875em}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}blockquote.oa-alert{padding:.75rem 1rem;border-radius:0 6px 6px 0;background:#8881}blockquote.oa-alert .oa-alert-title{margin:0 0 .25rem;font-size:.8rem;font-weight:600}blockquote.oa-alert-note{border-left-color:#2350d0;background:rgba(35,80,208,.06)}blockquote.oa-alert-note .oa-alert-title{color:#1d45b8}blockquote.oa-alert-tip{border-left-color:#157a3a;background:rgba(21,122,58,.06)}blockquote.oa-alert-tip .oa-alert-title{color:#157a3a}blockquote.oa-alert-important{border-left-color:#7c3aed;background:rgba(124,58,237,.06)}blockquote.oa-alert-important .oa-alert-title{color:#6d28d9}blockquote.oa-alert-warning{border-left-color:#b45309;background:rgba(180,83,9,.07)}blockquote.oa-alert-warning .oa-alert-title{color:#b45309}blockquote.oa-alert-caution{border-left-color:#be2f1c;background:rgba(190,47,28,.07)}blockquote.oa-alert-caution .oa-alert-title{color:#be2f1c}ul.tasks,li.oa-task-item{list-style:none}ul.tasks{padding-left:0}.oa-table-wrap{max-width:100%;overflow-x:auto;margin:.75rem 0 1.5rem}table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}th{padding:8px 16px 8px 0;border-bottom:1px solid #8886;color:#5f6670;font-weight:500;text-align:left;vertical-align:top;white-space:nowrap}td{padding:9px 16px 9px 0;border-bottom:1px solid #8883;vertical-align:top}th:last-child,td:last-child{padding-right:0}th>p,td>p{margin:0}sup.oa-footnote-ref{font-size:.72em;line-height:0}sup.oa-footnote-ref a{padding:0 2px;text-decoration:none}.oa-footnote-def{display:flex;gap:.5rem;margin:.5rem 0;font-size:.875rem;color:#5f6670}.oa-footnote-def p{margin:0 0 .5rem}.oa-footnote-def p:last-child{margin-bottom:0}.oa-footnote-label{font-weight:500;font-variant-numeric:tabular-nums}img{max-width:100%}figure{margin:1.25rem auto;text-align:center;width:76%}figure[data-width=wide]{width:100%}figure[data-width=full]{width:100vw;max-width:100vw;margin-left:calc(50% - 50vw)}figure img{display:block;width:100%;height:auto;border-radius:6px}figcaption{margin-top:.4rem;font-size:.85em;color:#6b7280}@media(max-width:520px){figure{width:100%}}@media print{.oa-table-wrap{overflow:visible}.oa-cb pre{overflow:visible}.oa-cb pre code{white-space:pre-wrap;overflow-wrap:anywhere}tr{break-inside:avoid}figure{break-inside:avoid;width:100%!important;margin-left:0!important}figure img{max-width:100%}}ins.oa-sug-ins{background:#e3f3e8;color:#157a3a;text-decoration:none;border-bottom:1.5px solid #157a3a;padding:1px 3px;border-radius:3px}figure.oa-sug-fig-insert img{outline:2px solid #157a3a;outline-offset:2px}figure.oa-sug-fig-delete img{outline:2px dashed #be2f1c;outline-offset:2px;opacity:.62}del.oa-sug-del{background:#fbe7e3;color:#be2f1c;text-decoration:line-through;padding:1px 3px;border-radius:3px}.oa-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:6px;border:1px solid #8884;font-size:.9em;text-decoration:none;color:inherit}.oa-chip-agent{background:#e7edfc;color:#1d45b8;border-color:#2350d04d}.oa-chip-date{font-family:ui-monospace,monospace;font-size:.85em}";
 
 /** The doc as one standalone HTML page. */
 export function docToHtml(
