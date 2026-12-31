@@ -277,6 +277,8 @@ export type HostedAiTurnOptions = {
   onAdmitted?: () => void;
   /** #5948/#6022: a Library conversation turn: replies come back to it and attached pictures feed TurnImages. */
   libraryThread?: { messageSeq: number; messageId?: string };
+  /** #6139: initialize afterRead taint when resuming after an approved connector read. */
+  initialAfterRead?: boolean;
   /**
    * #5948: the private Library conversation is in this turn's context, on a
    * page only the member reads. Writes stay on that page, and only while it
@@ -1686,7 +1688,7 @@ export async function runHostedAiTurn(
           })}`
         : text;
     };
-    let afterRead = false;
+    let afterRead = opts.initialAfterRead === true;
     // Settings need a stricter test than page edits: once anything another
     // person or page could have written is in context, a settings change
     // waits for the user's own confirmation (#5431).
@@ -1990,9 +1992,21 @@ export async function runHostedAiTurn(
                         args: args ?? {},
                         afterRead,
                         allowBrokerRefresh,
-                        ...(library ? { readOnly: true } : {}),
+                        // #6139: lift blanket readOnly on persistent Library turns so personal
+                        // connectors obey their configured writePolicy (ask_to_write / read_only / allow_writes).
+                        ...(library && !opts.libraryThread
+                          ? { readOnly: true }
+                          : {}),
                         ...(route?.kind === "external"
                           ? { revision: route.revision }
+                          : {}),
+                        ...(opts.libraryThread?.messageId && !artifactId
+                          ? {
+                              libraryThread: {
+                                userId: user.id,
+                                messageId: opts.libraryThread.messageId,
+                              },
+                            }
                           : {}),
                         thread:
                           artifactId && threadId
@@ -2033,6 +2047,17 @@ export async function runHostedAiTurn(
                 }
                 if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                 if (result.approval) {
+                  if (opts.libraryThread && !artifactId) {
+                    effects.connectorApproval = result.approval;
+                    finalReply =
+                      result.approval.access === "read"
+                        ? `${result.approval.connectorName} asked for confirmation before continuing.`
+                        : `This action will run in ${result.approval.connectorName}. Review the details before allowing it.`;
+                    hasSubstantiveReply = true;
+                    stoppedReason = "completed";
+                    hitCap = true;
+                    return { kind: "break" };
+                  }
                   await postConnectorApproval(ctx, result.approval);
                   finalReply = "Waiting for your decision.";
                   hitCap = true;

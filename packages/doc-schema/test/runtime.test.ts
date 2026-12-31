@@ -49,6 +49,7 @@ describe("Yjs helpers", () => {
     const doc = mod.yXmlFragmentToDoc(mod.docFragment(new Y.Doc()));
     expect(doc.toJSON()).toEqual({
       type: "doc",
+      attrs: { frontmatter: null },
       content: [{ type: "paragraph" }],
     });
     expect(mod.docToMarkdown(doc)).toBe("");

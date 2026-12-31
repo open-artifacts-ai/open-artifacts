@@ -480,7 +480,9 @@ const SHARED = `select 1 as x where ${holdsLiveGrantRaw("?1")}`;
  * Who may get an emailed code (no writes; checked at request and at verify),
  * #3184: every active row at its exact address keeps its own role (owner,
  * admin, member; a Google link doesn't matter), on any install with codes on,
- * unless its invite lapsed. Guest rows and addresses with no row as before:
+ * unless its invite lapsed. #6172: when no owner row exists yet, OWNER_EMAIL
+ * bootstraps as owner (mirroring admit()'s single-owner rule). Guest rows and
+ * addresses with no row as before:
  * - in a verified domain: only while domain codes are on (trial, Google
  *   off): a guest row keeps its role, a new address joins as member if
  *   join = member;
@@ -500,8 +502,17 @@ export async function codeEligibility(
   // The same lapse as a Google sign-in (#2520): no code for an expired invite.
   if (row && row.status === "active" && inviteLapsed(row, Date.now()))
     return { kind: "none", reason: "invite_expired", why: "invite_expired" };
-  const rule = await codeRule(cfg, email, row, async () =>
-    Boolean(await stmt(env.DB, SHARED).bind(email).first()),
+  const ownerEmail = normalizeEmail(env.OWNER_EMAIL ?? "");
+  const bootstrapOwner = async () =>
+    ownerEmail !== null &&
+    email === ownerEmail &&
+    !(await stmt(env.DB, AN_OWNER).first());
+  const rule = await codeRule(
+    cfg,
+    email,
+    row,
+    async () => Boolean(await stmt(env.DB, SHARED).bind(email).first()),
+    bootstrapOwner,
   );
   // The owner's switch (#2590): off ends share-made guests' logins by code too.
   if (
@@ -569,7 +580,8 @@ export type CodeRow = {
 
 /**
  * codeEligibility's rule for a normalized `email` and its row (null: none);
- * `shared` is asked only for an address outside the domains with no row.
+ * `shared` is asked only for an address outside the domains with no row,
+ * and `bootstrapOwner` only when there is no row yet (#6172).
  * Also judges a row about to exist (an invite) in services/reach.ts, so the
  * rule lives in one place.
  */
@@ -578,6 +590,7 @@ export async function codeRule(
   email: string,
   row: CodeRow | null,
   shared: () => Promise<boolean>,
+  bootstrapOwner?: () => Promise<boolean>,
 ): Promise<CodeEligibility> {
   if (row && (row.status !== "active" || row.emailRecycled))
     return { kind: "none", why: "row_inactive" };
@@ -586,6 +599,11 @@ export async function codeRule(
   // in the domains or out, Google on or off.
   if (row && !isGuestRole(row.role))
     return { kind: "member", userId: row.id, role: row.role };
+  // #6172: fresh workspace (no owner row yet) bootstraps OWNER_EMAIL via
+  // email code, mirroring admit()'s single-owner rule even when
+  // AUTH_DOMAIN_JOIN=invite, AUTH_DOMAINS="" or Google is on.
+  if (!row && (await bootstrapOwner?.()))
+    return { kind: "member", userId: null, role: "owner" };
   const domain = email.slice(email.lastIndexOf("@") + 1);
   if (inDomains(cfg.domains, domain)) {
     if (!cfg.domainCodes) return { kind: "none", why: "domain_codes_off" };

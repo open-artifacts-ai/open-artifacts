@@ -57,12 +57,9 @@ import {
 import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
 import { useDesktopDownloadClick } from "../api/onboardingEvents";
-import {
-  useOnboardingWizard,
-  useOnboardingWizardFlag,
-} from "../api/onboardingWizard";
+import { useOnboardingWizard } from "../api/onboardingWizard";
 import { qk } from "../api/queries";
-import { useFlag, useKnownViewer } from "../api/useFlag";
+import { useKnownViewer } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
 import { canPublishTo, useHosted } from "../auth/permissions";
 import { useRedirect } from "../auth/redirect";
@@ -247,6 +244,13 @@ function Layout() {
     state.status === "authed" &&
     state.me.user.role === "guest" &&
     ["/", "/inbox", "/mine", "/team"].includes(path);
+  const hasSpaceDeepLink = Boolean(
+    new URLSearchParams(loc.searchStr).get("space")?.trim(),
+  );
+  const wizardEntryRoute =
+    !dead &&
+    (path === "/" || path === "/mine" || path === "/team") &&
+    !hasSpaceDeepLink;
   const wizardEligible =
     !embed &&
     !bareRoute(path) &&
@@ -282,19 +286,29 @@ function Layout() {
       // The artifact view owns its height: a flex column of the viewport, so a
       // banner above the viewer takes its own height out of the viewer's
       // instead of pushing the bottom of the frame below the fold.
-      <main id="oa-main" className={viewerRoute(path) ? "oa-bare" : undefined}>
-        {state.status === "authed" && <ImpersonationBanner me={state.me} />}
-        <QuotaBanner />
-        {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
-        {/* Not on /full: its fixed toolbar would cover the dismiss button. */}
-        {state.status === "authed" && !isFullPath(path) && (
-          <UpdateBanner
-            me={state.me}
-            className="!mb-0 px-5 pt-[var(--oa-space-2)]"
-          />
-        )}
-        <Outlet />
-      </main>
+      <>
+        <main
+          id="oa-main"
+          className={viewerRoute(path) ? "oa-bare" : undefined}
+        >
+          {state.status === "authed" && <ImpersonationBanner me={state.me} />}
+          <QuotaBanner />
+          {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
+          {/* Not on /full: its fixed toolbar would cover the dismiss button. */}
+          {state.status === "authed" && !isFullPath(path) && (
+            <UpdateBanner
+              me={state.me}
+              className="!mb-0 px-5 pt-[var(--oa-space-2)]"
+            />
+          )}
+          <Outlet />
+        </main>
+        {state.status === "authed" &&
+          viewerRoute(path) &&
+          !isFullPath(path) && (
+            <DisplayNamePrompt key={state.me.user.id} me={state.me} />
+          )}
+      </>
     );
   if (state.status === "error")
     return (
@@ -309,11 +323,32 @@ function Layout() {
       </main>
     );
   const me = state.status === "authed" ? state.me : null;
+  const sessionLoadingOnWizardEntry =
+    state.status === "loading" && wizardEntryRoute;
+  const wizardPending =
+    sessionLoadingOnWizardEntry ||
+    (me !== null &&
+      wizardState.eligible &&
+      wizardEntryRoute &&
+      wizardState.query.isPending);
   const showWizard =
     me !== null &&
-    wizardState.flagOn &&
-    wizardState.query.data?.shouldShow === true &&
-    (path === "/" || path === "/mine" || path === "/team");
+    wizardState.eligible &&
+    wizardEntryRoute &&
+    wizardState.query.data?.shouldShow === true;
+  if (wizardPending) {
+    return (
+      <>
+        <ImpersonationBanner me={me} />
+        <main
+          id="oa-main"
+          data-onboarding-wizard-loading=""
+          aria-busy="true"
+          className="oa-wiz-shell"
+        />
+      </>
+    );
+  }
   if (showWizard && wizardState.query.data) {
     return (
       <>
@@ -328,13 +363,22 @@ function Layout() {
       </>
     );
   }
+  const suppressDisplayNamePrompt =
+    wizardState.eligible &&
+    wizardEntryRoute &&
+    (wizardState.query.isPending ||
+      wizardState.query.data?.shouldShow === true);
   return (
     <>
       <ImpersonationBanner me={me} />
       <LibraryContextMenuProvider>
         <FolderDndProvider>
           <SidebarProvider>
-            <ShellWithCreate me={me} path={path} />
+            <ShellWithCreate
+              me={me}
+              path={path}
+              suppressDisplayNamePrompt={suppressDisplayNamePrompt}
+            />
           </SidebarProvider>
         </FolderDndProvider>
       </LibraryContextMenuProvider>
@@ -342,8 +386,15 @@ function Layout() {
   );
 }
 
-function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
-  const wizardFlagOn = useOnboardingWizardFlag();
+function ShellWithCreate({
+  me,
+  path,
+  suppressDisplayNamePrompt = false,
+}: {
+  me: Me | null;
+  path: string;
+  suppressDisplayNamePrompt?: boolean;
+}) {
   const desktopScope = useContext(DesktopScope);
   const bannerMeasure =
     desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
@@ -558,7 +609,9 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
           </div>
         </main>
       </div>
-      {me && !wizardFlagOn && <DisplayNamePrompt key={me.user.id} me={me} />}
+      {me && !suppressDisplayNamePrompt && (
+        <DisplayNamePrompt key={me.user.id} me={me} />
+      )}
       {canCreate && (
         <>
           <input

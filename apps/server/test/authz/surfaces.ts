@@ -4328,6 +4328,21 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/assistant/thread/read": {
     real: { req: () => ({ path: "", body: { seq: 1 } }), allow: ok(200) },
   },
+  // #6139: inline personal connector approvals in Library thread.
+  "POST /api/v1/assistant/thread/approvals": {
+    real: {
+      req: () => ({
+        path: "",
+        body: {
+          entryId: SOME_ID,
+          approvalId: "apr-1",
+          connectorId: "conn-1",
+          decision: "deny",
+        },
+      }),
+      allow: ok(200),
+    },
+  },
   // #6022: private pictures attached to Library @Assistant thread messages.
   "POST /api/v1/assistant/thread/pictures": {
     real: {
@@ -4765,6 +4780,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/assistant/thread/promote", org("artifact.create")],
   ["DELETE /api/v1/assistant/thread/draft", org("mcp.connect")],
   ["POST /api/v1/assistant/thread/read", org("mcp.connect")],
+  // #6139: inline personal connector approvals in Library thread; flag-gated, browser session only.
+  ["POST /api/v1/assistant/thread/approvals", org("mcp.connect")],
   // #6022: private pictures for Library @Assistant; flag-gated, browser session only.
   ["POST /api/v1/assistant/thread/pictures", org("mcp.connect")],
   ["PUT /api/v1/assistant/thread/pictures/:pictureId", org("mcp.connect")],

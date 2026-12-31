@@ -411,7 +411,11 @@ const refinePublish =
         "content",
       ]);
     }
-    if (v.id === undefined && v.title === undefined) {
+    if (
+      v.id === undefined &&
+      v.title === undefined &&
+      !(v.format === "doc" && hasPayload)
+    ) {
       issue("title is required when id is absent", ["title"]);
     }
     if (v.expectedVersion !== undefined && v.id === undefined)

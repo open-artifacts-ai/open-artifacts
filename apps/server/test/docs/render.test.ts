@@ -122,6 +122,53 @@ describe("doc render images (#4400)", () => {
       '<figcaption><del class="oa-sug-del">Old</del> <ins class="oa-sug-ins">New &lt;b&gt;</ins></figcaption>',
     );
   });
+
+  it("renders safe external https:// docImage with referrerpolicy=no-referrer and drops unsafe src (#6161)", () => {
+    const ext = docToHtml(
+      doc({
+        imageId: null,
+        src: "https://cdn.example.com/chart.png",
+        alt: "External chart",
+        caption: "Source: CDN",
+        width: "wide",
+      }),
+      "T",
+      "art_1",
+    );
+    expect(ext).toContain(
+      '<figure data-width="wide"><img src="https://cdn.example.com/chart.png" alt="External chart" referrerpolicy="no-referrer"><figcaption>Source: CDN</figcaption></figure>',
+    );
+
+    // imageId always wins over src.
+    const internalWins = docToHtml(
+      doc({
+        imageId: "img_real",
+        src: "https://evil.example/spoof.png",
+        alt: "Real",
+      }),
+      "T",
+      "art_1",
+    );
+    expect(internalWins).toContain(
+      'src="/api/v1/artifacts/art_1/doc/images/img_real"',
+    );
+    expect(internalWins).not.toContain("evil.example");
+
+    // Unsafe schemes and cross-artifact paths without imageId render nothing.
+    for (const bad of [
+      "javascript:alert(1)",
+      "data:image/svg+xml;base64,PHN2Zy8+",
+      "data:text/html,<script>1</script>",
+      "http://insecure.example/a.png",
+      "file:///etc/passwd",
+      "/api/v1/artifacts/art_other/doc/images/img_1",
+    ]) {
+      expect(
+        docToHtml(doc({ imageId: null, src: bad }), "T", "art_1"),
+        bad,
+      ).not.toContain("<figure");
+    }
+  });
 });
 
 describe("doc render full GFM (#6117)", () => {
@@ -230,5 +277,89 @@ describe("doc render full GFM (#6117)", () => {
     expect(out).not.toContain("onerror=");
     expect(out).toContain("<blockquote><p>q</p></blockquote>");
     expect(out).toContain("<td><p>safe</p></td>");
+  });
+});
+
+describe("doc render fenced code blocks (#6159)", () => {
+  it("renders framed code blocks with language badge, language-* class, escaped code, and DoR v2 light/dark tokens", () => {
+    const md = [
+      "```typescript",
+      "const html = '<script>alert(1)</script>';",
+      "```",
+      "",
+      "```bash",
+      "curl https://example.com",
+      "```",
+      "",
+      "```",
+      "plain output",
+      "```",
+      "",
+    ].join("\n");
+    const { json } = markdownToDoc(md);
+    const out = docToHtml(json, "Code Blocks");
+    expect(out).toContain("--cb-bg:#f6f7f9");
+    expect(out).toContain("--cb-bg:#161b22");
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="typescript"><div class="oa-cb-head"><span class="oa-cb-lang">TypeScript</span></div><pre class="oa-cb-pre"><code class="language-typescript">const html = \'&lt;script&gt;alert(1)&lt;/script&gt;\';</code></pre></div>',
+    );
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="bash"><div class="oa-cb-head"><span class="oa-cb-lang">Bash</span></div><pre class="oa-cb-pre"><code class="language-bash">curl https://example.com</code></pre></div>',
+    );
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="plaintext"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code>plain output</code></pre></div>',
+    );
+    expect(out).not.toContain("<script>");
+  });
+
+  it("sanitizes hostile code block language attributes", () => {
+    const hostile: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "codeBlock",
+          attrs: { language: 'ts"><script>alert(1)</script>' },
+          content: [{ type: "text", text: "const x = 1;" }],
+        },
+      ],
+    };
+    const out = docToHtml(hostile, "Hostile Code");
+    expect(out).not.toContain("<script>");
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="plaintext"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code>const x = 1;</code></pre></div>',
+    );
+  });
+
+  it("handles Object.prototype property names like constructor and __proto__ safely as plain labels", () => {
+    const protoDoc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "codeBlock",
+          attrs: { language: "constructor" },
+          content: [{ type: "text", text: "alpha" }],
+        },
+        {
+          type: "codeBlock",
+          attrs: { language: "__proto__" },
+          content: [{ type: "text", text: "beta" }],
+        },
+        {
+          type: "codeBlock",
+          attrs: { language: "toString" },
+          content: [{ type: "text", text: "gamma" }],
+        },
+      ],
+    };
+    const out = docToHtml(protoDoc, "Prototype Safe");
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="constructor"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code class="language-constructor">alpha</code></pre></div>',
+    );
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="__proto__"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code class="language-__proto__">beta</code></pre></div>',
+    );
+    expect(out).toContain(
+      '<div class="oa-cb" data-lang="tostring"><div class="oa-cb-head"><span class="oa-cb-lang">Plain text</span></div><pre class="oa-cb-pre"><code class="language-toString">gamma</code></pre></div>',
+    );
   });
 });

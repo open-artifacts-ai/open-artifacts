@@ -2,7 +2,11 @@
 // `?thread=<state>` seeds the design's states; `?threadfail=load|send|stop|
 // promote|erase` refuses that call. A turn finishes on the second read.
 import { type HttpHandler, HttpResponse, http } from "msw";
-import type { LibraryThread, LibraryThreadEntry } from "../ai.js";
+import type {
+  LibraryApprovalDecision,
+  LibraryThread,
+  LibraryThreadEntry,
+} from "../ai.js";
 import type { CommentPicture, CommentPictureRef } from "../comments.js";
 import type { RuntimeFlags } from "../flags.js";
 import { R } from "../routes.js";
@@ -246,6 +250,135 @@ export function libraryThreadMock(
       ask("Revise paragraph two", { status: "working" });
       status = "working";
       steps = ["Revising draft"];
+    },
+    "approval-read": () => {
+      const q = ask(
+        "Find the latest Q1 board memo in my Gmail and pull out the key numbers.",
+      );
+      say("Google Gmail asked for confirmation before searching your inbox.", {
+        replyTo: q.seq,
+        connectorApproval: {
+          approvalId: "mock-apr-read-1",
+          connectorId: "mock-conn-gmail",
+          connectorName: "Google Gmail",
+          presetId: "gmail",
+          toolName: "search_messages",
+          access: "read",
+          title: "Search your inbox for 'Q1 board memo'?",
+          scopeText: "Scope: messages.read · Max 10 results",
+          expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          state: "pending",
+          allowScopes: ["once", "1h", "always"],
+          retryPrompt: q.body,
+        },
+      });
+      status = "answered";
+    },
+    "approval-write": () => {
+      const q = ask(
+        "Create a Calendar event for Q1 Board Review tomorrow at 10 AM with Maya and Sam.",
+      );
+      say(
+        "This action will run in Google Calendar. Review the details before allowing it.",
+        {
+          replyTo: q.seq,
+          connectorApproval: {
+            approvalId: "mock-apr-write-1",
+            connectorId: "mock-conn-gcal",
+            connectorName: "Google Calendar",
+            presetId: "google-calendar",
+            toolName: "create_event",
+            access: "write",
+            title: "Create event 'Q1 Board Review'?",
+            argsSummary: {
+              summary: "Q1 Board Review",
+              time: "Tomorrow · 10:00 – 10:30 AM",
+              attendees: "Maya, Sam",
+            },
+            expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+            state: "pending",
+            allowScopes: ["once"],
+            allowLabel: "Approve & create",
+            retryPrompt: q.body,
+          },
+        },
+      );
+      status = "answered";
+    },
+    "approval-approved": () => {
+      const q = ask(
+        "Find the latest Q1 board memo in my Gmail and pull out the key numbers.",
+      );
+      say("Google Gmail asked for confirmation before searching your inbox.", {
+        replyTo: q.seq,
+        connectorApproval: {
+          approvalId: "mock-apr-done-1",
+          connectorId: "mock-conn-gmail",
+          connectorName: "Google Gmail",
+          presetId: "gmail",
+          toolName: "search_messages",
+          access: "read",
+          title: "Search your inbox for 'Q1 board memo'?",
+          scopeText: "Scope: messages.read · Max 10 results",
+          expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          state: "approved",
+          allowScopes: ["once", "1h", "always"],
+          grantedScope: "1h",
+          decidedAt: new Date().toISOString(),
+          retryPrompt: q.body,
+        },
+      });
+      say(
+        "Found 2 matching emails for the Q1 board memo. The latest thread from Maya highlights:\n\n- **Revenue:** +18% quarter over quarter\n- **Net retention:** 114% across team plans\n- **Pipeline:** $4.2M entering Q2",
+        {
+          replyTo: q.seq,
+          steps: ["Checked Google Gmail (search_messages)"],
+        },
+      );
+      status = "answered";
+    },
+    "approval-denied": () => {
+      const q = ask(
+        "Find the latest Q1 board memo in my Gmail and pull out the key numbers.",
+      );
+      say("Google Gmail asked for confirmation before searching your inbox.", {
+        replyTo: q.seq,
+        connectorApproval: {
+          approvalId: "mock-apr-denied-1",
+          connectorId: "mock-conn-gmail",
+          connectorName: "Google Gmail",
+          presetId: "gmail",
+          toolName: "search_messages",
+          access: "read",
+          title: "Search your inbox for 'Q1 board memo'?",
+          expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          state: "denied",
+          allowScopes: ["once", "1h", "always"],
+          decidedAt: new Date().toISOString(),
+          retryPrompt: q.body,
+        },
+      });
+      say(
+        "Got it, I skipped Google Gmail. Ask anytime if you want to try again.",
+        { replyTo: q.seq },
+      );
+      say("This action will run in Google Drive.", {
+        replyTo: q.seq,
+        connectorApproval: {
+          approvalId: "mock-apr-exp-1",
+          connectorId: "mock-conn-gdrive",
+          connectorName: "Google Drive",
+          presetId: "google-drive",
+          toolName: "create_file",
+          access: "write",
+          title: "Create file 'Q1 Board Summary'?",
+          expiresAt: new Date(Date.now() - 60_000).toISOString(),
+          state: "expired",
+          allowScopes: ["once"],
+          retryPrompt: q.body,
+        },
+      });
+      status = "answered";
     },
   };
   seed.closed = () => {
@@ -540,6 +673,59 @@ export function libraryThreadMock(
     http.post(`*${R.assistantThreadRead}`, () => {
       unread = false;
       return HttpResponse.json({ ok: true });
+    }),
+    http.post(`*${R.assistantThreadApprovals}`, async ({ request }) => {
+      if (!on()) return refuse(404, "not_found");
+      if (opts.fail === "approve") return refuse(503, "ai_unavailable");
+      const body = (await request.json()) as {
+        entryId: string;
+        approvalId: string;
+        connectorId: string;
+        decision: LibraryApprovalDecision;
+      };
+      const entry = entries.find((e) => e.id === body.entryId);
+      const apr = entry?.connectorApproval;
+      if (!entry || !apr || apr.approvalId !== body.approvalId) {
+        return refuse(404, "not_found");
+      }
+      if (apr.state !== "pending") return refuse(409, "conflict");
+      if (
+        apr.access === "write" &&
+        body.decision !== "once" &&
+        body.decision !== "deny"
+      ) {
+        return refuse(400, "bad_request");
+      }
+      const decidedAt = new Date().toISOString();
+      if (body.decision === "deny") {
+        entry.connectorApproval = { ...apr, state: "denied", decidedAt };
+        say(
+          `Got it, I skipped ${apr.connectorName}. Ask anytime if you want to try again.`,
+          { replyTo: entry.replyTo },
+        );
+        return HttpResponse.json({
+          status: "denied",
+          approval: entry.connectorApproval,
+        });
+      }
+      entry.connectorApproval = {
+        ...apr,
+        state: "approved",
+        grantedScope: body.decision,
+        decidedAt,
+      };
+      say(
+        `Found 2 matching results in ${apr.connectorName}. The latest highlights:\n\n- **Revenue:** +18% quarter over quarter\n- **Net retention:** 114% across team plans`,
+        {
+          replyTo: entry.replyTo,
+          steps: [`Checked ${apr.connectorName} (${apr.toolName})`],
+        },
+      );
+      return HttpResponse.json({
+        status: "approved",
+        approval: entry.connectorApproval,
+        resuming: false,
+      });
     }),
   ];
 }

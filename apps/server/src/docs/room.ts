@@ -24,6 +24,7 @@ import {
 } from "@oa/doc-ops";
 import {
   DOC_IMAGE_NODE,
+  type DocUnreadableDiagnostic,
   docFragment,
   docFromJSON,
   docSchema,
@@ -31,6 +32,7 @@ import {
   extractSuggestions,
   isAllowedAuthorId,
   isAllowedSuggestionId,
+  isDocUnreadableError,
   markdownToDoc,
   resolvePosition,
   SMART_CHIP_NODE,
@@ -57,7 +59,7 @@ import * as Y from "yjs";
 import { billingOn } from "../billing/plan.js";
 import { type Env, objectName } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
-import { logError, logWarn } from "../log.js";
+import { type LogExtra, logError, logWarn } from "../log.js";
 import {
   closeMigrationSockets,
   type DoSnapshotPayload,
@@ -82,6 +84,24 @@ import {
   type DocSaveKind,
   writeDocVersion,
 } from "./versions.js";
+
+function formatDiagnosticExtra(
+  d: DocUnreadableDiagnostic | undefined,
+): LogExtra {
+  if (!d) return {};
+  return {
+    reason: d.reason,
+    detail: d.detail,
+    ...(d.nodeName ? { nodeName: d.nodeName } : {}),
+    ...(d.markName ? { markName: d.markName } : {}),
+    ...(d.attrKey ? { attrKey: d.attrKey } : {}),
+    ...(d.attrValueType ? { attrValueType: d.attrValueType } : {}),
+  };
+}
+
+function unreadableDiagnosticExtra(err: unknown): LogExtra {
+  return isDocUnreadableError(err) ? formatDiagnosticExtra(err.diagnostic) : {};
+}
 
 /** Trusted headers from the route: the socket's role ("edit" | "suggest" | "read"). */
 export const DOC_ROLE_HEADER = "X-OA-Doc-Role";
@@ -3462,7 +3482,10 @@ export class DocRoom extends DurableObject<Env> {
           : { restoredFrom: o.restoredFrom }),
       }));
     } catch (e) {
-      logError("doc_room_save_failed", e);
+      logError("doc_room_save_failed", e, {
+        artifactId: this.artifactId(),
+        ...unreadableDiagnosticExtra(e),
+      });
       v.retryAt = this.now() + SAVE_RETRY_MS;
       throw e;
     }
@@ -3856,7 +3879,26 @@ export class DocRoom extends DurableObject<Env> {
                   "The doc is still syncing. Wait for its pending updates before editing.",
               },
             };
-          const before = yXmlFragmentToDoc(docFragment(probe));
+          let before: ReturnType<typeof yXmlFragmentToDoc>;
+          try {
+            before = yXmlFragmentToDoc(docFragment(probe));
+          } catch (e) {
+            if (isDocUnreadableError(e)) {
+              logError("doc_room_unreadable", e, {
+                artifactId: this.artifactId(),
+                ...unreadableDiagnosticExtra(e),
+              });
+              return {
+                ok: false as const,
+                error: {
+                  code: "doc_unreadable" as const,
+                  message: e.message,
+                  diagnostic: e.diagnostic,
+                },
+              };
+            }
+            throw e;
+          }
           const plan = applyOpsToDoc(before, o.ops);
           if (!plan.ok) return plan;
           needsSave = !plan.doc.eq(before);
@@ -3864,14 +3906,28 @@ export class DocRoom extends DurableObject<Env> {
           probe.destroy();
         }
         if (needsSave) {
-          const saved = await this.doSave({
-            name: null,
-            by: null,
-            frame: "saved",
-            auto: true,
-            docSave: { kind: "before_agent", by },
-          });
-          savedVersion = saved?.version;
+          try {
+            const saved = await this.doSave({
+              name: null,
+              by: null,
+              frame: "saved",
+              auto: true,
+              docSave: { kind: "before_agent", by },
+            });
+            savedVersion = saved?.version;
+          } catch (e) {
+            if (isDocUnreadableError(e)) {
+              return {
+                ok: false as const,
+                error: {
+                  code: "doc_unreadable" as const,
+                  message: e.message,
+                  diagnostic: e.diagnostic,
+                },
+              };
+            }
+            throw e;
+          }
         }
       }
       // No yield between loading this snapshot and flushing the vector.
@@ -3966,7 +4022,15 @@ export class DocRoom extends DurableObject<Env> {
         } finally {
           doc.off("update", capture);
         }
-        if (!r.ok) return r;
+        if (!r.ok) {
+          if (r.error.code === "doc_unreadable") {
+            logError("doc_room_unreadable", new Error(r.error.message), {
+              artifactId: this.artifactId(),
+              ...formatDiagnosticExtra(r.error.diagnostic),
+            });
+          }
+          return r;
+        }
         update =
           freshUpdates.length === 0
             ? new Uint8Array(0)
@@ -4294,6 +4358,14 @@ export class DocRoom extends DurableObject<Env> {
     const doc = this.loadDoc();
     try {
       return readDoc(doc);
+    } catch (e) {
+      if (isDocUnreadableError(e)) {
+        logError("doc_room_unreadable", e, {
+          artifactId: this.artifactId(),
+          ...unreadableDiagnosticExtra(e),
+        });
+      }
+      throw e;
     } finally {
       doc.destroy();
     }
@@ -4305,6 +4377,14 @@ export class DocRoom extends DurableObject<Env> {
     const doc = this.loadDoc();
     try {
       return JSON.stringify(yXmlFragmentToDoc(docFragment(doc)).toJSON());
+    } catch (e) {
+      if (isDocUnreadableError(e)) {
+        logError("doc_room_unreadable", e, {
+          artifactId: this.artifactId(),
+          ...unreadableDiagnosticExtra(e),
+        });
+      }
+      throw e;
     } finally {
       doc.destroy();
     }

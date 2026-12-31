@@ -63,7 +63,11 @@ const tiptapSchema = getSchema([
   }).extend({
     addExtensions() {
       return (this.parent?.() ?? []).map((ext) => {
-        if (ext.name === "code") return ext.extend({ excludes: "" });
+        if (ext.name === "doc")
+          return ext.extend({
+            addAttributes: () => ({ frontmatter: { default: null } }),
+          });
+        if (ext.name === "code") return ext.extend({ excludes: "code" });
         if (ext.name === "heading") return ext.extend({ content: "text*" });
         if (ext.name === "blockquote")
           return ext.extend({
@@ -186,8 +190,10 @@ describe("Tiptap compatibility", () => {
         ).toContain(attr);
       }
     }
-    const { code, link } = tiptapSchema.marks;
+    const { code, link, bold } = tiptapSchema.marks;
+    expect(code.excludes(code)).toBe(true);
     expect(code.excludes(link)).toBe(false);
+    expect(code.excludes(bold)).toBe(false);
     for (const attr of ["href", "title"]) {
       expect(Object.keys(tiptapSchema.marks.link.spec.attrs ?? {})).toContain(
         attr,
@@ -212,8 +218,107 @@ describe("Tiptap compatibility", () => {
       // ordered list type) that ours ignores.
       const back = docSchema.nodeFromJSON(inEditor.toJSON());
       expect(back.eq(doc)).toBe(true);
+
+      // Reverse direction (#6170): Tiptap writing to Yjs must also be readable
+      // by yXmlFragmentToDoc without throwing UNREADABLE.
+      const yFromTiptap = new Y.Doc();
+      prosemirrorToYXmlFragment(inEditor, docFragment(yFromTiptap));
+      const readBack = yXmlFragmentToDoc(docFragment(yFromTiptap));
+      expect(readBack.eq(doc)).toBe(true);
     });
   }
+
+  it("reads legacy hashed inline code marks and orderedList type from browser Yjs (#6170)", () => {
+    // Reproduces the exact pre-fix browser Yjs state when Tiptap's Code mark
+    // used `excludes: ""`, causing y-prosemirror to emit `code--<8charhash>`.
+    const legacySchema = getSchema([
+      StarterKit.configure({
+        underline: false,
+        heading: { levels: [1, 2, 3, 4, 5, 6] },
+      }).extend({
+        addExtensions() {
+          return (this.parent?.() ?? []).map((ext) => {
+            if (ext.name === "code") return ext.extend({ excludes: "" });
+            if (ext.name === "heading") return ext.extend({ content: "text*" });
+            return ext;
+          });
+        },
+      }),
+    ]);
+
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const legacyDoc = legacySchema.nodeFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Enable " },
+            { type: "text", text: "docs.images", marks: [{ type: "code" }] },
+            { type: "text", text: " in Settings." },
+          ],
+        },
+        {
+          type: "orderedList",
+          attrs: { start: 1, type: "1" },
+          content: [
+            {
+              type: "listItem",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "First" }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    prosemirrorToYXmlFragment(legacyDoc, frag);
+    // Confirm the legacy schema really emitted the hashed code mark key and default orderedList type="1".
+    expect(frag.toString()).toMatch(/code--[A-Za-z0-9+/=]{8}/);
+    expect(frag.toString()).toContain('type="1"');
+
+    // Add a docImage with omitted default suggestion attrs (as written before #4400 S3).
+    const img = new Y.XmlElement("docImage");
+    img.setAttribute("imageId", "TzxyVvNKHSWPqQcG");
+    img.setAttribute("width", "fit");
+    frag.push([img]);
+
+    const parsed = yXmlFragmentToDoc(frag);
+    expect(parsed.childCount).toBe(3);
+    expect(parsed.child(0).textContent).toBe("Enable docs.images in Settings.");
+    expect(
+      parsed
+        .child(0)
+        .child(1)
+        .marks.map((m) => m.type.name),
+    ).toEqual(["code"]);
+    expect(parsed.child(2).type.name).toBe("docImage");
+    expect(parsed.child(2).attrs.imageId).toBe("TzxyVvNKHSWPqQcG");
+  });
+
+  it("refuses non-default orderedList type values (e.g. type='a') to prevent silent loss (#6170)", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const ol = new Y.XmlElement("orderedList");
+    ol.setAttribute("start", 1 as unknown as string);
+    ol.setAttribute("type", "a");
+    const li = new Y.XmlElement("listItem");
+    const p = new Y.XmlElement("paragraph");
+    const t = new Y.XmlText();
+    t.insert(0, "Alpha");
+    p.insert(0, [t]);
+    li.insert(0, [p]);
+    ol.insert(0, [li]);
+    frag.insert(0, [ol]);
+
+    expect(() => yXmlFragmentToDoc(frag)).toThrow(
+      /can't read.*Nothing was changed/,
+    );
+  });
 
   it("reads a fragment Tiptap wrote, with Tiptap's extra attributes", () => {
     const ydoc = new Y.Doc();
@@ -257,6 +362,7 @@ describe("Tiptap compatibility", () => {
     const doc = yXmlFragmentToDoc(fragment);
     expect(doc.toJSON()).toEqual({
       type: "doc",
+      attrs: { frontmatter: null },
       content: [
         {
           type: "orderedList",

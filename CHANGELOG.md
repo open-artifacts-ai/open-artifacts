@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.705.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.1...v0.705.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **auth:** bootstrap OWNER_EMAIL as owner during email-code sign-in ([#6172](https://github.com/open-artifacts-ai/open-artifacts/issues/6172)) ([#6182](https://github.com/open-artifacts-ai/open-artifacts/issues/6182)) ([a9d8382](https://github.com/open-artifacts-ai/open-artifacts/commit/a9d838240e1e20661fb257eeefe139f6a7ee78ae))
+* **docs:** fix Tiptap/doc-schema Yjs parity, recover hashed code marks, and add structured UNREADABLE diagnostics (Refs [#6170](https://github.com/open-artifacts-ai/open-artifacts/issues/6170)) ([#6180](https://github.com/open-artifacts-ai/open-artifacts/issues/6180)) ([6e4cec3](https://github.com/open-artifacts-ai/open-artifacts/commit/6e4cec3b14bcfec598e8bbffcef3d28089ff1474))
+
+## [0.705.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.0...v0.705.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **docs:** clicking an inline Ask highlight opens Comments sidebar instead of floating ask overlay ([#6178](https://github.com/open-artifacts-ai/open-artifacts/issues/6178)) ([a2fc97b](https://github.com/open-artifacts-ai/open-artifacts/commit/a2fc97bd63776c4edb54b18914e443c0ff3d0330))
+
+## [0.705.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.704.0...v0.705.0) (2026-12-31)
+
+
+### Features
+
+* **docs:** preserve Markdown images and YAML frontmatter on Doc import ([#6161](https://github.com/open-artifacts-ai/open-artifacts/issues/6161)) ([#6168](https://github.com/open-artifacts-ai/open-artifacts/issues/6168)) ([00a65fb](https://github.com/open-artifacts-ai/open-artifacts/commit/00a65fbd514063951ce5f9e462815aca7ed465b8))
+
+## [0.704.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.703.0...v0.704.0) (2026-12-31)
+
+
+### Features
+
+* **docs:** syntax highlighting, Copy button, and toolbar insertion for fenced code blocks ([#6159](https://github.com/open-artifacts-ai/open-artifacts/issues/6159)) ([#6169](https://github.com/open-artifacts-ai/open-artifacts/issues/6169)) ([092897e](https://github.com/open-artifacts-ai/open-artifacts/commit/092897e48284b5102f9064e85507739e100a4815))
+
+
+### Bug Fixes
+
+* **onboarding:** keep guest DisplayNamePrompt, prevent wizard shell unmount race, and update T19 fixtures ([#6165](https://github.com/open-artifacts-ai/open-artifacts/issues/6165)) ([#6176](https://github.com/open-artifacts-ai/open-artifacts/issues/6176)) ([fde6b6e](https://github.com/open-artifacts-ai/open-artifacts/commit/fde6b6ec901599b0bd10cd3d37b2104060122ddd))
+
+## [0.703.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.3...v0.703.0) (2026-12-31)
+
+
+### Features
+
+* **ai,connectors:** support personal connector elicitations and write approvals in Library thread ([#6139](https://github.com/open-artifacts-ai/open-artifacts/issues/6139)) ([#6167](https://github.com/open-artifacts-ai/open-artifacts/issues/6167)) ([4074e17](https://github.com/open-artifacts-ai/open-artifacts/commit/4074e17f9a95e22e1b297b2703196d08197f48d8))
+
+## [0.702.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.2...v0.702.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **slides:** fix presenter blank-screen sync and close-cleanup race ([#6158](https://github.com/open-artifacts-ai/open-artifacts/issues/6158)) ([4210d25](https://github.com/open-artifacts-ai/open-artifacts/commit/4210d25d49794af2572a7dcbe67ac967de766c14))
+
 ## [0.702.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.1...v0.702.2) (2026-12-31)
 
 

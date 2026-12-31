@@ -278,7 +278,7 @@ export interface CommentAnchorsConfig {
     resolved: number;
     mapped: number;
   }) => void;
-  onSelectThread?: (threadId: string, anchorEl: HTMLElement) => void;
+  onSelectThread?: (threadId: string) => void;
 }
 
 /** Whether a thread contains an active (non-withdrawn, unanswered) ask. */
@@ -341,7 +341,7 @@ function withChips(decorations: Decoration[], cfg: CommentAnchorsConfig) {
           button.className = "oa-doc-ask-chip";
           button.onclick = (e) => {
             e.stopPropagation();
-            cfg.onSelectThread?.(d.spec.threadId, button);
+            cfg.onSelectThread?.(d.spec.threadId);
           };
           return button;
         },
@@ -601,7 +601,7 @@ export function createCommentAnchorsPlugin(
         const threadId =
           ranges?.sort((a, b) => a.to - a.from - (b.to - b.from))[0]?.spec
             .threadId ?? hit?.dataset.threadId;
-        if (hit && threadId) getConfig().onSelectThread?.(threadId, hit);
+        if (hit && threadId) getConfig().onSelectThread?.(threadId);
         return false;
       },
     },

@@ -347,6 +347,66 @@ export const LibraryThreadSourceSchema = z.union([
   z.object({ gone: z.literal(true) }),
 ]);
 
+export const LibraryApprovalScopeSchema = z.enum(["once", "1h", "always"]);
+export type LibraryApprovalScope = z.infer<typeof LibraryApprovalScopeSchema>;
+
+export const LibraryApprovalDecisionSchema = z.enum([
+  "once",
+  "1h",
+  "always",
+  "deny",
+]);
+export type LibraryApprovalDecision = z.infer<
+  typeof LibraryApprovalDecisionSchema
+>;
+
+export const LibraryConnectorApprovalSchema = z.object({
+  approvalId: z.string().min(1),
+  connectorId: z.string().min(1),
+  connectorName: z.string().min(1),
+  presetId: z.string().nullable().optional(),
+  accountLabel: z.string().nullable().optional(),
+  toolName: z.string().min(1),
+  access: z.enum(["read", "write"]),
+  title: z.string().min(1),
+  scopeText: z.string().optional(),
+  argsSummary: z.record(z.string(), z.string()).optional(),
+  expiresAt: z.string(),
+  state: z.enum(["pending", "approved", "denied", "expired", "failed"]),
+  allowScopes: z.array(LibraryApprovalScopeSchema),
+  grantedScope: LibraryApprovalScopeSchema.optional(),
+  grantExpiresAt: z.string().optional(),
+  decidedAt: z.string().optional(),
+  allowLabel: z.string().optional(),
+  denyLabel: z.string().optional(),
+  error: z.string().optional(),
+  retryPrompt: z.string().optional(),
+});
+export type LibraryConnectorApproval = z.infer<
+  typeof LibraryConnectorApprovalSchema
+>;
+
+export const LibraryThreadApprovalDecisionSchema = z.strictObject({
+  entryId: IdSchema,
+  approvalId: z.string().min(1).max(128),
+  connectorId: z.string().min(1).max(128),
+  decision: LibraryApprovalDecisionSchema,
+});
+export type LibraryThreadApprovalDecision = z.infer<
+  typeof LibraryThreadApprovalDecisionSchema
+>;
+
+export const LibraryThreadApprovalResultSchema = z.object({
+  status: z.enum(["approved", "denied", "expired", "chained", "failed"]),
+  approval: LibraryConnectorApprovalSchema,
+  resuming: z.boolean().optional(),
+  notice: z.string().optional(),
+  nextEntryId: z.string().optional(),
+});
+export type LibraryThreadApprovalResult = z.infer<
+  typeof LibraryThreadApprovalResultSchema
+>;
+
 export const LibraryThreadEntrySchema = z.object({
   id: z.string(),
   seq: z.number().int(),
@@ -390,6 +450,8 @@ export const LibraryThreadEntrySchema = z.object({
   closestPage: z.lazy(() => LibrarySourceSchema).optional(),
   /** One alternative search term when a search found no direct match. */
   searchTerm: z.string().optional(),
+  /** #6139: inline personal connector elicitation / write approval card. */
+  connectorApproval: LibraryConnectorApprovalSchema.optional(),
   /** The page `promote` made. */
   made: z
     .object({

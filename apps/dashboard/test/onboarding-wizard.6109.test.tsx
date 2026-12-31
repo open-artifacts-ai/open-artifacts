@@ -11,6 +11,8 @@ import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { getResponse, HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setEmbedForTests } from "../src/embed";
+import { resetBootSlugTarget } from "../src/viewer/SlugRoute";
 import { installHarness, mount, mountHosted, page, server } from "./harness";
 
 installHarness();
@@ -104,6 +106,7 @@ function applyPatch(
 function mountSelfHosted(
   meMod: (m: Me) => Me,
   extraHandlers: Parameters<typeof server.use> = [],
+  initialPath = "/",
 ) {
   const base = createHandlers();
   server.use(
@@ -114,12 +117,15 @@ function mountSelfHosted(
     }),
     ...extraHandlers,
   );
-  return mount("/");
+  return mount(initialPath);
 }
 
 afterEach(() => {
   delete (window as { oaDesktop?: unknown }).oaDesktop;
+  setEmbedForTests(false);
+  resetBootSlugTarget();
   localStorage.clear();
+  sessionStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 
@@ -970,4 +976,594 @@ describe("5-Screen New-User Onboarding Wizard (#6109)", () => {
     );
     expect(openOnboardingConnect).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "guest on /shared receives DisplayNamePrompt without calling wizard endpoint (hosted=%s, wizardFlag=%s, #6165)",
+    async (hosted, wizardFlag) => {
+      const wizardHits = vi.fn();
+      let savedName: string | null = null;
+      const meMod = (m: Me): Me => ({
+        ...m,
+        user: { ...m.user, id: "u_guest_1", role: "guest", name: savedName },
+        displayName: savedName,
+        suggestedName: "Guest Ada",
+        needsDisplayName: savedName === null,
+        instance: { ...m.instance, hosted },
+        flags: { ...m.flags, "onboarding.wizard_v1": wizardFlag },
+      });
+      const handlers = [
+        http.get("*/api/v1/onboarding/wizard", () => {
+          wizardHits();
+          return HttpResponse.json(makeWizardState());
+        }),
+        http.patch("*/api/v1/me", async ({ request }) => {
+          const body = (await request.json()) as { displayName?: string };
+          savedName = body.displayName ?? "Guest Ada";
+          return HttpResponse.json(meMod(fixtures.me));
+        }),
+        http.get("*/api/v1/me/handle", () =>
+          HttpResponse.json({ available: true, suggestion: null }),
+        ),
+        http.get("*/api/v1/artifacts", () => page([], null)),
+      ];
+
+      if (hosted) {
+        mountHosted("/shared", true, meMod, handlers);
+      } else {
+        mountSelfHosted(meMod, handlers, "/shared");
+      }
+
+      const dlg = await screen.findByRole("dialog", {
+        name: "What do you like to be called?",
+      });
+      expect(dlg).toBeInTheDocument();
+      expect(document.querySelector("[data-onboarding-wizard]")).toBeNull();
+      expect(
+        document.querySelector("[data-onboarding-wizard-loading]"),
+      ).toBeNull();
+      expect(wizardHits).not.toHaveBeenCalled();
+
+      const input = within(dlg).getByLabelText("Your name");
+      fireEvent.change(input, { target: { value: "Guest Ada" } });
+      fireEvent.click(within(dlg).getByRole("button", { name: "Save" }));
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", {
+            name: "What do you like to be called?",
+          }),
+        ).toBeNull();
+      });
+      expect(savedName).toBe("Guest Ada");
+      expect(wizardHits).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "member on / with onboarding.wizard_v1 ON holds ShellWithCreate while wizard query is pending and shows no duplicate DisplayNamePrompt (hosted=%s, #6165)",
+    async (hosted) => {
+      let resolveWizard!: () => void;
+      const pendingWizard = new Promise<void>((resolve) => {
+        resolveWizard = resolve;
+      });
+      const wizard = makeWizardState({
+        isOwner: false,
+        shouldShow: true,
+        currentStep: 1,
+        displayName: "",
+      });
+      const meMod = (m: Me): Me => ({
+        ...m,
+        user: { ...m.user, id: "u_member_1", role: "member", name: null },
+        displayName: null,
+        suggestedName: "Sam Member",
+        needsDisplayName: true,
+        instance: { ...m.instance, hosted },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      });
+      const handlers = [
+        http.get("*/api/v1/onboarding/wizard", async () => {
+          await pendingWizard;
+          return HttpResponse.json(wizard);
+        }),
+        http.get("*/api/v1/artifacts", () => page([], null)),
+      ];
+
+      if (hosted) {
+        mountHosted("/", true, meMod, handlers);
+      } else {
+        mountSelfHosted(meMod, handlers, "/");
+      }
+
+      // While wizard query is in flight: loading gate is shown, ShellWithCreate
+      // and DisplayNamePrompt must NOT flash-mount.
+      await waitFor(() => {
+        expect(
+          document.querySelector("[data-onboarding-wizard-loading]"),
+        ).not.toBeNull();
+      });
+      expect(screen.queryByRole("navigation", { name: "Primary" })).toBeNull();
+      expect(
+        screen.queryByRole("dialog", {
+          name: "What do you like to be called?",
+        }),
+      ).toBeNull();
+      expect(screen.queryByTestId("upload-files")).toBeNull();
+      expect(screen.queryByTestId("sidebar-create-upload-files")).toBeNull();
+
+      // Once wizard query resolves with shouldShow: true, wizard mounts cleanly
+      // with zero duplicate DisplayNamePrompt.
+      resolveWizard();
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Confirm your name" }),
+        ).toBeInTheDocument();
+      });
+      expect(
+        document.querySelector("[data-onboarding-wizard-loading]"),
+      ).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Primary" })).toBeNull();
+      expect(
+        screen.queryByRole("dialog", {
+          name: "What do you like to be called?",
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "member on /?space=sp_123 with onboarding.wizard_v1 ON is not hijacked by wizard and mounts ShellWithCreate directly (hosted=%s, #6165)",
+    async (hosted) => {
+      let resolveWizard!: () => void;
+      const pendingWizard = new Promise<void>((resolve) => {
+        resolveWizard = resolve;
+      });
+      let wizardResolved = false;
+      const wizard = makeWizardState({
+        isOwner: false,
+        shouldShow: true,
+        currentStep: 1,
+      });
+      const meMod = (m: Me): Me => ({
+        ...m,
+        user: { ...m.user, id: "u_space_1", role: "member", name: "Ada" },
+        displayName: "Ada",
+        needsDisplayName: false,
+        instance: { ...m.instance, hosted },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+        spaces: [
+          ...(m.spaces ?? []),
+          {
+            id: "sp_123",
+            name: "Engineering",
+            kind: "shared",
+            myRole: "editor",
+            publicLinks: true,
+          },
+        ],
+      });
+      const handlers = [
+        http.get("*/api/v1/onboarding/wizard", async () => {
+          await pendingWizard;
+          wizardResolved = true;
+          return HttpResponse.json(wizard);
+        }),
+        http.get("*/api/v1/artifacts", () => page([], null)),
+      ];
+
+      if (hosted) {
+        mountHosted("/?space=sp_123", true, meMod, handlers);
+      } else {
+        mountSelfHosted(meMod, handlers, "/?space=sp_123");
+      }
+
+      // Shell mounts directly even while wizard query is still pending.
+      await screen.findByRole("navigation", { name: "Primary" });
+      expect(
+        document.querySelector("[data-onboarding-wizard-loading]"),
+      ).toBeNull();
+      expect(document.querySelector("[data-onboarding-wizard]")).toBeNull();
+
+      // Even after wizard query settles with shouldShow: true, explicit space
+      // deep-link is NEVER hijacked or unmounted.
+      resolveWizard();
+      await waitFor(() => {
+        expect(wizardResolved).toBe(true);
+      });
+      expect(
+        screen.getByRole("navigation", { name: "Primary" }),
+      ).toBeInTheDocument();
+      expect(document.querySelector("[data-onboarding-wizard]")).toBeNull();
+      expect(
+        document.querySelector("[data-onboarding-wizard-loading]"),
+      ).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "member on / with onboarding.wizard_v1 ON fails open to ShellWithCreate when wizard query errors (hosted=%s, #6165)",
+    async (hosted) => {
+      let rejectWizard!: () => void;
+      const pendingWizard = new Promise<void>((resolve) => {
+        rejectWizard = resolve;
+      });
+      const wizardHits = vi.fn();
+      const meMod = (m: Me): Me => ({
+        ...m,
+        user: { ...m.user, id: "u_err_1", role: "member", name: null },
+        displayName: null,
+        suggestedName: "Alex Fallback",
+        needsDisplayName: true,
+        instance: { ...m.instance, hosted },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      });
+      const handlers = [
+        http.get("*/api/v1/onboarding/wizard", async () => {
+          wizardHits();
+          await pendingWizard;
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Wizard unavailable" } },
+            { status: 500 },
+          );
+        }),
+        http.get("*/api/v1/me/handle", () =>
+          HttpResponse.json({ available: true, suggestion: null }),
+        ),
+        http.get("*/api/v1/artifacts", () => page([], null)),
+      ];
+
+      if (hosted) {
+        mountHosted("/", true, meMod, handlers);
+      } else {
+        mountSelfHosted(meMod, handlers, "/");
+      }
+
+      await waitFor(() => {
+        expect(
+          document.querySelector("[data-onboarding-wizard-loading]"),
+        ).not.toBeNull();
+        expect(wizardHits).toHaveBeenCalled();
+      });
+      const hitsBeforeError = wizardHits.mock.calls.length;
+      expect(hitsBeforeError).toBeGreaterThan(0);
+
+      rejectWizard();
+
+      // Fails open cleanly to ShellWithCreate and allows DisplayNamePrompt fallback.
+      const dlg = await screen.findByRole("dialog", {
+        name: "What do you like to be called?",
+      });
+      expect(dlg).toBeInTheDocument();
+      expect(document.querySelector("[data-onboarding-wizard]")).toBeNull();
+      expect(
+        document.querySelector("[data-onboarding-wizard-loading]"),
+      ).toBeNull();
+
+      // Dismissing DisplayNamePrompt reveals the live app shell behind it with
+      // zero retry loop from secondary consumers like FinishSetupBanner.
+      fireEvent.click(within(dlg).getByRole("button", { name: "Not now" }));
+      await screen.findByRole("navigation", { name: "Primary" });
+      expect(wizardHits).toHaveBeenCalledTimes(hitsBeforeError);
+    },
+  );
+
+  it.each([
+    ["/a/id", "guest", false],
+    ["/a/id", "guest", true],
+    ["/a/id", "member", false],
+    ["/a/id", "member", true],
+    ["/@handle/slug", "guest", false],
+    ["/@handle/slug", "guest", true],
+    ["/@handle/slug", "member", false],
+    ["/@handle/slug", "member", true],
+  ] as const)(
+    "direct artifact link (%s) shows DisplayNamePrompt for authenticated %s with onboarding.wizard_v1 ON (hosted=%s, #6165)",
+    async (kind, role, hosted) => {
+      const targetArtifact = fixtures.artifacts[0];
+      const wizardHits = vi.fn();
+      let savedName: string | null = null;
+      const initialPath =
+        kind === "/a/id" ? `/a/${targetArtifact.id}` : "/@ada/landing-page";
+      const meMod = (m: Me): Me => ({
+        ...m,
+        user: {
+          ...m.user,
+          id: `u_direct_${role}_${hosted ? "h" : "s"}`,
+          role,
+          name: savedName,
+        },
+        displayName: savedName,
+        suggestedName: "Ada Direct",
+        needsDisplayName: savedName === null,
+        instance: { ...m.instance, hosted },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      });
+      const handlers = [
+        http.get("*/api/v1/onboarding/wizard", () => {
+          wizardHits();
+          return HttpResponse.json(makeWizardState());
+        }),
+        http.get("*/api/v1/resolve-slug/ada/landing-page", () =>
+          HttpResponse.json({
+            id: targetArtifact.id,
+            handle: "ada",
+            slug: "landing-page",
+            canonicalPath: `/a/${targetArtifact.id}`,
+            slugPath: "/@ada/landing-page",
+            redirect: false,
+          }),
+        ),
+        http.patch("*/api/v1/me", async ({ request }) => {
+          const body = (await request.json()) as { displayName?: string };
+          savedName = body.displayName ?? "Ada Direct";
+          return HttpResponse.json(meMod(fixtures.me));
+        }),
+        http.get("*/api/v1/me/handle", () =>
+          HttpResponse.json({ available: true, suggestion: null }),
+        ),
+      ];
+
+      if (hosted) {
+        mountHosted(initialPath, true, meMod, handlers);
+      } else {
+        mountSelfHosted(meMod, handlers, initialPath);
+      }
+
+      const dlg = await screen.findByRole("dialog", {
+        name: "What do you like to be called?",
+      });
+      expect(dlg).toBeInTheDocument();
+      expect(document.querySelector("#oa-main.oa-bare")).not.toBeNull();
+      expect(document.querySelector("[data-onboarding-wizard]")).toBeNull();
+      expect(
+        document.querySelector("[data-onboarding-wizard-loading]"),
+      ).toBeNull();
+      expect(wizardHits).not.toHaveBeenCalled();
+
+      fireEvent.change(within(dlg).getByLabelText("Your name"), {
+        target: { value: "Ada Direct" },
+      });
+      fireEvent.click(within(dlg).getByRole("button", { name: "Save" }));
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", {
+            name: "What do you like to be called?",
+          }),
+        ).toBeNull();
+      });
+      expect(savedName).toBe("Ada Direct");
+      expect(
+        (
+          await screen.findAllByRole("heading", {
+            level: 1,
+            name: targetArtifact.title,
+          })
+        ).length,
+      ).toBeGreaterThan(0);
+      expect(wizardHits).not.toHaveBeenCalled();
+    },
+  );
+
+  it("direct artifact link preserves anonymous, /full, and embedded viewer behavior with no DisplayNamePrompt (#6165)", async () => {
+    const publicArt =
+      fixtures.artifacts.find((a) => a.visibility === "public") ??
+      fixtures.artifacts[0];
+
+    // 1. Anonymous visitor on public /a/:id: no DisplayNamePrompt.
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json(
+          { error: { code: "unauthorized", message: "no" } },
+          { status: 401 },
+        ),
+      ),
+      http.get("*/auth/providers", () => HttpResponse.json({ providers: [] })),
+    );
+    mount(`/a/${publicArt.id}`);
+    expect(
+      (
+        await screen.findAllByRole("heading", {
+          level: 1,
+          name: publicArt.title,
+        })
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole("dialog", {
+        name: "What do you like to be called?",
+      }),
+    ).toBeNull();
+
+    // 2. Authenticated user on /a/:id/full (non-standard viewer): no DisplayNamePrompt.
+    document.body.innerHTML = "";
+    mountSelfHosted(
+      (m) => ({
+        ...m,
+        user: { ...m.user, id: "u_full_1", role: "guest", name: null },
+        displayName: null,
+        suggestedName: "Guest Full",
+        needsDisplayName: true,
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      }),
+      [],
+      `/a/${publicArt.id}/full`,
+    );
+    await waitFor(() => {
+      expect(document.querySelector("iframe")).not.toBeNull();
+    });
+    expect(
+      screen.queryByRole("dialog", {
+        name: "What do you like to be called?",
+      }),
+    ).toBeNull();
+
+    // 3. Embedded /a/:id/full: no /me, no wizard, no DisplayNamePrompt.
+    document.body.innerHTML = "";
+    const meHits = vi.fn();
+    setEmbedForTests(true);
+    server.use(
+      http.get("*/api/v1/me", () => {
+        meHits();
+        return HttpResponse.json({
+          ...fixtures.me,
+          needsDisplayName: true,
+        });
+      }),
+    );
+    mount(`/a/${publicArt.id}/full`);
+    await waitFor(() => {
+      expect(document.querySelector("iframe")).not.toBeNull();
+    });
+    expect(meHits).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("dialog", {
+        name: "What do you like to be called?",
+      }),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["/", false],
+    ["/", true],
+    ["/mine", false],
+    ["/mine", true],
+    ["/team", false],
+    ["/team", true],
+  ] as const)(
+    "cold visit to %s holds ShellWithCreate from first render through both deferred /me and /onboarding/wizard (hosted=%s, #6165)",
+    async (entryPath, hosted) => {
+      let resolveMe!: () => void;
+      const pendingMe = new Promise<void>((resolve) => {
+        resolveMe = resolve;
+      });
+      let resolveWizard!: () => void;
+      const pendingWizard = new Promise<void>((resolve) => {
+        resolveWizard = resolve;
+      });
+      const wizardHits = vi.fn();
+      const wizard = makeWizardState({
+        isOwner: false,
+        shouldShow: true,
+        currentStep: 1,
+        displayName: "",
+      });
+      const meMod = (m: Me): Me => ({
+        ...m,
+        user: {
+          ...m.user,
+          id: `u_cold_${hosted ? "h" : "s"}`,
+          role: "member",
+          name: null,
+        },
+        displayName: null,
+        suggestedName: "Cold Member",
+        needsDisplayName: true,
+        instance: { ...m.instance, hosted },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      });
+
+      let sawPrimaryNav = false;
+      let sawUploadFiles = false;
+      let sawSidebarUpload = false;
+      let sawDialog = false;
+      const inspectDom = () => {
+        if (document.querySelector('nav[aria-label="Primary"]'))
+          sawPrimaryNav = true;
+        if (document.querySelector('[data-testid="upload-files"]'))
+          sawUploadFiles = true;
+        if (
+          document.querySelector('[data-testid="sidebar-create-upload-files"]')
+        )
+          sawSidebarUpload = true;
+        if (document.querySelector('[role="dialog"]')) sawDialog = true;
+      };
+      const observer = new MutationObserver(inspectDom);
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+      });
+
+      try {
+        const baseHandlers = createHandlers({ hosted });
+        const deferredMeHandler = http.get(
+          "*/api/v1/me",
+          async ({ request }) => {
+            await pendingMe;
+            const res = await getResponse(baseHandlers, request);
+            if (!res?.ok) return res;
+            return HttpResponse.json(meMod((await res.json()) as Me));
+          },
+        );
+        const handlers = [
+          deferredMeHandler,
+          http.get("*/api/v1/onboarding/wizard", async () => {
+            wizardHits();
+            await pendingWizard;
+            return HttpResponse.json(wizard);
+          }),
+          http.get("*/api/v1/artifacts", () => page([], null)),
+        ];
+
+        if (hosted) {
+          mountHosted(entryPath, true, undefined, handlers);
+        } else {
+          server.use(...handlers);
+          mount(entryPath);
+        }
+        inspectDom();
+
+        // Phase 1: /me is still pending -> loading gate renders immediately,
+        // zero wizard request yet, and ShellWithCreate never mounted.
+        await waitFor(() => {
+          expect(
+            document.querySelector("[data-onboarding-wizard-loading]"),
+          ).not.toBeNull();
+        });
+        expect(wizardHits).not.toHaveBeenCalled();
+        expect(sawPrimaryNav).toBe(false);
+        expect(sawUploadFiles).toBe(false);
+        expect(sawSidebarUpload).toBe(false);
+        expect(sawDialog).toBe(false);
+
+        // Phase 2: /me resolves while /onboarding/wizard stays pending ->
+        // loading gate stays up with zero transient shell mount.
+        resolveMe();
+        await waitFor(() => {
+          expect(wizardHits).toHaveBeenCalled();
+        });
+        expect(
+          document.querySelector("[data-onboarding-wizard-loading]"),
+        ).not.toBeNull();
+        expect(sawPrimaryNav).toBe(false);
+        expect(sawUploadFiles).toBe(false);
+        expect(sawSidebarUpload).toBe(false);
+        expect(sawDialog).toBe(false);
+
+        // Phase 3: /onboarding/wizard resolves with shouldShow: true ->
+        // wizard mounts cleanly and Primary nav / upload input NEVER appeared.
+        resolveWizard();
+        await waitFor(() => {
+          expect(
+            screen.getByRole("heading", { name: "Confirm your name" }),
+          ).toBeInTheDocument();
+        });
+        expect(
+          document.querySelector("[data-onboarding-wizard-loading]"),
+        ).toBeNull();
+        expect(sawPrimaryNav).toBe(false);
+        expect(sawUploadFiles).toBe(false);
+        expect(sawSidebarUpload).toBe(false);
+        expect(sawDialog).toBe(false);
+      } finally {
+        observer.disconnect();
+      }
+    },
+  );
 });

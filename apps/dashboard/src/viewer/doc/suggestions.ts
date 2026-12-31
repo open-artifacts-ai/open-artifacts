@@ -3,6 +3,10 @@ import {
   applyRejectSuggestion,
   DOC_IMAGE_NODE,
   extractSuggestions,
+  isAllowedAuthorId,
+  isAllowedAuthorName,
+  isAllowedCreatedAt,
+  isAllowedSuggestionId,
   isSuggestionMark,
   SMART_CHIP_NODE,
   SUGGESTION_DELETE_MARK,
@@ -42,11 +46,34 @@ export interface SuggestingRuntimeState {
 export const SUGGESTION_TR_META = "oaSuggesting$";
 const suggestingKey = new PluginKey("oaSuggestingMode");
 
+function parseSuggestionMarkElement(
+  el: HTMLElement,
+): Record<string, unknown> | false {
+  const suggestionId = el.getAttribute("data-suggestion-id");
+  const authorId = el.getAttribute("data-author-id");
+  if (!isAllowedSuggestionId(suggestionId) || !isAllowedAuthorId(authorId)) {
+    return false;
+  }
+  const rawName = el.getAttribute("data-author-name") ?? "";
+  const rawCreated = el.getAttribute("data-created-at") ?? "";
+  return {
+    suggestionId,
+    authorId,
+    authorName: isAllowedAuthorName(rawName) ? rawName : "",
+    authorKind:
+      el.getAttribute("data-author-kind") === "agent" ? "agent" : "user",
+    createdAt: isAllowedCreatedAt(rawCreated) ? rawCreated : "",
+  };
+}
+
 function suggestionAttributes() {
   return {
     suggestionId: {
       default: null,
-      parseHTML: (el: HTMLElement) => el.getAttribute("data-suggestion-id"),
+      parseHTML: (el: HTMLElement) => {
+        const parsed = parseSuggestionMarkElement(el);
+        return parsed ? parsed.suggestionId : null;
+      },
       renderHTML: (attrs: Record<string, unknown>) =>
         attrs.suggestionId
           ? { "data-suggestion-id": String(attrs.suggestionId) }
@@ -54,13 +81,19 @@ function suggestionAttributes() {
     },
     authorId: {
       default: null,
-      parseHTML: (el: HTMLElement) => el.getAttribute("data-author-id"),
+      parseHTML: (el: HTMLElement) => {
+        const parsed = parseSuggestionMarkElement(el);
+        return parsed ? parsed.authorId : null;
+      },
       renderHTML: (attrs: Record<string, unknown>) =>
         attrs.authorId ? { "data-author-id": String(attrs.authorId) } : {},
     },
     authorName: {
       default: "",
-      parseHTML: (el: HTMLElement) => el.getAttribute("data-author-name") ?? "",
+      parseHTML: (el: HTMLElement) => {
+        const parsed = parseSuggestionMarkElement(el);
+        return parsed ? parsed.authorName : "";
+      },
       renderHTML: (attrs: Record<string, unknown>) =>
         attrs.authorName
           ? { "data-author-name": String(attrs.authorName) }
@@ -76,7 +109,10 @@ function suggestionAttributes() {
     },
     createdAt: {
       default: "",
-      parseHTML: (el: HTMLElement) => el.getAttribute("data-created-at") ?? "",
+      parseHTML: (el: HTMLElement) => {
+        const parsed = parseSuggestionMarkElement(el);
+        return parsed ? parsed.createdAt : "";
+      },
       renderHTML: (attrs: Record<string, unknown>) =>
         attrs.createdAt ? { "data-created-at": String(attrs.createdAt) } : {},
     },
@@ -99,7 +135,15 @@ export const SuggestionInsert = Mark.create<SuggestionMarkOptions>({
   addAttributes: suggestionAttributes,
   parseHTML() {
     if (!this.options.renderStyled) return [];
-    return [{ tag: "ins[data-suggestion-id]" }];
+    return [
+      {
+        tag: "ins[data-suggestion-id]",
+        getAttrs: (node) =>
+          node instanceof HTMLElement
+            ? parseSuggestionMarkElement(node)
+            : false,
+      },
+    ];
   },
   renderHTML({ HTMLAttributes }) {
     if (!this.options.renderStyled) {
@@ -120,7 +164,15 @@ export const SuggestionDelete = Mark.create<SuggestionMarkOptions>({
   addAttributes: suggestionAttributes,
   parseHTML() {
     if (!this.options.renderStyled) return [];
-    return [{ tag: "del[data-suggestion-id]" }];
+    return [
+      {
+        tag: "del[data-suggestion-id]",
+        getAttrs: (node) =>
+          node instanceof HTMLElement
+            ? parseSuggestionMarkElement(node)
+            : false,
+      },
+    ];
   },
   renderHTML({ HTMLAttributes }) {
     if (!this.options.renderStyled) {

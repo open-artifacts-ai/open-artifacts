@@ -533,3 +533,32 @@ describe("renderImage", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("tokenizeSync (#6159)", () => {
+  it("maps Shiki oa-light tokens to relative offset spans and returns null for unknown languages", async () => {
+    const { isLanguageLoaded, loadLanguages, tokenizeSync } = await import(
+      "../src/highlight"
+    );
+    await loadLanguages(["typescript"]);
+    expect(isLanguageLoaded("typescript")).toBe(true);
+    expect(isLanguageLoaded("ts")).toBe(true);
+    expect(isLanguageLoaded("not-a-lang")).toBe(false);
+    expect(isLanguageLoaded("constructor")).toBe(false);
+    expect(isLanguageLoaded("__proto__")).toBe(false);
+    expect(tokenizeSync("const x = 1;", "not-a-lang")).toBeNull();
+    expect(tokenizeSync("const x = 1;", "constructor")).toBeNull();
+    expect(tokenizeSync("const x = 1;", "__proto__")).toBeNull();
+
+    const code = "// note\nexport const n: number = 42;\n";
+    const spans = tokenizeSync(code, "typescript");
+    expect(spans).not.toBeNull();
+    const byText = (spans ?? []).map((s) => ({
+      text: code.slice(s.from, s.to),
+      cls: s.cls,
+    }));
+    expect(byText).toContainEqual({ text: "// note", cls: "tok-c" });
+    expect(byText).toContainEqual({ text: "export", cls: "tok-k" });
+    expect(byText).toContainEqual({ text: "number", cls: "tok-t" });
+    expect(byText).toContainEqual({ text: "42", cls: "tok-n" });
+  });
+});

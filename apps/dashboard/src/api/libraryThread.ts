@@ -4,6 +4,8 @@ import {
   HOSTED_AI_FLAG,
   LIBRARY_THREAD_FLAG,
   type LibraryThread,
+  type LibraryThreadApprovalDecision,
+  LibraryThreadApprovalResultSchema,
   type LibraryThreadPromote,
   LibraryThreadSchema,
   type LibraryThreadSend,
@@ -273,6 +275,13 @@ export const eraseThread = () =>
   api.send("DELETE", R.assistantThread, undefined, Ok);
 export const readThreadUpTo = (seq: number) =>
   api.send("POST", R.assistantThreadRead, { seq }, Ok);
+export const decideThreadApproval = (input: LibraryThreadApprovalDecision) =>
+  api.send(
+    "POST",
+    R.assistantThreadApprovals,
+    input,
+    LibraryThreadApprovalResultSchema,
+  );
 export const requestLibraryPictureUpload = (meta: CommentPictureReserve) =>
   api.send(
     "POST",

@@ -148,13 +148,13 @@ describe("refusals on a new doc, each with the next step", () => {
     return e.message;
   };
 
-  it("files: a doc is one Markdown file", async () => {
+  it("files: non-image extra files on a doc are refused", async () => {
     const m = await refused(
-      { files: { "a.md": "# a" }, entry: "a.md" },
+      { files: { "a.md": "# a", "extra.js": "console.log(1)" }, entry: "a.md" },
       "files",
       "doc_one_file",
     );
-    expect(m).toMatch(/content with format "doc"/);
+    expect(m).toMatch(/A doc is one Markdown file/);
   });
 
   it("entry and language", async () => {
@@ -274,11 +274,11 @@ describe("publish_artifact (MCP)", () => {
     expect(renamed.isError, textOf(renamed)).toBeFalsy();
   });
 
-  it("files on a new doc are refused with the next step", async () => {
+  it("non-image extra files on a new doc are refused with the next step", async () => {
     const r = await tool(client, "publish_artifact", {
       title: "Plan",
       format: "doc",
-      files: { "a.md": "# a" },
+      files: { "a.md": "# a", "extra.js": "console.log(1)" },
       entry: "a.md",
     });
     expect(r.isError).toBe(true);

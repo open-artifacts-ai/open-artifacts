@@ -1,5 +1,6 @@
 import {
   DOC_IMAGE_NODE,
+  type DocUnreadableDiagnostic,
   docSchema,
   type ImportChange,
   isAllowedHref,
@@ -74,6 +75,7 @@ export type DocOpErrorCode =
   | "quote_ambiguous"
   | "doc_too_large"
   | "doc_not_ready"
+  | "doc_unreadable"
   | "too_many_ops"
   | "quote_too_long"
   | "invalid_op";
@@ -95,6 +97,8 @@ export interface DocOpError {
   maxOps?: number;
   /** Out-of-bounds tableIndex: how many tables the doc currently has. */
   tableCount?: number;
+  /** doc_unreadable: privacy-safe structural diagnostic summary (no prose). */
+  diagnostic?: DocUnreadableDiagnostic;
 }
 
 /** What a Markdown import inside an operation changed, by operation. */
@@ -228,7 +232,7 @@ export function applyOpsToDoc(
       const ctx: OpContext = {
         tr,
         md: (src) => {
-          const parsed = markdownToDoc(src);
+          const parsed = markdownToDoc(src, { frontmatter: false });
           checkLinks(parsed.doc);
           for (const c of parsed.changes) changes.push({ ...c, opIndex: i });
           return parsed.doc;

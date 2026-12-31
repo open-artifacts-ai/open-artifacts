@@ -29,6 +29,7 @@ export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
   | { type: "ready"; version?: number; contentRev?: number }
+  | { type: "bye" }
   | {
       type: "state";
       state: SlideState;
@@ -115,6 +116,9 @@ const validPosInt = (v: unknown): v is number =>
 const validNonNegInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
+const validPeerId = (v: unknown): v is string =>
+  typeof v === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(v);
+
 const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
   if (!signal || typeof signal !== "object") return false;
   const s = signal as Record<string, unknown>;
@@ -131,6 +135,8 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
         (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
     }
+    case "bye":
+      return Object.keys(s).length === 1;
     case "state": {
       if (
         Object.keys(s).some(
@@ -191,13 +197,15 @@ export function connectSlidesPresenterChannel(
   version: number,
   token: string,
   role: "audience" | "presenter",
-  onMessage: (signal: SlidesPresenterSignal) => void,
+  onMessage: (signal: SlidesPresenterSignal, peerId?: string) => void,
+  peerId?: string,
 ) {
   if (
     !/^[A-Za-z0-9_-]+$/.test(id) ||
     !/^[A-Za-z0-9_-]{22,128}$/.test(token) ||
     !Number.isSafeInteger(version) ||
-    version < 1
+    version < 1 ||
+    (peerId !== undefined && !validPeerId(peerId))
   )
     throw new Error("Invalid presenter session");
   const channel = new BroadcastChannel(`oa-slides:${id}:${version}:${token}`);
@@ -209,17 +217,32 @@ export function connectSlidesPresenterChannel(
       packet.version !== version ||
       packet.from === role ||
       packet.from !== (role === "audience" ? "presenter" : "audience") ||
+      ("peerId" in packet &&
+        packet.peerId !== undefined &&
+        !validPeerId(packet.peerId)) ||
       !validSignal(packet.signal)
     )
       return;
-    onMessage(packet.signal);
+    onMessage(
+      packet.signal,
+      typeof packet.peerId === "string" ? packet.peerId : undefined,
+    );
   };
+  let closed = false;
   return {
     send(signal: SlidesPresenterSignal) {
-      if (validSignal(signal))
-        channel.postMessage({ id, version, from: role, signal });
+      if (!closed && validSignal(signal))
+        channel.postMessage({
+          id,
+          version,
+          from: role,
+          ...(peerId !== undefined && { peerId }),
+          signal,
+        });
     },
     close() {
+      if (closed) return;
+      closed = true;
       channel.close();
     },
   };

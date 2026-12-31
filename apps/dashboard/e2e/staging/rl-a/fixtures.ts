@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   type Me,
   type OAuthClientHookResult,
+  ONBOARDING_WIZARD_V1_FLAG,
   type PublishInput,
   type PublishResult,
   R,
@@ -150,6 +151,18 @@ export async function personAt(
       body: JSON.stringify({ displayName: name }),
     }),
   );
+  // Dismiss the 5-screen onboarding wizard (#6109 / #6165) for fresh test
+  // members so fixture-backed specs land straight in Library/spaces without
+  // the wizard intercepting. Tolerates 404/405 on older or flag-off releases.
+  if (role !== "guest" && me.flags?.[ONBOARDING_WIZARD_V1_FLAG]) {
+    const dismiss = await api(p, R.onboarding, {
+      method: "PATCH",
+      body: JSON.stringify({ dismissed: true }),
+    });
+    if (!dismiss.ok && dismiss.status !== 404 && dismiss.status !== 405) {
+      throw new Error(`rl-a ${R.onboarding}: ${dismiss.status}`);
+    }
+  }
   // Space roles the hook granted: this file's cleanup takes them away again.
   for (const s of spaces ?? [])
     grantedHere().push({ spaceId: s.spaceId, userId: me.user.id });
