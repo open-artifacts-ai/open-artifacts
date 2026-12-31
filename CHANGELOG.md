@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.705.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.0...v0.705.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **docs:** clicking an inline Ask highlight opens Comments sidebar instead of floating ask overlay ([#6178](https://github.com/open-artifacts-ai/open-artifacts/issues/6178)) ([a2fc97b](https://github.com/open-artifacts-ai/open-artifacts/commit/a2fc97bd63776c4edb54b18914e443c0ff3d0330))
+
 ## [0.705.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.704.0...v0.705.0) (2026-12-31)
 
 
