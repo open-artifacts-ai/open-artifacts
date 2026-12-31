@@ -1,6 +1,8 @@
 import {
   DOC_IMAGE_WIDTH_PRESETS,
   type DocImageWidth,
+  isAllowedDocImageSrc,
+  isAllowedDocImageWidth,
   isAllowedExternalImageUrl,
   MAX_DOC_IMAGE_WIDTH_PX,
   MIN_DOC_IMAGE_WIDTH_PX,
@@ -470,19 +472,50 @@ export const DocImage = Node.create({
 
   addAttributes() {
     return {
-      src: { default: null },
-      alt: { default: null },
-      caption: { default: null },
-      width: { default: "fit" as DocImageWidth },
-      imageId: { default: null },
+      src: {
+        default: null,
+        parseHTML: (el: HTMLElement) => {
+          const v = el.getAttribute("src");
+          return v !== null && isAllowedDocImageSrc(v) ? v : null;
+        },
+      },
+      alt: {
+        default: null,
+        parseHTML: (el: HTMLElement) => {
+          const v = el.getAttribute("alt");
+          return v !== null ? cleanImageText(v) : null;
+        },
+      },
+      caption: {
+        default: null,
+        parseHTML: (el: HTMLElement) => {
+          const v = el.getAttribute("caption");
+          return v !== null ? cleanImageText(v) : null;
+        },
+      },
+      width: {
+        default: "fit" as DocImageWidth,
+        parseHTML: (el: HTMLElement) => {
+          const v = el.getAttribute("width");
+          return isAllowedDocImageWidth(v) ? v : "fit";
+        },
+      },
+      imageId: {
+        default: null,
+        parseHTML: (el: HTMLElement) => {
+          const v = el.getAttribute("imageId");
+          return v !== null && IMAGE_ID_RE.test(v) ? v : null;
+        },
+      },
       // Tracked suggestions live on the node (#4400 S3), like smartChip.
-      suggestionType: { default: null, rendered: false },
-      suggestionId: { default: null, rendered: false },
-      authorId: { default: null, rendered: false },
-      authorName: { default: "", rendered: false },
-      authorKind: { default: "user", rendered: false },
-      createdAt: { default: "", rendered: false },
-      pendingCaption: { default: null, rendered: false },
+      // Always stripped on paste so pasted figures never carry stale suggestion attrs.
+      suggestionType: { default: null, rendered: false, parseHTML: () => null },
+      suggestionId: { default: null, rendered: false, parseHTML: () => null },
+      authorId: { default: null, rendered: false, parseHTML: () => null },
+      authorName: { default: "", rendered: false, parseHTML: () => "" },
+      authorKind: { default: "user", rendered: false, parseHTML: () => "user" },
+      createdAt: { default: "", rendered: false, parseHTML: () => "" },
+      pendingCaption: { default: null, rendered: false, parseHTML: () => null },
     };
   },
 

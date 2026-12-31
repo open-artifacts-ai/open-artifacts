@@ -1,6 +1,8 @@
 import {
   isAllowedAlertType,
   isAllowedHref,
+  isAllowedLanguage,
+  isAllowedTitle,
   resolvePosition,
 } from "@oa/doc-schema";
 import { Extension, type Extensions } from "@tiptap/core";
@@ -89,7 +91,10 @@ const LinkGuard = Extension.create({
           if (!tr.docChanged || tr.getMeta("y-sync$")) return true;
           const bad = (marks: readonly Mark[]) =>
             marks.some(
-              (m) => m.type.name === "link" && !isAllowedHref(m.attrs.href),
+              (m) =>
+                m.type.name === "link" &&
+                (!isAllowedHref(m.attrs.href) ||
+                  !isAllowedTitle(m.attrs.title ?? null)),
             );
           for (const step of tr.steps as unknown as {
             mark?: Mark;
@@ -245,9 +250,28 @@ export function contentExtensions(opts?: {
                 return { frontmatter: { default: null, rendered: false } };
               },
             });
-          if (ext.name === "code") return ext.extend({ excludes: "" });
+          if (ext.name === "code") return ext.extend({ excludes: "code" });
           if (ext.name === "codeBlock")
             return ext.extend({
+              addAttributes() {
+                return {
+                  language: {
+                    default: null,
+                    parseHTML: (el: HTMLElement) => {
+                      const classNames = [
+                        ...(el.firstElementChild?.classList ?? []),
+                      ];
+                      const lang = classNames
+                        .filter((c) => c.startsWith("language-"))
+                        .map((c) => c.slice("language-".length))[0];
+                      return typeof lang === "string" && isAllowedLanguage(lang)
+                        ? lang
+                        : null;
+                    },
+                    rendered: false,
+                  },
+                };
+              },
               addNodeView() {
                 return ({
                   node,
@@ -302,7 +326,22 @@ export function contentExtensions(opts?: {
           if (ext.name === "bulletList")
             return ext.extend({ content: "(listItem | taskItem)+" });
           if (ext.name === "orderedList")
-            return ext.extend({ content: "(listItem | taskItem)+" });
+            return ext.extend({
+              content: "(listItem | taskItem)+",
+              addAttributes() {
+                return {
+                  start: {
+                    default: 1,
+                    parseHTML: (el: HTMLElement) => {
+                      const raw = el.getAttribute("start")?.trim();
+                      if (!raw || !/^-?\d+$/.test(raw)) return 1;
+                      const n = Number.parseInt(raw, 10);
+                      return Number.isSafeInteger(n) ? n : 1;
+                    },
+                  },
+                };
+              },
+            });
           // A heading takes no break, so Shift+Enter there does nothing (the
           // default would split the heading and lead the new paragraph with a
           // break).
@@ -333,11 +372,25 @@ export function contentExtensions(opts?: {
           // A heading is one line in Markdown: text only, so no hardBreak
           // (docSchema says the same).
           if (ext.name === "heading") return ext.extend({ content: "text*" });
-          // Only the attributes docSchema has: href and title.
+          // Only the attributes docSchema has: href and title. Explicit parseHTML
+          // avoids Tiptap's fromString coercing numeric strings (e.g. title="123")
+          // to numbers and drops disallowed titles on paste.
           if (ext.name === "link")
             return ext.extend({
               addAttributes() {
-                return { href: { default: null }, title: { default: null } };
+                return {
+                  href: {
+                    default: null,
+                    parseHTML: (el: HTMLElement) => el.getAttribute("href"),
+                  },
+                  title: {
+                    default: null,
+                    parseHTML: (el: HTMLElement) => {
+                      const v = el.getAttribute("title");
+                      return v !== null && isAllowedTitle(v) ? v : null;
+                    },
+                  },
+                };
               },
             });
           return ext;

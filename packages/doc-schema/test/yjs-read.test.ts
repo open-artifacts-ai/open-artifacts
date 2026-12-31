@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
+  type DocUnreadableError,
   docFragment,
   docToYXmlFragment,
+  isDocUnreadableError,
   markdownToDoc,
   yXmlFragmentToDoc,
 } from "../src/index.ts";
@@ -196,5 +198,118 @@ describe("yXmlFragmentToDoc reads legal Yjs shapes", () => {
     const before = bytes(ydoc);
     expect(yXmlFragmentToDoc(frag).textContent).toBe("");
     expect(bytes(ydoc)).toEqual(before);
+  });
+
+  it("deduplicates concurrent bare code and hashed code--<hash> marks cleanly (#6170)", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const p = new Y.XmlElement("paragraph");
+    frag.insert(0, [p]);
+    const t = new Y.XmlText();
+    p.insert(0, [t]);
+    t.insert(0, "api", { code: {}, "code--LpaW+ak5": {} });
+    const parsed = yXmlFragmentToDoc(frag);
+    expect(parsed.textContent).toBe("api");
+    expect(
+      parsed.firstChild?.firstChild?.marks.map((m) => m.type.name),
+    ).toEqual(["code"]);
+  });
+});
+
+describe("yXmlFragmentToDoc privacy-safe structural diagnostics (#6170)", () => {
+  function catchUnreadable(frag: Y.XmlFragment): DocUnreadableError {
+    try {
+      yXmlFragmentToDoc(frag);
+    } catch (e) {
+      expect(isDocUnreadableError(e)).toBe(true);
+      return e as DocUnreadableError;
+    }
+    throw new Error("Expected DocUnreadableError");
+  }
+
+  it("masks unknown element names and never leaks private prose", () => {
+    const ydoc = validDoc();
+    const frag = docFragment(ydoc);
+    const bad = new Y.XmlElement("Alice.Smith");
+    const t = new Y.XmlText();
+    bad.insert(0, [t]);
+    t.insert(0, "TOP_SECRET_PROSE_42");
+    frag.insert(1, [bad]);
+    const err = catchUnreadable(frag);
+    expect(err.diagnostic.reason).toBe("yjs_element_deleted");
+    expect(err.diagnostic.nodeName).toBe("<unknown>");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("Alice.Smith");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("TOP_SECRET_PROSE_42");
+    expect(err.message).not.toContain("TOP_SECRET_PROSE_42");
+  });
+
+  it("masks unknown element attribute keys (e.g. Alice.Smith) without leaking key or value", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const p = new Y.XmlElement("paragraph");
+    frag.insert(0, [p]);
+    const x = new Y.XmlText();
+    p.insert(0, [x]);
+    x.insert(0, "PRIVATE_BODY_TEXT");
+    p.setAttribute("Alice.Smith", "CONFIDENTIAL_ATTR_VALUE");
+    const err = catchUnreadable(frag);
+    expect(err.diagnostic.reason).toBe("canonical_mismatch");
+    expect(err.diagnostic.nodeName).toBe("paragraph");
+    expect(err.diagnostic.attrKey).toBe("<unknown>");
+    expect(err.diagnostic.attrValueType).toBe("string");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("Alice.Smith");
+    expect(JSON.stringify(err.diagnostic)).not.toContain(
+      "CONFIDENTIAL_ATTR_VALUE",
+    );
+    expect(JSON.stringify(err.diagnostic)).not.toContain("PRIVATE_BODY_TEXT");
+  });
+
+  it("masks unknown mark names (e.g. Alice.Smith) without leaking them", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const p = new Y.XmlElement("paragraph");
+    frag.insert(0, [p]);
+    const x = new Y.XmlText();
+    p.insert(0, [x]);
+    x.insert(0, "PRIVATE_BODY_TEXT", { "Alice.Smith": {} });
+    const err = catchUnreadable(frag);
+    expect(err.diagnostic.reason).toBe("yjs_element_deleted");
+    expect(err.diagnostic.markName).toBe("<unknown>");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("Alice.Smith");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("PRIVATE_BODY_TEXT");
+  });
+
+  it("reports invalid schema attribute value without leaking the value", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const img = new Y.XmlElement("docImage");
+    img.setAttribute("imageId", "TzxyVvNKHSWPqQcG");
+    img.setAttribute("width", "SECRET_BAD_WIDTH");
+    frag.insert(0, [img]);
+    const err = catchUnreadable(frag);
+    expect(err.diagnostic.reason).toBe("yjs_element_deleted");
+    expect(err.diagnostic.nodeName).toBe("docImage");
+    expect(err.diagnostic.attrKey).toBe("width");
+    expect(err.diagnostic.attrValueType).toBe("string");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("SECRET_BAD_WIDTH");
+  });
+
+  it("still refuses conflicting duplicate hashed marks with different attributes", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const p = new Y.XmlElement("paragraph");
+    frag.insert(0, [p]);
+    const x = new Y.XmlText();
+    p.insert(0, [x]);
+    x.insert(0, "click", {
+      "link--AAAAAAAA": { href: "https://a.example/secret-path" },
+      "link--BBBBBBBB": { href: "https://b.example/other-secret" },
+    });
+    const err = catchUnreadable(frag);
+    expect(["schema_check_failed", "canonical_mismatch"]).toContain(
+      err.diagnostic.reason,
+    );
+    expect(JSON.stringify(err.diagnostic)).not.toContain("secret-path");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("other-secret");
   });
 });

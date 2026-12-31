@@ -1,9 +1,11 @@
 import {
   applyAcceptSuggestion,
   applyRejectSuggestion,
+  dedupeIdenticalHashedMarks,
   docFragment,
   docToMarkdown,
   extractSuggestions,
+  isDocUnreadableError,
   type SuggestionItem,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
@@ -105,7 +107,22 @@ export function applyDocOps(
   const limit = options.maxBytes ?? MAX_DOC_BYTES;
   const initial = options.disposable ? null : Y.encodeStateAsUpdate(ydoc);
   const fragment = docFragment(ydoc);
-  const before = yXmlFragmentToDoc(fragment);
+  let before: ReturnType<typeof yXmlFragmentToDoc>;
+  try {
+    before = yXmlFragmentToDoc(fragment);
+  } catch (e) {
+    if (isDocUnreadableError(e)) {
+      return {
+        ok: false,
+        error: {
+          code: "doc_unreadable",
+          message: e.message,
+          diagnostic: e.diagnostic,
+        },
+      };
+    }
+    throw e;
+  }
   const planned = applyOpsToDoc(
     before,
     ops,
@@ -119,7 +136,9 @@ export function applyDocOps(
     try {
       Y.applyUpdate(candidate, initial);
       candidate.clientID = ydoc.clientID;
-      updateYFragment(candidate, docFragment(candidate), planned.doc, {
+      const candFrag = docFragment(candidate);
+      dedupeIdenticalHashedMarks(candFrag);
+      updateYFragment(candidate, candFrag, planned.doc, {
         mapping: new Map(),
         isOMark: new Map(),
       });
@@ -143,6 +162,11 @@ export function applyDocOps(
         }
       : undefined;
   ydoc.transact(() => {
+    // Reconcile identical bare+hashed mark duplicates (e.g. `code` +
+    // `code--<hash>`) inside the write transaction before `updateYFragment`,
+    // so y-prosemirror's `equalYTextPText` key-count check never skips writing
+    // a new mark (such as `suggestionDelete`) onto the run (#6170).
+    dedupeIdenticalHashedMarks(fragment);
     updateYFragment(ydoc, fragment, planned.doc, {
       mapping: new Map(),
       isOMark: new Map(),
@@ -197,6 +221,7 @@ export function acceptSuggestionOnYDoc(
     return false;
   }
   ydoc.transact(() => {
+    dedupeIdenticalHashedMarks(fragment);
     updateYFragment(ydoc, fragment, tr.doc, {
       mapping: new Map(),
       isOMark: new Map(),
@@ -221,6 +246,7 @@ export function rejectSuggestionOnYDoc(
     return false;
   }
   ydoc.transact(() => {
+    dedupeIdenticalHashedMarks(fragment);
     updateYFragment(ydoc, fragment, tr.doc, {
       mapping: new Map(),
       isOMark: new Map(),

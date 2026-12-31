@@ -17,8 +17,9 @@ import { isAllowedFrontmatter } from "./frontmatter.ts";
 // - Tables (table, tableRow, tableHeader, tableCell) follow prosemirror-tables
 //   roles/attrs plus GFM column alignment (`textAlign`).
 // - Footnotes (footnoteDef block, footnoteRef inline atom).
-// - Code.extend({ excludes: "" }): inline code keeps its link or bold, so
-//   [`api`](https://x) survives a round trip.
+// - Code.extend({ excludes: "code" }): inline code keeps its link or bold, so
+//   [`api`](https://x) survives a round trip, while excluding itself so
+//   y-prosemirror writes `code` (not hashed `code--<hash>`).
 //
 // No toDOM/parseDOM: this schema renders nowhere and must load in Workers
 // without a DOM.
