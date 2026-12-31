@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.702.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.1...v0.702.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **library:** add @-mention autocomplete menu to Library @Assistant composer ([#6148](https://github.com/open-artifacts-ai/open-artifacts/issues/6148)) ([#6149](https://github.com/open-artifacts-ai/open-artifacts/issues/6149)) ([063484f](https://github.com/open-artifacts-ai/open-artifacts/commit/063484f9b8016aaf66407e473e637a73387aef0c))
+
 ## [0.702.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.0...v0.702.1) (2026-12-31)
 
 
