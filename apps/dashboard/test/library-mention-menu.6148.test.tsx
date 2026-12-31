@@ -230,7 +230,24 @@ describe("libraryMentionToken, matchLibraryMentionPool & replaceLibraryMentionTo
       insertedToken: "@Manager ",
       replacedEnd: 8,
     });
-    // Mid-token caret preserves following punctuation.
+    // Mid-token caret on both sides of an internal dot: @ma|.dev and @ma.|dev.
+    expect(
+      replaceLibraryMentionToken("Hey @ma.dev please", 4, 7, "Manager"),
+    ).toEqual({
+      next: "Hey @Manager please",
+      caret: 13,
+      insertedToken: "@Manager ",
+      replacedEnd: 11,
+    });
+    expect(
+      replaceLibraryMentionToken("Hey @ma.dev please", 4, 8, "Manager"),
+    ).toEqual({
+      next: "Hey @Manager please",
+      caret: 13,
+      insertedToken: "@Manager ",
+      replacedEnd: 11,
+    });
+    // Mid-token caret preserves following terminal punctuation.
     expect(
       replaceLibraryMentionToken("Hey @man, please", 4, 7, "Manager"),
     ).toEqual({
@@ -246,6 +263,14 @@ describe("libraryMentionToken, matchLibraryMentionPool & replaceLibraryMentionTo
       caret: 13,
       insertedToken: "@Manager ",
       replacedEnd: 8,
+    });
+    expect(
+      replaceLibraryMentionToken("Hey @ma. Next", 4, 7, "Manager"),
+    ).toEqual({
+      next: "Hey @Manager . Next",
+      caret: 13,
+      insertedToken: "@Manager ",
+      replacedEnd: 7,
     });
     expect(replaceLibraryMentionToken("@OA", 0, 3, "OA Design")).toEqual({
       next: '@"OA Design" ',

@@ -132,6 +132,18 @@ for (const [install, installQs] of INSTALLS) {
         await expect(listbox).toBeHidden();
         await expect(input).toHaveValue("Hey @manager please");
 
+        // Mid-token dotted suffix: Hey @ma|.dev please + Tab -> Hey @manager please.
+        await input.fill("Hey @ma.dev please");
+        for (let i = 0; i < 11; i++) {
+          await input.press("ArrowLeft");
+        }
+        await expect(
+          listbox.getByRole("option", { name: /@manager/ }),
+        ).toBeVisible();
+        await input.press("Tab");
+        await expect(listbox).toBeHidden();
+        await expect(input).toHaveValue("Hey @manager please");
+
         // Escape dismisses MentionMenu without closing the Library dialog.
         await input.fill("@");
         await expect(listbox).toBeVisible();

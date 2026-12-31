@@ -673,14 +673,14 @@ export function matchLibraryMentionPool(
   return [...assistant, ...roles, ...sessions];
 }
 
-const ACTIVE_MENTION_TAIL_RE = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/u;
+const ACTIVE_MENTION_WORD_RE = /^[\p{L}\p{N}._-]+/u;
 
 /**
- * Replaces the full active `@query` word starting at `tokenStart` (extending
- * past `caretEnd` when the caret sits mid-token like `Hey @ma|n please`) with
- * the canonical `@Name ` token (quoted for multi-word names), preserving
- * surrounding prose and punctuation and positioning the caret immediately
- * after the inserted space.
+ * Replaces the full active `@query` token starting at `tokenStart` (consuming
+ * any trailing word or dotted segments after `caretEnd` like `@ma|.dev` or
+ * `@ma.|dev`, while preserving terminal punctuation like `,`, `. `, or `)`)
+ * with the canonical `@Name ` token (quoted for multi-word names), positioning
+ * the caret immediately after the inserted space.
  */
 export function replaceLibraryMentionToken(
   text: string,
@@ -696,8 +696,12 @@ export function replaceLibraryMentionToken(
   const mention = formatInlineMention(name);
   const insertedToken = `${mention} `;
   const before = text.slice(0, tokenStart);
-  const tailMatch = ACTIVE_MENTION_TAIL_RE.exec(text.slice(caretEnd));
-  const replacedEnd = caretEnd + (tailMatch ? tailMatch[0].length : 0);
+  const queryStart = Math.min(tokenStart + 1, caretEnd);
+  const lastSpace = text.slice(queryStart, caretEnd).lastIndexOf(" ");
+  const segStart = lastSpace === -1 ? queryStart : queryStart + lastSpace + 1;
+  const wordMatch = ACTIVE_MENTION_WORD_RE.exec(text.slice(segStart));
+  const wordLen = wordMatch ? wordMatch[0].replace(/\.+$/, "").length : 0;
+  const replacedEnd = Math.max(caretEnd, segStart + wordLen);
   // Collapse redundant leading horizontal spaces after the replaced word while preserving newlines.
   const after = text.slice(replacedEnd).replace(/^ +/, "");
   const next = `${before}${insertedToken}${after}`;
