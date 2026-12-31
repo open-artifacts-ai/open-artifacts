@@ -394,9 +394,10 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
     });
   });
 
-  it("resets busy state and cancels old scan when workspaceHost changes mid-scan without unmounting", async () => {
+  it("resets busy state on workspace switch and never lets workspace A's late detect cancel workspace B's in-flight run", async () => {
     const onWizardStep = vi.fn();
     let resolveFirstDetect!: (v: unknown) => void;
+    let resolveSecondRun!: (v: unknown) => void;
     const memoryScan = makeMemoryScanMock();
     (memoryScan.detect as ReturnType<typeof vi.fn>)
       .mockImplementationOnce(
@@ -420,6 +421,12 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
           },
         ],
       });
+    (memoryScan.run as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecondRun = resolve;
+        }),
+    );
 
     const { rerender } = render(
       <OnboardingConnectView
@@ -439,13 +446,14 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
       />,
     );
 
+    // 1. Start workspace A (detect held)
     fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
     expect(
       document.querySelector('[data-wizard-memory-status="running"]'),
     ).not.toBeNull();
     expect(memoryScan.detect).toHaveBeenCalledTimes(1);
 
-    // Switch workspace prop mid-scan WITHOUT unmounting
+    // 2. Switch workspace prop mid-scan WITHOUT unmounting -> cancels ONCE at abort time and clears busy state
     rerender(
       <OnboardingConnectView
         wizardV1
@@ -464,13 +472,19 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
       />,
     );
 
-    // Old scan cancelled and busy state cleared immediately for the new workspace
-    expect(memoryScan.cancel).toHaveBeenCalled();
+    expect(memoryScan.cancel).toHaveBeenCalledTimes(1);
     expect(
       document.querySelector('[data-wizard-memory-status="running"]'),
     ).toBeNull();
 
-    // Late resolution from ws-one must be ignored (no run/submit for cancelled scan)
+    // 3. Start workspace B -> B enters in-flight run
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    await waitFor(() => {
+      expect(memoryScan.detect).toHaveBeenCalledTimes(2);
+      expect(memoryScan.run).toHaveBeenCalledTimes(1);
+    });
+
+    // 4. Resolve workspace A's stale detect WHILE workspace B's run is in flight -> MUST NOT call global cancel again!
     resolveFirstDetect({
       ok: true,
       sinceDays: 90,
@@ -486,17 +500,51 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
         },
       ],
     });
-    expect(memoryScan.run).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(memoryScan.cancel).toHaveBeenCalledTimes(1);
 
-    // Starting on ws-two works cleanly (not stuck busy)
-    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
-    await waitFor(() => {
-      expect(memoryScan.detect).toHaveBeenCalledTimes(2);
-      expect(memoryScan.submit).toHaveBeenCalledTimes(1);
+    // 5. Resolve workspace B's run -> B completes submit cleanly (not cancelled)
+    resolveSecondRun({
+      ok: true,
+      scanId: "scan_ws_two",
+      sinceDays: 90,
+      transcriptsOnly: true,
+      items: [
+        {
+          id: "sig_b",
+          title: "WS B preference",
+          sourceLabel: "Claude Code",
+          quote: "Keep specs short",
+          masked: false,
+          signalIndices: [0],
+          excerptCount: 1,
+          serializedBytes: 80,
+        },
+      ],
+      baseEnvelopeBytes: 64,
+      totalSignals: 1,
+      serializedBytes: 144,
+      maxBytes: 65536,
+      maxSignals: 50,
+      redactionCount: 0,
+      scannedSessions: 3,
+      truncatedCount: 0,
+      harnesses: [],
     });
+
+    await waitFor(() => {
+      expect(memoryScan.submit).toHaveBeenCalledWith({
+        scanId: "scan_ws_two",
+        keptSignalIndices: [0],
+      });
+      expect(
+        document.querySelector('[data-wizard-memory-status="submitted"]'),
+      ).not.toBeNull();
+    });
+    expect(memoryScan.cancel).toHaveBeenCalledTimes(1);
   });
 
-  it("surfaces inline memory import error with Retry when background import fails while on Step 4", async () => {
+  it("rechecks currently connected harnesses on Retry after failure so disconnected apps are never scanned", async () => {
     const onWizardStep = vi.fn();
     const memoryScan = makeMemoryScanMock();
     (memoryScan.submit as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
@@ -505,7 +553,43 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
       error: "Memory processing unavailable right now.",
     });
 
-    render(
+    const bothConnected: ConnectorItemState[] = [
+      {
+        id: "claude-code",
+        displayName: "Claude Code",
+        configPath: null,
+        detected: true,
+        status: "connected",
+        localVerified: true,
+      },
+      {
+        id: "codex",
+        displayName: "Codex",
+        configPath: null,
+        detected: true,
+        status: "connected",
+        localVerified: true,
+      },
+    ];
+    const onlyCodexConnected: ConnectorItemState[] = [
+      {
+        id: "claude-code",
+        displayName: "Claude Code",
+        configPath: null,
+        detected: true,
+        status: "installed",
+      },
+      {
+        id: "codex",
+        displayName: "Codex",
+        configPath: null,
+        detected: true,
+        status: "connected",
+        localVerified: true,
+      },
+    ];
+
+    const { rerender } = render(
       <OnboardingConnectView
         wizardV1
         contextBootstrapEnabled
@@ -515,7 +599,7 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
         theme="light"
         workspaceHost="hq.open-artifacts.app"
         mcpUrl="https://hq.open-artifacts.app/mcp"
-        connectors={mixedConnectors}
+        connectors={bothConnected}
         onConnect={vi.fn()}
         onOpenWorkspace={vi.fn()}
         onCopyMcpUrl={vi.fn()}
@@ -531,10 +615,38 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
         screen.getByText("Memory processing unavailable right now."),
       ).toBeVisible();
     });
+    expect(memoryScan.run).toHaveBeenLastCalledWith({
+      harnesses: ["claude-code", "codex"],
+      sinceDays: 90,
+      transcriptsOnly: true,
+    });
 
-    // Retry succeeds cleanly
+    // Disconnect Claude Code before clicking Retry -> Retry must only scan ["codex"]
+    rerender(
+      <OnboardingConnectView
+        wizardV1
+        contextBootstrapEnabled
+        memoryScan={memoryScan}
+        onWizardStep={onWizardStep}
+        os="mac"
+        theme="light"
+        workspaceHost="hq.open-artifacts.app"
+        mcpUrl="https://hq.open-artifacts.app/mcp"
+        connectors={onlyCodexConnected}
+        onConnect={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+      />,
+    );
+
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
+      expect(memoryScan.run).toHaveBeenLastCalledWith({
+        harnesses: ["codex"],
+        sinceDays: 90,
+        transcriptsOnly: true,
+      });
       expect(
         document.querySelector('[data-wizard-memory-status="submitted"]'),
       ).not.toBeNull();
@@ -569,7 +681,7 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
     expect(onWizardStep).toHaveBeenCalledWith(5, { bgMemoryOptIn: false });
   });
 
-  it("runBackgroundMemoryImport honors AbortSignal cancellation cleanly", async () => {
+  it("runBackgroundMemoryImport honors AbortSignal cancellation without issuing extra global cancel IPC", async () => {
     const memoryScan = makeMemoryScanMock();
     const ac = new AbortController();
     ac.abort();
@@ -578,7 +690,7 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
         signal: ac.signal,
       }),
     ).resolves.toEqual({ status: "cancelled" });
-    expect(memoryScan.cancel).toHaveBeenCalledTimes(1);
+    expect(memoryScan.cancel).not.toHaveBeenCalled();
     expect(memoryScan.detect).not.toHaveBeenCalled();
   });
 });

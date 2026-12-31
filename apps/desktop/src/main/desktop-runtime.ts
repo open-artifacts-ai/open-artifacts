@@ -1327,6 +1327,21 @@ export function createDesktopRuntime(
     detectSourcesFn: opts.detectSourcesFn,
     onSuggestionsReady: ({ origin, pending }) => {
       if (stopped || !signedIn || origin !== signedInOrigin()) return;
+      if (wizardOnboarding) {
+        const token = getStoredSessionToken();
+        if (token) {
+          void (opts.fetchFn ?? fetch)(new URL(R.onboarding, origin).href, {
+            method: "PATCH",
+            redirect: "error",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({ bgMemoryOptIn: true }),
+          }).catch(() => {});
+        }
+      }
       opts.notify?.({
         title: `${pending} suggested ${pending === 1 ? "memory" : "memories"}`,
         body: "Review suggestions before saving them to Memory.",

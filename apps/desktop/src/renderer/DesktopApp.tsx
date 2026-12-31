@@ -26,7 +26,10 @@ import {
   parseKnownSignupOrigin,
   SIGNUP_ORIGIN,
 } from "../signup-origin.ts";
-import { useBackgroundMemoryImport } from "./background-memory-import.ts";
+import {
+  connectedMemoryHarnessesOf,
+  useBackgroundMemoryImport,
+} from "./background-memory-import.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
   type ConnectorGrantOption,
@@ -765,11 +768,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [contextBootstrapEnabled, setContextBootstrapEnabled] = useState(false);
   const [memoryDistillEnabled, setMemoryDistillEnabled] = useState(false);
   const [workspaceHosted, setWorkspaceHosted] = useState(false);
-  const bgMemoryImport = useBackgroundMemoryImport({
-    workspaceKey: workspaceOrigin,
-    memoryScan: bridge?.memoryScan,
-    active: Boolean(workspaceOrigin) && screen !== "signin",
-  });
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
@@ -801,6 +799,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     () => applyConnectorOutcomes(connectors, connectorOutcomes),
     [connectors, connectorOutcomes],
   );
+  const bgMemoryImport = useBackgroundMemoryImport({
+    workspaceKey: workspaceOrigin,
+    memoryScan: bridge?.memoryScan,
+    connectedHarnesses: connectedMemoryHarnessesOf(shownConnectors),
+    active: Boolean(workspaceOrigin) && screen !== "signin",
+  });
   const rememberOutcome = useCallback(
     (id: ConnectorId, outcome: ConnectorOutcome | null) => {
       setConnectorOutcomes((prev) => {

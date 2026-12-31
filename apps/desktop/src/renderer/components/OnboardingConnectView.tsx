@@ -396,22 +396,23 @@ export function OnboardingConnectView({
   const starting = busState === "starting" || busState === "restarting";
   const [bgMemoryOptIn, setBgMemoryOptIn] = useState(true);
 
+  const connectedHarnesses = connectedMemoryHarnessesOf(connectors);
+  const canImportMemory =
+    contextBootstrapEnabled &&
+    Boolean(memoryScan) &&
+    connectedHarnesses.length > 0;
+
   const hasExternalOwner = Boolean(onStartBgMemoryImport);
   const localBgImport = useBackgroundMemoryImport({
     workspaceKey: workspaceHost,
     memoryScan: hasExternalOwner ? undefined : memoryScan,
+    connectedHarnesses,
     active: !hasExternalOwner,
   });
   const importState = bgMemoryImportState ?? localBgImport.state;
   const importingInBackground = importState.status === "running";
   const memoryError =
     importState.status === "failed" ? importState.error : null;
-
-  const connectedHarnesses = connectedMemoryHarnessesOf(connectors);
-  const canImportMemory =
-    contextBootstrapEnabled &&
-    Boolean(memoryScan) &&
-    connectedHarnesses.length > 0;
 
   const startBgImport = (harnesses: readonly MemoryScanHarnessId[]) => {
     if (onStartBgMemoryImport) {

@@ -82,24 +82,20 @@ export async function runBackgroundMemoryImport(
   opts?: { signal?: AbortSignal },
 ): Promise<BackgroundMemoryImportResult> {
   const signal = opts?.signal;
-  const checkCancelled = () => {
-    if (signal?.aborted) {
-      void memoryScan.cancel().catch(() => {});
-      return true;
-    }
-    return false;
-  };
   if (allowedHarnesses.length === 0) {
     return { status: "no_sources" };
   }
-  if (checkCancelled()) return { status: "cancelled" };
+  if (signal?.aborted) return { status: "cancelled" };
 
   const allowedSet = new Set<MemoryScanHarnessId>(allowedHarnesses);
   try {
     const detected = (await memoryScan.detect(90)) as
       | MemoryScanDetectResponse
       | undefined;
-    if (checkCancelled()) return { status: "cancelled" };
+    // Cancellation is issued once at abort time by the session owner.
+    // Stale continuations must exit immediately without calling global cancel
+    // IPC again, so they can never cancel a newer workspace's active scan.
+    if (signal?.aborted) return { status: "cancelled" };
     if (!detected?.ok) {
       return {
         status: "failed",
@@ -119,7 +115,7 @@ export async function runBackgroundMemoryImport(
       sinceDays: 90,
       transcriptsOnly: true,
     })) as MemoryScanRunResponse | undefined;
-    if (checkCancelled()) return { status: "cancelled" };
+    if (signal?.aborted) return { status: "cancelled" };
     if (!runRes?.ok) {
       if (runRes && "code" in runRes && runRes.code === "cancelled") {
         return { status: "cancelled" };
@@ -153,7 +149,7 @@ export async function runBackgroundMemoryImport(
       scanId: runRes.scanId,
       keptSignalIndices,
     })) as MemoryScanSubmitResponse | undefined;
-    if (checkCancelled()) return { status: "cancelled" };
+    if (signal?.aborted) return { status: "cancelled" };
     if (submitRes?.ok) {
       return { status: "submitted", stagedCount: submitRes.stagedCount };
     }
@@ -191,9 +187,10 @@ export interface BackgroundMemoryImportController {
 export function useBackgroundMemoryImport(opts: {
   readonly workspaceKey: string;
   readonly memoryScan?: BackgroundMemoryScanApi;
+  readonly connectedHarnesses?: readonly MemoryScanHarnessId[];
   readonly active?: boolean;
 }): BackgroundMemoryImportController {
-  const { workspaceKey, memoryScan, active = true } = opts;
+  const { workspaceKey, memoryScan, connectedHarnesses, active = true } = opts;
   const [state, setState] = useState<BackgroundMemoryImportState>(
     IDLE_BACKGROUND_MEMORY_IMPORT_STATE,
   );
@@ -206,6 +203,10 @@ export function useBackgroundMemoryImport(opts: {
   scanRef.current = memoryScan;
   const workspaceKeyRef = useRef(workspaceKey);
   workspaceKeyRef.current = workspaceKey;
+  const connectedHarnessesRef = useRef<
+    readonly MemoryScanHarnessId[] | undefined
+  >(connectedHarnesses);
+  connectedHarnessesRef.current = connectedHarnesses;
 
   const cancelInternal = useCallback((resetState: boolean) => {
     sessionRef.current += 1;
@@ -298,7 +299,18 @@ export function useBackgroundMemoryImport(opts: {
     ) {
       return false;
     }
-    return start(current.harnesses);
+    // Recheck currently connected harnesses so apps disconnected after the
+    // failed attempt are never scanned on Retry.
+    const liveConnected = connectedHarnessesRef.current;
+    const nextHarnesses = liveConnected
+      ? [...new Set(liveConnected)]
+      : current.harnesses;
+    if (nextHarnesses.length === 0) {
+      stateRef.current = IDLE_BACKGROUND_MEMORY_IMPORT_STATE;
+      setState(IDLE_BACKGROUND_MEMORY_IMPORT_STATE);
+      return false;
+    }
+    return start(nextHarnesses);
   }, [start]);
 
   const cancel = useCallback(() => {
