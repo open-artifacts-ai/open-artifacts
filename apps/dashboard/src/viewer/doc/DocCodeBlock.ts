@@ -291,8 +291,11 @@ function stopUndoCapturing(state: EditorState): void {
   }
 }
 
-/** Copy plain text using Clipboard API with execCommand fallback, preserving focus & selection. */
-export async function copyCodeText(text: string): Promise<boolean> {
+/** Copy plain text using Clipboard API with execCommand fallback, preserving focus & selection direction. */
+export async function copyCodeText(
+  text: string,
+  fallbackFocusEl?: HTMLElement | null,
+): Promise<boolean> {
   try {
     if (
       typeof navigator !== "undefined" &&
@@ -313,6 +316,15 @@ export async function copyCodeText(text: string): Promise<boolean> {
   const sel =
     typeof window !== "undefined" && typeof window.getSelection === "function"
       ? window.getSelection()
+      : null;
+  const savedAnchor =
+    sel && sel.rangeCount === 1 && sel.anchorNode && sel.focusNode
+      ? {
+          anchorNode: sel.anchorNode,
+          anchorOffset: sel.anchorOffset,
+          focusNode: sel.focusNode,
+          focusOffset: sel.focusOffset,
+        }
       : null;
   const savedRanges: Range[] = [];
   if (sel) {
@@ -341,23 +353,58 @@ export async function copyCodeText(text: string): Promise<boolean> {
   }
   document.body.removeChild(ta);
 
+  // Restore focus BEFORE restoring DOM selection so focusing a button or editor
+  // never clobbers the restored selection direction.
+  const focusTarget =
+    prevActive?.isConnected && prevActive !== document.body
+      ? prevActive
+      : fallbackFocusEl?.isConnected && fallbackFocusEl !== document.body
+        ? fallbackFocusEl
+        : null;
+  if (focusTarget) {
+    try {
+      focusTarget.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus errors.
+    }
+  }
   if (sel) {
     try {
-      sel.removeAllRanges();
-      for (const r of savedRanges) {
-        if (r.startContainer.isConnected && r.endContainer.isConnected) {
-          sel.addRange(r);
+      if (
+        savedAnchor?.anchorNode.isConnected &&
+        savedAnchor.focusNode.isConnected
+      ) {
+        if (typeof sel.setBaseAndExtent === "function") {
+          sel.setBaseAndExtent(
+            savedAnchor.anchorNode,
+            savedAnchor.anchorOffset,
+            savedAnchor.focusNode,
+            savedAnchor.focusOffset,
+          );
+        } else if (
+          typeof sel.collapse === "function" &&
+          typeof sel.extend === "function"
+        ) {
+          sel.collapse(savedAnchor.anchorNode, savedAnchor.anchorOffset);
+          sel.extend(savedAnchor.focusNode, savedAnchor.focusOffset);
+        } else {
+          sel.removeAllRanges();
+          for (const r of savedRanges) {
+            if (r.startContainer.isConnected && r.endContainer.isConnected) {
+              sel.addRange(r);
+            }
+          }
+        }
+      } else {
+        sel.removeAllRanges();
+        for (const r of savedRanges) {
+          if (r.startContainer.isConnected && r.endContainer.isConnected) {
+            sel.addRange(r);
+          }
         }
       }
     } catch {
       // Ignore selection restoration errors in detached DOMs.
-    }
-  }
-  if (prevActive?.isConnected && prevActive !== document.body) {
-    try {
-      prevActive.focus({ preventScroll: true });
-    } catch {
-      // Ignore focus errors.
     }
   }
   return ok;
@@ -805,10 +852,6 @@ export function createDocCodeBlockNodeView(
     e.stopPropagation();
     const rawText = currentNode.textContent;
     const seq = ++copySeq;
-    const prevFocused =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
     // Optimistic immediate Copied confirmation per DoR v2 & AGENTS.md.
     copyBtn.removeAttribute("data-copy-error");
     copyBtn.setAttribute("data-copied", "true");
@@ -819,7 +862,7 @@ export function createDocCodeBlockNodeView(
       clearTimeout(copyTimer);
       copyTimer = null;
     }
-    void copyCodeText(rawText).then((ok) => {
+    void copyCodeText(rawText, copyBtn).then((ok) => {
       if (destroyed || seq !== copySeq) return;
       if (!ok) {
         copyBtn.removeAttribute("data-copied");
@@ -827,16 +870,6 @@ export function createDocCodeBlockNodeView(
         copyLabel.textContent = "Copy failed";
         copyBtn.setAttribute("aria-label", "Copy failed");
         copyStatus.textContent = "Copy failed";
-        if (
-          document.activeElement === document.body ||
-          document.activeElement === null
-        ) {
-          const target =
-            prevFocused?.isConnected && prevFocused !== document.body
-              ? prevFocused
-              : copyBtn;
-          if (target.isConnected) target.focus({ preventScroll: true });
-        }
       }
       copyTimer = setTimeout(() => {
         copyTimer = null;

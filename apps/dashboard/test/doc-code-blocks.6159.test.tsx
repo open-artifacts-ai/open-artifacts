@@ -346,6 +346,69 @@ describe("#6159 Doc fenced code blocks — highlighting, header, language picker
     host.remove();
   });
 
+  it("preserves backward selection direction (anchor/focus) across clipboard execCommand fallback failure", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommand,
+      configurable: true,
+    });
+
+    const { host } = createCollabEditor("```typescript\nabcdef\n```\n", {
+      directEditing: true,
+      editable: true,
+    });
+    const block = host.querySelector<HTMLElement>(".oa-cb") as HTMLElement;
+    const codeText = block.querySelector("pre code")?.firstChild as Text;
+    expect(codeText).toBeInstanceOf(Text);
+    const copyBtn = block.querySelector<HTMLButtonElement>(
+      ".oa-cb-copy",
+    ) as HTMLButtonElement;
+
+    const sel = window.getSelection() as Selection;
+    expect(sel).not.toBeNull();
+    // Create a backward selection: anchor=5, focus=1 ("bcde" selected right-to-left)
+    if (typeof sel.setBaseAndExtent === "function") {
+      sel.setBaseAndExtent(codeText, 5, codeText, 1);
+    } else {
+      sel.collapse(codeText, 5);
+      sel.extend(codeText, 1);
+    }
+    expect(sel.anchorNode).toBe(codeText);
+    expect(sel.anchorOffset).toBe(5);
+    expect(sel.focusNode).toBe(codeText);
+    expect(sel.focusOffset).toBe(1);
+
+    const setBaseAndExtentSpy =
+      typeof sel.setBaseAndExtent === "function"
+        ? vi.spyOn(sel, "setBaseAndExtent")
+        : null;
+
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(copyBtn.getAttribute("data-copy-error")).toBe("true");
+    });
+
+    if (setBaseAndExtentSpy) {
+      expect(setBaseAndExtentSpy).toHaveBeenCalledWith(
+        codeText,
+        5,
+        codeText,
+        1,
+      );
+    }
+    expect(sel.anchorNode).toBe(codeText);
+    expect(sel.anchorOffset).toBe(5);
+    expect(sel.focusNode).toBe(codeText);
+    expect(sel.focusOffset).toBe(1);
+    expect(document.activeElement).toBe(copyBtn);
+    host.remove();
+  });
+
   it("settles cleanly in plain text on failed grammar import and mixed success/failure batches with zero refresh loops", async () => {
     const loaded = new Set<string>();
     const loadCalls: string[][] = [];
