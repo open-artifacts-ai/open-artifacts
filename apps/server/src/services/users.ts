@@ -182,6 +182,25 @@ export function insertJoiningMember(
 }
 
 /**
+ * #6172: bootstraps the first owner through an email code, guarded in SQL so
+ * concurrent requests can never create two owners: inserts only while no owner
+ * row exists in `users` (mirroring admit()'s AN_OWNER check), and leaves any
+ * existing row untouched on email conflict.
+ */
+export function insertBootstrapOwner(
+  env: Env,
+  p: { email: string; name: string; now: number },
+): D1PreparedStatement {
+  return stmt(
+    env.DB,
+    `insert into users (id, email, name, role, created_at, last_seen_at)
+     select ?1, ?2, ?3, 'owner', ?4, ?4
+     where not exists (select 1 from users where role = 'owner')
+     on conflict (email) do nothing`,
+  ).bind(newId(), p.email, p.name, p.now);
+}
+
+/**
  * First sign-in with a provider identity, race-safe in one batch: create the
  * user (or touch an active one), link (provider, sub) only to an ACTIVE row
  * with that email (never a removed or suspended one), then read back the row
