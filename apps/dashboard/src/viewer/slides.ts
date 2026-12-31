@@ -28,8 +28,8 @@ export type SlideTarget = { index: number; step?: number };
 export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
-  | { type: "ready"; version?: number; contentRev?: number; peerId?: string }
-  | { type: "bye"; peerId?: string }
+  | { type: "ready"; version?: number; contentRev?: number }
+  | { type: "bye" }
   | {
       type: "state";
       state: SlideState;
@@ -42,9 +42,8 @@ export type SlidesPresenterSignal =
       type: "command";
       command: Exclude<SlideCommand, "state">;
       target?: SlideTarget;
-      peerId?: string;
     }
-  | { type: "blank"; color: SlideBlank; peerId?: string }
+  | { type: "blank"; color: SlideBlank }
   | { type: "notes"; notes: PresenterNotes };
 
 const validState = (state: unknown): state is SlideState => {
@@ -127,25 +126,17 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
     case "ready": {
       if (
         Object.keys(s).some(
-          (k) =>
-            k !== "type" &&
-            k !== "version" &&
-            k !== "contentRev" &&
-            k !== "peerId",
+          (k) => k !== "type" && k !== "version" && k !== "contentRev",
         )
       )
         return false;
       return (
         (!("version" in s) || validPosInt(s.version)) &&
-        (!("contentRev" in s) || validNonNegInt(s.contentRev)) &&
-        (!("peerId" in s) || validPeerId(s.peerId))
+        (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
     }
-    case "bye": {
-      if (Object.keys(s).some((k) => k !== "type" && k !== "peerId"))
-        return false;
-      return !("peerId" in s) || validPeerId(s.peerId);
-    }
+    case "bye":
+      return Object.keys(s).length === 1;
     case "state": {
       if (
         Object.keys(s).some(
@@ -177,37 +168,19 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
         (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
     }
-    case "command": {
-      if (
-        Object.keys(s).some(
-          (k) =>
-            k !== "type" &&
-            k !== "command" &&
-            k !== "peerId" &&
-            !(s.command === "goto" && k === "target"),
-        )
-      )
-        return false;
+    case "command":
       return (
+        Object.keys(s).length === (s.command === "goto" ? 3 : 2) &&
         ["next", "previous", "first", "last", "goto"].includes(
           String(s.command),
         ) &&
-        (s.command !== "goto" || validTarget(s.target)) &&
-        (!("peerId" in s) || validPeerId(s.peerId))
+        (s.command !== "goto" || validTarget(s.target))
       );
-    }
-    case "blank": {
-      if (
-        Object.keys(s).some(
-          (k) => k !== "type" && k !== "color" && k !== "peerId",
-        )
-      )
-        return false;
+    case "blank":
       return (
-        (s.color === null || s.color === "black" || s.color === "white") &&
-        (!("peerId" in s) || validPeerId(s.peerId))
+        Object.keys(s).length === 2 &&
+        (s.color === null || s.color === "black" || s.color === "white")
       );
-    }
     case "notes":
       return (
         Object.keys(s).length === 2 &&
@@ -224,13 +197,15 @@ export function connectSlidesPresenterChannel(
   version: number,
   token: string,
   role: "audience" | "presenter",
-  onMessage: (signal: SlidesPresenterSignal) => void,
+  onMessage: (signal: SlidesPresenterSignal, peerId?: string) => void,
+  peerId?: string,
 ) {
   if (
     !/^[A-Za-z0-9_-]+$/.test(id) ||
     !/^[A-Za-z0-9_-]{22,128}$/.test(token) ||
     !Number.isSafeInteger(version) ||
-    version < 1
+    version < 1 ||
+    (peerId !== undefined && !validPeerId(peerId))
   )
     throw new Error("Invalid presenter session");
   const channel = new BroadcastChannel(`oa-slides:${id}:${version}:${token}`);
@@ -242,16 +217,28 @@ export function connectSlidesPresenterChannel(
       packet.version !== version ||
       packet.from === role ||
       packet.from !== (role === "audience" ? "presenter" : "audience") ||
+      ("peerId" in packet &&
+        packet.peerId !== undefined &&
+        !validPeerId(packet.peerId)) ||
       !validSignal(packet.signal)
     )
       return;
-    onMessage(packet.signal);
+    onMessage(
+      packet.signal,
+      typeof packet.peerId === "string" ? packet.peerId : undefined,
+    );
   };
   let closed = false;
   return {
     send(signal: SlidesPresenterSignal) {
       if (!closed && validSignal(signal))
-        channel.postMessage({ id, version, from: role, signal });
+        channel.postMessage({
+          id,
+          version,
+          from: role,
+          ...(peerId !== undefined && { peerId }),
+          signal,
+        });
     },
     close() {
       if (closed) return;

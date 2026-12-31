@@ -969,9 +969,9 @@ function Viewer({
       presenterChannelVersion,
       presenterToken,
       "audience",
-      (message) => {
+      (message, peerId) => {
         if (message.type === "ready") {
-          markPresenterAlive(message.peerId);
+          markPresenterAlive(peerId);
           const liveVer = effectiveSessionVerRef.current;
           const liveRev = presenterContentRevRef.current;
           const presenterKnownVer = message.version ?? presenterChannelVersion;
@@ -999,13 +999,13 @@ function Viewer({
             channel.send({ type: "notes", notes: latestSlideNotesRef.current });
           }
         } else if (message.type === "command") {
-          markPresenterAlive(message.peerId);
+          markPresenterAlive(peerId);
           sendSlideCommand(message.command, message.target);
         } else if (message.type === "blank") {
-          markPresenterAlive(message.peerId);
+          markPresenterAlive(peerId);
           setSlideBlank(message.color);
         } else if (message.type === "bye") {
-          dropPresenter(message.peerId);
+          dropPresenter(peerId);
         }
       },
     );

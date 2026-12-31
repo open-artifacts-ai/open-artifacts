@@ -183,7 +183,6 @@ function PresenterContent({
   const channel = useRef<ReturnType<
     typeof connectSlidesPresenterChannel
   > | null>(null);
-  const peerIdRef = useRef<string | null>(null);
   useDocumentTitle(`${artifact.title} — Presenter`);
 
   useEffect(() => {
@@ -239,8 +238,6 @@ function PresenterContent({
   useEffect(() => {
     if (!can.edit || me.status !== "authed" || format !== "slides") return;
     let missedPings = 0;
-    const peerId = newNonce();
-    peerIdRef.current = peerId;
     const connection = connectSlidesPresenterChannel(
       artifact.id,
       version,
@@ -292,6 +289,7 @@ function PresenterContent({
           setBlank(null);
         }
       },
+      newNonce(),
     );
     channel.current = connection;
     const sendReady = () => {
@@ -299,11 +297,10 @@ function PresenterContent({
         type: "ready",
         version: activeVersionRef.current,
         contentRev: activeContentRevRef.current,
-        peerId,
       });
     };
     const sendBye = () => {
-      connection.send({ type: "bye", peerId });
+      connection.send({ type: "bye" });
     };
     const onPageHide = (event: PageTransitionEvent) => {
       if (!event.persisted) sendBye();
@@ -329,7 +326,6 @@ function PresenterContent({
       sendBye();
       connection.close();
       channel.current = null;
-      peerIdRef.current = null;
     };
   }, [artifact.id, version, session, can.edit, me.status, format]);
 
@@ -370,14 +366,9 @@ function PresenterContent({
       type: "command",
       command,
       ...(index !== undefined && { target: { index, step: 0 } }),
-      ...(peerIdRef.current && { peerId: peerIdRef.current }),
     });
   const setAudienceBlank = (color: Blank) =>
-    channel.current?.send({
-      type: "blank",
-      color,
-      ...(peerIdRef.current && { peerId: peerIdRef.current }),
-    });
+    channel.current?.send({ type: "blank", color });
   if (me.me.user.role !== "guest" && !desktop && format === "slides")
     return (
       <LiveConsole

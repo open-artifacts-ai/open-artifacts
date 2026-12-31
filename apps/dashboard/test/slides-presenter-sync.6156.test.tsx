@@ -21,6 +21,7 @@ import { frameLoad } from "../src/viewer/frame";
 import { PresenterConsole } from "../src/viewer/PresenterConsole";
 import {
   connectSlidesPresenterChannel,
+  type SlideBlank,
   type SlidesPresenterSignal,
 } from "../src/viewer/slides";
 import { events, installHarness, mount, server } from "./harness";
@@ -64,6 +65,32 @@ function pageTransitionEvent(
   const event = new Event(type);
   Object.defineProperty(event, "persisted", { value: persisted });
   return event;
+}
+
+/** Strict signal validator matching the pre-#6156 (`main`) audience receiver. */
+function isLegacyValidSignal(signal: unknown): boolean {
+  if (!signal || typeof signal !== "object") return false;
+  const s = signal as Record<string, unknown>;
+  switch (s.type) {
+    case "ready":
+      return !Object.keys(s).some(
+        (k) => k !== "type" && k !== "version" && k !== "contentRev",
+      );
+    case "command":
+      return (
+        Object.keys(s).length === (s.command === "goto" ? 3 : 2) &&
+        ["next", "previous", "first", "last", "goto"].includes(
+          String(s.command),
+        )
+      );
+    case "blank":
+      return (
+        Object.keys(s).length === 2 &&
+        (s.color === null || s.color === "black" || s.color === "white")
+      );
+    default:
+      return false;
+  }
 }
 
 function setupDeckApi(opts?: { holdManifest?: () => Promise<void> }) {
@@ -165,14 +192,15 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
     setupDeckApi({ holdManifest: () => manifestGate });
 
     const token = "e".repeat(24);
-    const received: SlidesPresenterSignal[] = [];
+    const received: Array<{ signal: SlidesPresenterSignal; peerId?: string }> =
+      [];
     const audience = connectSlidesPresenterChannel(
       DECK_ID,
       1,
       token,
       "audience",
-      (sig) => {
-        received.push(sig);
+      (sig, peerId) => {
+        received.push({ signal: sig, peerId });
         if (sig.type === "ready") {
           audience.send({
             type: "state",
@@ -202,19 +230,21 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
     );
     await waitFor(() => expect(scoped.getByText(/Slide 2 \/ 2/)).toBeVisible());
 
-    const readySig = received.find((sig) => sig.type === "ready");
-    expect(readySig?.type === "ready" && readySig.peerId).toBeTruthy();
-    const peerId = readySig?.type === "ready" ? readySig.peerId : undefined;
+    const readyEntry = received.find((entry) => entry.signal.type === "ready");
+    expect(readyEntry?.peerId).toBeTruthy();
+    const peerId = readyEntry?.peerId;
 
     // slides.json is still held pending; pressing "b" and ArrowRight must still
-    // dispatch over BroadcastChannel stamped with this presenter's peerId.
+    // dispatch over BroadcastChannel with peerId on the outer envelope.
     received.length = 0;
     fireEvent.keyDown(window, { key: "b" });
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(received).toContainEqual({ type: "blank", color: "black", peerId });
     expect(received).toContainEqual({
-      type: "command",
-      command: "next",
+      signal: { type: "blank", color: "black" },
+      peerId,
+    });
+    expect(received).toContainEqual({
+      signal: { type: "command", command: "next" },
       peerId,
     });
 
@@ -222,28 +252,131 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
     received.length = 0;
     fireEvent(window, new Event("beforeunload", { cancelable: true }));
     fireEvent(window, pageTransitionEvent("pagehide", true));
-    expect(received.filter((sig) => sig.type === "bye")).toEqual([]);
+    expect(received.filter((entry) => entry.signal.type === "bye")).toEqual([]);
 
-    // Persisted pageshow re-announces ready with the same peerId.
+    // Persisted pageshow re-announces ready with the same outer peerId.
     fireEvent(window, pageTransitionEvent("pageshow", true));
     expect(received).toContainEqual({
-      type: "ready",
-      version: 1,
-      contentRev: 0,
+      signal: { type: "ready", version: 1, contentRev: 0 },
       peerId,
     });
 
-    // Non-persisted pagehide confirms close and emits bye with the same peerId.
+    // Non-persisted pagehide confirms close and emits bye with the same outer peerId.
     received.length = 0;
     fireEvent(window, pageTransitionEvent("pagehide", false));
-    expect(received).toContainEqual({ type: "bye", peerId });
+    expect(received).toContainEqual({ signal: { type: "bye" }, peerId });
 
     releaseManifest();
     view.unmount();
     audience.close();
   });
 
-  it("tracks live presenters per peerId and preserves blanking until the last presenter departs", async () => {
+  it("stays compatible with an older audience tab across a release (mixed-version reopened presenter)", async () => {
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+    setupDeckApi();
+
+    const token = "f".repeat(24);
+    let legacyBlank: SlideBlank = null;
+    const legacyAccepted: SlidesPresenterSignal[] = [];
+    const legacyChannel = new FakeChannel(`oa-slides:${DECK_ID}:1:${token}`);
+    const sendLegacyState = () => {
+      legacyChannel.postMessage({
+        id: DECK_ID,
+        version: 1,
+        from: "audience",
+        signal: {
+          type: "state",
+          state: { index: 1, count: 2, step: 0, steps: 0 },
+          blank: legacyBlank,
+          version: 1,
+          contentRev: 0,
+        },
+      });
+    };
+    legacyChannel.onmessage = (event) => {
+      const packet = event.data as Record<string, unknown> | null;
+      if (
+        !packet ||
+        packet.id !== DECK_ID ||
+        packet.version !== 1 ||
+        packet.from !== "presenter" ||
+        !isLegacyValidSignal(packet.signal)
+      )
+        return;
+      const sig = packet.signal as SlidesPresenterSignal;
+      legacyAccepted.push(sig);
+      if (sig.type === "ready") {
+        sendLegacyState();
+      } else if (sig.type === "blank") {
+        legacyBlank = sig.color;
+        sendLegacyState();
+      }
+    };
+
+    const mountPresenter = () => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      return render(
+        <QueryClientProvider client={qc}>
+          <PresenterConsole id={DECK_ID} version={1} session={token} />
+        </QueryClientProvider>,
+      );
+    };
+
+    // First presenter connects to the older audience tab, blanks, then closes.
+    const first = mountPresenter();
+    await waitFor(() =>
+      expect(within(first.container).getByText(/Slide 2 \/ 2/)).toBeVisible(),
+    );
+    fireEvent.keyDown(window, { key: "b" });
+    await waitFor(() => expect(legacyBlank).toBe("black"));
+    await waitFor(() =>
+      expect(
+        within(first.container).getByText("Screen blanked (B)"),
+      ).toBeVisible(),
+    );
+    first.unmount();
+
+    // Older audience clears blank on its silence timeout, then user reopens Presenter.
+    legacyBlank = null;
+    legacyAccepted.length = 0;
+
+    const reopened = mountPresenter();
+    await waitFor(() =>
+      expect(
+        within(reopened.container).getByText(/Slide 2 \/ 2/),
+      ).toBeVisible(),
+    );
+    expect(legacyAccepted).toContainEqual({
+      type: "ready",
+      version: 1,
+      contentRev: 0,
+    });
+
+    // Reopened R3 presenter blanks and unblanks the older audience tab cleanly.
+    fireEvent.keyDown(window, { key: "b" });
+    await waitFor(() => expect(legacyBlank).toBe("black"));
+    await waitFor(() =>
+      expect(
+        within(reopened.container).getByText("Screen blanked (B)"),
+      ).toBeVisible(),
+    );
+    fireEvent.keyDown(window, { key: "b" });
+    await waitFor(() => expect(legacyBlank).toBeNull());
+    await waitFor(() =>
+      expect(
+        within(reopened.container).queryByText("Screen blanked (B)"),
+      ).toBeNull(),
+    );
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(legacyAccepted).toContainEqual({ type: "command", command: "next" });
+
+    reopened.unmount();
+    legacyChannel.close();
+  });
+
+  it("tracks live presenters per outer peerId and preserves blanking until the last presenter departs", async () => {
     vi.stubGlobal("BroadcastChannel", FakeChannel);
     setupDeckApi();
     let openedUrl = "";
@@ -291,23 +424,36 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
     expect(token).toBeTruthy();
 
     const viewer = document.querySelector(".oa-viewer") as HTMLElement;
-    const presenter = connectSlidesPresenterChannel(
+    const presenterA = connectSlidesPresenterChannel(
       DECK_ID,
       1,
       token as string,
       "presenter",
       () => {},
+      "peer_aaaaaaaaaa",
     );
-
-    const peerA = "peer_aaaaaaaaaa";
-    const peerB = "peer_bbbbbbbbbb";
-    const peerC = "peer_cccccccccc";
+    const presenterB = connectSlidesPresenterChannel(
+      DECK_ID,
+      1,
+      token as string,
+      "presenter",
+      () => {},
+      "peer_bbbbbbbbbb",
+    );
+    const presenterC = connectSlidesPresenterChannel(
+      DECK_ID,
+      1,
+      token as string,
+      "presenter",
+      () => {},
+      "peer_cccccccccc",
+    );
 
     vi.useFakeTimers();
     act(() => {
-      presenter.send({ type: "ready", peerId: peerA });
-      presenter.send({ type: "ready", peerId: peerB });
-      presenter.send({ type: "blank", color: "black", peerId: peerA });
+      presenterA.send({ type: "ready" });
+      presenterB.send({ type: "ready" });
+      presenterA.send({ type: "blank", color: "black" });
     });
     expect(viewer).toHaveAttribute("data-presenter-connected");
     expect(
@@ -316,7 +462,7 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
 
     // Duplicate presenter B leaving must NOT disconnect or clear A's blank screen.
     act(() => {
-      presenter.send({ type: "bye", peerId: peerB });
+      presenterB.send({ type: "bye" });
     });
     expect(viewer).toHaveAttribute("data-presenter-connected");
     expect(
@@ -325,7 +471,7 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
 
     // A stale bye from an already-departed peer must also be ignored.
     act(() => {
-      presenter.send({ type: "bye", peerId: peerB });
+      presenterB.send({ type: "bye" });
     });
     expect(viewer).toHaveAttribute("data-presenter-connected");
     expect(
@@ -334,11 +480,11 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
 
     // Another duplicate peer C timing out while A keeps heartbeating leaves blanking intact.
     act(() => {
-      presenter.send({ type: "ready", peerId: peerC });
+      presenterC.send({ type: "ready" });
     });
     act(() => {
       vi.advanceTimersByTime(2_000);
-      presenter.send({ type: "ready", peerId: peerA });
+      presenterA.send({ type: "ready" });
       vi.advanceTimersByTime(1_500);
     });
     expect(viewer).toHaveAttribute("data-presenter-connected");
@@ -348,14 +494,14 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
 
     // Last live presenter A departing clears connected state and blank overlay immediately.
     act(() => {
-      presenter.send({ type: "bye", peerId: peerA });
+      presenterA.send({ type: "bye" });
     });
     expect(viewer).not.toHaveAttribute("data-presenter-connected");
     expect(document.querySelector(".oa-slide-blank")).toBeNull();
 
     // Re-arming liveness via "blank" after silence expiry still cleans up after 3s without bye.
     act(() => {
-      presenter.send({ type: "blank", color: "black", peerId: peerA });
+      presenterA.send({ type: "blank", color: "black" });
     });
     expect(viewer).toHaveAttribute("data-presenter-connected");
     expect(
@@ -367,7 +513,9 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
     expect(viewer).not.toHaveAttribute("data-presenter-connected");
     expect(document.querySelector(".oa-slide-blank")).toBeNull();
 
-    presenter.close();
+    presenterA.close();
+    presenterB.close();
+    presenterC.close();
     openSpy.mockRestore();
   });
 });

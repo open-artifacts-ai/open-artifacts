@@ -33,20 +33,23 @@ afterEach(() => {
 it("keeps presenter messages inside one artifact, version and random session", () => {
   vi.stubGlobal("BroadcastChannel", Channel);
   const token = "a".repeat(22);
-  const received: SlidesPresenterSignal[] = [];
+  const received: Array<{ signal: SlidesPresenterSignal; peerId?: string }> =
+    [];
   const audience = connectSlidesPresenterChannel(
     "deckA",
     2,
     token,
     "audience",
-    (message) => received.push(message),
+    (signal, peerId) => received.push({ signal, peerId }),
   );
+  const peerId = "peer_12345678";
   const presenter = connectSlidesPresenterChannel(
     "deckA",
     2,
     token,
     "presenter",
     () => {},
+    peerId,
   );
   const otherVersion = connectSlidesPresenterChannel(
     "deckA",
@@ -70,7 +73,14 @@ it("keeps presenter messages inside one artifact, version and random session", (
   otherVersion.send({ type: "command", command: "next" });
   otherToken.send({ type: "command", command: "last" });
   expect(received).toEqual([
-    { type: "command", command: "goto", target: { index: 2, step: 0 } },
+    {
+      signal: {
+        type: "command",
+        command: "goto",
+        target: { index: 2, step: 0 },
+      },
+      peerId,
+    },
   ]);
   // Even an in-channel message from the wrong role or with malformed state is ignored.
   Channel.all[0]?.onmessage?.({
@@ -90,12 +100,39 @@ it("keeps presenter messages inside one artifact, version and random session", (
     },
   } as MessageEvent);
   expect(received).toHaveLength(1);
-  // Explicit bye signals and peerId pass validation; malformed peerId or extra keys are rejected;
-  // sending after close is a safe no-op.
-  const peerId = "peer_12345678";
-  presenter.send({ type: "ready", version: 2, contentRev: 0, peerId });
-  presenter.send({ type: "blank", color: "black", peerId });
-  presenter.send({ type: "bye", peerId });
+  // peerId travels on the outer channel envelope so inner signal shapes stay
+  // 100% compatible with older receivers; malformed outer peerId or extra inner
+  // keys are rejected; sending after close is a safe no-op.
+  const rawPackets: Record<string, unknown>[] = [];
+  const wireTap = new Channel(`oa-slides:deckA:2:${token}`);
+  wireTap.onmessage = (event) =>
+    rawPackets.push(event.data as Record<string, unknown>);
+  presenter.send({ type: "ready", version: 2, contentRev: 0 });
+  presenter.send({ type: "blank", color: "black" });
+  presenter.send({ type: "bye" });
+  expect(rawPackets).toEqual([
+    {
+      id: "deckA",
+      version: 2,
+      from: "presenter",
+      peerId,
+      signal: { type: "ready", version: 2, contentRev: 0 },
+    },
+    {
+      id: "deckA",
+      version: 2,
+      from: "presenter",
+      peerId,
+      signal: { type: "blank", color: "black" },
+    },
+    {
+      id: "deckA",
+      version: 2,
+      from: "presenter",
+      peerId,
+      signal: { type: "bye" },
+    },
+  ]);
   Channel.all[0]?.onmessage?.({
     data: {
       id: "deckA",
@@ -109,7 +146,8 @@ it("keeps presenter messages inside one artifact, version and random session", (
       id: "deckA",
       version: 2,
       from: "presenter",
-      signal: { type: "bye", peerId: "short" },
+      peerId: "short",
+      signal: { type: "bye" },
     },
   } as MessageEvent);
   Channel.all[0]?.onmessage?.({
@@ -117,18 +155,45 @@ it("keeps presenter messages inside one artifact, version and random session", (
       id: "deckA",
       version: 2,
       from: "presenter",
-      signal: { type: "command", command: "next", peerId: "bad space!" },
+      peerId: "bad space!",
+      signal: { type: "command", command: "next" },
+    },
+  } as MessageEvent);
+  Channel.all[0]?.onmessage?.({
+    data: {
+      id: "deckA",
+      version: 2,
+      from: "presenter",
+      signal: { type: "ready", peerId },
     },
   } as MessageEvent);
   expect(received).toEqual([
-    { type: "command", command: "goto", target: { index: 2, step: 0 } },
-    { type: "ready", version: 2, contentRev: 0, peerId },
-    { type: "blank", color: "black", peerId },
-    { type: "bye", peerId },
+    {
+      signal: {
+        type: "command",
+        command: "goto",
+        target: { index: 2, step: 0 },
+      },
+      peerId,
+    },
+    { signal: { type: "ready", version: 2, contentRev: 0 }, peerId },
+    { signal: { type: "blank", color: "black" }, peerId },
+    { signal: { type: "bye" }, peerId },
   ]);
+  expect(() =>
+    connectSlidesPresenterChannel(
+      "deckA",
+      2,
+      token,
+      "presenter",
+      () => {},
+      "short",
+    ),
+  ).toThrow("Invalid presenter session");
   presenter.close();
-  expect(() => presenter.send({ type: "bye", peerId })).not.toThrow();
+  expect(() => presenter.send({ type: "bye" })).not.toThrow();
   expect(received).toHaveLength(4);
+  wireTap.close();
   audience.close();
   otherVersion.close();
   otherToken.close();
