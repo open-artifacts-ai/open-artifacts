@@ -833,6 +833,85 @@ describe("#6135 flag ON (mcp.unified_memory=true): Unified Private Memory on /mc
     expect(onBody.every((g) => g.disabledAt === undefined)).toBe(true);
   });
 
+  it("PATCH /api/v1/oauth-clients with { appKey } toggles a 1,001-grant named gateway group atomically ON and OFF (#6135)", async () => {
+    const id = newId();
+    const email = uniq("bulk-1001-grants", "x.com");
+    await env.DB.prepare(
+      "insert into users (id, email, name, role, created_at) values (?, ?, ?, 'member', 1)",
+    )
+      .bind(id, email, "bulk-1001")
+      .run();
+
+    // Seed 1,001 active "Claude" gateway grants + 1 unrelated "ChatGPT" grant in one SQLite batch.
+    const claudeIds = Array.from(
+      { length: 1001 },
+      (_, i) => `g1001_${String(i).padStart(4, "0")}`,
+    );
+    const chatgptId = `g1001_chatgpt_${crypto.randomUUID().slice(0, 6)}`;
+    await env.DB.batch([
+      env.DB.prepare(
+        `insert into gateway_grants (grant_id, user_id, client_name, first_seen_at, last_seen_at)
+         select value, ?1, 'Claude', 10000 + key, 20000 + key from json_each(?2)`,
+      ).bind(id, JSON.stringify(claudeIds)),
+      env.DB.prepare(
+        `insert into gateway_grants (grant_id, user_id, client_name, first_seen_at, last_seen_at)
+         values (?, ?, 'ChatGPT', 50000, 60000)`,
+      ).bind(chatgptId, id),
+    ]);
+
+    const cookie = await cookieFor(HOSTED_ENV, id, { provider: "google" });
+
+    // Unknown appKey fails closed with 404.
+    const missingRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: { enabled: false, appKey: "nonexistent-app" },
+    });
+    expect(missingRes.status).toBe(404);
+
+    // Pause all 1,001 Claude grants atomically via { enabled: false, appKey: "claude" }.
+    const offRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: { enabled: false, appKey: "claude" },
+    });
+    expect(offRes.status).toBe(200);
+    const offBody = (await offRes.json()) as OAuthClient[];
+    expect(offBody).toHaveLength(1001);
+    expect(offBody.every((g) => Boolean(g.disabledAt))).toBe(true);
+
+    // Verify all 1,001 Claude grants persisted disabled while ChatGPT stayed enabled.
+    const listedOff = (await (
+      await callApi(HOSTED_ENV, R.oauthClients, cookie, { hosted: true })
+    ).json()) as OAuthClient[];
+    expect(listedOff).toHaveLength(1002);
+    const claudeOff = listedOff.filter((g) => g.clientName === "Claude");
+    const chatgptOff = listedOff.find((g) => g.grantId === chatgptId);
+    expect(claudeOff).toHaveLength(1001);
+    expect(claudeOff.every((g) => Boolean(g.disabledAt))).toBe(true);
+    expect(chatgptOff?.disabledAt).toBeUndefined();
+
+    // Resume all 1,001 Claude grants atomically via { enabled: true, appKey: "claude" }.
+    const onRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: { enabled: true, appKey: "claude" },
+    });
+    expect(onRes.status).toBe(200);
+    const onBody = (await onRes.json()) as OAuthClient[];
+    expect(onBody).toHaveLength(1001);
+    expect(onBody.every((g) => g.disabledAt === undefined)).toBe(true);
+
+    const listedOn = (await (
+      await callApi(HOSTED_ENV, R.oauthClients, cookie, { hosted: true })
+    ).json()) as OAuthClient[];
+    expect(
+      listedOn
+        .filter((g) => g.clientName === "Claude")
+        .every((g) => g.disabledAt === undefined),
+    ).toBe(true);
+  });
+
   it("Desktop /auth/desktop/token and /api/v1/desktop/connections omit memory_oauth & connections.memory when mcp.unified_memory=1", async () => {
     const testEnv = E({
       FLAG_OVERRIDES: "desktop.app=1,mcp.unified_memory=1",

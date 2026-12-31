@@ -112,7 +112,8 @@ describe("#6135 Connected apps: flag OFF vs flag ON", () => {
 
     const requests: Array<{
       enabled: boolean;
-      grants: Array<{ grantId: string; source?: string }>;
+      appKey?: string;
+      grants?: Array<{ grantId: string; source?: string }>;
     }> = [];
     let state: OAuthClient[] = [
       claudeGw1,
@@ -127,18 +128,22 @@ describe("#6135 Connected apps: flag OFF vs flag ON", () => {
       http.patch(`*${R.oauthClients}`, async ({ request }) => {
         const body = (await request.json()) as {
           enabled: boolean;
-          grants: Array<{ grantId: string; source?: string }>;
+          appKey?: string;
+          grants?: Array<{ grantId: string; source?: string }>;
         };
         requests.push(body);
-        const ids = new Set(body.grants.map((g) => g.grantId));
+        const matches = (g: OAuthClient) =>
+          body.appKey !== undefined
+            ? ["gw-claude-1", "gw-claude-2", "g-claude-mem"].includes(g.grantId)
+            : Boolean(body.grants?.some((ref) => ref.grantId === g.grantId));
         state = state.map((g) => {
-          if (!ids.has(g.grantId)) return g;
+          if (!matches(g)) return g;
           if (!body.enabled)
             return { ...g, disabledAt: "2026-12-31T06:00:00.000Z" };
           const { disabledAt: _, ...rest } = g;
           return rest;
         });
-        return HttpResponse.json(state.filter((g) => ids.has(g.grantId)));
+        return HttpResponse.json(state.filter(matches));
       }),
     );
 
@@ -163,18 +168,58 @@ describe("#6135 Connected apps: flag OFF vs flag ON", () => {
       agyRow.querySelector("[data-face] svg path[d^='M12 3 4 20']"),
     ).not.toBeNull();
 
-    // Toggling Claude OFF sends ONE atomic PATCH /api/v1/oauth-clients with ALL 3 grant IDs!
+    // Toggling Claude OFF sends ONE constant-size PATCH /api/v1/oauth-clients with { enabled: false, appKey: "claude" }!
     const sw = within(card).getByRole("switch", {
       name: "Enable Claude (artifacts and memory)",
     });
     fireEvent.click(sw);
     await waitFor(() => expect(requests).toHaveLength(1));
-    expect(requests[0]?.enabled).toBe(false);
-    expect(requests[0]?.grants.map((g) => g.grantId).sort()).toEqual([
-      "g-claude-mem",
-      "gw-claude-1",
-      "gw-claude-2",
-    ]);
+    expect(requests[0]).toEqual({ enabled: false, appKey: "claude" });
+    expect(sw).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("Codex R3: toggling a 1,001-grant named gateway group sends { enabled, appKey } and toggles cleanly", async () => {
+    setFlags({ unified: true, hosted: true });
+    let state: OAuthClient[] = Array.from({ length: 1001 }, (_, i) => ({
+      ...BASE,
+      grantId: `gw-claude-${i}`,
+      clientName: "Claude",
+      clientVersion: undefined,
+      label: undefined,
+      source: "gateway" as const,
+      resource: MCP_PATH,
+    }));
+    const seen: unknown[] = [];
+    server.use(
+      http.get(`*${R.oauthClients}`, () => HttpResponse.json(state)),
+      http.patch(`*${R.oauthClients}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          enabled: boolean;
+          appKey?: string;
+        };
+        seen.push(body);
+        state = state.map((g) => {
+          if (!body.enabled)
+            return { ...g, disabledAt: "2026-12-31T06:00:00.000Z" };
+          const { disabledAt: _, ...rest } = g;
+          return rest;
+        });
+        return HttpResponse.json(state);
+      }),
+    );
+
+    mount("/settings/connections");
+    const card = await screen.findByRole("region", { name: "Connected apps" });
+    await within(card).findByText("Claude");
+    expect(within(card).getAllByRole("listitem")).toHaveLength(1);
+
+    const sw = within(card).getByRole("switch", {
+      name: "Enable Claude (artifacts and memory)",
+    });
+    fireEvent.click(sw);
+    await waitFor(() =>
+      expect(seen).toEqual([{ enabled: false, appKey: "claude" }]),
+    );
     expect(sw).toHaveAttribute("aria-checked", "false");
   });
 

@@ -8,6 +8,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   ApprovedFromSchema,
   AUTH,
+  connectedAppBucketKey,
   DESKTOP_APP_FLAG,
   MCP_PATH,
   MCP_UNIFIED_MEMORY_FLAG,
@@ -59,6 +60,7 @@ import {
   type GrantIdentity,
   type GrantUsage,
   grantDisabledStmt,
+  grantsDisabledBulkStmt,
   grantUsage,
   isGrantDisabled,
   lateVersion,
@@ -104,6 +106,7 @@ import {
   desktopGrantActive,
   type GatewayGrantRow,
   gatewayGrantDisabledStmt,
+  gatewayGrantsDisabledBulkStmt,
   listActiveGatewayGrants,
   listAllUserGrants,
   lookupActiveGatewayGrant,
@@ -1216,32 +1219,67 @@ export function mountOAuth(app: AppType): void {
         "Browser session required to change app access",
       );
     }
-    const seen = new Set<string>();
-    const refs = patch.grants.filter((ref) => {
-      const k = `${ref.source ?? "any"}:${ref.grantId}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-    for (const ref of refs) {
-      if (!GRANT_ID.test(ref.grantId)) throw notFound();
-    }
     const resolved: Array<
       | { kind: "gateway"; gw: GatewayGrantRow }
       | { kind: "oauth"; grant: OAuthClient }
     > = [];
-    if (refs.length === 1) {
-      const ref = refs[0];
-      if (!ref) throw notFound();
-      if (ref.source === "gateway") {
-        const gw = await lookupActiveGatewayGrant(c.env, user.id, ref.grantId);
-        if (!gw) throw notFound();
+    const targetAppKey = "appKey" in patch ? patch.appKey : undefined;
+    if ("appKey" in patch) {
+      const targetBucket = `app:${patch.appKey}`;
+      const [kvList, gwList] = await Promise.all([
+        listAllUserGrants(c.env, user.id),
+        listActiveGatewayGrants(c.env, user.id),
+      ]);
+      const matchedKv = kvList.items.filter((g) => {
+        const m = g.metadata as GrantMetadata | undefined;
+        return (
+          connectedAppBucketKey({
+            grantId: g.id,
+            clientName: clientNameOf(m?.clientName, g.clientId),
+            resource: resourceEndpointPath(g.resource),
+            source: "oauth",
+          }) === targetBucket
+        );
+      });
+      const matchedGw = gwList.filter(
+        (gw) =>
+          connectedAppBucketKey({
+            grantId: gw.grantId,
+            clientName: gatewayClientNameOf(gw.clientName),
+            resource: MCP_PATH,
+            source: "gateway",
+          }) === targetBucket,
+      );
+      if (matchedKv.length === 0 && matchedGw.length === 0) throw notFound();
+      const usage = await grantUsage(
+        c.env,
+        user.id,
+        matchedKv.map((g) => g.id),
+      );
+      for (const summary of matchedKv) {
+        resolved.push({
+          kind: "oauth",
+          grant: toClient(summary, usage.get(summary.id)),
+        });
+      }
+      for (const gw of matchedGw) {
         resolved.push({ kind: "gateway", gw });
-      } else {
-        const own = await ownKvGrant(c.env, user.id, ref.grantId);
-        if (own) {
-          resolved.push({ kind: "oauth", grant: own.grant });
-        } else if (ref.source !== "oauth") {
+      }
+    } else {
+      const seen = new Set<string>();
+      const refs = patch.grants.filter((ref) => {
+        const k = `${ref.source ?? "any"}:${ref.grantId}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      for (const ref of refs) {
+        if (!GRANT_ID.test(ref.grantId)) throw notFound();
+      }
+      if (refs.length === 1) {
+        const ref = refs[0];
+        if (!ref) throw notFound();
+        if (ref.source === "gateway") {
           const gw = await lookupActiveGatewayGrant(
             c.env,
             user.id,
@@ -1250,62 +1288,75 @@ export function mountOAuth(app: AppType): void {
           if (!gw) throw notFound();
           resolved.push({ kind: "gateway", gw });
         } else {
-          throw notFound();
+          const own = await ownKvGrant(c.env, user.id, ref.grantId);
+          if (own) {
+            resolved.push({ kind: "oauth", grant: own.grant });
+          } else if (ref.source !== "oauth") {
+            const gw = await lookupActiveGatewayGrant(
+              c.env,
+              user.id,
+              ref.grantId,
+            );
+            if (!gw) throw notFound();
+            resolved.push({ kind: "gateway", gw });
+          } else {
+            throw notFound();
+          }
         }
-      }
-    } else {
-      const needKv = refs.some((r) => r.source !== "gateway");
-      const needGw = refs.some((r) => r.source !== "oauth");
-      const [kvList, gwList] = await Promise.all([
-        needKv
-          ? listAllUserGrants(c.env, user.id)
-          : Promise.resolve({ items: [] as GrantSummary[], complete: true }),
-        needGw
-          ? listActiveGatewayGrants(c.env, user.id)
-          : Promise.resolve([] as GatewayGrantRow[]),
-      ]);
-      const kvById = new Map(kvList.items.map((g) => [g.id, g]));
-      const gwById = new Map(gwList.map((g) => [g.grantId, g]));
-      const matched: Array<
-        | { kind: "gateway"; gw: GatewayGrantRow }
-        | { kind: "oauth"; summary: GrantSummary }
-      > = [];
-      for (const ref of refs) {
-        if (ref.source === "gateway") {
-          const gw = gwById.get(ref.grantId);
-          if (!gw) throw notFound();
-          matched.push({ kind: "gateway", gw });
-          continue;
+      } else {
+        const needKv = refs.some((r) => r.source !== "gateway");
+        const needGw = refs.some((r) => r.source !== "oauth");
+        const [kvList, gwList] = await Promise.all([
+          needKv
+            ? listAllUserGrants(c.env, user.id)
+            : Promise.resolve({ items: [] as GrantSummary[], complete: true }),
+          needGw
+            ? listActiveGatewayGrants(c.env, user.id)
+            : Promise.resolve([] as GatewayGrantRow[]),
+        ]);
+        const kvById = new Map(kvList.items.map((g) => [g.id, g]));
+        const gwById = new Map(gwList.map((g) => [g.grantId, g]));
+        const matched: Array<
+          | { kind: "gateway"; gw: GatewayGrantRow }
+          | { kind: "oauth"; summary: GrantSummary }
+        > = [];
+        for (const ref of refs) {
+          if (ref.source === "gateway") {
+            const gw = gwById.get(ref.grantId);
+            if (!gw) throw notFound();
+            matched.push({ kind: "gateway", gw });
+            continue;
+          }
+          let summary = kvById.get(ref.grantId) ?? null;
+          if (!summary && !kvList.complete) {
+            summary = await lookupUserGrant(c.env, user.id, ref.grantId);
+          }
+          if (summary) {
+            matched.push({ kind: "oauth", summary });
+          } else if (ref.source !== "oauth") {
+            const gw = gwById.get(ref.grantId);
+            if (!gw) throw notFound();
+            matched.push({ kind: "gateway", gw });
+          } else {
+            throw notFound();
+          }
         }
-        let summary = kvById.get(ref.grantId) ?? null;
-        if (!summary && !kvList.complete) {
-          summary = await lookupUserGrant(c.env, user.id, ref.grantId);
-        }
-        if (summary) {
-          matched.push({ kind: "oauth", summary });
-        } else if (ref.source !== "oauth") {
-          const gw = gwById.get(ref.grantId);
-          if (!gw) throw notFound();
-          matched.push({ kind: "gateway", gw });
-        } else {
-          throw notFound();
-        }
-      }
-      const oauthIds = matched
-        .filter(
-          (m): m is { kind: "oauth"; summary: GrantSummary } =>
-            m.kind === "oauth",
-        )
-        .map((m) => m.summary.id);
-      const usage = await grantUsage(c.env, user.id, oauthIds);
-      for (const item of matched) {
-        if (item.kind === "gateway") {
-          resolved.push(item);
-        } else {
-          resolved.push({
-            kind: "oauth",
-            grant: toClient(item.summary, usage.get(item.summary.id)),
-          });
+        const oauthIds = matched
+          .filter(
+            (m): m is { kind: "oauth"; summary: GrantSummary } =>
+              m.kind === "oauth",
+          )
+          .map((m) => m.summary.id);
+        const usage = await grantUsage(c.env, user.id, oauthIds);
+        for (const item of matched) {
+          if (item.kind === "gateway") {
+            resolved.push(item);
+          } else {
+            resolved.push({
+              kind: "oauth",
+              grant: toClient(item.summary, usage.get(item.summary.id)),
+            });
+          }
         }
       }
     }
@@ -1314,43 +1365,107 @@ export function mountOAuth(app: AppType): void {
     const results: OAuthClient[] = [];
     for (const item of resolved) {
       if (item.kind === "gateway") {
-        stmts.push(
-          gatewayGrantDisabledStmt(c.env, user.id, item.gw.grantId, disabledAt),
-          audit(
-            c.env,
-            patch.enabled ? "agent.enable" : "agent.disable",
-            { type: "agent_grant", id: item.gw.grantId },
-            userActor(user.id),
-            {
-              detail: {
-                clientName: auditText(gatewayClientNameOf(item.gw.clientName)),
-                source: "gateway",
-              },
-              when: { sql: "changes() > 0", args: [] },
-            },
-          ),
-        );
         results.push(toGatewayClient({ ...item.gw, disabledAt }));
       } else {
-        stmts.push(
-          grantDisabledStmt(c.env, item.grant.grantId, user.id, disabledAt),
-          audit(
-            c.env,
-            patch.enabled ? "agent.enable" : "agent.disable",
-            { type: "agent_grant", id: item.grant.grantId },
-            userActor(user.id),
-            {
-              detail: {
-                clientName: auditText(item.grant.clientName),
-              },
-            },
-          ),
-        );
         const next: OAuthClient = { ...item.grant };
         if (disabledAt !== null) next.disabledAt = iso(disabledAt);
         else delete next.disabledAt;
         results.push(next);
       }
+    }
+    if (resolved.length <= 50) {
+      for (const item of resolved) {
+        if (item.kind === "gateway") {
+          stmts.push(
+            gatewayGrantDisabledStmt(
+              c.env,
+              user.id,
+              item.gw.grantId,
+              disabledAt,
+            ),
+            audit(
+              c.env,
+              patch.enabled ? "agent.enable" : "agent.disable",
+              { type: "agent_grant", id: item.gw.grantId },
+              userActor(user.id),
+              {
+                detail: {
+                  clientName: auditText(
+                    gatewayClientNameOf(item.gw.clientName),
+                  ),
+                  source: "gateway",
+                },
+                when: { sql: "changes() > 0", args: [] },
+              },
+            ),
+          );
+        } else {
+          stmts.push(
+            grantDisabledStmt(c.env, item.grant.grantId, user.id, disabledAt),
+            audit(
+              c.env,
+              patch.enabled ? "agent.enable" : "agent.disable",
+              { type: "agent_grant", id: item.grant.grantId },
+              userActor(user.id),
+              {
+                detail: {
+                  clientName: auditText(item.grant.clientName),
+                },
+              },
+            ),
+          );
+        }
+      }
+    } else {
+      // Large app groups (51..1,001+ grants): execute bulk json_each updates
+      // (3-4 bound params per statement) plus one group-level audit row in ONE
+      // atomic D1 batch transaction so we never hit D1 parameter or batch limits.
+      const oauthIds = resolved
+        .filter(
+          (item): item is { kind: "oauth"; grant: OAuthClient } =>
+            item.kind === "oauth",
+        )
+        .map((item) => item.grant.grantId);
+      const gwIds = resolved
+        .filter(
+          (item): item is { kind: "gateway"; gw: GatewayGrantRow } =>
+            item.kind === "gateway",
+        )
+        .map((item) => item.gw.grantId);
+      if (oauthIds.length > 0) {
+        stmts.push(
+          grantsDisabledBulkStmt(c.env, user.id, oauthIds, disabledAt),
+        );
+      }
+      if (gwIds.length > 0) {
+        stmts.push(
+          gatewayGrantsDisabledBulkStmt(c.env, user.id, gwIds, disabledAt),
+        );
+      }
+      const first = resolved[0];
+      const firstId =
+        first?.kind === "gateway"
+          ? first.gw.grantId
+          : (first?.grant.grantId ?? "group");
+      const firstName =
+        first?.kind === "gateway"
+          ? gatewayClientNameOf(first.gw.clientName)
+          : (first?.grant.clientName ?? targetAppKey ?? "Connected app");
+      stmts.push(
+        audit(
+          c.env,
+          patch.enabled ? "agent.enable" : "agent.disable",
+          { type: "agent_grant", id: firstId },
+          userActor(user.id),
+          {
+            detail: {
+              clientName: auditText(firstName),
+              grantCount: resolved.length,
+              ...(targetAppKey ? { appKey: targetAppKey } : {}),
+            },
+          },
+        ),
+      );
     }
     await c.env.DB.batch(stmts);
     return c.json(results);

@@ -189,6 +189,7 @@ function OAuthClients() {
     toggleEnabled.mutate(
       {
         appKey: row.id,
+        canonicalApp: row.canonicalApp,
         grants: row.grants.map((g) => ({
           grantId: g.grantId,
           source: g.source,

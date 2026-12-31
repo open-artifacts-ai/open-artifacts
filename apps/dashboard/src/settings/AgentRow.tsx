@@ -2,7 +2,17 @@
 // one clean flat row per AI app/harness with a single ON/OFF switch controlling
 // both workspace (/mcp) and Private Memory access together.
 
-import { type BusAgent, isMemoryResource, type OAuthClient } from "@oa/shared";
+import {
+  type BusAgent,
+  canonicalAppKey,
+  connectedAppBucketKey,
+  FALLBACK_GATEWAY_APP_NAME,
+  isExcludedBridgeGrant,
+  isFallbackGatewayGrant,
+  isMemoryResource,
+  type OAuthClient,
+  shortAppDisplayName,
+} from "@oa/shared";
 import { avatarHue } from "@oa/ui";
 import { useToggleOAuthClientGithubReads } from "../api/queries";
 import { useFrozen } from "../auth/permissions";
@@ -13,8 +23,7 @@ import { Switch } from "./spaces/Switch";
 
 export const LABEL_MAX = 60;
 
-/** Server fallback name for gateway grants recorded before clientName propagation (#6048). */
-const GATEWAY_SERVER_FALLBACK = "MCP gateway";
+export { canonicalAppKey, isExcludedBridgeGrant };
 
 /** True when a grant came through the hosted MCP gateway (cloud#869). */
 export function isGatewayGrant(c: OAuthClient): boolean {
@@ -23,14 +32,14 @@ export function isGatewayGrant(c: OAuthClient): boolean {
 
 /** True when a gateway grant has no recorded client name (or server fallback). */
 export function isFallbackGatewayName(c: OAuthClient): boolean {
-  if (!isGatewayGrant(c)) return false;
-  const trimmed = c.clientName.trim();
-  return !trimmed || trimmed === GATEWAY_SERVER_FALLBACK;
+  return isFallbackGatewayGrant(c);
 }
 
 /** User-facing app name for a gateway grant (falls back to "Connected app", never "MCP gateway"). */
 export function gatewayDisplayName(c: OAuthClient): string {
-  return isFallbackGatewayName(c) ? "Connected app" : c.clientName.trim();
+  return isFallbackGatewayName(c)
+    ? FALLBACK_GATEWAY_APP_NAME
+    : c.clientName.trim();
 }
 
 /** Maps an OAuth grant's clientName to its canonical bus product, when known (#3143). */
@@ -52,49 +61,11 @@ export function grantProduct(clientName: string): string | undefined {
   return undefined;
 }
 
-const INTERNAL_OR_LEGACY_BRIDGE_RE =
-  /^open\s+artifacts(?:\s+desktop)?(?:\s+memory)?(?:\s+v?\d[\w.-]*)?$/i;
-
-/**
- * #6135: Connected apps strictly lists AI apps / harnesses — never internal
- * Open Artifacts Desktop sign-in helpers or legacy pre-fix "Open Artifacts Memory"
- * bridge grants.
- */
-export function isExcludedBridgeGrant(c: OAuthClient): boolean {
-  const name = c.clientName.trim();
-  if (!name) return isMemoryResource(c.resource);
-  return INTERNAL_OR_LEGACY_BRIDGE_RE.test(name);
-}
-
-/** Strips trailing version suffixes (e.g. "Google Antigravity 0.1.0" -> "Google Antigravity"). */
-function shortDisplayName(raw: string): string {
-  return (
-    raw
-      .replace(/\s+memory$/i, "")
-      .replace(/\s+v?\d+(?:\.\d+)+(?:-[\w.-]+)?$/i, "")
-      .trim() || raw.trim()
-  );
-}
-
-/** Canonical AI app key used to fold legacy /memory/mcp grants onto their parent AI app row. */
-export function canonicalAppKey(clientName: string): string {
-  const base = shortDisplayName(clientName).toLowerCase();
-  if (/antigravity|\bagy\b/.test(base)) return "antigravity";
-  if (/claude\s+code/.test(base)) return "claude-code";
-  if (/claude\s+desktop/.test(base)) return "claude-desktop";
-  if (/claude\s+web/.test(base)) return "claude-web";
-  if (/^claude$/.test(base)) return "claude";
-  if (/chatgpt/.test(base)) return "chatgpt";
-  if (/codex/.test(base)) return "codex";
-  if (/cursor/.test(base)) return "cursor";
-  if (/opencode/.test(base)) return "opencode";
-  if (/orca/.test(base)) return "orca";
-  return base;
-}
-
 export type ConnectedAppRow = {
   /** Stable React key for this app row. */
   id: string;
+  /** Canonical app key for named groups (sent to PATCH /api/v1/oauth-clients so 1,001+ grant groups toggle server-side). */
+  canonicalApp?: string;
   /** Primary grant representing this app row (main /mcp preferred over legacy /memory/mcp). */
   primary: OAuthClient;
   /** Direct OAuth /mcp grant (eligible for self-hosted GitHub repo reads toggle). */
@@ -132,9 +103,8 @@ export function groupConnectedApps(
   const buckets = new Map<string, OAuthClient[]>();
 
   for (const g of visible) {
-    const bucketKey = isFallbackGatewayName(g)
-      ? `fallback:${g.grantId}`
-      : `app:${canonicalAppKey(g.clientName)}`;
+    const bucketKey = connectedAppBucketKey(g);
+    if (!bucketKey) continue;
     const existing = buckets.get(bucketKey);
     if (existing) existing.push(g);
     else buckets.set(bucketKey, [g]);
@@ -174,7 +144,7 @@ export function groupConnectedApps(
       ? primary.label
       : fallbackName
         ? "Connected app"
-        : shortDisplayName(primary.clientName);
+        : shortAppDisplayName(primary.clientName);
     const directOAuth = paired.find(
       (g) => !isGatewayGrant(g) && !isMemoryResource(g.resource),
     );
@@ -188,8 +158,12 @@ export function groupConnectedApps(
     }, undefined);
     const enabled = paired.some((g) => !g.disabledAt);
     const product = fallbackName ? undefined : grantProduct(primary.clientName);
+    const canonicalApp = fallbackName
+      ? undefined
+      : canonicalAppKey(primary.clientName);
     return {
       id: bucketKey,
+      canonicalApp,
       primary,
       directOAuth,
       grants: paired,

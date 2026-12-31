@@ -93,6 +93,7 @@ import {
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_LIMITS,
 } from "../memory.js";
+import { connectedAppBucketKey } from "../oauth-apps.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
   ArtifactPatchSchema,
@@ -2821,14 +2822,23 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const r = await body(request, OAuthClientsToggleSchema);
       if (r.error) return r.error;
       const matched: OAuthClient[] = [];
-      for (const ref of r.data.grants) {
-        const found = clients.find(
-          (x) =>
-            x.grantId === ref.grantId &&
-            (ref.source === undefined || (x.source ?? "oauth") === ref.source),
-        );
-        if (!found) return notFound();
-        matched.push(found);
+      if ("appKey" in r.data) {
+        const target = `app:${r.data.appKey}`;
+        for (const c of clients) {
+          if (connectedAppBucketKey(c) === target) matched.push(c);
+        }
+        if (matched.length === 0) return notFound();
+      } else {
+        for (const ref of r.data.grants) {
+          const found = clients.find(
+            (x) =>
+              x.grantId === ref.grantId &&
+              (ref.source === undefined ||
+                (x.source ?? "oauth") === ref.source),
+          );
+          if (!found) return notFound();
+          matched.push(found);
+        }
       }
       const nowIso = new Date().toISOString();
       for (const c of matched) {

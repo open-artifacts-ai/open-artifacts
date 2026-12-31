@@ -288,6 +288,16 @@ const SET_GATEWAY_GRANT_DISABLED = `update gateway_grants
       or first_seen_at > (select cast(value as integer) from settings where key = ?4)
     )`;
 
+const SET_GATEWAY_GRANTS_DISABLED_BULK = `update gateway_grants
+  set disabled_at = ?1
+  where user_id = ?2
+    and grant_id in (select value from json_each(?3))
+    and revoked_at is null
+    and (
+      not exists (select 1 from settings where key = ?4)
+      or first_seen_at > (select cast(value as integer) from settings where key = ?4)
+    )`;
+
 const REVOKE_ONE_GATEWAY_GRANT = `update gateway_grants
   set revoked_at = ?1
   where grant_id = ?2
@@ -352,6 +362,25 @@ export function gatewayGrantDisabledStmt(
     disabledAt,
     grantId,
     userId,
+    gatewayCutoffKey(userId),
+  );
+}
+
+/**
+ * Bulk statement to pause or re-enable any number of active gateway grants in
+ * one SQL statement (4 bound params via `json_each`, safe for 1,001+ grants
+ * under D1's 100-parameter limit, #6135).
+ */
+export function gatewayGrantsDisabledBulkStmt(
+  env: Env,
+  userId: string,
+  grantIds: readonly string[],
+  disabledAt: number | null,
+): D1PreparedStatement {
+  return stmt(env.DB, SET_GATEWAY_GRANTS_DISABLED_BULK).bind(
+    disabledAt,
+    userId,
+    JSON.stringify(grantIds),
     gatewayCutoffKey(userId),
   );
 }

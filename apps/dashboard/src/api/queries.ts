@@ -417,16 +417,16 @@ export const useToggleOAuthClientGithubReads = () =>
   });
 
 export type ToggleOAuthClientEnabledInput = {
+  /** Canonical app key for named groups; sent server-side so 1,001+ grant groups toggle in one constant-size request. */
+  canonicalApp?: string;
   grants: readonly { grantId: string; source?: OAuthClient["source"] }[];
   enabled: boolean;
 };
 
-const sameGrantRef = (
-  c: OAuthClient,
-  ref: { grantId: string; source?: OAuthClient["source"] },
-) =>
-  c.grantId === ref.grantId &&
-  (ref.source === undefined || (c.source ?? "oauth") === ref.source);
+const grantRefKey = (ref: {
+  grantId: string;
+  source?: OAuthClient["source"];
+}) => `${ref.source ?? "oauth"}:${ref.grantId}`;
 
 /**
  * Atomically toggles every grant belonging to one AI app ON or OFF via
@@ -441,6 +441,7 @@ export const useToggleOAuthClientEnabled = () => {
       {
         inFlight: boolean;
         desired: {
+          canonicalApp?: string;
           grants: readonly {
             grantId: string;
             source?: OAuthClient["source"];
@@ -458,11 +459,12 @@ export const useToggleOAuthClientEnabled = () => {
     grants: readonly { grantId: string; source?: OAuthClient["source"] }[],
     enabled: boolean,
   ) => {
+    const keys = new Set(grants.map(grantRefKey));
     const optimisticDisabledAt = enabled ? undefined : new Date().toISOString();
     qc.setQueryData<OAuthClient[]>(qk.oauthClients, (prev) => {
       if (!prev) return prev;
       return prev.map((c) => {
-        if (!grants.some((g) => sameGrantRef(c, g))) return c;
+        if (!keys.has(grantRefKey(c))) return c;
         if (enabled) {
           const { disabledAt: _dropped, ...rest } = c;
           return rest;
@@ -472,16 +474,11 @@ export const useToggleOAuthClientEnabled = () => {
     });
   };
 
-  const reconcileFromServer = (
-    grants: readonly { grantId: string; source?: OAuthClient["source"] }[],
-    updated: readonly OAuthClient[],
-  ) => {
+  const reconcileFromServer = (updated: readonly OAuthClient[]) => {
+    const byKey = new Map(updated.map((u) => [grantRefKey(u), u]));
     qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) => {
       if (!list) return list;
-      return list.map((c) => {
-        const idx = grants.findIndex((g) => sameGrantRef(c, g));
-        return idx >= 0 && updated[idx] ? updated[idx] : c;
-      });
+      return list.map((c) => byKey.get(grantRefKey(c)) ?? c);
     });
   };
 
@@ -490,14 +487,14 @@ export const useToggleOAuthClientEnabled = () => {
     snapshot: readonly OAuthClient[] | undefined,
   ) => {
     if (!snapshot) return;
+    const keys = new Set(grants.map(grantRefKey));
+    const byKey = new Map(snapshot.map((s) => [grantRefKey(s), s]));
     qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) => {
       if (!list) return list;
       return list.map((c) => {
-        if (!grants.some((g) => sameGrantRef(c, g))) return c;
-        const orig = snapshot.find((s) =>
-          sameGrantRef(s, { grantId: c.grantId, source: c.source }),
-        );
-        return orig ?? c;
+        const k = grantRefKey(c);
+        if (!keys.has(k)) return c;
+        return byKey.get(k) ?? c;
       });
     });
   };
@@ -505,6 +502,7 @@ export const useToggleOAuthClientEnabled = () => {
   const drain = async (
     appKey: string,
     initial: {
+      canonicalApp?: string;
       grants: readonly { grantId: string; source?: OAuthClient["source"] }[];
       enabled: boolean;
       onError?: (e: unknown) => void;
@@ -516,24 +514,27 @@ export const useToggleOAuthClientEnabled = () => {
     try {
       while (true) {
         try {
+          const body = current.canonicalApp
+            ? { enabled: current.enabled, appKey: current.canonicalApp }
+            : {
+                enabled: current.enabled,
+                grants: current.grants.map((g) => ({
+                  grantId: g.grantId,
+                  ...(g.source ? { source: g.source } : {}),
+                })),
+              };
           const updated = await api.send(
             "PATCH",
             R.oauthClients,
-            {
-              enabled: current.enabled,
-              grants: current.grants.map((g) => ({
-                grantId: g.grantId,
-                ...(g.source ? { source: g.source } : {}),
-              })),
-            },
+            body,
             z.array(OAuthClientSchema),
           );
           // Advance the server-confirmed snapshot for this app.
           if (q.serverSnapshot) {
-            q.serverSnapshot = q.serverSnapshot.map((c) => {
-              const idx = current.grants.findIndex((g) => sameGrantRef(c, g));
-              return idx >= 0 && updated[idx] ? updated[idx] : c;
-            });
+            const byKey = new Map(updated.map((u) => [grantRefKey(u), u]));
+            q.serverSnapshot = q.serverSnapshot.map(
+              (c) => byKey.get(grantRefKey(c)) ?? c,
+            );
           }
           if (q.desired && q.desired.enabled !== current.enabled) {
             const next = q.desired;
@@ -542,7 +543,7 @@ export const useToggleOAuthClientEnabled = () => {
             continue;
           }
           q.desired = null;
-          reconcileFromServer(current.grants, updated);
+          reconcileFromServer(updated);
           break;
         } catch (err) {
           if (q.desired) {
@@ -580,6 +581,7 @@ export const useToggleOAuthClientEnabled = () => {
     if (existing?.inFlight) {
       applyOptimistic(v.grants, v.enabled);
       existing.desired = {
+        canonicalApp: v.canonicalApp,
         grants: v.grants,
         enabled: v.enabled,
         onError: opts?.onError,
@@ -596,6 +598,7 @@ export const useToggleOAuthClientEnabled = () => {
     });
     setPendingCount((n) => n + 1);
     void drain(appKey, {
+      canonicalApp: v.canonicalApp,
       grants: v.grants,
       enabled: v.enabled,
       onError: opts?.onError,

@@ -2354,11 +2354,24 @@ export type OAuthClientGrantRef = z.infer<typeof OAuthClientGrantRefSchema>;
 /**
  * PATCH R.oauthClients -> OAuthClient[]. Atomically toggles every grant
  * belonging to one AI app ON or OFF in a single D1 batch (#6135).
+ *
+ * Accepts either:
+ * - `{ enabled, appKey }`: resolves every active direct OAuth + gateway grant
+ *   in the caller's canonical AI app group server-side (supports arbitrarily
+ *   large groups, e.g. 1,001+ gateway grants, with a constant-size request).
+ * - `{ enabled, grants }`: toggles an explicit grant list (used for unnamed
+ *   legacy fallback gateway rows or targeted multi-grant toggles).
  */
-export const OAuthClientsToggleSchema = z.strictObject({
-  enabled: z.boolean(),
-  grants: z.array(OAuthClientGrantRefSchema).min(1).max(1000),
-});
+export const OAuthClientsToggleSchema = z.union([
+  z.strictObject({
+    enabled: z.boolean(),
+    appKey: z.string().min(1).max(128),
+  }),
+  z.strictObject({
+    enabled: z.boolean(),
+    grants: z.array(OAuthClientGrantRefSchema).min(1).max(1000),
+  }),
+]);
 export type OAuthClientsToggle = z.infer<typeof OAuthClientsToggleSchema>;
 
 export const SettingsSchema = z.object({

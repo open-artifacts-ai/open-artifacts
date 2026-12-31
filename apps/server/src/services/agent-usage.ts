@@ -327,6 +327,26 @@ export function grantDisabledStmt(
   ).bind(grantId, userId, disabledAt);
 }
 
+/**
+ * Bulk statement to pause (`disabledAt !== null`) or re-enable (`null`) any
+ * number of owned OAuth grants in one SQL statement (3 bound params via
+ * `json_each`, safe for 1,001+ grants under D1's 100-parameter limit, #6135).
+ */
+export function grantsDisabledBulkStmt(
+  env: Env,
+  userId: string,
+  grantIds: readonly string[],
+  disabledAt: number | null,
+): D1PreparedStatement {
+  return stmt(
+    env.DB,
+    `insert into agent_grants (grant_id, user_id, disabled_at, artifacts_connected)
+     select value, ?1, ?2, 0 from json_each(?3)
+     on conflict (grant_id) do update set disabled_at = excluded.disabled_at
+     where agent_grants.user_id = excluded.user_id`,
+  ).bind(userId, disabledAt, JSON.stringify(grantIds));
+}
+
 /** Pauses (`disabledAt !== null`) or re-enables (`null`) an OAuth grant (#6135). */
 export async function setGrantDisabled(
   env: Env,
