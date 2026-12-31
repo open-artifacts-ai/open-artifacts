@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.699.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.698.1...v0.699.0) (2026-12-31)
+
+
+### Features
+
+* **onboarding:** 5-screen onboarding wizard backend, migration, flag & starter Ask API ([#6109](https://github.com/open-artifacts-ai/open-artifacts/issues/6109) Slice 1) ([#6136](https://github.com/open-artifacts-ai/open-artifacts/issues/6136)) ([3e2a23f](https://github.com/open-artifacts-ai/open-artifacts/commit/3e2a23fbcf3aaf9749acc02c2bfa971855c01433))
+
 ## [0.698.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.698.0...v0.698.1) (2026-12-30)
 
 
