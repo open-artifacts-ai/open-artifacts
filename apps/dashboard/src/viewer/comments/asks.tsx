@@ -3390,6 +3390,7 @@ export function mentionMenuPos(
   },
   origin: Pick<DOMRect, "top" | "left"> = { top: 0, left: 0 },
   presence = false,
+  preferAbove = false,
 ): MentionMenuPos {
   const GAP = 4;
   const PAD = 8;
@@ -3418,7 +3419,11 @@ export function mentionMenuPos(
   const below = vvBottom - PAD - start;
   const above = end - (vvTop + PAD);
 
-  if (below >= 220 || below >= above) {
+  const placeBelow = preferAbove
+    ? above < 120 && below > above
+    : below >= 220 || below >= above;
+
+  if (placeBelow) {
     return {
       top: start,
       left,
@@ -3450,6 +3455,7 @@ export function MentionMenu({
   onMentionOwner,
   unnamedCount = 0,
   anchorRef,
+  preferAbove = false,
   hostedAi = false,
   hosted = true,
   assistantHandle,
@@ -3478,6 +3484,8 @@ export function MentionMenu({
   unnamedCount?: number;
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
   anchorRef?: { current: HTMLElement | null };
+  /** #6148: prefer anchoring upward above the composer (e.g. bottom-docked Library composer above mobile keyboard). */
+  preferAbove?: boolean;
   /** #5213: true when `agents.hosted_ai` is enabled. */
   hostedAi?: boolean;
   /** #5213: true on hosted instances (HOSTED=1), false on self-hosted. */
@@ -3528,6 +3536,7 @@ export function MentionMenu({
           },
           root.getBoundingClientRect(),
           presence,
+          preferAbove,
         ),
       );
     };
@@ -3551,7 +3560,7 @@ export function MentionMenu({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchorRef, presence]);
+  }, [anchorRef, presence, preferAbove]);
   useLayoutEffect(() => {
     // Only the listbox should move on ArrowUp/Down. Account for its border
     // and fractional positions in a partially raised phone sheet.
@@ -3911,6 +3920,11 @@ export function MentionMenu({
       }
       className={menuClassName}
       style={menuStyle}
+      onMouseDown={(e) => {
+        if (!(e.target as Element | null)?.closest("a, button")) {
+          e.preventDefault();
+        }
+      }}
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
@@ -4042,7 +4056,8 @@ export function MentionMenu({
     <div
       ref={layer}
       data-oa-keep-selection=""
-      className="fixed top-0 left-0 z-50"
+      data-mention-menu=""
+      className="pointer-events-auto fixed top-0 left-0 z-[60]"
     >
       {menu}
     </div>,

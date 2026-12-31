@@ -2,9 +2,11 @@ import {
   AI_BYOK_FLAG,
   AI_FRONTIER_MODELS_FLAG,
   type AiModelCreditFamily,
+  type ArtifactAgent,
   collectLibraryMultiWordCandidates,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_AGENT_NAME,
   HOSTED_AI_ASK_PROMPT_MAX,
   hostedAiModelIdOf,
   LIBRARY_PICTURES_MAX,
@@ -20,6 +22,7 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -44,6 +47,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -54,6 +58,7 @@ import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import {
   aiQk,
   getHostedAiModelOption,
+  modelWeightOf,
   useAssistantDefaultModel,
 } from "../../api/ai";
 import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
@@ -87,11 +92,12 @@ import {
   currentLibraryThreadCacheGeneration,
   libraryThreadCacheScope,
 } from "../../api/libraryThreadCache";
-import { useTurnCredits } from "../../api/personalCredits";
+import { mentionCreditLabel, useTurnCredits } from "../../api/personalCredits";
 import { useBusAgents, useBusRoles } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { canUseBus } from "../../bus/access";
+import { MentionMenu } from "../../viewer/comments/asks";
 import { Markdown } from "../../viewer/comments/Markdown";
 import { WhoIsNotified } from "../../viewer/comments/notifyMenu";
 import {
@@ -120,12 +126,18 @@ import { LibraryMentionMirror } from "./LibraryMentionMirror";
 import {
   buildEffectiveMentionPool,
   buildLibraryMentionPool,
+  type DismissedLibraryMention,
   formatInlineMention,
   insertInlineMention,
+  type LibrarySelRange,
+  libraryMentionToken,
+  matchLibraryMentionPool,
   mentionExclusionToken,
   pruneReplyScopes,
   recipientExclusionToken,
+  replaceLibraryMentionToken,
   resolveComposerRecipients,
+  shiftDismissedMentions,
 } from "./libraryRecipients";
 import { useComposerAutoGrow } from "./useComposerAutoGrow";
 import "./libraryAssistant.css";
@@ -432,11 +444,23 @@ function LibraryThreadAssistantInner({
   const blocked = !byok && credits.blocked;
 
   const qc = useQueryClient();
+  const router = useRouter({ warn: false });
   const scope = libraryThreadCacheScope(me);
   const scopeKey = scope?.key ?? null;
   const scopeQk = libraryThreadScopeQk(scopeKey);
 
   const [q, setQ] = useState("");
+  const [caret, setCaret] = useState(0);
+  const selRef = useRef<LibrarySelRange>({ start: 0, end: 0 });
+  const syncSel = useCallback((el: HTMLTextAreaElement) => {
+    selRef.current = { start: el.selectionStart, end: el.selectionEnd };
+  }, []);
+  const [dismissedMentions, setDismissedMentions] = useState<
+    DismissedLibraryMention[]
+  >([]);
+  const [activeMentionOpt, setActiveMentionOpt] = useState(0);
+  const mentionMenuId = useId();
+  const composeRef = useRef<HTMLFormElement>(null);
   const pics = usePictureAttachments(
     requestLibraryPictureUpload,
     LIBRARY_PICTURE_WORDS,
@@ -692,6 +716,10 @@ function LibraryThreadAssistantInner({
       picCount: 0,
     };
     setQ("");
+    setCaret(0);
+    selRef.current = { start: 0, end: 0 };
+    setDismissedMentions([]);
+    setActiveMentionOpt(0);
     setComposerOverrideModel(null);
     setReplyScopes(new Map());
     setExcludedRecipients(new Set());
@@ -989,6 +1017,10 @@ function LibraryThreadAssistantInner({
     if (fromComposer) {
       starterDraftRef.current = null;
       setQ("");
+      setCaret(0);
+      selRef.current = { start: 0, end: 0 };
+      setDismissedMentions([]);
+      setActiveMentionOpt(0);
       setReplyScopes(new Map());
       setExcludedRecipients(new Set());
       composerRef.current = {
@@ -1537,6 +1569,44 @@ function LibraryThreadAssistantInner({
         ? query.isPending || query.isFetching
         : !!thread.empty && query.isFetching);
   const loadFailed = !hasVisibleHistory && query.isError && !query.isFetching;
+  const mentionTokenMatch = useMemo(
+    () => (!open || loadFailed ? null : libraryMentionToken(q, caret)),
+    [open, loadFailed, q, caret],
+  );
+  const mentionQuery = mentionTokenMatch?.query ?? null;
+  const mentionMenuOff =
+    mentionTokenMatch !== null &&
+    dismissedMentions.some((d) => d.at === mentionTokenMatch.start);
+  const mentionLoadingBus =
+    canReadBus && (busRolesQ.isPending || busAgentsQ.isPending);
+  const mentionFound = useMemo(() => {
+    if (mentionQuery === null || mentionMenuOff) return null;
+    const matched = matchLibraryMentionPool(mentionPool, mentionQuery);
+    if (matched === null) return null;
+    if (matched.length > 0) return { matches: matched, loading: false };
+    if (mentionQuery.trim() !== "" && mentionLoadingBus) {
+      return { matches: matched, loading: true };
+    }
+    if (mentionQuery.trim() !== "") return { matches: matched, loading: false };
+    return null;
+  }, [mentionQuery, mentionMenuOff, mentionPool, mentionLoadingBus]);
+  const mentionMatches = mentionFound?.matches ?? [];
+  const mentionMenuOpen = mentionMatches.length > 0;
+  const activeMentionIdx = mentionMenuOpen
+    ? Math.min(activeMentionOpt, mentionMatches.length - 1)
+    : 0;
+  const unnamedCount = useMemo(
+    () =>
+      (busAgentsQ.data?.agents ?? []).filter(
+        (a) => a.state === "live" && a.unnamed === true && !a.role,
+      ).length,
+    [busAgentsQ.data?.agents],
+  );
+  const dismissMention = useCallback(() => {
+    if (mentionTokenMatch && !mentionMenuOff) {
+      setDismissedMentions((cur) => [...cur, { at: mentionTokenMatch.start }]);
+    }
+  }, [mentionTokenMatch, mentionMenuOff]);
   const empty =
     !denied &&
     !isPlaceholder &&
@@ -1876,6 +1946,70 @@ function LibraryThreadAssistantInner({
     if (!open) clearUnsentStarter();
   }, [open, clearUnsentStarter]);
 
+  const pickMention = useCallback(
+    (entry: ArtifactAgent) => {
+      const ta = prompt.current;
+      const focused = ta !== null && document.activeElement === ta;
+      const startPos = focused ? ta.selectionStart : caret;
+      const endPos = focused ? ta.selectionEnd : caret;
+      const activeTok = mentionTokenMatch ?? libraryMentionToken(q, startPos);
+      if (!activeTok) return;
+      const {
+        next,
+        caret: nextCaret,
+        insertedToken,
+      } = replaceLibraryMentionToken(q, activeTok.start, endPos, entry.name);
+      starterDraftRef.current = null;
+      composerRef.current = {
+        ...composerRef.current,
+        q: next,
+      };
+      setDismissedMentions((cur) => {
+        const shifted = shiftDismissedMentions(q, next, nextCaret, cur, {
+          start: activeTok.start,
+          end: endPos,
+        }).filter((d) => d.at !== activeTok.start);
+        return [...shifted, { at: activeTok.start, pick: insertedToken }];
+      });
+      setActiveMentionOpt(0);
+      setCaret(nextCaret);
+      selRef.current = { start: nextCaret, end: nextCaret };
+      const exclToken = recipientExclusionToken({
+        key: entry.key,
+        name: entry.name,
+      });
+      setExcludedRecipients((prev) => {
+        if (!prev.has(exclToken) && !prev.has(entry.key)) return prev;
+        const updated = new Set(prev);
+        updated.delete(exclToken);
+        updated.delete(entry.key);
+        return updated;
+      });
+      if (replyScopes.size > 0) {
+        setReplyScopes((prev) =>
+          pruneReplyScopes(next, prev, effectiveMultiWordCandidates),
+        );
+      }
+      if (next !== q) {
+        pendingCaretRef.current = nextCaret;
+        setQ(next);
+        if (failure) setFailure(null);
+      } else if (ta) {
+        ta.focus({ preventScroll: true });
+        ta.setSelectionRange(nextCaret, nextCaret);
+      }
+      syncViewportVar();
+    },
+    [
+      caret,
+      mentionTokenMatch,
+      q,
+      replyScopes.size,
+      effectiveMultiWordCandidates,
+      failure,
+    ],
+  );
+
   const fill = (text: string) => {
     starterDraftRef.current = null;
     composerRef.current = {
@@ -1883,6 +2017,10 @@ function LibraryThreadAssistantInner({
       q: text,
     };
     setQ(text);
+    setCaret(text.length);
+    selRef.current = { start: text.length, end: text.length };
+    setDismissedMentions([]);
+    setActiveMentionOpt(0);
     prompt.current?.focus({ preventScroll: true });
     syncViewportVar();
   };
@@ -1898,6 +2036,10 @@ function LibraryThreadAssistantInner({
       q: text,
     };
     setQ(text);
+    setCaret(text.length);
+    selRef.current = { start: text.length, end: text.length };
+    setDismissedMentions([]);
+    setActiveMentionOpt(0);
     prompt.current?.focus({ preventScroll: true });
     syncViewportVar();
   };
@@ -2196,7 +2338,7 @@ function LibraryThreadAssistantInner({
                           : {}),
                       };
                     })();
-                const { next, caret } = insertInlineMention(
+                const { next, caret: nextCaret } = insertInlineMention(
                   q,
                   target.name,
                   effectiveMultiWordCandidates,
@@ -2213,15 +2355,18 @@ function LibraryThreadAssistantInner({
                   updated.delete(targetToken);
                   return updated;
                 });
+                setCaret(nextCaret);
+                selRef.current = { start: nextCaret, end: nextCaret };
+                setActiveMentionOpt(0);
                 if (next !== q) {
-                  pendingCaretRef.current = caret;
+                  pendingCaretRef.current = nextCaret;
                   setQ(next);
                   if (failure) setFailure(null);
                 } else {
                   const ta = prompt.current;
                   if (ta) {
                     ta.focus({ preventScroll: true });
-                    ta.setSelectionRange(caret, caret);
+                    ta.setSelectionRange(nextCaret, nextCaret);
                   }
                 }
                 syncViewportVar();
@@ -2729,15 +2874,25 @@ function LibraryThreadAssistantInner({
             pill.current?.focus({ preventScroll: true });
           }}
           onInteractOutside={(e) => {
-            if ((e.target as Element | null)?.closest?.("[data-notify-menu]")) {
+            if (
+              (e.target as Element | null)?.closest?.(
+                "[data-notify-menu], [data-mention-menu]",
+              )
+            ) {
               e.preventDefault();
             }
           }}
           onEscapeKeyDown={(e) => {
             // Escape closes open popovers, menus, or picture lightbox first.
+            if (mentionFound) {
+              e.preventDefault();
+              dismissMention();
+              return;
+            }
             if (
               document.querySelector(".oa-lib-panel .oa-ai-mp-menu") ||
               document.querySelector("[data-notify-menu]") ||
+              document.querySelector("[data-mention-menu]") ||
               document.querySelector("[data-lightbox]")
             )
               e.preventDefault();
@@ -3179,7 +3334,15 @@ function LibraryThreadAssistantInner({
               </div>
             )}
             <form
+              ref={composeRef}
               className={`oa-lib-compose${dragging ? " is-drag-active" : ""}`}
+              onBlur={(e) => {
+                const related = e.relatedTarget;
+                if (e.currentTarget.contains(related)) return;
+                if (document.getElementById(mentionMenuId)?.contains(related))
+                  return;
+                dismissMention();
+              }}
               onSubmit={(e) => {
                 e.preventDefault();
                 void send(q, undefined, { fromComposer: true });
@@ -3218,6 +3381,12 @@ function LibraryThreadAssistantInner({
                   ref={setPrompt}
                   rows={1}
                   aria-label={`Message ${displayHandle}`}
+                  aria-controls={mentionMenuOpen ? mentionMenuId : undefined}
+                  aria-activedescendant={
+                    mentionMenuOpen
+                      ? `${mentionMenuId}-${activeMentionIdx}`
+                      : undefined
+                  }
                   placeholder={
                     busy
                       ? "Add something while it works…"
@@ -3235,16 +3404,43 @@ function LibraryThreadAssistantInner({
                       ? "oa-lib-has-mirror"
                       : undefined
                   }
-                  onFocus={() => syncViewportVar()}
+                  onFocus={(e) => {
+                    syncSel(e.currentTarget);
+                    setCaret(e.currentTarget.selectionStart);
+                    syncViewportVar();
+                  }}
+                  onSelect={(e) => {
+                    syncSel(e.currentTarget);
+                    setCaret(e.currentTarget.selectionStart);
+                  }}
+                  onKeyUp={(e) => syncSel(e.currentTarget)}
+                  onMouseUp={(e) => syncSel(e.currentTarget)}
                   onScroll={composerAutoGrow.handleScroll}
                   onChange={(e) => {
                     const nextVal = e.target.value;
+                    const nextCaret = e.target.selectionStart;
+                    const prevSel = selRef.current;
                     starterDraftRef.current = null;
                     composerRef.current = {
                       ...composerRef.current,
                       q: nextVal,
                     };
+                    setDismissedMentions((cur) =>
+                      shiftDismissedMentions(
+                        q,
+                        nextVal,
+                        nextCaret,
+                        cur,
+                        prevSel,
+                      ),
+                    );
                     setQ(nextVal);
+                    setCaret(nextCaret);
+                    selRef.current = {
+                      start: e.target.selectionStart,
+                      end: e.target.selectionEnd,
+                    };
+                    setActiveMentionOpt(0);
                     if (replyScopes.size > 0) {
                       setReplyScopes((prev) =>
                         pruneReplyScopes(
@@ -3283,6 +3479,39 @@ function LibraryThreadAssistantInner({
                       );
                       if (cut) t.setSelectionRange(cut.start, cut.end);
                     }
+                    syncSel(e.currentTarget);
+                    if (mentionMenuOpen) {
+                      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        const n = mentionMatches.length;
+                        const step = e.key === "ArrowDown" ? 1 : n - 1;
+                        setActiveMentionOpt((cur) => (cur + step) % n);
+                        return;
+                      }
+                      if (
+                        (e.key === "Enter" || e.key === "Tab") &&
+                        !e.nativeEvent.isComposing &&
+                        !e.shiftKey &&
+                        !e.metaKey &&
+                        !e.ctrlKey &&
+                        !e.altKey
+                      ) {
+                        e.preventDefault();
+                        const picked = mentionMatches[activeMentionIdx];
+                        if (picked) pickMention(picked);
+                        return;
+                      }
+                    }
+                    if (
+                      mentionFound &&
+                      e.key === "Escape" &&
+                      !e.defaultPrevented
+                    ) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dismissMention();
+                      return;
+                    }
                     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                       e.preventDefault();
                       e.currentTarget.form?.requestSubmit();
@@ -3300,6 +3529,42 @@ function LibraryThreadAssistantInner({
                   />
                 )}
               </div>
+              {mentionFound && (
+                <MentionMenu
+                  id={mentionMenuId}
+                  matches={mentionMatches}
+                  all={mentionPool}
+                  active={activeMentionIdx}
+                  query={mentionQuery ?? ""}
+                  loading={mentionFound.loading}
+                  onPick={pickMention}
+                  unnamedCount={unnamedCount}
+                  anchorRef={composeRef}
+                  preferAbove
+                  hostedAi
+                  hosted={hosted}
+                  assistantHandle={identity?.handle ?? HOSTED_AI_AGENT_NAME}
+                  personalCreditsLabel={
+                    byok ? null : mentionCreditLabel(credits)
+                  }
+                  assistantCreditsRemaining={
+                    byok ? undefined : credits.data?.totalRemainingCredits
+                  }
+                  assistantCreditWeight={modelWeightOf(
+                    selectedModelFamily,
+                    credits.data?.modelCreditWeights,
+                  )}
+                  assistantModel={selectedModelFamily}
+                  onConfigureAssistant={
+                    router
+                      ? () => {
+                          onOpenChange(false);
+                          void router.navigate({ to: "/settings/agents" });
+                        }
+                      : undefined
+                  }
+                />
+              )}
               <div className="oa-lib-overflow-hint" aria-live="polite">
                 <ChevronsUpDown aria-hidden="true" />
                 <span>{composerAutoGrow.overflow.label}</span>
