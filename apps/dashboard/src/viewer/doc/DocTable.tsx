@@ -1222,6 +1222,9 @@ class DocTableNodeView implements NodeView {
         colBtn.setAttribute("aria-label", "Add column");
         colBtn.setAttribute("data-table-edge", "add-col");
         colBtn.textContent = "+";
+        colBtn.addEventListener("pointerdown", (e) => {
+          if (e.pointerType === "mouse") e.preventDefault();
+        });
         colBtn.addEventListener("mousedown", (e) => e.preventDefault());
         colBtn.addEventListener("click", (e) => {
           e.preventDefault();
@@ -1241,6 +1244,9 @@ class DocTableNodeView implements NodeView {
         rowBtn.setAttribute("aria-label", "Add row");
         rowBtn.setAttribute("data-table-edge", "add-row");
         rowBtn.textContent = "+ Add row";
+        rowBtn.addEventListener("pointerdown", (e) => {
+          if (e.pointerType === "mouse") e.preventDefault();
+        });
         rowBtn.addEventListener("mousedown", (e) => e.preventDefault());
         rowBtn.addEventListener("click", (e) => {
           e.preventDefault();
@@ -1333,7 +1339,8 @@ class DocTableNodeView implements NodeView {
     ) {
       return true;
     }
-    if (target instanceof Element && target.closest(".oa-table-toolbar")) {
+    const targetEl = target instanceof Element ? target : target.parentElement;
+    if (targetEl?.closest(".oa-table-toolbar")) {
       return true;
     }
     return false;
@@ -1790,6 +1797,9 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                 btn.type = "button";
                 btn.textContent = "Undo delete";
                 btn.setAttribute("data-table-undo-delete", "");
+                btn.addEventListener("pointerdown", (e) => {
+                  if (e.pointerType === "mouse") e.preventDefault();
+                });
                 btn.addEventListener("mousedown", (e) => e.preventDefault());
                 btn.addEventListener("click", (e) => {
                   e.preventDefault();

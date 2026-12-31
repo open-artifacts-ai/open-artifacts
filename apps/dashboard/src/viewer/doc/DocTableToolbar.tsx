@@ -8,9 +8,10 @@ import {
   TooltipTrigger,
 } from "@oa/ui/shadcn";
 import type { Editor } from "@tiptap/core";
+import { isInTable } from "@tiptap/pm/tables";
 import { useEditorState } from "@tiptap/react";
 import { Table2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   type ActiveTableInfo,
@@ -178,9 +179,49 @@ export function DocTableToolbar({
     },
   });
 
+  const touchSelRef = useRef<{
+    doc: Editor["state"]["doc"];
+    selection: Editor["state"]["selection"];
+  } | null>(null);
+
   if (!directEditing || !info?.stageEl.isConnected) return null;
 
-  const preventFocusLoss = (e: React.MouseEvent) => e.preventDefault();
+  const preventMouseFocusLoss = (e: React.MouseEvent) => e.preventDefault();
+
+  // Never call preventDefault() on touch/pen pointerdown: WebKit suppresses the
+  // subsequent click event (and breaks native horizontal panning) when touch
+  // pointerdown is canceled. Keep mouse pointerdown prevention for desktop, and
+  // snapshot the active table selection on touch so onClick executes reliably
+  // even if a mobile browser blurs contenteditable before click fires.
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === "mouse") {
+      e.preventDefault();
+      touchSelRef.current = null;
+      return;
+    }
+    if (!editor.isDestroyed && isInTable(editor.state)) {
+      touchSelRef.current = {
+        doc: editor.state.doc,
+        selection: editor.state.selection,
+      };
+    } else {
+      touchSelRef.current = null;
+    }
+  };
+
+  const runTableAction = (action: () => boolean) => {
+    const snap = touchSelRef.current;
+    touchSelRef.current = null;
+    if (
+      !editor.isDestroyed &&
+      !isInTable(editor.state) &&
+      snap &&
+      snap.doc === editor.state.doc
+    ) {
+      editor.view.dispatch(editor.state.tr.setSelection(snap.selection));
+    }
+    action();
+  };
 
   return createPortal(
     <div
@@ -190,115 +231,128 @@ export function DocTableToolbar({
       data-doc-table-toolbar=""
       contentEditable={false}
     >
-      <fieldset className="oa-tt-group" aria-label="Column alignment">
-        <span className="oa-tt-label">Align</span>
-        {ALIGN_OPTIONS.map(({ value, title, Icon }) => (
+      <div className="oa-tt-scroll" data-table-toolbar-scroll="">
+        <fieldset className="oa-tt-group" aria-label="Column alignment">
+          <span className="oa-tt-label">Align</span>
+          {ALIGN_OPTIONS.map(({ value, title, Icon }) => (
+            <button
+              key={value}
+              type="button"
+              className="oa-tt-btn"
+              data-align={value}
+              data-table-action={`align-${value}`}
+              aria-pressed={info.align === value}
+              aria-label={title}
+              title={title}
+              onPointerDown={handlePointerDown}
+              onMouseDown={preventMouseFocusLoss}
+              onClick={() =>
+                runTableAction(() => setTableColumnAlign(editor, value))
+              }
+            >
+              <Icon />
+            </button>
+          ))}
+        </fieldset>
+
+        <div className="oa-tt-sep" aria-hidden="true" />
+
+        <fieldset className="oa-tt-group" aria-label="Row actions">
+          <span className="oa-tt-label">Row</span>
           <button
-            key={value}
             type="button"
             className="oa-tt-btn"
-            data-align={value}
-            data-table-action={`align-${value}`}
-            aria-pressed={info.align === value}
-            aria-label={title}
-            title={title}
-            onMouseDown={preventFocusLoss}
-            onClick={() => setTableColumnAlign(editor, value)}
+            data-table-action="add-row"
+            title="Insert row below"
+            aria-label="Insert row below"
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => addTableRowBelow(editor))}
           >
-            <Icon />
+            <RowPlusSvg />
+            <span>Below</span>
           </button>
-        ))}
-      </fieldset>
+          <button
+            type="button"
+            className="oa-tt-btn danger"
+            data-table-action="del-row"
+            disabled={!info.canDeleteRow}
+            title="Delete row"
+            aria-label="Delete row"
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => deleteTableRow(editor))}
+          >
+            Delete
+          </button>
+        </fieldset>
 
-      <div className="oa-tt-sep" aria-hidden="true" />
+        <div className="oa-tt-sep" aria-hidden="true" />
 
-      <fieldset className="oa-tt-group" aria-label="Row actions">
-        <span className="oa-tt-label">Row</span>
+        <fieldset className="oa-tt-group" aria-label="Column actions">
+          <span className="oa-tt-label">Col</span>
+          <button
+            type="button"
+            className="oa-tt-btn"
+            data-table-action="add-col"
+            title="Insert column right"
+            aria-label="Insert column right"
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => addTableColumnRight(editor))}
+          >
+            <ColPlusSvg />
+            <span>Right</span>
+          </button>
+          <button
+            type="button"
+            className="oa-tt-btn danger"
+            data-table-action="del-col"
+            disabled={!info.canDeleteCol}
+            title="Delete column"
+            aria-label="Delete column"
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => deleteTableColumn(editor))}
+          >
+            Delete
+          </button>
+        </fieldset>
+
+        <div className="oa-tt-sep" aria-hidden="true" />
+
         <button
           type="button"
           className="oa-tt-btn"
-          data-table-action="add-row"
-          title="Insert row below"
-          aria-label="Insert row below"
-          onMouseDown={preventFocusLoss}
-          onClick={() => addTableRowBelow(editor)}
+          data-table-action="toggle-header"
+          aria-pressed={info.hasHeaderRow}
+          title="Toggle header row"
+          aria-label="Toggle header row"
+          onPointerDown={handlePointerDown}
+          onMouseDown={preventMouseFocusLoss}
+          onClick={() => runTableAction(() => toggleTableHeaderRow(editor))}
         >
-          <RowPlusSvg />
-          <span>Below</span>
+          <HeaderRowSvg />
+          <span>Header</span>
         </button>
+      </div>
+
+      <div className="oa-tt-pin" data-table-toolbar-pin="">
+        <div className="oa-tt-sep" aria-hidden="true" />
+
         <button
           type="button"
           className="oa-tt-btn danger"
-          data-table-action="del-row"
-          disabled={!info.canDeleteRow}
-          title="Delete row"
-          aria-label="Delete row"
-          onMouseDown={preventFocusLoss}
-          onClick={() => deleteTableRow(editor)}
+          data-table-action="del-table"
+          title="Delete table"
+          aria-label="Delete table"
+          onPointerDown={handlePointerDown}
+          onMouseDown={preventMouseFocusLoss}
+          onClick={() => runTableAction(() => deleteCurrentTable(editor))}
         >
-          Delete
+          <TrashSvg />
         </button>
-      </fieldset>
-
-      <div className="oa-tt-sep" aria-hidden="true" />
-
-      <fieldset className="oa-tt-group" aria-label="Column actions">
-        <span className="oa-tt-label">Col</span>
-        <button
-          type="button"
-          className="oa-tt-btn"
-          data-table-action="add-col"
-          title="Insert column right"
-          aria-label="Insert column right"
-          onMouseDown={preventFocusLoss}
-          onClick={() => addTableColumnRight(editor)}
-        >
-          <ColPlusSvg />
-          <span>Right</span>
-        </button>
-        <button
-          type="button"
-          className="oa-tt-btn danger"
-          data-table-action="del-col"
-          disabled={!info.canDeleteCol}
-          title="Delete column"
-          aria-label="Delete column"
-          onMouseDown={preventFocusLoss}
-          onClick={() => deleteTableColumn(editor)}
-        >
-          Delete
-        </button>
-      </fieldset>
-
-      <div className="oa-tt-sep" aria-hidden="true" />
-
-      <button
-        type="button"
-        className="oa-tt-btn"
-        data-table-action="toggle-header"
-        aria-pressed={info.hasHeaderRow}
-        title="Toggle header row"
-        aria-label="Toggle header row"
-        onMouseDown={preventFocusLoss}
-        onClick={() => toggleTableHeaderRow(editor)}
-      >
-        <HeaderRowSvg />
-        <span>Header</span>
-      </button>
-
-      <div className="oa-tt-sep" aria-hidden="true" />
-
-      <button
-        type="button"
-        className="oa-tt-btn danger"
-        data-table-action="del-table"
-        title="Delete table"
-        aria-label="Delete table"
-        onMouseDown={preventFocusLoss}
-        onClick={() => deleteCurrentTable(editor)}
-      >
-        <TrashSvg />
-      </button>
+      </div>
     </div>,
     info.stageEl,
   );
@@ -422,6 +476,9 @@ export function InsertTableButton({
                   onMouseEnter={() => setGridHover({ rows: r, cols: c })}
                   onFocus={() => setGridHover({ rows: r, cols: c })}
                   onKeyDown={(e) => handleGridKeyDown(e, r, c)}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === "mouse") e.preventDefault();
+                  }}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleInsert(r, c)}
                 />

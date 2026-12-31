@@ -1627,4 +1627,160 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
     });
     expect(tableCount).toBe(2);
   });
+
+  it("pins Delete table inside .oa-tt-pin with scrollable .oa-tt-scroll and WebKit-safe touch tap activation (#6151)", () => {
+    const { container, provider } = renderDocWithMarkdown({
+      markdown: "Intro paragraph",
+    });
+
+    const dispatchPointerDown = (
+      el: HTMLElement,
+      pointerType: "mouse" | "touch",
+    ) => {
+      const ev = new Event("pointerdown", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "pointerType", { value: pointerType });
+      el.dispatchEvent(ev);
+      return ev;
+    };
+
+    const tapElement = (el: HTMLElement, proseEl: HTMLElement | null) => {
+      const touchPd = dispatchPointerDown(el, "touch");
+      expect(
+        touchPd.defaultPrevented,
+        "touch pointerdown must stay uncanceled so WebKit still fires click",
+      ).toBe(false);
+      // Simulate mobile browser blurring contenteditable before click fires.
+      proseEl?.blur();
+      const md = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+      });
+      el.dispatchEvent(md);
+      expect(md.defaultPrevented).toBe(true);
+      fireEvent.click(el);
+    };
+
+    const prose = container.querySelector<HTMLElement>(".ProseMirror");
+
+    // Insert a freshly created empty 3x3 table via the bottom bar popover using touch events.
+    const tableBtn = container.querySelector<HTMLButtonElement>(
+      "[data-tool='table']",
+    );
+    if (!tableBtn) throw new Error("Missing Insert table trigger");
+    tapElement(tableBtn, prose);
+    const cell33 = document.querySelector<HTMLButtonElement>(
+      '[data-table-insert-popover] [data-gr="3"][data-gc="3"]',
+    );
+    if (!cell33) throw new Error("Missing 3x3 grid cell");
+    expect(dispatchPointerDown(cell33, "mouse").defaultPrevented).toBe(true);
+    tapElement(cell33, prose);
+
+    // Toolbar immediately renders on the freshly inserted empty table.
+    const toolbar = container.querySelector("[data-doc-table-toolbar]");
+    if (!toolbar) throw new Error("Missing floating table toolbar");
+
+    const scrollStrip = toolbar.querySelector(".oa-tt-scroll");
+    const pinSlot = toolbar.querySelector(".oa-tt-pin");
+    expect(scrollStrip).not.toBeNull();
+    expect(pinSlot).not.toBeNull();
+
+    // Middle action groups live inside .oa-tt-scroll; Delete table is pinned inside .oa-tt-pin.
+    expect(
+      scrollStrip?.querySelector('[data-table-action="align-left"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="add-row"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="add-col"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="toggle-header"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="del-table"]'),
+    ).toBeNull();
+
+    expect(pinSlot?.querySelector(".oa-tt-sep")).not.toBeNull();
+    const delTableBtn = pinSlot?.querySelector<HTMLButtonElement>(
+      '[data-table-action="del-table"]',
+    );
+    if (!delTableBtn) throw new Error("Missing pinned Delete table button");
+
+    // Mouse pointerdown and mousedown prevent focus loss; touch pointerdown stays uncanceled for WebKit.
+    const allButtons = Array.from(
+      toolbar.querySelectorAll<HTMLButtonElement>("button.oa-tt-btn"),
+    );
+    expect(allButtons.length).toBeGreaterThanOrEqual(9);
+    for (const btn of allButtons) {
+      if (btn.disabled) continue;
+      expect(
+        dispatchPointerDown(btn, "mouse").defaultPrevented,
+        `mouse pointerdown should prevent focus loss on ${btn.dataset.tableAction}`,
+      ).toBe(true);
+      expect(
+        dispatchPointerDown(btn, "touch").defaultPrevented,
+        `touch pointerdown must not be canceled on ${btn.dataset.tableAction}`,
+      ).toBe(false);
+      const md = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+      });
+      btn.dispatchEvent(md);
+      expect(
+        md.defaultPrevented,
+        `mousedown should prevent focus loss on ${btn.dataset.tableAction}`,
+      ).toBe(true);
+    }
+
+    // Touch-tapping Align center and Row Below executes cleanly even after blur.
+    const alignCenterBtn = scrollStrip?.querySelector<HTMLButtonElement>(
+      '[data-table-action="align-center"]',
+    );
+    const addRowBtn = scrollStrip?.querySelector<HTMLButtonElement>(
+      '[data-table-action="add-row"]',
+    );
+    if (!alignCenterBtn || !addRowBtn) {
+      throw new Error("Missing Align center or Row Below button");
+    }
+    tapElement(alignCenterBtn, prose);
+    expect(
+      container
+        .querySelector("table.oa-doc-table th")
+        ?.getAttribute("data-align"),
+    ).toBe("center");
+    tapElement(addRowBtn, prose);
+    expect(container.querySelectorAll("table.oa-doc-table tr").length).toBe(4);
+
+    // Edge handle touch pointerdown stays uncanceled too.
+    const edgeAddRow = container.querySelector<HTMLButtonElement>(
+      '[data-table-edge="add-row"]',
+    );
+    if (!edgeAddRow) throw new Error("Missing + Add row edge handle");
+    expect(dispatchPointerDown(edgeAddRow, "mouse").defaultPrevented).toBe(
+      true,
+    );
+    expect(dispatchPointerDown(edgeAddRow, "touch").defaultPrevented).toBe(
+      false,
+    );
+
+    // Deleting the empty table removes it, leaves a valid doc paragraph, and shows Undo delete.
+    tapElement(delTableBtn, prose);
+    expect(container.querySelector("table.oa-doc-table")).toBeNull();
+    const pmDocAfterDelete = yXmlFragmentToDoc(docFragment(provider.doc));
+    expect(pmDocAfterDelete.childCount).toBeGreaterThanOrEqual(1);
+    expect(pmDocAfterDelete.firstChild?.type.name).toBe("paragraph");
+
+    const undoBtn = container.querySelector<HTMLButtonElement>(
+      "[data-table-undo-delete]",
+    );
+    if (!undoBtn) throw new Error("Missing Undo delete button");
+    expect(dispatchPointerDown(undoBtn, "mouse").defaultPrevented).toBe(true);
+
+    // Touch-tapping Undo delete restores the 4-row table cleanly.
+    tapElement(undoBtn, prose);
+    expect(container.querySelector("table.oa-doc-table")).not.toBeNull();
+    expect(container.querySelectorAll("table.oa-doc-table tr").length).toBe(4);
+    expect(container.querySelector("[data-table-deleted-banner]")).toBeNull();
+  });
 });
