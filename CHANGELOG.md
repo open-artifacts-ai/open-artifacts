@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.708.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.707.0...v0.708.0) (2026-12-31)
+
+
+### Features
+
+* **docs:** unify Markdown into Collaborative Docs behind docs.unify_markdown ([#6162](https://github.com/open-artifacts-ai/open-artifacts/issues/6162)) ([#6191](https://github.com/open-artifacts-ai/open-artifacts/issues/6191)) ([ef34303](https://github.com/open-artifacts-ai/open-artifacts/commit/ef3430372bb94fc57383983c08e3f5c52c224526))
+
 ## [0.707.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.706.0...v0.707.0) (2026-12-31)
 
 
