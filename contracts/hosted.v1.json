@@ -341,7 +341,8 @@
     "0147_chrome_extension_prefs.sql": "additive-reviewed",
     "0148_assistant_thread_pictures.sql": "additive-reviewed",
     "0149_gateway_grants_client_name.sql": "additive-reviewed",
-    "0150_assistant_personalization.sql": "additive-reviewed"
+    "0150_assistant_personalization.sql": "additive-reviewed",
+    "0151_user_onboarding.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -1674,6 +1675,13 @@
       "action": "onboarding.own",
       "auth": "org"
     },
+    "GET /api/v1/onboarding/wizard": {
+      "action": "onboarding.own",
+      "auth": "org",
+      "runtimeFlags": [
+        "onboarding.wizard_v1"
+      ]
+    },
     "GET /api/v1/passkeys": {
       "auth": "user",
       "interactive": true
@@ -2005,6 +2013,13 @@
     },
     "PATCH /api/v1/oauth-clients/:grantId": {
       "auth": "user"
+    },
+    "PATCH /api/v1/onboarding": {
+      "action": "onboarding.own",
+      "auth": "org",
+      "runtimeFlags": [
+        "onboarding.wizard_v1"
+      ]
     },
     "PATCH /api/v1/passkeys/settings": {
       "auth": "user",
@@ -2751,6 +2766,13 @@
       "action": "onboarding.own",
       "auth": "org"
     },
+    "POST /api/v1/onboarding/starter": {
+      "action": "onboarding.own",
+      "auth": "org",
+      "runtimeFlags": [
+        "onboarding.wizard_v1"
+      ]
+    },
     "POST /api/v1/passkeys/:id/cancel-removal": {
       "auth": "user",
       "interactive": true
@@ -3380,6 +3402,10 @@
       "tier": "internal"
     },
     "onboarding.inspiration_v1": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "onboarding.wizard_v1": {
       "defaultEnabled": false,
       "tier": "internal"
     },

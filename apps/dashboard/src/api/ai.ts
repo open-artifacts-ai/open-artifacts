@@ -27,6 +27,7 @@ import {
   R,
 } from "@oa/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 import { isEmbed } from "../embed";
 import { ApiClientError, api } from "./client";
 import { commentsKey } from "./comments";
@@ -389,54 +390,116 @@ export function useAssistantDefaultModel(active = true) {
 /**
  * Optimistically persists the member's default hosted Assistant model in
  * `assistant_prefs.model`, reconciles from the server response, and rolls back
- * cleanly on error (#6142).
+ * cleanly on error (#6142). Uses a monotonic request sequence so stale
+ * responses or late failures from superseded clicks never overwrite newer
+ * selections or clobber unrelated Library availability fields.
  */
-export function useUpdateAssistantDefaultModel(userId?: string) {
+export function useUpdateAssistantDefaultModel(
+  userId?: string,
+  opts?: { onRollbackError?: (err: unknown) => void },
+) {
   const qc = useQueryClient();
+  const lastUserIdRef = useRef(userId);
+  const seqRef = useRef(0);
+  const highestResolvedSeqRef = useRef(0);
+  const inFlightRef = useRef(0);
+  const confirmedRef = useRef<AssistantModelPref | null>(null);
+  const onRollbackErrorRef = useRef(opts?.onRollbackError);
+  onRollbackErrorRef.current = opts?.onRollbackError;
+
+  if (lastUserIdRef.current !== userId) {
+    lastUserIdRef.current = userId;
+    seqRef.current = 0;
+    highestResolvedSeqRef.current = 0;
+    inFlightRef.current = 0;
+    confirmedRef.current = null;
+  }
+
   return useMutation({
     mutationFn: (model: HostedAiModel) =>
       api.send("PATCH", R.assistantModel, { model }, AssistantModelPrefSchema),
     onMutate: async (model) => {
-      await qc.cancelQueries({ queryKey: aiQk.assistantModel(userId) });
-      const prev = qc.getQueryData<AssistantModelPref>(
-        aiQk.assistantModel(userId),
-      );
-      const prevLib = qc.getQueryData<LibraryAvailability>([
+      const targetUserId = userId;
+      const seq = ++seqRef.current;
+      const modelKey = aiQk.assistantModel(targetUserId);
+      const libKey = [
         ...libraryAssistantQk,
         "availability",
-        userId,
-      ]);
-      qc.setQueryData<AssistantModelPref>(aiQk.assistantModel(userId), {
-        model,
-        updatedAt: prev?.updatedAt ?? null,
-      });
-      qc.setQueryData<LibraryAvailability | undefined>(
-        [...libraryAssistantQk, "availability", userId],
-        (cur) => (cur ? { ...cur, defaultModel: model } : cur),
-      );
-      return { prev, prevLib };
-    },
-    onError: (_err, _model, ctx) => {
-      if (ctx?.prev !== undefined) {
-        qc.setQueryData(aiQk.assistantModel(userId), ctx.prev);
-      } else {
-        qc.removeQueries({
-          queryKey: aiQk.assistantModel(userId),
-          exact: true,
-        });
+        targetUserId,
+      ] as const;
+      if (inFlightRef.current === 0) {
+        const currentPref = qc.getQueryData<AssistantModelPref>(modelKey);
+        const currentLib = qc.getQueryData<LibraryAvailability>(libKey);
+        confirmedRef.current =
+          currentPref ??
+          (currentLib?.defaultModel
+            ? { model: currentLib.defaultModel, updatedAt: null }
+            : { model: HOSTED_AI_DEFAULT_MODEL, updatedAt: null });
       }
-      if (ctx?.prevLib !== undefined) {
-        qc.setQueryData(
-          [...libraryAssistantQk, "availability", userId],
-          ctx.prevLib,
+      inFlightRef.current += 1;
+      await qc.cancelQueries({ queryKey: modelKey });
+      // Only apply optimistic update if this is still the latest selection for the active user.
+      if (lastUserIdRef.current === targetUserId && seq === seqRef.current) {
+        const prev = qc.getQueryData<AssistantModelPref>(modelKey);
+        qc.setQueryData<AssistantModelPref>(modelKey, {
+          model,
+          updatedAt: prev?.updatedAt ?? null,
+        });
+        qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
+          cur ? { ...cur, defaultModel: model } : cur,
         );
       }
+      return { seq, targetUserId };
     },
-    onSuccess: (next) => {
-      qc.setQueryData<AssistantModelPref>(aiQk.assistantModel(userId), next);
-      qc.setQueryData<LibraryAvailability | undefined>(
-        [...libraryAssistantQk, "availability", userId],
-        (cur) => (cur ? { ...cur, defaultModel: next.model } : cur),
+    onError: (err, _model, ctx) => {
+      if (!ctx || ctx.targetUserId !== lastUserIdRef.current) return;
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (ctx.seq !== seqRef.current) {
+        // Stale failure from a superseded click: never overwrite newer state.
+        return;
+      }
+      const modelKey = aiQk.assistantModel(ctx.targetUserId);
+      const libKey = [
+        ...libraryAssistantQk,
+        "availability",
+        ctx.targetUserId,
+      ] as const;
+      const rollback = confirmedRef.current;
+      if (rollback) {
+        qc.setQueryData<AssistantModelPref>(modelKey, rollback);
+        qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
+          cur ? { ...cur, defaultModel: rollback.model } : cur,
+        );
+      } else {
+        qc.removeQueries({ queryKey: modelKey, exact: true });
+      }
+      void qc.invalidateQueries({ queryKey: modelKey });
+      onRollbackErrorRef.current?.(err);
+    },
+    onSuccess: (next, _model, ctx) => {
+      if (!ctx || ctx.targetUserId !== lastUserIdRef.current) return;
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (ctx.seq > highestResolvedSeqRef.current) {
+        highestResolvedSeqRef.current = ctx.seq;
+        confirmedRef.current = next;
+      }
+      const modelKey = aiQk.assistantModel(ctx.targetUserId);
+      if (ctx.seq !== seqRef.current) {
+        // Stale confirmation from a superseded click: never overwrite newer selection,
+        // but once all overlapping writes settle, reconcile against true server state.
+        if (inFlightRef.current === 0) {
+          void qc.invalidateQueries({ queryKey: modelKey });
+        }
+        return;
+      }
+      const libKey = [
+        ...libraryAssistantQk,
+        "availability",
+        ctx.targetUserId,
+      ] as const;
+      qc.setQueryData<AssistantModelPref>(modelKey, next);
+      qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
+        cur ? { ...cur, defaultModel: next.model } : cur,
       );
       void qc.invalidateQueries({ queryKey: ["comment-agents"] });
     },

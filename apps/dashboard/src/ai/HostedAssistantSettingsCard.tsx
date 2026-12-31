@@ -128,7 +128,19 @@ export function HostedAssistantSettingsCard() {
   const defaultModelQ = useAssistantDefaultModel(
     hosted && routing === "oa" && frontierOn,
   );
-  const updateDefaultModel = useUpdateAssistantDefaultModel(me?.user.id);
+  const updateDefaultModel = useUpdateAssistantDefaultModel(me?.user.id, {
+    onRollbackError: (err) => {
+      const msg =
+        err instanceof ApiClientError &&
+        err.message &&
+        (err.code === "plan_required" ||
+          err.code === "forbidden" ||
+          err.code === "bad_request")
+          ? err.message
+          : errorCopy(err, "Couldn't save your default model. Try again.");
+      setModelSaveError(msg);
+    },
+  });
 
   // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
   if (meState.status === "loading" || (meState.status === "authed" && !me)) {
@@ -161,19 +173,7 @@ export function HostedAssistantSettingsCard() {
     if (!isPaidPlan && opt.paidOnly) return;
     if (nextKey === activeModelFamily) return;
     setModelSaveError(null);
-    updateDefaultModel.mutate(hostedAiModelIdOf(nextKey), {
-      onError: (err) => {
-        const msg =
-          err instanceof ApiClientError &&
-          err.message &&
-          (err.code === "plan_required" ||
-            err.code === "forbidden" ||
-            err.code === "bad_request")
-            ? err.message
-            : errorCopy(err, "Couldn't save your default model. Try again.");
-        setModelSaveError(msg);
-      },
-    });
+    updateDefaultModel.mutate(hostedAiModelIdOf(nextKey));
   };
   const previewModelLabel = !hosted
     ? "Self-hosted AI"

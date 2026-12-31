@@ -294,9 +294,13 @@ export function LibraryAssistant({
       ? "deepseek"
       : candidateModel;
   const sendModel =
-    frontierOn && hosted && !byok
+    overrideModel !== null && frontierOn && hosted && !byok
       ? hostedAiModelIdOf(selectedModelFamily)
       : undefined;
+  const submitTurn = async (text: string, format?: LibraryDraftFormat) => {
+    const ok = await chat.send(text, format, sendModel);
+    if (ok) setOverrideModel(null);
+  };
   const fallbackUsed = hosted && lastTurnPayer?.payer === "oa_fallback";
   const refused = useTurnRefusal(
     credits,
@@ -751,7 +755,7 @@ export function LibraryAssistant({
                   onClick={() => {
                     redrafting.current = true;
                     setPicked(null);
-                    void chat.send(preview.request, redraftTo, sendModel);
+                    void submitTurn(preview.request, redraftTo);
                   }}
                 >
                   Redraft as {FORMAT_LABEL[redraftTo]}
@@ -839,7 +843,7 @@ export function LibraryAssistant({
                   e.preventDefault();
                   if (byok || !credits.blocked) {
                     starterDraftRef.current = null;
-                    void chat.send(q, undefined, sendModel);
+                    void submitTurn(q);
                   }
                 }}
               >

@@ -36,6 +36,7 @@ import { HostedAiModelPicker } from "../src/ai/HostedAiBits";
 import { BlankDocAssistantPrompt } from "../src/ai/HostedAiOnboarding";
 import { HostedAssistantSettingsCard } from "../src/ai/HostedAssistantSettingsCard";
 import { aiQk } from "../src/api/ai";
+import { libraryAssistantQk } from "../src/api/libraryAssistant";
 import { qk } from "../src/api/queries";
 import { LibraryAssistant } from "../src/library/assistant/LibraryAssistant";
 import { LibraryThreadAssistant } from "../src/library/assistant/LibraryThreadAssistant";
@@ -335,6 +336,164 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       assertCleanCopy(container);
     });
 
+    it("ignores stale out-of-order failures and preserves unrelated LibraryAvailability fields on overlapping saves", async () => {
+      const me = mockMe({ hosted: true, tier: "team", frontierFlag: true });
+      const libKey = [...libraryAssistantQk, "availability", me.user.id];
+      lastClient.setQueryData(libKey, {
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: HOSTED_AI_DEFAULT_MODEL,
+      });
+
+      const resolvers: Array<() => void> = [];
+      let callCount = 0;
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({
+            model: HOSTED_AI_DEFAULT_MODEL,
+            updatedAt: null,
+          }),
+        ),
+        http.patch(`*${R.assistantModel}`, async ({ request }) => {
+          const idx = ++callCount;
+          const body = (await request.json()) as { model: string };
+          await new Promise<void>((resolve) => {
+            resolvers[idx - 1] = resolve;
+          });
+          if (idx === 1) {
+            return HttpResponse.json(
+              {
+                error: {
+                  code: "bad_request",
+                  message: "Stale request failed",
+                },
+              },
+              { status: 500 },
+            );
+          }
+          return HttpResponse.json({
+            model: body.model,
+            updatedAt: "2026-12-31T00:00:00.000Z",
+          });
+        }),
+      );
+
+      await renderWithApp(<HostedAssistantSettingsCard />, me);
+      const grid = await screen.findByRole("radiogroup", {
+        name: "Assistant model",
+      });
+      const terraRadio = within(grid).getByRole("radio", {
+        name: /GPT Terra/i,
+      }) as HTMLInputElement;
+      const sonnetRadio = within(grid).getByRole("radio", {
+        name: /Sonnet 5\.5/i,
+      }) as HTMLInputElement;
+
+      // Overlapping clicks: req #1 (Terra), then req #2 (Sonnet).
+      fireEvent.click(terraRadio);
+      await waitFor(() => expect(resolvers[0]).toBeTypeOf("function"));
+      fireEvent.click(sonnetRadio);
+      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
+
+      // Resolve #2 (Sonnet) FIRST, then fail #1 (Terra) late.
+      resolvers[1]();
+      await waitFor(() => expect(sonnetRadio.checked).toBe(true));
+      resolvers[0]();
+
+      // Sonnet stays selected, no stale error alert appears, and unrelated LibraryAvailability fields stay intact.
+      await waitFor(() =>
+        expect(lastClient.getQueryData(libKey)).toEqual({
+          available: true,
+          docs: true,
+          slides: true,
+          defaultModel: "claude-sonnet-5-5",
+        }),
+      );
+      expect(sonnetRadio.checked).toBe(true);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("rolls back to the last confirmed model when two overlapping saves both fail", async () => {
+      const me = mockMe({ hosted: true, tier: "team", frontierFlag: true });
+      const libKey = [...libraryAssistantQk, "availability", me.user.id];
+      lastClient.setQueryData(libKey, {
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: HOSTED_AI_DEFAULT_MODEL,
+      });
+
+      const resolvers: Array<() => void> = [];
+      let callCount = 0;
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({
+            model: HOSTED_AI_DEFAULT_MODEL,
+            updatedAt: null,
+          }),
+        ),
+        http.patch(`*${R.assistantModel}`, async () => {
+          const idx = ++callCount;
+          await new Promise<void>((resolve) => {
+            resolvers[idx - 1] = resolve;
+          });
+          return HttpResponse.json(
+            {
+              error: {
+                code: "plan_required",
+                message: "Upgrade required for frontier models.",
+              },
+            },
+            { status: 403 },
+          );
+        }),
+      );
+
+      await renderWithApp(<HostedAssistantSettingsCard />, me);
+      const grid = await screen.findByRole("radiogroup", {
+        name: "Assistant model",
+      });
+      const deepseekRadio = within(grid).getByRole("radio", {
+        name: /DeepSeek v4\.1 Flash/i,
+      }) as HTMLInputElement;
+      const terraRadio = within(grid).getByRole("radio", {
+        name: /GPT Terra/i,
+      }) as HTMLInputElement;
+      const sonnetRadio = within(grid).getByRole("radio", {
+        name: /Sonnet 5\.5/i,
+      }) as HTMLInputElement;
+
+      fireEvent.click(terraRadio);
+      await waitFor(() => expect(resolvers[0]).toBeTypeOf("function"));
+      fireEvent.click(sonnetRadio);
+      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
+
+      // Reject #1 (Terra), then reject #2 (Sonnet) -> must roll back to DeepSeek (NOT Terra!).
+      resolvers[0]();
+      resolvers[1]();
+
+      await waitFor(() => expect(deepseekRadio.checked).toBe(true));
+      expect(terraRadio.checked).toBe(false);
+      expect(sonnetRadio.checked).toBe(false);
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Upgrade required");
+      expect(lastClient.getQueryData(libKey)).toEqual({
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: HOSTED_AI_DEFAULT_MODEL,
+      });
+    });
+
     it("keeps self-hosted info card unchanged and makes zero /assistant/model calls when hosted=false", async () => {
       const modelFetch = vi.fn();
       server.use(
@@ -466,6 +625,23 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         model: "claude-sonnet-5-5",
       });
       await screen.findByText("Hosted · Sonnet 5.5");
+
+      // Per-turn override resets back to saved default (GPT Terra) after send, and next turn omits `model`.
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /choose model/i }).textContent,
+        ).toContain("GPT Terra"),
+      );
+      fireEvent.change(screen.getByLabelText("Prompt"), {
+        target: { value: "Follow up on action items" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+
+      await waitFor(() => expect(sentBodies).toHaveLength(2));
+      expect(sentBodies[1]).toMatchObject({
+        prompt: "Follow up on action items",
+      });
+      expect(sentBodies[1]).not.toHaveProperty("model");
     });
 
     it("wires per-turn model picker and reply attribution badge in LibraryThreadAssistant", async () => {
@@ -564,6 +740,17 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         prompt: "Plan next sprint",
         model: "gpt-6.1-terra",
       });
+
+      // Override resets back to saved default (Luna) after send, and next send omits `model`.
+      await waitFor(() => expect(pickerBtn.textContent).toContain("Luna"));
+      fireEvent.change(screen.getByLabelText("Message @Assistant"), {
+        target: { value: "Check open blockers" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+
+      await waitFor(() => expect(sentBodies).toHaveLength(2));
+      expect(sentBodies[1]).toMatchObject({ prompt: "Check open blockers" });
+      expect(sentBodies[1]).not.toHaveProperty("model");
     });
 
     it("wires per-turn model picker in DocBottomBar AskAgentComposer and BlankDocAssistantPrompt", async () => {
@@ -649,7 +836,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         expect(pickers[0].textContent).toContain("GPT Terra"),
       );
 
-      // Select Sonnet 5.5 in DocBottomBar and submit.
+      // Select Sonnet 5.5 in DocBottomBar and submit -> sends explicit override, then resets back to GPT Terra.
       fireEvent.click(pickers[0]);
       fireEvent.click(
         screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
@@ -663,18 +850,114 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         prompt: "Tighten intro",
         model: "claude-sonnet-5-5",
       });
+      await waitFor(() =>
+        expect(pickers[0].textContent).toContain("GPT Terra"),
+      );
 
-      // Submit BlankDocAssistantPrompt using saved default (GPT Terra).
+      // Second send in DocBottomBar without re-selecting omits `model` so the server uses saved default.
+      fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
+        target: { value: "Check conclusion" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(askBodies).toHaveLength(2));
+      expect(askBodies[1]).toMatchObject({ prompt: "Check conclusion" });
+      expect(askBodies[1]).not.toHaveProperty("model");
+
+      // Submit BlankDocAssistantPrompt without picking -> omits `model` so the server uses saved default.
       fireEvent.change(
         screen.getByLabelText("Ask assistant to draft this page"),
         { target: { value: "Outline architecture" } },
       );
       fireEvent.click(screen.getByRole("button", { name: "Draft" }));
-      await waitFor(() => expect(askBodies).toHaveLength(2));
-      expect(askBodies[1]).toMatchObject({
+      await waitFor(() => expect(askBodies).toHaveLength(3));
+      expect(askBodies[2]).toMatchObject({
         prompt: "Outline architecture",
-        model: "gpt-6.1-terra",
       });
+      expect(askBodies[2]).not.toHaveProperty("model");
+
+      // Override BlankDocAssistantPrompt to Sonnet 5.5 -> sends explicit model and resets back to GPT Terra.
+      fireEvent.click(pickers[1]);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(
+        screen.getByLabelText("Ask assistant to draft this page"),
+        { target: { value: "Write detailed spec" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Draft" }));
+      await waitFor(() => expect(askBodies).toHaveLength(4));
+      expect(askBodies[3]).toMatchObject({
+        prompt: "Write detailed spec",
+        model: "claude-sonnet-5-5",
+      });
+      await waitFor(() =>
+        expect(pickers[1].textContent).toContain("GPT Terra"),
+      );
+    });
+
+    it("hides HostedAiModelPicker, renders BYOK cue, and omits model in BlankDocAssistantPrompt when BYOK is active", async () => {
+      const askBodies: unknown[] = [];
+      server.use(
+        http.get(`*${R.aiLibrary}`, () =>
+          HttpResponse.json({
+            available: true,
+            docs: true,
+            slides: true,
+            byok: {
+              provider: "anthropic",
+              model: "claude-sonnet-5-6",
+            },
+          }),
+        ),
+        http.post("*/api/v1/artifacts/art_byok/ai/ask", async ({ request }) => {
+          askBodies.push(await request.json());
+          return HttpResponse.json({
+            threadId: "th_byok",
+            commentId: "c_byok",
+            reply: "Drafted with BYOK.",
+            model: "claude-sonnet-5-6",
+            attribution: "BYOK · Anthropic",
+            payer: "byok",
+            steps: 1,
+            stoppedReason: "completed",
+            toolCalls: [],
+            usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 5 },
+          });
+        }),
+      );
+
+      const me = mockMe({
+        hosted: true,
+        tier: "team",
+        frontierFlag: true,
+        byokFlag: true,
+      });
+      const { container } = await renderWithApp(
+        <BlankDocAssistantPrompt artifactId="art_byok" visible />,
+        me,
+      );
+
+      const cue = await waitFor(() => {
+        const el = container.querySelector("[data-byok-composer-cue]");
+        expect(el).toBeTruthy();
+        return el as HTMLElement;
+      });
+      expect(cue.textContent).toContain("Anthropic");
+      expect(
+        screen.queryByRole("button", { name: /choose model/i }),
+      ).toBeNull();
+
+      fireEvent.change(
+        screen.getByLabelText("Ask assistant to draft this page"),
+        { target: { value: "Draft with workspace key" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Draft" }));
+
+      await waitFor(() => expect(askBodies).toHaveLength(1));
+      expect(askBodies[0]).toMatchObject({
+        prompt: "Draft with workspace key",
+      });
+      expect(askBodies[0]).not.toHaveProperty("model");
     });
 
     it("reflects active default model name and credit weight in Comments MentionMenu", async () => {

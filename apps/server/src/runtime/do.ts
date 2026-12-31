@@ -3468,23 +3468,48 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   // Persist only the IDs, model and remaining limits. The row lives with its
   // Ask so a late answer can get an expiry notice without keeping an alarm.
-  async pauseHostedAi(task: AnswerTask, prompt: string): Promise<void> {
+  // Returns true only when the exact Ask (commentId, threadId, userId) is
+  // confirmed registered in assistant_asks.
+  async pauseHostedAi(task: AnswerTask, prompt: string): Promise<boolean> {
     this.ensureSchema();
     const context = answerContext(this.sql, task);
     if (!context || task.requestId || context.prompt.trim() !== prompt.trim())
-      return;
-    const queued = this.ctx.storage.transactionSync(() => {
+      return false;
+    const result = this.ctx.storage.transactionSync(() => {
       this.sql.exec(
         "insert or ignore into assistant_asks(comment_id,task) values (?,?)",
         task.commentId,
         JSON.stringify({ ...task, requestId: context.requestId }),
       );
+      const row = this.sql
+        .exec<{ task: string; consumed: number }>(
+          "select task, consumed from assistant_asks where comment_id = ?",
+          task.commentId,
+        )
+        .toArray()[0];
+      if (!row) return { registered: false, queued: false };
+      let stored: Partial<AnswerTask> | null = null;
+      try {
+        stored = JSON.parse(row.task) as Partial<AnswerTask>;
+      } catch {
+        stored = null;
+      }
+      if (
+        stored?.threadId !== task.threadId ||
+        stored?.commentId !== task.commentId ||
+        stored?.userId !== task.userId
+      ) {
+        return { registered: false, queued: false };
+      }
       // An answer can arrive before the first turn finishes settling.
-      return (
-        !!context.answer && this.queueAnswer(task.commentId, context.answer.at)
-      );
+      const queued =
+        row.consumed === 0 &&
+        !!context.answer &&
+        this.queueAnswer(task.commentId, context.answer.at);
+      return { registered: true, queued };
     });
-    if (queued) await this.armAnswer();
+    if (result.queued) await this.armAnswer();
+    return result.registered;
   }
 
   private armAnswer() {

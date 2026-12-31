@@ -258,6 +258,10 @@ const WIDENS: Readonly<Record<string, string>> = {
   // revoked machine's pending ones expire (it holds no socket, as above).
   "bus/reach-proposals.ts:expireReachProposals":
     "a reach proposal's status, not access",
+  // #6109: writes user_onboarding.role (self-reported onboarding job role profile),
+  // never users.role or access permissions.
+  "services/onboarding-wizard.ts:patchOnboardingWizard":
+    "writes user_onboarding.role (onboarding profile role), never users.role or access",
   "bus/reach-proposals.ts:decideReachProposal":
     "a reach proposal's status, not access",
   "bus/reach-proposals.ts:expireReachProposalsOfMachine":

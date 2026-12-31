@@ -991,7 +991,10 @@ function LibraryThreadAssistantInner({
         frontierOn &&
         hosted &&
         !byok
-          ? (extra?.model ?? hostedAiModelIdOf(selectedModelFamily))
+          ? (extra?.model ??
+            (overrideModel !== null
+              ? hostedAiModelIdOf(selectedModelFamily)
+              : undefined))
           : extra?.model;
       const sent = await sendThreadMessage(
         {
@@ -1008,6 +1011,7 @@ function LibraryThreadAssistantInner({
       );
       clearSendTracking(key);
       if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
+      if (fromComposer) setOverrideModel(null);
       if (sent?.id) {
         sentContext.current.set(sent.id, context);
         if (sent.sentTo?.length) {

@@ -825,6 +825,10 @@ export const R = {
    * was done. Idempotent; neither can be undone through the API.
    */
   onboarding: "/api/v1/onboarding",
+  /** GET -> OnboardingWizardState (#6109). Gated behind onboarding.wizard_v1 (404 when off). */
+  onboardingWizard: "/api/v1/onboarding/wizard",
+  /** POST OnboardingStarterCreate -> OnboardingStarterResponse (#6109). Gated behind onboarding.wizard_v1 (404 when off). */
+  onboardingStarter: "/api/v1/onboarding/starter",
   /** POST OnboardingEvent -> 204. Hosted member setup telemetry (#5032). */
   onboardingEvents: "/api/v1/onboarding/events",
   /**

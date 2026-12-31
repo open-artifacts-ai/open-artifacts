@@ -749,7 +749,7 @@ export function AskAgentComposer({
         const result = await hostedAsk.mutateAsync({
           prompt: trimmedPrompt,
           anchor,
-          ...(frontierOn && isHostedInstance && !byok
+          ...(overrideModel !== null && frontierOn && isHostedInstance && !byok
             ? { model: hostedAiModelIdOf(effectiveModel) }
             : {}),
           signal: ctrl.signal,
@@ -757,6 +757,7 @@ export function AskAgentComposer({
         if (ctrl.signal.aborted || askAbortRef.current !== ctrl) return;
         askAbortRef.current = null;
         setPrompt("");
+        setOverrideModel(null);
         if (result.payer === "oa_fallback" && isHostedInstance) {
           setByokFallbackNotice({ reason: result.fallbackReason });
         } else {

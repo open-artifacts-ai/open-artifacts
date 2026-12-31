@@ -4298,6 +4298,19 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  // #6109: 404 here, as onboarding.wizard_v1 is off (ONBOARDING_WIZARD_OFF_ROUTES).
+  "PATCH /api/v1/onboarding": {
+    real: {
+      req: () => ({ path: "", body: { currentStep: 2 } }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/onboarding/starter": {
+    real: {
+      req: () => ({ path: "", body: { templateId: "adr" } }),
+      allow: ok(201),
+    },
+  },
   "PUT /api/v1/assistant/identity/avatar": {
     real: {
       req: () => ({ path: "", body: new Uint8Array(0) }),
@@ -4715,6 +4728,10 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // #6142: per-member default hosted Assistant model preference; flag-gated, browser session only.
   ["GET /api/v1/assistant/model", org("mcp.connect"), [200]],
   ["PATCH /api/v1/assistant/model", org("mcp.connect")],
+  // #6109: 5-screen onboarding wizard; flag-gated (404 when onboarding.wizard_v1 is off).
+  ["GET /api/v1/onboarding/wizard", org("onboarding.own"), [200]],
+  ["PATCH /api/v1/onboarding", org("onboarding.own")],
+  ["POST /api/v1/onboarding/starter", org("onboarding.own")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

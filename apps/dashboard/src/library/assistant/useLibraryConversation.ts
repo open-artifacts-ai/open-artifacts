@@ -104,9 +104,9 @@ export function useLibraryConversation({
     text: string,
     format?: LibraryDraftFormat,
     model?: HostedAiModel,
-  ) => {
+  ): Promise<boolean> => {
     const prompt = text.trim();
-    if (!prompt || running.current) return;
+    if (!prompt || running.current) return false;
     const ctl = new AbortController();
     running.current = ctl;
     replaced.current = preview;
@@ -126,7 +126,7 @@ export function useLibraryConversation({
         },
         ctl.signal,
       );
-      if (running.current !== ctl) return;
+      if (running.current !== ctl) return false;
       if (result.payer) {
         setLastTurnPayer({
           payer: result.payer,
@@ -149,9 +149,13 @@ export function useLibraryConversation({
             ...(result.model ? { model: result.model } : {}),
           },
         ]);
+      return true;
     } catch (err) {
-      if (running.current !== ctl) return;
-      if (accessGone(err)) return onAccessGone();
+      if (running.current !== ctl) return false;
+      if (accessGone(err)) {
+        onAccessGone();
+        return false;
+      }
       if (replaced.current) setPreview(replaced.current);
       else setQ(prompt);
       const exhausted =
@@ -184,6 +188,7 @@ export function useLibraryConversation({
             : {}),
         });
       }
+      return false;
     } finally {
       if (running.current === ctl) {
         running.current = null;
