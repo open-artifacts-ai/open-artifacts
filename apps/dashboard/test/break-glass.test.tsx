@@ -122,9 +122,10 @@ describe("GET /me 401", () => {
     expect(screen.queryByRole("banner")).toBeNull();
   });
 
-  // Everything but /me answers the locked-out owner a plain 401, and the
-  // shell's first render asks for the library before /me answers.
-  // /me waits on a gate the test opens once the library's 401 has landed (not
+  // Everything but /me answers the locked-out owner a plain 401; a non-wizard
+  // shell route (/shared) asks for artifacts before /me answers (#6165 holds
+  // `/` on the session loading gate until /me settles).
+  // /me waits on a gate the test opens once the artifacts 401 has landed (not
   // a clock advance inside the handler: that act() overlaps findBy's own and
   // stalls once the default-on folders nav renders a query meanwhile).
   it("a plain 401 elsewhere before /me answers doesn't log out", async () => {
@@ -132,7 +133,7 @@ describe("GET /me 401", () => {
     const meGate = new Promise<void>((r) => {
       answerMe = r;
     });
-    mountHosted("/", stale, undefined, [
+    mountHosted("/shared", stale, undefined, [
       http.get("*/api/v1/me", async () => {
         await meGate;
         return HttpResponse.json(
