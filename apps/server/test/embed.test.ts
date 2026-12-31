@@ -203,7 +203,7 @@ describe("EMBED_ORIGINS headers", () => {
         };
         const frame = separate ? " http://content.localhost" : "";
         const widget = enabled ? " https://challenges.cloudflare.com" : "";
-        const policy = `default-src 'self'; script-src 'self' '${THEME_SCRIPT_HASH}'${widget}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws://app.localhost${frame}; frame-src 'self'${frame}${widget}; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com`;
+        const policy = `default-src 'self'; script-src 'self' '${THEME_SCRIPT_HASH}'${widget}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' ws://app.localhost${frame}; frame-src 'self'${frame}${widget}; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com`;
         for (const path of ["/", "/sign-in", viewerPath(id)]) {
           const res = await app(path, extra);
           expect(res.status, path).toBe(200);

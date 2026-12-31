@@ -91,7 +91,8 @@ describe("quotes over hidden nodes", () => {
     const md = "A\n\n---\n\nB\n";
     const e = refused(md, { op: "delete", quote: "A\nB" });
     expect(e?.message).toMatch(/rule or empty block/);
-    expect(applied(md, { op: "delete", quote: "A" })).toContain("---");
+    // Deleting A makes the rule the first block; leading rules serialize as *** (#6161).
+    expect(applied(md, { op: "delete", quote: "A" })).toContain("***");
   });
   it("a quote across two plain blocks still works", () => {
     expect(applied("A\n\nB\n", { op: "delete", quote: "A\nB" })).toBe("");

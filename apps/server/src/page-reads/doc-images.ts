@@ -3,7 +3,8 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 
-const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+export const DOC_IMAGE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_BYTES = DOC_IMAGE_MAX_BYTES;
 
 const MAGIC: ReadonlyArray<{ mime: string; bytes: readonly number[] }> = [
   { mime: "image/png", bytes: [0x89, 0x50, 0x4e, 0x47] },
@@ -46,34 +47,15 @@ function r2Key(artifactId: string, imageId: string): string {
   return `doc-images/${artifactId}/${imageId}`;
 }
 
-export async function uploadDocImage(
+/**
+ * Validate raw image bytes (non-empty, <= 10 MB, SVG blocked, PNG/JPEG/GIF/WebP
+ * magic bytes verified) and store them in R2 under `doc-images/<artifactId>/<imageId>`.
+ */
+export async function storeDocImageBytes(
   env: Env,
   artifactId: string,
-  req: Request,
-): Promise<{ imageId: string; mime: string; size: number }> {
-  if (!req.body) throw new ApiError("bad_request", "No body");
-
-  let bytes: Uint8Array;
-  const ct = req.headers.get("content-type") ?? "";
-  if (ct.includes("multipart/form-data")) {
-    const form = await req.formData();
-    const file = form.get("file");
-    if (!(file instanceof File))
-      throw new ApiError("bad_request", "Missing file field");
-    if (file.size > MAX_BYTES)
-      throw new ApiError("too_large", "Image must be under 10 MB", {
-        reason: "too_large",
-      });
-    bytes = new Uint8Array(await file.arrayBuffer());
-  } else {
-    const len = req.headers.get("content-length");
-    if (len !== null && Number(len) > MAX_BYTES)
-      throw new ApiError("too_large", "Image must be under 10 MB", {
-        reason: "too_large",
-      });
-    bytes = new Uint8Array(await req.arrayBuffer());
-  }
-
+  bytes: Uint8Array,
+): Promise<{ imageId: string; key: string; mime: string; size: number }> {
   if (bytes.length === 0) throw new ApiError("bad_request", "Empty body");
   if (bytes.length > MAX_BYTES)
     throw new ApiError("too_large", "Image must be under 10 MB", {
@@ -102,7 +84,43 @@ export async function uploadDocImage(
     customMetadata: { artifactId },
   });
 
-  return { imageId, mime, size: bytes.length };
+  return { imageId, key, mime, size: bytes.length };
+}
+
+export async function uploadDocImage(
+  env: Env,
+  artifactId: string,
+  req: Request,
+): Promise<{ imageId: string; mime: string; size: number }> {
+  if (!req.body) throw new ApiError("bad_request", "No body");
+
+  let bytes: Uint8Array;
+  const ct = req.headers.get("content-type") ?? "";
+  if (ct.includes("multipart/form-data")) {
+    const form = await req.formData();
+    const file = form.get("file");
+    if (!(file instanceof File))
+      throw new ApiError("bad_request", "Missing file field");
+    if (file.size > MAX_BYTES)
+      throw new ApiError("too_large", "Image must be under 10 MB", {
+        reason: "too_large",
+      });
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } else {
+    const len = req.headers.get("content-length");
+    if (len !== null && Number(len) > MAX_BYTES)
+      throw new ApiError("too_large", "Image must be under 10 MB", {
+        reason: "too_large",
+      });
+    bytes = new Uint8Array(await req.arrayBuffer());
+  }
+
+  const { imageId, mime, size } = await storeDocImageBytes(
+    env,
+    artifactId,
+    bytes,
+  );
+  return { imageId, mime, size };
 }
 
 export async function getDocImage(

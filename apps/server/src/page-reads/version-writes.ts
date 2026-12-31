@@ -6,6 +6,7 @@ import {
   DESIGN_SOURCE,
   DesignComponentError,
   DesignHtmlBlobPathSchema,
+  DOC_ENTRY,
   dataWritersWarning,
   designHtmlBlobs,
   designHtmlInlineBytes,
@@ -72,7 +73,6 @@ import { audit, userActor } from "../services/audit.js";
 import { restoreDocVersion } from "../services/doc-edit.js";
 import {
   apiFormat,
-  docPlanInput,
   docsUnavailable,
   notConvertible,
   useEditDoc,
@@ -104,6 +104,11 @@ import {
 import { requireSpaces } from "../services/spaces.js";
 import { MAX_ATTACHMENTS_PER_PAGE } from "./attachments.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
+import {
+  type DocImportPlan,
+  materializeDocImport,
+  planDocImport,
+} from "./doc-import.js";
 import { callerNow, sameUserSql } from "./guard.js";
 import { artifactByImportKey } from "./import-keys.js";
 import { clearMemoryAlwaysOnStmts, versionWrittenGuard } from "./memory.js";
@@ -574,7 +579,7 @@ export async function publishNative(
   const now = opts.now ?? Date.now();
   const uploadCutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
   const asDoc = input.format === "doc";
-  if (!design && input.uploadId !== undefined && !asDoc) {
+  if (!design && input.uploadId !== undefined) {
     if (
       input.content !== undefined ||
       input.files !== undefined ||
@@ -610,17 +615,21 @@ export async function publishNative(
         row.has_artifact === 1
       )
         throw badFile(input.entry ?? "uploadId", "invalid_upload");
-      const path = input.entry ?? row.path;
-      const files = Object.create(null) as Record<string, InlineFile>;
-      files[path] = { uploadId: input.uploadId };
-      input = {
-        ...input,
-        id: row.artifact_id,
-        uploadId: undefined,
-        entry: path,
-        files,
-      };
-    } else if (input.entry !== undefined) {
+      if (asDoc) {
+        input = { ...input, id: row.artifact_id };
+      } else {
+        const path = input.entry ?? row.path;
+        const files = Object.create(null) as Record<string, InlineFile>;
+        files[path] = { uploadId: input.uploadId };
+        input = {
+          ...input,
+          id: row.artifact_id,
+          uploadId: undefined,
+          entry: path,
+          files,
+        };
+      }
+    } else if (!asDoc && input.entry !== undefined) {
       const files = Object.create(null) as Record<string, InlineFile>;
       files[input.entry] = { uploadId: input.uploadId };
       input = { ...input, uploadId: undefined, files };
@@ -989,9 +998,39 @@ export async function publishNative(
   // Gate actual new creation, including owned reserved IDs, before materialization.
   if (create && asDoc && !(await docsCreationEnabled(env, user, ctx)))
     throw docsUnavailable();
-  // A new doc: its Markdown as one file (an existing id never gets here).
-  if (!plan && asDoc)
-    plan = planFiles(docPlanInput({ ...input, format: "doc" }));
+  // A new doc (#6161): extract YAML frontmatter metadata (fallback title and
+  // description when omitted) and plan R2 image ingestion (relative bundle
+  // images + raster data: URIs) before any R2 writes occur.
+  let docImportPlan: DocImportPlan | null = null;
+  if (!plan && asDoc) {
+    docImportPlan = await planDocImport(
+      env,
+      user,
+      id,
+      { ...input, format: "doc" },
+      {
+        now,
+        uploadCutoff,
+        ctx,
+      },
+    );
+    const fallbackTitle = input.title ?? docImportPlan.frontmatterMeta.title;
+    const fallbackDescription =
+      input.description ?? docImportPlan.frontmatterMeta.description;
+    if (fallbackTitle !== undefined && input.title === undefined) {
+      title = fallbackTitle;
+      input = { ...input, title: fallbackTitle };
+    }
+    if (fallbackDescription !== undefined && input.description === undefined) {
+      input = { ...input, description: fallbackDescription };
+    }
+    plan = {
+      files: [],
+      entry: DOC_ENTRY,
+      format: "markdown",
+      language: null,
+    };
+  }
   if (!plan) throw notFound();
   if (sealedPage) {
     refuseMemoryShape({
@@ -1198,11 +1237,16 @@ export async function publishNative(
   mark();
   const { manifest, written, uploadIds } = await (design
     ? materializeNative(env, id, user.id, plan, { digest: true })
-    : materialize(env, id, user.id, plan, {
-        digest: true,
-        presenterNotes: input.presenterNotes,
-        now,
-      }));
+    : docImportPlan
+      ? materializeDocImport(env, id, user.id, docImportPlan, {
+          digest: true,
+          now,
+        })
+      : materialize(env, id, user.id, plan, {
+          digest: true,
+          presenterNotes: input.presenterNotes,
+          now,
+        }));
   mark();
   // #4263: an importKey re-publish of byte-identical content (same entry,
   // format and per-file digests, no title or visibility change) writes no

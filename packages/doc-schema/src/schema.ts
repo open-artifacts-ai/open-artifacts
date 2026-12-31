@@ -1,4 +1,5 @@
 import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
+import { isAllowedFrontmatter } from "./frontmatter.ts";
 
 // The content set for collaborative docs (#1100, #6117). Node and mark names,
 // content expressions and attributes follow Tiptap 3 (StarterKit plus TaskList,
@@ -23,7 +24,14 @@ import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
 // without a DOM.
 
 const nodes: Record<string, NodeSpec> = {
-  doc: { content: "block+" },
+  doc: {
+    content: "block+",
+    attrs: {
+      // Raw leading YAML frontmatter preserved in metadata for lossless .md
+      // export and hidden from the visible Doc body (#6161).
+      frontmatter: { default: null, validate: validateFrontmatter },
+    },
+  },
   paragraph: { content: "inline*", group: "block" },
   heading: {
     attrs: {
@@ -339,6 +347,55 @@ export const MAX_DOC_IMAGE_WIDTH_PX = 2000;
 
 const DOC_IMAGE_WIDTH_PX_RE = /^([1-9]\d{1,3})px$/;
 const DOC_IMAGE_ID_RE = /^[\w-]{1,64}$/;
+const EXTERNAL_IMAGE_URL_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
+  /^https:\/\/[^\s\u0000-\u001f\u007f-\u009f<>"`\\]+$/i;
+const INTERNAL_DOC_IMAGE_ROUTE_RE =
+  /^\/api\/v1\/artifacts\/[\w-]{1,64}\/doc\/images\/[\w-]{1,64}$/;
+
+/**
+ * Strictly validates an external `https://` image URL for `docImage` (#6161).
+ * Rejects `http:`, `javascript:`, `data:`, `blob:`, `file:`, relative paths,
+ * control characters, whitespace, quotes, angle brackets, and backslashes.
+ */
+export function isAllowedExternalImageUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2048) {
+    return false;
+  }
+  if (!EXTERNAL_IMAGE_URL_RE.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Allowed `docImage.attrs.src`: null, a strictly validated external `https://`
+ * URL, or a legacy same-origin internal doc-image route (kept only for backward
+ * compatibility with existing nodes carrying `imageId`; renderers never trust it
+ * over `imageId`).
+ */
+export function isAllowedDocImageSrc(value: unknown): value is string | null {
+  if (value === null) return true;
+  if (typeof value !== "string" || value.length > 2048) return false;
+  return (
+    isAllowedExternalImageUrl(value) || INTERNAL_DOC_IMAGE_ROUTE_RE.test(value)
+  );
+}
+
+/** Sanitize alt/caption text for `docImage` attrs (no control chars, <= 500 chars). */
+export function cleanDocImageText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are replaced with spaces
+    /[\u0000-\u001f\u007f-\u009f]/g,
+    " ",
+  );
+  const sliced = cleaned.slice(0, 500);
+  return sliced.trim() ? sliced : null;
+}
 
 /** Parse a validated custom pixel width like `"240px"` into `240`, else null. */
 export function parseDocImageWidthPx(value: unknown): number | null {
@@ -360,8 +417,13 @@ export function isAllowedDocImageWidth(value: unknown): value is DocImageWidth {
   );
 }
 
+function validateFrontmatter(value: unknown): void {
+  if (!isAllowedFrontmatter(value))
+    throw new RangeError("Invalid doc frontmatter");
+}
+
 function validateDocImageSrc(value: unknown): void {
-  if (value !== null && (typeof value !== "string" || value.length > 2048))
+  if (!isAllowedDocImageSrc(value))
     throw new RangeError("Invalid docImage src");
 }
 

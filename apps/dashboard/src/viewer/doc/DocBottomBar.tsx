@@ -1,3 +1,4 @@
+import { isAllowedExternalImageUrl } from "@oa/doc-schema";
 import {
   AI_BYOK_FLAG,
   AI_FRONTIER_MODELS_FLAG,
@@ -186,10 +187,17 @@ export function extractAskAnchor(
   let { from, to } = state.selection;
   const docSize = state.doc.content.size;
 
-  // A selected image anchors on its doc.md line, like a block of text (#4400).
+  // A selected image anchors on its doc.md line, like a block of text (#4400, #6161).
   const picked = (state.selection as { node?: PMNode }).node;
-  if (picked?.type.name === "docImage" && picked.attrs.imageId) {
-    const exact = docImageSource(picked.attrs.alt, picked.attrs.imageId);
+  if (
+    picked?.type.name === "docImage" &&
+    (picked.attrs.imageId || isAllowedExternalImageUrl(picked.attrs.src))
+  ) {
+    const exact = docImageSource(
+      picked.attrs.alt,
+      picked.attrs.imageId,
+      picked.attrs.src,
+    );
     const before = state.doc.textBetween(
       Math.max(0, from - ANCHOR_LIMITS.context),
       from,

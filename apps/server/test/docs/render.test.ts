@@ -122,6 +122,53 @@ describe("doc render images (#4400)", () => {
       '<figcaption><del class="oa-sug-del">Old</del> <ins class="oa-sug-ins">New &lt;b&gt;</ins></figcaption>',
     );
   });
+
+  it("renders safe external https:// docImage with referrerpolicy=no-referrer and drops unsafe src (#6161)", () => {
+    const ext = docToHtml(
+      doc({
+        imageId: null,
+        src: "https://cdn.example.com/chart.png",
+        alt: "External chart",
+        caption: "Source: CDN",
+        width: "wide",
+      }),
+      "T",
+      "art_1",
+    );
+    expect(ext).toContain(
+      '<figure data-width="wide"><img src="https://cdn.example.com/chart.png" alt="External chart" referrerpolicy="no-referrer"><figcaption>Source: CDN</figcaption></figure>',
+    );
+
+    // imageId always wins over src.
+    const internalWins = docToHtml(
+      doc({
+        imageId: "img_real",
+        src: "https://evil.example/spoof.png",
+        alt: "Real",
+      }),
+      "T",
+      "art_1",
+    );
+    expect(internalWins).toContain(
+      'src="/api/v1/artifacts/art_1/doc/images/img_real"',
+    );
+    expect(internalWins).not.toContain("evil.example");
+
+    // Unsafe schemes and cross-artifact paths without imageId render nothing.
+    for (const bad of [
+      "javascript:alert(1)",
+      "data:image/svg+xml;base64,PHN2Zy8+",
+      "data:text/html,<script>1</script>",
+      "http://insecure.example/a.png",
+      "file:///etc/passwd",
+      "/api/v1/artifacts/art_other/doc/images/img_1",
+    ]) {
+      expect(
+        docToHtml(doc({ imageId: null, src: bad }), "T", "art_1"),
+        bad,
+      ).not.toContain("<figure");
+    }
+  });
 });
 
 describe("doc render full GFM (#6117)", () => {
