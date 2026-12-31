@@ -932,30 +932,30 @@ function Viewer({
 
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;
-    const livePresenters = new Map<string, ReturnType<typeof setTimeout>>();
+    const livePresenters = new Map<
+      string | undefined,
+      ReturnType<typeof setTimeout>
+    >();
     presenterContentRevRef.current = 0;
     lastPresenterBroadcastVerRef.current = presenterChannelVersion;
     lastPresenterBroadcastRevRef.current = 0;
-    const peerKey = (peerId?: string) => peerId ?? "__default__";
     const dropPresenter = (peerId?: string) => {
-      const key = peerKey(peerId);
-      const timer = livePresenters.get(key);
+      const timer = livePresenters.get(peerId);
       if (timer === undefined) return;
       clearTimeout(timer);
-      livePresenters.delete(key);
+      livePresenters.delete(peerId);
       if (livePresenters.size === 0) {
         setPresenterConnected(false);
         setSlideBlank(null);
       }
     };
     const markPresenterAlive = (peerId?: string) => {
-      const key = peerKey(peerId);
-      const existing = livePresenters.get(key);
+      const existing = livePresenters.get(peerId);
       if (existing !== undefined) clearTimeout(existing);
       livePresenters.set(
-        key,
+        peerId,
         setTimeout(() => {
-          livePresenters.delete(key);
+          livePresenters.delete(peerId);
           if (livePresenters.size === 0) {
             setPresenterConnected(false);
             setSlideBlank(null);

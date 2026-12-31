@@ -513,6 +513,58 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
     expect(viewer).not.toHaveAttribute("data-presenter-connected");
     expect(document.querySelector(".oa-slide-blank")).toBeNull();
 
+    // An omitted-peerId legacy presenter and a literal "__default__" peerId
+    // must occupy distinct Map keys and never clear each other's blank state.
+    const legacyPresenter = connectSlidesPresenterChannel(
+      DECK_ID,
+      1,
+      token as string,
+      "presenter",
+      () => {},
+    );
+    const literalDefaultPresenter = connectSlidesPresenterChannel(
+      DECK_ID,
+      1,
+      token as string,
+      "presenter",
+      () => {},
+      "__default__",
+    );
+
+    // Direction 1: legacy (undefined peerId) blanks; "__default__" bye must not clear it.
+    act(() => {
+      legacyPresenter.send({ type: "ready" });
+      legacyPresenter.send({ type: "blank", color: "black" });
+      literalDefaultPresenter.send({ type: "bye" });
+    });
+    expect(viewer).toHaveAttribute("data-presenter-connected");
+    expect(
+      document.querySelector('.oa-slide-blank[data-color="black"]'),
+    ).not.toBeNull();
+    act(() => {
+      legacyPresenter.send({ type: "bye" });
+    });
+    expect(viewer).not.toHaveAttribute("data-presenter-connected");
+    expect(document.querySelector(".oa-slide-blank")).toBeNull();
+
+    // Direction 2: literal "__default__" blanks; omitted-peerId bye must not clear it.
+    act(() => {
+      literalDefaultPresenter.send({ type: "ready" });
+      literalDefaultPresenter.send({ type: "blank", color: "black" });
+      legacyPresenter.send({ type: "bye" });
+    });
+    expect(viewer).toHaveAttribute("data-presenter-connected");
+    expect(
+      document.querySelector('.oa-slide-blank[data-color="black"]'),
+    ).not.toBeNull();
+    act(() => {
+      literalDefaultPresenter.send({ type: "bye" });
+    });
+    expect(viewer).not.toHaveAttribute("data-presenter-connected");
+    expect(document.querySelector(".oa-slide-blank")).toBeNull();
+
+    legacyPresenter.close();
+    literalDefaultPresenter.close();
     presenterA.close();
     presenterB.close();
     presenterC.close();
