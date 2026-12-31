@@ -49,6 +49,7 @@ import {
   DOCS_IMAGES_FLAG,
   type DocFrameActor,
   type DocRoomTextFrame,
+  HOSTED_AI_AGENT_NAME,
   LIMITS,
   newId,
   planOf,
@@ -626,6 +627,15 @@ function parseContributor(x: unknown): Contributor {
   const key = str(o.key, 250);
   if ((o.kind !== "person" && o.kind !== "agent") || key === null)
     throw new Error("bad_contributor");
+  // Only trusted RPCs carry the marker. Ordinary client versions retain
+  // their 40-character bound. Workspace model IDs can be up to 200.
+  const hosted =
+    o.agentHosted === true &&
+    o.agentVia == null &&
+    o.agentName === HOSTED_AI_AGENT_NAME &&
+    typeof o.agentVersion === "string" &&
+    o.agentVersion.length > 0 &&
+    o.agentVersion.length <= 200;
   return {
     kind: o.kind,
     key,
@@ -634,7 +644,8 @@ function parseContributor(x: unknown): Contributor {
       ? {
           agentName: str(o.agentName, 80),
           agentPublicName: str(o.agentPublicName, 80),
-          agentVersion: str(o.agentVersion, 40),
+          agentVersion: str(o.agentVersion, hosted ? 200 : 40),
+          ...(hosted ? { agentHosted: true as const } : {}),
           agentVia: str(o.agentVia, 80),
         }
       : {}),

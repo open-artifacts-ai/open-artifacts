@@ -14,6 +14,7 @@ import {
 } from "@oa/doc-schema";
 import { DOC_ENTRY, newId } from "@oa/shared";
 import * as Y from "yjs";
+import { hostedAiAgentAttr } from "../ai/identity.js";
 import { docToHtml } from "../docs/render.js";
 import { docSaveJson, type SaveInput } from "../docs/save.js";
 import type { Env } from "../env.js";
@@ -97,10 +98,12 @@ export async function saveDocSnapshot(
   const createdBy = author?.userId ?? art.owner_id;
   const agent: AgentAttr | null =
     author?.kind === "agent"
-      ? {
-          name: author.agentName ?? "Agent",
-          version: author.agentVersion ?? null,
-        }
+      ? author.agentHosted && author.agentVersion
+        ? hostedAiAgentAttr(author.agentVersion)
+        : {
+            name: author.agentName ?? "Agent",
+            version: author.agentVersion ?? null,
+          }
       : null;
   let version: number | undefined;
   try {

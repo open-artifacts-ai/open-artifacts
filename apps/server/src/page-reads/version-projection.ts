@@ -1,6 +1,7 @@
 import {
   type DocSave,
   type Format,
+  HOSTED_AI_AGENT_NAME,
   VERSIONS_PAGE_SIZE,
   type VersionInfo,
 } from "@oa/shared";
@@ -76,6 +77,7 @@ type DocSaveRaw = {
     name?: string;
     version?: string | null;
     via?: string | null;
+    hosted?: true;
     userId?: string | null;
   };
 };
@@ -128,6 +130,25 @@ function docSaveField(
   // #2610: an outsider sees no agent's name, not even as a save's author.
   if (by.kind === "agent" && hidesAgents(caller))
     return { docSave: { kind: d.kind } };
+  if (
+    by.kind === "agent" &&
+    by.hosted === true &&
+    by.via == null &&
+    by.name === HOSTED_AI_AGENT_NAME &&
+    typeof by.version === "string" &&
+    by.version
+  )
+    return {
+      docSave: {
+        kind: d.kind,
+        by: {
+          name: by.name,
+          version: by.version,
+          hosted: true,
+          model: by.version,
+        },
+      },
+    };
   if (by.kind === "agent")
     return {
       docSave: {

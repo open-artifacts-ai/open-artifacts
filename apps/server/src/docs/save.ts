@@ -9,6 +9,8 @@ export type Contributor = {
   /** Server-projected public name; never a private PAT label. */
   agentPublicName?: string | null;
   agentVersion?: string | null;
+  /** Only the verified Assistant contributor carries its model in agentVersion. */
+  agentHosted?: true;
   agentVia?: string | null;
 };
 
@@ -43,6 +45,7 @@ export function docSaveJson(kind: DocSaveKind, by: Contributor | null): string {
                   kind: "agent",
                   name: by.agentName ?? "Agent",
                   version: by.agentVersion ?? null,
+                  ...(by.agentHosted ? { hosted: true } : {}),
                   via: by.agentVia ?? null,
                   userId: by.userId ?? null,
                 }
