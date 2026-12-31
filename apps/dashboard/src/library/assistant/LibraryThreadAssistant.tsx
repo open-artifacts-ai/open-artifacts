@@ -10,7 +10,9 @@ import {
   HOSTED_AI_ASK_PROMPT_MAX,
   hostedAiModelIdOf,
   LIBRARY_PICTURES_MAX,
+  type LibraryApprovalDecision,
   type LibraryAudience,
+  type LibraryConnectorApproval,
   type LibraryDraftFormat,
   type LibrarySource,
   type LibraryThread,
@@ -71,6 +73,7 @@ import {
   useLibraryAvailability,
 } from "../../api/libraryAssistant";
 import {
+  decideThreadApproval,
   discardThreadDraft,
   earlierThread,
   isThreadDeniedError,
@@ -121,6 +124,7 @@ import {
   useColumn,
   useKeyboardRoom,
 } from "./LibraryAssistant";
+import { LibraryConnectorApprovalCard } from "./LibraryConnectorApprovalCard";
 import { DraftBody, FORMAT_LABEL } from "./LibraryDraftPreview";
 import { LibraryMentionMirror } from "./LibraryMentionMirror";
 import {
@@ -486,19 +490,28 @@ function LibraryThreadAssistantInner({
   const [fallbackStalled, setFallbackStalled] = useState(false);
   const [retained, setRetained] = useState<LibraryThreadEntry[]>([]);
   const [noEarlier, setNoEarlier] = useState(false);
+  const [approvingByEntry, setApprovingByEntry] = useState<
+    Record<string, LibraryApprovalDecision>
+  >({});
+  const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>(
+    {},
+  );
+  const [approvalResuming, setApprovalResuming] = useState(false);
 
   const cachedThread = qc.getQueryData<LibraryThread>(scopeQk);
   const knownServerIds = new Set<string>([
     ...retained.map((e) => e.id),
     ...(cachedThread?.entries.map((e) => e.id) ?? []),
   ]);
-  const waitingForServerSync = outgoing.some(
-    (m) =>
-      !!m.serverId &&
-      !m.failed &&
-      !m.stopped &&
-      !knownServerIds.has(m.serverId),
-  );
+  const waitingForServerSync =
+    approvalResuming ||
+    outgoing.some(
+      (m) =>
+        !!m.serverId &&
+        !m.failed &&
+        !m.stopped &&
+        !knownServerIds.has(m.serverId),
+    );
   const query = useLibraryThread(me !== null, waitingForServerSync);
   const denied = isThreadDeniedError(query.error);
   const thread = denied ? undefined : query.data;
@@ -2268,6 +2281,93 @@ function LibraryThreadAssistantInner({
     </button>
   );
 
+  // Clear temporary approvalResuming flag once server thread reports busy or finishes.
+  useEffect(() => {
+    if (!approvalResuming) return;
+    if (
+      liveThread?.status === "working" ||
+      liveThread?.status === "delivered" ||
+      liveThread?.status === "answered" ||
+      liveThread?.status === "failed"
+    ) {
+      setApprovalResuming(false);
+    }
+  }, [approvalResuming, liveThread?.status]);
+
+  const handleApprovalDecision = useCallback(
+    async (
+      entryId: string,
+      approval: LibraryConnectorApproval,
+      decision: LibraryApprovalDecision,
+    ) => {
+      if (approvingByEntry[entryId]) return;
+      const reqScope = scopeKey;
+      const reqGen = currentLibraryThreadCacheGeneration();
+      const reqEpoch = requestEpochRef.current;
+      // Optimistic in-flight "Approving" state (never spoofs server confirmation).
+      setApprovingByEntry((prev) => ({ ...prev, [entryId]: decision }));
+      setApprovalErrors((prev) => {
+        if (!(entryId in prev)) return prev;
+        const next = { ...prev };
+        delete next[entryId];
+        return next;
+      });
+      try {
+        const res = await decideThreadApproval({
+          entryId,
+          approvalId: approval.approvalId,
+          connectorId: approval.connectorId,
+          decision,
+        });
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
+        // Reconcile directly from the mutation response in onSuccess.
+        const patchEntry = (list: readonly LibraryThreadEntry[]) =>
+          list.map((item) =>
+            item.id === entryId
+              ? { ...item, connectorApproval: res.approval }
+              : item,
+          );
+        qc.setQueryData<LibraryThread>(scopeQk, (prev) =>
+          prev
+            ? {
+                ...prev,
+                ...(res.resuming ? { status: "delivered" as const } : {}),
+                entries: patchEntry(prev.entries),
+              }
+            : prev,
+        );
+        setRetained((prev) => patchEntry(prev));
+        if (res.resuming) setApprovalResuming(true);
+        if (
+          res.resuming ||
+          res.status === "chained" ||
+          res.status === "denied"
+        ) {
+          void qc.invalidateQueries({ queryKey: scopeQk });
+        }
+      } catch (err) {
+        if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
+        // Roll back optimistic state cleanly and surface visible inline error feedback.
+        const message =
+          err instanceof ApiClientError && err.message
+            ? err.message
+            : errorCopy(err, "Couldn’t send your decision. Try again.");
+        setApprovalErrors((prev) => ({ ...prev, [entryId]: message }));
+        if (err instanceof ApiClientError && err.status === 409) {
+          void qc.invalidateQueries({ queryKey: scopeQk });
+        }
+      } finally {
+        setApprovingByEntry((prev) => {
+          if (!(entryId in prev)) return prev;
+          const next = { ...prev };
+          delete next[entryId];
+          return next;
+        });
+      }
+    },
+    [approvingByEntry, isStaleRequest, qc, scopeKey, scopeQk],
+  );
+
   const entry = (e: LibraryThreadEntry) => {
     const saveable =
       docs &&
@@ -2442,6 +2542,41 @@ function LibraryThreadAssistantInner({
         typeof e.replyTo === "number"
           ? all.find((a) => a.role === "user" && a.seq === e.replyTo)
           : undefined;
+      if (e.connectorApproval) {
+        const approval = e.connectorApproval;
+        const pendingDecision = approvingByEntry[e.id] ?? null;
+        const inlineError = approvalErrors[e.id] ?? null;
+        const retryText = approval.retryPrompt ?? parentAsk?.body;
+        const showLeadIn =
+          pendingDecision !== null || approval.state === "pending";
+        return (
+          <>
+            {showLeadIn && e.body.trim() && (
+              <div className="oa-lib-reply">
+                <Markdown body={e.body} />
+              </div>
+            )}
+            <LibraryConnectorApprovalCard
+              approval={approval}
+              pendingDecision={pendingDecision}
+              inlineError={inlineError}
+              onDecide={(decision) =>
+                void handleApprovalDecision(e.id, approval, decision)
+              }
+              onRetry={
+                retryText
+                  ? () => {
+                      void send(retryText);
+                    }
+                  : undefined
+              }
+            />
+          </>
+        );
+      }
+      const connectorSteps = (e.steps ?? []).filter(
+        (s) => s.startsWith("Checked ") || s.startsWith("Completed "),
+      );
       return (
         <>
           {read > 0 && (
@@ -2449,6 +2584,16 @@ function LibraryThreadAssistantInner({
               <Check aria-hidden="true" /> Read {read}{" "}
               {read === 1 ? "page" : "pages"}
             </div>
+          )}
+          {connectorSteps.length > 0 && (
+            <ul className="oa-lib-steps">
+              {connectorSteps.map((s) => (
+                <li key={s}>
+                  <Check aria-hidden="true" />
+                  <span>{s}</span>
+                </li>
+              ))}
+            </ul>
           )}
           {(identity || (frontierOn && hosted && !byok && e.model)) && (
             <div className="oa-lib-asst-turn-h">
