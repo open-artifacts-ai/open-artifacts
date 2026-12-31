@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.702.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.0...v0.702.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **doc-ops,mcp,ai:** allow edit_doc and @Assistant to delete or replace tables by tableIndex ([#6152](https://github.com/open-artifacts-ai/open-artifacts/issues/6152)) ([85403cb](https://github.com/open-artifacts-ai/open-artifacts/commit/85403cba8f49870b5134c20e9e38d0eea4fa0d1a))
+
 ## [0.702.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.701.0...v0.702.0) (2026-12-31)
 
 
