@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.702.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.701.0...v0.702.0) (2026-12-31)
+
+
+### Features
+
+* **onboarding:** 5-screen new-user onboarding wizard UI & Desktop Screen 4 integration ([#6109](https://github.com/open-artifacts-ai/open-artifacts/issues/6109) Slice 2) ([#6146](https://github.com/open-artifacts-ai/open-artifacts/issues/6146)) ([2c456d2](https://github.com/open-artifacts-ai/open-artifacts/commit/2c456d25024b65e72efcabdb63a061cecd076b3a))
+
 ## [0.701.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.700.0...v0.701.0) (2026-12-31)
 
 
