@@ -160,7 +160,7 @@ export function yXmlFragmentToDoc(fragment: Y.XmlFragment): PMNode {
     throw new DocUnreadableError(
       {
         reason: "read_error",
-        detail: e instanceof Error ? safeId(e.name) : typeof e,
+        detail: e instanceof Error ? safeErrorName(e.name) : typeof e,
       },
       { cause: e },
     );
@@ -171,12 +171,10 @@ export function yXmlFragmentToDoc(fragment: Y.XmlFragment): PMNode {
 }
 
 // Attributes Tiptap's own extensions add to what the doc writes (link target,
-// rel and class; orderedList type; null/undefined-valued element attributes).
-// They carry no content in docSchema.
+// rel and class; null/undefined-valued element attributes; default decimal
+// orderedList type "1" or ""). They carry no content in docSchema.
 const TIPTAP_MARK_EXTRAS = new Set(["target", "rel", "class"]);
-const TIPTAP_ELEMENT_EXTRAS: Record<string, ReadonlySet<string>> = {
-  orderedList: new Set(["type"]),
-};
+const HARMLESS_ORDERED_LIST_TYPES = new Set(["", "1"]);
 
 // y-prosemirror appends `--<8 base64 chars>` to mark keys when a client schema
 // configures a mark without self-exclusion (e.g. legacy Tiptap `code` with
@@ -184,18 +182,54 @@ const TIPTAP_ELEMENT_EXTRAS: Record<string, ReadonlySet<string>> = {
 // `yattr2markname`, so `canonicalTree` normalizes it when lossless.
 const HASHED_MARK_RE = /^(.+)--[a-zA-Z0-9+/=]{8}$/;
 
-const SAFE_ID_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,31}$/;
+const UNKNOWN_TOKEN = "<unknown>";
 
-function safeId(raw: string): string {
-  return SAFE_ID_RE.test(raw) ? raw : "<unknown>";
+const KNOWN_NODE_NAMES: ReadonlySet<string> = new Set([
+  "doc",
+  ...Object.keys(docSchema.nodes),
+]);
+const KNOWN_MARK_NAMES: ReadonlySet<string> = new Set(
+  Object.keys(docSchema.marks),
+);
+const KNOWN_ATTR_KEYS: ReadonlySet<string> = (() => {
+  const keys = new Set<string>();
+  for (const nodeType of Object.values(docSchema.nodes)) {
+    for (const k of Object.keys(nodeType.spec.attrs ?? {})) keys.add(k);
+  }
+  for (const markType of Object.values(docSchema.marks)) {
+    for (const k of Object.keys(markType.spec.attrs ?? {})) keys.add(k);
+  }
+  return keys;
+})();
+const KNOWN_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "URIError",
+  "EvalError",
+  "ReferenceError",
+]);
+
+function safeNodeName(raw: string): string {
+  return KNOWN_NODE_NAMES.has(raw) ? raw : UNKNOWN_TOKEN;
 }
 
-function safeMarkId(raw: string): string {
+function safeMarkName(raw: string): string {
+  if (KNOWN_MARK_NAMES.has(raw)) return raw;
   const m = HASHED_MARK_RE.exec(raw);
-  if (m) {
-    return `${safeId(m[1])}--<hash>`;
+  if (m && KNOWN_MARK_NAMES.has(m[1])) {
+    return `${m[1]}--<hash>`;
   }
-  return safeId(raw);
+  return UNKNOWN_TOKEN;
+}
+
+function safeAttrKey(raw: string): string {
+  return KNOWN_ATTR_KEYS.has(raw) ? raw : UNKNOWN_TOKEN;
+}
+
+function safeErrorName(raw: string): string {
+  return KNOWN_ERROR_NAMES.has(raw) ? raw : UNKNOWN_TOKEN;
 }
 
 function valueType(v: unknown): string {
@@ -209,13 +243,18 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * On a disposable copy of a Y.XmlFragment, remove redundant `mark--<hash>`
- * format keys on any Y.XmlText run that already carries an identical mark
- * under its bare name (or another hashed key with identical normalized attrs).
- * Never mutates the live fragment; conflicting attrs are left intact so
- * validation still refuses them.
+ * Remove redundant `mark--<hash>` format keys on any Y.XmlText run that already
+ * carries an identical mark under its bare name (or another hashed key with
+ * identical normalized attrs). Conflicting attrs are left intact so validation
+ * still refuses them.
+ *
+ * Used both on the disposable read copy in `yXmlFragmentToDoc` and inside write
+ * transactions before `y-prosemirror`'s `updateYFragment` (whose
+ * `equalYTextPText` counts raw Yjs attribute keys against ProseMirror marks and
+ * can otherwise skip writing a new mark when a duplicate hashed key inflates
+ * the key count).
  */
-function dedupeIdenticalHashedMarks(fragment: Y.XmlFragment): void {
+export function dedupeIdenticalHashedMarks(fragment: Y.XmlFragment): void {
   const visit = (list: unknown[]): void => {
     for (const child of list) {
       if (child instanceof Y.XmlElement) {
@@ -315,12 +354,19 @@ function stripTiptap(value: unknown, inMark = false): unknown {
 function stripSchemaDefaults(
   attrs: Record<string, unknown>,
   specAttrs: Record<string, AttributeSpec> | undefined,
-  extraKeys?: ReadonlySet<string>,
+  nodeName?: string,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined) continue;
-    if (extraKeys?.has(k)) continue;
+    if (
+      nodeName === "orderedList" &&
+      k === "type" &&
+      typeof v === "string" &&
+      HARMLESS_ORDERED_LIST_TYPES.has(v)
+    ) {
+      continue;
+    }
     const spec = specAttrs?.[k];
     if (spec && spec.default !== undefined && v === spec.default) continue;
     out[k] = v;
@@ -434,11 +480,7 @@ function canonicalTree(fragment: Y.XmlFragment): CanonicalNode[] {
       const rawAttrs = stripTiptap(node.getAttributes(), false);
       const attrs = sorted(
         isPlainObject(rawAttrs)
-          ? stripSchemaDefaults(
-              rawAttrs,
-              specAttrs,
-              TIPTAP_ELEMENT_EXTRAS[name],
-            )
+          ? stripSchemaDefaults(rawAttrs, specAttrs, name)
           : {},
       ) as Record<string, unknown>;
       return {
@@ -467,7 +509,7 @@ function diffCanonical(
       return {
         reason: "canonical_mismatch",
         detail: `child_kind_mismatch(copied=${c.kind},back=${b.kind})`,
-        nodeName: safeId(parentName),
+        nodeName: safeNodeName(parentName),
       };
     }
     if (c.kind === "other" && b.kind === "other") {
@@ -475,7 +517,7 @@ function diffCanonical(
         return {
           reason: "canonical_mismatch",
           detail: "unexpected_yjs_child",
-          nodeName: safeId(parentName),
+          nodeName: safeNodeName(parentName),
           attrValueType: c.valueType,
         };
       }
@@ -490,8 +532,8 @@ function diffCanonical(
       if (c.name !== b.name) {
         return {
           reason: "canonical_mismatch",
-          detail: `element_name_mismatch(copied=${safeId(c.name)},back=${safeId(b.name)})`,
-          nodeName: safeId(c.name),
+          detail: `element_name_mismatch(copied=${safeNodeName(c.name)},back=${safeNodeName(b.name)})`,
+          nodeName: safeNodeName(c.name),
         };
       }
       const attrDiff = diffAttrMap(c.attrs, b.attrs, c.name, undefined);
@@ -505,13 +547,13 @@ function diffCanonical(
     return {
       reason: "canonical_mismatch",
       detail: `children_count_mismatch(copied=${copied.length},back=${back.length})`,
-      nodeName: safeId(parentName),
+      nodeName: safeNodeName(parentName),
     };
   }
   return {
     reason: "canonical_mismatch",
     detail: "structural_mismatch",
-    nodeName: safeId(parentName),
+    nodeName: safeNodeName(parentName),
   };
 }
 
@@ -525,7 +567,7 @@ function diffRuns(
       return {
         reason: "canonical_mismatch",
         detail: "text_embed_not_supported",
-        nodeName: safeId(parentName),
+        nodeName: safeNodeName(parentName),
         attrValueType: valueType(run.insert),
       };
     }
@@ -544,8 +586,8 @@ function diffRuns(
         return {
           reason: "canonical_mismatch",
           detail: hasC ? "mark_dropped_on_read" : "mark_added_on_read",
-          nodeName: safeId(parentName),
-          markName: safeMarkId(k),
+          nodeName: safeNodeName(parentName),
+          markName: safeMarkName(k),
         };
       }
       if (JSON.stringify(cMarks[k]) !== JSON.stringify(bMarks[k])) {
@@ -556,8 +598,8 @@ function diffRuns(
         return {
           reason: "canonical_mismatch",
           detail: "mark_value_mismatch",
-          nodeName: safeId(parentName),
-          markName: safeMarkId(k),
+          nodeName: safeNodeName(parentName),
+          markName: safeMarkName(k),
           attrValueType: valueType(cMarks[k]),
         };
       }
@@ -568,7 +610,7 @@ function diffRuns(
       return {
         reason: "canonical_mismatch",
         detail: `text_run_length_mismatch(copied=${cLen},back=${bLen})`,
-        nodeName: safeId(parentName),
+        nodeName: safeNodeName(parentName),
       };
     }
   }
@@ -576,7 +618,7 @@ function diffRuns(
     return {
       reason: "canonical_mismatch",
       detail: `text_runs_count_mismatch(copied=${copied.length},back=${back.length})`,
-      nodeName: safeId(parentName),
+      nodeName: safeNodeName(parentName),
     };
   }
   return null;
@@ -602,9 +644,9 @@ function diffAttrMap(
           : hasC
             ? "unknown_or_dropped_element_attr"
             : "unexpected_back_element_attr",
-        nodeName: safeId(nodeName),
-        ...(markName ? { markName: safeMarkId(markName) } : {}),
-        attrKey: safeId(k),
+        nodeName: safeNodeName(nodeName),
+        ...(markName ? { markName: safeMarkName(markName) } : {}),
+        attrKey: safeAttrKey(k),
         attrValueType: valueType(hasC ? copied[k] : back[k]),
       };
     }
@@ -614,9 +656,9 @@ function diffAttrMap(
         detail: markName
           ? "mark_attr_value_mismatch"
           : "element_attr_value_mismatch",
-        nodeName: safeId(nodeName),
-        ...(markName ? { markName: safeMarkId(markName) } : {}),
-        attrKey: safeId(k),
+        nodeName: safeNodeName(nodeName),
+        ...(markName ? { markName: safeMarkName(markName) } : {}),
+        attrKey: safeAttrKey(k),
         attrValueType: valueType(copied[k]),
       };
     }
@@ -674,7 +716,7 @@ function diagnoseFragment(fragment: Y.XmlFragment): DocUnreadableDiagnostic {
             return {
               reason: "yjs_element_deleted",
               detail: "invalid_text_delta",
-              nodeName: safeId(parentName),
+              nodeName: safeNodeName(parentName),
               attrValueType: valueType(d.insert),
             };
           }
@@ -688,16 +730,16 @@ function diagnoseFragment(fragment: Y.XmlFragment): DocUnreadableDiagnostic {
               return {
                 reason: "yjs_element_deleted",
                 detail: "unknown_mark",
-                nodeName: safeId(parentName),
-                markName: safeMarkId(rawKey),
+                nodeName: safeNodeName(parentName),
+                markName: safeMarkName(rawKey),
               };
             }
             if (parentType && !parentType.allowsMarkType(markType)) {
               return {
                 reason: "yjs_element_deleted",
                 detail: "disallowed_mark_in_node",
-                nodeName: safeId(parentName),
-                markName: safeId(markName),
+                nodeName: safeNodeName(parentName),
+                markName: safeMarkName(markName),
               };
             }
             if (markType.spec.attrs) {
@@ -708,9 +750,9 @@ function diagnoseFragment(fragment: Y.XmlFragment): DocUnreadableDiagnostic {
                   return {
                     reason: "yjs_element_deleted",
                     detail: "invalid_mark_attr",
-                    nodeName: safeId(parentName),
-                    markName: safeId(markName),
-                    attrKey: safeId(ak),
+                    nodeName: safeNodeName(parentName),
+                    markName: safeMarkName(markName),
+                    attrKey: safeAttrKey(ak),
                     attrValueType: valueType(av),
                   };
                 }
@@ -727,7 +769,7 @@ function diagnoseFragment(fragment: Y.XmlFragment): DocUnreadableDiagnostic {
           return {
             reason: "yjs_element_deleted",
             detail: "unknown_node",
-            nodeName: safeId(name),
+            nodeName: safeNodeName(name),
           };
         }
         const attrs = child.getAttributes();
@@ -738,8 +780,8 @@ function diagnoseFragment(fragment: Y.XmlFragment): DocUnreadableDiagnostic {
               return {
                 reason: "yjs_element_deleted",
                 detail: "invalid_node_attr",
-                nodeName: safeId(name),
-                attrKey: safeId(ak),
+                nodeName: safeNodeName(name),
+                attrKey: safeAttrKey(ak),
                 attrValueType: valueType(av),
               };
             }
@@ -752,7 +794,7 @@ function diagnoseFragment(fragment: Y.XmlFragment): DocUnreadableDiagnostic {
       return {
         reason: "yjs_element_deleted",
         detail: "unsupported_yjs_child",
-        nodeName: safeId(parentName),
+        nodeName: safeNodeName(parentName),
         attrValueType: valueType(child),
       };
     }

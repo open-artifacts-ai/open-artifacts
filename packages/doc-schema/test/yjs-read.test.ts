@@ -227,22 +227,23 @@ describe("yXmlFragmentToDoc privacy-safe structural diagnostics (#6170)", () => 
     throw new Error("Expected DocUnreadableError");
   }
 
-  it("reports unknown element name without leaking private prose", () => {
+  it("masks unknown element names and never leaks private prose", () => {
     const ydoc = validDoc();
     const frag = docFragment(ydoc);
-    const bad = new Y.XmlElement("image");
+    const bad = new Y.XmlElement("Alice.Smith");
     const t = new Y.XmlText();
     bad.insert(0, [t]);
     t.insert(0, "TOP_SECRET_PROSE_42");
     frag.insert(1, [bad]);
     const err = catchUnreadable(frag);
     expect(err.diagnostic.reason).toBe("yjs_element_deleted");
-    expect(err.diagnostic.nodeName).toBe("image");
+    expect(err.diagnostic.nodeName).toBe("<unknown>");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("Alice.Smith");
     expect(JSON.stringify(err.diagnostic)).not.toContain("TOP_SECRET_PROSE_42");
     expect(err.message).not.toContain("TOP_SECRET_PROSE_42");
   });
 
-  it("reports unknown element attribute key/type without leaking its value", () => {
+  it("masks unknown element attribute keys (e.g. Alice.Smith) without leaking key or value", () => {
     const ydoc = new Y.Doc();
     const frag = docFragment(ydoc);
     const p = new Y.XmlElement("paragraph");
@@ -250,15 +251,31 @@ describe("yXmlFragmentToDoc privacy-safe structural diagnostics (#6170)", () => 
     const x = new Y.XmlText();
     p.insert(0, [x]);
     x.insert(0, "PRIVATE_BODY_TEXT");
-    p.setAttribute("secret", "CONFIDENTIAL_ATTR_VALUE");
+    p.setAttribute("Alice.Smith", "CONFIDENTIAL_ATTR_VALUE");
     const err = catchUnreadable(frag);
     expect(err.diagnostic.reason).toBe("canonical_mismatch");
     expect(err.diagnostic.nodeName).toBe("paragraph");
-    expect(err.diagnostic.attrKey).toBe("secret");
+    expect(err.diagnostic.attrKey).toBe("<unknown>");
     expect(err.diagnostic.attrValueType).toBe("string");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("Alice.Smith");
     expect(JSON.stringify(err.diagnostic)).not.toContain(
       "CONFIDENTIAL_ATTR_VALUE",
     );
+    expect(JSON.stringify(err.diagnostic)).not.toContain("PRIVATE_BODY_TEXT");
+  });
+
+  it("masks unknown mark names (e.g. Alice.Smith) without leaking them", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const p = new Y.XmlElement("paragraph");
+    frag.insert(0, [p]);
+    const x = new Y.XmlText();
+    p.insert(0, [x]);
+    x.insert(0, "PRIVATE_BODY_TEXT", { "Alice.Smith": {} });
+    const err = catchUnreadable(frag);
+    expect(err.diagnostic.reason).toBe("yjs_element_deleted");
+    expect(err.diagnostic.markName).toBe("<unknown>");
+    expect(JSON.stringify(err.diagnostic)).not.toContain("Alice.Smith");
     expect(JSON.stringify(err.diagnostic)).not.toContain("PRIVATE_BODY_TEXT");
   });
 

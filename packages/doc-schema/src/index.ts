@@ -71,6 +71,7 @@ export {
   type DocUnreadableDiagnostic,
   DocUnreadableError,
   type DocUnreadableReason,
+  dedupeIdenticalHashedMarks,
   docFragment,
   docToYXmlFragment,
   isDocUnreadableError,

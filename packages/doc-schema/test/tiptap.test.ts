@@ -257,7 +257,7 @@ describe("Tiptap compatibility", () => {
         },
         {
           type: "orderedList",
-          attrs: { start: 1, type: "a" },
+          attrs: { start: 1, type: "1" },
           content: [
             {
               type: "listItem",
@@ -273,9 +273,9 @@ describe("Tiptap compatibility", () => {
       ],
     });
     prosemirrorToYXmlFragment(legacyDoc, frag);
-    // Confirm the legacy schema really emitted the hashed code mark key and orderedList type.
+    // Confirm the legacy schema really emitted the hashed code mark key and default orderedList type="1".
     expect(frag.toString()).toMatch(/code--[A-Za-z0-9+/=]{8}/);
-    expect(frag.toString()).toContain('type="a"');
+    expect(frag.toString()).toContain('type="1"');
 
     // Add a docImage with omitted default suggestion attrs (as written before #4400 S3).
     const img = new Y.XmlElement("docImage");
@@ -294,6 +294,26 @@ describe("Tiptap compatibility", () => {
     ).toEqual(["code"]);
     expect(parsed.child(2).type.name).toBe("docImage");
     expect(parsed.child(2).attrs.imageId).toBe("TzxyVvNKHSWPqQcG");
+  });
+
+  it("refuses non-default orderedList type values (e.g. type='a') to prevent silent loss (#6170)", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const ol = new Y.XmlElement("orderedList");
+    ol.setAttribute("start", 1 as unknown as string);
+    ol.setAttribute("type", "a");
+    const li = new Y.XmlElement("listItem");
+    const p = new Y.XmlElement("paragraph");
+    const t = new Y.XmlText();
+    t.insert(0, "Alpha");
+    p.insert(0, [t]);
+    li.insert(0, [p]);
+    ol.insert(0, [li]);
+    frag.insert(0, [ol]);
+
+    expect(() => yXmlFragmentToDoc(frag)).toThrow(
+      /can't read.*Nothing was changed/,
+    );
   });
 
   it("reads a fragment Tiptap wrote, with Tiptap's extra attributes", () => {

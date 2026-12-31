@@ -1,6 +1,7 @@
 import {
   applyAcceptSuggestion,
   applyRejectSuggestion,
+  dedupeIdenticalHashedMarks,
   docFragment,
   docToMarkdown,
   extractSuggestions,
@@ -135,7 +136,9 @@ export function applyDocOps(
     try {
       Y.applyUpdate(candidate, initial);
       candidate.clientID = ydoc.clientID;
-      updateYFragment(candidate, docFragment(candidate), planned.doc, {
+      const candFrag = docFragment(candidate);
+      dedupeIdenticalHashedMarks(candFrag);
+      updateYFragment(candidate, candFrag, planned.doc, {
         mapping: new Map(),
         isOMark: new Map(),
       });
@@ -159,6 +162,11 @@ export function applyDocOps(
         }
       : undefined;
   ydoc.transact(() => {
+    // Reconcile identical bare+hashed mark duplicates (e.g. `code` +
+    // `code--<hash>`) inside the write transaction before `updateYFragment`,
+    // so y-prosemirror's `equalYTextPText` key-count check never skips writing
+    // a new mark (such as `suggestionDelete`) onto the run (#6170).
+    dedupeIdenticalHashedMarks(fragment);
     updateYFragment(ydoc, fragment, planned.doc, {
       mapping: new Map(),
       isOMark: new Map(),
@@ -213,6 +221,7 @@ export function acceptSuggestionOnYDoc(
     return false;
   }
   ydoc.transact(() => {
+    dedupeIdenticalHashedMarks(fragment);
     updateYFragment(ydoc, fragment, tr.doc, {
       mapping: new Map(),
       isOMark: new Map(),
@@ -237,6 +246,7 @@ export function rejectSuggestionOnYDoc(
     return false;
   }
   ydoc.transact(() => {
+    dedupeIdenticalHashedMarks(fragment);
     updateYFragment(ydoc, fragment, tr.doc, {
       mapping: new Map(),
       isOMark: new Map(),

@@ -9,7 +9,9 @@ import {
   DOC_UNREADABLE_MESSAGE,
   docFragment,
   docToYXmlFragment,
+  extractSuggestions,
   markdownToDoc,
+  yXmlFragmentToDoc,
 } from "@oa/doc-schema";
 import { type Member, newId, R } from "@oa/shared";
 import * as decoding from "lib0/decoding";
@@ -158,23 +160,23 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
   it("recovers live browser Yjs state with hashed inline code, orderedList type, and docImage on autosave and edit_doc", async () => {
     const { id, stub } = await mkDoc();
 
-    // Inject the exact pre-fix browser Yjs write: `code--LpaW+ak5`, orderedList
-    // `type="a"`, and a `docImage` with omitted default suggestion attrs.
+    // Inject the exact pre-fix browser Yjs write: `code--LpaW+ak5` alongside
+    // bare `code` on the same run (concurrent server + legacy browser edit),
+    // default decimal orderedList `type="1"`, and a `docImage` with omitted
+    // default suggestion attrs.
     await sendEditorYjsUpdate(stub, (ydoc) => {
       const frag = docFragment(ydoc);
       const p = new Y.XmlElement("paragraph");
       const t = new Y.XmlText();
       p.insert(0, [t]);
       t.insert(0, "Toggle ");
-      t.insert(7, "docs.images", { "code--LpaW+ak5": {} });
-      t.insert(18, " safely.");
+      t.insert(7, "docs.images", { code: {}, "code--LpaW+ak5": {} });
       const img = new Y.XmlElement("docImage");
       img.setAttribute("imageId", "TzxyVvNKHSWPqQcG");
       img.setAttribute("width", "fit");
       const ol = new Y.XmlElement("orderedList");
-      ol.setAttribute("start", "1" as unknown as string);
       ol.setAttribute("start", 1 as unknown as string);
-      ol.setAttribute("type", "a");
+      ol.setAttribute("type", "1");
       const li = new Y.XmlElement("listItem");
       const lip = new Y.XmlElement("paragraph");
       const lit = new Y.XmlText();
@@ -191,7 +193,9 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
     });
     expect("version" in saved && saved.version).toBeGreaterThanOrEqual(2);
 
-    // 2. edit_doc({ suggest: true }) via MCP succeeds cleanly.
+    // 2. edit_doc({ suggest: true }) via MCP deleting the duplicate-marked run
+    // ("docs.images") must actually persist `suggestionDelete` in both the
+    // room's stored doc and any synced replica (#6170 R1).
     const client = await mcpConnect(owner.pat);
     try {
       const sugRes = await tool(client, "edit_doc", {
@@ -199,13 +203,30 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
         suggest: true,
         ops: [
           {
-            op: "replace",
-            quote: "Keep existing settings clear.",
-            with: "Keep existing settings clear and fast.",
+            op: "delete",
+            quote: "docs.images",
           },
         ],
       });
       expect(sugRes.isError).not.toBe(true);
+
+      // Verify stored room JSON has the suggestionDelete mark on "docs.images".
+      const roomJson = await stub.json();
+      expect(roomJson).toContain('"type":"suggestionDelete"');
+
+      // Verify a freshly replayed replica Y.Doc also contains the suggestion.
+      const stateRes = await stub.state(`u:${owner.userId}`);
+      expect("refused" in stateRes).toBe(false);
+      if (!("refused" in stateRes)) {
+        const replica = new Y.Doc();
+        Y.applyUpdate(replica, stateRes.update);
+        const replicaDoc = yXmlFragmentToDoc(docFragment(replica));
+        const sugs = extractSuggestions(replicaDoc);
+        expect(sugs).toHaveLength(1);
+        expect(sugs[0]?.kind).toBe("delete");
+        expect(sugs[0]?.deletedText).toBe("docs.images");
+        replica.destroy();
+      }
 
       // 3. edit_doc({ suggest: false }) via MCP also succeeds cleanly.
       const directRes = await tool(client, "edit_doc", {
@@ -229,12 +250,13 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
       "# Private Plan\n\nPRIVATE_PROSE_DO_NOT_LOG_777.\n",
     );
 
-    // Inject genuinely unsupported Yjs content: an unknown element attr whose
-    // value contains private text that must NEVER appear in logs or errors.
+    // Inject genuinely unsupported Yjs content: an unknown element attr named
+    // `Alice.Smith` with a private value — NEITHER the attr name NOR its value
+    // NOR any doc prose may appear in logs or errors.
     await sendEditorYjsUpdate(stub, (ydoc) => {
       const frag = docFragment(ydoc);
       const first = frag.get(0) as Y.XmlElement;
-      first.setAttribute("secretAttr", "CONFIDENTIAL_VALUE_999");
+      first.setAttribute("Alice.Smith", "CONFIDENTIAL_VALUE_999");
     });
 
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -255,9 +277,10 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
       const savePayload = JSON.parse(saveLogs[saveLogs.length - 1] as string);
       expect(savePayload.artifactId).toBe(id);
       expect(savePayload.reason).toBe("canonical_mismatch");
-      expect(savePayload.attrKey).toBe("secretAttr");
+      expect(savePayload.attrKey).toBe("<unknown>");
       expect(savePayload.attrValueType).toBe("string");
       for (const line of saveLogs) {
+        expect(line).not.toContain("Alice.Smith");
         expect(line).not.toContain("CONFIDENTIAL_VALUE_999");
         expect(line).not.toContain("PRIVATE_PROSE_DO_NOT_LOG_777");
       }
@@ -283,6 +306,7 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
       expect(httpBody.error.code).toBe("conflict");
       expect(httpBody.error.message).toBe(DOC_UNREADABLE_MESSAGE);
       expect(httpBody.error.details?.reason).toBe("doc_unreadable");
+      expect(JSON.stringify(httpBody)).not.toContain("Alice.Smith");
       expect(JSON.stringify(httpBody)).not.toContain("CONFIDENTIAL_VALUE_999");
       expect(JSON.stringify(httpBody)).not.toContain(
         "PRIVATE_PROSE_DO_NOT_LOG_777",
@@ -302,6 +326,7 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
           expect(msg).toContain("conflict:");
           expect(msg).toContain(DOC_UNREADABLE_MESSAGE);
           expect(msg).not.toContain("internal: Internal error");
+          expect(msg).not.toContain("Alice.Smith");
           expect(msg).not.toContain("CONFIDENTIAL_VALUE_999");
           expect(msg).not.toContain("PRIVATE_PROSE_DO_NOT_LOG_777");
         }
@@ -309,10 +334,11 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
         await mcpClose(client);
       }
 
-      // Check all emitted server logs contain zero private prose.
+      // Check all emitted server logs contain zero private prose or unknown attr names.
       const allLogs = errSpy.mock.calls.map((c) => String(c[0]));
       expect(allLogs.some((s) => s.includes("doc_room_unreadable"))).toBe(true);
       for (const line of allLogs) {
+        expect(line).not.toContain("Alice.Smith");
         expect(line).not.toContain("CONFIDENTIAL_VALUE_999");
         expect(line).not.toContain("PRIVATE_PROSE_DO_NOT_LOG_777");
       }
@@ -321,14 +347,14 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
     }
   });
 
-  it("applyDocOps returns doc_unreadable with privacy-safe diagnostic on corrupt Y.Doc", () => {
+  it("applyDocOps returns doc_unreadable with masked unknown attrKey on corrupt Y.Doc", () => {
     const ydoc = new Y.Doc();
     docToYXmlFragment(
       markdownToDoc("PRIVATE_LOCAL_TEXT_555\n").doc,
       docFragment(ydoc),
     );
     (docFragment(ydoc).get(0) as Y.XmlElement).setAttribute(
-      "badAttr",
+      "Alice.Smith",
       "SECRET_LOCAL_VAL_666",
     );
     const r = applyDocOps(ydoc, [{ op: "insert", at: "end", markdown: "x" }]);
@@ -336,7 +362,8 @@ describe("DocRoom UNREADABLE recovery & structured diagnostics (#6170)", () => {
     if (!r.ok) {
       expect(r.error.code).toBe("doc_unreadable");
       expect(r.error.diagnostic?.reason).toBe("canonical_mismatch");
-      expect(r.error.diagnostic?.attrKey).toBe("badAttr");
+      expect(r.error.diagnostic?.attrKey).toBe("<unknown>");
+      expect(JSON.stringify(r.error)).not.toContain("Alice.Smith");
       expect(JSON.stringify(r.error)).not.toContain("SECRET_LOCAL_VAL_666");
       expect(JSON.stringify(r.error)).not.toContain("PRIVATE_LOCAL_TEXT_555");
     }

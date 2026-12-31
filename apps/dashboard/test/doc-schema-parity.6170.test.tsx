@@ -100,6 +100,8 @@ describe("Tiptap contentExtensions <-> @oa/doc-schema Yjs parity (#6170)", () =>
     try {
       const hazardousHtml = [
         '<ol type="a" start="abc"><li><p>List item</p></li></ol>',
+        '<ol start="0"><li><p>Zero start</p></li></ol>',
+        '<ol start="-2"><li><p>Negative start</p></li></ol>',
         '<p><a href="https://example.com" title=\'Say "hi"\'>quoted title</a> and <a href="https://example.com" title="123">numeric title</a></p>',
         '<pre><code class="language-bad/lang:extra">const x = 1;</code></pre>',
         '<table><tbody><tr><th colspan="abc" rowspan="999" colwidth="100">H</th><td colspan="0" colwidth="bad">C</td></tr></tbody></table>',
@@ -110,7 +112,16 @@ describe("Tiptap contentExtensions <-> @oa/doc-schema Yjs parity (#6170)", () =>
 
       editor.commands.setContent(hazardousHtml);
       const parsed = yXmlFragmentToDoc(docFragment(ydoc));
-      expect(parsed.childCount).toBeGreaterThanOrEqual(6);
+      expect(parsed.childCount).toBeGreaterThanOrEqual(8);
+
+      // Verify valid orderedList start integers (0 and -2) are preserved while invalid "abc" falls back to 1.
+      const orderedStarts: number[] = [];
+      parsed.descendants((n) => {
+        if (n.type.name === "orderedList") {
+          orderedStarts.push(n.attrs.start as number);
+        }
+      });
+      expect(orderedStarts).toEqual([1, 0, -2]);
 
       // Verify docImage numeric alt/caption stayed strings (not coerced by Tiptap fromString).
       let foundValidImg = false;

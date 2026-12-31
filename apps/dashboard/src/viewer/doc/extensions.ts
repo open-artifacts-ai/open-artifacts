@@ -327,10 +327,10 @@ export function contentExtensions(opts?: {
                   start: {
                     default: 1,
                     parseHTML: (el: HTMLElement) => {
-                      const raw = el.getAttribute("start");
-                      if (!raw) return 1;
+                      const raw = el.getAttribute("start")?.trim();
+                      if (!raw || !/^-?\d+$/.test(raw)) return 1;
                       const n = Number.parseInt(raw, 10);
-                      return Number.isInteger(n) && n >= 1 ? n : 1;
+                      return Number.isSafeInteger(n) ? n : 1;
                     },
                   },
                 };
