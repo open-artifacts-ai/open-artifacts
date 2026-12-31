@@ -3,6 +3,7 @@ import {
   McpServer,
   type ServerContext,
 } from "@modelcontextprotocol/server";
+import { DOC_UNREADABLE_MESSAGE, isDocUnreadableError } from "@oa/doc-schema";
 import {
   type ArtifactDataDeleteInput,
   type ArtifactDataSetInput,
@@ -249,6 +250,22 @@ export function errorResult(e: unknown): CallToolResult {
     return result;
   }
   if (isD1QuotaError(e)) return text("quota_exceeded", QUOTA_MESSAGE);
+  if (isDocUnreadableError(e)) {
+    const d = e.diagnostic;
+    logError("mcp_tool_error", e, {
+      reason: d.reason,
+      detail: d.detail,
+      ...(d.nodeName ? { nodeName: d.nodeName } : {}),
+      ...(d.markName ? { markName: d.markName } : {}),
+      ...(d.attrKey ? { attrKey: d.attrKey } : {}),
+      ...(d.attrValueType ? { attrValueType: d.attrValueType } : {}),
+    });
+    return text("conflict", e.message);
+  }
+  if (e instanceof Error && e.message.includes(DOC_UNREADABLE_MESSAGE)) {
+    logError("mcp_tool_error", e, { reason: "doc_unreadable" });
+    return text("conflict", DOC_UNREADABLE_MESSAGE);
+  }
   logError("mcp_tool_error", e);
   // The same answer the API gives, so any AI agent knows to try again.
   if (isStorageFailure(e))

@@ -1088,10 +1088,38 @@ export function handleTableTab(
 }
 
 /** Shared table cell attributes matching @oa/doc-schema exactly. */
+const parseTableSpan = (raw: string | null): number => {
+  if (!raw) return 1;
+  const n = Number.parseInt(raw, 10);
+  return Number.isInteger(n) && n >= 1 && n <= 100 ? n : 1;
+};
+
+const parseColwidth = (raw: string | null): number[] | null => {
+  if (!raw) return null;
+  const nums = raw.split(",").map((s) => Number(s.trim()));
+  if (
+    nums.length === 0 ||
+    nums.length > 100 ||
+    nums.some((n) => !Number.isFinite(n) || n <= 0)
+  ) {
+    return null;
+  }
+  return nums;
+};
+
 const tableCellSchemaAttrs = () => ({
-  colspan: { default: 1 },
-  rowspan: { default: 1 },
-  colwidth: { default: null },
+  colspan: {
+    default: 1,
+    parseHTML: (el: HTMLElement) => parseTableSpan(el.getAttribute("colspan")),
+  },
+  rowspan: {
+    default: 1,
+    parseHTML: (el: HTMLElement) => parseTableSpan(el.getAttribute("rowspan")),
+  },
+  colwidth: {
+    default: null,
+    parseHTML: (el: HTMLElement) => parseColwidth(el.getAttribute("colwidth")),
+  },
   textAlign: {
     default: null,
     parseHTML: (el: HTMLElement) => {

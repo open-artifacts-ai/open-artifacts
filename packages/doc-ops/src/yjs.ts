@@ -4,6 +4,7 @@ import {
   docFragment,
   docToMarkdown,
   extractSuggestions,
+  isDocUnreadableError,
   type SuggestionItem,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
@@ -105,7 +106,22 @@ export function applyDocOps(
   const limit = options.maxBytes ?? MAX_DOC_BYTES;
   const initial = options.disposable ? null : Y.encodeStateAsUpdate(ydoc);
   const fragment = docFragment(ydoc);
-  const before = yXmlFragmentToDoc(fragment);
+  let before: ReturnType<typeof yXmlFragmentToDoc>;
+  try {
+    before = yXmlFragmentToDoc(fragment);
+  } catch (e) {
+    if (isDocUnreadableError(e)) {
+      return {
+        ok: false,
+        error: {
+          code: "doc_unreadable",
+          message: e.message,
+          diagnostic: e.diagnostic,
+        },
+      };
+    }
+    throw e;
+  }
   const planned = applyOpsToDoc(
     before,
     ops,

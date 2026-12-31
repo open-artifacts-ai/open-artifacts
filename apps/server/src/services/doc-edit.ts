@@ -1,7 +1,11 @@
 // edit_doc (#1100, #4142): agent edits and tracked suggestions to a doc,
 // through its room. The MCP tool and POST /api/v1/artifacts/:id/doc/ops both
 // come here.
-import type { SuggestionItem } from "@oa/doc-schema";
+import {
+  DOC_UNREADABLE_MESSAGE,
+  isDocUnreadableError,
+  type SuggestionItem,
+} from "@oa/doc-schema";
 import {
   DOCS_IMAGES_FLAG,
   type DocSaveVersionBody,
@@ -291,6 +295,13 @@ export async function editDoc(
         reason: "feature_disabled",
       });
     }
+    if (code === "doc_unreadable") {
+      throw new ApiError("conflict", message, {
+        path: "doc",
+        reason: "doc_unreadable",
+        ...rest,
+      });
+    }
     throw new ApiError(
       code === "doc_too_large" ? "too_large" : "bad_request",
       message,
@@ -448,6 +459,12 @@ function roomError(e: unknown): never {
   if (m.includes("doc_too_large"))
     throw new ApiError("too_large", "That version is too large to restore.", {
       reason: "doc_too_large",
+    });
+  if (isDocUnreadableError(e) || m.includes(DOC_UNREADABLE_MESSAGE))
+    throw new ApiError("conflict", DOC_UNREADABLE_MESSAGE, {
+      path: "doc",
+      reason: "doc_unreadable",
+      ...(isDocUnreadableError(e) ? { diagnostic: e.diagnostic } : {}),
     });
   throw e;
 }

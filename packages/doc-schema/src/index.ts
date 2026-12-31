@@ -67,7 +67,12 @@ export {
 } from "./suggestions.ts";
 export {
   DOC_FRAGMENT,
+  DOC_UNREADABLE_MESSAGE,
+  type DocUnreadableDiagnostic,
+  DocUnreadableError,
+  type DocUnreadableReason,
   docFragment,
   docToYXmlFragment,
+  isDocUnreadableError,
   yXmlFragmentToDoc,
 } from "./yjs.ts";
