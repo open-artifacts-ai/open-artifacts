@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.708.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.0...v0.708.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **ai:** preserve verified Assistant attribution on Doc revisions ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429), [#6162](https://github.com/open-artifacts-ai/open-artifacts/issues/6162)) ([#6197](https://github.com/open-artifacts-ai/open-artifacts/issues/6197)) ([48343ce](https://github.com/open-artifacts-ai/open-artifacts/commit/48343ce8c17052764e7ebaad46f8a5716a8e3b51))
+
 ## [0.708.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.707.0...v0.708.0) (2026-12-31)
 
 
