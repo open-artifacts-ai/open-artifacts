@@ -12,6 +12,7 @@ import {
   HOSTED_AI_AGENT_NAME,
   isAutoNamedLibraryAgent,
   type LibraryThreadTarget,
+  maskLibraryCodeSpans,
   scanLibraryMentions,
 } from "@oa/shared";
 import type { NotifyRecipient } from "../../viewer/comments/notifyMenu";
@@ -115,6 +116,12 @@ export function buildLibraryMentionPool(
     // Live holder is never marked away (#6024); awayHolder or queued/disconnected machine is away.
     const away =
       r.awayHolder === true || (holder ? holder.state !== "live" : false);
+    const holderProduct = holder?.product ?? r.product;
+    const holderKind =
+      holder?.kind ?? r.kind ?? (away ? r.awayKind : undefined);
+    const holderSession = !r.privateSessionName
+      ? (holder?.sessionName ?? r.sessionName)
+      : undefined;
     out.push({
       key: `role:${r.id}`,
       name: r.name,
@@ -123,9 +130,16 @@ export function buildLibraryMentionPool(
       away,
       online: !away,
       state: away ? "away" : "online",
-      lastActiveAt: null,
-      machine: null,
+      lastActiveAt: away ? (r.awaySince ?? holder?.updatedAt ?? null) : null,
+      machine:
+        holder?.machineLabel ??
+        r.machineLabel ??
+        (away ? r.awayMachine : undefined) ??
+        null,
       owner: null,
+      ...(holderProduct ? { product: holderProduct } : {}),
+      ...(holderKind ? { appKind: holderKind } : {}),
+      ...(holderSession ? { session: holderSession } : {}),
       ...(holder?.linked || r.holderLinked ? { linked: true } : {}),
       ...(holder?.animal ? { animal: holder.animal } : {}),
     });
@@ -157,8 +171,10 @@ export function buildLibraryMentionPool(
       online: true,
       state: "online",
       lastActiveAt: null,
-      machine: null,
+      machine: a.machineLabel ?? null,
       owner: null,
+      ...(a.product ? { product: a.product } : {}),
+      ...(a.kind ? { appKind: a.kind } : {}),
       ...(a.linked ? { linked: true } : {}),
       ...(a.animal ? { animal: a.animal } : {}),
     });
@@ -548,4 +564,217 @@ export function resolveComposerRecipients({
     ...(explicitExcluded ? { explicitExcluded } : {}),
     matchedSpans,
   };
+}
+
+// #6148: Library composer @-mention autocomplete helpers sharing the exact same
+// word-boundary and code-exclusion rules as `scanLibraryMentions`.
+const ACTIVE_MENTION_RE =
+  /(?:^|[\s([{"'‘“（【「『:;,，。！？、；：])@([\p{L}\p{N}_ .-]{0,40}?)[.-]*$/u;
+
+export type LibraryActiveMentionToken = {
+  query: string;
+  /** Offset of the `@` character in the full composer string. */
+  start: number;
+};
+
+/**
+ * Returns the active `@query` token before `caret`, or `null` when the caret
+ * is not at a word-boundary `@` mention or is inside inline/fenced code.
+ */
+export function libraryMentionToken(
+  text: string,
+  caret: number,
+): LibraryActiveMentionToken | null {
+  const pos = Math.max(0, Math.min(caret, text.length));
+  if (pos === 0 || !text.includes("@")) return null;
+  const masked = maskLibraryCodeSpans(text);
+  const before = masked.slice(0, pos);
+  const m = ACTIVE_MENTION_RE.exec(before);
+  if (!m) return null;
+  const query = m[1] ?? "";
+  if (query.length > 40) return null;
+  const start = m.index + (m[0].startsWith("@") ? 0 : 1);
+  // Also suppress while typing inside an unclosed inline backtick span in the
+  // current paragraph (closed inline spans & fenced blocks were already masked).
+  const paraStart = before.lastIndexOf("\n\n", start);
+  const inParagraph = before.slice(paraStart === -1 ? 0 : paraStart + 2, start);
+  if (inParagraph.includes("`")) return null;
+  return { query, start };
+}
+
+function entryMatchNames(entry: LibraryRosterEntry): string[] {
+  const names = [entry.name];
+  if (entry.fallbackHandle) {
+    const fb = entry.fallbackHandle.replace(/^@/, "");
+    if (fb && fb.toLowerCase() !== entry.name.toLowerCase()) {
+      names.push(fb);
+    }
+  }
+  return names;
+}
+
+function sortLibraryEntries(
+  entries: readonly LibraryRosterEntry[],
+): LibraryRosterEntry[] {
+  return [...entries].sort(
+    (a, b) =>
+      Number(!a.online) - Number(!b.online) ||
+      a.name.localeCompare(b.name, "en", { sensitivity: "base" }),
+  );
+}
+
+/**
+ * Filters and orders the Library mention pool for `<MentionMenu>`:
+ * 1. Returns `null` once `query` has moved past a finished mention name + space
+ *    (unless a longer pool entry starts with `query`).
+ * 2. Matches both primary names and the Assistant's `@Assistant` fallback alias.
+ * 3. Strictly orders Built-in Assistant first, then Roles (online before away,
+ *    alphabetical), then connected live Sessions (alphabetical), matching `#6043`
+ *    and `<MentionMenu>`'s group boundaries 1:1.
+ */
+export function matchLibraryMentionPool(
+  pool: readonly LibraryRosterEntry[],
+  query: string,
+): LibraryRosterEntry[] | null {
+  const q = query.toLowerCase();
+  const done = pool.filter((entry) =>
+    entryMatchNames(entry).some((n) => q.startsWith(`${n.toLowerCase()} `)),
+  );
+  if (
+    done.length > 0 &&
+    !pool.some(
+      (entry) =>
+        entryMatchNames(entry).some((n) => n.toLowerCase().startsWith(q)) &&
+        !done.some((d) => d.key === entry.key),
+    )
+  ) {
+    return null;
+  }
+
+  const matched = pool.filter((entry) =>
+    entryMatchNames(entry).some((n) => n.toLowerCase().startsWith(q)),
+  );
+  const assistant = matched.filter((e) => e.key === HOSTED_AI_AGENT_KEY);
+  const roles = sortLibraryEntries(
+    matched.filter(
+      (e) =>
+        e.key !== HOSTED_AI_AGENT_KEY &&
+        (e.isRole === true || e.key.startsWith("role:")),
+    ),
+  );
+  const sessions = sortLibraryEntries(
+    matched.filter(
+      (e) =>
+        e.key !== HOSTED_AI_AGENT_KEY &&
+        e.isRole !== true &&
+        !e.key.startsWith("role:"),
+    ),
+  );
+  return [...assistant, ...roles, ...sessions];
+}
+
+const ACTIVE_MENTION_WORD_RE = /^[\p{L}\p{N}._-]+/u;
+
+/**
+ * Replaces the full active `@query` token starting at `tokenStart` (consuming
+ * any trailing word or dotted segments after `caretEnd` like `@ma|.dev` or
+ * `@ma.|dev`, while preserving terminal punctuation like `,`, `. `, or `)`)
+ * with the canonical `@Name ` token (quoted for multi-word names), positioning
+ * the caret immediately after the inserted space.
+ */
+export function replaceLibraryMentionToken(
+  text: string,
+  tokenStart: number,
+  caretEnd: number,
+  name: string,
+): {
+  next: string;
+  caret: number;
+  insertedToken: string;
+  replacedEnd: number;
+} {
+  const mention = formatInlineMention(name);
+  const insertedToken = `${mention} `;
+  const before = text.slice(0, tokenStart);
+  const queryStart = Math.min(tokenStart + 1, caretEnd);
+  const lastSpace = text.slice(queryStart, caretEnd).lastIndexOf(" ");
+  const segStart = lastSpace === -1 ? queryStart : queryStart + lastSpace + 1;
+  const wordMatch = ACTIVE_MENTION_WORD_RE.exec(text.slice(segStart));
+  const wordLen = wordMatch ? wordMatch[0].replace(/\.+$/, "").length : 0;
+  const replacedEnd = Math.max(caretEnd, segStart + wordLen);
+  // Collapse redundant leading horizontal spaces after the replaced word while preserving newlines.
+  const after = text.slice(replacedEnd).replace(/^ +/, "");
+  const next = `${before}${insertedToken}${after}`;
+  return {
+    next,
+    caret: before.length + insertedToken.length,
+    insertedToken,
+    replacedEnd,
+  };
+}
+
+export type DismissedLibraryMention = { at: number; pick?: string };
+export type LibrarySelRange = { start: number; end: number };
+
+/** Keeps dismissed/picked `@` offsets aligned across edits (matching CommentsBody). */
+export function shiftDismissedMentions(
+  prev: string,
+  next: string,
+  nextCaret: number,
+  list: readonly DismissedLibraryMention[],
+  prevSel?: LibrarySelRange,
+): DismissedLibraryMention[] {
+  if (list.length === 0 || next === "") return [];
+  const delta = next.length - prev.length;
+  let maxPre = Math.min(
+    prev.length,
+    next.length,
+    Math.max(0, nextCaret - Math.max(0, delta)),
+  );
+  const validSel =
+    prevSel !== undefined &&
+    prevSel.start >= 0 &&
+    prevSel.start <= prevSel.end &&
+    prevSel.end <= prev.length &&
+    prevSel.start <= next.length &&
+    prev.length - prevSel.end <= next.length &&
+    prev.slice(0, prevSel.start) === next.slice(0, prevSel.start) &&
+    prev.slice(prevSel.end) ===
+      next.slice(next.length - (prev.length - prevSel.end));
+  if (validSel) {
+    maxPre = Math.min(maxPre, prevSel.start);
+  }
+  let pre = 0;
+  while (pre < maxPre && prev[pre] === next[pre]) pre++;
+  let maxSuf = Math.min(prev.length - pre, next.length - pre);
+  if (validSel) {
+    maxSuf = Math.min(maxSuf, prev.length - prevSel.end);
+  }
+  let suf = 0;
+  while (
+    suf < maxSuf &&
+    prev[prev.length - 1 - suf] === next[next.length - 1 - suf]
+  ) {
+    suf++;
+  }
+  const sufStart = prev.length - suf;
+  const out: DismissedLibraryMention[] = [];
+  for (const d of list) {
+    let nextAt: number;
+    if (d.at >= sufStart && pre <= d.at) {
+      nextAt = d.at + delta;
+    } else if (d.at < pre) {
+      nextAt = d.at;
+    } else {
+      continue;
+    }
+    if (
+      nextAt >= 0 &&
+      next[nextAt] === "@" &&
+      (d.pick === undefined || next.startsWith(d.pick, nextAt))
+    ) {
+      out.push(nextAt === d.at ? d : { ...d, at: nextAt });
+    }
+  }
+  return out;
 }

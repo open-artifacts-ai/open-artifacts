@@ -378,6 +378,22 @@ const TSX_MOBILE_HEIGHT_ALLOWLIST: readonly TsxAllowlistEntry[] = [
     reason:
       "The invite dialog's To field: a multi-line box of address chips (#5700)",
   },
+  {
+    file: "apps/dashboard/src/viewer/comments/asks.tsx",
+    token: "max-[640px]:min-h-11",
+    marker: '" max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11"',
+    category: "menu-or-choice-row",
+    reason:
+      "Opt-in MentionMenu touchFriendlyRows option row reserves 44px touch height on mobile (#6148)",
+  },
+  {
+    file: "apps/dashboard/src/viewer/comments/asks.tsx",
+    token: "[@media(pointer:coarse)]:min-h-11",
+    marker: '" max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11"',
+    category: "menu-or-choice-row",
+    reason:
+      "Opt-in MentionMenu touchFriendlyRows option row reserves 44px touch height on coarse pointers (#6148)",
+  },
 ];
 
 const allowKey = (
