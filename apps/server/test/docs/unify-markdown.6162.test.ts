@@ -870,4 +870,60 @@ describe("Phase 3 — lossless auto-migration with lazy DocRoom.seedOnce", () =>
     expect(histImgRes.status).toBe(200);
     expect(new Uint8Array(await histImgRes.arrayBuffer())).toEqual(PNG_BYTES);
   });
+
+  it("Codex R3 regression: restoring historical v1 with entry README.md + companion doc.md/doc.json restores declared README.md, never companion doc.md/doc.json", async () => {
+    setFlags(false, true);
+
+    // v1: declared entry is README.md, alongside companion files named doc.md and doc.json.
+    const v1Res = await post(R.artifacts, {
+      title: `Mixed Manifest ${tag}`,
+      format: "markdown",
+      entry: "README.md",
+      files: {
+        "README.md": "# Declared Entry\n\nRestored from README.md.\n",
+        "doc.md": "# Wrong Companion Doc\n\nMust NOT be restored.\n",
+        "doc.json": JSON.stringify({
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Wrong companion JSON" }],
+            },
+          ],
+        }),
+      },
+    });
+    expect(v1Res.status).toBe(201);
+    const { id } = (await v1Res.json()) as { id: string };
+
+    // v2: eligible README-only Markdown version (triggers auto-migration).
+    const v2Res = await post(R.versions(id), {
+      format: "markdown",
+      entry: "README.md",
+      files: {
+        "README.md": "# V2 Eligible\n\nClean README-only version.\n",
+      },
+    });
+    expect(v2Res.status).toBe(201);
+
+    // Flip flag ON, auto-migrate v2 to Doc, open room, then restore historical v1!
+    setFlags(true, true);
+    const batch = await migrateEligibleMarkdownBatch(env, {
+      limit: 50,
+      imagesOn: true,
+    });
+    expect(batch.migrated).toBeGreaterThanOrEqual(1);
+
+    if (!env.DOC_ROOM) throw new Error("DOC_ROOM binding missing");
+    const room = env.DOC_ROOM.get(env.DOC_ROOM.idFromName(id));
+    expect(await room.markdown()).toContain("Clean README-only version.");
+
+    const restoreRes = await post(R.docRestore(id, 1), {});
+    expect(restoreRes.status, await restoreRes.clone().text()).toBe(201);
+    const restoredMd = await room.markdown();
+    expect(restoredMd).toContain("Declared Entry");
+    expect(restoredMd).toContain("Restored from README.md.");
+    expect(restoredMd).not.toContain("Wrong Companion Doc");
+    expect(restoredMd).not.toContain("Wrong companion JSON");
+  });
 });

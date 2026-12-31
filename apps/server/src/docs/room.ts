@@ -3634,10 +3634,10 @@ export class DocRoom extends DurableObject<Env> {
         });
       await this.ensureSeeded();
       const row = await this.env.DB.prepare(
-        "select entry, manifest from versions where artifact_id = ? and version = ?",
+        "select entry, manifest, doc_save as docSave from versions where artifact_id = ? and version = ?",
       )
         .bind(this.artifactId(), from)
-        .first<{ entry: string; manifest: string }>();
+        .first<{ entry: string; manifest: string; docSave: string | null }>();
       if (!row) throw new Error("version_not_found");
       const loaded = await loadVersionMarkdownForDoc(
         this.env,
@@ -4705,12 +4705,17 @@ export class DocRoom extends DurableObject<Env> {
     json: unknown | null;
   } | null> {
     const row = await this.env.DB.prepare(
-      `select v.version, v.entry, v.manifest from versions v join artifacts a
+      `select v.version, v.entry, v.manifest, v.doc_save as docSave from versions v join artifacts a
          on a.id = v.artifact_id and a.current_version = v.version
        where a.id = ?`,
     )
       .bind(this.artifactId())
-      .first<{ version: number; entry: string; manifest: string }>();
+      .first<{
+        version: number;
+        entry: string;
+        manifest: string;
+        docSave: string | null;
+      }>();
     if (!row) return null;
     return loadVersionMarkdownForDoc(
       this.env,

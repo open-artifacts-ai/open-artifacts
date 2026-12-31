@@ -270,7 +270,7 @@ export async function loadVersionMarkdownForDoc(
   env: Env,
   artifactId: string,
   version: number,
-  row: { entry: string; manifest: string },
+  row: { entry: string; manifest: string; docSave?: string | null },
   onBadJson?: (err: unknown) => void,
 ): Promise<{ md: string; json: unknown | null } | null> {
   let files: ManifestEntry[];
@@ -284,19 +284,36 @@ export async function loadVersionMarkdownForDoc(
     const o = f ? await env.FILES.get(f.key) : null;
     return o ? await o.text() : null;
   };
-  const raw = await read("doc.json");
-  let json: unknown | null = null;
-  if (raw !== null) {
-    try {
-      json = JSON.parse(raw);
-    } catch (e) {
-      onBadJson?.(e);
+  // Only treat a version as a native Doc JSON snapshot when its declared entry
+  // IS `doc.md` and it carries `doc.json` from a real Doc save (or pure Doc
+  // snapshot manifest). Legacy Markdown versions with `entry !== "doc.md"` (or
+  // extra companion files) must NEVER prefer a companion `doc.json`/`doc.md`
+  // over their declared `row.entry` (#6162).
+  const isNativeDocSnapshot =
+    row.entry === DOC_ENTRY &&
+    files.some((e) => e.path === "doc.json") &&
+    (row.docSave != null ||
+      files.every(
+        (e) =>
+          e.path === DOC_ENTRY ||
+          e.path === "doc.json" ||
+          e.path === "doc.yjs" ||
+          e.path === "index.html",
+      ));
+  if (isNativeDocSnapshot) {
+    const raw = await read("doc.json");
+    let json: unknown | null = null;
+    if (raw !== null) {
+      try {
+        json = JSON.parse(raw);
+      } catch (e) {
+        onBadJson?.(e);
+      }
     }
-  }
-  const hasDocMd = files.some((e) => e.path === DOC_ENTRY);
-  if (json !== null) {
-    const md = hasDocMd ? ((await read(DOC_ENTRY)) ?? "") : "";
-    return { md, json };
+    if (json !== null) {
+      const md = (await read(DOC_ENTRY)) ?? "";
+      return { md, json };
+    }
   }
 
   // Always check cached normalized seed first (covers legacy Markdown whose
@@ -307,7 +324,9 @@ export async function loadVersionMarkdownForDoc(
     return { md: await cachedSeed.text(), json: null };
   }
 
-  const mdPath = hasDocMd ? DOC_ENTRY : row.entry;
+  // Always load the version's declared entry file — never substitute a
+  // companion `doc.md` when `row.entry` is something else (e.g. `README.md`).
+  const mdPath = row.entry;
   const originalMd = await read(mdPath);
   if (originalMd === null) return null;
 

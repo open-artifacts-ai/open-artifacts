@@ -42,6 +42,7 @@ describe("runtime flag registry (#3947)", () => {
       "sharing.cross_instance",
       "artifacts.relink_agent",
       "docs.images",
+      "docs.unify_markdown",
       "onboarding.inspiration_v1",
       "artifacts.react_runtime",
       "mobile.apns_push",
