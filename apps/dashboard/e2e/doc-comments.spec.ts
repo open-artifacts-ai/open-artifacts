@@ -355,19 +355,33 @@ for (const hosted of [false, true] as const) {
                       comments?: Array<{ ask?: { question?: string } }>;
                     }>;
                   };
-                  const target = data.threads?.find((t) =>
+                  const askTarget = data.threads?.find((t) =>
                     t.comments?.some(
                       (c) => c.ask?.question === "Which layout do we ship?",
                     ),
                   );
-                  if (target) {
-                    target.anchor = {
+                  const regularTarget = data.threads?.find(
+                    (t) => t !== askTarget && t.comments?.every((c) => !c.ask),
+                  );
+                  if (askTarget) {
+                    askTarget.anchor = {
                       kind: "text",
                       version: 2,
                       exact: "landing page",
                       prefix: "",
                       suffix: "",
                     };
+                  }
+                  if (regularTarget) {
+                    regularTarget.anchor = {
+                      kind: "text",
+                      version: 2,
+                      exact: "rollout",
+                      prefix: "",
+                      suffix: "",
+                    };
+                  }
+                  if (askTarget || regularTarget) {
                     return new Response(JSON.stringify(data), {
                       status: res.status,
                       statusText: res.statusText,
@@ -384,8 +398,12 @@ for (const hosted of [false, true] as const) {
 
           await open(page, info, `&asks=1${hosted ? "&hosted=1" : ""}`);
 
+          const regularHighlight = page.locator(
+            ".oa-doc-anchor:not(.oa-doc-anchor-ask)",
+          );
           const askHighlight = page.locator(".oa-doc-anchor-ask");
           const askChip = page.locator(".oa-doc-ask-chip");
+          await expect(regularHighlight).toBeVisible();
           await expect(askHighlight).toBeVisible();
           await expect(askChip).toBeVisible();
 
@@ -406,6 +424,51 @@ for (const hosted of [false, true] as const) {
             }
             await expect(commentsSurface).toHaveCount(0);
           };
+
+          // Open regular comment highlight first, then verify open-thread switching
+          // on desktop (or modal sheet backdrop dismissal parity on 390px phone).
+          await regularHighlight.click();
+          await expect(commentsSurface).toBeVisible();
+          await expect(
+            commentsSurface.getByRole("button", {
+              name: "Show in page: rollout",
+              pressed: true,
+            }),
+          ).toBeVisible();
+          if (width === 1280) {
+            await askHighlight.click();
+            await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+            await expect(
+              page.getByRole("dialog", { name: "Inline ask" }),
+            ).toHaveCount(0);
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: landing page",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await regularHighlight.click();
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: rollout",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await askChip.click();
+            await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: landing page",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await closeComments();
+          } else {
+            const backdrop = page.locator("[data-sheet-backdrop]");
+            await expect(backdrop).toBeVisible();
+            await backdrop.click({ position: { x: 16, y: 16 } });
+            await expect(commentsSurface).toHaveCount(0);
+          }
 
           // 1. Clicking the inline Ask highlight opens Comments directly to the Ask thread.
           await askHighlight.click();

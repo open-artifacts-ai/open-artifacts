@@ -73,8 +73,13 @@ for (const width of [1280, 390] as const) {
             "Release schedule",
           );
 
+          const regularHighlight = page.locator(
+            ".oa-doc-anchor:not(.oa-doc-anchor-ask)",
+          );
           const askHighlight = page.locator(".oa-doc-anchor-ask");
           const askChip = page.locator(".oa-doc-ask-chip");
+          await expect(regularHighlight).toBeVisible();
+          await expect(regularHighlight).toHaveText("release window");
           await expect(askHighlight).toBeVisible();
           await expect(askHighlight).toHaveText("delivery date");
           await expect(askChip).toBeVisible();
@@ -84,6 +89,33 @@ for (const width of [1280, 390] as const) {
             .or(page.getByRole("complementary", { name: "Comments" }))
             .or(page.getByRole("dialog", { name: "Comments" }));
           await expect(commentsSurface).toHaveCount(0);
+
+          const expectNoFloatingPopover = async () => {
+            await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+            await expect(
+              page.getByRole("dialog", { name: "Inline ask" }),
+            ).toHaveCount(0);
+          };
+
+          const expectAskActive = async () => {
+            await expectNoFloatingPopover();
+            await expect(commentsSurface).toBeVisible();
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: delivery date",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await expect(commentsSurface).toContainText(
+              "The team needs a day to prepare.",
+            );
+            await expect(commentsSurface).toContainText(
+              "When should we publish?",
+            );
+            await expect(
+              commentsSurface.getByRole("button", { name: /Thursday/ }),
+            ).toBeVisible();
+          };
 
           const closeComments = async () => {
             const closeBtn = page
@@ -97,29 +129,52 @@ for (const width of [1280, 390] as const) {
             await expect(commentsSurface).toHaveCount(0);
           };
 
-          // 1. Clicking the inline Ask highlight opens Comments sidebar to the Ask thread.
-          await askHighlight.click();
-          await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
-          await expect(
-            page.getByRole("dialog", { name: "Inline ask" }),
-          ).toHaveCount(0);
+          // 1. Open Comments via the regular "release window" highlight first.
+          await regularHighlight.click();
           await expect(commentsSurface).toBeVisible();
           await expect(
             commentsSurface.getByRole("button", {
-              name: "Show in page: delivery date",
+              name: "Show in page: release window",
               pressed: true,
             }),
           ).toBeVisible();
-          await expect(commentsSurface).toContainText(
-            "The team needs a day to prepare.",
-          );
-          await expect(commentsSurface).toContainText(
-            "When should we publish?",
-          );
-          await expect(
-            commentsSurface.getByRole("button", { name: /Thursday/ }),
-          ).toBeVisible();
+          await expect(commentsSurface).toContainText("Window looks good.");
 
+          if (width === 1280) {
+            // 2a. Desktop: while Comments is ALREADY OPEN on "release window",
+            // clicking the inline Ask highlight switches directly to the Ask thread.
+            await askHighlight.click();
+            await expectAskActive();
+            await page.screenshot({
+              path: info.outputPath(
+                `doc-ask-sidebar-${hosted ? "hosted" : "selfhosted"}-${width}-${colorScheme}-switch.png`,
+              ),
+              animations: "disabled",
+            });
+
+            // Switch back to "release window", then click the amber Ask chip while open.
+            await regularHighlight.click();
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: release window",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await askChip.click();
+            await expectAskActive();
+          } else {
+            // 2b. Phone (390px): preserve existing #3048/#3053 modal sheet backdrop
+            // behavior, dismiss via the backdrop, then open the Ask via highlight & chip.
+            const backdrop = page.locator("[data-sheet-backdrop]");
+            await expect(backdrop).toBeVisible();
+            await backdrop.click({ position: { x: 16, y: 16 } });
+            await expect(commentsSurface).toHaveCount(0);
+          }
+
+          // 3. Closed-panel click on inline Ask highlight opens Comments directly to the Ask.
+          if ((await commentsSurface.count()) > 0) await closeComments();
+          await askHighlight.click();
+          await expectAskActive();
           await page.screenshot({
             path: info.outputPath(
               `doc-ask-sidebar-${hosted ? "hosted" : "selfhosted"}-${width}-${colorScheme}.png`,
@@ -127,19 +182,12 @@ for (const width of [1280, 390] as const) {
             animations: "disabled",
           });
 
-          // 2. Closing Comments and clicking the amber Ask chip also opens Comments sidebar.
+          // 4. Closed-panel click on amber Ask chip also opens Comments directly to the Ask.
           await closeComments();
           await askChip.click();
-          await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
-          await expect(
-            page.getByRole("dialog", { name: "Inline ask" }),
-          ).toHaveCount(0);
-          await expect(commentsSurface).toBeVisible();
-          await expect(commentsSurface).toContainText(
-            "When should we publish?",
-          );
+          await expectAskActive();
 
-          // 3. Answering the Ask inside the Comments sidebar continues to work and persists.
+          // 5. Answering the Ask inside the Comments sidebar continues to work and persists.
           const answered = page.waitForResponse(
             (r) =>
               r.request().method() !== "GET" && /\/comments\//.test(r.url()),
@@ -157,12 +205,23 @@ for (const width of [1280, 390] as const) {
             commentsSurface.getByRole("button", { name: "Change" }),
           ).toBeVisible();
 
+          // 6. After reload, verify the saved answer persists (Comments restores open
+          // via URL/state; only click the toggle if collapsed).
           await page.reload();
           await expect(page.locator(".ProseMirror")).toContainText(
             "Release schedule",
           );
-          await page.getByRole("button", { name: /^Comments/ }).click();
+          const commentsToggle = page.getByRole("button", {
+            name: /^Comments/,
+          });
+          if (
+            (await commentsSurface.count()) === 0 &&
+            (await commentsToggle.getAttribute("aria-expanded")) === "false"
+          ) {
+            await commentsToggle.click();
+          }
           await expect(commentsSurface).toBeVisible();
+          await expect(commentsSurface).toContainText("Thursday");
           await expect(
             commentsSurface.getByRole("button", { name: "Change" }),
           ).toBeVisible();

@@ -652,8 +652,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   --oa-doc-alert-warn-bar: #b45309;
   --oa-doc-alert-caution-bg: #fef0ee;
   --oa-doc-alert-caution-bar: #be2f1c;
-  --oa-doc-ask-bg: #fffaf0;
-  --oa-doc-ask-border: #ebd4a2;
   --oa-doc-dock-bg: var(--oa-surface);
   --oa-doc-dock-border: rgba(17, 19, 24, 0.08);
   --oa-doc-dock-shadow:
@@ -691,8 +689,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     --oa-doc-alert-warn-bar: #e7b44f;
     --oa-doc-alert-caution-bg: #321815;
     --oa-doc-alert-caution-bar: #ff7f6b;
-    --oa-doc-ask-bg: #211a0f;
-    --oa-doc-ask-border: #4a3a1e;
     --oa-doc-dock-bg: #181c23;
     --oa-doc-dock-border: rgba(255, 255, 255, 0.1);
     --oa-doc-dock-shadow:
@@ -724,8 +720,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     --oa-doc-alert-warn-bar: #e7b44f;
     --oa-doc-alert-caution-bg: #321815;
     --oa-doc-alert-caution-bar: #ff7f6b;
-    --oa-doc-ask-bg: #211a0f;
-    --oa-doc-ask-border: #4a3a1e;
     --oa-doc-dock-bg: #181c23;
     --oa-doc-dock-border: rgba(255, 255, 255, 0.1);
     --oa-doc-dock-shadow:

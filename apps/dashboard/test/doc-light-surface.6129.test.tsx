@@ -96,8 +96,6 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     expect(light["--oa-doc-alert-tip-bar"]).toBe("#157a3a");
     expect(light["--oa-doc-alert-warn-bg"]).toBe("#fff7e6");
     expect(light["--oa-doc-alert-warn-bar"]).toBe("#b45309");
-    expect(light["--oa-doc-ask-bg"]).toBe("#fffaf0");
-    expect(light["--oa-doc-ask-border"]).toBe("#ebd4a2");
     expect(lightBlock).toContain("background: var(--oa-doc-canvas);");
     expect(lightBlock).not.toContain("background: var(--oa-bg);");
   });
@@ -122,8 +120,6 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     expect(dark["--oa-doc-alert-tip-bar"]).toBe("#5bc77f");
     expect(dark["--oa-doc-alert-warn-bg"]).toBe("#291f10");
     expect(dark["--oa-doc-alert-warn-bar"]).toBe("#e7b44f");
-    expect(dark["--oa-doc-ask-bg"]).toBe("#211a0f");
-    expect(dark["--oa-doc-ask-border"]).toBe("#4a3a1e");
     expect(dark["--oa-doc-dock-bg"]).toBe("#181c23");
   });
 
@@ -179,7 +175,6 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
       ["--oa-doc-ink-body", "--oa-doc-alert-note-bg", 10],
       ["--oa-doc-ink-body", "--oa-doc-alert-tip-bg", 10],
       ["--oa-doc-ink-body", "--oa-doc-alert-warn-bg", 10],
-      ["--oa-doc-ink-h", "--oa-doc-ask-bg", 10],
     ];
 
     checkPairs("light", light, pairs);
@@ -205,8 +200,10 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     expect(viewerCss).toMatch(
       /\.oa-doc-prose \.oa-doc-table th \{[^}]*background: var\(--oa-doc-tbl-head, var\(--oa-surface-2\)\);/,
     );
-    // #6174: floating Ask popover removed from Docs; inline Ask clicks open the Comments sidebar.
+    // #6174: floating Ask popover and its unused tokens removed from Docs; inline Ask clicks open the Comments sidebar.
     expect(viewerCss).not.toContain(".oa-doc-ask-popover");
+    expect(viewerCss).not.toContain("--oa-doc-ask-bg");
+    expect(viewerCss).not.toContain("--oa-doc-ask-border");
     expect(viewerCss).toMatch(
       /\.oa-doc \.oa-float-pill \{[^}]*background: var\(--oa-doc-dock-bg\);/,
     );
