@@ -68,6 +68,8 @@ import {
   renderSkillTemplate,
   SKILL_PARTS,
   type SkillPart,
+  STAGE_MEMORY_PROPOSALS_GATED_TOOLS,
+  UNIFIED_MEMORY_GATED_TOOLS,
 } from "../src/mcp/skill-template.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { FLAG_LISTED_TOOLS } from "../src/mcp/tool-list.js";
@@ -347,17 +349,21 @@ describe("skill.md drift", () => {
     const docs = docsAvailable(env as never, { "docs.enabled": true })
       ? 0
       : DOC_GATED_TOOLS.length;
+    const hiddenMemory =
+      UNIFIED_MEMORY_GATED_TOOLS.length +
+      STAGE_MEMORY_PROPOSALS_GATED_TOOLS.length;
     const n =
       TOOL_DEFS.length -
       GITHUB_TOOLS.length -
       INSTANCE_CONFIG_GATED_TOOLS.length -
+      hiddenMemory -
       1 -
       docs;
     const setupMd = await skillPart("setup");
     // Count declarations, so an unrelated limit such as "25 MB" is ignored.
     expect(setupMd.match(/up to \d+ tools/g)).toEqual([`up to ${n} tools`]);
     expect(await skillPart("setup", E({ FEATURES: "spaces" }))).toContain(
-      `up to ${TOOL_DEFS.length - GITHUB_TOOLS.length - INSTANCE_CONFIG_GATED_TOOLS.length - docs} tools`,
+      `up to ${TOOL_DEFS.length - GITHUB_TOOLS.length - INSTANCE_CONFIG_GATED_TOOLS.length - hiddenMemory - docs} tools`,
     );
   });
 
@@ -1537,6 +1543,8 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         TOOL_DEFS.length -
           GITHUB_TOOLS.length -
           INSTANCE_CONFIG_GATED_TOOLS.length -
+          UNIFIED_MEMORY_GATED_TOOLS.length -
+          STAGE_MEMORY_PROPOSALS_GATED_TOOLS.length -
           1 -
           1,
       );
@@ -1568,6 +1576,8 @@ describe("edit_doc in the skill is per install (#2578)", () => {
           TOOL_DEFS.length -
             GITHUB_TOOLS.length -
             INSTANCE_CONFIG_GATED_TOOLS.length -
+            UNIFIED_MEMORY_GATED_TOOLS.length -
+            STAGE_MEMORY_PROPOSALS_GATED_TOOLS.length -
             1 -
             (busOn(e) ? 0 : BUS_TOOLS.length),
         );

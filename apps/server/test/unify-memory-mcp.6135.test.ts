@@ -1187,6 +1187,122 @@ describe("#6135 flag ON (mcp.unified_memory=true): Unified Private Memory on /mc
     expect(afterPrune.every((g) => Boolean(g.disabledAt))).toBe(true);
   });
 
+  it("Codex R7: /skill.md, /skill/tools.md, /skill/setup.md and /skill/import.md gate unified memory guidance, tools, cache keys and ETags across modes in one process", async () => {
+    const fetchSkill = (
+      path: string,
+      overrides: string,
+      ifNoneMatch?: string,
+    ) =>
+      callWorker(
+        new Request(`${APP}${path}`, {
+          headers: ifNoneMatch ? { "if-none-match": ifNoneMatch } : undefined,
+        }),
+        E({ FLAG_OVERRIDES: overrides }),
+      );
+
+    const sectionNames = (md: string) =>
+      [...md.matchAll(/^### ([a-z0-9_]+)$/gm)].map((m) => m[1]);
+
+    // 1. Flag OFF (mcp.unified_memory=0, onboarding.context_bootstrap=0)
+    const [skillOff, toolsOff, setupOff] = await Promise.all([
+      fetchSkill("/skill.md", "mcp.unified_memory=0"),
+      fetchSkill("/skill/tools.md", "mcp.unified_memory=0"),
+      fetchSkill("/skill/setup.md", "mcp.unified_memory=0"),
+    ]);
+    const skillOffMd = await skillOff.text();
+    const toolsOffMd = await toolsOff.text();
+    const setupOffMd = await setupOff.text();
+    const etagSkillOff = skillOff.headers.get("etag") ?? "";
+    const etagToolsOff = toolsOff.headers.get("etag") ?? "";
+    const etagSetupOff = setupOff.headers.get("etag") ?? "";
+    expect(skillOffMd).toContain("open-artifacts-memory");
+    expect(skillOffMd).toContain("/memory/mcp");
+    const namesOff = sectionNames(toolsOffMd);
+    expect(namesOff).not.toContain("load_memory");
+    expect(namesOff).not.toContain("save_memory");
+    expect(namesOff).not.toContain("forget_memory");
+    expect(namesOff).not.toContain("stage_memory_proposals");
+    expect(setupOffMd).toContain(`up to ${namesOff.length} tools`);
+
+    // 2. Unified ON, contextBootstrap OFF (same process!)
+    const [skillOn, toolsOn, setupOn] = await Promise.all([
+      fetchSkill("/skill.md", "mcp.unified_memory=1", etagSkillOff),
+      fetchSkill("/skill/tools.md", "mcp.unified_memory=1", etagToolsOff),
+      fetchSkill("/skill/setup.md", "mcp.unified_memory=1", etagSetupOff),
+    ]);
+    expect(skillOn.status).toBe(200);
+    expect(toolsOn.status).toBe(200);
+    expect(setupOn.status).toBe(200);
+    const skillOnMd = await skillOn.text();
+    const toolsOnMd = await toolsOn.text();
+    const setupOnMd = await setupOn.text();
+    const etagSkillOn = skillOn.headers.get("etag") ?? "";
+    const etagToolsOn = toolsOn.headers.get("etag") ?? "";
+    const etagSetupOn = setupOn.headers.get("etag") ?? "";
+    expect(etagSkillOn).not.toBe(etagSkillOff);
+    expect(etagToolsOn).not.toBe(etagToolsOff);
+    expect(etagSetupOn).not.toBe(etagSetupOff);
+    expect(skillOnMd).not.toContain("open-artifacts-memory");
+    expect(skillOnMd).not.toContain("/memory/mcp");
+    expect(skillOnMd).toContain("At session start, call load_memory once");
+    const namesOn = sectionNames(toolsOnMd);
+    expect(namesOn).toContain("load_memory");
+    expect(namesOn).toContain("save_memory");
+    expect(namesOn).toContain("forget_memory");
+    expect(namesOn).not.toContain("stage_memory_proposals");
+    expect(namesOn.length).toBe(namesOff.length + 3);
+    expect(setupOnMd).toContain(`up to ${namesOn.length} tools`);
+
+    // 3. Both mcp.unified_memory=1 and onboarding.context_bootstrap=1 (same process!)
+    const [toolsBoth, setupBoth, importOff, importOn] = await Promise.all([
+      fetchSkill(
+        "/skill/tools.md",
+        "mcp.unified_memory=1,onboarding.context_bootstrap=1",
+        etagToolsOn,
+      ),
+      fetchSkill(
+        "/skill/setup.md",
+        "mcp.unified_memory=1,onboarding.context_bootstrap=1",
+        etagSetupOn,
+      ),
+      fetchSkill(
+        "/skill/import.md",
+        "mcp.unified_memory=0,onboarding.context_bootstrap=1",
+      ),
+      fetchSkill(
+        "/skill/import.md",
+        "mcp.unified_memory=1,onboarding.context_bootstrap=1",
+      ),
+    ]);
+    expect(toolsBoth.status).toBe(200);
+    expect(setupBoth.status).toBe(200);
+    const toolsBothMd = await toolsBoth.text();
+    const setupBothMd = await setupBoth.text();
+    const importOffMd = await importOff.text();
+    const importOnMd = await importOn.text();
+    const namesBoth = sectionNames(toolsBothMd);
+    expect(namesBoth).toContain("stage_memory_proposals");
+    expect(namesBoth.length).toBe(namesOn.length + 1);
+    expect(setupBothMd).toContain(`up to ${namesBoth.length} tools`);
+    expect(toolsBoth.headers.get("etag")).not.toBe(etagToolsOn);
+    expect(setupBoth.headers.get("etag")).not.toBe(etagSetupOn);
+    expect(importOffMd).toContain("on the `open-artifacts-memory` connection");
+    expect(importOnMd).toContain("on your `/mcp` connection");
+    expect(importOnMd).not.toContain("open-artifacts-memory");
+    expect(importOn.headers.get("etag")).not.toBe(
+      importOff.headers.get("etag"),
+    );
+
+    // 4. Flipping back OFF in the same process never serves cached ON bytes!
+    const skillBackOff = await fetchSkill(
+      "/skill.md",
+      "mcp.unified_memory=0",
+      etagSkillOn,
+    );
+    expect(skillBackOff.status).toBe(200);
+    expect(await skillBackOff.text()).toContain("open-artifacts-memory");
+  });
+
   it("Desktop /auth/desktop/token and /api/v1/desktop/connections omit memory_oauth & connections.memory when mcp.unified_memory=1", async () => {
     const testEnv = E({
       FLAG_OVERRIDES: "desktop.app=1,mcp.unified_memory=1",

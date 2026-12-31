@@ -19,6 +19,14 @@ export const MEMORY_RECALL =
   "Offer a brief save_memory note from the first lasting decision, preference or convention. Update on similar_exists. " +
   "Verify live state before acting (list_user_decisions, list_comments, git/GitHub).";
 
+/** Unified /mcp recall guidance when `mcp.unified_memory` is enabled (#6135). */
+export const MEMORY_RECALL_UNIFIED =
+  "At session start, call load_memory once for the active project. " +
+  "Before asking the user, starting work or creating resources (tokens, flags, specs), ask memory_search a natural-language question (meaning + keywords). " +
+  "/mcp covers readable pages, threads, decisions and private notes (load_memory, save_memory, forget_memory, memory_search, memory_read). " +
+  "Offer a brief save_memory note from the first lasting decision, preference or convention. Update on similar_exists. " +
+  "Verify live state before acting (list_user_decisions, list_comments, git/GitHub).";
+
 /**
  * What the memory tools do, for MCP session instructions: a description, not a
  * habit. MEMORY_RECALL (the skill's wording) says when to use them.

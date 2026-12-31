@@ -1825,6 +1825,42 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
 });
 
 /**
+ * #6135: PATCH /api/v1/oauth-clients/:grantId admits capped callers and demoted
+ * guests for pause (`{ enabled: false }`, probed in ORG_WRITES above), while
+ * label edits (`{ label: "probe" }`) remain restricted to uncapped active team
+ * members. Verify both member allows and capped/guest refusals explicitly.
+ */
+describe("PATCH /api/v1/oauth-clients/:grantId label edit policy (#6135)", () => {
+  it.each([
+    ["orgOwner", 200],
+    ["orgAdmin", 200],
+    ["personalOwner", 200],
+    ["otherMember", 200],
+    ["staleSynced", 200],
+    ["restrictedContractor", 404],
+    ["guestShared", 404],
+    ["guestMappedEditor", 404],
+    ["everySpaceGuest", 404],
+    ["suspendedUser", 401],
+    ["removedUser", 401],
+  ] as const)("%s -> %i on { label: 'probe' }", async (who, want) => {
+    const { grantId } = await w.orgReal(who, ["grantId"]);
+    const r = await io.fetch?.(
+      new Request(`${BASE}/api/v1/oauth-clients/${grantId}`, {
+        method: "PATCH",
+        headers: {
+          cookie: w.creds[who].cookie as string,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ label: "probe" }),
+      }),
+    );
+    expect(r?.status).toBe(want);
+  });
+});
+
+/**
  * The OAuth store copy (#1008) is a public write with no session: only its
  * bearer key opens it, so there is no CSRF case or refusal mode. No caller's
  * cookie or token is that key: each answers 404, the header on or off, with
