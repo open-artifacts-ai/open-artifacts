@@ -379,7 +379,7 @@ describe("TopNavV2 version chip (#5215, pick build_in_actions)", () => {
     expect(onVersions).toHaveBeenCalledTimes(1);
   });
 
-  it("places vN chip beside title in bar2Left when embedded in Desktop tray", async () => {
+  it("places vN chip in right action cluster and openFull before More when embedded in Inbox tray (#6163)", async () => {
     renderTopNav({
       embedded: {
         controls: <span data-testid="tray-controls" />,
@@ -394,10 +394,21 @@ describe("TopNavV2 version chip (#5215, pick build_in_actions)", () => {
       return el;
     });
     const actions = bar2.querySelector<HTMLElement>("[data-topnav-actions]");
-    expect(actions?.querySelector("[data-versions-chip]")).toBeNull();
-    const chip = bar2.querySelector<HTMLElement>("[data-versions-chip]");
+    expect(actions).not.toBeNull();
+    const chip = actions?.querySelector<HTMLElement>("[data-versions-chip]");
     expect(chip).not.toBeNull();
     expect(chip).toHaveTextContent("v4");
+    expect(bar2.querySelectorAll("[data-versions-chip]")).toHaveLength(1);
+    const openFull = actions?.querySelector<HTMLElement>(
+      '[data-testid="tray-open"]',
+    );
+    const more = actions?.querySelector<HTMLElement>("[data-viewer-more]");
+    expect(openFull).not.toBeNull();
+    expect(more).not.toBeNull();
+    expect(
+      (openFull as HTMLElement).compareDocumentPosition(more as HTMLElement) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("renders vN chip + New version on Row 2 left at 390px mobile without duplicating desktop chip", async () => {

@@ -615,7 +615,7 @@ function Viewer({
       : undefined);
   const topNavV2 = knownViewer || !!embedded;
   const hostedInfo = useHosted();
-  const knowledgeGraphOn = useFlag(KNOWLEDGE_GRAPH_FLAG) && !embedded;
+  const knowledgeGraphOn = useFlag(KNOWLEDGE_GRAPH_FLAG);
   // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
   useEffect(() => (embedded ? undefined : pinOuterScroll()), [embedded]);
   const designEnabled = useFlag("design.enabled");
