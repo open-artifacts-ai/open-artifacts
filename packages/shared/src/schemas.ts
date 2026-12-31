@@ -2344,6 +2344,23 @@ export const OAuthClientPatchSchema = z
 export type OAuthClientPatch = z.infer<typeof OAuthClientPatchSchema>;
 export type OAuthClientPatchInput = z.input<typeof OAuthClientPatchSchema>;
 
+/** One grant reference in an atomic batch app ON/OFF toggle (#6135). */
+export const OAuthClientGrantRefSchema = z.strictObject({
+  grantId: z.string().min(1).max(128),
+  source: z.enum(["oauth", "gateway"]).optional(),
+});
+export type OAuthClientGrantRef = z.infer<typeof OAuthClientGrantRefSchema>;
+
+/**
+ * PATCH R.oauthClients -> OAuthClient[]. Atomically toggles every grant
+ * belonging to one AI app ON or OFF in a single D1 batch (#6135).
+ */
+export const OAuthClientsToggleSchema = z.strictObject({
+  enabled: z.boolean(),
+  grants: z.array(OAuthClientGrantRefSchema).min(1).max(50),
+});
+export type OAuthClientsToggle = z.infer<typeof OAuthClientsToggleSchema>;
+
 export const SettingsSchema = z.object({
   name: z.string().min(1).max(80),
   defaultVisibility: z.enum(["private", "team"]),

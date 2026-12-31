@@ -59,9 +59,6 @@ export const TOOLS = [
   "remove_ask_slot",
   "attach_artifact",
   "detach_artifact",
-  "load_memory",
-  "save_memory",
-  "forget_memory",
   "memory_search",
   "memory_read",
 ];

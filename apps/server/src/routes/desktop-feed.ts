@@ -1,10 +1,12 @@
-import { DesktopFeedQuerySchema, R } from "@oa/shared";
+import { DesktopFeedQuerySchema, MCP_UNIFIED_MEMORY_FLAG, R } from "@oa/shared";
 import { interactiveSession, requireUser } from "../auth/authz.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { requestCaller } from "../http/middleware.js";
+import { execCtx, requestCaller } from "../http/middleware.js";
 import { desktopConnections, desktopQuery } from "../mcp/desktop-connection.js";
 import { desktopFeedOf } from "../services/desktop-feed.js";
+import { sha256Hex } from "../util/crypto.js";
 import type { AppType } from "./index.js";
 
 export function mountDesktopFeed(app: AppType): void {
@@ -15,16 +17,23 @@ export function mountDesktopFeed(app: AppType): void {
     if (c.var.authMethod !== "pat" || c.var.tokenScope !== "full" || !token)
       throw new ApiError("forbidden", "Desktop sign-in required");
     c.header("Cache-Control", "no-store");
-    const connections = await desktopConnections(
-      c.env,
-      token,
-      user.id,
-      new URL(c.req.url).origin,
-      body,
-    );
-    // #6135: Private Memory is unified into /mcp; Desktop no longer wires a
-    // separate open-artifacts-memory companion server or OAuth client.
-    return c.json(connections);
+    const [connections, flags] = await Promise.all([
+      desktopConnections(
+        c.env,
+        token,
+        user.id,
+        new URL(c.req.url).origin,
+        body,
+      ),
+      runtimeFlags(c.env, user, execCtx(c), {
+        only: [MCP_UNIFIED_MEMORY_FLAG],
+      }),
+    ]);
+    // #6135: When mcp.unified_memory is ON, Private Memory is unified into /mcp
+    // so Desktop omits the separate open-artifacts-memory companion payload.
+    if (flags[MCP_UNIFIED_MEMORY_FLAG]) return c.json(connections);
+    const memory = { userId: user.id, profile: await sha256Hex(token) };
+    return c.json({ ...connections, memory });
   });
   // #4270: the desktop app's feed: the caller's open asks and the unread
   // replies and mentions an agent wrote to them, read with the app's token.

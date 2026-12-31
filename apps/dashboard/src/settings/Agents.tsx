@@ -1,4 +1,5 @@
 import {
+  MCP_UNIFIED_MEMORY_FLAG,
   R,
   SCOPED_PATS_FLAG,
   STREAM_NAME_RE,
@@ -46,7 +47,9 @@ import { BrowserClipCard } from "./BrowserClipCard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EmailCaptureCard } from "./EmailCaptureCard";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
+import { LegacyOAuthClients } from "./LegacyOAuthClients";
 import { McpSetup, MEMORY_MCP_ANCHOR, SnippetTabs } from "./McpSetup";
+import { MemoryHint } from "./MemoryHint";
 import { ScopedTokensCard } from "./ScopedTokens";
 import { StreamsCard } from "./Streams";
 import { saveTokenCommand } from "./snippets";
@@ -185,6 +188,7 @@ function OAuthClients() {
     }
     toggleEnabled.mutate(
       {
+        appKey: row.id,
         grants: row.grants.map((g) => ({
           grantId: g.grantId,
           source: g.source,
@@ -743,6 +747,9 @@ function TokensAndStreams() {
 }
 
 export const CONNECTIONS_INTRO =
+  "Connect an agent, and see the apps and tokens that act as you. Revoke any you don't recognize.";
+
+export const CONNECTIONS_INTRO_UNIFIED =
   "Connect an agent, and manage which apps can act as you in this workspace.";
 
 /** Settings › AI Apps & Tokens (#6106, formerly Connections): setup, connected apps, tokens. */
@@ -751,16 +758,25 @@ export function Connections() {
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
   const canConnect = useCanSetUpAgent();
+  const unifiedMemory = useFlag(MCP_UNIFIED_MEMORY_FLAG);
   const fromMemory = useRouterState({
     select: (state) => state.location.hash === MEMORY_MCP_ANCHOR,
   });
   const memoryToggle = useRef<HTMLButtonElement>(null);
+  function showMemory() {
+    const toggle = memoryToggle.current;
+    if (!toggle) return;
+    if (toggle.getAttribute("aria-checked") !== "true") toggle.click();
+    toggle.focus({ preventScroll: true });
+    toggle.closest("section")?.scrollIntoView?.({ block: "start" });
+  }
   return (
     <div className={STACK}>
       <ReadOnlyNote />
       <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
-        {CONNECTIONS_INTRO}
+        {unifiedMemory ? CONNECTIONS_INTRO_UNIFIED : CONNECTIONS_INTRO}
       </p>
+      {canConnect && !unifiedMemory && <MemoryHint onSetup={showMemory} />}
       <AgentSetupCard />
       <AgentRequests />
       <EmailCaptureCard />
@@ -775,7 +791,7 @@ export function Connections() {
           />
         </SettingsCard>
       )}
-      <OAuthClients />
+      {unifiedMemory ? <OAuthClients /> : <LegacyOAuthClients />}
       <TokensAndStreams />
       {/* A rare leftover: last, after what people come here for (Design). */}
       <GoogleWorkspaceRow />

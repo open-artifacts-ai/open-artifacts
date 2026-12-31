@@ -2012,6 +2012,9 @@
         "onboarding.context_bootstrap"
       ]
     },
+    "PATCH /api/v1/oauth-clients": {
+      "auth": "user"
+    },
     "PATCH /api/v1/oauth-clients/:grantId": {
       "auth": "user"
     },
@@ -3375,6 +3378,10 @@
       "tier": "internal"
     },
     "mcp.instance_config": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "mcp.unified_memory": {
       "defaultEnabled": false,
       "tier": "internal"
     },

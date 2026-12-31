@@ -112,7 +112,7 @@ test("#6135: unified Private Memory on /mcp, single ON/OFF switch, reload persis
   const patchOff = page.waitForResponse(
     (r) =>
       r.request().method() === "PATCH" &&
-      r.url().includes("/api/v1/oauth-clients/"),
+      new URL(r.url()).pathname === R.oauthClients,
   );
   await chatgptSwitch.click();
   await expect(chatgptSwitch).toHaveAttribute("aria-checked", "false");
@@ -163,7 +163,7 @@ test("#6135: unified Private Memory on /mcp, single ON/OFF switch, reload persis
   expect(await mcpToolsListStatus(chatgpt.token)).toBe(401);
 
   // 5. Verify clean error rollback when server refuses a toggle.
-  await page.route("**/api/v1/oauth-clients/*", async (route) => {
+  await page.route("**/api/v1/oauth-clients", async (route) => {
     if (route.request().method() === "PATCH") {
       await route.fulfill({
         status: 403,
@@ -172,7 +172,7 @@ test("#6135: unified Private Memory on /mcp, single ON/OFF switch, reload persis
           error: { code: "forbidden", message: "Switch refused by server" },
         }),
       });
-      await page.unroute("**/api/v1/oauth-clients/*");
+      await page.unroute("**/api/v1/oauth-clients");
       return;
     }
     await route.continue();
@@ -187,7 +187,7 @@ test("#6135: unified Private Memory on /mcp, single ON/OFF switch, reload persis
   const patchOn = page.waitForResponse(
     (r) =>
       r.request().method() === "PATCH" &&
-      r.url().includes("/api/v1/oauth-clients/"),
+      new URL(r.url()).pathname === R.oauthClients,
   );
   await chatgptAfterReload.click();
   await expect(chatgptAfterReload).toHaveAttribute("aria-checked", "true");

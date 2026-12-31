@@ -205,6 +205,69 @@ describe("Mute the asking agent on a For you ask card", () => {
   });
 });
 
+describe("#2921 Mute a connection in Settings", () => {
+  const NAME = "Example MCP client";
+  const GRANT = fixtures.oauthClients[0]?.grantId ?? "";
+  const openRowMenu = async () => {
+    fireEvent.pointerDown(
+      await screen.findByRole(
+        "button",
+        { name: `More for ${NAME}` },
+        { timeout: FIRST_LOAD_MS },
+      ),
+      { button: 0, pointerType: "mouse" },
+    );
+    return screen.findByRole("menu");
+  };
+
+  it("mutes by grant, says so with Undo, tags the row Muted, then Unmute deletes g:<grantId>", async () => {
+    const posts = calls("POST");
+    const dels = calls("DELETE");
+    forYou();
+    mount("/settings/connections");
+    let menu = await openRowMenu();
+    fireEvent.click(
+      await within(menu).findByRole("menuitem", { name: "Mute" }),
+    );
+    await waitFor(() =>
+      expect(posts.find((c) => c.path === R.meInboxMutes)?.body).toEqual({
+        kind: "agent",
+        grantId: GRANT,
+      }),
+    );
+    expect(
+      await screen.findByText(
+        `Muted ${NAME}. Its asks to you still show in For you.`,
+      ),
+    ).toBeInTheDocument();
+    // The state is a tag on the row; the menu item is the action.
+    await waitFor(() =>
+      expect(document.querySelector("[data-muted-tag]")?.textContent).toBe(
+        "Muted",
+      ),
+    );
+    menu = await openRowMenu();
+    fireEvent.click(
+      await within(menu).findByRole("menuitem", { name: "Unmute" }),
+    );
+    await waitFor(() =>
+      expect(
+        dels.some((c) => c.path === R.meInboxMute("agent", `g:${GRANT}`)),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-muted-tag]")).toBeNull(),
+    );
+  });
+
+  it("is absent on a server without For you", async () => {
+    mount("/settings/connections");
+    const menu = await openRowMenu();
+    await within(menu).findByRole("menuitem", { name: "Revoke…" });
+    expect(within(menu).queryByRole("menuitem", { name: "Mute" })).toBeNull();
+  });
+});
+
 describe("#2921 Mute your own agent in a thread's agents list", () => {
   /** The server marks the viewer's own agents canMute (and muted); never an id. */
   const agent = (name: string, own: boolean, muted = false): ThreadAgent => ({

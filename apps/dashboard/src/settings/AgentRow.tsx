@@ -118,41 +118,49 @@ export type ConnectedAppRow = {
 };
 
 /**
- * Collapses raw OAuth + gateway grants into one flat row per AI app/harness:
+ * Collapses raw OAuth + gateway grants into one flat row per canonical AI app:
  * - Excludes Open Artifacts Desktop and legacy "Open Artifacts Memory" bridge rows.
- * - Pairs legacy /memory/mcp grants onto their matching AI app's /mcp row so one
- *   ON/OFF switch controls both artifacts and memory together.
+ * - Groups ALL workspace (/mcp) and legacy (/memory/mcp) grants sharing the same
+ *   canonical AI app into ONE row & ONE toggle group so multiple sign-ins for
+ *   the same app never create duplicate switches (#6135).
+ * - Keeps legacy unnamed gateway fallback grants ("Connected app") distinct.
  */
 export function groupConnectedApps(
   grants: readonly OAuthClient[],
 ): ConnectedAppRow[] {
   const visible = grants.filter((g) => !isExcludedBridgeGrant(g));
-  const mainGrants = visible.filter((g) => !isMemoryResource(g.resource));
-  const memoryGrants = visible.filter((g) => isMemoryResource(g.resource));
+  const buckets = new Map<string, OAuthClient[]>();
 
-  type Bucket = { primary: OAuthClient; grants: OAuthClient[]; key: string };
-  const buckets: Bucket[] = mainGrants.map((g) => ({
-    primary: g,
-    grants: [g],
-    key: canonicalAppKey(g.clientName),
-  }));
-
-  for (const mem of memoryGrants) {
-    const key = canonicalAppKey(mem.clientName);
-    const match =
-      buckets.find(
-        (b) =>
-          b.key === key && (mem.label ? b.primary.label === mem.label : true),
-      ) ?? buckets.find((b) => b.key === key);
-    if (match) {
-      match.grants.push(mem);
-    } else {
-      // Standalone AI-app legacy memory grant with no /mcp grant yet.
-      buckets.push({ primary: mem, grants: [mem], key });
-    }
+  for (const g of visible) {
+    const bucketKey = isFallbackGatewayName(g)
+      ? `fallback:${g.grantId}`
+      : `app:${canonicalAppKey(g.clientName)}`;
+    const existing = buckets.get(bucketKey);
+    if (existing) existing.push(g);
+    else buckets.set(bucketKey, [g]);
   }
 
-  return buckets.map(({ primary, grants: paired }) => {
+  const pickPrimary = (paired: readonly OAuthClient[]): OAuthClient => {
+    const rank = (g: OAuthClient) => [
+      isMemoryResource(g.resource) ? 1 : 0,
+      g.disabledAt ? 1 : 0,
+      g.label ? 0 : 1,
+      -(Date.parse(g.lastUsedAt ?? "") || 0),
+      Date.parse(g.createdAt) || 0,
+    ];
+    return [...paired].sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      for (let i = 0; i < ra.length; i++) {
+        const diff = (ra[i] ?? 0) - (rb[i] ?? 0);
+        if (diff !== 0) return diff;
+      }
+      return 0;
+    })[0]!;
+  };
+
+  return [...buckets.entries()].map(([bucketKey, paired]) => {
+    const primary = pickPrimary(paired);
     const fallbackName = isFallbackGatewayName(primary);
     const reported = [primary.clientName, primary.clientVersion]
       .filter(Boolean)
@@ -181,7 +189,7 @@ export function groupConnectedApps(
     const enabled = paired.some((g) => !g.disabledAt);
     const product = fallbackName ? undefined : grantProduct(primary.clientName);
     return {
-      id: `${primary.source ?? "oauth"}:${primary.grantId}`,
+      id: bucketKey,
       primary,
       directOAuth,
       grants: paired,
@@ -255,11 +263,19 @@ function Face({ row }: { row: ConnectedAppRow }) {
         data-face=""
         className={`grid size-8 flex-none place-items-center rounded-[6px] border border-[color-mix(in_srgb,var(--oa-accent)_20%,transparent)] bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)] transition-opacity duration-150 ${dim}`}
       >
-        <AppMark
-          product="Antigravity"
-          name="Antigravity"
-          className="size-[18px] align-0"
-        />
+        <svg
+          viewBox="0 0 24 24"
+          className="size-[18px]"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 3 4 20h3.2l1.6-3.6h6.4L16.8 20H20L12 3Z" />
+          <path d="M10.2 13.2 12 9.1l1.8 4.1" />
+        </svg>
       </span>
     );
   }
@@ -325,7 +341,7 @@ export function AgentRow({
       : `Connected · First seen ${firstSeen} · ${lastUsedText}`
     : "Disconnected · artifacts and memory paused";
   const canOnlyPause = revokeOnly || frozen;
-  const switchDisabled = togglePending || (canOnlyPause && !row.enabled);
+  const switchDisabled = canOnlyPause && !row.enabled;
 
   return (
     <li

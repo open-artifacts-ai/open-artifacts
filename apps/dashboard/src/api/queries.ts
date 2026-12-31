@@ -83,7 +83,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useRef, useState } from "react";
 import { z } from "zod";
 import {
   filterBusRoles,
@@ -428,64 +428,184 @@ const sameGrantRef = (
   c.grantId === ref.grantId &&
   (ref.source === undefined || (c.source ?? "oauth") === ref.source);
 
-/** PATCH one or more paired grants for an AI app ON or OFF optimistically (#6135). */
+/**
+ * Atomically toggles every grant belonging to one AI app ON or OFF via
+ * `PATCH /api/v1/oauth-clients`, with per-app serialization so rapid clicks or
+ * Undo while OFF is in-flight never race out of order (#6135).
+ */
 export const useToggleOAuthClientEnabled = () => {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (v: ToggleOAuthClientEnabledInput) =>
-      Promise.all(
-        v.grants.map((g) => {
-          const path =
-            g.source === "gateway"
-              ? `${R.oauthClient(g.grantId)}?source=gateway`
-              : `${R.oauthClient(g.grantId)}?source=oauth`;
-          return api.send(
-            "PATCH",
-            path,
-            { enabled: v.enabled },
-            OAuthClientSchema,
-          );
-        }),
-      ),
-    onMutate: async (v) => {
-      await qc.cancelQueries({ queryKey: qk.oauthClients });
-      const prev = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
-      const optimisticDisabledAt = v.enabled
-        ? undefined
-        : new Date().toISOString();
-      if (prev) {
-        qc.setQueryData<OAuthClient[]>(
-          qk.oauthClients,
-          prev.map((c) => {
-            if (!v.grants.some((g) => sameGrantRef(c, g))) return c;
-            if (v.enabled) {
-              const { disabledAt: _dropped, ...rest } = c;
-              return rest;
-            }
-            return { ...c, disabledAt: optimisticDisabledAt };
-          }),
-        );
+  const queuesRef = useRef(
+    new Map<
+      string,
+      {
+        inFlight: boolean;
+        desired: {
+          grants: readonly {
+            grantId: string;
+            source?: OAuthClient["source"];
+          }[];
+          enabled: boolean;
+          onError?: (e: unknown) => void;
+        } | null;
+        serverSnapshot: OAuthClient[] | undefined;
       }
-      return { prev };
-    },
-    onSuccess: (updated, v) => {
-      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) => {
-        if (!list) return list;
-        return list.map((c) => {
-          const idx = v.grants.findIndex((g) => sameGrantRef(c, g));
-          return idx >= 0 && updated[idx] ? updated[idx] : c;
-        });
+    >(),
+  );
+  const [pendingCount, setPendingCount] = useState(0);
+
+  const applyOptimistic = (
+    grants: readonly { grantId: string; source?: OAuthClient["source"] }[],
+    enabled: boolean,
+  ) => {
+    const optimisticDisabledAt = enabled ? undefined : new Date().toISOString();
+    qc.setQueryData<OAuthClient[]>(qk.oauthClients, (prev) => {
+      if (!prev) return prev;
+      return prev.map((c) => {
+        if (!grants.some((g) => sameGrantRef(c, g))) return c;
+        if (enabled) {
+          const { disabledAt: _dropped, ...rest } = c;
+          return rest;
+        }
+        return { ...c, disabledAt: optimisticDisabledAt };
       });
+    });
+  };
+
+  const reconcileFromServer = (
+    grants: readonly { grantId: string; source?: OAuthClient["source"] }[],
+    updated: readonly OAuthClient[],
+  ) => {
+    qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) => {
+      if (!list) return list;
+      return list.map((c) => {
+        const idx = grants.findIndex((g) => sameGrantRef(c, g));
+        return idx >= 0 && updated[idx] ? updated[idx] : c;
+      });
+    });
+  };
+
+  const rollbackApp = (
+    grants: readonly { grantId: string; source?: OAuthClient["source"] }[],
+    snapshot: readonly OAuthClient[] | undefined,
+  ) => {
+    if (!snapshot) return;
+    qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) => {
+      if (!list) return list;
+      return list.map((c) => {
+        if (!grants.some((g) => sameGrantRef(c, g))) return c;
+        const orig = snapshot.find((s) =>
+          sameGrantRef(s, { grantId: c.grantId, source: c.source }),
+        );
+        return orig ?? c;
+      });
+    });
+  };
+
+  const drain = async (
+    appKey: string,
+    initial: {
+      grants: readonly { grantId: string; source?: OAuthClient["source"] }[];
+      enabled: boolean;
+      onError?: (e: unknown) => void;
     },
-    onError: (_e, _v, ctx) => {
-      if (ctx?.prev !== undefined) {
-        qc.setQueryData(qk.oauthClients, ctx.prev);
+  ) => {
+    const q = queuesRef.current.get(appKey);
+    if (!q) return;
+    let current = initial;
+    try {
+      while (true) {
+        try {
+          const updated = await api.send(
+            "PATCH",
+            R.oauthClients,
+            {
+              enabled: current.enabled,
+              grants: current.grants.map((g) => ({
+                grantId: g.grantId,
+                ...(g.source ? { source: g.source } : {}),
+              })),
+            },
+            z.array(OAuthClientSchema),
+          );
+          // Advance the server-confirmed snapshot for this app.
+          if (q.serverSnapshot) {
+            q.serverSnapshot = q.serverSnapshot.map((c) => {
+              const idx = current.grants.findIndex((g) => sameGrantRef(c, g));
+              return idx >= 0 && updated[idx] ? updated[idx] : c;
+            });
+          }
+          if (q.desired && q.desired.enabled !== current.enabled) {
+            const next = q.desired;
+            q.desired = null;
+            current = next;
+            continue;
+          }
+          q.desired = null;
+          reconcileFromServer(current.grants, updated);
+          break;
+        } catch (err) {
+          if (q.desired) {
+            const next = q.desired;
+            q.desired = null;
+            current = next;
+            continue;
+          }
+          rollbackApp(current.grants, q.serverSnapshot);
+          current.onError?.(err);
+          break;
+        }
       }
-    },
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey: qk.oauthClients });
-    },
-  });
+    } finally {
+      q.inFlight = false;
+      queuesRef.current.delete(appKey);
+      setPendingCount((n) => Math.max(0, n - 1));
+      if (queuesRef.current.size === 0) {
+        void qc.invalidateQueries({ queryKey: qk.oauthClients });
+      }
+    }
+  };
+
+  const mutate = (
+    v: ToggleOAuthClientEnabledInput & { appKey?: string },
+    opts?: { onError?: (e: unknown) => void },
+  ) => {
+    const appKey =
+      v.appKey ??
+      v.grants
+        .map((g) => g.grantId)
+        .sort()
+        .join("|");
+    const existing = queuesRef.current.get(appKey);
+    if (existing?.inFlight) {
+      applyOptimistic(v.grants, v.enabled);
+      existing.desired = {
+        grants: v.grants,
+        enabled: v.enabled,
+        onError: opts?.onError,
+      };
+      return;
+    }
+    const snapshot = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
+    void qc.cancelQueries({ queryKey: qk.oauthClients });
+    applyOptimistic(v.grants, v.enabled);
+    queuesRef.current.set(appKey, {
+      inFlight: true,
+      desired: null,
+      serverSnapshot: snapshot,
+    });
+    setPendingCount((n) => n + 1);
+    void drain(appKey, {
+      grants: v.grants,
+      enabled: v.enabled,
+      onError: opts?.onError,
+    });
+  };
+
+  return {
+    mutate,
+    isPending: pendingCount > 0,
+  };
 };
 
 export type RevokeOAuthClientInput =

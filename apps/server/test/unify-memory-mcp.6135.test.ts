@@ -1,4 +1,8 @@
 // #6135: Unify Private Memory into /mcp and replace Revoke with reversible ON/OFF per AI app.
+// Covers BOTH mcp.unified_memory=false (fail-closed) and mcp.unified_memory=true (unified surface),
+// plus Codex R1 regressions: atomic batch PATCH, refused second grant, cross-user refusal,
+// OAuth refresh refusal while paused (without revoking grant) on both /mcp and /memory/mcp,
+// and scoped legacy Memory dedup.
 import {
   createExecutionContext,
   waitOnExecutionContext,
@@ -20,6 +24,7 @@ import { cachePlan, fakeBilling } from "./billing-helpers.js";
 import { api, login } from "./helpers.js";
 import {
   APP,
+  authorizeUrl,
   callWorker,
   close,
   connect,
@@ -33,11 +38,17 @@ import {
   pkce,
   REDIRECT,
   register,
+  tokenRequest,
   tool,
 } from "./mcp-helpers.js";
 
 const app = createApp();
-const INSTALL = "iunify6135a";
+const INSTALL = "iunify6135r2";
+const UNIFIED_ENV = (over: Record<string, unknown> = {}) =>
+  E({
+    FLAG_OVERRIDES: "mcp.unified_memory=1",
+    ...over,
+  });
 const HOSTED_ENV: Env = direct({
   HOSTED: "1",
   INSTALL_ID: INSTALL,
@@ -46,6 +57,7 @@ const HOSTED_ENV: Env = direct({
   GOOGLE_CLIENT_SECRET: "",
   AUTH_DOMAIN_JOIN: "invite",
   AUTH_DOMAINS: "u6135.test",
+  FLAG_OVERRIDES: "mcp.unified_memory=1",
 });
 
 const billing = fakeBilling(INSTALL);
@@ -69,31 +81,34 @@ async function cookieFor(
   return `${sessionCookieName(e)}=${token}`;
 }
 
-async function callHostedApi(
+async function callApi(
+  e: Env,
   path: string,
   cookie: string,
-  opts: { method?: string; body?: unknown } = {},
+  opts: { method?: string; body?: unknown; hosted?: boolean } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = {
     cookie,
     "x-oa-request": "1",
-    origin: `https://${HOSTED_ENV.APP_HOST}`,
+    origin: `https://${e.APP_HOST}`,
   };
   let body: string | undefined;
   if (opts.body !== undefined) {
     headers["content-type"] = "application/json";
     body = JSON.stringify(opts.body);
   }
-  const req = new Request(`https://${HOSTED_ENV.APP_HOST}${path}`, {
+  const req = new Request(`https://${e.APP_HOST}${path}`, {
     method: opts.method ?? "GET",
     headers,
     body,
   });
   const ctx = createExecutionContext();
-  Object.defineProperty(ctx, "props", {
-    value: { BILLING: billing.gate },
-  });
-  const res = await app.fetch(req, HOSTED_ENV, ctx);
+  if (opts.hosted) {
+    Object.defineProperty(ctx, "props", {
+      value: { BILLING: billing.gate },
+    });
+  }
+  const res = await app.fetch(req, e, ctx);
   await waitOnExecutionContext(ctx);
   return res;
 }
@@ -112,6 +127,7 @@ const rpc = (url: string, body: Record<string, unknown>, bearer?: string) =>
 async function callGatewayMcp(
   gw: Record<string, unknown>,
   body: Record<string, unknown> = { method: "tools/list" },
+  e: Env = HOSTED_ENV,
 ): Promise<{ status: number; text: string; json: () => unknown }> {
   const ctx = createExecutionContext();
   Object.defineProperty(ctx, "props", {
@@ -119,7 +135,7 @@ async function callGatewayMcp(
   });
   const res = await worker.fetch(
     rpc(MCP_URL, body) as never,
-    HOSTED_ENV as never,
+    e as never,
     ctx as never,
   );
   const text = await res.text();
@@ -134,13 +150,107 @@ async function callGatewayMcp(
   };
 }
 
-describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", () => {
-  it("OAuth /mcp grant calls full Private Memory toolset (load, save, search, read, forget) end-to-end", async () => {
-    const email = uniq("mcp-mem-e2e", "x.com");
-    const { accessToken } = await oauthToken(email, "Claude Code");
+describe("#6135 flag OFF (mcp.unified_memory=false): fails closed to pre-#6135 behavior", () => {
+  it("omits Private Memory CRUD tools from /mcp tools/list, refuses direct calls, returns 404 on toggle routes, and keeps read-only consent copy", async () => {
+    const email = uniq("flag-off", "x.com");
+    const { member, accessToken } = await oauthToken(email, "Claude Code");
+
+    // 1. Consent page shows read-only Memory copy when flag is OFF.
+    const cid = await register("FlagOff Consent Agent");
+    const page = await consentPage(
+      authorizeUrl(cid, (await pkce()).challenge),
+      member.cookie,
+    );
+    expect(page.r.status).toBe(200);
+    expect(page.body).toContain("<b>Search and read your private Memory</b>");
+    expect(page.body).not.toContain("Read and change your private Memory");
+
+    // 2. /mcp tools/list omits load_memory/save_memory/forget_memory/stage_memory_proposals,
+    // and direct calls fail closed with not_found.
     const c = await connect(accessToken, {
       url: MCP_URL,
       env: E({ FLAG_OVERRIDES: "onboarding.context_bootstrap=1" }),
+    });
+    try {
+      const names = (await c.listTools()).tools.map((t) => t.name);
+      expect(names).toContain("memory_search");
+      expect(names).toContain("memory_read");
+      for (const gated of [
+        "load_memory",
+        "save_memory",
+        "forget_memory",
+        "stage_memory_proposals",
+      ]) {
+        expect(names).not.toContain(gated);
+      }
+      const directLoad = await tool(c, "load_memory", {});
+      expect(directLoad.isError).toBe(true);
+      const directSave = await tool(c, "save_memory", {
+        title: "Blocked",
+        summary: "Flag off",
+        body: "Should fail closed",
+      });
+      expect(directSave.isError).toBe(true);
+    } finally {
+      await close(c);
+    }
+
+    // 3. Toggle routes fail closed with 404 while label editing keeps working.
+    const [grant] = (await (
+      await api(app, R.oauthClients, member.cookie)
+    ).json()) as OAuthClient[];
+    expect(
+      (
+        await api(app, R.oauthClients, member.cookie, {
+          method: "PATCH",
+          body: { enabled: false, grants: [{ grantId: grant!.grantId }] },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await api(app, R.oauthClient(grant!.grantId), member.cookie, {
+          method: "PATCH",
+          body: { enabled: false },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await api(app, R.oauthClient(grant!.grantId), member.cookie, {
+          method: "PATCH",
+          body: { label: "Still editable" },
+        })
+      ).status,
+    ).toBe(200);
+  });
+});
+
+describe("#6135 flag ON (mcp.unified_memory=true): Unified Private Memory on /mcp & reversible ON/OFF switches", () => {
+  it("OAuth /mcp grant calls full Private Memory toolset (load, save, search, read, forget) end-to-end and consent discloses read+write", async () => {
+    const email = uniq("mcp-mem-e2e", "x.com");
+    const testEnv = E({
+      FLAG_OVERRIDES: "mcp.unified_memory=1,onboarding.context_bootstrap=1",
+    });
+    const { member, accessToken } = await oauthToken(
+      email,
+      "Claude Code",
+      undefined,
+      testEnv,
+    );
+
+    const cid = await register("FlagOn Consent Agent", testEnv);
+    const page = await consentPage(
+      authorizeUrl(cid, (await pkce()).challenge),
+      member.cookie,
+      testEnv,
+    );
+    expect(page.r.status).toBe(200);
+    expect(page.body).toContain("<b>Read and change your private Memory</b>");
+
+    const c = await connect(accessToken, {
+      url: MCP_URL,
+      env: testEnv,
     });
     try {
       const names = (await c.listTools()).tools.map((t) => t.name);
@@ -191,58 +301,89 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
     }
   });
 
-  it("direct OAuth grant toggle OFF -> immediate 401 on /mcp & /memory/mcp -> toggle ON -> immediate 200 without re-OAuth", async () => {
-    const email = uniq("oauth-toggle", "x.com");
-    const { member, accessToken } = await oauthToken(email, "Cursor");
-    const mem = await memoryToken(email, "Cursor", member, E());
+  it("blocks OAuth token refresh while paused WITHOUT revoking the grant, on BOTH /mcp and /memory/mcp, and resumes on ON", async () => {
+    const email = uniq("refresh-pause", "x.com");
+    const testEnv = UNIFIED_ENV();
+    const main = await oauthToken(email, "Cursor", undefined, testEnv);
+    const mem = await memoryToken(email, "Cursor", main.member, testEnv);
 
-    const list1 = (await (
-      await api(app, R.oauthClients, member.cookie)
+    const list = (await (
+      await callApi(testEnv, R.oauthClients, main.member.cookie)
     ).json()) as OAuthClient[];
-    const mainGrant = list1.find((g) => !isMemoryResource(g.resource));
-    const memGrant = list1.find((g) => isMemoryResource(g.resource));
-    expect(mainGrant?.disabledAt).toBeUndefined();
-    expect(memGrant?.disabledAt).toBeUndefined();
+    const mainGrant = list.find((g) => !isMemoryResource(g.resource))!;
+    const memGrant = list.find((g) => isMemoryResource(g.resource))!;
 
-    // Disable both grants.
-    const offMain = await api(
-      app,
-      R.oauthClient(mainGrant!.grantId),
-      member.cookie,
-      { method: "PATCH", body: { enabled: false } },
-    );
-    expect(offMain.status).toBe(200);
-    expect(((await offMain.json()) as OAuthClient).disabledAt).toBeTruthy();
+    // Atomically pause BOTH grants in a single PATCH /api/v1/oauth-clients call!
+    const offRes = await callApi(testEnv, R.oauthClients, main.member.cookie, {
+      method: "PATCH",
+      body: {
+        enabled: false,
+        grants: [
+          { grantId: mainGrant.grantId, source: "oauth" },
+          { grantId: memGrant.grantId, source: "oauth" },
+        ],
+      },
+    });
+    expect(offRes.status).toBe(200);
+    const offGrants = (await offRes.json()) as OAuthClient[];
+    expect(offGrants).toHaveLength(2);
+    expect(offGrants.every((g) => Boolean(g.disabledAt))).toBe(true);
 
-    const offMem = await api(
-      app,
-      R.oauthClient(memGrant!.grantId),
-      member.cookie,
-      { method: "PATCH", body: { enabled: false } },
-    );
-    expect(offMem.status).toBe(200);
-
-    // Both /mcp and /memory/mcp immediately fail closed with 401.
+    // 1. Both /mcp and /memory/mcp access tokens immediately fail closed with 401.
     expect(
-      (await callWorker(rpc(MCP_URL, { method: "tools/list" }, accessToken)))
-        .status,
+      (
+        await callWorker(
+          rpc(MCP_URL, { method: "tools/list" }, main.accessToken),
+          testEnv,
+        )
+      ).status,
     ).toBe(401);
     expect(
       (
         await callWorker(
           rpc(MEMORY_URL, { method: "tools/list" }, mem.accessToken),
+          testEnv,
         )
       ).status,
     ).toBe(401);
 
-    // Mid-flight SQL memory guard also fails closed while disabled.
+    // 2. Refreshing while paused MUST be refused (403 access_denied) WITHOUT deleting/revoking either grant!
+    const mainRefreshPaused = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        client_id: main.clientId,
+        refresh_token: main.refreshToken,
+        resource: MCP_URL,
+      },
+      testEnv,
+    );
+    expect(mainRefreshPaused.status).toBe(403);
+    expect(await mainRefreshPaused.json()).toMatchObject({
+      error: "access_denied",
+    });
+
+    const memRefreshPaused = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        client_id: mem.clientId,
+        refresh_token: mem.refreshToken,
+        resource: MEMORY_URL,
+      },
+      testEnv,
+    );
+    expect(memRefreshPaused.status).toBe(403);
+    expect(await memRefreshPaused.json()).toMatchObject({
+      error: "access_denied",
+    });
+
+    // 3. Mid-flight SQL memory guard fails closed while disabled.
     const guard = memoryCredentialGuardSql(
       env,
-      member.userId,
+      main.member.userId,
       {
         kind: "oauth_grant",
-        grantId: mainGrant!.grantId,
-        tokenId: await oauthTokenIdOf(accessToken),
+        grantId: mainGrant.grantId,
+        tokenId: await oauthTokenIdOf(main.accessToken),
         issuedAt: Date.now(),
       },
       undefined,
@@ -254,46 +395,145 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
         .first();
     expect(await allowed()).toBeNull();
 
-    // Re-enable both grants -> immediately 200 without re-OAuth!
-    const onMain = await api(
-      app,
-      R.oauthClient(mainGrant!.grantId),
-      member.cookie,
-      { method: "PATCH", body: { enabled: true } },
-    );
-    expect(onMain.status).toBe(200);
-    expect(((await onMain.json()) as OAuthClient).disabledAt).toBeUndefined();
+    // 4. Re-enable BOTH grants atomically -> existing grants & refresh tokens STILL work seamlessly!
+    const onRes = await callApi(testEnv, R.oauthClients, main.member.cookie, {
+      method: "PATCH",
+      body: {
+        enabled: true,
+        grants: [
+          { grantId: mainGrant.grantId, source: "oauth" },
+          { grantId: memGrant.grantId, source: "oauth" },
+        ],
+      },
+    });
+    expect(onRes.status).toBe(200);
     expect(await allowed()).not.toBeNull();
 
-    const onMem = await api(
-      app,
-      R.oauthClient(memGrant!.grantId),
-      member.cookie,
-      { method: "PATCH", body: { enabled: true } },
+    // Refresh now succeeds on BOTH /mcp and /memory/mcp without re-OAuth!
+    const mainRefreshOk = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        client_id: main.clientId,
+        refresh_token: main.refreshToken,
+        resource: MCP_URL,
+      },
+      testEnv,
     );
-    expect(onMem.status).toBe(200);
-
-    expect(
-      (await callWorker(rpc(MCP_URL, { method: "tools/list" }, accessToken)))
-        .status,
-    ).toBe(200);
+    expect(mainRefreshOk.status).toBe(200);
+    const mainRotated = (await mainRefreshOk.json()) as {
+      access_token: string;
+    };
     expect(
       (
         await callWorker(
-          rpc(MEMORY_URL, { method: "tools/list" }, mem.accessToken),
+          rpc(MCP_URL, { method: "tools/list" }, mainRotated.access_token),
+          testEnv,
         )
       ).status,
     ).toBe(200);
 
-    // Verify audit trail recorded both agent.disable and agent.enable.
+    const memRefreshOk = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        client_id: mem.clientId,
+        refresh_token: mem.refreshToken,
+        resource: MEMORY_URL,
+      },
+      testEnv,
+    );
+    expect(memRefreshOk.status).toBe(200);
+    const memRotated = (await memRefreshOk.json()) as {
+      access_token: string;
+    };
+    expect(
+      (
+        await callWorker(
+          rpc(MEMORY_URL, { method: "tools/list" }, memRotated.access_token),
+          testEnv,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 5. Verify audit trail recorded both agent.disable and agent.enable.
     const audits = await env.DB.prepare(
       "select action from audit_events where target_id = ? order by at asc",
     )
-      .bind(mainGrant!.grantId)
+      .bind(mainGrant.grantId)
       .all<{ action: string }>();
     const actions = audits.results.map((r) => r.action);
     expect(actions).toContain("agent.disable");
     expect(actions).toContain("agent.enable");
+  });
+
+  it("atomic batch PATCH refuses when second grant is foreign or missing with zero partial writes, and blocks cross-user PATCH", async () => {
+    const testEnv = UNIFIED_ENV();
+    const userA = await oauthToken(
+      uniq("user-a", "x.com"),
+      "Claude Code",
+      undefined,
+      testEnv,
+    );
+    const userB = await oauthToken(
+      uniq("user-b", "x.com"),
+      "Claude Code",
+      undefined,
+      testEnv,
+    );
+    const [grantA] = (await (
+      await callApi(testEnv, R.oauthClients, userA.member.cookie)
+    ).json()) as OAuthClient[];
+    const [grantB] = (await (
+      await callApi(testEnv, R.oauthClients, userB.member.cookie)
+    ).json()) as OAuthClient[];
+
+    // 1. User A sends [own grantA, foreign grantB] -> 404 and grantA MUST stay enabled (no partial write!).
+    const partialRes = await callApi(
+      testEnv,
+      R.oauthClients,
+      userA.member.cookie,
+      {
+        method: "PATCH",
+        body: {
+          enabled: false,
+          grants: [
+            { grantId: grantA!.grantId, source: "oauth" },
+            { grantId: grantB!.grantId, source: "oauth" },
+          ],
+        },
+      },
+    );
+    expect(partialRes.status).toBe(404);
+    expect(
+      (
+        await callWorker(
+          rpc(MCP_URL, { method: "tools/list" }, userA.accessToken),
+          testEnv,
+        )
+      ).status,
+    ).toBe(200);
+    const afterPartial = (await (
+      await callApi(testEnv, R.oauthClients, userA.member.cookie)
+    ).json()) as OAuthClient[];
+    expect(
+      afterPartial.find((g) => g.grantId === grantA!.grantId)?.disabledAt,
+    ).toBeUndefined();
+
+    // 2. Cross-user single-grant PATCH { enabled: false } by User B on User A's grant -> 404 and User A stays active.
+    const crossSingle = await callApi(
+      testEnv,
+      R.oauthClient(grantA!.grantId),
+      userB.member.cookie,
+      { method: "PATCH", body: { enabled: false } },
+    );
+    expect(crossSingle.status).toBe(404);
+    expect(
+      (
+        await callWorker(
+          rpc(MCP_URL, { method: "tools/list" }, userA.accessToken),
+          testEnv,
+        )
+      ).status,
+    ).toBe(200);
   });
 
   it("hosted gateway grant toggle OFF -> immediate 401 disabled -> toggle ON -> immediate 200 without re-OAuth", async () => {
@@ -319,7 +559,6 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
       clientName: "Claude",
     };
 
-    // First call registers gateway grant and exposes load_memory on /mcp.
     const first = await callGatewayMcp(gwProps, { method: "tools/list" });
     expect(first.status).toBe(200);
     const listed = first.json() as {
@@ -329,21 +568,24 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
 
     const cookie = await cookieFor(HOSTED_ENV, id, { provider: "google" });
 
-    // Toggle OFF via PATCH ?source=gateway.
-    const offRes = await callHostedApi(
-      `${R.oauthClient(gwProps.grantId)}?source=gateway`,
-      cookie,
-      { method: "PATCH", body: { enabled: false } },
-    );
+    // Toggle OFF via atomic batch PATCH /api/v1/oauth-clients.
+    const offRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: {
+        enabled: false,
+        grants: [{ grantId: gwProps.grantId, source: "gateway" }],
+      },
+    });
     expect(offRes.status).toBe(200);
-    expect(((await offRes.json()) as OAuthClient).disabledAt).toBeTruthy();
+    expect(
+      ((await offRes.json()) as OAuthClient[])[0]?.disabledAt,
+    ).toBeTruthy();
 
-    // Gateway immediately refuses with 401 disabled.
     const blocked = await callGatewayMcp(gwProps, { method: "tools/list" });
     expect(blocked.status).toBe(401);
     expect(blocked.text).toContain("disabled");
 
-    // SQL memory guard also fails closed for disabled gateway grant.
     const guard = memoryCredentialGuardSql(
       env,
       id,
@@ -361,71 +603,74 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
     expect(await allowed()).toBeNull();
 
     // Toggle back ON -> gateway immediately returns 200 without re-OAuth.
-    const onRes = await callHostedApi(
-      `${R.oauthClient(gwProps.grantId)}?source=gateway`,
-      cookie,
-      { method: "PATCH", body: { enabled: true } },
-    );
+    const onRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: {
+        enabled: true,
+        grants: [{ grantId: gwProps.grantId, source: "gateway" }],
+      },
+    });
     expect(onRes.status).toBe(200);
-    expect(((await onRes.json()) as OAuthClient).disabledAt).toBeUndefined();
+    expect(
+      ((await onRes.json()) as OAuthClient[])[0]?.disabledAt,
+    ).toBeUndefined();
     expect(await allowed()).not.toBeNull();
 
     const resumed = await callGatewayMcp(gwProps, { method: "tools/list" });
     expect(resumed.status).toBe(200);
   });
 
-  it("capped caller can pause ({ enabled: false }) via PATCH, is refused enable/label (404), and PAT cannot toggle (403)", async () => {
+  it("capped caller can pause ({ enabled: false }) via batch PATCH, is refused enable (404), and PAT cannot toggle (403)", async () => {
+    const testEnv = UNIFIED_ENV();
     const email = uniq("cap-pause", "x.com");
-    const { member } = await oauthToken(email, "Codex");
+    const { member } = await oauthToken(email, "Codex", undefined, testEnv);
     const [grant] = (await (
-      await api(app, R.oauthClients, member.cookie)
+      await callApi(testEnv, R.oauthClients, member.cookie)
     ).json()) as OAuthClient[];
 
     const cappedCookie = `${sessionCookieName(env)}=${await signSession(env, member.userId, Date.now(), { provider: "code", epoch: 0 })}`;
-    // Capped caller CANNOT re-enable or edit label (404).
     expect(
       (
-        await api(app, R.oauthClient(grant!.grantId), cappedCookie, {
+        await callApi(testEnv, R.oauthClients, cappedCookie, {
           method: "PATCH",
-          body: { enabled: true },
-        })
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await api(app, R.oauthClient(grant!.grantId), cappedCookie, {
-          method: "PATCH",
-          body: { label: "Nope" },
+          body: { enabled: true, grants: [{ grantId: grant!.grantId }] },
         })
       ).status,
     ).toBe(404);
 
-    // Capped caller CAN pause ({ enabled: false }).
-    const paused = await api(app, R.oauthClient(grant!.grantId), cappedCookie, {
+    const paused = await callApi(testEnv, R.oauthClients, cappedCookie, {
       method: "PATCH",
-      body: { enabled: false },
+      body: { enabled: false, grants: [{ grantId: grant!.grantId }] },
     });
     expect(paused.status).toBe(200);
-    expect(((await paused.json()) as OAuthClient).disabledAt).toBeTruthy();
+    expect(
+      ((await paused.json()) as OAuthClient[])[0]?.disabledAt,
+    ).toBeTruthy();
 
-    // PAT bearer cannot toggle enabled (403 Browser session required).
     const { token: pat } = await createPat(env, member.userId, "cli-pat");
     const patRes = await callWorker(
-      new Request(APP + R.oauthClient(grant!.grantId), {
+      new Request(APP + R.oauthClients, {
         method: "PATCH",
         headers: {
           authorization: `Bearer ${pat}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ enabled: true }),
+        body: JSON.stringify({
+          enabled: true,
+          grants: [{ grantId: grant!.grantId }],
+        }),
       }),
+      testEnv,
     );
     expect(patRes.status).toBe(403);
   });
 
   it("scoped PATs keep explicit memory:read / memory:write scopes on /mcp", async () => {
     const u = await login(uniq("scoped-mem-6135", "x.com"));
-    const scopedEnv = E({ FLAG_OVERRIDES: "auth.scoped_pats=1" });
+    const scopedEnv = E({
+      FLAG_OVERRIDES: "auth.scoped_pats=1,mcp.unified_memory=1",
+    });
     const makeScoped = async (label: string, scopes: string[]) => {
       const r = await callWorker(
         new Request(APP + R.tokens, {
@@ -446,14 +691,8 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
     const readPat = await makeScoped("mem-read-only", ["memory:read"]);
     const rwPat = await makeScoped("mem-rw", ["memory:read", "memory:write"]);
 
-    const cRead = await connect(readPat, {
-      url: MCP_URL,
-      env: scopedEnv,
-    });
-    const cRw = await connect(rwPat, {
-      url: MCP_URL,
-      env: scopedEnv,
-    });
+    const cRead = await connect(readPat, { url: MCP_URL, env: scopedEnv });
+    const cRw = await connect(rwPat, { url: MCP_URL, env: scopedEnv });
     try {
       const readNames = (await cRead.listTools()).tools.map((t) => t.name);
       expect(readNames).toContain("load_memory");
@@ -480,11 +719,11 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
     }
   });
 
-  it("re-authorizing /memory/mcp deduplicates stale Never-used Memory grants for the same client", async () => {
-    const email = uniq("dedup-mem", "x.com");
+  it("scoped legacy Memory dedup supersedes same-installation unused grants without sweeping unrelated generic Memory clients", async () => {
+    const email = uniq("dedup-mem-scoped", "x.com");
     const member = await login(email);
-    const authorizeMemory = async () => {
-      const clientId = await register("Open Artifacts Memory");
+    const authorizeMemory = async (clientName: string) => {
+      const clientId = await register(clientName);
       const { challenge } = await pkce();
       const url = `${APP}/oauth/authorize?${new URLSearchParams({
         response_type: "code",
@@ -504,12 +743,108 @@ describe("#6135: Unified Private Memory on /mcp & reversible ON/OFF switches", (
       });
       expect(r.status).toBe(302);
     };
-    await authorizeMemory();
-    await authorizeMemory();
-    const list = (await (
+
+    // Machine A connects with legacy generic "Open Artifacts Memory" (unused).
+    await authorizeMemory("Open Artifacts Memory");
+    // Re-authorizing the SAME client/installation deduplicates the first unused grant -> still 1!
+    await authorizeMemory("Open Artifacts Memory");
+    let list = (await (
       await api(app, R.oauthClients, member.cookie)
     ).json()) as OAuthClient[];
-    const memGrants = list.filter((g) => isMemoryResource(g.resource));
-    expect(memGrants).toHaveLength(1);
+    expect(list.filter((g) => isMemoryResource(g.resource))).toHaveLength(1);
+
+    // Machine B connects as a DIFFERENT client ("Open Artifacts CLI (work-mac)") -> MUST NOT sweep Machine A's grant!
+    await authorizeMemory("Open Artifacts CLI (work-mac)");
+    list = (await (
+      await api(app, R.oauthClients, member.cookie)
+    ).json()) as OAuthClient[];
+    const memNames = list
+      .filter((g) => isMemoryResource(g.resource))
+      .map((g) => g.clientName)
+      .sort();
+    expect(memNames).toEqual([
+      "Open Artifacts CLI (work-mac)",
+      "Open Artifacts Memory",
+    ]);
+  });
+
+  it("Desktop /auth/desktop/token and /api/v1/desktop/connections omit memory_oauth & connections.memory when mcp.unified_memory=1", async () => {
+    const testEnv = E({
+      FLAG_OVERRIDES: "desktop.app=1,mcp.unified_memory=1",
+    });
+    const email = uniq("desk-unified", "x.com");
+    const { cookie } = await login(email);
+    const { verifier, challenge } = await pkce();
+    const loopback = "http://127.0.0.1:5321/auth/callback";
+    const url = `${APP}/auth/desktop/authorize`;
+    const q = new URLSearchParams({
+      client: "desktop",
+      response_type: "code",
+      redirect_uri: loopback,
+      state: newId() + newId(),
+      code_challenge_method: "S256",
+      code_challenge: challenge,
+      memory: "1",
+    });
+    const page = await callWorker(
+      new Request(`${url}?${q}`, { headers: { cookie } }),
+      testEnv,
+    );
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    const hidden = (name: string) =>
+      new RegExp(`name="${name}"\\s+value="([^"]+)"`).exec(html)?.[1] ?? "";
+    const approval = await callWorker(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie,
+        },
+        body: new URLSearchParams({
+          csrf: hidden("csrf"),
+          request: hidden("request"),
+          decision: "approve",
+        }).toString(),
+      }),
+      testEnv,
+    );
+    expect(approval.status).toBe(302);
+    const cb = new URL(approval.headers.get("location") ?? "");
+    const tokRes = await callWorker(
+      new Request(`${APP}/auth/desktop/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: cb.searchParams.get("code") ?? "",
+          redirect_uri: loopback,
+          code_verifier: verifier,
+          bus_machine_label: "Test",
+          memory: "1",
+        }).toString(),
+      }),
+      testEnv,
+    );
+    expect(tokRes.status).toBe(200);
+    const tokJson = (await tokRes.json()) as {
+      session_token: string;
+      memory_oauth?: unknown;
+    };
+    expect(tokJson.memory_oauth).toBeUndefined();
+
+    const connRes = await callWorker(
+      new Request(APP + R.desktopConnections, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${tokJson.session_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({}),
+      }),
+      testEnv,
+    );
+    expect(connRes.status).toBe(200);
+    expect((await connRes.json<{ memory?: unknown }>()).memory).toBeUndefined();
   });
 });

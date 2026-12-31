@@ -2,6 +2,7 @@ import { newMachineLabel, newMachineToken } from "@oa/bus-protocol";
 import {
   AUTH,
   DESKTOP_APP_FLAG,
+  MCP_UNIFIED_MEMORY_FLAG,
   newId,
   newPat,
   ONBOARDING_DESKTOP_FIRST_FLAG,
@@ -50,6 +51,7 @@ import {
   sessionUser,
 } from "../http/pages.js";
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
+import { desktopMemoryCode } from "../mcp/desktop-memory.js";
 import { escapeHtml, fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { noteMemberFirst } from "../services/analytics.js";
@@ -1124,8 +1126,29 @@ export function mountDesktopAuth(app: AppType): void {
       }
     }
 
-    // #6135: Private Memory is unified directly into /mcp, so Desktop sign-in
-    // no longer mints a separate "Open Artifacts Desktop Memory" OAuth client.
+    // #6135: When mcp.unified_memory is ON, Private Memory is unified into /mcp
+    // so Desktop sign-in no longer mints a separate "Open Artifacts Desktop Memory"
+    // OAuth grant. When OFF, preserve the existing Desktop Memory code exchange.
+    const unifiedMemory = (
+      await runtimeFlags(c.env, user, execCtx(c), {
+        only: [MCP_UNIFIED_MEMORY_FLAG],
+      })
+    )[MCP_UNIFIED_MEMORY_FLAG];
+    const memory =
+      !unifiedMemory &&
+      client === "desktop" &&
+      webSessionSetCookie &&
+      sessionMeta?.memoryConsentAt &&
+      params.get("memory") === "1"
+        ? await desktopMemoryCode(
+            c.env,
+            user.id,
+            tokenId,
+            row.code_challenge,
+            sessionMeta.memoryConsentAt,
+          ).catch(() => null)
+        : undefined;
+
     // Only the successful, single-use Desktop exchange counts. iOS shares
     // this endpoint. Old Desktop clients without an OS report "unknown".
     if (client === "desktop")
@@ -1145,6 +1168,7 @@ export function mountDesktopAuth(app: AppType): void {
         session_token: pat,
         access_token: pat,
         token_id: tokenId,
+        ...(memory !== undefined ? { memory_oauth: memory } : {}),
         ...(busMachine ? { bus_machine: busMachine } : {}),
         ...(busMachineError ? { bus_machine_error: busMachineError } : {}),
       },

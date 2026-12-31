@@ -1,5 +1,10 @@
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
-import { MCP_PATH, MemorySearchScopeSchema, PAT_SCOPES } from "@oa/shared";
+import {
+  MCP_PATH,
+  MCP_UNIFIED_MEMORY_FLAG,
+  MemorySearchScopeSchema,
+  PAT_SCOPES,
+} from "@oa/shared";
 import { offlineFlags } from "../../flags/index.js";
 import { ApiError } from "../../http/errors.js";
 import {
@@ -62,12 +67,18 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
   const allowWorkspace =
     t.tokenScopes == null || t.tokenScopes.includes(READ_PAGES);
   const busNamespace = t.agent?.identity?.namespace;
+  const requireUnifiedMemory = () => {
+    if (resolvedFlags[MCP_UNIFIED_MEMORY_FLAG] !== true) {
+      throw new ApiError("not_found", "This tool is not enabled on /mcp");
+    }
+  };
 
   server.registerTool(
     "load_memory",
     toolConfig("load_memory", sp),
     (input, extra) =>
       guardMemory(async () => {
+        requireUnifiedMemory();
         const started = Date.now();
         try {
           const res = await loadMemory(t.env, t.user, input, t.exec, {
@@ -130,6 +141,7 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
     toolConfig("save_memory", sp),
     (input, extra) =>
       guardMemory(async () => {
+        requireUnifiedMemory();
         const intent = {
           operation: "save_memory" as const,
           target: input.id ?? null,
@@ -214,6 +226,7 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
     toolConfig("forget_memory", sp),
     (input) =>
       guardMemory(async () => {
+        requireUnifiedMemory();
         const intent = {
           operation: "forget_memory" as const,
           target: input.id,
@@ -248,6 +261,7 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
     toolConfig(STAGE_MEMORY_PROPOSALS_TOOL, sp),
     (input) =>
       guardMemory(async () => {
+        requireUnifiedMemory();
         const liveUser = t.credential
           ? await verifyMemoryWriteCredential(
               t.env,

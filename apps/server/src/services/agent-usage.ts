@@ -312,6 +312,21 @@ export async function isGrantDisabled(
   return row?.disabledAt != null;
 }
 
+/** Statement to pause (`disabledAt !== null`) or re-enable (`null`) an OAuth grant (#6135). */
+export function grantDisabledStmt(
+  env: Env,
+  grantId: string,
+  userId: string,
+  disabledAt: number | null,
+): D1PreparedStatement {
+  return stmt(
+    env.DB,
+    `insert into agent_grants (grant_id, user_id, disabled_at, artifacts_connected) values (?1, ?2, ?3, 0)
+     on conflict (grant_id) do update set disabled_at = excluded.disabled_at
+     where agent_grants.user_id = excluded.user_id`,
+  ).bind(grantId, userId, disabledAt);
+}
+
 /** Pauses (`disabledAt !== null`) or re-enables (`null`) an OAuth grant (#6135). */
 export async function setGrantDisabled(
   env: Env,
@@ -320,12 +335,7 @@ export async function setGrantDisabled(
   disabledAt: number | null,
   extra: D1PreparedStatement[] = [],
 ): Promise<void> {
-  const write = stmt(
-    env.DB,
-    `insert into agent_grants (grant_id, user_id, disabled_at, artifacts_connected) values (?1, ?2, ?3, 0)
-     on conflict (grant_id) do update set disabled_at = excluded.disabled_at
-     where agent_grants.user_id = excluded.user_id`,
-  ).bind(grantId, userId, disabledAt);
+  const write = grantDisabledStmt(env, grantId, userId, disabledAt);
   if (extra.length > 0) {
     await env.DB.batch([write, ...extra]);
   } else {

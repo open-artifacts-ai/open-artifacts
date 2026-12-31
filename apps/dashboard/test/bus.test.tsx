@@ -471,7 +471,7 @@ describe("Settings › Connections (formerly Agents)", () => {
     // The old #1293 redirect is gone: the Settings tab named Agents is a page.
     expect(await screen.findByText(CONNECTIONS_INTRO)).toBeInTheDocument();
     expect(CONNECTIONS_INTRO).toBe(
-      "Connect an agent, and manage which apps can act as you in this workspace.",
+      "Connect an agent, and see the apps and tokens that act as you. Revoke any you don't recognize.",
     );
   });
   it("the tokens the old /settings/agents link went to are still one tab away", async () => {

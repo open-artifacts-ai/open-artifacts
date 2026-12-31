@@ -91,22 +91,34 @@ it("promotes the starter only once an actual Memory grant arrives, including an 
   }
 });
 
-it("Connections renders cleanly with a Main grant and no separate Memory suggestion banner (#6135)", async () => {
+it("Connections works with a Main grant and no bus. Its suggestion focuses the existing picker without changing the grant filter", async () => {
   serve({ bus: false });
   mount(connections);
-  await screen.findByRole("region", { name: "Connected apps" });
+  const setup = await screen.findByRole("button", { name: "Set up Memory" });
   expect(screen.getByRole("radio", { name: "Main (/mcp)" })).toBeChecked();
-  expect(screen.queryByRole("button", { name: "Set up Memory" })).toBeNull();
-  expect(suggestion()).toBeNull();
+  const filter = screen.getByRole("button", { name: "Main (1)" });
+  fireEvent.click(filter);
+  fireEvent.click(setup);
+  const toggle = screen.getByRole("radio", { name: "Memory (/memory/mcp)" });
+  expect(toggle).toBeChecked();
+  expect(toggle).toHaveFocus();
+  expect(filter).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("radio", { name: "Token" }));
+  fireEvent.click(setup);
+  expect(screen.getByRole("radio", { name: "Token" })).toBeChecked();
+  act(() => lastClient.setQueryData(qk.oauthClients, [main, memory]));
+  await waitFor(() => expect(suggestion()).toBeNull());
+  expect(toggle).toBeChecked();
 });
 
-it("Connections does not show a separate Memory suggestion banner when empty or with live agents (#6135)", async () => {
+it("Connections can suggest setup for a live agent alone, never an empty roster alone", async () => {
   serve();
   server.use(http.get(`*${R.oauthClients}`, () => HttpResponse.json([])));
   mount(connections);
   await screen.findByText("No apps connected yet.");
-  expect(screen.queryByText("Set up Memory")).toBeNull();
-  expect(suggestion()).toBeNull();
+  await screen.findByText("Set up Memory");
+  act(() => lastClient.setQueryData(qk.busAgents, { live: true, agents: [] }));
+  await waitFor(() => expect(suggestion()).toBeNull());
 });
 
 it("picks up a grant from another window and stops polling after connection", async () => {
@@ -182,7 +194,7 @@ it.each([false, true])(
   },
 );
 
-it("dismissal hides the Memory suggestion on Agents and leaves the MCP picker available on Connections", async () => {
+it("one dismissal covers both pages for this account and workspace and leaves the picker available", async () => {
   serve();
   const router = mount("/agents");
   fireEvent.click(
@@ -190,11 +202,29 @@ it("dismissal hides the Memory suggestion on Agents and leaves the MCP picker av
   );
   expect(suggestion()).toBeNull();
   await act(() => router.navigate({ to: connections }));
-  await screen.findByRole("region", { name: "Connected apps" });
+  await screen.findByRole("button", { name: "Main (1)" });
   expect(
     screen.getByRole("radio", { name: "Memory (/memory/mcp)" }),
   ).toBeVisible();
   expect(suggestion()).toBeNull();
+  const me = lastClient.getQueryData<Me>(qk.me);
+  if (!me) throw new Error("Missing account");
+  act(() =>
+    lastClient.setQueryData(qk.me, {
+      ...me,
+      user: { ...me.user, id: "another-user" },
+    }),
+  );
+  await screen.findByText("Set up Memory");
+  act(() => lastClient.setQueryData(qk.me, me));
+  await waitFor(() => expect(suggestion()).toBeNull());
+  act(() =>
+    lastClient.setQueryData(qk.me, {
+      ...me,
+      instance: { ...me.instance, appUrl: "https://other.example" },
+    }),
+  );
+  await screen.findByText("Set up Memory");
 });
 
 it.each(["/memory", connections, "/agents"])(
@@ -244,7 +274,7 @@ it("reverts to the Desktop starter when the bridge attaches after mount", async 
   expect(screen.queryByText("Set up manually")).toBeNull();
   expect(screen.getByText(/^1\. Save your first memory/)).toBeVisible();
   await act(() => router.navigate({ to: connections }));
-  await screen.findByRole("region", { name: "Connected apps" });
+  await screen.findByRole("button", { name: "Main (1)" });
   expect(suggestion()).toBeNull();
 });
 

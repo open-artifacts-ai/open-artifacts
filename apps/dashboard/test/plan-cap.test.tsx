@@ -480,20 +480,12 @@ it("agents: a restricted member still gets no Create token or MCP URL", async ()
   expect(screen.queryByRole("button", { name: "Copy URL" })).toBeNull();
 });
 
-it("agents: a locked admin cannot re-enable a paused app", async () => {
-  const paused = {
-    ...fixtures.oauthClients[0]!,
-    disabledAt: "2026-12-30T10:00:00.000Z",
-  };
-  mountHosted("/settings/connections", OPTS, locked("admin"), [
-    http.get("*/api/v1/oauth-clients", () => HttpResponse.json([paused])),
-  ]);
-  const agents = await screen.findByRole("region", { name: "Connected apps" });
-  const sw = await within(agents).findByRole("switch", {
-    name: /Enable Example MCP client/,
-  });
-  expect(sw).toHaveAttribute("aria-checked", "false");
-  expect(sw).toBeDisabled();
+it("agents: a locked admin sees Add label on a connected agent, disabled", async () => {
+  lockedAdmin("/settings/connections");
+  const label = await screen.findByRole("button", { name: "Add label" });
+  expect(label).toBeDisabled();
+  fireEvent.click(label);
+  expect(screen.queryByRole("textbox", { name: /label/i })).toBeNull();
 });
 
 // Design's second ruling (#863): a locked admin's agent copy buttons are off,
@@ -529,7 +521,7 @@ it("library: a locked admin's agent setup prompt shows, its Copy disabled", asyn
   expect(screen.getByRole("textbox", { name: "Setup prompt" })).toBeVisible();
 });
 
-it("agents: token revoke and pausing an enabled app stay enabled for a locked admin", async () => {
+it("agents: both revokes stay enabled for a locked admin", async () => {
   lockedAdmin("/settings/connections");
   const token = await screen.findByRole("button", { name: /^Revoke / });
   expect(token).toBeEnabled();
@@ -540,11 +532,13 @@ it("agents: token revoke and pausing an enabled app stay enabled for a locked ad
   const agents = await screen.findByRole("region", {
     name: "Connected apps",
   });
-  const toggle = within(agents).getByRole("switch", {
-    name: /Enable Example MCP client/,
-  });
-  expect(toggle).toHaveAttribute("aria-checked", "true");
-  expect(toggle).toBeEnabled();
+  fireEvent.pointerDown(
+    within(agents).getByRole("button", { name: /^More for / }),
+    { button: 0, ctrlKey: false },
+  );
+  const item = await screen.findByRole("menuitem", { name: "Revoke…" });
+  expect(item).not.toHaveAttribute("aria-disabled");
+  expect(item).not.toHaveAttribute("data-disabled");
 });
 
 it("profile: PATCH /me is allowed under the cap, so a locked admin's name field and Save work", async () => {

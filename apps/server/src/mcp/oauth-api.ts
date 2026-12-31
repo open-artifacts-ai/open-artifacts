@@ -16,6 +16,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { installCache } from "../install-cache.js";
 import { logWarn } from "../log.js";
+import { isGrantDisabled } from "../services/agent-usage.js";
 import { hmacSign } from "../util/crypto.js";
 import { oauthEnv } from "./oauth-store.js";
 import { issuerOrigin, mcpResource } from "./server.js";
@@ -89,6 +90,7 @@ export function authServerOptions(env: Env): AuthServerOptions {
     tokenExchangeCallback: async ({
       clientId,
       env,
+      grantId,
       props,
       userId,
       resource,
@@ -102,6 +104,14 @@ export function authServerOptions(env: Env): AuthServerOptions {
         throw new OAuthError("invalid_grant", {
           description: "Desktop sign-in ended.",
         });
+      // #6135: refuse refresh/exchange while paused WITHOUT tearing down the grant
+      // (only `invalid_grant` revokes the grant in workers-oauth-provider).
+      if (grantId && (await isGrantDisabled(env, grantId, userId))) {
+        throw new OAuthError("access_denied", {
+          description: "This app is currently paused in Settings.",
+          statusCode: 403,
+        });
+      }
       const rl = env.RL_ANON as RateLimit | undefined;
       if (!rl || (await rl.limit({ key: TOKEN_KEY + clientId })).success)
         return;
@@ -331,6 +341,21 @@ export async function lookupActiveGatewayGrant(
   );
 }
 
+/** Statement to pause or re-enable one active gateway grant (#6135). */
+export function gatewayGrantDisabledStmt(
+  env: Env,
+  userId: string,
+  grantId: string,
+  disabledAt: number | null,
+): D1PreparedStatement {
+  return stmt(env.DB, SET_GATEWAY_GRANT_DISABLED).bind(
+    disabledAt,
+    grantId,
+    userId,
+    gatewayCutoffKey(userId),
+  );
+}
+
 /**
  * Pauses (`disabledAt !== null`) or re-enables (`null`) a single live gateway
  * grant for `userId` (#6135). Returns true if an active row matched.
@@ -343,12 +368,7 @@ export async function setGatewayGrantDisabled(
   extra: D1PreparedStatement[] = [],
 ): Promise<boolean> {
   const [res] = await env.DB.batch([
-    stmt(env.DB, SET_GATEWAY_GRANT_DISABLED).bind(
-      disabledAt,
-      grantId,
-      userId,
-      gatewayCutoffKey(userId),
-    ),
+    gatewayGrantDisabledStmt(env, userId, grantId, disabledAt),
     ...extra,
   ]);
   return (res?.meta?.changes ?? 0) > 0;

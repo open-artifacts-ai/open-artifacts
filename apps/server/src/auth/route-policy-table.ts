@@ -1444,6 +1444,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
       "link decision; interactive session, form CSRF, plan cap refuses (#1299), the caller's own hub, single use",
   },
   "GET /api/v1/oauth-clients": { user: "the caller's grants" },
+  "PATCH /api/v1/oauth-clients": { user: "the caller's grants" },
   "PATCH /api/v1/oauth-clients/:grantId": { user: "the caller's grants" },
   "DELETE /api/v1/oauth-clients/:grantId": { user: "the caller's grants" },
   "GET /a/:id": { public: "SPA shell; OG metadata only for public artifacts" },
