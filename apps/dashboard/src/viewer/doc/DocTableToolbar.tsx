@@ -8,9 +8,10 @@ import {
   TooltipTrigger,
 } from "@oa/ui/shadcn";
 import type { Editor } from "@tiptap/core";
+import { isInTable } from "@tiptap/pm/tables";
 import { useEditorState } from "@tiptap/react";
 import { Table2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   type ActiveTableInfo,
@@ -178,9 +179,49 @@ export function DocTableToolbar({
     },
   });
 
+  const touchSelRef = useRef<{
+    doc: Editor["state"]["doc"];
+    selection: Editor["state"]["selection"];
+  } | null>(null);
+
   if (!directEditing || !info?.stageEl.isConnected) return null;
 
-  const preventFocusLoss = (e: React.SyntheticEvent) => e.preventDefault();
+  const preventMouseFocusLoss = (e: React.MouseEvent) => e.preventDefault();
+
+  // Never call preventDefault() on touch/pen pointerdown: WebKit suppresses the
+  // subsequent click event (and breaks native horizontal panning) when touch
+  // pointerdown is canceled. Keep mouse pointerdown prevention for desktop, and
+  // snapshot the active table selection on touch so onClick executes reliably
+  // even if a mobile browser blurs contenteditable before click fires.
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === "mouse") {
+      e.preventDefault();
+      touchSelRef.current = null;
+      return;
+    }
+    if (!editor.isDestroyed && isInTable(editor.state)) {
+      touchSelRef.current = {
+        doc: editor.state.doc,
+        selection: editor.state.selection,
+      };
+    } else {
+      touchSelRef.current = null;
+    }
+  };
+
+  const runTableAction = (action: () => boolean) => {
+    const snap = touchSelRef.current;
+    touchSelRef.current = null;
+    if (
+      !editor.isDestroyed &&
+      !isInTable(editor.state) &&
+      snap &&
+      snap.doc === editor.state.doc
+    ) {
+      editor.view.dispatch(editor.state.tr.setSelection(snap.selection));
+    }
+    action();
+  };
 
   return createPortal(
     <div
@@ -203,9 +244,11 @@ export function DocTableToolbar({
               aria-pressed={info.align === value}
               aria-label={title}
               title={title}
-              onPointerDown={preventFocusLoss}
-              onMouseDown={preventFocusLoss}
-              onClick={() => setTableColumnAlign(editor, value)}
+              onPointerDown={handlePointerDown}
+              onMouseDown={preventMouseFocusLoss}
+              onClick={() =>
+                runTableAction(() => setTableColumnAlign(editor, value))
+              }
             >
               <Icon />
             </button>
@@ -222,9 +265,9 @@ export function DocTableToolbar({
             data-table-action="add-row"
             title="Insert row below"
             aria-label="Insert row below"
-            onPointerDown={preventFocusLoss}
-            onMouseDown={preventFocusLoss}
-            onClick={() => addTableRowBelow(editor)}
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => addTableRowBelow(editor))}
           >
             <RowPlusSvg />
             <span>Below</span>
@@ -236,9 +279,9 @@ export function DocTableToolbar({
             disabled={!info.canDeleteRow}
             title="Delete row"
             aria-label="Delete row"
-            onPointerDown={preventFocusLoss}
-            onMouseDown={preventFocusLoss}
-            onClick={() => deleteTableRow(editor)}
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => deleteTableRow(editor))}
           >
             Delete
           </button>
@@ -254,9 +297,9 @@ export function DocTableToolbar({
             data-table-action="add-col"
             title="Insert column right"
             aria-label="Insert column right"
-            onPointerDown={preventFocusLoss}
-            onMouseDown={preventFocusLoss}
-            onClick={() => addTableColumnRight(editor)}
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => addTableColumnRight(editor))}
           >
             <ColPlusSvg />
             <span>Right</span>
@@ -268,9 +311,9 @@ export function DocTableToolbar({
             disabled={!info.canDeleteCol}
             title="Delete column"
             aria-label="Delete column"
-            onPointerDown={preventFocusLoss}
-            onMouseDown={preventFocusLoss}
-            onClick={() => deleteTableColumn(editor)}
+            onPointerDown={handlePointerDown}
+            onMouseDown={preventMouseFocusLoss}
+            onClick={() => runTableAction(() => deleteTableColumn(editor))}
           >
             Delete
           </button>
@@ -285,9 +328,9 @@ export function DocTableToolbar({
           aria-pressed={info.hasHeaderRow}
           title="Toggle header row"
           aria-label="Toggle header row"
-          onPointerDown={preventFocusLoss}
-          onMouseDown={preventFocusLoss}
-          onClick={() => toggleTableHeaderRow(editor)}
+          onPointerDown={handlePointerDown}
+          onMouseDown={preventMouseFocusLoss}
+          onClick={() => runTableAction(() => toggleTableHeaderRow(editor))}
         >
           <HeaderRowSvg />
           <span>Header</span>
@@ -303,9 +346,9 @@ export function DocTableToolbar({
           data-table-action="del-table"
           title="Delete table"
           aria-label="Delete table"
-          onPointerDown={preventFocusLoss}
-          onMouseDown={preventFocusLoss}
-          onClick={() => deleteCurrentTable(editor)}
+          onPointerDown={handlePointerDown}
+          onMouseDown={preventMouseFocusLoss}
+          onClick={() => runTableAction(() => deleteCurrentTable(editor))}
         >
           <TrashSvg />
         </button>
@@ -433,7 +476,9 @@ export function InsertTableButton({
                   onMouseEnter={() => setGridHover({ rows: r, cols: c })}
                   onFocus={() => setGridHover({ rows: r, cols: c })}
                   onKeyDown={(e) => handleGridKeyDown(e, r, c)}
-                  onPointerDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === "mouse") e.preventDefault();
+                  }}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleInsert(r, c)}
                 />

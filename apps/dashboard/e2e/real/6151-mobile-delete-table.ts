@@ -173,7 +173,7 @@ test("Mobile 390px touch toolbar pins Delete table 1-tap visible, deletes empty 
   const mobilePage = await mobileCtx.newPage();
 
   try {
-    // 2a. Populated table at 390px light & dark (for side-by-side comparison with DoR v2)
+    // 2a. Populated table at 390px light & dark -> 1-tap Delete -> Undo -> restore BEFORE picker step
     await setTheme(mobilePage, "light");
     await mobilePage.goto(`${viewerPath(populated.id)}?panel=closed`);
 
@@ -188,6 +188,35 @@ test("Mobile 390px touch toolbar pins Delete table 1-tap visible, deletes empty 
 
     await setTheme(mobilePage, "dark");
     await capture(mobilePage, testInfo, `${install}-populated-390-dark`);
+    await setTheme(mobilePage, "light");
+
+    // 1-tap Delete on populated table at 390px -> Undo banner appears -> tap Undo restores table
+    await mobPopToolbar
+      .locator('.oa-tt-pin [data-table-action="del-table"]')
+      .tap();
+    await expect(mobilePage.locator("table.oa-doc-table")).toHaveCount(0);
+    const popDeletedBanner = mobilePage.locator("[data-table-deleted-banner]");
+    await expect(popDeletedBanner).toBeVisible();
+    await expect(popDeletedBanner).toContainText(
+      "Table removed from document.",
+    );
+    const popUndoBtn = popDeletedBanner.locator("[data-table-undo-delete]");
+    await expect(popUndoBtn).toBeVisible();
+    const isCoarse = await mobilePage.evaluate(
+      () => window.matchMedia("(pointer: coarse)").matches,
+    );
+    if (isCoarse) {
+      await expect
+        .poll(() =>
+          popUndoBtn.evaluate((el) =>
+            Number.parseFloat(getComputedStyle(el, "::after").height),
+          ),
+        )
+        .toBeGreaterThanOrEqual(44);
+    }
+    await popUndoBtn.tap();
+    await expect(mobilePage.locator("table.oa-doc-table")).toHaveCount(1);
+    await expect(popDeletedBanner).toHaveCount(0);
 
     // 2b. Freshly inserted EMPTY table on 390px touch -> tap outside -> tap cell -> tap actions -> tap Delete table -> tap Undo delete
     const emptyDoc = await publishViaApi(member.pat, {
