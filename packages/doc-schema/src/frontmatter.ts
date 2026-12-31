@@ -1,7 +1,7 @@
 // YAML frontmatter extraction, validation, and title/description metadata
 // parsing for collaborative Docs (#6161, Leo decision f5ALM41rpYPEbt93:
 // strip_preserve_meta — hide from Doc body, preserve raw block in metadata
-// for lossless .md export).
+// for lossless LF-normalized .md export).
 
 /** Maximum raw YAML frontmatter block size stored in Doc metadata (64 KiB). */
 export const MAX_FRONTMATTER_CHARS = 64 * 1024;
@@ -11,6 +11,9 @@ const MAX_META_DESCRIPTION_CHARS = 2000;
 
 const OPEN_DELIM_RE = /^---[ \t]*$/;
 const CLOSE_DELIM_RE = /^(?:---|\.\.\.)[ \t]*$/;
+const YAML_MAPPING_LINE_RE =
+  /^(?:[A-Za-z0-9_.-]+|"[^"\n]+"|'[^'\n]+')[ \t]*:(?:[ \t]|$)/;
+const YAML_SEQ_LINE_RE = /^-(?:[ \t]|$)/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are stripped from extracted metadata
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 const CONTROL_KEEP_NL_RE =
@@ -18,7 +21,7 @@ const CONTROL_KEEP_NL_RE =
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 
 export interface ExtractedFrontmatter {
-  /** Exact normalized raw frontmatter block (`--- ... ---` or `--- ... ...`), or null. */
+  /** Exact LF-normalized raw frontmatter block (`--- ... ---` or `--- ... ...`), or null. */
   frontmatter: string | null;
   /** Remaining Markdown body after the closing frontmatter delimiter. */
   body: string;
@@ -32,13 +35,42 @@ export interface FrontmatterMeta {
 }
 
 /**
+ * Verify that the inner lines between `---` and `---`/`...` form a YAML
+ * mapping rather than a Markdown heading or prose framed by thematic breaks
+ * (e.g. `---\n\n# Introduction\n\n---\n\nBody`).
+ */
+function looksLikeYamlFrontmatterBody(innerLines: readonly string[]): boolean {
+  let hasMapping = false;
+  for (const line of innerLines) {
+    if (/^[ \t]*$/.test(line)) continue;
+    // Indented continuation lines (nested keys, list items, block scalars).
+    if (line[0] === " " || line[0] === "\t") continue;
+    // Top-level YAML comments (note: a heading `# Intro` without any mapping
+    // line still fails because `hasMapping` stays false).
+    if (line[0] === "#") continue;
+    if (YAML_MAPPING_LINE_RE.test(line)) {
+      hasMapping = true;
+      continue;
+    }
+    // Unindented YAML sequence item (`tags:\n- a`) is valid only after a mapping key.
+    if (hasMapping && YAML_SEQ_LINE_RE.test(line)) {
+      continue;
+    }
+    return false;
+  }
+  return hasMapping;
+}
+
+/**
  * Detect and split leading YAML frontmatter (`---` ... `---` or `...`),
- * matching `packages/render/src/markdown.ts:48`.
+ * normalizing CRLF to LF and stripping an optional leading UTF-8 BOM.
+ * Rejects non-YAML blocks (such as `# Heading` or plain prose between two
+ * thematic breaks) so visible content is never swallowed as frontmatter.
  */
 export function extractFrontmatter(source: string): ExtractedFrontmatter {
   const normalized = source.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
-  if (lines.length < 2) {
+  if (lines.length < 3) {
     return { frontmatter: null, body: normalized, lineOffset: 0 };
   }
   const firstRaw = lines[0] ?? "";
@@ -48,7 +80,11 @@ export function extractFrontmatter(source: string): ExtractedFrontmatter {
   }
   for (let i = 1; i < lines.length; i++) {
     if (CLOSE_DELIM_RE.test(lines[i] ?? "")) {
-      const fmLines = [first, ...lines.slice(1, i + 1)];
+      const inner = lines.slice(1, i);
+      if (!looksLikeYamlFrontmatterBody(inner)) {
+        return { frontmatter: null, body: normalized, lineOffset: 0 };
+      }
+      const fmLines = [first, ...inner, lines[i] ?? "---"];
       const frontmatter = fmLines.join("\n");
       const body = lines.slice(i + 1).join("\n");
       return { frontmatter, body, lineOffset: i + 1 };

@@ -14,6 +14,8 @@ import {
   extractMarkdownImageSources,
   type FrontmatterMeta,
   isAllowedExternalImageUrl,
+  isAllowedFrontmatter,
+  MAX_FRONTMATTER_CHARS,
   parseFrontmatterMeta,
   RASTER_DATA_IMAGE_URL_RE,
   rewriteMarkdownImageSources,
@@ -630,6 +632,13 @@ async function buildImportPlan(
   opts: { ctx?: Pick<ExecutionContext, "waitUntil"> },
 ): Promise<DocImportPlan> {
   const { frontmatter } = extractFrontmatter(markdown);
+  if (frontmatter !== null && !isAllowedFrontmatter(frontmatter)) {
+    throw bad(
+      "content",
+      "frontmatter_too_large",
+      `YAML frontmatter exceeds the ${MAX_FRONTMATTER_CHARS} character limit or contains invalid characters.`,
+    );
+  }
   const frontmatterMeta = frontmatter ? parseFrontmatterMeta(frontmatter) : {};
 
   const imageSources = extractMarkdownImageSources(markdown);
@@ -698,12 +707,14 @@ async function buildImportPlan(
   };
 }
 
+export type BundleImageLoader = Uint8Array | (() => Promise<Uint8Array>);
+
 /**
  * Phase 2 (materialization): ingests validated bundle images and raster
- * `data:image/*` URIs into R2 (`doc-images/<artifactId>/<imageId>`), rewrites
- * their Markdown destinations to `oa-doc-image://<imageId>`, writes `doc.md`,
- * and returns `{ manifest, written, uploadIds }`. Any failure deletes every
- * R2 object written during this call so zero orphans remain.
+ * `data:image/*` URIs into R2 (`doc-images/<artifactId>/<imageId>`) via the
+ * shared `ingestMarkdownImagesForDoc` engine, writes `doc.md`, and returns
+ * `{ manifest, written, uploadIds }`. Any failure deletes every R2 object
+ * written during this call so zero orphans remain.
  */
 export async function materializeDocImport(
   env: Env,
@@ -723,52 +734,40 @@ export async function materializeDocImport(
       : Promise.resolve();
 
   try {
-    const replacements = new Map<string, string>();
-    const ingestedByPath = new Map<string, string>();
+    let finalMarkdown = plan.markdown;
     let totalImageBytes = 0;
 
-    // Ingest referenced relative bundle images into R2.
-    for (const ref of plan.bundleImageRefs) {
-      let imageId = ingestedByPath.get(ref.bundlePath);
-      if (!imageId) {
-        const src = plan.bundleFiles.get(ref.bundlePath);
-        if (!src) continue;
-        let bytes: Uint8Array;
+    if (
+      plan.imagesOn &&
+      (plan.bundleImageRefs.length > 0 || plan.dataUriSources.length > 0)
+    ) {
+      const loaders = new Map<string, BundleImageLoader>();
+      for (const [bundlePath, src] of plan.bundleFiles.entries()) {
         if (src.kind === "bytes") {
-          bytes = src.bytes;
+          loaders.set(bundlePath, src.bytes);
         } else {
-          const obj = await env.FILES.get(src.row.r2_key);
-          if (!obj) throw badFile(ref.bundlePath, "upload_incomplete");
-          bytes = new Uint8Array(await obj.arrayBuffer());
+          const row = src.row;
+          loaders.set(bundlePath, async () => {
+            const obj = await env.FILES.get(row.r2_key);
+            if (!obj) throw badFile(bundlePath, "upload_incomplete");
+            return new Uint8Array(await obj.arrayBuffer());
+          });
         }
-        totalImageBytes += bytes.byteLength;
-        if (totalImageBytes > LIMITS.publishBytes) {
-          throw fileTooLarge(ref.bundlePath, LIMITS.publishBytes);
-        }
-        const stored = await storeDocImageBytes(env, artifactId, bytes);
-        written.push(stored.key);
-        imageId = stored.imageId;
-        ingestedByPath.set(ref.bundlePath, imageId);
       }
-      replacements.set(ref.rawSrc, `${DOC_IMAGE_SCHEME}${imageId}`);
+      const ingested = await ingestMarkdownImagesForDoc(
+        env,
+        artifactId,
+        plan.markdown,
+        {
+          bundleFiles: loaders,
+          entryPath: plan.entryPath,
+          maxImages: MAX_IMPORT_DOC_IMAGES,
+        },
+      );
+      written.push(...ingested.writtenKeys);
+      totalImageBytes = ingested.totalImageBytes;
+      finalMarkdown = ingested.markdown;
     }
-
-    // Ingest raster data:image/(png|jpeg|gif|webp);base64,... URIs into R2.
-    for (const dataUri of plan.dataUriSources) {
-      const bytes = decodeRasterDataUri(dataUri);
-      totalImageBytes += bytes.byteLength;
-      if (totalImageBytes > LIMITS.publishBytes) {
-        throw fileTooLarge(DOC_ENTRY, LIMITS.publishBytes);
-      }
-      const stored = await storeDocImageBytes(env, artifactId, bytes);
-      written.push(stored.key);
-      replacements.set(dataUri, `${DOC_IMAGE_SCHEME}${stored.imageId}`);
-    }
-
-    const finalMarkdown =
-      replacements.size > 0
-        ? rewriteMarkdownImageSources(plan.markdown, replacements)
-        : plan.markdown;
 
     const mdSource: InlineSource = !isWellFormed(finalMarkdown)
       ? { bytes: utf8Encoder.encode(finalMarkdown) }
@@ -809,8 +808,9 @@ export async function materializeDocImport(
 }
 
 /**
- * Standalone Markdown -> Doc image ingestion helper for migration paths
- * (#6161): ingests relative bundle images and raster `data:image/*` URIs in
+ * Shared Markdown -> Doc image ingestion engine (#6161), called directly by
+ * `materializeDocImport` on every Doc publish/import and reusable by migration
+ * flows: ingests relative bundle images and raster `data:image/*` URIs in
  * `markdown` into `doc-images/<artifactId>/<imageId>`, preserves safe external
  * `https://` URLs without fetching them, and cleans up all written R2 objects
  * if any image fails validation or storage.
@@ -820,7 +820,7 @@ export async function ingestMarkdownImagesForDoc(
   artifactId: string,
   markdown: string,
   opts: {
-    bundleFiles?: ReadonlyMap<string, Uint8Array>;
+    bundleFiles?: ReadonlyMap<string, BundleImageLoader>;
     entryPath?: string;
     maxImages?: number;
   } = {},
@@ -832,7 +832,7 @@ export async function ingestMarkdownImagesForDoc(
 }> {
   const entryPath = opts.entryPath ?? DOC_ENTRY;
   const maxImages = opts.maxImages ?? MAX_IMPORT_DOC_IMAGES;
-  const bundleFiles = opts.bundleFiles ?? new Map<string, Uint8Array>();
+  const bundleFiles = opts.bundleFiles ?? new Map<string, BundleImageLoader>();
   const sources = extractMarkdownImageSources(markdown);
 
   const writtenKeys: string[] = [];
@@ -878,7 +878,9 @@ export async function ingestMarkdownImagesForDoc(
                 `A doc import supports at most ${maxImages} embedded images.`,
               );
             }
-            const bytes = bundleFiles.get(resolved) as Uint8Array;
+            const loader = bundleFiles.get(resolved) as BundleImageLoader;
+            const bytes =
+              typeof loader === "function" ? await loader() : loader;
             totalImageBytes += bytes.byteLength;
             if (totalImageBytes > LIMITS.publishBytes) {
               throw fileTooLarge(resolved, LIMITS.publishBytes);

@@ -39,6 +39,7 @@ export type ImportChangeKind =
   | "table" // legacy kind (GFM tables are now imported natively)
   | "image" // an image: kept as its Markdown source in plain text
   | "footnote" // a footnote definition with an unsupported label: kept as plain text
+  | "frontmatter" // oversized or invalid YAML frontmatter stripped from body without metadata storage
   | "heading_level" // legacy kind (H1-H6 are now imported natively)
   | "link" // a link that isn't http(s) or mailto:: kept as plain text
   | "code_language" // a code fence info string that isn't a plain language name: dropped
@@ -404,11 +405,27 @@ function parseCaptionLine(lineTokens: Token[]): string | null | undefined {
   return cleanDocImageText(inner.map((c) => c.content).join(""));
 }
 
+function cloneMarkToken(tok: Token): Token {
+  const copy = new TokenCtor(tok.type, tok.tag, tok.nesting);
+  copy.level = tok.level;
+  copy.attrs = tok.attrs ? tok.attrs.map(([k, v]) => [k, v]) : null;
+  copy.meta = tok.meta ? { ...tok.meta } : null;
+  return copy;
+}
+
+function closingMarkToken(open: Token): Token {
+  const closeType = open.type.replace(/_open$/, "_close");
+  const close = new TokenCtor(closeType, open.tag, -1);
+  close.level = open.level;
+  return close;
+}
+
 /**
- * Split a paragraph's inline tokens into blocks whenever one or more standalone
- * lines contain a valid `docImage` (`oa-doc-image://<id>` or safe external
- * `https://` URL), optionally followed by a `*caption*` line (#4400, #6161).
- * Returns `null` when no line produces a `docImage` node.
+ * Split a paragraph's inline tokens into blocks whenever one or more valid
+ * `docImage` tokens (`oa-doc-image://<id>` or safe external `https://` URL)
+ * appear — whether standalone, followed by a `*caption*` line, or inline with
+ * surrounding text (#4400, #6161). Returns `null` when no token produces a
+ * `docImage` node.
  */
 function splitParagraphDocImages(
   openTok: Token,
@@ -419,35 +436,89 @@ function splitParagraphDocImages(
   lineOffset: number,
 ): Token[] | null {
   const kids = inlineTok.children ?? [];
-  if (!kids.some((k) => k.type === "image")) return null;
-
-  // Split inline children into visual lines on softbreak/hardbreak.
-  const lines: { tokens: Token[]; breakAfter: Token | null }[] = [];
-  let cur: Token[] = [];
-  for (const child of kids) {
-    if (child.type === "softbreak" || child.type === "hardbreak") {
-      lines.push({ tokens: cur, breakAfter: child });
-      cur = [];
-    } else {
-      cur.push(child);
-    }
-  }
-  lines.push({ tokens: cur, breakAfter: null });
+  if (
+    !kids.some((k) => k.type === "image" && imageTokenAttrs(k, null) !== null)
+  )
+    return null;
 
   const out: Token[] = [];
   let hasImageNode = false;
-  let pendingTextTokens: Token[] = [];
+  let pending: Token[] = [];
+  const openMarks: Token[] = [];
+  let trimNextLeadingWs = false;
+
+  const hasVisibleContent = (tokens: Token[]): boolean => {
+    for (const t of tokens) {
+      if (t.type === "text") {
+        if (t.content.trim() !== "") return true;
+      } else if (
+        t.type === "code_inline" ||
+        t.type === "html_inline" ||
+        t.type === "image" ||
+        t.type === "oa_footnote_ref" ||
+        t.type === "footnote_ref"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const flushParagraph = () => {
-    // Drop trailing line break before a split-out image block.
+    // Strip trailing softbreak/hardbreak right before a split-out image block.
     while (
-      pendingTextTokens.length > 0 &&
-      (pendingTextTokens[pendingTextTokens.length - 1]?.type === "softbreak" ||
-        pendingTextTokens[pendingTextTokens.length - 1]?.type === "hardbreak")
+      pending.length > 0 &&
+      (pending[pending.length - 1]?.type === "softbreak" ||
+        pending[pending.length - 1]?.type === "hardbreak")
     ) {
-      pendingTextTokens.pop();
+      pending.pop();
     }
-    if (pendingTextTokens.length === 0) return;
+    // Trim trailing spaces on the last text token before a split-out image.
+    for (let k = pending.length - 1; k >= 0; k--) {
+      const tok = pending[k];
+      if (!tok) break;
+      if (tok.type === "text") {
+        tok.content = tok.content.replace(/[ \t]+$/, "");
+        if (tok.content === "") {
+          pending.splice(k, 1);
+          continue;
+        }
+        break;
+      }
+      if (tok.nesting === 1 || tok.nesting === -1) continue;
+      break;
+    }
+
+    const withCloses = [
+      ...pending,
+      ...[...openMarks].reverse().map(closingMarkToken),
+    ];
+    pending = [];
+    if (!hasVisibleContent(withCloses)) return;
+
+    // Trim leading whitespace on the first text token of a split paragraph.
+    for (let k = 0; k < withCloses.length; k++) {
+      const tok = withCloses[k];
+      if (!tok) break;
+      if (tok.type === "softbreak" || tok.type === "hardbreak") {
+        withCloses.splice(k, 1);
+        k--;
+        continue;
+      }
+      if (tok.type === "text") {
+        tok.content = tok.content.replace(/^[ \t]+/, "");
+        if (tok.content === "") {
+          withCloses.splice(k, 1);
+          k--;
+          continue;
+        }
+        break;
+      }
+      if (tok.nesting === 1 || tok.nesting === -1) continue;
+      break;
+    }
+    if (!hasVisibleContent(withCloses)) return;
+
     const pOpen = new TokenCtor("paragraph_open", "p", 1);
     pOpen.level = openTok.level;
     pOpen.block = true;
@@ -456,8 +527,8 @@ function splitParagraphDocImages(
     pInline.level = inlineTok.level;
     pInline.block = true;
     pInline.map = inlineTok.map;
-    pInline.content = pendingTextTokens.map((t) => t.content).join("");
-    pInline.children = pendingTextTokens;
+    pInline.content = withCloses.map((t) => t.content).join("");
+    pInline.children = withCloses;
     rewriteInline(pInline, changes, {
       inHeading: false,
       inTableCell: false,
@@ -468,31 +539,44 @@ function splitParagraphDocImages(
     pClose.level = closeTok.level;
     pClose.block = true;
     out.push(pOpen, pInline, pClose);
-    pendingTextTokens = [];
   };
 
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    if (!line) continue;
-    const nonEmpty = line.tokens.filter(
-      (t) => !(t.type === "text" && t.content.trim() === ""),
-    );
-    if (nonEmpty.length === 1 && nonEmpty[0]?.type === "image") {
-      let caption: string | null = null;
-      let consumedNext = false;
-      const nextLine = lines[idx + 1];
-      if (
-        nextLine &&
-        line.breakAfter?.type === "softbreak" &&
-        nextLine.tokens.length >= 3
-      ) {
-        const parsedCaption = parseCaptionLine(nextLine.tokens);
-        if (parsedCaption !== undefined) {
-          caption = parsedCaption;
-          consumedNext = true;
-        }
-      }
-      const attrs = imageTokenAttrs(nonEmpty[0], caption);
+  /**
+   * When `img` at index `idx` is alone on its line (preceded by start/break and
+   * followed by `softbreak` + `*caption*` to end-of-line), consume the caption.
+   */
+  const tryConsumeCaption = (
+    idx: number,
+  ): { caption: string | null; skipTo: number } => {
+    const prev = idx > 0 ? kids[idx - 1] : null;
+    const atLineStart =
+      prev === null || prev.type === "softbreak" || prev.type === "hardbreak";
+    if (!atLineStart || openMarks.length > 0)
+      return { caption: null, skipTo: idx };
+    if (kids[idx + 1]?.type !== "softbreak")
+      return { caption: null, skipTo: idx };
+    // Collect tokens on the next line up to the next break or end.
+    let end = idx + 2;
+    while (
+      end < kids.length &&
+      kids[end]?.type !== "softbreak" &&
+      kids[end]?.type !== "hardbreak"
+    ) {
+      end++;
+    }
+    const lineTokens = kids.slice(idx + 2, end);
+    const parsedCaption = parseCaptionLine(lineTokens);
+    if (parsedCaption === undefined) return { caption: null, skipTo: idx };
+    return { caption: parsedCaption, skipTo: end - 1 };
+  };
+
+  for (let idx = 0; idx < kids.length; idx++) {
+    const child = kids[idx];
+    if (!child) continue;
+
+    if (child.type === "image") {
+      const { caption, skipTo } = tryConsumeCaption(idx);
+      const attrs = imageTokenAttrs(child, caption);
       if (attrs) {
         hasImageNode = true;
         flushParagraph();
@@ -502,12 +586,39 @@ function splitParagraphDocImages(
         node.map = openTok.map;
         node.meta = attrs;
         out.push(node);
-        if (consumedNext) idx++;
+        // Re-open any active inline marks for text following the image.
+        pending = openMarks.map(cloneMarkToken);
+        trimNextLeadingWs = true;
+        idx = skipTo;
         continue;
       }
     }
-    pendingTextTokens.push(...line.tokens);
-    if (line.breakAfter) pendingTextTokens.push(line.breakAfter);
+
+    if (trimNextLeadingWs) {
+      if (child.type === "softbreak" || child.type === "hardbreak") {
+        trimNextLeadingWs = false;
+        continue;
+      }
+      if (child.type === "text") {
+        const trimmed = child.content.replace(/^[ \t]+/, "");
+        trimNextLeadingWs = false;
+        if (trimmed === "") continue;
+        const copy = textToken(trimmed, child.level);
+        pending.push(copy);
+        continue;
+      }
+      if (child.nesting === 0) trimNextLeadingWs = false;
+    }
+
+    if (child.nesting === 1) {
+      openMarks.push(child);
+      pending.push(cloneMarkToken(child));
+    } else if (child.nesting === -1) {
+      openMarks.pop();
+      pending.push(child);
+    } else {
+      pending.push(child);
+    }
   }
 
   if (!hasImageNode) return null;
@@ -645,9 +756,10 @@ function rewriteBlocks(
   lineOffset: number,
 ): Token[] {
   const out: Token[] = [];
-  // Track enclosing container blocks so docImage is promoted only where the
-  // schema permits a block image (doc root, blockquote, or non-first child of a
-  // list item, since listItem/taskItem content is "paragraph block*").
+  // Track enclosing container blocks so docImage is promoted wherever the
+  // schema permits a block image (doc root, blockquote, and list/task items;
+  // when a list/task item starts directly with a docImage, prepend an empty
+  // paragraph so `paragraph block*` remains schema-valid).
   const containerStack: { kind: string; childCount: number }[] = [];
   const bumpChild = () => {
     const top = containerStack[containerStack.length - 1];
@@ -657,19 +769,21 @@ function rewriteBlocks(
     if (inFootnote) return false;
     const top = containerStack[containerStack.length - 1];
     if (!top) return true; // doc root
-    if (top.kind === "blockquote") return true;
-    if (top.kind === "list_item") return top.childCount > 0;
-    return false;
+    return top.kind === "blockquote" || top.kind === "list_item";
   };
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t.type === "blockquote_close" || t.type === "list_item_close") {
+    if (
+      t.type === "blockquote_close" ||
+      t.type === "list_item_close" ||
+      t.type === "task_item_close"
+    ) {
       containerStack.pop();
       out.push(t);
       continue;
     }
-    if (t.type === "list_item_open") {
+    if (t.type === "list_item_open" || t.type === "task_item_open") {
       bumpChild();
       containerStack.push({ kind: "list_item", childCount: 0 });
       out.push(t);
@@ -690,6 +804,14 @@ function rewriteBlocks(
           )
         : null;
     if (splitImages) {
+      const top = containerStack[containerStack.length - 1];
+      if (
+        top?.kind === "list_item" &&
+        top.childCount === 0 &&
+        splitImages[0]?.type !== "paragraph_open"
+      ) {
+        out.push(...emptyParagraphTokens(t.level, t.map));
+      }
       bumpChild();
       out.push(...splitImages);
       i += 2;
@@ -744,6 +866,7 @@ function rewriteBlocks(
         const innerRaw = t.content.trim()
           ? md.parse(t.content, {})
           : emptyParagraphTokens(0, t.map);
+        markTaskLists(innerRaw);
         const inner = rewriteBlocks(
           innerRaw,
           changes,
@@ -751,7 +874,6 @@ function rewriteBlocks(
           true,
           lineOffset,
         );
-        markTaskLists(inner);
         const body = inner.length > 0 ? inner : emptyParagraphTokens(0, t.map);
         const open = new TokenCtor("footnote_def_open", "div", 1);
         open.block = true;
@@ -896,15 +1018,8 @@ function tokenize(
       definedFootnotes.add(t.meta.label);
     }
   }
-  const tokens = rewriteBlocks(
-    raw,
-    changes,
-    definedFootnotes,
-    false,
-    lineOffset,
-  );
-  markTaskLists(tokens);
-  return tokens;
+  markTaskLists(raw);
+  return rewriteBlocks(raw, changes, definedFootnotes, false, lineOffset);
 }
 
 function parserFor(
@@ -1011,12 +1126,24 @@ export function markdownToDoc(
   const fm = extract
     ? extractFrontmatter(normalized)
     : { frontmatter: null, body: normalized, lineOffset: 0 };
-  const validFm =
-    fm.frontmatter !== null && isAllowedFrontmatter(fm.frontmatter)
-      ? fm.frontmatter
-      : null;
-  const body = validFm !== null ? fm.body : normalized;
-  const lineOffset = validFm !== null ? fm.lineOffset : 0;
+  let validFm: string | null = null;
+  let body = normalized;
+  let lineOffset = 0;
+  if (fm.frontmatter !== null) {
+    // Always strip detected YAML frontmatter from the visible body so oversized
+    // frontmatter never leaks as a horizontal rule + raw YAML paragraphs.
+    body = fm.body;
+    lineOffset = fm.lineOffset;
+    if (isAllowedFrontmatter(fm.frontmatter)) {
+      validFm = fm.frontmatter;
+    } else {
+      changes.push({
+        kind: "frontmatter",
+        line: 1,
+        text: short(fm.frontmatter),
+      });
+    }
+  }
 
   // toDocNode rebuilds the doc: a break carries no marks.
   const parsed = parserFor(changes, lineOffset).parse(body);
@@ -1349,8 +1476,15 @@ const serializer = new MarkdownSerializer(
       state.write(fence);
       state.closeBlock(node);
     },
-    horizontalRule(state, node) {
-      state.write("---");
+    horizontalRule(state, node, parent, index) {
+      // A leading thematic break at the very start of a doc without frontmatter
+      // uses `***` so re-importing the exported Markdown can never confuse it
+      // with a YAML frontmatter opening fence (`---`).
+      const leadingRoot =
+        parent.type === docSchema.topNodeType &&
+        index === 0 &&
+        !parent.attrs.frontmatter;
+      state.write(leadingRoot ? "***" : "---");
       state.closeBlock(node);
     },
     bulletList: renderBulletLike,
@@ -1366,10 +1500,36 @@ const serializer = new MarkdownSerializer(
       });
     },
     listItem(state, node) {
+      // A synthetic empty leading paragraph before a docImage (inserted so
+      // `paragraph block*` stays schema-valid for `- ![alt](url)`) serializes
+      // cleanly as `- ![alt](url)` instead of `- \n\n  ![alt](url)`, which
+      // CommonMark would split into an empty item + top-level block.
+      if (
+        node.childCount >= 2 &&
+        node.child(0).type === docSchema.nodes.paragraph &&
+        node.child(0).content.size === 0 &&
+        node.child(1).type === docSchema.nodes.docImage
+      ) {
+        for (let i = 1; i < node.childCount; i++) {
+          state.render(node.child(i), node, i);
+        }
+        return;
+      }
       state.renderContent(node);
     },
     taskItem(state, node) {
       state.write(node.attrs.checked ? "[x] " : "[ ] ");
+      if (
+        node.childCount >= 2 &&
+        node.child(0).type === docSchema.nodes.paragraph &&
+        node.child(0).content.size === 0 &&
+        node.child(1).type === docSchema.nodes.docImage
+      ) {
+        for (let i = 1; i < node.childCount; i++) {
+          state.render(node.child(i), node, i);
+        }
+        return;
+      }
       state.renderContent(node);
     },
     table(state, node) {

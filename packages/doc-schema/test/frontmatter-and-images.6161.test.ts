@@ -216,6 +216,50 @@ describe("YAML frontmatter preservation (#6161, strip_preserve_meta)", () => {
       "paragraph",
     ]);
   });
+
+  it("does not swallow visible content between leading thematic breaks across two import/export cycles", () => {
+    for (const startMd of [
+      "***\n\n# Introduction\n\n***\n\nBody\n",
+      "---\n\n# Introduction\n\n---\n\nBody\n",
+      "---\n\nPlain prose paragraph.\n\n---\n\nBody\n",
+    ]) {
+      const cycle1 = markdownToDoc(startMd);
+      expect(cycle1.frontmatter, startMd).toBeNull();
+      expect(cycle1.changes, startMd).toEqual([]);
+      expect(
+        cycle1.json.content?.map((n) => n.type),
+        startMd,
+      ).toEqual([
+        "horizontalRule",
+        startMd.includes("# Introduction") ? "heading" : "paragraph",
+        "horizontalRule",
+        "paragraph",
+      ]);
+
+      const exported1 = docToMarkdown(cycle1.doc);
+      // Leading horizontal rule exports as unambiguous `***`.
+      expect(exported1.startsWith("***\n\n"), exported1).toBe(true);
+
+      const cycle2 = markdownToDoc(exported1);
+      expect(cycle2.frontmatter, exported1).toBeNull();
+      expect(cycle2.changes, exported1).toEqual([]);
+      expect(cycle2.doc.eq(cycle1.doc), exported1).toBe(true);
+      expect(docToMarkdown(cycle2.doc)).toBe(exported1);
+    }
+  });
+
+  it("strips oversized (>= 64 KiB) YAML frontmatter without leaking hr or raw YAML into visible body", () => {
+    const huge = `---\ntitle: Oversized\nnotes: ${"a".repeat(65_536)}\n---\n\n# Visible Heading\n\nKeep me.\n`;
+    const imp = markdownToDoc(huge);
+    expect(imp.frontmatter).toBeNull();
+    expect(imp.changes.map((c) => c.kind)).toEqual(["frontmatter"]);
+    expect(imp.json.content?.map((n) => n.type)).toEqual([
+      "heading",
+      "paragraph",
+    ]);
+    expect(imp.doc.textContent).toBe("Visible HeadingKeep me.");
+    expect(imp.doc.textContent).not.toContain("notes:");
+  });
 });
 
 describe("Markdown external https:// images and image rewriting (#6161)", () => {
@@ -273,6 +317,87 @@ describe("Markdown external https:// images and image rewriting (#6161)", () => 
     expect(docToMarkdown(imp.doc)).toBe(
       "See the chart:\n\n![Chart](https://cdn.example.com/c.png)\n\nDone.\n",
     );
+  });
+
+  it("preserves inline and first list-item images (external https:// and oa-doc-image://) as docImage nodes", () => {
+    // 1. Inline external https:// image inside prose.
+    const inlineExt = markdownToDoc(
+      "See ![plot](https://example.org/a.png) here\n",
+    );
+    expect(inlineExt.changes).toEqual([]);
+    expect(inlineExt.json.content?.map((n) => n.type)).toEqual([
+      "paragraph",
+      "docImage",
+      "paragraph",
+    ]);
+    expect(inlineExt.json.content?.[1]?.attrs).toMatchObject({
+      imageId: null,
+      src: "https://example.org/a.png",
+      alt: "plot",
+    });
+    const inlineExtOut = docToMarkdown(inlineExt.doc);
+    expect(inlineExtOut).toBe(
+      "See\n\n![plot](https://example.org/a.png)\n\nhere\n",
+    );
+    expect(markdownToDoc(inlineExtOut).doc.eq(inlineExt.doc)).toBe(true);
+
+    // 2. Inline rewritten oa-doc-image:// inside prose (including bold marks around it).
+    const inlineInternal = markdownToDoc(
+      "**See ![plot](oa-doc-image://abc) here**\n",
+    );
+    expect(inlineInternal.changes).toEqual([]);
+    expect(inlineInternal.json.content?.map((n) => n.type)).toEqual([
+      "paragraph",
+      "docImage",
+      "paragraph",
+    ]);
+    expect(inlineInternal.json.content?.[1]?.attrs).toMatchObject({
+      imageId: "abc",
+      src: null,
+      alt: "plot",
+    });
+    const inlineInternalOut = docToMarkdown(inlineInternal.doc);
+    expect(inlineInternalOut).toBe(
+      "**See**\n\n![plot](oa-doc-image://abc)\n\n**here**\n",
+    );
+    expect(markdownToDoc(inlineInternalOut).doc.eq(inlineInternal.doc)).toBe(
+      true,
+    );
+
+    // 3. First list item paragraph containing an external https:// image.
+    const listExt = markdownToDoc("- ![plot](https://example.org/a.png)\n");
+    expect(listExt.changes).toEqual([]);
+    const listItemChildren =
+      listExt.json.content?.[0]?.content?.[0]?.content ?? [];
+    expect(listItemChildren.map((n) => n.type)).toEqual([
+      "paragraph",
+      "docImage",
+    ]);
+    expect(listItemChildren[1]?.attrs).toMatchObject({
+      imageId: null,
+      src: "https://example.org/a.png",
+      alt: "plot",
+    });
+    const yList = new Y.Doc();
+    docToYXmlFragment(listExt.doc, docFragment(yList));
+    const listOut = docToMarkdown(yXmlFragmentToDoc(docFragment(yList)));
+    expect(listOut).not.toContain("\\[plot\\]");
+    expect(listOut).toContain("![plot](https://example.org/a.png)");
+    expect(markdownToDoc(listOut).doc.eq(listExt.doc)).toBe(true);
+
+    // 4. First task item paragraph containing an oa-doc-image:// image.
+    const taskImg = markdownToDoc("- [x] ![plot](oa-doc-image://abc)\n");
+    expect(taskImg.changes).toEqual([]);
+    expect(taskImg.json.content?.[0]?.type).toBe("taskList");
+    const taskItem = taskImg.json.content?.[0]?.content?.[0];
+    expect(taskItem?.attrs).toMatchObject({ checked: true });
+    expect(taskItem?.content?.map((n) => n.type)).toEqual([
+      "paragraph",
+      "docImage",
+    ]);
+    const taskOut = docToMarkdown(taskImg.doc);
+    expect(taskOut).toContain("![plot](oa-doc-image://abc)");
+    expect(markdownToDoc(taskOut).doc.eq(taskImg.doc)).toBe(true);
   });
 
   it("strictly validates external image URLs and rejects unsafe schemes in schema", () => {

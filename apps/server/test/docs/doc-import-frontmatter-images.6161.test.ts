@@ -3,7 +3,7 @@
 // title/description, lossless .md export round-trip) on Doc import & migration.
 import { env } from "cloudflare:workers";
 import type { Client } from "@modelcontextprotocol/client";
-import { DOCS_IMAGES_FLAG, newId, R } from "@oa/shared";
+import { DOCS_IMAGES_FLAG, newId, R, REACT_RUNTIME_FLAG } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
@@ -27,8 +27,8 @@ DOC_SWITCH.creation = true;
 
 function setImagesFlag(on: boolean) {
   (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = on
-    ? `docs.enabled,${DOCS_IMAGES_FLAG}`
-    : `docs.enabled,${DOCS_IMAGES_FLAG}=false`;
+    ? `docs.enabled,${DOCS_IMAGES_FLAG},${REACT_RUNTIME_FLAG}`
+    : `docs.enabled,${DOCS_IMAGES_FLAG}=false,${REACT_RUNTIME_FLAG}`;
   resetFlagsMemoryCache();
 }
 
@@ -205,6 +205,20 @@ describe("YAML frontmatter on Doc import (#6161, strip_preserve_meta)", () => {
     expect((await errOf(missing)).details).toMatchObject({
       path: "title",
       reason: "missing",
+    });
+  });
+
+  it("rejects oversized (>= 64 KiB) YAML frontmatter consistently before storage", async () => {
+    const huge = `---\ntitle: Oversized\nnotes: ${"x".repeat(65_536)}\n---\n\n# Body\n`;
+    const r = await post(R.artifacts, {
+      title: "Oversized FM",
+      format: "doc",
+      content: huge,
+    });
+    expect(r.status).toBe(400);
+    expect((await errOf(r)).details).toMatchObject({
+      path: "content",
+      reason: "frontmatter_too_large",
     });
   });
 });
@@ -586,5 +600,168 @@ describe("Markdown image preservation and R2 ingestion on Doc import (#6161)", (
       ),
     ).rejects.toThrow(/under 10 MB/);
     expect(await listDocImageKeys(oversizeId)).toEqual([]);
+  });
+
+  it("runs real #4263 Notion/Obsidian chunked upload + importKey Doc import with inline and list images end-to-end", async () => {
+    const md = [
+      "---",
+      "title: Obsidian Vault Note",
+      'description: "Imported via #4263 chunked upload and importKey"',
+      "tags:",
+      "  - obsidian",
+      "  - migration",
+      "---",
+      "",
+      "See ![Chart](./assets/chart.png) inline in prose.",
+      "",
+      `- ![Badge](data:image/png;base64,${PNG_B64})`,
+      "",
+      "![External](https://cdn.example.com/ext.png)",
+      "",
+      "```md",
+      "![CodeExample](./assets/chart.png)",
+      "```",
+      "",
+    ].join("\n");
+    const mdBytes = new TextEncoder().encode(md);
+
+    // 1. Reserve + chunk-upload vault/spec.md via MCP create_upload + append_upload_chunk (#4263).
+    const upMd = await tool(client, "create_upload", {
+      path: "vault/spec.md",
+      size: mdBytes.byteLength,
+      contentType: "text/markdown",
+    });
+    expect(upMd.isError, textOf(upMd)).toBeFalsy();
+    const { artifactId, uploadId: mdUploadId } = upMd.structuredContent as {
+      artifactId: string;
+      uploadId: string;
+    };
+    const chunkMd = await tool(client, "append_upload_chunk", {
+      uploadId: mdUploadId,
+      index: 0,
+      data: btoa(String.fromCharCode(...mdBytes)),
+      encoding: "base64",
+      final: true,
+    });
+    expect(chunkMd.isError, textOf(chunkMd)).toBeFalsy();
+
+    // 2. Upload sibling bundle image vault/assets/chart.png under the same reserved artifactId.
+    const upImg = await tool(client, "create_upload", {
+      artifactId,
+      path: "vault/assets/chart.png",
+      size: PNG_BYTES.byteLength,
+      contentType: "image/png",
+    });
+    expect(upImg.isError, textOf(upImg)).toBeFalsy();
+    const { uploadId: imgUploadId } = upImg.structuredContent as {
+      uploadId: string;
+    };
+    const chunkImg = await tool(client, "append_upload_chunk", {
+      uploadId: imgUploadId,
+      index: 0,
+      data: PNG_B64,
+      encoding: "base64",
+      final: true,
+    });
+    expect(chunkImg.isError, textOf(chunkImg)).toBeFalsy();
+
+    // 3. Publish as a collaborative Doc with #4263 importKey and omitted title/description.
+    const importKey = `local:obsidian-${tag}/vault/spec.md`;
+    const pub = await tool(client, "publish_artifact", {
+      id: artifactId,
+      format: "doc",
+      importKey,
+      entry: "vault/spec.md",
+      fileEntries: [
+        { path: "vault/spec.md", uploadId: mdUploadId },
+        { path: "vault/assets/chart.png", uploadId: imgUploadId },
+      ],
+    });
+    expect(pub.isError, textOf(pub)).toBeFalsy();
+    const { id } = pub.structuredContent as { id: string };
+    expect(id).toBe(artifactId);
+
+    // 4. Verify artifact metadata (title/description from frontmatter + importKey bound).
+    const summary = (await (await get(R.artifact(id))).json()) as {
+      title: string;
+      description: string | null;
+      format: string;
+      importKey?: string | null;
+    };
+    expect(summary).toMatchObject({
+      format: "doc",
+      title: "Obsidian Vault Note",
+      description: "Imported via #4263 chunked upload and importKey",
+      importKey,
+    });
+
+    // 5. Verify both bundle image and raster data URI were ingested into R2.
+    expect(await listDocImageKeys(id)).toHaveLength(2);
+
+    // 6. Verify live doc.json has 3 real docImage nodes (inline, list item, external) and hidden frontmatter.
+    const jsonTool = await tool(client, "get_artifact", {
+      id,
+      path: "doc.json",
+    });
+    expect(jsonTool.isError, textOf(jsonTool)).toBeFalsy();
+    const docJson = JSON.parse(
+      (jsonTool.structuredContent as { content: string }).content,
+    ) as {
+      attrs?: { frontmatter?: string | null };
+      content?: Array<Record<string, unknown>>;
+    };
+    expect(docJson.attrs?.frontmatter).toContain("title: Obsidian Vault Note");
+
+    const collectImages = (
+      nodes: Array<Record<string, unknown>>,
+    ): Array<Record<string, unknown>> => {
+      const found: Array<Record<string, unknown>> = [];
+      for (const n of nodes) {
+        if (n.type === "docImage") {
+          found.push((n.attrs as Record<string, unknown>) ?? {});
+        }
+        if (Array.isArray(n.content)) {
+          found.push(
+            ...collectImages(n.content as Array<Record<string, unknown>>),
+          );
+        }
+      }
+      return found;
+    };
+    const allImages = collectImages(docJson.content ?? []);
+    expect(allImages).toHaveLength(3);
+    expect(allImages[0]).toMatchObject({ alt: "Chart", src: null });
+    expect(typeof allImages[0]?.imageId).toBe("string");
+    expect(allImages[1]).toMatchObject({ alt: "Badge", src: null });
+    expect(typeof allImages[1]?.imageId).toBe("string");
+    expect(allImages[2]).toMatchObject({
+      alt: "External",
+      imageId: null,
+      src: "https://cdn.example.com/ext.png",
+    });
+
+    // 7. Verify exported doc.md restores frontmatter, keeps code block untouched, and has zero escaped image brackets.
+    const mdTool = await tool(client, "get_artifact", { id });
+    expect(mdTool.isError, textOf(mdTool)).toBeFalsy();
+    const exportedMd = (mdTool.structuredContent as { content: string })
+      .content;
+    expect(exportedMd).toContain("title: Obsidian Vault Note");
+    expect(exportedMd).toContain("![Chart](oa-doc-image://");
+    expect(exportedMd).toContain("![Badge](oa-doc-image://");
+    expect(exportedMd).toContain(
+      "![External](https://cdn.example.com/ext.png)",
+    );
+    expect(exportedMd).toContain(
+      "```md\n![CodeExample](./assets/chart.png)\n```",
+    );
+    expect(exportedMd).not.toContain("\\[Chart\\]");
+    expect(exportedMd).not.toContain("\\[Badge\\]");
+
+    // 8. Verify served R2 image bytes are accessible with verified MIME.
+    const servedChart = await get(
+      `/api/v1/artifacts/${id}/doc/images/${String(allImages[0]?.imageId)}`,
+    );
+    expect(servedChart.status).toBe(200);
+    expect(servedChart.headers.get("content-type")).toBe("image/png");
   });
 });

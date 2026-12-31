@@ -5,7 +5,7 @@ import MarkdownIt, { type Token } from "markdown-it";
 import { extractFrontmatter } from "./frontmatter.ts";
 
 /**
- * Strict raster data: image URL matching `packages/render/src/markdown.ts` (#4263):
+ * Strict raster data: image URL matching the Markdown renderer's #4263 rule:
  * lowercase scheme, PNG/JPEG/GIF/WebP only, `;base64,`, and valid padded base64.
  * Strictly rejects `image/svg+xml`, `text/html`, whitespace, extra params, etc.
  */
