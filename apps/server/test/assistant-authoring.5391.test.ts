@@ -240,8 +240,58 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     );
     expect(createRes.status).toBe(201);
     const { id } = await createRes.json<{ id: string }>();
+    const room = ctx.env.DOC_ROOM?.get(ctx.env.DOC_ROOM.idFromName(id));
+    const initialMd = `# Table Doc\n\n${emptyTable}\nKeep.\n`;
 
-    // Passing suggest: true with tableIndex returns an actionable invalid_op guidance without mutating.
+    // Unauthorized caller sending an out-of-range tableIndex gets access denial (no tableCount leak).
+    const otherCtx = context(other, hosted, docFlags);
+    const unauthOob = await executeDocEdit(otherCtx, {
+      id,
+      ops: [{ op: "delete", tableIndex: 5 }],
+    });
+    expect(unauthOob).toMatchObject({
+      ok: false,
+      output: { error: "unavailable" },
+    });
+    expect(unauthOob.output).not.toHaveProperty("tableCount");
+    expect(otherCtx.effects.editedDocs).toEqual([]);
+
+    // Authorized out-of-range tableIndex returns typed invalid_op + numeric tableCount without mutating.
+    const oobRes = await executeDocEdit(ctx, {
+      id,
+      ops: [{ op: "delete", tableIndex: 5 }],
+    });
+    expect(oobRes).toMatchObject({
+      ok: false,
+      output: { error: "invalid_op", tableCount: 1, opIndex: 0 },
+    });
+    expect(ctx.effects.editedDocs).toEqual([]);
+    expect(await room?.markdown()).toBe(initialMd);
+
+    // Authorized invalid/ambiguous ops and rolled-back multi-op batch preserve numeric tableCount + opIndex.
+    const negRes = await executeDocEdit(ctx, {
+      id,
+      ops: [{ op: "replace", tableIndex: -1, with: "nope" }],
+    });
+    expect(negRes).toMatchObject({
+      ok: false,
+      output: { error: "invalid_op", tableCount: 1, opIndex: 0 },
+    });
+    const batchFail = await executeDocEdit(ctx, {
+      id,
+      ops: [
+        { op: "delete", tableIndex: 0 },
+        { op: "delete", tableIndex: -1 },
+      ],
+    });
+    expect(batchFail).toMatchObject({
+      ok: false,
+      output: { error: "invalid_op", tableCount: 0, opIndex: 1 },
+    });
+    expect(ctx.effects.editedDocs).toEqual([]);
+    expect(await room?.markdown()).toBe(initialMd);
+
+    // Passing suggest: true with tableIndex returns typed invalid_op + tableCount without mutating.
     const sugRefusal = await executeDocEdit(ctx, {
       id,
       suggest: true,
@@ -249,7 +299,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     });
     expect(sugRefusal).toMatchObject({
       ok: false,
-      output: { error: "invalid_op" },
+      output: { error: "invalid_op", tableCount: 1, opIndex: 0 },
     });
     expect(ctx.effects.editedDocs).toEqual([]);
 
@@ -272,7 +322,6 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       ops: [{ op: "delete", tableIndex: 0 }],
     });
     expect(delRes).toMatchObject({ ok: true, output: { id, applied: 1 } });
-    const room = ctx.env.DOC_ROOM?.get(ctx.env.DOC_ROOM.idFromName(id));
     expect(await room?.markdown()).toBe("# Table Doc\n\nKeep.\n");
   });
   if (hosted)

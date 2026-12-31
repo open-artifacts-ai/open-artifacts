@@ -62,26 +62,9 @@ export async function executeDocEdit(
           message: "Read the current Doc before editing.",
         },
       };
-    if (
-      args.suggest === true &&
-      Array.isArray(args.ops) &&
-      args.ops.some(
-        (op) =>
-          typeof op === "object" &&
-          op !== null &&
-          !Array.isArray(op) &&
-          "tableIndex" in op &&
-          (op as Record<string, unknown>).tableIndex !== undefined,
-      )
-    )
-      return {
-        ok: false,
-        output: {
-          error: "invalid_op",
-          message:
-            "Table operations using tableIndex require direct edits. Omit suggest and retry if you have edit access.",
-        },
-      };
+    let docEditError:
+      | { reason: "invalid_op"; tableCount: number; opIndex?: number }
+      | undefined;
     const server = createServer({
       env,
       agent,
@@ -89,10 +72,29 @@ export async function executeDocEdit(
       user: fresh.user,
       sessionEpoch: fresh.sessionEpoch,
       flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+      onDocEditError: (detail) => {
+        docEditError = detail;
+      },
     });
     const data = (await callRegisteredTool(server, "edit_doc", args))
       ?.structuredContent as EditDocResult | undefined;
-    if (data?.id !== id || typeof data.version !== "number") return denied;
+    if (data?.id !== id || typeof data.version !== "number") {
+      if (docEditError) {
+        const count = docEditError.tableCount;
+        return {
+          ok: false,
+          output: {
+            error: "invalid_op",
+            tableCount: count,
+            ...(docEditError.opIndex !== undefined
+              ? { opIndex: docEditError.opIndex }
+              : {}),
+            message: `Invalid table operation (the doc has ${count} ${count === 1 ? "table" : "tables"}). Use 0-based tableIndex with direct edits (omit suggest), or read the Doc again.`,
+          },
+        };
+      }
+      return denied;
+    }
     ctx.effects.editedDocs.push({
       id,
       version: data.version,

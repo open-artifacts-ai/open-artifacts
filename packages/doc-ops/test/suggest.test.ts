@@ -415,7 +415,11 @@ describe("doc-ops tracked image inserts (#4400 S3)", () => {
       const r = applyDocOps(ydoc, ops, { suggest: mkSuggest() });
       expect(r.ok, JSON.stringify(ops)).toBe(false);
       if (!r.ok) {
-        expect(r.error.code).toBe("invalid_op");
+        expect(r.error).toMatchObject({
+          code: "invalid_op",
+          opIndex: 0,
+          tableCount: 1,
+        });
         expect(r.error.message).toMatch(
           /tableIndex.*suggestions|Omit suggest/i,
         );

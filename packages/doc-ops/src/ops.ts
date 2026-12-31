@@ -224,7 +224,7 @@ export function applyOpsToDoc(
   const suggestionIds: string[] = [];
   for (let i = 0; i < ops.length; i++) {
     try {
-      const op = validate(ops[i]);
+      const op = validate(ops[i], tr.doc);
       const ctx: OpContext = {
         tr,
         md: (src) => {
@@ -314,24 +314,47 @@ function context(o: Record<string, unknown>): QuoteContext {
   return out;
 }
 
-function tableIndexOf(value: unknown): number {
+function countTables(doc: PMNode): number {
+  let count = 0;
+  doc.descendants((node) => {
+    if (node.type === nodes.table) {
+      count++;
+      return false;
+    }
+    return true;
+  });
+  return count;
+}
+
+function invalidTable(message: string, doc: PMNode): OpFailure {
+  const tableCount = countTables(doc);
+  return new OpFailure({
+    code: "invalid_op",
+    message: `${message} (the doc has ${tableCount} ${tableCount === 1 ? "table" : "tables"}).`,
+    tableCount,
+  });
+}
+
+function tableIndexOf(value: unknown, doc: PMNode): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw invalid(
-      "tableIndex must be a non-negative integer (0-based index of the table in document order).",
+    throw invalidTable(
+      "tableIndex must be a non-negative integer (0-based index of the table in document order)",
+      doc,
     );
   }
   return value === 0 ? 0 : value;
 }
 
-function refuseTableContext(o: Record<string, unknown>): void {
+function refuseTableContext(o: Record<string, unknown>, doc: PMNode): void {
   if (o.prefix !== undefined || o.suffix !== undefined) {
-    throw invalid(
-      "prefix and suffix only apply to quote-based operations, not tableIndex.",
+    throw invalidTable(
+      "prefix and suffix only apply to quote-based operations, not tableIndex",
+      doc,
     );
   }
 }
 
-function validate(raw: unknown): DocOp {
+function validate(raw: unknown, doc: PMNode): DocOp {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw invalid("Each operation is an object with an op field.");
   }
@@ -341,17 +364,24 @@ function validate(raw: unknown): DocOp {
       const hasQuote = o.quote !== undefined;
       const hasTableIndex = o.tableIndex !== undefined;
       if (hasQuote && hasTableIndex) {
-        throw invalid("replace takes either quote or tableIndex, not both.");
+        throw invalidTable(
+          "replace takes either quote or tableIndex, not both",
+          doc,
+        );
       }
       if (!hasQuote && !hasTableIndex) {
-        throw invalid("replace requires either quote or tableIndex.");
+        throw invalidTable("replace requires either quote or tableIndex", doc);
       }
       if (hasTableIndex) {
-        refuseTableContext(o);
+        refuseTableContext(o, doc);
+        const tableIndex = tableIndexOf(o.tableIndex, doc);
+        if (typeof o.with !== "string") {
+          throw invalidTable("with must be a string", doc);
+        }
         return {
           op: "replace",
-          tableIndex: tableIndexOf(o.tableIndex),
-          with: str(o.with, "with", true),
+          tableIndex,
+          with: o.with,
         };
       }
       return {
@@ -365,16 +395,19 @@ function validate(raw: unknown): DocOp {
       const hasQuote = o.quote !== undefined;
       const hasTableIndex = o.tableIndex !== undefined;
       if (hasQuote && hasTableIndex) {
-        throw invalid("delete takes either quote or tableIndex, not both.");
+        throw invalidTable(
+          "delete takes either quote or tableIndex, not both",
+          doc,
+        );
       }
       if (!hasQuote && !hasTableIndex) {
-        throw invalid("delete requires either quote or tableIndex.");
+        throw invalidTable("delete requires either quote or tableIndex", doc);
       }
       if (hasTableIndex) {
-        refuseTableContext(o);
+        refuseTableContext(o, doc);
         return {
           op: "delete",
-          tableIndex: tableIndexOf(o.tableIndex),
+          tableIndex: tableIndexOf(o.tableIndex, doc),
         };
       }
       return { op: "delete", quote: quoteOf(o.quote, "quote"), ...context(o) };
@@ -780,8 +813,9 @@ function suggestReplace(
 ): void {
   if (!suggest || !suggestionIds) return;
   if ("tableIndex" in op) {
-    throw invalid(
-      "Table operations using tableIndex cannot be tracked as suggestions. Omit suggest (use direct edit) to delete or replace a table by tableIndex.",
+    throw invalidTable(
+      "Table operations using tableIndex cannot be tracked as suggestions. Omit suggest (use direct edit) to delete or replace a table by tableIndex",
+      tr.doc,
     );
   }
   const { from, to } = locate(tr, op.quote, op);
@@ -832,8 +866,9 @@ function suggestDelete(
 ): void {
   if (!suggest || !suggestionIds) return;
   if ("tableIndex" in op) {
-    throw invalid(
-      "Table operations using tableIndex cannot be tracked as suggestions. Omit suggest (use direct edit) to delete or replace a table by tableIndex.",
+    throw invalidTable(
+      "Table operations using tableIndex cannot be tracked as suggestions. Omit suggest (use direct edit) to delete or replace a table by tableIndex",
+      tr.doc,
     );
   }
   const { from, to } = locate(tr, op.quote, op);

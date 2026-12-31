@@ -203,6 +203,12 @@ export type McpContext = {
   /** Record the committed comment before tool result formatting or transport. */
   onAssistantPost?: (threadId: string, comment: Comment) => void;
   onFolderChange?: () => void;
+  /** Internal Assistant diagnostic for typed numeric doc-op refusals (never raw error text or doc excerpts). */
+  onDocEditError?: (detail: {
+    reason: "invalid_op";
+    tableCount: number;
+    opIndex?: number;
+  }) => void;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */

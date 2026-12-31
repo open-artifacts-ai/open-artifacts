@@ -852,7 +852,7 @@ describe("tableIndex structural table operations (#6150)", () => {
     expect(oneTable.message).toContain("1 table)");
   });
 
-  it("rejects invalid, ambiguous, negative, non-integer, and mismatched tableIndex ops", () => {
+  it("rejects invalid, ambiguous, negative, non-integer, and mismatched tableIndex ops with tableCount (including after prior deletion in a rolled-back batch)", () => {
     const cases: [unknown, RegExp][] = [
       [[{ op: "delete" }], /either quote or tableIndex/],
       [[{ op: "replace", with: "x" }], /either quote or tableIndex/],
@@ -865,14 +865,29 @@ describe("tableIndex structural table operations (#6150)", () => {
         /either quote or tableIndex, not both/,
       ],
       [[{ op: "delete", tableIndex: -1 }], /non-negative integer/],
+      [[{ op: "replace", tableIndex: -1, with: "x" }], /non-negative integer/],
       [[{ op: "delete", tableIndex: 1.5 }], /non-negative integer/],
+      [[{ op: "replace", tableIndex: 1.5, with: "x" }], /non-negative integer/],
       [[{ op: "delete", tableIndex: Number.NaN }], /non-negative integer/],
+      [
+        [{ op: "replace", tableIndex: Number.NaN, with: "x" }],
+        /non-negative integer/,
+      ],
       [
         [{ op: "delete", tableIndex: Number.POSITIVE_INFINITY }],
         /non-negative integer/,
       ],
+      [
+        [{ op: "replace", tableIndex: Number.POSITIVE_INFINITY, with: "x" }],
+        /non-negative integer/,
+      ],
       [[{ op: "delete", tableIndex: "0" }], /non-negative integer/],
+      [[{ op: "replace", tableIndex: "0", with: "x" }], /non-negative integer/],
       [[{ op: "delete", tableIndex: null }], /non-negative integer/],
+      [
+        [{ op: "replace", tableIndex: null, with: "x" }],
+        /non-negative integer/,
+      ],
       [[{ op: "replace", tableIndex: 0 }], /with must be/],
       [[{ op: "delete", tableIndex: 0, prefix: "x" }], /prefix and suffix/],
       [
@@ -882,8 +897,45 @@ describe("tableIndex structural table operations (#6150)", () => {
     ];
     for (const [ops, re] of cases) {
       const err = failure(`${EMPTY_TABLE}\n`, ops);
-      expect(err.code, JSON.stringify(ops)).toBe("invalid_op");
+      expect(err, JSON.stringify(ops)).toMatchObject({
+        code: "invalid_op",
+        opIndex: 0,
+        tableCount: 1,
+      });
       expect(err.message, JSON.stringify(ops)).toMatch(re);
+      expect(err.message, JSON.stringify(ops)).toContain("1 table");
+    }
+
+    // After op 0 deletes one of two tables, validation failures on op 1 report
+    // the post-op-0 tableCount (1) while leaving the original 2-table doc untouched.
+    const twoTablesMd = `${EMPTY_TABLE}\n\nMiddle\n\n${EMPTY_TABLE}\n`;
+    const twoTablesDoc = markdownToDoc(twoTablesMd).doc;
+    const secondOpCases: unknown[] = [
+      { op: "delete", tableIndex: -1 },
+      { op: "delete", tableIndex: 1.5 },
+      { op: "delete", tableIndex: Number.NaN },
+      { op: "delete", quote: "Middle", tableIndex: 0 },
+      { op: "delete" },
+      { op: "replace", tableIndex: -1, with: "x" },
+      { op: "replace", tableIndex: 1.5, with: "x" },
+      { op: "replace", tableIndex: Number.NaN, with: "x" },
+      { op: "replace", quote: "Middle", tableIndex: 0, with: "x" },
+      { op: "replace", with: "x" },
+    ];
+    for (const secondOp of secondOpCases) {
+      const res = applyOpsToDoc(twoTablesDoc, [
+        { op: "delete", tableIndex: 0 },
+        secondOp,
+      ]);
+      expect(res.ok, JSON.stringify(secondOp)).toBe(false);
+      if (!res.ok) {
+        expect(res.error, JSON.stringify(secondOp)).toMatchObject({
+          code: "invalid_op",
+          opIndex: 1,
+          tableCount: 1,
+        });
+      }
+      expect(docToMarkdown(twoTablesDoc)).toBe(twoTablesMd);
     }
   });
 });
