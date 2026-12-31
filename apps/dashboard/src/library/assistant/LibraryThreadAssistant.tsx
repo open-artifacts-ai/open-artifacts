@@ -401,6 +401,14 @@ function LibraryThreadAssistantInner({
   );
   const [overrideModel, setOverrideModel] =
     useState<AiModelCreditFamily | null>(null);
+  const overrideModelRef = useRef<AiModelCreditFamily | null>(null);
+  const setComposerOverrideModel = useCallback(
+    (next: AiModelCreditFamily | null) => {
+      overrideModelRef.current = next;
+      setOverrideModel(next);
+    },
+    [],
+  );
   const candidateModel =
     frontierOn && hosted && !byok
       ? (overrideModel ?? defaultModel.family)
@@ -684,6 +692,7 @@ function LibraryThreadAssistantInner({
       picCount: 0,
     };
     setQ("");
+    setComposerOverrideModel(null);
     setReplyScopes(new Map());
     setExcludedRecipients(new Set());
     setDismissedFolder(null);
@@ -704,7 +713,7 @@ function LibraryThreadAssistantInner({
     setStalledEntryId(null);
     setHandledStallIds(new Set());
     setFallbackStalled(false);
-  }, [clearPics]);
+  }, [clearPics, setComposerOverrideModel]);
 
   /** Track a best-effort server stop + refresh so Retry / new sends wait for it first. */
   const runTrackedAutoStop = useCallback(
@@ -925,8 +934,30 @@ function LibraryThreadAssistantInner({
             ...(ctxPages?.length ? { pageIds: ctxPages } : {}),
           }
         : undefined;
+    const targetsAssistant =
+      !resolvedTo &&
+      !resolvedTargets?.length &&
+      !(fromComposer && targetingPeer);
+    const outgoingOverride =
+      !opts.isRetry && extra?.model === undefined && targetsAssistant
+        ? overrideModelRef.current
+        : null;
+    const effectiveOverrideFamily: AiModelCreditFamily | null =
+      outgoingOverride !== null &&
+      frontierOn &&
+      hosted &&
+      !byok &&
+      (isPaidPlan || !getHostedAiModelOption(outgoingOverride).paidOnly)
+        ? outgoingOverride
+        : null;
+    const sendModel =
+      extra?.model ??
+      (effectiveOverrideFamily !== null
+        ? hostedAiModelIdOf(effectiveOverrideFamily)
+        : undefined);
     const storedExtra: Partial<LibraryThreadSend> = {
       ...extra,
+      ...(sendModel ? { model: sendModel } : {}),
       context,
       ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
     };
@@ -952,6 +983,9 @@ function LibraryThreadAssistantInner({
         baseMaxSeq,
       },
     ]);
+    if (outgoingOverride !== null) {
+      setComposerOverrideModel(null);
+    }
     if (fromComposer) {
       starterDraftRef.current = null;
       setQ("");
@@ -984,18 +1018,6 @@ function LibraryThreadAssistantInner({
           throw new DOMException("Aborted", "AbortError");
         }
       }
-      const sendModel =
-        !resolvedTo &&
-        !resolvedTargets?.length &&
-        !targetingPeer &&
-        frontierOn &&
-        hosted &&
-        !byok
-          ? (extra?.model ??
-            (overrideModel !== null
-              ? hostedAiModelIdOf(selectedModelFamily)
-              : undefined))
-          : extra?.model;
       const sent = await sendThreadMessage(
         {
           ...extra,
@@ -1011,7 +1033,6 @@ function LibraryThreadAssistantInner({
       );
       clearSendTracking(key);
       if (isStaleRequest(reqScope, reqGen, reqEpoch)) return;
-      if (fromComposer) setOverrideModel(null);
       if (sent?.id) {
         sentContext.current.set(sent.id, context);
         if (sent.sentTo?.length) {
@@ -1138,6 +1159,9 @@ function LibraryThreadAssistantInner({
         return;
       }
       if (refusedHere(err)) {
+        if (outgoingOverride !== null && overrideModelRef.current === null) {
+          setComposerOverrideModel(outgoingOverride);
+        }
         setOutgoing((o) => {
           revokeOutgoingPictures(o.filter((m) => m.key === key));
           return o.filter((m) => m.key !== key);
@@ -1154,9 +1178,13 @@ function LibraryThreadAssistantInner({
         !composerRef.current.q &&
         composerRef.current.replyScopeCount === 0 &&
         composerRef.current.excludedCount === 0 &&
-        composerRef.current.picCount === 0;
+        composerRef.current.picCount === 0 &&
+        overrideModelRef.current === null;
       if (untouched) {
         setQ(rawDraft);
+        if (outgoingOverride !== null) {
+          setComposerOverrideModel(outgoingOverride);
+        }
         setReplyScopes(prevReplyScopes);
         setExcludedRecipients(prevExcluded);
         if (attachedItems.length > 0) pics.restore(attachedItems);
@@ -1169,7 +1197,7 @@ function LibraryThreadAssistantInner({
         setOutgoing((o) => o.filter((m) => m.key !== key));
         setFailure(message);
       } else {
-        // Keep the failed message and its original recipient isolated from newer composer text.
+        // Keep the failed message and its original recipient/model isolated from newer composer text.
         setOutgoing((o) =>
           o.map((m) => (m.key === key ? { ...m, failed: message } : m)),
         );
@@ -3347,7 +3375,7 @@ function LibraryThreadAssistantInner({
                 ) : hosted ? (
                   <HostedAiModelPicker
                     model={selectedModelFamily}
-                    onChange={setOverrideModel}
+                    onChange={setComposerOverrideModel}
                     isPaidPlan={isPaidPlan}
                     canManageBilling={canManageBilling}
                     turnCredits={credits}

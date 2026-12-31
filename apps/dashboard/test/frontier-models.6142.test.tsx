@@ -336,7 +336,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       assertCleanCopy(container);
     });
 
-    it("ignores stale out-of-order failures and preserves unrelated LibraryAvailability fields on overlapping saves", async () => {
+    it("serializes and coalesces overlapping saves, ignores stale failure, and preserves unrelated LibraryAvailability fields", async () => {
       const me = mockMe({ hosted: true, tier: "team", frontierFlag: true });
       const libKey = [...libraryAssistantQk, "availability", me.user.id];
       lastClient.setQueryData(libKey, {
@@ -346,8 +346,8 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         defaultModel: HOSTED_AI_DEFAULT_MODEL,
       });
 
+      const patchModels: string[] = [];
       const resolvers: Array<() => void> = [];
-      let callCount = 0;
 
       server.use(
         http.get("*/api/v1/billing/ai-credits", () =>
@@ -360,12 +360,13 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
           }),
         ),
         http.patch(`*${R.assistantModel}`, async ({ request }) => {
-          const idx = ++callCount;
           const body = (await request.json()) as { model: string };
+          const idx = patchModels.length;
+          patchModels.push(body.model);
           await new Promise<void>((resolve) => {
-            resolvers[idx - 1] = resolve;
+            resolvers[idx] = resolve;
           });
-          if (idx === 1) {
+          if (idx === 0) {
             return HttpResponse.json(
               {
                 error: {
@@ -387,6 +388,9 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       const grid = await screen.findByRole("radiogroup", {
         name: "Assistant model",
       });
+      const lunaRadio = within(grid).getByRole("radio", {
+        name: /Luna/i,
+      }) as HTMLInputElement;
       const terraRadio = within(grid).getByRole("radio", {
         name: /GPT Terra/i,
       }) as HTMLInputElement;
@@ -394,27 +398,221 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         name: /Sonnet 5\.5/i,
       }) as HTMLInputElement;
 
-      // Overlapping clicks: req #1 (Terra), then req #2 (Sonnet).
+      // Click Terra (dispatches PATCH #1), then rapidly click Luna & Sonnet while #1 is in flight.
+      fireEvent.click(terraRadio);
+      await waitFor(() => expect(resolvers[0]).toBeTypeOf("function"));
+      fireEvent.click(lunaRadio);
+      fireEvent.click(sonnetRadio);
+
+      // Only PATCH #1 has hit the server; Luna is coalesced into Sonnet and UI optimistically shows Sonnet.
+      expect(patchModels).toEqual(["gpt-6.1-terra"]);
+      await waitFor(() => expect(sonnetRadio.checked).toBe(true));
+
+      // Fail PATCH #1 (Terra) -> stale failure does NOT roll back or alert; PATCH #2 (Sonnet) dispatches immediately.
+      resolvers[0]();
+      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
+      expect(patchModels).toEqual(["gpt-6.1-terra", "claude-sonnet-5-5"]);
+      expect(sonnetRadio.checked).toBe(true);
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      // Resolve PATCH #2 (Sonnet) -> both caches reconcile to Sonnet and unrelated LibraryAvailability fields stay intact.
+      resolvers[1]();
+      await waitFor(() =>
+        expect(
+          lastClient.getQueryData(aiQk.assistantModel(me.user.id)),
+        ).toEqual({
+          model: "claude-sonnet-5-5",
+          updatedAt: "2026-12-31T00:00:00.000Z",
+        }),
+      );
+      expect(lastClient.getQueryData(libKey)).toEqual({
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: "claude-sonnet-5-5",
+      });
+      expect(sonnetRadio.checked).toBe(true);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("serializes server commit order so an earlier Terra write can never commit after Sonnet", async () => {
+      const me = mockMe({ hosted: true, tier: "team", frontierFlag: true });
+      const libKey = [...libraryAssistantQk, "availability", me.user.id];
+      lastClient.setQueryData(libKey, {
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: HOSTED_AI_DEFAULT_MODEL,
+      });
+
+      let serverPersisted: string = HOSTED_AI_DEFAULT_MODEL;
+      const commitOrder: string[] = [];
+      const resolvers: Array<() => void> = [];
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({
+            model: serverPersisted,
+            updatedAt: null,
+          }),
+        ),
+        http.patch(`*${R.assistantModel}`, async ({ request }) => {
+          const body = (await request.json()) as { model: string };
+          const idx = resolvers.length;
+          await new Promise<void>((resolve) => {
+            resolvers[idx] = resolve;
+          });
+          serverPersisted = body.model;
+          commitOrder.push(body.model);
+          return HttpResponse.json({
+            model: serverPersisted,
+            updatedAt: `2026-12-31T00:00:0${idx}.000Z`,
+          });
+        }),
+      );
+
+      await renderWithApp(<HostedAssistantSettingsCard />, me);
+      const grid = await screen.findByRole("radiogroup", {
+        name: "Assistant model",
+      });
+      const terraRadio = within(grid).getByRole("radio", {
+        name: /GPT Terra/i,
+      }) as HTMLInputElement;
+      const sonnetRadio = within(grid).getByRole("radio", {
+        name: /Sonnet 5\.5/i,
+      }) as HTMLInputElement;
+
       fireEvent.click(terraRadio);
       await waitFor(() => expect(resolvers[0]).toBeTypeOf("function"));
       fireEvent.click(sonnetRadio);
-      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
 
-      // Resolve #2 (Sonnet) FIRST, then fail #1 (Terra) late.
-      resolvers[1]();
-      await waitFor(() => expect(sonnetRadio.checked).toBe(true));
+      // Sonnet MUST wait behind Terra so Terra can never commit second on the server.
+      expect(resolvers).toHaveLength(1);
       resolvers[0]();
 
-      // Sonnet stays selected, no stale error alert appears, and unrelated LibraryAvailability fields stay intact.
+      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
+      expect(commitOrder).toEqual(["gpt-6.1-terra"]);
+      resolvers[1]();
+
       await waitFor(() =>
-        expect(lastClient.getQueryData(libKey)).toEqual({
-          available: true,
-          docs: true,
-          slides: true,
-          defaultModel: "claude-sonnet-5-5",
+        expect(commitOrder).toEqual(["gpt-6.1-terra", "claude-sonnet-5-5"]),
+      );
+      expect(serverPersisted).toBe("claude-sonnet-5-5");
+      await waitFor(() =>
+        expect(
+          lastClient.getQueryData(aiQk.assistantModel(me.user.id)),
+        ).toMatchObject({ model: "claude-sonnet-5-5" }),
+      );
+      expect(lastClient.getQueryData(libKey)).toEqual({
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: "claude-sonnet-5-5",
+      });
+      expect(sonnetRadio.checked).toBe(true);
+    });
+
+    it("survives Settings remount between clicks without rolling Library back to DeepSeek", async () => {
+      const me = mockMe({ hosted: true, tier: "team", frontierFlag: true });
+      const libKey = [...libraryAssistantQk, "availability", me.user.id];
+      lastClient.setQueryData(libKey, {
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: HOSTED_AI_DEFAULT_MODEL,
+      });
+
+      const patchModels: string[] = [];
+      const resolvers: Array<() => void> = [];
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({
+            model: HOSTED_AI_DEFAULT_MODEL,
+            updatedAt: null,
+          }),
+        ),
+        http.patch(`*${R.assistantModel}`, async ({ request }) => {
+          const body = (await request.json()) as { model: string };
+          const idx = patchModels.length;
+          patchModels.push(body.model);
+          await new Promise<void>((resolve) => {
+            resolvers[idx] = resolve;
+          });
+          if (idx === 0) {
+            return HttpResponse.json(
+              {
+                error: {
+                  code: "bad_request",
+                  message: "Old mount request failed",
+                },
+              },
+              { status: 500 },
+            );
+          }
+          return HttpResponse.json({
+            model: body.model,
+            updatedAt: "2026-12-31T00:01:00.000Z",
+          });
         }),
       );
-      expect(sonnetRadio.checked).toBe(true);
+
+      // Mount #1: click Terra while PATCH #1 stays in flight, then unmount Settings.
+      const mount1 = await renderWithApp(<HostedAssistantSettingsCard />, me);
+      const grid1 = await screen.findByRole("radiogroup", {
+        name: "Assistant model",
+      });
+      fireEvent.click(within(grid1).getByRole("radio", { name: /GPT Terra/i }));
+      await waitFor(() => expect(resolvers[0]).toBeTypeOf("function"));
+      mount1.unmount();
+
+      // Mount #2 on the same QueryClient: click Sonnet before PATCH #1 finishes.
+      await renderWithApp(<HostedAssistantSettingsCard />, me);
+      const grid2 = await screen.findByRole("radiogroup", {
+        name: "Assistant model",
+      });
+      const sonnetRadio2 = within(grid2).getByRole("radio", {
+        name: /Sonnet 5\.5/i,
+      }) as HTMLInputElement;
+      fireEvent.click(sonnetRadio2);
+      await waitFor(() => expect(sonnetRadio2.checked).toBe(true));
+      expect(patchModels).toEqual(["gpt-6.1-terra"]);
+
+      // Fail Mount #1's Terra PATCH -> MUST NOT roll Library back to DeepSeek, and MUST dispatch Sonnet.
+      resolvers[0]();
+      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
+      expect(patchModels).toEqual(["gpt-6.1-terra", "claude-sonnet-5-5"]);
+      expect(lastClient.getQueryData(libKey)).toEqual({
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: "claude-sonnet-5-5",
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      // Resolve Sonnet PATCH -> both caches stay on Sonnet with no error alert.
+      resolvers[1]();
+      await waitFor(() =>
+        expect(
+          lastClient.getQueryData(aiQk.assistantModel(me.user.id)),
+        ).toEqual({
+          model: "claude-sonnet-5-5",
+          updatedAt: "2026-12-31T00:01:00.000Z",
+        }),
+      );
+      expect(lastClient.getQueryData(libKey)).toEqual({
+        available: true,
+        docs: true,
+        slides: true,
+        defaultModel: "claude-sonnet-5-5",
+      });
+      expect(sonnetRadio2.checked).toBe(true);
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
@@ -429,7 +627,6 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       });
 
       const resolvers: Array<() => void> = [];
-      let callCount = 0;
 
       server.use(
         http.get("*/api/v1/billing/ai-credits", () =>
@@ -442,9 +639,9 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
           }),
         ),
         http.patch(`*${R.assistantModel}`, async () => {
-          const idx = ++callCount;
+          const idx = resolvers.length;
           await new Promise<void>((resolve) => {
-            resolvers[idx - 1] = resolve;
+            resolvers[idx] = resolve;
           });
           return HttpResponse.json(
             {
@@ -475,10 +672,10 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       fireEvent.click(terraRadio);
       await waitFor(() => expect(resolvers[0]).toBeTypeOf("function"));
       fireEvent.click(sonnetRadio);
-      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
 
-      // Reject #1 (Terra), then reject #2 (Sonnet) -> must roll back to DeepSeek (NOT Terra!).
+      // Fail #1 (Terra) -> dispatches #2 (Sonnet); fail #2 (Sonnet) -> rolls back BOTH caches to DeepSeek (NOT Terra!).
       resolvers[0]();
+      await waitFor(() => expect(resolvers[1]).toBeTypeOf("function"));
       resolvers[1]();
 
       await waitFor(() => expect(deepseekRadio.checked).toBe(true));
@@ -751,6 +948,263 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       await waitFor(() => expect(sentBodies).toHaveLength(2));
       expect(sentBodies[1]).toMatchObject({ prompt: "Check open blockers" });
       expect(sentBodies[1]).not.toHaveProperty("model");
+    });
+
+    it("consumes override synchronously in LibraryThreadAssistant across rapid double-submit, mid-flight pick, failure restore/retry, and Redraft", async () => {
+      const sentBodies: Array<Record<string, unknown>> = [];
+      const postResolvers: Array<(status?: number) => void> = [];
+      const acceptedEntries: Array<{
+        id: string;
+        seq: number;
+        role: "user";
+        body: string;
+        createdAt: string;
+        status: "answered";
+      }> = [];
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({ model: "gpt-6-luna", updatedAt: null }),
+        ),
+        http.get(`*${R.aiLibrary}`, () =>
+          HttpResponse.json({
+            available: true,
+            docs: true,
+            slides: true,
+            defaultModel: "gpt-6-luna",
+          }),
+        ),
+        http.get(`*${R.assistantThread}`, () =>
+          HttpResponse.json({
+            status: "answered",
+            entries: [
+              {
+                id: "e1",
+                seq: 1,
+                role: "user",
+                body: "Draft a roadmap",
+                createdAt: "2026-12-30T23:00:00.000Z",
+                status: "answered",
+              },
+              {
+                id: "e2",
+                seq: 2,
+                role: "assistant",
+                body: "Here is a doc draft.",
+                createdAt: "2026-12-30T23:00:01.000Z",
+                replyTo: 1,
+                model: "gpt-6-luna",
+              },
+              ...acceptedEntries,
+            ],
+            hasEarlier: false,
+            summarized: false,
+            draft: {
+              id: "draft6142roadmap",
+              format: "doc",
+              title: "Q1 Roadmap",
+              content: "# Q1 Roadmap\n\nGoals and milestones.",
+              revision: 1,
+            },
+            steps: [],
+            pending: [],
+            unread: false,
+            empty: false,
+          }),
+        ),
+        http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          const idx = sentBodies.length;
+          sentBodies.push(body);
+          const status = await new Promise<number>((resolve) => {
+            postResolvers[idx] = (s = 202) => resolve(s);
+          });
+          if (status >= 400) {
+            return HttpResponse.json(
+              { error: { code: "internal", message: "Send failed" } },
+              { status },
+            );
+          }
+          const id = `e_sent_${idx}`;
+          acceptedEntries.push({
+            id,
+            seq: 3 + acceptedEntries.length,
+            role: "user",
+            body: String(body.prompt ?? ""),
+            createdAt: "2026-12-30T23:05:00.000Z",
+            status: "answered",
+          });
+          return HttpResponse.json(
+            { id, status: "delivered" },
+            { status: 202 },
+          );
+        }),
+      );
+
+      const me = mockMe({
+        hosted: true,
+        tier: "team",
+        frontierFlag: true,
+        threadFlag: true,
+      });
+      await renderWithApp(
+        <LibraryThreadAssistant
+          open
+          hidden={false}
+          onOpenChange={vi.fn()}
+          destination={{ label: "Library", readOnly: false }}
+          docs
+          slides
+        />,
+        me,
+      );
+
+      const pickerBtn = await screen.findByRole("button", {
+        name: /choose model/i,
+      });
+      await waitFor(() => expect(pickerBtn.textContent).toContain("Luna"));
+      const input = screen.getByLabelText("Message @Assistant");
+
+      // 1. Rapid double-submit: pick Sonnet, send Turn 1, then send Turn 2 while Turn 1 is still in flight.
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "First rapid turn" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+
+      await waitFor(() => expect(sentBodies).toHaveLength(1));
+      // Picker cleared synchronously on send start back to saved default (Luna).
+      expect(pickerBtn.textContent).toContain("Luna");
+
+      // Submit Turn 2 BEFORE Turn 1 resolves -> MUST omit model (no double-charge Sonnet).
+      fireEvent.change(input, { target: { value: "Second rapid turn" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(2));
+
+      expect(sentBodies[0]).toMatchObject({
+        prompt: "First rapid turn",
+        model: "claude-sonnet-5-5",
+      });
+      expect(sentBodies[1]).toMatchObject({ prompt: "Second rapid turn" });
+      expect(sentBodies[1]).not.toHaveProperty("model");
+
+      // Resolve Turn 1 & Turn 2.
+      postResolvers[0](202);
+      postResolvers[1](202);
+
+      // 2. Pick Terra for next draft while a Sonnet send is in flight -> first resolution MUST NOT erase Terra.
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "Wait for Sonnet" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(3));
+      expect(sentBodies[2]).toMatchObject({
+        prompt: "Wait for Sonnet",
+        model: "claude-sonnet-5-5",
+      });
+
+      // Pick Terra while POST #3 is still pending, then resolve POST #3.
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /GPT Terra/i }),
+      );
+      expect(pickerBtn.textContent).toContain("GPT Terra");
+      postResolvers[2](202);
+
+      // Terra remains selected after POST #3 resolves; sending Turn 4 uses Terra.
+      await waitFor(() => expect(pickerBtn.textContent).toContain("GPT Terra"));
+      fireEvent.change(input, { target: { value: "Follow-up on Terra" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(4));
+      expect(sentBodies[3]).toMatchObject({
+        prompt: "Follow-up on Terra",
+        model: "gpt-6.1-terra",
+      });
+      expect(pickerBtn.textContent).toContain("Luna");
+      postResolvers[3](202);
+
+      // 3a. Send failure while composer is untouched restores prompt AND Sonnet override.
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "Fail untouched" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(5));
+      postResolvers[4](500);
+
+      await waitFor(() =>
+        expect((input as HTMLTextAreaElement).value).toBe("Fail untouched"),
+      );
+      expect(pickerBtn.textContent).toContain("Sonnet 5.5");
+
+      // Re-submit restored draft -> sends Sonnet again, then clear composer for next case.
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(6));
+      expect(sentBodies[5]).toMatchObject({
+        prompt: "Fail untouched",
+        model: "claude-sonnet-5-5",
+      });
+      postResolvers[5](202);
+
+      // 3b. Send failure after user picked Terra for next draft keeps Terra AND lets Try again retry Sonnet.
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "Fail touched" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(7));
+
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /GPT Terra/i }),
+      );
+      postResolvers[6](500);
+
+      const retryBtn = await screen.findByRole("button", {
+        name: "Retry",
+      });
+      expect(pickerBtn.textContent).toContain("GPT Terra");
+      fireEvent.click(retryBtn);
+      await waitFor(() => expect(sentBodies).toHaveLength(8));
+      expect(sentBodies[7]).toMatchObject({
+        prompt: "Fail touched",
+        model: "claude-sonnet-5-5",
+      });
+      expect(pickerBtn.textContent).toContain("GPT Terra");
+      postResolvers[7](202);
+
+      // 4. Redraft consumes current override (GPT Terra) synchronously and resets picker back to saved default (Luna).
+      const formatSelect = screen.getByLabelText("Format") as HTMLSelectElement;
+      await waitFor(() => expect(formatSelect.disabled).toBe(false));
+      fireEvent.change(formatSelect, {
+        target: { value: "slides" },
+      });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Redraft as Slides" }),
+      );
+      await waitFor(() => expect(sentBodies).toHaveLength(9));
+      expect(sentBodies[8]).toMatchObject({
+        format: "slides",
+        model: "gpt-6.1-terra",
+      });
+      expect(pickerBtn.textContent).toContain("Luna");
+      postResolvers[8](202);
+
+      // Subsequent normal composer send omits `model`.
+      fireEvent.change(input, { target: { value: "After redraft" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(10));
+      expect(sentBodies[9]).toMatchObject({ prompt: "After redraft" });
+      expect(sentBodies[9]).not.toHaveProperty("model");
+      postResolvers[9](202);
     });
 
     it("wires per-turn model picker in DocBottomBar AskAgentComposer and BlankDocAssistantPrompt", async () => {
