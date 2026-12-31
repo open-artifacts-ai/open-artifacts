@@ -174,7 +174,6 @@ function PresenterContent({
   const startedAt = useRef(Date.now());
   const [clock, setClock] = useState("");
   const [jump, setJump] = useState("");
-  const lastAudienceState = useRef(0);
   const channel = useRef<ReturnType<
     typeof connectSlidesPresenterChannel
   > | null>(null);
@@ -232,6 +231,7 @@ function PresenterContent({
 
   useEffect(() => {
     if (!can.edit || me.status !== "authed" || format !== "slides") return;
+    let missedPings = 0;
     const connection = connectSlidesPresenterChannel(
       artifact.id,
       version,
@@ -239,7 +239,7 @@ function PresenterContent({
       "presenter",
       (message) => {
         if (message.type === "state") {
-          lastAudienceState.current = Date.now();
+          missedPings = 0;
           setState(message.state);
           setBlank(message.blank);
           setConnected(true);
@@ -262,6 +262,7 @@ function PresenterContent({
             setVersionSyncRev((rev) => rev + 1);
           }
         } else if (message.type === "version") {
+          missedPings = 0;
           const versionChanged = message.version !== activeVersionRef.current;
           const revChanged =
             message.contentRev !== undefined &&
@@ -274,29 +275,44 @@ function PresenterContent({
           setActiveVersion(message.version);
           setVersionSyncRev((rev) => rev + 1);
         } else if (message.type === "notes") {
+          missedPings = 0;
           setNotes(message.notes);
+        } else if (message.type === "bye") {
+          missedPings = 0;
+          setConnected(false);
+          setBlank(null);
         }
       },
     );
     channel.current = connection;
-    connection.send({
-      type: "ready",
-      version: activeVersionRef.current,
-      contentRev: activeContentRevRef.current,
-    });
-    const ping = setInterval(() => {
+    const sendReady = () => {
       connection.send({
         type: "ready",
         version: activeVersionRef.current,
         contentRev: activeContentRevRef.current,
       });
-      if (Date.now() - lastAudienceState.current > 4_000) {
+    };
+    const sendBye = () => {
+      connection.send({ type: "bye" });
+    };
+    window.addEventListener("pagehide", sendBye);
+    window.addEventListener("beforeunload", sendBye);
+    window.addEventListener("pageshow", sendReady);
+    sendReady();
+    const ping = setInterval(() => {
+      missedPings += 1;
+      sendReady();
+      if (missedPings >= 4) {
         setConnected(false);
         setBlank(null);
       }
     }, 1000);
     return () => {
+      window.removeEventListener("pagehide", sendBye);
+      window.removeEventListener("beforeunload", sendBye);
+      window.removeEventListener("pageshow", sendReady);
       clearInterval(ping);
+      sendBye();
       connection.close();
       channel.current = null;
     };
@@ -316,6 +332,10 @@ function PresenterContent({
 
   const current =
     connected && deck && state && deck.slides.length === state.count
+      ? state
+      : null;
+  const pairedState =
+    connected && state && (!deck || deck.slides.length === state.count)
       ? state
       : null;
   const now = current ? deck?.slides[current.index] : null;
@@ -346,7 +366,7 @@ function PresenterContent({
         deck={deck}
         notes={notes}
         seconds={seconds}
-        paired={current}
+        paired={pairedState}
         pairedBlank={!!blank}
         send={send}
         toggleBlank={() => setAudienceBlank(blank ? null : "black")}
@@ -721,7 +741,7 @@ function LiveConsole({
   const index = current?.index ?? 0;
   const slide = deck?.slides[index];
   const next = deck?.slides[index + 1];
-  const count = `${index + 1} / ${deck?.slides.length ?? preview?.count ?? "…"}`;
+  const count = `${index + 1} / ${deck?.slides.length ?? paired?.count ?? preview?.count ?? "…"}`;
   function move(command: "previous" | "next") {
     if (!live.active && paired) send(command);
     else if (frame.current) postSlideFrameCommand(frame.current, command);

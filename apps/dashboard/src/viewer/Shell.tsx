@@ -936,6 +936,17 @@ function Viewer({
     presenterContentRevRef.current = 0;
     lastPresenterBroadcastVerRef.current = presenterChannelVersion;
     lastPresenterBroadcastRevRef.current = 0;
+    const disconnectPresenter = () => {
+      clearTimeout(presenterSilence);
+      presenterSilence = undefined;
+      setPresenterConnected(false);
+      setSlideBlank(null);
+    };
+    const markPresenterAlive = () => {
+      setPresenterConnected(true);
+      clearTimeout(presenterSilence);
+      presenterSilence = setTimeout(disconnectPresenter, 3_000);
+    };
     const channel = connectSlidesPresenterChannel(
       artifact.id,
       presenterChannelVersion,
@@ -943,12 +954,7 @@ function Viewer({
       "audience",
       (message) => {
         if (message.type === "ready") {
-          setPresenterConnected(true);
-          clearTimeout(presenterSilence);
-          presenterSilence = setTimeout(() => {
-            setPresenterConnected(false);
-            setSlideBlank(null);
-          }, 3_000);
+          markPresenterAlive();
           const liveVer = effectiveSessionVerRef.current;
           const liveRev = presenterContentRevRef.current;
           const presenterKnownVer = message.version ?? presenterChannelVersion;
@@ -976,16 +982,26 @@ function Viewer({
             channel.send({ type: "notes", notes: latestSlideNotesRef.current });
           }
         } else if (message.type === "command") {
+          markPresenterAlive();
           sendSlideCommand(message.command, message.target);
         } else if (message.type === "blank") {
+          markPresenterAlive();
           setSlideBlank(message.color);
+        } else if (message.type === "bye") {
+          disconnectPresenter();
         }
       },
     );
     presenterChannel.current = channel;
+    const sendBye = () => {
+      channel.send({ type: "bye" });
+    };
+    window.addEventListener("pagehide", sendBye);
     return () => {
+      window.removeEventListener("pagehide", sendBye);
       clearTimeout(presenterSilence);
       setPresenterConnected(false);
+      sendBye();
       channel.close();
       presenterChannel.current = null;
     };

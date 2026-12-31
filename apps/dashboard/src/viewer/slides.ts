@@ -29,6 +29,7 @@ export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
   | { type: "ready"; version?: number; contentRev?: number }
+  | { type: "bye" }
   | {
       type: "state";
       state: SlideState;
@@ -131,6 +132,8 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
         (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
     }
+    case "bye":
+      return Object.keys(s).length === 1;
     case "state": {
       if (
         Object.keys(s).some(
@@ -214,12 +217,15 @@ export function connectSlidesPresenterChannel(
       return;
     onMessage(packet.signal);
   };
+  let closed = false;
   return {
     send(signal: SlidesPresenterSignal) {
-      if (validSignal(signal))
+      if (!closed && validSignal(signal))
         channel.postMessage({ id, version, from: role, signal });
     },
     close() {
+      if (closed) return;
+      closed = true;
       channel.close();
     },
   };

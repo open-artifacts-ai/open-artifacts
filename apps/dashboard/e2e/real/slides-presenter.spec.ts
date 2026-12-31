@@ -267,6 +267,9 @@ test("editor presents from a second window with private notes and live console",
   await expect(
     reopenedPresenter.getByRole("main", { name: "Presenter view" }),
   ).toBeVisible();
+  await expect(reopenedPresenter.locator(".sc-pos")).toContainText(
+    "Slide 2 / 4",
+  );
   await reopenedPresenter.keyboard.press("b");
   await expect(
     page.locator('.oa-slide-blank[data-color="black"]'),
@@ -569,6 +572,9 @@ test.describe("desktop presenter console", () => {
     await expect(
       reopenedPresenter.getByRole("main", { name: "Presenter view" }),
     ).toBeVisible();
+    await expect(
+      reopenedPresenter.locator(".desktop-presenter-toolbar span").first(),
+    ).toHaveText("Slide 3 / 4");
 
     await page.bringToFront();
     await page

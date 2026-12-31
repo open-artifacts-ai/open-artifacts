@@ -90,8 +90,25 @@ it("keeps presenter messages inside one artifact, version and random session", (
     },
   } as MessageEvent);
   expect(received).toHaveLength(1);
-  audience.close();
+  // Explicit bye signals pass validation; extra keys on bye are rejected;
+  // sending after close is a safe no-op.
+  presenter.send({ type: "bye" });
+  Channel.all[0]?.onmessage?.({
+    data: {
+      id: "deckA",
+      version: 2,
+      from: "presenter",
+      signal: { type: "bye", extra: true },
+    },
+  } as MessageEvent);
+  expect(received).toEqual([
+    { type: "command", command: "goto", target: { index: 2, step: 0 } },
+    { type: "bye" },
+  ]);
   presenter.close();
+  expect(() => presenter.send({ type: "bye" })).not.toThrow();
+  expect(received).toHaveLength(2);
+  audience.close();
   otherVersion.close();
   otherToken.close();
 });
