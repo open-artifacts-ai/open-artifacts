@@ -27,8 +27,60 @@ function createKeyEvent(init: KeyInit = {}) {
   return { event: event as unknown as KeyboardEvent, stopPropagation };
 }
 
+type ListenerEntry = {
+  type: string;
+  listener: EventListenerOrEventListenerObject;
+  capture: boolean;
+};
+
+function captureFlag(options?: boolean | EventListenerOptions): boolean {
+  return Boolean(typeof options === "boolean" ? options : options?.capture);
+}
+
 function installFakeWindow() {
-  const target = new EventTarget();
+  const listeners: ListenerEntry[] = [];
+  const target = {
+    addEventListener(
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions,
+    ) {
+      if (!listener) return;
+      const capture = captureFlag(options);
+      if (
+        !listeners.some(
+          (e) =>
+            e.type === type && e.listener === listener && e.capture === capture,
+        )
+      ) {
+        listeners.push({ type, listener, capture });
+      }
+    },
+    removeEventListener(
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions,
+    ) {
+      if (!listener) return;
+      const capture = captureFlag(options);
+      const idx = listeners.findIndex(
+        (e) =>
+          e.type === type && e.listener === listener && e.capture === capture,
+      );
+      if (idx !== -1) listeners.splice(idx, 1);
+    },
+    dispatchEvent(event: Event): boolean {
+      for (const entry of [...listeners]) {
+        if (entry.type !== event.type) continue;
+        if (typeof entry.listener === "function") {
+          entry.listener.call(target, event);
+        } else {
+          entry.listener.handleEvent(event);
+        }
+      }
+      return !event.defaultPrevented;
+    },
+  };
   const addSpy = vi.spyOn(target, "addEventListener");
   const removeSpy = vi.spyOn(target, "removeEventListener");
   vi.stubGlobal("window", target);
