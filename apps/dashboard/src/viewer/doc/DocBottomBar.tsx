@@ -111,6 +111,7 @@ import {
 
 const TARGET_COLLISION_PADDING = visualCollisionPadding(8);
 
+import { InsertCodeBlockButton } from "./DocCodeBlockPopover";
 import {
   DOC_ASK_AGENT_EVENT,
   docImageSource,
@@ -1400,6 +1401,7 @@ export function DocBottomBar({
   const [askOpen, setAskOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [headingsOpen, setHeadingsOpen] = useState(false);
+  const [codePopOpen, setCodePopOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
   const imagesEnabled = useFlag(DOCS_IMAGES_FLAG);
@@ -1483,6 +1485,9 @@ export function DocBottomBar({
       strike: e.isActive("strike"),
       code: e.isActive("code"),
       codeBlock: e.isActive("codeBlock"),
+      codeBlockLanguage:
+        (e.getAttributes("codeBlock").language as string | null | undefined) ??
+        null,
       blockquote: e.isActive("blockquote"),
       bullet: e.isActive("bulletList"),
       ordered: e.isActive("orderedList"),
@@ -1865,6 +1870,15 @@ export function DocBottomBar({
                     active={editorState.table}
                   />
 
+                  <InsertCodeBlockButton
+                    editor={editor}
+                    active={editorState.codeBlock}
+                    currentLanguage={editorState.codeBlockLanguage}
+                    mac={mac}
+                    open={codePopOpen}
+                    onOpenChange={setCodePopOpen}
+                  />
+
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <span className="oa-mob-hide inline-flex">
@@ -2024,8 +2038,8 @@ export function DocBottomBar({
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         className="oa-fb-menu-item"
-                        data-tool="codeBlock"
-                        onSelect={() => chain(editor).toggleCodeBlock().run()}
+                        data-tool="more-codeBlock"
+                        onSelect={() => setCodePopOpen(true)}
                       >
                         <SquareCode
                           className="size-3.5 shrink-0"

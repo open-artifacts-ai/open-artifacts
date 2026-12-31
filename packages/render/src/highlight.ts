@@ -186,6 +186,87 @@ export function plainHtml(src: string): string {
   return `<pre class="shiki" tabindex="0"><code>${body}</code></pre>`;
 }
 
+/** Whether Shiki has finished loading the grammar for `lang`. */
+export function isLanguageLoaded(lang: string): boolean {
+  const id = resolveLang(lang);
+  return Boolean(
+    highlighter && id && highlighter.getLoadedLanguages().includes(id),
+  );
+}
+
+/** A token span within a code string, mapped to a CSS token class. */
+export interface HighlightSpan {
+  from: number;
+  to: number;
+  cls: string;
+}
+
+/**
+ * Exact 1-to-1 map from oa-light hex colors (`shiki-themes.ts`) to CSS token
+ * classes whose custom properties switch instantaneously between light & dark.
+ */
+const LIGHT_COLOR_TO_CLASS: Record<string, string> = {
+  "#5f6670": "tok-c",
+  "#454c56": "tok-p",
+  "#1d45b8": "tok-k",
+  "#157a3a": "tok-s",
+  "#8a5a00": "tok-n",
+  "#6a3fa5": "tok-f",
+  "#0e6b73": "tok-t",
+  "#b02a1a": "tok-tag",
+};
+
+/**
+ * Synchronously tokenize `src` into relative offset spans when `lang`'s grammar
+ * is loaded; returns `null` if the grammar is not loaded yet or unsupported.
+ */
+export function tokenizeSync(
+  src: string,
+  lang: string,
+): HighlightSpan[] | null {
+  const id = resolveLang(lang);
+  if (!highlighter || !id || !highlighter.getLoadedLanguages().includes(id)) {
+    return null;
+  }
+  if (!src) return [];
+  try {
+    const { tokens } = highlighter.codeToTokens(src, {
+      lang: id,
+      tokenizeMaxLineLength: 1000,
+      theme: shikiThemes.light.name as string,
+    });
+    const spans: HighlightSpan[] = [];
+    for (const line of tokens) {
+      for (const t of line) {
+        const len = t.content.length;
+        if (len === 0) continue;
+        const from = t.offset;
+        const to = from + len;
+        if (from < 0 || to > src.length) continue;
+        const base = t.color
+          ? LIGHT_COLOR_TO_CLASS[t.color.toLowerCase()]
+          : undefined;
+        const style = t.fontStyle ?? 0;
+        const parts: string[] = [];
+        if (base) parts.push(base);
+        if (style & 1 && base !== "tok-c") parts.push("tok-i");
+        if (style & 2) parts.push("tok-b");
+        if (parts.length === 0) continue;
+        const cls = parts.join(" ");
+        const prev = spans[spans.length - 1];
+        if (prev && prev.to === from && prev.cls === cls) {
+          prev.to = to;
+        } else {
+          spans.push({ from, to, cls });
+        }
+      }
+    }
+    return spans;
+  } catch {
+    return [];
+  }
+}
+
 /** Synchronous highlight: uses shiki when the grammar is already loaded, else plainHtml. */
 export function highlightSync(src: string, lang: string): string {
   const id = resolveLang(lang);
