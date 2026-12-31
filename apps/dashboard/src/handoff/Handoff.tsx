@@ -108,16 +108,20 @@ export function Handoff({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    if (!key) return;
-    if (matchesPostLoginHandoff(loc.pathname, loc.searchStr)) {
+    if (me.status !== "authed") return;
+    const normalizedPath = loc.pathname.toLowerCase();
+    if (normalizedPath === "/sign-in" || normalizedPath.startsWith("/auth/")) {
+      return;
+    }
+    if (key && matchesPostLoginHandoff(loc.pathname, loc.searchStr)) {
       clearPostLoginHandoff();
       clearWebStay();
     } else if (readPostLoginHandoff() !== null) {
-      // Clear any stale marker from an unrelated or abandoned sign-in
-      // without touching the tab's "Continue in browser" choice.
+      // Clear any stale marker on settled arrival at an unrelated or non-handoff
+      // route (e.g. /settings) without touching the tab's stay-in-browser choice.
       clearPostLoginHandoff();
     }
-  }, [key, loc.pathname, loc.searchStr]);
+  }, [me.status, key, loc.pathname, loc.searchStr]);
 
   const stay = useCallback(() => {
     markWebStay();

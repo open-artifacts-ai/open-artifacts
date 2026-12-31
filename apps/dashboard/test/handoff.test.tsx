@@ -1,5 +1,11 @@
 import { createHandlers, fixtures } from "@oa/shared/mocks";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -559,6 +565,49 @@ describe("web handoff (#4656, #6092)", () => {
     expect(
       screen.queryByRole("button", { name: "Continue in browser" }),
     ).toBeNull();
+    expect(readWebStay()).toBe(true);
+  });
+
+  it("clears a stale post-login marker on non-handoff routes (/settings) so a later visit to the target stays in browser", async () => {
+    server.use(
+      http.get("*/auth/providers", () =>
+        HttpResponse.json({
+          mode: "direct",
+          hosted: true,
+          providers: [
+            {
+              id: "google",
+              start: "/auth/login/google",
+              domains: ["example.com"],
+            },
+          ],
+        }),
+      ),
+      ...createHandlers({ flags: { "desktop.app": true } }),
+    );
+    localStorage.setItem(AUTO_OPEN, "true");
+    markWebStay();
+
+    // Arm Google login for /shared, then abandon and land on a non-handoff route (/settings/profile).
+    mount("/sign-in?next=%2Fshared");
+    const googleLink = await screen.findByRole("link", {
+      name: "Continue with Google",
+    });
+    fireEvent.click(googleLink, { button: 0 });
+    expect(readPostLoginHandoff()).toBe("/shared");
+    cleanup();
+
+    mount("/settings/profile");
+    await screen.findByRole("heading", { name: "Settings" });
+    await waitFor(() => expect(hasPostLoginHandoff()).toBe(false));
+    expect(readWebStay()).toBe(true);
+    cleanup();
+
+    // A later ordinary visit to /shared must stay in the browser with zero Desktop launch.
+    const launches = stubDesktopLaunches();
+    mount("/shared");
+    await screen.findByRole("heading", { name: "Library" });
+    expect(launches).toEqual([]);
     expect(readWebStay()).toBe(true);
   });
 

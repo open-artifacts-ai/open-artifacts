@@ -312,6 +312,42 @@ test("cancelled same-tab OAuth click returning to an unrelated artifact does not
   await expect(openApp(page)).toHaveCount(0);
 });
 
+test("cancelled Google login -> Back to /settings clears stale marker so later visit to /shared stays in browser", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.goto(enabled);
+  const firstUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  await stay(page).click();
+  await expect(openApp(page)).toBeVisible();
+
+  const targetPath = `/shared?${flags}`;
+  await page.goto(`/settings/profile?${flags}`);
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+
+  await page.goto(`/sign-in?hosted=1&next=${encodeURIComponent(targetPath)}`);
+  const google = page.getByRole("link", { name: "Continue with Google" });
+  await expect(google).toBeVisible();
+
+  // Simulate arming Google login for /shared, canceling, and going Back to /settings/profile.
+  await page.evaluate((target) => {
+    sessionStorage.setItem("oa.desktop.postLogin", target);
+  }, targetPath);
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => sessionStorage.getItem("oa.desktop.postLogin")),
+    )
+    .toBeNull();
+
+  // A later ordinary visit to /shared must honor Continue in browser with zero Desktop launch.
+  await page.goto(targetPath);
+  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl]);
+});
+
 test("confirmed email-code sign-in completion triggers post-login auto-handoff with 4s fallback", async ({
   page,
 }) => {
