@@ -14,7 +14,13 @@ import { useCan } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
-import { frameLoad, loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
+import {
+  frameLoad,
+  loadArtifactFrame,
+  newNonce,
+  SANDBOX,
+  safeContentUrl,
+} from "./frame";
 import { Handoff, LiveActions, LiveStyle } from "./LiveControls";
 import { connectArtifactEvents, onWake } from "./liveEvents";
 import { noteForSlide } from "./presenterNotes";
@@ -177,6 +183,7 @@ function PresenterContent({
   const channel = useRef<ReturnType<
     typeof connectSlidesPresenterChannel
   > | null>(null);
+  const peerIdRef = useRef<string | null>(null);
   useDocumentTitle(`${artifact.title} — Presenter`);
 
   useEffect(() => {
@@ -232,6 +239,8 @@ function PresenterContent({
   useEffect(() => {
     if (!can.edit || me.status !== "authed" || format !== "slides") return;
     let missedPings = 0;
+    const peerId = newNonce();
+    peerIdRef.current = peerId;
     const connection = connectSlidesPresenterChannel(
       artifact.id,
       version,
@@ -290,14 +299,20 @@ function PresenterContent({
         type: "ready",
         version: activeVersionRef.current,
         contentRev: activeContentRevRef.current,
+        peerId,
       });
     };
     const sendBye = () => {
-      connection.send({ type: "bye" });
+      connection.send({ type: "bye", peerId });
     };
-    window.addEventListener("pagehide", sendBye);
-    window.addEventListener("beforeunload", sendBye);
-    window.addEventListener("pageshow", sendReady);
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) sendBye();
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) sendReady();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     sendReady();
     const ping = setInterval(() => {
       missedPings += 1;
@@ -308,13 +323,13 @@ function PresenterContent({
       }
     }, 1000);
     return () => {
-      window.removeEventListener("pagehide", sendBye);
-      window.removeEventListener("beforeunload", sendBye);
-      window.removeEventListener("pageshow", sendReady);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       clearInterval(ping);
       sendBye();
       connection.close();
       channel.current = null;
+      peerIdRef.current = null;
     };
   }, [artifact.id, version, session, can.edit, me.status, format]);
 
@@ -355,9 +370,14 @@ function PresenterContent({
       type: "command",
       command,
       ...(index !== undefined && { target: { index, step: 0 } }),
+      ...(peerIdRef.current && { peerId: peerIdRef.current }),
     });
   const setAudienceBlank = (color: Blank) =>
-    channel.current?.send({ type: "blank", color });
+    channel.current?.send({
+      type: "blank",
+      color,
+      ...(peerIdRef.current && { peerId: peerIdRef.current }),
+    });
   if (me.me.user.role !== "guest" && !desktop && format === "slides")
     return (
       <LiveConsole

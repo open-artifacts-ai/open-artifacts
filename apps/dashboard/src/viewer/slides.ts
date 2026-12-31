@@ -28,8 +28,8 @@ export type SlideTarget = { index: number; step?: number };
 export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
-  | { type: "ready"; version?: number; contentRev?: number }
-  | { type: "bye" }
+  | { type: "ready"; version?: number; contentRev?: number; peerId?: string }
+  | { type: "bye"; peerId?: string }
   | {
       type: "state";
       state: SlideState;
@@ -42,8 +42,9 @@ export type SlidesPresenterSignal =
       type: "command";
       command: Exclude<SlideCommand, "state">;
       target?: SlideTarget;
+      peerId?: string;
     }
-  | { type: "blank"; color: SlideBlank }
+  | { type: "blank"; color: SlideBlank; peerId?: string }
   | { type: "notes"; notes: PresenterNotes };
 
 const validState = (state: unknown): state is SlideState => {
@@ -116,6 +117,9 @@ const validPosInt = (v: unknown): v is number =>
 const validNonNegInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
+const validPeerId = (v: unknown): v is string =>
+  typeof v === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(v);
+
 const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
   if (!signal || typeof signal !== "object") return false;
   const s = signal as Record<string, unknown>;
@@ -123,17 +127,25 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
     case "ready": {
       if (
         Object.keys(s).some(
-          (k) => k !== "type" && k !== "version" && k !== "contentRev",
+          (k) =>
+            k !== "type" &&
+            k !== "version" &&
+            k !== "contentRev" &&
+            k !== "peerId",
         )
       )
         return false;
       return (
         (!("version" in s) || validPosInt(s.version)) &&
-        (!("contentRev" in s) || validNonNegInt(s.contentRev))
+        (!("contentRev" in s) || validNonNegInt(s.contentRev)) &&
+        (!("peerId" in s) || validPeerId(s.peerId))
       );
     }
-    case "bye":
-      return Object.keys(s).length === 1;
+    case "bye": {
+      if (Object.keys(s).some((k) => k !== "type" && k !== "peerId"))
+        return false;
+      return !("peerId" in s) || validPeerId(s.peerId);
+    }
     case "state": {
       if (
         Object.keys(s).some(
@@ -165,19 +177,37 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
         (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
     }
-    case "command":
+    case "command": {
+      if (
+        Object.keys(s).some(
+          (k) =>
+            k !== "type" &&
+            k !== "command" &&
+            k !== "peerId" &&
+            !(s.command === "goto" && k === "target"),
+        )
+      )
+        return false;
       return (
-        Object.keys(s).length === (s.command === "goto" ? 3 : 2) &&
         ["next", "previous", "first", "last", "goto"].includes(
           String(s.command),
         ) &&
-        (s.command !== "goto" || validTarget(s.target))
+        (s.command !== "goto" || validTarget(s.target)) &&
+        (!("peerId" in s) || validPeerId(s.peerId))
       );
-    case "blank":
+    }
+    case "blank": {
+      if (
+        Object.keys(s).some(
+          (k) => k !== "type" && k !== "color" && k !== "peerId",
+        )
+      )
+        return false;
       return (
-        Object.keys(s).length === 2 &&
-        (s.color === null || s.color === "black" || s.color === "white")
+        (s.color === null || s.color === "black" || s.color === "white") &&
+        (!("peerId" in s) || validPeerId(s.peerId))
       );
+    }
     case "notes":
       return (
         Object.keys(s).length === 2 &&

@@ -274,6 +274,41 @@ test("editor presents from a second window with private notes and live console",
   await expect(
     page.locator('.oa-slide-blank[data-color="black"]'),
   ).toBeVisible();
+  await expect(reopenedPresenter.locator(".pr-blank-badge")).toBeVisible();
+
+  // Cancellable beforeunload and bfcache-persisted pagehide/pageshow must not
+  // clear an active blank screen.
+  await reopenedPresenter.evaluate(() => {
+    window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+  await expect(
+    page.locator('.oa-slide-blank[data-color="black"]'),
+  ).toBeVisible();
+  await expect(page.locator(".oa-slide-controls")).toBeHidden();
+  await expect(reopenedPresenter.locator(".pr-blank-badge")).toBeVisible();
+
+  // A duplicate presenter tab sharing the same session URL navigating away or
+  // reloading must not expose a slide blanked by the active presenter.
+  const duplicatePresenter = await page.context().newPage();
+  await duplicatePresenter.goto(reopenedPresenter.url());
+  await expect(duplicatePresenter.locator(".sc-pos")).toContainText(
+    "Slide 2 / 4",
+  );
+  await expect(duplicatePresenter.locator(".pr-blank-badge")).toBeVisible();
+  await duplicatePresenter.goto("about:blank");
+  await duplicatePresenter.close();
+  await expect(
+    page.locator('.oa-slide-blank[data-color="black"]'),
+  ).toBeVisible();
+  await expect(page.locator(".oa-slide-controls")).toBeHidden();
+  await expect(reopenedPresenter.locator(".pr-blank-badge")).toBeVisible();
+
   await reopenedPresenter.close();
   await expect(page.locator(".oa-slide-controls")).toBeVisible();
   await expect(page.locator(".oa-slide-blank")).toHaveCount(0);

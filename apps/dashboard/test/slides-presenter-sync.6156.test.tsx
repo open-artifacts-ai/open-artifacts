@@ -57,6 +57,15 @@ class FakeChannel {
   }
 }
 
+function pageTransitionEvent(
+  type: "pagehide" | "pageshow",
+  persisted: boolean,
+) {
+  const event = new Event(type);
+  Object.defineProperty(event, "persisted", { value: persisted });
+  return event;
+}
+
 function setupDeckApi(opts?: { holdManifest?: () => Promise<void> }) {
   const defaultVersion = events.currentVersion;
   events.currentVersion = (id) => (id === DECK_ID ? 1 : defaultVersion?.(id));
@@ -147,7 +156,7 @@ afterEach(() => {
 });
 
 describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
-  it("routes LiveConsole blanking and navigation to audience as soon as state arrives, even before slides.json finishes", async () => {
+  it("routes LiveConsole commands before slides.json loads and only emits bye on confirmed close", async () => {
     vi.stubGlobal("BroadcastChannel", FakeChannel);
     let releaseManifest!: () => void;
     const manifestGate = new Promise<void>((resolve) => {
@@ -193,25 +202,48 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
     );
     await waitFor(() => expect(scoped.getByText(/Slide 2 \/ 2/)).toBeVisible());
 
+    const readySig = received.find((sig) => sig.type === "ready");
+    expect(readySig?.type === "ready" && readySig.peerId).toBeTruthy();
+    const peerId = readySig?.type === "ready" ? readySig.peerId : undefined;
+
     // slides.json is still held pending; pressing "b" and ArrowRight must still
-    // dispatch over BroadcastChannel to the paired audience window.
+    // dispatch over BroadcastChannel stamped with this presenter's peerId.
     received.length = 0;
     fireEvent.keyDown(window, { key: "b" });
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(received).toContainEqual({ type: "blank", color: "black" });
-    expect(received).toContainEqual({ type: "command", command: "next" });
+    expect(received).toContainEqual({ type: "blank", color: "black", peerId });
+    expect(received).toContainEqual({
+      type: "command",
+      command: "next",
+      peerId,
+    });
 
-    // pagehide immediately notifies the audience that the presenter closed.
+    // Cancellable beforeunload and bfcache-persisted pagehide must NOT emit bye.
     received.length = 0;
-    fireEvent(window, new Event("pagehide"));
-    expect(received).toContainEqual({ type: "bye" });
+    fireEvent(window, new Event("beforeunload", { cancelable: true }));
+    fireEvent(window, pageTransitionEvent("pagehide", true));
+    expect(received.filter((sig) => sig.type === "bye")).toEqual([]);
+
+    // Persisted pageshow re-announces ready with the same peerId.
+    fireEvent(window, pageTransitionEvent("pageshow", true));
+    expect(received).toContainEqual({
+      type: "ready",
+      version: 1,
+      contentRev: 0,
+      peerId,
+    });
+
+    // Non-persisted pagehide confirms close and emits bye with the same peerId.
+    received.length = 0;
+    fireEvent(window, pageTransitionEvent("pagehide", false));
+    expect(received).toContainEqual({ type: "bye", peerId });
 
     releaseManifest();
     view.unmount();
     audience.close();
   });
 
-  it("audience re-arms presenter liveness on blank commands and clears blanking immediately on presenter bye", async () => {
+  it("tracks live presenters per peerId and preserves blanking until the last presenter departs", async () => {
     vi.stubGlobal("BroadcastChannel", FakeChannel);
     setupDeckApi();
     let openedUrl = "";
@@ -267,38 +299,65 @@ describe("#6156 slides presenter blank-screen sync and close cleanup", () => {
       () => {},
     );
 
+    const peerA = "peer_aaaaaaaaaa";
+    const peerB = "peer_bbbbbbbbbb";
+    const peerC = "peer_cccccccccc";
+
     vi.useFakeTimers();
     act(() => {
-      presenter.send({ type: "ready" });
-    });
-    expect(viewer).toHaveAttribute("data-presenter-connected");
-
-    // Simulate silence timeout firing (e.g. background throttling or clock jump).
-    act(() => {
-      vi.advanceTimersByTime(3_100);
-    });
-    expect(viewer).not.toHaveAttribute("data-presenter-connected");
-
-    // A blank command from the presenter must re-mark it connected and re-arm silence cleanup.
-    act(() => {
-      presenter.send({ type: "blank", color: "black" });
+      presenter.send({ type: "ready", peerId: peerA });
+      presenter.send({ type: "ready", peerId: peerB });
+      presenter.send({ type: "blank", color: "black", peerId: peerA });
     });
     expect(viewer).toHaveAttribute("data-presenter-connected");
     expect(
       document.querySelector('.oa-slide-blank[data-color="black"]'),
     ).not.toBeNull();
 
-    // Explicit bye clears both connected state and blank overlay immediately (0ms).
+    // Duplicate presenter B leaving must NOT disconnect or clear A's blank screen.
     act(() => {
-      presenter.send({ type: "bye" });
+      presenter.send({ type: "bye", peerId: peerB });
+    });
+    expect(viewer).toHaveAttribute("data-presenter-connected");
+    expect(
+      document.querySelector('.oa-slide-blank[data-color="black"]'),
+    ).not.toBeNull();
+
+    // A stale bye from an already-departed peer must also be ignored.
+    act(() => {
+      presenter.send({ type: "bye", peerId: peerB });
+    });
+    expect(viewer).toHaveAttribute("data-presenter-connected");
+    expect(
+      document.querySelector('.oa-slide-blank[data-color="black"]'),
+    ).not.toBeNull();
+
+    // Another duplicate peer C timing out while A keeps heartbeating leaves blanking intact.
+    act(() => {
+      presenter.send({ type: "ready", peerId: peerC });
+    });
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+      presenter.send({ type: "ready", peerId: peerA });
+      vi.advanceTimersByTime(1_500);
+    });
+    expect(viewer).toHaveAttribute("data-presenter-connected");
+    expect(
+      document.querySelector('.oa-slide-blank[data-color="black"]'),
+    ).not.toBeNull();
+
+    // Last live presenter A departing clears connected state and blank overlay immediately.
+    act(() => {
+      presenter.send({ type: "bye", peerId: peerA });
     });
     expect(viewer).not.toHaveAttribute("data-presenter-connected");
     expect(document.querySelector(".oa-slide-blank")).toBeNull();
 
-    // Even without bye, silence cleanup armed by "blank" clears both after 3s.
+    // Re-arming liveness via "blank" after silence expiry still cleans up after 3s without bye.
     act(() => {
-      presenter.send({ type: "blank", color: "black" });
+      presenter.send({ type: "blank", color: "black", peerId: peerA });
     });
+    expect(viewer).toHaveAttribute("data-presenter-connected");
     expect(
       document.querySelector('.oa-slide-blank[data-color="black"]'),
     ).not.toBeNull();

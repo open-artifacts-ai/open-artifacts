@@ -932,20 +932,37 @@ function Viewer({
 
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;
-    let presenterSilence: ReturnType<typeof setTimeout> | undefined;
+    const livePresenters = new Map<string, ReturnType<typeof setTimeout>>();
     presenterContentRevRef.current = 0;
     lastPresenterBroadcastVerRef.current = presenterChannelVersion;
     lastPresenterBroadcastRevRef.current = 0;
-    const disconnectPresenter = () => {
-      clearTimeout(presenterSilence);
-      presenterSilence = undefined;
-      setPresenterConnected(false);
-      setSlideBlank(null);
+    const peerKey = (peerId?: string) => peerId ?? "__default__";
+    const dropPresenter = (peerId?: string) => {
+      const key = peerKey(peerId);
+      const timer = livePresenters.get(key);
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      livePresenters.delete(key);
+      if (livePresenters.size === 0) {
+        setPresenterConnected(false);
+        setSlideBlank(null);
+      }
     };
-    const markPresenterAlive = () => {
+    const markPresenterAlive = (peerId?: string) => {
+      const key = peerKey(peerId);
+      const existing = livePresenters.get(key);
+      if (existing !== undefined) clearTimeout(existing);
+      livePresenters.set(
+        key,
+        setTimeout(() => {
+          livePresenters.delete(key);
+          if (livePresenters.size === 0) {
+            setPresenterConnected(false);
+            setSlideBlank(null);
+          }
+        }, 3_000),
+      );
       setPresenterConnected(true);
-      clearTimeout(presenterSilence);
-      presenterSilence = setTimeout(disconnectPresenter, 3_000);
     };
     const channel = connectSlidesPresenterChannel(
       artifact.id,
@@ -954,7 +971,7 @@ function Viewer({
       "audience",
       (message) => {
         if (message.type === "ready") {
-          markPresenterAlive();
+          markPresenterAlive(message.peerId);
           const liveVer = effectiveSessionVerRef.current;
           const liveRev = presenterContentRevRef.current;
           const presenterKnownVer = message.version ?? presenterChannelVersion;
@@ -982,13 +999,13 @@ function Viewer({
             channel.send({ type: "notes", notes: latestSlideNotesRef.current });
           }
         } else if (message.type === "command") {
-          markPresenterAlive();
+          markPresenterAlive(message.peerId);
           sendSlideCommand(message.command, message.target);
         } else if (message.type === "blank") {
-          markPresenterAlive();
+          markPresenterAlive(message.peerId);
           setSlideBlank(message.color);
         } else if (message.type === "bye") {
-          disconnectPresenter();
+          dropPresenter(message.peerId);
         }
       },
     );
@@ -996,10 +1013,14 @@ function Viewer({
     const sendBye = () => {
       channel.send({ type: "bye" });
     };
-    window.addEventListener("pagehide", sendBye);
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) sendBye();
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      window.removeEventListener("pagehide", sendBye);
-      clearTimeout(presenterSilence);
+      window.removeEventListener("pagehide", onPageHide);
+      for (const timer of livePresenters.values()) clearTimeout(timer);
+      livePresenters.clear();
       setPresenterConnected(false);
       sendBye();
       channel.close();

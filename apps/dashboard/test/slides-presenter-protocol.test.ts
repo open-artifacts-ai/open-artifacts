@@ -90,9 +90,12 @@ it("keeps presenter messages inside one artifact, version and random session", (
     },
   } as MessageEvent);
   expect(received).toHaveLength(1);
-  // Explicit bye signals pass validation; extra keys on bye are rejected;
+  // Explicit bye signals and peerId pass validation; malformed peerId or extra keys are rejected;
   // sending after close is a safe no-op.
-  presenter.send({ type: "bye" });
+  const peerId = "peer_12345678";
+  presenter.send({ type: "ready", version: 2, contentRev: 0, peerId });
+  presenter.send({ type: "blank", color: "black", peerId });
+  presenter.send({ type: "bye", peerId });
   Channel.all[0]?.onmessage?.({
     data: {
       id: "deckA",
@@ -101,13 +104,31 @@ it("keeps presenter messages inside one artifact, version and random session", (
       signal: { type: "bye", extra: true },
     },
   } as MessageEvent);
+  Channel.all[0]?.onmessage?.({
+    data: {
+      id: "deckA",
+      version: 2,
+      from: "presenter",
+      signal: { type: "bye", peerId: "short" },
+    },
+  } as MessageEvent);
+  Channel.all[0]?.onmessage?.({
+    data: {
+      id: "deckA",
+      version: 2,
+      from: "presenter",
+      signal: { type: "command", command: "next", peerId: "bad space!" },
+    },
+  } as MessageEvent);
   expect(received).toEqual([
     { type: "command", command: "goto", target: { index: 2, step: 0 } },
-    { type: "bye" },
+    { type: "ready", version: 2, contentRev: 0, peerId },
+    { type: "blank", color: "black", peerId },
+    { type: "bye", peerId },
   ]);
   presenter.close();
-  expect(() => presenter.send({ type: "bye" })).not.toThrow();
-  expect(received).toHaveLength(2);
+  expect(() => presenter.send({ type: "bye", peerId })).not.toThrow();
+  expect(received).toHaveLength(4);
   audience.close();
   otherVersion.close();
   otherToken.close();
