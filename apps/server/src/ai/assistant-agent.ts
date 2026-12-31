@@ -1826,12 +1826,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       if (request.readOnly) return { error: "Writes are disabled." };
       if (c.authType === "none" || c.writePolicy === "read_only")
         return { error: "Writes are disabled." };
-      const hasWriteGrant =
-        !request.afterRead &&
-        request.revision === undefined &&
-        this.#readGrant(c.id, "write") !== null;
       if (
-        (c.writePolicy === "ask_to_write" && !hasWriteGrant) ||
+        c.writePolicy === "ask_to_write" ||
         request.afterRead ||
         request.revision !== undefined
       ) {
@@ -1891,16 +1887,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             argsSummary: once ? {} : argsSummary(request.args),
             options: {
               approveOnce: "approve_once",
-              ...(isLibrary
-                ? !once && !request.afterRead
-                  ? {
-                      approve1h: "approve_1h",
-                      approveAlways: "approve_always",
-                    }
-                  : {}
-                : once
-                  ? {}
-                  : { approveAndAllow: "approve_and_allow" }),
+              // #6139 DoR v3: Library writes are always single-run ("This run only").
+              ...(isLibrary || once
+                ? {}
+                : { approveAndAllow: "approve_and_allow" }),
               cancel: "cancel",
             },
           },
@@ -2069,8 +2059,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (
       isGrantOption &&
       (pending.once ||
+        (isLibrary && isWriteCall) ||
         (pending.elicitation && (isWriteCall || !isLibrary)) ||
-        (isLibrary && isWriteCall && pending.afterRead) ||
         (!isLibrary &&
           (d.optionId === "approve_1h" || d.optionId === "approve_always")))
     ) {

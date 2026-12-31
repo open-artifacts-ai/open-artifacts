@@ -815,7 +815,7 @@ describe.each([
     expect(blocked.approval).toBeUndefined();
     expect(mcp.seenCalls).toHaveLength(0);
 
-    // 2. ask_to_write pauses before calling MCP.
+    // 2. ask_to_write pauses before calling MCP and offers ONLY single-run once (#6139 DoR v3).
     const askWrite = await runInDurableObject(assistant(e, alice.userId), (a) =>
       a.invoke("google-calendar", {
         tool: "create_event",
@@ -825,7 +825,97 @@ describe.each([
       }),
     );
     expect(askWrite.approval?.access).toBe("write");
+    expect(askWrite.approval?.options).toEqual({
+      approveOnce: "approve_once",
+      cancel: "cancel",
+    });
     expect(mcp.seenCalls).toHaveLength(0);
+
+    // 2b. Server strictly rejects 1h / always / approve_and_allow on Library connector_write!
+    for (const disallowed of [
+      "approve_1h",
+      "approve_always",
+      "approve_and_allow",
+    ]) {
+      const rejected = await runInDurableObject(
+        assistant(e, alice.userId),
+        (a) =>
+          a.decideOrRefresh({
+            libraryThread: libTarget,
+            connectorId: askId,
+            approvalId: askWrite.approval!.approvalId,
+            optionId: disallowed,
+            yes: true,
+          }),
+      );
+      expect(rejected.notice).toBe("Approval unavailable.");
+    }
+    expect(mcp.seenCalls).toHaveLength(0);
+
+    // 2c. Full HTTP Library thread flow: connector_write exposes allowScopes: ["once"] and rejects 1h/always with 400.
+    const writeModel = scriptedModel([
+      [
+        {
+          name: "call_connector_tool",
+          args: {
+            connector: "google-calendar",
+            tool: "create_event",
+            args: { q: "HTTP Board Sync" },
+          },
+        },
+      ],
+      "Done.",
+    ]);
+    const eWrite = envWith(writeModel.AI);
+    let origWriteEnv: Env | undefined;
+    await runInDurableObject(assistant(eWrite, alice.userId), async (agent) => {
+      origWriteEnv = (agent as unknown as { env: Env }).env;
+      (agent as unknown as { env: Env }).env = eWrite;
+    });
+    try {
+      await json<{ id: string; status: string }>(
+        await call(eWrite, alice, R.assistantThreadMessages, "POST", {
+          prompt: "Create HTTP Board Sync on my calendar",
+        }),
+        202,
+      );
+      const writeRow = await db.threadRow(eWrite, alice.userId);
+      if (writeRow?.run_id) {
+        await runLibraryTurn(eWrite, alice.userId, writeRow.run_id);
+      }
+      const writeThread = await json<LibraryThread>(
+        await call(eWrite, alice, R.assistantThread),
+      );
+      const writeEntry = writeThread.entries.find(
+        (x) => x.connectorApproval?.access === "write",
+      );
+      expect(writeEntry?.connectorApproval?.allowScopes).toEqual(["once"]);
+      for (const disallowedDecision of ["1h", "always"] as const) {
+        const bad = await call(
+          eWrite,
+          alice,
+          R.assistantThreadApprovals,
+          "POST",
+          {
+            entryId: writeEntry!.id,
+            approvalId: writeEntry!.connectorApproval!.approvalId,
+            connectorId: writeEntry!.connectorApproval!.connectorId,
+            decision: disallowedDecision,
+          },
+        );
+        expect(bad.status).toBe(400);
+      }
+      expect(mcp.seenCalls).toHaveLength(0);
+    } finally {
+      if (origWriteEnv) {
+        await runInDurableObject(
+          assistant(eWrite, alice.userId),
+          async (agent) => {
+            (agent as unknown as { env: Env }).env = origWriteEnv!;
+          },
+        );
+      }
+    }
 
     // 3. Approving local ask_to_write calls MCP -> Google returns input_required -> chained approval!
     const chained = await runInDurableObject(assistant(e, alice.userId), (a) =>

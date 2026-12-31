@@ -91,25 +91,65 @@ for (const [install, q] of INSTALLS) {
       }
     });
 
-    test("renders write approval fields and muted Denied / Expired cards", async ({
+    test("renders single-run write approval (no 1h/always menu) across 1280px/390px light/dark and muted Denied / Expired cards", async ({
       page,
     }) => {
+      for (const [vpName, viewport] of [
+        ["1280", { width: 1280, height: 820 }],
+        ["390", { width: 390, height: 800 }],
+      ] as const) {
+        await page.setViewportSize(viewport);
+        for (const theme of ["light", "dark"] as const) {
+          await openPanel(page, `/?${FLAG_ON}${q}&thread=approval-write`);
+          await setTheme(page, theme);
+          const panel = dialog(page);
+          await expect(
+            panel.getByText("Create event 'Q1 Board Review'?"),
+          ).toBeVisible();
+          await expect(
+            panel.locator('[data-connector-tile="google-calendar"]'),
+          ).toBeVisible();
+          await expect(
+            panel.getByText("Write action", { exact: true }),
+          ).toBeVisible();
+          // #6139 DoR v3: Write cards are strictly single-run ("This run only") with no 1h/always split menu.
+          await expect(
+            panel.getByText("This run only", { exact: true }),
+          ).toBeVisible();
+          await expect(
+            panel.getByText(
+              "Write actions always ask before running. Expires in 5 minutes.",
+            ),
+          ).toBeVisible();
+          await expect(
+            panel.getByRole("button", { name: "Choose allow duration" }),
+          ).toHaveCount(0);
+          await expect(
+            panel.getByRole("button", { name: "Approve & create" }),
+          ).toBeVisible();
+          if (vpName === "1280" && theme === "light") {
+            await maybeShot(page, `${install}-pending-write-1280-light`);
+          }
+          if (vpName === "390" && theme === "dark") {
+            await maybeShot(page, `${install}-pending-write-390-dark`);
+          }
+        }
+      }
+
+      // Approve single-run write -> collapses cleanly with "this run only" confirmation.
       await page.setViewportSize({ width: 1280, height: 820 });
       await openPanel(page, `/?${FLAG_ON}${q}&thread=approval-write`);
       await setTheme(page, "light");
       const panel = dialog(page);
+      await panel.getByRole("button", { name: "Approve & create" }).click();
+      await expect(panel.getByText("Approved", { exact: true })).toBeVisible();
       await expect(
-        panel.getByText("Create event 'Q1 Board Review'?"),
+        panel.getByText("Approved Google Calendar · this run only"),
       ).toBeVisible();
-      await expect(
-        panel.locator('[data-connector-tile="google-calendar"]'),
-      ).toBeVisible();
-      await expect(
-        panel.getByText("Write action", { exact: true }),
-      ).toBeVisible();
-      await maybeShot(page, `${install}-pending-write-1280-light`);
 
       // Deny -> transitions to muted Denied card.
+      await openPanel(page, `/?${FLAG_ON}${q}&thread=approval-write`);
+      await setTheme(page, "light");
       await panel.getByRole("button", { name: "Deny" }).click();
       await expect(panel.getByText("Denied", { exact: true })).toBeVisible();
 

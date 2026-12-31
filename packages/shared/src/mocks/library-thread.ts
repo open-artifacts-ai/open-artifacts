@@ -689,6 +689,13 @@ export function libraryThreadMock(
         return refuse(404, "not_found");
       }
       if (apr.state !== "pending") return refuse(409, "conflict");
+      if (
+        apr.access === "write" &&
+        body.decision !== "once" &&
+        body.decision !== "deny"
+      ) {
+        return refuse(400, "bad_request");
+      }
       const decidedAt = new Date().toISOString();
       if (body.decision === "deny") {
         entry.connectorApproval = { ...apr, state: "denied", decidedAt };

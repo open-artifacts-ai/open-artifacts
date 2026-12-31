@@ -156,9 +156,13 @@ export function LibraryConnectorApprovalCard({
     nowMs >= expiresMs;
   const effectiveState = isLocallyExpired ? "expired" : approval.state;
   const isWrite = approval.access === "write";
-  const allowScopes: LibraryApprovalScope[] =
-    approval.allowScopes.length > 0 ? approval.allowScopes : ["once"];
-  const hasSplitMenu = allowScopes.length > 1;
+  // #6139 DoR v3: Library write cards are always single-run ("This run only").
+  const allowScopes: LibraryApprovalScope[] = isWrite
+    ? ["once"]
+    : approval.allowScopes.length > 0
+      ? approval.allowScopes
+      : ["once"];
+  const hasSplitMenu = !isWrite && allowScopes.length > 1;
   const activeScope: LibraryApprovalScope = allowScopes.includes(selectedScope)
     ? selectedScope
     : allowScopes[0];
@@ -507,7 +511,7 @@ export function LibraryConnectorApprovalCard({
           {(!hasSplitMenu || isWrite) && (
             <span className="oa-lib-run-note">
               <Shield aria-hidden="true" />
-              <span>{hasSplitMenu ? "Connector policy" : "This run only"}</span>
+              <span>This run only</span>
             </span>
           )}
           <div className="oa-lib-approval-btns">

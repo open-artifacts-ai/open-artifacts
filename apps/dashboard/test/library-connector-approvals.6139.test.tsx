@@ -321,7 +321,8 @@ describe("LibraryThreadAssistant inline connector approvals (#6139)", () => {
       title: "Create event 'Board Sync'?",
       scopeText: undefined,
       argsSummary: { summary: "Board Sync", attendees: "maya@example.com" },
-      allowScopes: ["once"],
+      // Even if extra scopes were ever supplied, write cards stay strictly single-run ("This run only").
+      allowScopes: ["once", "1h", "always"],
       allowLabel: "Approve & create",
       retryPrompt: "Schedule Board Sync with Maya",
     });
@@ -360,6 +361,14 @@ describe("LibraryThreadAssistant inline connector approvals (#6139)", () => {
     ).toBeTruthy();
     expect(panel.getByText("Write action")).toBeTruthy();
     expect(panel.getByText("This run only")).toBeTruthy();
+    expect(
+      panel.getByText(
+        "Write actions always ask before running. Expires in 5 minutes.",
+      ),
+    ).toBeTruthy();
+    expect(
+      panel.queryByRole("button", { name: "Choose allow duration" }),
+    ).toBeNull();
     expect(panel.getByText("Board Sync")).toBeTruthy();
     expect(panel.getByText("maya@example.com")).toBeTruthy();
     expect(

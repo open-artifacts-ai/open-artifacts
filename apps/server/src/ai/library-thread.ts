@@ -2153,9 +2153,12 @@ function toStoredApproval(
   sourcePrompt: string,
 ): db.StoredLibraryConnectorApproval {
   const access = approval.access ?? "write";
+  // #6139 DoR v3: Library writes are always single-run ("This run only").
   const allowScopes: LibraryApprovalScope[] = ["once"];
-  if (approval.options.approve1h) allowScopes.push("1h");
-  if (approval.options.approveAlways) allowScopes.push("always");
+  if (access === "read") {
+    if (approval.options.approve1h) allowScopes.push("1h");
+    if (approval.options.approveAlways) allowScopes.push("always");
+  }
   const expiresAt = new Date(
     approval.expiresAt ?? Date.now() + 5 * 60_000,
   ).toISOString();
@@ -2223,7 +2226,7 @@ function toPublicApproval(
     ...(stored.argsSummary ? { argsSummary: stored.argsSummary } : {}),
     expiresAt: stored.expiresAt,
     state,
-    allowScopes: stored.allowScopes,
+    allowScopes: stored.access === "write" ? ["once"] : stored.allowScopes,
     ...(stored.grantedScope ? { grantedScope: stored.grantedScope } : {}),
     ...(stored.grantExpiresAt ? { grantExpiresAt: stored.grantExpiresAt } : {}),
     ...(stored.decidedAt ? { decidedAt: stored.decidedAt } : {}),
@@ -2265,13 +2268,17 @@ export async function decideLibraryApproval(
   if (stored.state !== "pending") {
     throw new ApiError("conflict", "This request has already been handled.");
   }
+  const effectiveAllowScopes: LibraryApprovalScope[] =
+    stored.access === "write" ? ["once"] : stored.allowScopes;
   if (
     input.decision !== "deny" &&
-    !stored.allowScopes.includes(input.decision)
+    !effectiveAllowScopes.includes(input.decision)
   ) {
     throw new ApiError(
       "bad_request",
-      "That approval option isn't available for this request.",
+      stored.access === "write"
+        ? "Write actions in Library can only be approved once."
+        : "That approval option isn't available for this request.",
     );
   }
   const nowMs = timeouts.now();
