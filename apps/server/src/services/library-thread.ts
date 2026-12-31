@@ -39,6 +39,41 @@ export type EntryStatus =
 /** A read keeps the page id only, so its title is checked on every read. */
 export type ThreadStep = string | { read: string };
 
+export type StoredLibraryConnectorApproval = {
+  approvalId: string;
+  connectorId: string;
+  connectorName: string;
+  presetId?: string | null;
+  accountLabel?: string | null;
+  toolName: string;
+  access: "read" | "write";
+  title: string;
+  scopeText?: string;
+  argsSummary?: Record<string, string>;
+  expiresAt: string;
+  state: "pending" | "approved" | "denied" | "expired" | "failed";
+  allowScopes: ("once" | "1h" | "always")[];
+  grantedScope?: "once" | "1h" | "always";
+  grantExpiresAt?: string;
+  decidedAt?: string;
+  allowLabel?: string;
+  denyLabel?: string;
+  error?: string;
+  sourceMessageId: string;
+  sourcePrompt: string;
+};
+
+export type StoredConnectorResume = {
+  connectorName: string;
+  presetId?: string | null;
+  toolName: string;
+  access: "read" | "write";
+  grantedScope: "once" | "1h" | "always";
+  output: string;
+  sourceMessageId: string;
+  sourcePrompt: string;
+};
+
 export type EntryMeta = {
   sources?: string[];
   steps?: ThreadStep[];
@@ -63,6 +98,8 @@ export type EntryMeta = {
   closestPageId?: string;
   searchTerm?: string;
   pictureCount?: number;
+  connectorApproval?: StoredLibraryConnectorApproval;
+  connectorResume?: StoredConnectorResume;
 };
 
 export type EntryRow = {
@@ -397,8 +434,8 @@ export async function finishRun(
     env.DB.prepare(
       `update assistant_thread_messages
           set status = ?3,
-              meta_json = case when ?4 is null then meta_json
-                else json_set(coalesce(meta_json, '{}'), '$.error', ?4) end
+              meta_json = case when ?4 is null then json_remove(coalesce(meta_json, '{}'), '$.connectorResume')
+                else json_set(json_remove(coalesce(meta_json, '{}'), '$.connectorResume'), '$.error', ?4) end
         where user_id = ?1
           and status in ('delivered', 'working')
           and seq = (select run_seq from assistant_threads where user_id = ?1 and run_id = ?2)`,
@@ -657,6 +694,24 @@ export async function setMeta(
   )
     .bind(JSON.stringify(meta), userId, id)
     .run();
+}
+
+/** #6139: atomically updates approval entry metadata and queues a continuation turn. */
+export async function queueApprovalResume(
+  env: Env,
+  userId: string,
+  id: string,
+  meta: EntryMeta,
+) {
+  const res = await env.DB.prepare(
+    `update assistant_thread_messages
+        set meta_json = ?1,
+            status = 'queued'
+      where user_id = ?2 and id = ?3 and author = 'assistant' and status is null`,
+  )
+    .bind(JSON.stringify(meta), userId, id)
+    .run();
+  return res.meta.changes > 0;
 }
 
 export async function settleSend(

@@ -1,0 +1,7 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (library-connector-approvals.6139.test.ts, authz.surface-matrix.test.ts) and dashboard tests (library-connector-approvals.6139.test.tsx) cover interactive owner auth, flag-off 404, Gmail/Drive/Calendar read elicitations and write policies, once/1h/always/deny/expired scopes, CAS replay protection, cross-user isolation, and turn resume in self-hosted and HOSTED=1 modes.",
+  "changes": [
+    "add routes POST /api/v1/assistant/thread/approvals"
+  ]
+}

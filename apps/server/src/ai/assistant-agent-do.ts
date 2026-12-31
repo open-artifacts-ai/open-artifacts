@@ -45,6 +45,8 @@ const METHODS = [
   "manage",
   "invoke",
   "connectorReviews",
+  "libraryApprovalStates",
+  "clearLibraryApprovals",
   "decide",
   "decideOrRefresh",
 ] as const satisfies readonly (keyof RealAssistantAgent & string)[];

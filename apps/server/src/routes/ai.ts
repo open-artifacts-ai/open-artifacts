@@ -5,6 +5,7 @@ import {
   IdSchema,
   LibraryAskInputSchema,
   LibraryCreateInputSchema,
+  LibraryThreadApprovalDecisionSchema,
   LibraryThreadPromoteSchema,
   LibraryThreadReadSchema,
   LibraryThreadSendSchema,
@@ -19,6 +20,7 @@ import {
   runLibraryAsk,
 } from "../ai/library.js";
 import {
+  decideLibraryApproval,
   discardLibraryDraft,
   eraseLibraryThread,
   markLibraryRead,
@@ -160,6 +162,15 @@ function mountLibraryThread(app: AppType): void {
     const who = owner(c);
     const { seq } = await cappedJson(c, LibraryThreadReadSchema, JSON_BODY_MAX);
     return c.json(await markLibraryRead(who, seq));
+  });
+  app.post(R.assistantThreadApprovals, async (c) => {
+    const who = owner(c);
+    const input = await cappedJson(
+      c,
+      LibraryThreadApprovalDecisionSchema,
+      JSON_BODY_MAX,
+    );
+    return c.json(await decideLibraryApproval({ ...who, input }));
   });
   // #6022: private pictures attached to Library @Assistant thread messages.
   const libraryPictureHeaders = {

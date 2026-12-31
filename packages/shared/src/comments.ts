@@ -281,9 +281,12 @@ export const ConnectorWriteApprovalMetaSchema = z.object({
   review: ConnectorReviewSchema.optional(),
   connectorId: z.string().min(1),
   connectorName: z.string().min(1),
+  presetId: z.string().nullable().optional(),
   accountLabel: z.string().nullable().optional(),
   toolName: z.string().min(1),
+  access: z.enum(["read", "write"]).optional(),
   callCount: z.number().int().min(1),
+  expiresAt: z.number().optional(),
   argsSummary: z.record(z.string(), z.unknown()),
   items: z.array(z.string()).optional(),
   /** Unclipped server-supplied confirmation prompt (e.g. Google Workspace MCP elicitation, #6066). */
@@ -297,6 +300,8 @@ export const ConnectorWriteApprovalMetaSchema = z.object({
     .optional(),
   options: z.object({
     approveOnce: z.string().min(1),
+    approve1h: z.string().min(1).optional(),
+    approveAlways: z.string().min(1).optional(),
     approveAndAllow: z.string().min(1).optional(),
     cancel: z.string().min(1),
   }),

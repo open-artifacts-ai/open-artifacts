@@ -72,6 +72,7 @@ import {
   wantsSlice,
 } from "../services/text-window.js";
 import { abortErrorOf, isTurnAbortError } from "./abort.js";
+import type { Approval } from "./assistant-agent.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
@@ -149,6 +150,8 @@ export type HostedAiToolSideEffects = {
   searched?: string[];
   searchQueries?: string[];
   preview?: LibraryDraftBody;
+  /** #6139 Library turns: inline personal connector elicitation / write approval. */
+  connectorApproval?: Approval;
   /** Committed workspace writes that do not publish a page version. */
   workspaceWrites?: number;
 };

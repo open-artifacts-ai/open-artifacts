@@ -784,6 +784,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
   },
+  // #6139: inline personal connector elicitation & write approvals in Library thread.
+  "POST /api/v1/assistant/thread/approvals": {
+    org: "mcp.connect",
+    runtimeFlag: [LIBRARY_THREAD_FLAG, HOSTED_AI_FLAG],
+  },
   // #6022: private pictures attached to Library @Assistant thread messages.
   "POST /api/v1/assistant/thread/pictures": {
     org: "mcp.connect",
@@ -1474,6 +1479,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/assistant/thread/promote",
   "DELETE /api/v1/assistant/thread/draft",
   "POST /api/v1/assistant/thread/read",
+  "POST /api/v1/assistant/thread/approvals",
   "POST /api/v1/assistant/thread/pictures",
   "PUT /api/v1/assistant/thread/pictures/:pictureId",
   "GET /api/v1/assistant/thread/pictures/:pictureId",

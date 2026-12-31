@@ -918,6 +918,8 @@ export const R = {
   assistantThreadPromote: "/api/v1/assistant/thread/promote",
   assistantThreadDraft: "/api/v1/assistant/thread/draft",
   assistantThreadRead: "/api/v1/assistant/thread/read",
+  /** #6139: inline personal connector elicitation & write approvals in Library thread. */
+  assistantThreadApprovals: "/api/v1/assistant/thread/approvals",
   /** #6108: per-member Assistant personalization (404 while `ai.assistant_personalization` or `agents.hosted_ai` is off). */
   assistantIdentity: "/api/v1/assistant/identity",
   assistantIdentityHandle: "/api/v1/assistant/identity/handle",

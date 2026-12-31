@@ -2387,6 +2387,15 @@
       "auth": "artifact",
       "signedIn": true
     },
+    "POST /api/v1/assistant/thread/approvals": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.library_thread"
+      ]
+    },
     "POST /api/v1/assistant/thread/messages": {
       "action": "mcp.connect",
       "auth": "org",

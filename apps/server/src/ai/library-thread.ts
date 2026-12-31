@@ -3,11 +3,17 @@
 // agents' replies into it, and is the only source of the context a mention may
 // use, and then only on a page nobody else can read.
 import {
+  AI_CONNECTORS_FLAG,
+  type ConnectorReview,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   LIBRARY_THREAD_FLAG,
+  type LibraryApprovalScope,
+  type LibraryConnectorApproval,
   type LibraryDraftFormat,
   type LibraryThread,
+  type LibraryThreadApprovalDecision,
+  type LibraryThreadApprovalResult,
   type LibraryThreadEntry,
   type LibraryThreadPromote,
   type LibraryThreadSend,
@@ -49,8 +55,9 @@ import {
   TurnCancelledError,
   TurnTimeoutError,
 } from "./abort.js";
-import type { LibrarySendLedgerRecord } from "./assistant-agent.js";
+import type { Approval, LibrarySendLedgerRecord } from "./assistant-agent.js";
 import { assistant } from "./assistant-stub.js";
+import { refreshBrokerConnectorTokens } from "./connector-broker.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
   answerPage,
@@ -596,25 +603,49 @@ export async function readLibraryThread(
     ),
   ];
   const userEntryIds = rows.filter((r) => r.author === "user").map((r) => r.id);
-  const [rawLedgerRows, missingRows, picturesByMessage] = await Promise.all([
-    env.ASSISTANT_AGENT &&
-    (sent.length > 0 || rows.some((r) => r.status === "sent"))
-      ? Promise.resolve()
-          .then(() =>
-            within(
-              assistant(env, user.id).librarySendLedger(user.id),
-              DO_RPC_TIMEOUT_MS,
-            ),
-          )
-          .catch(() => null)
-      : Promise.resolve(null),
-    missingSeqs.length > 0
-      ? db.entriesBySeqs(env, user.id, missingSeqs)
-      : Promise.resolve([]),
-    userEntryIds.length > 0
-      ? libraryPicturesOf(env, user.id, userEntryIds)
-      : Promise.resolve(new Map()),
-  ]);
+  const pendingApprovalRefs = parsed.flatMap(({ meta }) =>
+    meta.connectorApproval?.state === "pending"
+      ? [
+          {
+            approvalId: meta.connectorApproval.approvalId,
+            connectorId: meta.connectorApproval.connectorId,
+          },
+        ]
+      : [],
+  );
+  const [rawLedgerRows, missingRows, picturesByMessage, liveApprovalStates] =
+    await Promise.all([
+      env.ASSISTANT_AGENT &&
+      (sent.length > 0 || rows.some((r) => r.status === "sent"))
+        ? Promise.resolve()
+            .then(() =>
+              within(
+                assistant(env, user.id).librarySendLedger(user.id),
+                DO_RPC_TIMEOUT_MS,
+              ),
+            )
+            .catch(() => null)
+        : Promise.resolve(null),
+      missingSeqs.length > 0
+        ? db.entriesBySeqs(env, user.id, missingSeqs)
+        : Promise.resolve([]),
+      userEntryIds.length > 0
+        ? libraryPicturesOf(env, user.id, userEntryIds)
+        : Promise.resolve(new Map()),
+      env.ASSISTANT_AGENT && pendingApprovalRefs.length > 0
+        ? Promise.resolve()
+            .then(() =>
+              within(
+                assistant(env, user.id).libraryApprovalStates(
+                  user.id,
+                  pendingApprovalRefs,
+                ),
+                DO_RPC_TIMEOUT_MS,
+              ),
+            )
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
   for (const p of missingRows) {
     bySeq.set(p.seq, p);
   }
@@ -706,7 +737,11 @@ export async function readLibraryThread(
   const latest = latestBefore ?? rows;
   const last = [...latest]
     .reverse()
-    .find((r) => r.author === "user" && r.status);
+    .find(
+      (r) =>
+        r.status &&
+        (r.author === "user" || Boolean(db.metaOf(r).connectorApproval)),
+    );
   const running = row?.run_id
     ? latest.find((r) => r.seq === row.run_seq)
     : undefined;
@@ -803,13 +838,20 @@ export async function readLibraryThread(
           : undefined;
         const pics =
           r.author === "user" ? picturesByMessage.get(r.id) : undefined;
+        const connectorApproval = meta.connectorApproval
+          ? toPublicApproval(
+              meta.connectorApproval,
+              liveApprovalStates?.[meta.connectorApproval.approvalId],
+              now,
+            )
+          : undefined;
         return {
           id: r.id,
           seq: r.seq,
           role: r.author,
           body: r.body,
           createdAt: new Date(r.created_at).toISOString(),
-          ...(r.status ? { status: r.status } : {}),
+          ...(r.author === "user" && r.status ? { status: r.status } : {}),
           ...(meta.error ? { error: meta.error } : {}),
           ...(sources ? { sources } : {}),
           ...(steps ? { steps } : {}),
@@ -839,6 +881,7 @@ export async function readLibraryThread(
               }
             : {}),
           ...(safeSearchTerm ? { searchTerm: safeSearchTerm } : {}),
+          ...(connectorApproval ? { connectorApproval } : {}),
           ...(meta.made
             ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
             : {}),
@@ -1423,6 +1466,10 @@ export async function eraseLibraryThread({ env, user }: Who) {
         assistant(env, user.id).clearLibrarySends(user.id),
         DO_RPC_TIMEOUT_MS,
       ).catch(() => {}),
+      within(
+        assistant(env, user.id).clearLibraryApprovals(user.id),
+        DO_RPC_TIMEOUT_MS,
+      ).catch(() => {}),
     ]);
   }
   const drained = await deleteLibraryThreadPictures(env, user.id);
@@ -1626,12 +1673,20 @@ export async function runLibraryTurn(
       "slides",
     ];
     const format = meta.format as LibraryDraftFormat | undefined;
+    const resume =
+      message.author === "assistant" ? meta.connectorResume : undefined;
     const pictureCount = meta.pictureCount ?? 0;
-    const modelPrompt =
-      message.body.trim() ||
-      (pictureCount === 1
-        ? "The user attached 1 picture with no text. Examine the attached picture, briefly describe what is relevant, and offer how you can help."
-        : "The user attached pictures with no text. Examine the attached pictures, briefly describe what is relevant, and offer how you can help.");
+    const sourceMessageId = resume?.sourceMessageId ?? message.id;
+    const sourcePrompt = resume?.sourcePrompt ?? message.body;
+    const replyTargetSeq =
+      resume && typeof meta.replyTo === "number" ? meta.replyTo : message.seq;
+    const modelPrompt = resume
+      ? resume.sourcePrompt.trim() ||
+        `Continue after approving ${resume.connectorName} (${resume.toolName}).`
+      : message.body.trim() ||
+        (pictureCount === 1
+          ? "The user attached 1 picture with no text. Examine the attached picture, briefly describe what is relevant, and offer how you can help."
+          : "The user attached pictures with no text. Examine the attached pictures, briefly describe what is relevant, and offer how you can help.");
     const [looking, historyLines] = await raceWithSignal(
       Promise.all([
         lookingAt(who, meta.context),
@@ -1639,6 +1694,19 @@ export async function runLibraryTurn(
       ]),
       controller.signal,
     );
+    const resumeContextLines = resume
+      ? [
+          `- The user approved your ${resume.connectorName} (${resume.toolName}) request (${resume.grantedScope}). Use the connector result below to answer their request directly.`,
+          `- Connector result (${resume.connectorName}/${resume.toolName}): ${wrapUntrustedContent("connector_tool_result", resume.output)}`,
+        ]
+      : [];
+    if (resume) {
+      const stepLabel =
+        resume.access === "read"
+          ? `Checked ${resume.connectorName} (${resume.toolName})`
+          : `Completed ${resume.connectorName} (${resume.toolName})`;
+      await db.addStep(env, userId, runId, stepLabel);
+    }
     const turn = await runHostedAiTurn({
       env,
       user,
@@ -1648,7 +1716,8 @@ export async function runLibraryTurn(
       entryPoint: "library",
       previewFormats: formats,
       untrustedContext: true,
-      libraryThread: { messageSeq: message.seq, messageId: message.id },
+      initialAfterRead: resume?.access === "read",
+      libraryThread: { messageSeq: replyTargetSeq, messageId: sourceMessageId },
       signal: controller.signal,
       stepTimeoutMs: timeouts.callTimeoutMs,
       now: timeouts.now,
@@ -1659,7 +1728,7 @@ export async function runLibraryTurn(
       onToolStep: async (name, args) => {
         const safeQuery =
           name === "search_artifacts" && typeof args.q === "string"
-            ? verbatimPromptSlice(args.q, message.body, 60)
+            ? verbatimPromptSlice(args.q, sourcePrompt, 60)
             : null;
         const step =
           name === "search_artifacts" && typeof args.q === "string"
@@ -1689,14 +1758,16 @@ export async function runLibraryTurn(
           : `- Pick the format from the request. Available: ${formats.join(", ")}.`,
         ...looking,
         ...historyLines,
+        ...resumeContextLines,
       ],
     });
     if (controller.signal.aborted) throw abortErrorOf(controller.signal);
     const preview = turn.effects.preview;
-    if (!preview && turn.stoppedReason === "timeout") {
+    const approval = turn.effects.connectorApproval;
+    if (!preview && !approval && turn.stoppedReason === "timeout") {
       throw new TurnTimeoutError();
     }
-    if (!preview && turn.stoppedReason === "unavailable")
+    if (!preview && !approval && turn.stoppedReason === "unavailable")
       throw new ApiError("ai_unavailable", "Assistant couldn’t finish.");
     const currentRow = await raceWithSignal(
       db.threadRow(env, userId),
@@ -1706,12 +1777,13 @@ export async function runLibraryTurn(
     const previous = currentRow?.draft_json;
     const hints =
       !preview &&
+      !approval &&
       !turn.effects.read?.length &&
       turn.effects.searchQueries?.length
         ? await raceWithSignal(
             noMatchHints(
               who,
-              message.body,
+              sourcePrompt,
               turn.effects.searched,
               turn.effects.searchQueries,
             ),
@@ -1732,15 +1804,27 @@ export async function runLibraryTurn(
         id: newId(),
         body: turn.reply,
         meta: {
-          replyTo: message.seq,
+          replyTo: replyTargetSeq,
           model: turn.model,
           ...(preview ? { drafted: true } : {}),
+          ...(approval
+            ? {
+                connectorApproval: toStoredApproval(
+                  approval,
+                  sourceMessageId,
+                  sourcePrompt,
+                ),
+              }
+            : {}),
           ...(turn.effects.read?.length
             ? { sources: turn.effects.read.slice(0, 20) }
             : {}),
           ...(steps ? { steps: JSON.parse(steps) } : {}),
           ...hints,
-          ...(!preview && docs && turn.stoppedReason === "completed"
+          ...(!preview &&
+          !approval &&
+          docs &&
+          turn.stoppedReason === "completed"
             ? { pageId: newId() }
             : {}),
         },
@@ -2061,4 +2145,352 @@ export async function markLibraryRead({ env, user }: Who, seq: number) {
   requireEligible(env, user);
   await db.markRead(env, user.id, seq);
   return { ok: true as const };
+}
+
+function toStoredApproval(
+  approval: Approval,
+  sourceMessageId: string,
+  sourcePrompt: string,
+): db.StoredLibraryConnectorApproval {
+  const access = approval.access ?? "write";
+  const allowScopes: LibraryApprovalScope[] = ["once"];
+  if (approval.options.approve1h) allowScopes.push("1h");
+  if (approval.options.approveAlways) allowScopes.push("always");
+  const expiresAt = new Date(
+    approval.expiresAt ?? Date.now() + 5 * 60_000,
+  ).toISOString();
+  const title =
+    approval.confirmation?.question ??
+    `Allow ${approval.connectorName} to run ${approval.toolName}?`;
+  return {
+    approvalId: approval.approvalId,
+    connectorId: approval.connectorId,
+    connectorName: approval.connectorName,
+    presetId: approval.presetId ?? null,
+    accountLabel: approval.accountLabel ?? null,
+    toolName: approval.toolName,
+    access,
+    title,
+    ...(approval.confirmation?.message
+      ? { scopeText: approval.confirmation.message }
+      : {}),
+    ...(Object.keys(approval.argsSummary).length > 0
+      ? { argsSummary: approval.argsSummary }
+      : {}),
+    expiresAt,
+    state: "pending",
+    allowScopes,
+    ...(approval.confirmation?.allowLabel
+      ? { allowLabel: approval.confirmation.allowLabel }
+      : {}),
+    ...(approval.confirmation?.denyLabel
+      ? { denyLabel: approval.confirmation.denyLabel }
+      : {}),
+    sourceMessageId,
+    sourcePrompt,
+  };
+}
+
+function toPublicApproval(
+  stored: db.StoredLibraryConnectorApproval,
+  liveState?: ConnectorReview["state"],
+  nowMs = Date.now(),
+): LibraryConnectorApproval {
+  let state = stored.state;
+  if (state === "pending") {
+    if (Date.parse(stored.expiresAt) <= nowMs) {
+      state = "expired";
+    } else if (liveState === "expired" || liveState === "changed") {
+      state = "expired";
+    } else if (liveState === "cancelled") {
+      state = "denied";
+    } else if (liveState === "completed") {
+      state = "approved";
+    } else if (liveState === "failed" || liveState === "unknown") {
+      state = "failed";
+    }
+  }
+  return {
+    approvalId: stored.approvalId,
+    connectorId: stored.connectorId,
+    connectorName: stored.connectorName,
+    presetId: stored.presetId ?? null,
+    accountLabel: stored.accountLabel ?? null,
+    toolName: stored.toolName,
+    access: stored.access,
+    title: stored.title,
+    ...(stored.scopeText ? { scopeText: stored.scopeText } : {}),
+    ...(stored.argsSummary ? { argsSummary: stored.argsSummary } : {}),
+    expiresAt: stored.expiresAt,
+    state,
+    allowScopes: stored.allowScopes,
+    ...(stored.grantedScope ? { grantedScope: stored.grantedScope } : {}),
+    ...(stored.grantExpiresAt ? { grantExpiresAt: stored.grantExpiresAt } : {}),
+    ...(stored.decidedAt ? { decidedAt: stored.decidedAt } : {}),
+    ...(stored.allowLabel ? { allowLabel: stored.allowLabel } : {}),
+    ...(stored.denyLabel ? { denyLabel: stored.denyLabel } : {}),
+    ...(stored.error ? { error: stored.error } : {}),
+    ...(stored.sourcePrompt ? { retryPrompt: stored.sourcePrompt } : {}),
+  };
+}
+
+const MAX_RESUME_OUTPUT_CHARS = 16_000;
+
+/** #6139: resolves an inline personal connector approval in the caller's own Library thread. */
+export async function decideLibraryApproval(
+  who: Who & { input: LibraryThreadApprovalDecision },
+): Promise<LibraryThreadApprovalResult> {
+  const { env, user, input, exec } = who;
+  requireEligible(env, user);
+  const flags = await runtimeFlags(env, user, exec, { allowStale: false });
+  if (!flags[AI_CONNECTORS_FLAG]) {
+    throw new ApiError("not_found", "Connectors are disabled.");
+  }
+  if (!env.ASSISTANT_AGENT) {
+    throw new ApiError("ai_unavailable", "The assistant is unavailable.");
+  }
+  const entry = await db.entryById(env, user.id, input.entryId);
+  if (!entry || entry.author !== "assistant") {
+    throw new ApiError("not_found", "Approval not found.");
+  }
+  const meta = db.metaOf(entry);
+  const stored = meta.connectorApproval;
+  if (
+    !stored ||
+    stored.approvalId !== input.approvalId ||
+    stored.connectorId !== input.connectorId
+  ) {
+    throw new ApiError("not_found", "Approval not found.");
+  }
+  if (stored.state !== "pending") {
+    throw new ApiError("conflict", "This request has already been handled.");
+  }
+  if (
+    input.decision !== "deny" &&
+    !stored.allowScopes.includes(input.decision)
+  ) {
+    throw new ApiError(
+      "bad_request",
+      "That approval option isn't available for this request.",
+    );
+  }
+  const nowMs = timeouts.now();
+  const nowIso = new Date(nowMs).toISOString();
+  if (input.decision !== "deny" && Date.parse(stored.expiresAt) <= nowMs) {
+    const expired: db.StoredLibraryConnectorApproval = {
+      ...stored,
+      state: "expired",
+      decidedAt: nowIso,
+      error: "This request expired before you responded.",
+    };
+    await db.setMeta(env, user.id, entry.id, {
+      ...meta,
+      connectorApproval: expired,
+    });
+    return {
+      status: "expired",
+      approval: toPublicApproval(expired, undefined, nowMs),
+      notice: expired.error,
+    };
+  }
+  const optionId =
+    input.decision === "deny"
+      ? "cancel"
+      : input.decision === "1h"
+        ? "approve_1h"
+        : input.decision === "always"
+          ? "approve_always"
+          : "approve_once";
+  const decisionPayload = {
+    libraryThread: {
+      userId: user.id,
+      messageId: stored.sourceMessageId,
+    },
+    connectorId: stored.connectorId,
+    approvalId: stored.approvalId,
+    optionId,
+    yes: true,
+  };
+  const stub = assistant(env, user.id);
+  let outcome = await stub.decideOrRefresh(decisionPayload);
+  if (outcome.brokerRefresh) {
+    const refreshed = await refreshBrokerConnectorTokens(
+      env,
+      user.id,
+      outcome.brokerRefresh.connectorId,
+      outcome.brokerRefresh.presetId,
+    );
+    outcome = await stub.decideOrRefresh({
+      ...decisionPayload,
+      ...(refreshed ? {} : { brokerRefreshFailed: true }),
+    });
+  }
+
+  if (input.decision === "deny") {
+    if (outcome.state !== "cancelled") {
+      if (outcome.state === "expired" || outcome.state === "changed") {
+        const expired: db.StoredLibraryConnectorApproval = {
+          ...stored,
+          state: "expired",
+          decidedAt: nowIso,
+          error: outcome.notice,
+        };
+        await db.setMeta(env, user.id, entry.id, {
+          ...meta,
+          connectorApproval: expired,
+        });
+        return {
+          status: "expired",
+          approval: toPublicApproval(expired, undefined, nowMs),
+          notice: outcome.notice,
+        };
+      }
+      throw new ApiError("conflict", "This request has already been handled.");
+    }
+    const denied: db.StoredLibraryConnectorApproval = {
+      ...stored,
+      state: "denied",
+      decidedAt: nowIso,
+    };
+    await db.setMeta(env, user.id, entry.id, {
+      ...meta,
+      connectorApproval: denied,
+    });
+    await db.appendEntry(env, user.id, {
+      id: newId(),
+      author: "assistant",
+      body: `Got it, I skipped ${stored.connectorName}. Ask anytime if you want to try again.`,
+      meta: {
+        ...(typeof meta.replyTo === "number" ? { replyTo: meta.replyTo } : {}),
+        ...(meta.model ? { model: meta.model } : {}),
+      },
+    });
+    return {
+      status: "denied",
+      approval: toPublicApproval(denied, undefined, nowMs),
+    };
+  }
+
+  if (outcome.approval) {
+    const approvedParent: db.StoredLibraryConnectorApproval = {
+      ...stored,
+      state: "approved",
+      grantedScope: outcome.grantedScope ?? input.decision,
+      decidedAt: nowIso,
+    };
+    await db.setMeta(env, user.id, entry.id, {
+      ...meta,
+      connectorApproval: approvedParent,
+    });
+    const nextEntryId = newId();
+    const childStored = toStoredApproval(
+      outcome.approval,
+      stored.sourceMessageId,
+      stored.sourcePrompt,
+    );
+    await db.appendEntry(env, user.id, {
+      id: nextEntryId,
+      author: "assistant",
+      body: `${childStored.connectorName} asked for confirmation before continuing.`,
+      meta: {
+        ...(typeof meta.replyTo === "number" ? { replyTo: meta.replyTo } : {}),
+        ...(meta.model ? { model: meta.model } : {}),
+        connectorApproval: childStored,
+      },
+    });
+    return {
+      status: "chained",
+      approval: toPublicApproval(approvedParent, undefined, nowMs),
+      nextEntryId,
+      notice: outcome.notice,
+    };
+  }
+
+  if (outcome.state === "expired" || outcome.state === "changed") {
+    const expired: db.StoredLibraryConnectorApproval = {
+      ...stored,
+      state: "expired",
+      decidedAt: nowIso,
+      error: outcome.notice,
+    };
+    await db.setMeta(env, user.id, entry.id, {
+      ...meta,
+      connectorApproval: expired,
+    });
+    return {
+      status: "expired",
+      approval: toPublicApproval(expired, undefined, nowMs),
+      notice: outcome.notice,
+    };
+  }
+
+  if (outcome.state === "completed") {
+    const grantedScope = outcome.grantedScope ?? input.decision;
+    const approved: db.StoredLibraryConnectorApproval = {
+      ...stored,
+      state: "approved",
+      grantedScope,
+      ...(outcome.grantExpiresAt !== undefined
+        ? { grantExpiresAt: new Date(outcome.grantExpiresAt).toISOString() }
+        : {}),
+      decidedAt: nowIso,
+    };
+    const rawOutput =
+      typeof outcome.content === "string" && outcome.content.length > 0
+        ? outcome.content.slice(0, MAX_RESUME_OUTPUT_CHARS)
+        : outcome.notice;
+    const queued = await db.queueApprovalResume(env, user.id, entry.id, {
+      ...meta,
+      connectorApproval: approved,
+      connectorResume: {
+        connectorName: stored.connectorName,
+        presetId: stored.presetId ?? null,
+        toolName: stored.toolName,
+        access: stored.access,
+        grantedScope,
+        output: rawOutput,
+        sourceMessageId: stored.sourceMessageId,
+        sourcePrompt: stored.sourcePrompt,
+      },
+    });
+    if (queued) {
+      await runNext(env, user.id, exec);
+    } else {
+      await db.setMeta(env, user.id, entry.id, {
+        ...meta,
+        connectorApproval: approved,
+      });
+    }
+    return {
+      status: "approved",
+      approval: toPublicApproval(approved, undefined, nowMs),
+      resuming: queued,
+    };
+  }
+
+  if (
+    outcome.notice === "Approval unavailable." &&
+    outcome.state &&
+    outcome.state !== "proposal"
+  ) {
+    throw new ApiError("conflict", "This request has already been handled.");
+  }
+
+  const failed: db.StoredLibraryConnectorApproval = {
+    ...stored,
+    state: "failed",
+    decidedAt: nowIso,
+    error:
+      outcome.notice ||
+      `Couldn't complete the ${stored.connectorName} request.`,
+  };
+  await db.setMeta(env, user.id, entry.id, {
+    ...meta,
+    connectorApproval: failed,
+  });
+  return {
+    status: "failed",
+    approval: toPublicApproval(failed, undefined, nowMs),
+    notice: failed.error,
+  };
 }

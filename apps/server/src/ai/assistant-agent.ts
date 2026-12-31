@@ -146,6 +146,7 @@ type Stored = Remote &
     oauthPendingRedeem?: string;
   };
 type Thread = { artifactId: string; threadId: string };
+export type LibraryApprovalTarget = { userId: string; messageId: string };
 type BusOrigin = Thread & { chainId: string; peer: string; at: number };
 type BusStart = { sender: string; at: number };
 const BUS_ORIGINS = "bus:origins";
@@ -155,6 +156,16 @@ const MAX_LIBRARY_SEND_LEDGER = 200;
 const SELF_NAME_KEY = "assistant:name";
 const LIBRARY_RUN_PREFIX = "library:run:";
 const LIBRARY_WATCHDOG_PREFIX = "library:watchdog:";
+const LIBRARY_APPROVAL_TTL_MS = 5 * 60_000;
+const APPROVAL_1H_TTL_MS = 3_600_000;
+const grantKey = (connectorId: string, access: "read" | "write") =>
+  `grant:${access}:${connectorId}`;
+
+type ConnectorGrant = {
+  scope: "1h" | "always";
+  grantedAt: number;
+  expiresAt: number | null;
+};
 
 export type LibrarySendLedgerRecord = {
   chainId: string;
@@ -180,13 +191,24 @@ type PendingElicitation = Omit<ElicitationChallenge, "options"> & {
   argsHash: string;
 };
 
-type Pending = Thread & {
+type Pending = (
+  | Thread
+  | {
+      artifactId?: undefined;
+      threadId?: undefined;
+      libraryThread: LibraryApprovalTarget;
+    }
+) & {
   call: Invocation;
   revision: string;
   expires: number;
+  /** True when the turn had already read untrusted external data before requesting this write. */
+  afterRead?: boolean;
   // A proposal is spent as soon as it leaves "proposal", even on transport
   // failure. Original arguments and status stay in the personal object.
   once?: { host: string; state: ConnectorReview["state"]; started?: number };
+  /** Atomic CAS state for Library inline approvals (#6139). */
+  libraryState?: { state: ConnectorReview["state"]; started?: number };
   /** Server-driven MCP form elicitation challenge bound to this exact invocation (#6066). */
   elicitation?: PendingElicitation;
 };
@@ -210,13 +232,33 @@ function safePreview(args: Record<string, unknown>) {
   }
 }
 
-export type Decision = Thread & {
+export type Decision = (
+  | Thread
+  | {
+      artifactId?: undefined;
+      threadId?: undefined;
+      libraryThread: LibraryApprovalTarget;
+    }
+) & {
   connectorId: string;
   approvalId: string;
   optionId: string;
   yes: boolean;
   /** True when the Worker already attempted and failed a broker token refresh. */
   brokerRefreshFailed?: boolean;
+};
+export type DecideOutcome = {
+  notice: string;
+  state?: ConnectorReview["state"];
+  content?: string;
+  trace?: ConnectorTrace[number];
+  grantedScope?: "once" | "1h" | "always";
+  grantExpiresAt?: number;
+  approval?: Approval;
+  brokerRefresh?: {
+    connectorId: string;
+    presetId: StaticOAuthConnectorPreset;
+  };
 };
 // RPC requires concrete cloneable types. Preserve every argument as JSON.
 export type Approval = Omit<ConnectorWriteApprovalMeta, "argsSummary"> & {
@@ -1156,6 +1198,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       for (const prefix of [
         "connector:",
         "pending:",
+        "grant:",
         "bus:",
         "pdf:",
         "library:",
@@ -1332,6 +1375,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           c.revision = newId();
           c.status = "needs_reconnect";
           c.statusMessage = "Reconnect this account.";
+          this.#clearConnectorGrants(c.id);
           return { connector: this.#save(c) };
         });
       default:
@@ -1341,6 +1385,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             case "delete": {
               await this.#remote.revokeAndClear(c);
               this.#kv.delete(key(c.id));
+              this.#clearConnectorGrants(c.id);
               for (const [k] of this.#kv.list({
                 prefix: `pending:${c.id}:`,
               }))
@@ -1354,6 +1399,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
               if (a.enabled) keys.add(a.key);
               else keys.delete(a.key);
               c.attachedAssistants = [...keys];
+              if (!attached(c)) this.#clearConnectorGrants(c.id);
               break;
             }
             case "patch": {
@@ -1365,7 +1411,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
                 p.writePolicy !== "read_only"
               )
                 throw invalid();
-              if (p.writePolicy) c.writePolicy = p.writePolicy;
+              if (p.writePolicy) {
+                c.writePolicy = p.writePolicy;
+                if (p.writePolicy === "read_only") {
+                  this.#kv.delete(grantKey(c.id, "write"));
+                }
+              }
               if (p.attachedAssistants)
                 c.attachedAssistants = [...new Set(p.attachedAssistants)];
               if (p.toolOverrides) {
@@ -1535,6 +1586,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (c.lastCheckedAt !== null || c.tools.length > 0) return false;
     await this.#remote.clear(c).catch(() => {});
     this.#kv.delete(key(c.id));
+    this.#clearConnectorGrants(c.id);
     for (const [k] of this.#kv.list({ prefix: `pending:${c.id}:` }))
       this.#kv.delete(k);
     return true;
@@ -1544,6 +1596,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (await this.#dropIfNeverAuthorized(c)) return;
     c.status = "needs_reconnect";
     c.statusMessage = "Reconnect this account.";
+    this.#clearConnectorGrants(c.id);
     this.#save(c);
   }
   async #callback(a: Extract<ConnectorAction, { op: "callback" }>) {
@@ -1664,15 +1717,72 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     });
   }
 
+  #readGrant(
+    connectorId: string,
+    access: "read" | "write",
+  ): ConnectorGrant | null {
+    const k = grantKey(connectorId, access);
+    const grant = this.#kv.get<ConnectorGrant>(k);
+    if (!grant) return null;
+    if (grant.scope === "1h") {
+      if (grant.expiresAt === null || Date.now() >= grant.expiresAt) {
+        this.#kv.delete(k);
+        return null;
+      }
+      return grant;
+    }
+    if (grant.scope === "always") return grant;
+    this.#kv.delete(k);
+    return null;
+  }
+
+  #saveGrant(
+    connectorId: string,
+    access: "read" | "write",
+    scope: "1h" | "always",
+  ): number | undefined {
+    const grantedAt = Date.now();
+    const expiresAt = scope === "1h" ? grantedAt + APPROVAL_1H_TTL_MS : null;
+    this.#kv.put(grantKey(connectorId, access), {
+      scope,
+      grantedAt,
+      expiresAt,
+    } satisfies ConnectorGrant);
+    return expiresAt ?? undefined;
+  }
+
+  #clearConnectorGrants(connectorId: string) {
+    this.#kv.delete(grantKey(connectorId, "read"));
+    this.#kv.delete(grantKey(connectorId, "write"));
+  }
+
+  #matchesDecisionTarget(pending: Pending, d: Decision): boolean {
+    if ("libraryThread" in d && d.libraryThread) {
+      if (!("libraryThread" in pending) || !pending.libraryThread) return false;
+      if (pending.artifactId || pending.threadId) return false;
+      if (!this.#isMember(d.libraryThread.userId)) return false;
+      return (
+        pending.libraryThread.userId === d.libraryThread.userId &&
+        pending.libraryThread.messageId === d.libraryThread.messageId
+      );
+    }
+    if ("libraryThread" in pending && pending.libraryThread) return false;
+    return (
+      pending.artifactId === d.artifactId && pending.threadId === d.threadId
+    );
+  }
+
   async invoke(
     slug: string,
     request?: {
       tool: string;
       args: Record<string, unknown>;
       thread?: Thread;
+      /** #6139: main Library conversation target for inline connector approvals. */
+      libraryThread?: LibraryApprovalTarget;
       afterRead: boolean;
       revision?: string;
-      /** #5425: a Library turn never writes, whatever the connector allows. */
+      /** #5425: stateless Library asks never write, whatever the connector allows. */
       readOnly?: boolean;
       /** #5846: let Worker caller refresh an expired brokered token and retry once. */
       allowBrokerRefresh?: boolean;
@@ -1680,6 +1790,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     /** The turn that can hold a result too large for its prompt (#5664). */
     scratch?: ScratchOwner,
   ): Promise<ToolReply> {
+    if (
+      request?.libraryThread &&
+      !this.#isMember(request.libraryThread.userId)
+    ) {
+      return { error: "Connector unavailable." };
+    }
     const c = this.#all().find((c) => c.slug === slug && attached(c));
     if (c?.status !== "connected") {
       const preset = catalog.find((p) => p.presetId === slug);
@@ -1710,24 +1826,38 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       if (request.readOnly) return { error: "Writes are disabled." };
       if (c.authType === "none" || c.writePolicy === "read_only")
         return { error: "Writes are disabled." };
+      const hasWriteGrant =
+        !request.afterRead &&
+        request.revision === undefined &&
+        this.#readGrant(c.id, "write") !== null;
       if (
-        c.writePolicy === "ask_to_write" ||
+        (c.writePolicy === "ask_to_write" && !hasWriteGrant) ||
         request.afterRead ||
         request.revision !== undefined
       ) {
-        if (!request.thread)
-          return { error: "Request this write in a page thread." };
+        const target = request.libraryThread
+          ? ({ libraryThread: request.libraryThread } as const)
+          : request.thread;
+        if (!target) return { error: "Request this write in a page thread." };
+        const isLibrary = Boolean(request.libraryThread);
         const once = request.revision !== undefined;
         if (once && !safePreview(call.args))
           return {
             error: "Cannot safely show this entire request for review.",
           };
         const approvalId = newId();
+        const expires =
+          Date.now() +
+          (isLibrary ? LIBRARY_APPROVAL_TTL_MS : once ? 15 * 60000 : 86400000);
         const pending: Pending = {
-          ...request.thread,
+          ...target,
           revision: c.revision,
           call,
-          expires: Date.now() + (once ? 15 * 60000 : 86400000),
+          expires,
+          ...(request.afterRead ? { afterRead: true } : {}),
+          ...(isLibrary
+            ? { libraryState: { state: "proposal" as const } }
+            : {}),
           ...(once
             ? {
                 once: {
@@ -1739,7 +1869,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         };
         const prefix = `pending:${c.id}:`;
         for (const [k, v] of this.#kv.list<Pending>({ prefix }))
-          if (v.expires + (v.once ? 86400000 : 0) < Date.now())
+          if (
+            v.expires + (v.once || v.libraryState ? 86400000 : 0) <
+            Date.now()
+          )
             this.#kv.delete(k);
         this.#kv.put(prefix + approvalId, pending);
         return {
@@ -1748,14 +1881,26 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             approvalId,
             connectorId: c.id,
             connectorName: c.name,
+            presetId: c.presetId,
             accountLabel: c.accountLabel,
             toolName: t.name,
+            access: "write",
             callCount: 1,
+            expiresAt: expires,
             ...(once ? { once: true as const } : {}),
             argsSummary: once ? {} : argsSummary(request.args),
             options: {
               approveOnce: "approve_once",
-              ...(once ? {} : { approveAndAllow: "approve_and_allow" }),
+              ...(isLibrary
+                ? !once && !request.afterRead
+                  ? {
+                      approve1h: "approve_1h",
+                      approveAlways: "approve_always",
+                    }
+                  : {}
+                : once
+                  ? {}
+                  : { approveAndAllow: "approve_and_allow" }),
               cancel: "cancel",
             },
           },
@@ -1770,6 +1915,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       request.allowBrokerRefresh === true,
       request.thread,
       request.revision !== undefined,
+      request.libraryThread,
     );
   }
   // One lookup per comments page. Only the user's personal object holds
@@ -1819,65 +1965,157 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     return out;
   }
 
+  /** #6139: read-only live status lookup for pending Library connector approvals. */
+  async libraryApprovalStates(
+    userId: string,
+    refs: { approvalId: string; connectorId: string }[],
+  ): Promise<Record<string, ConnectorReview["state"]>> {
+    if (!this.#isMember(userId)) return {};
+    const out: Record<string, ConnectorReview["state"]> = {};
+    for (const { connectorId, approvalId } of refs) {
+      const row = this.#kv.get<Pending>(`pending:${connectorId}:${approvalId}`);
+      if (
+        !row ||
+        !("libraryThread" in row) ||
+        !row.libraryThread ||
+        row.libraryThread.userId !== userId
+      ) {
+        out[approvalId] = "expired";
+        continue;
+      }
+      const c = this.#kv.get<Stored>(key(connectorId));
+      let state: ConnectorReview["state"] =
+        row.libraryState?.state ?? row.once?.state ?? "proposal";
+      if (state === "proposal") {
+        if (row.expires <= Date.now()) state = "expired";
+        else if (
+          !c ||
+          c.revision !== row.revision ||
+          !attached(c) ||
+          c.status !== "connected"
+        )
+          state = "changed";
+      } else if (
+        state === "applying" &&
+        Date.now() - (row.libraryState?.started ?? row.once?.started ?? 0) >
+          60000
+      ) {
+        state = "unknown";
+      }
+      out[approvalId] = state;
+    }
+    return out;
+  }
+
+  /** #6139: purge any pending Library connector approvals on thread erase. */
+  async clearLibraryApprovals(userId: string): Promise<boolean> {
+    if (!this.#isMember(userId)) return false;
+    for (const [k, v] of this.#kv.list<Pending>({ prefix: "pending:" })) {
+      if ("libraryThread" in v && v.libraryThread?.userId === userId) {
+        this.#kv.delete(k);
+      }
+    }
+    return true;
+  }
+
   async decide(d: Decision): Promise<string> {
     return (await this.#decide(d, false)).notice;
   }
 
-  async decideOrRefresh(d: Decision): Promise<{
-    notice: string;
-    approval?: Approval;
-    brokerRefresh?: {
-      connectorId: string;
-      presetId: StaticOAuthConnectorPreset;
-    };
-  }> {
+  async decideOrRefresh(d: Decision): Promise<DecideOutcome> {
     return this.#decide(d, true);
   }
 
   async #decide(
     d: Decision,
     allowBrokerRefresh: boolean,
-  ): Promise<{
-    notice: string;
-    approval?: Approval;
-    brokerRefresh?: {
-      connectorId: string;
-      presetId: StaticOAuthConnectorPreset;
-    };
-  }> {
+  ): Promise<DecideOutcome> {
     const k = `pending:${d.connectorId}:${d.approvalId}`;
     const pending = this.#kv.get<Pending>(k);
+    const isLibrary = Boolean(
+      pending && "libraryThread" in pending && pending.libraryThread,
+    );
+    const isWriteCall = pending?.call.access === "write";
     if (
       !pending ||
-      (pending.once &&
-        (pending.once.state !== "proposal" ||
-          d.optionId === "approve_and_allow")) ||
-      (pending.elicitation && d.optionId === "approve_and_allow") ||
-      pending.artifactId !== d.artifactId ||
-      pending.threadId !== d.threadId ||
-      !d.yes
+      !this.#matchesDecisionTarget(pending, d) ||
+      !d.yes ||
+      (pending.once && pending.once.state !== "proposal") ||
+      (pending.libraryState && pending.libraryState.state !== "proposal")
+    ) {
+      return {
+        notice: "Approval unavailable.",
+        ...(pending?.libraryState
+          ? { state: pending.libraryState.state }
+          : pending?.once
+            ? { state: pending.once.state }
+            : {}),
+      };
+    }
+    if (
+      ![
+        "approve_once",
+        "approve_1h",
+        "approve_always",
+        "approve_and_allow",
+        "cancel",
+      ].includes(d.optionId)
     )
       return { notice: "Approval unavailable." };
-    if (!["approve_once", "approve_and_allow", "cancel"].includes(d.optionId))
+    const isGrantOption =
+      d.optionId === "approve_1h" ||
+      d.optionId === "approve_always" ||
+      d.optionId === "approve_and_allow";
+    if (
+      isGrantOption &&
+      (pending.once ||
+        (pending.elicitation && (isWriteCall || !isLibrary)) ||
+        (isLibrary && isWriteCall && pending.afterRead) ||
+        (!isLibrary &&
+          (d.optionId === "approve_1h" || d.optionId === "approve_always")))
+    ) {
       return { notice: "Approval unavailable." };
+    }
     // Consume before external I/O. A retry must never repeat an external write,
     // and a cancel/decline is terminal (a later accept can never overwrite it).
     const record = (
       state: ConnectorReview["state"],
       text: string,
-      approval?: Approval,
-    ) => {
+      extra?: Partial<DecideOutcome>,
+    ): DecideOutcome => {
       // Never recreate an erased connector's receipt after remote I/O.
-      if (pending.once && this.#kv.get(k)) {
-        pending.once.state = state;
+      if ((pending.once || pending.libraryState) && this.#kv.get(k)) {
+        if (pending.once) pending.once.state = state;
+        if (pending.libraryState) pending.libraryState.state = state;
         this.#kv.put(k, pending);
       }
-      return { notice: text, ...(approval ? { approval } : {}) };
+      return {
+        notice: text,
+        ...(isLibrary ? { state } : {}),
+        ...extra,
+      };
     };
-    if (!pending.once) this.#kv.delete(k);
-    if (d.optionId === "cancel") return record("cancelled", "Write cancelled.");
+    if (!pending.once && !pending.libraryState) this.#kv.delete(k);
+    if (d.optionId === "cancel") {
+      return record(
+        "cancelled",
+        isWriteCall ? "Write cancelled." : "Action cancelled.",
+      );
+    }
+    // Synchronously claim CAS applying state BEFORE any async work so concurrent
+    // double-clicks or replays can never execute twice.
+    const startedAt = Date.now();
+    if (pending.once) {
+      pending.once.state = "applying";
+      pending.once.started = startedAt;
+    }
+    if (pending.libraryState) {
+      pending.libraryState.state = "applying";
+      pending.libraryState.started = startedAt;
+    }
+    if (pending.once || pending.libraryState) this.#kv.put(k, pending);
+
     const c = this.#kv.get<Stored>(key(d.connectorId));
-    const isWriteCall = pending.call.access === "write";
     if (
       !c ||
       pending.expires <= Date.now() ||
@@ -1895,14 +2133,21 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     )
       return record(
         pending.expires <= Date.now() ? "expired" : "changed",
-        "Approval expired. Request the write again.",
+        isWriteCall
+          ? "Approval expired. Request the write again."
+          : "Approval expired. Request the action again.",
       );
     let elicitationResume: ElicitationResume | undefined;
     let approvedPrompt: ApprovedElicitation | undefined;
     if (pending.elicitation) {
       const currentArgsHash = await sha256Hex(canonicalJson(pending.call.args));
       if (currentArgsHash !== pending.elicitation.argsHash) {
-        return record("changed", "Approval expired. Request the write again.");
+        return record(
+          "changed",
+          isWriteCall
+            ? "Approval expired. Request the write again."
+            : "Approval expired. Request the action again.",
+        );
       }
       if (
         pending.elicitation.kind !== "approval_choice" ||
@@ -1930,15 +2175,25 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         current.revision = newId();
         current.status = "needs_reconnect";
         current.statusMessage = "Reconnect this account.";
+        this.#clearConnectorGrants(current.id);
         this.#save(current);
       });
       return record("failed", "Reconnect this account.");
     }
-    if (pending.once) {
-      pending.once.started = Date.now();
-      record("applying", "");
-    }
+    const grantedScope: "once" | "1h" | "always" =
+      d.optionId === "approve_1h"
+        ? "1h"
+        : d.optionId === "approve_always" || d.optionId === "approve_and_allow"
+          ? "always"
+          : "once";
+    let grantExpiresAt: number | undefined;
     let dispatched = false;
+    const pageThread =
+      !isLibrary && pending.artifactId && pending.threadId
+        ? { artifactId: pending.artifactId, threadId: pending.threadId }
+        : undefined;
+    const libThread =
+      "libraryThread" in pending ? pending.libraryThread : undefined;
     const result = await this.#execute(
       c,
       pending.call,
@@ -1948,16 +2203,27 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         },
         expires: pending.expires,
         allowFuture:
-          d.optionId === "approve_and_allow" &&
+          (d.optionId === "approve_and_allow" ||
+            d.optionId === "approve_always") &&
           isWriteCall &&
           !pending.elicitation,
+        grantScope:
+          d.optionId === "approve_1h"
+            ? "1h"
+            : d.optionId === "approve_always" && !isWriteCall
+              ? "always"
+              : undefined,
+        onGrantSaved: (exp) => {
+          grantExpiresAt = exp;
+        },
         elicitationResume,
         approvedPrompt,
       },
       undefined,
       allowBrokerRefresh,
-      { artifactId: pending.artifactId, threadId: pending.threadId },
+      pageThread,
       Boolean(pending.once),
+      libThread,
     );
     if (!dispatched && result.brokerRefresh) {
       // Restore untouched proposal so the Worker can refresh the broker token
@@ -1965,6 +2231,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       if (pending.once) {
         pending.once.state = "proposal";
         pending.once.started = undefined;
+      }
+      if (pending.libraryState) {
+        pending.libraryState.state = "proposal";
+        pending.libraryState.started = undefined;
       }
       this.#kv.put(k, pending);
       return {
@@ -1978,7 +2248,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       return record(
         "changed",
         "Confirm the connector's approval prompt to continue.",
-        result.approval,
+        {
+          approval: result.approval,
+          ...(isLibrary ? { grantedScope } : {}),
+        },
       );
     }
     // A lost response cannot establish whether a connector completed its write.
@@ -1990,7 +2263,15 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           : pending.expires <= Date.now()
             ? "expired"
             : "failed",
-      result.error ?? "Write completed.",
+      result.error ?? (isWriteCall ? "Write completed." : "Action completed."),
+      isLibrary && !result.error
+        ? {
+            content: result.content,
+            trace: result.trace,
+            grantedScope,
+            ...(grantExpiresAt !== undefined ? { grantExpiresAt } : {}),
+          }
+        : undefined,
     );
   }
   async #execute(
@@ -1999,6 +2280,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     approval?: {
       expires: number;
       allowFuture: boolean;
+      grantScope?: "1h" | "always";
+      onGrantSaved?: (expiresAt?: number) => void;
       beforeCall: () => void;
       elicitationResume?: ElicitationResume;
       approvedPrompt?: ApprovedElicitation;
@@ -2007,6 +2290,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     allowBrokerRefresh = false,
     thread?: Thread,
     once = false,
+    libraryThread?: LibraryApprovalTarget,
   ): Promise<ToolReply> {
     try {
       return await this.#exclusive(c.id, async () => {
@@ -2029,7 +2313,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           return { error: "Connector changed. Search again." };
         let dispatched = false;
         try {
-          const { output, elicitation } = await this.#remote.request(
+          let { output, elicitation } = await this.#remote.request(
             current,
             call,
             {
@@ -2047,10 +2331,46 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
               },
             },
           );
+          // #6139: if this is a READ call with an active per-user+connector read
+          // grant (1h unexpired or always), auto-resume validated ALLOW_ONCE
+          // elicitations once without prompting again. Never auto-approves writes!
+          if (
+            elicitation &&
+            call.access === "read" &&
+            !approval?.elicitationResume &&
+            elicitation.kind === "approval_choice" &&
+            elicitation.decisionFieldKey === "approval_choice" &&
+            elicitation.allowChoice === "ALLOW_ONCE" &&
+            elicitation.allowedChoices.includes("ALLOW_ONCE")
+          ) {
+            const readGrant = this.#readGrant(current.id, "read");
+            if (readGrant) {
+              const resumed = await this.#remote.request(current, call, {
+                tool,
+                approvedPrompt: {
+                  promptHash: elicitation.promptHash,
+                  selectedChoice: "ALLOW_ONCE",
+                },
+                elicitationResume: {
+                  requestState: elicitation.requestState,
+                  inputResponses: buildElicitationInputResponses(
+                    elicitation,
+                    "ALLOW_ONCE",
+                  ),
+                },
+              });
+              output = resumed.output;
+              elicitation = resumed.elicitation;
+            }
+          }
           if (elicitation) {
-            if (!thread) {
+            const target = libraryThread
+              ? ({ libraryThread } as const)
+              : thread;
+            if (!target) {
               return { error: "Request this action in a page thread." };
             }
+            const isLibrary = Boolean(libraryThread);
             if (
               once &&
               !safePreview({
@@ -2065,11 +2385,16 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             }
             const argsHash = await sha256Hex(canonicalJson(call.args));
             const approvalId = newId();
+            const expires =
+              Date.now() + (isLibrary ? LIBRARY_APPROVAL_TTL_MS : 15 * 60_000);
             const pending: Pending = {
-              ...thread,
+              ...target,
               revision: current.revision,
               call,
-              expires: Date.now() + 15 * 60_000,
+              expires,
+              ...(isLibrary
+                ? { libraryState: { state: "proposal" as const } }
+                : {}),
               ...(once
                 ? {
                     once: {
@@ -2096,7 +2421,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             };
             const prefix = `pending:${current.id}:`;
             for (const [pk, pv] of this.#kv.list<Pending>({ prefix }))
-              if (pv.expires + (pv.once ? 86400000 : 0) < Date.now())
+              if (
+                pv.expires + (pv.once || pv.libraryState ? 86400000 : 0) <
+                Date.now()
+              )
                 this.#kv.delete(pk);
             this.#kv.put(prefix + approvalId, pending);
             return {
@@ -2105,9 +2433,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
                 approvalId,
                 connectorId: current.id,
                 connectorName: current.name,
+                presetId: current.presetId,
                 accountLabel: current.accountLabel,
                 toolName: call.tool,
+                access: call.access,
                 callCount: 1,
+                expiresAt: expires,
                 ...(once ? { once: true as const } : {}),
                 argsSummary: once ? {} : argsSummary(call.args),
                 ...(once
@@ -2123,6 +2454,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
                 },
                 options: {
                   approveOnce: "approve_once",
+                  ...(isLibrary && call.access === "read" && !once
+                    ? {
+                        approve1h: "approve_1h",
+                        approveAlways: "approve_always",
+                      }
+                    : {}),
                   cancel: "cancel",
                 },
               },
@@ -2130,6 +2467,14 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           }
           if (output?.isError)
             return { error: "The connector could not complete this action." };
+          if (approval?.grantScope) {
+            const exp = this.#saveGrant(
+              current.id,
+              call.access,
+              approval.grantScope,
+            );
+            approval.onGrantSaved?.(exp);
+          }
           return {
             content: await this.#deliver(
               `${current.slug}/${call.tool}`,
