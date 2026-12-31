@@ -330,7 +330,7 @@ export function InboxTray({
   );
   const openFull = (
     <a
-      className="vbtn oa-tray-full"
+      className="vbtn icon oa-tray-full"
       title="Open full page"
       aria-label="Open full page"
       href={full}
@@ -350,8 +350,7 @@ export function InboxTray({
         void navigate({ href: full });
       }}
     >
-      <Maximize2 size={15} />
-      <span>Open full page</span>
+      <Maximize2 size={14} />
     </a>
   );
   return (

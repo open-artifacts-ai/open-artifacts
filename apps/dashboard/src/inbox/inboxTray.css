@@ -48,9 +48,6 @@
   & [data-topnav-bar2] > .flex-1 {
     gap: 7px;
   }
-  & [data-topnav-bar2] > :last-child {
-    gap: 3px;
-  }
   & [data-topnav-bar2] [data-slot="badge"] {
     padding: 4px;
   }
@@ -92,13 +89,9 @@
     padding: 1px 3px;
   }
   & .vbtn.oa-tray-full {
-    border-color: var(--oa-divider);
-    gap: 6px;
-    margin-left: 4px;
     text-decoration: none;
   }
   @media (max-width: 1180px) {
-    & .oa-tray-full span,
     & .oa-tray-close kbd {
       display: none;
     }
@@ -108,6 +101,9 @@
     }
     & [data-topnav-bar2] > .flex-1 {
       gap: 4px;
+    }
+    & [data-topnav-bar2] > :last-child {
+      gap: 3px;
     }
     & .vbtn:not(.icon, .share-calm) {
       padding-inline: 6px;
