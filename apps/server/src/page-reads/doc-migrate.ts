@@ -34,7 +34,7 @@ import {
   textHead,
   viewerPath,
 } from "@oa/shared";
-import { type Caller, callerOf } from "../auth/authz.js";
+import type { Caller } from "../auth/authz.js";
 import { putIdempotent } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
@@ -98,8 +98,13 @@ export async function isUnifyMarkdownEnabled(
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<{ unify: boolean; imagesOn: boolean }> {
   const flagUser =
-    "kind" in who ? flagUserOf(who) : flagUserOf(callerOf(who as Member));
-  const flags = await runtimeFlags(env, flagUser, ctx, { allowStale: false });
+    "kind" in who
+      ? flagUserOf(who)
+      : { id: who.id, role: who.role, email: who.email };
+  const flags = await runtimeFlags(env, flagUser, ctx, {
+    allowStale: false,
+    only: [DOCS_UNIFY_MARKDOWN_FLAG, DOCS_IMAGES_FLAG, "docs.enabled"],
+  });
   if (!flags[DOCS_UNIFY_MARKDOWN_FLAG]) {
     return { unify: false, imagesOn: flags[DOCS_IMAGES_FLAG] };
   }
@@ -973,7 +978,7 @@ export async function applyPublishRevisionToDoc(
   }
   const room = rooms.get(rooms.idFromName(artifactId));
   const by = contributorFor(user, agent);
-  const flagUser = flagUserOf(callerOf(user));
+  const flagUser = { id: user.id, role: user.role, email: user.email };
 
   let mode: "edits" | "content";
   let edits: ReadonlyArray<{ old: string; new: string }> | undefined;
