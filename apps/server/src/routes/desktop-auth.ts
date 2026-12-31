@@ -2,6 +2,7 @@ import { newMachineLabel, newMachineToken } from "@oa/bus-protocol";
 import {
   AUTH,
   DESKTOP_APP_FLAG,
+  MCP_UNIFIED_MEMORY_FLAG,
   newId,
   newPat,
   ONBOARDING_DESKTOP_FIRST_FLAG,
@@ -1125,9 +1126,16 @@ export function mountDesktopAuth(app: AppType): void {
       }
     }
 
-    // Never upgrade a plain Desktop approval from token request parameters.
-    // An unsuccessful optional grant must not cost the app its sign-in.
+    // #6135: When mcp.unified_memory is ON, Private Memory is unified into /mcp
+    // so Desktop sign-in no longer mints a separate "Open Artifacts Desktop Memory"
+    // OAuth grant. When OFF, preserve the existing Desktop Memory code exchange.
+    const unifiedMemory = (
+      await runtimeFlags(c.env, user, execCtx(c), {
+        only: [MCP_UNIFIED_MEMORY_FLAG],
+      })
+    )[MCP_UNIFIED_MEMORY_FLAG];
     const memory =
+      !unifiedMemory &&
       client === "desktop" &&
       webSessionSetCookie &&
       sessionMeta?.memoryConsentAt &&

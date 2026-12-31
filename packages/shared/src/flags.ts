@@ -249,6 +249,8 @@ export const AI_MEMBER_CREDITS_FLAG = "ai.member_credits" as const;
 export const AI_BYOK_FLAG = "ai.byok" as const;
 /** Runtime flag key for OA Instance Config MCP with default @Assistant access (#5431). */
 export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
+/** Runtime flag key for unified Private Memory on /mcp and single ON/OFF switch per AI app (#6135). */
+export const MCP_UNIFIED_MEMORY_FLAG = "mcp.unified_memory" as const;
 /** Runtime flag key for Library search by meaning, fused with keywords (#5705). */
 export const SEMANTIC_LIBRARY_FLAG = "search.semantic_library" as const;
 /** Runtime flag key for Email-to-Artifact personal capture address (#5725). */
@@ -325,6 +327,7 @@ export const RUNTIME_FLAGS = [
   AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_FRONTIER_MODELS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
+  MCP_UNIFIED_MEMORY_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
   ONBOARDING_WIZARD_V1_FLAG,
@@ -410,6 +413,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_ASSISTANT_PERSONALIZATION_FLAG]: false,
   [AI_FRONTIER_MODELS_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
+  [MCP_UNIFIED_MEMORY_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
   [ONBOARDING_DESKTOP_FIRST_FLAG]: false,
   [ONBOARDING_WIZARD_V1_FLAG]: false,
@@ -483,6 +487,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_ASSISTANT_PERSONALIZATION_FLAG]: z.boolean().default(false),
   [AI_FRONTIER_MODELS_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
+  [MCP_UNIFIED_MEMORY_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
   [ONBOARDING_DESKTOP_FIRST_FLAG]: z.boolean().default(false),
   [ONBOARDING_WIZARD_V1_FLAG]: z.boolean().default(false),
@@ -649,6 +654,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_ASSISTANT_PERSONALIZATION_FLAG]: { tier: "internal" },
   [AI_FRONTIER_MODELS_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
+  [MCP_UNIFIED_MEMORY_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
   [ONBOARDING_DESKTOP_FIRST_FLAG]: { tier: "internal" },
   [ONBOARDING_WIZARD_V1_FLAG]: { tier: "internal" },

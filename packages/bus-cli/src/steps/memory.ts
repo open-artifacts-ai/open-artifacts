@@ -120,17 +120,25 @@ export function memoryCoverage(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") invalid = true;
     }
   }
+  // #6135: Private Memory is unified into /mcp; /memory/mcp remains supported
+  // for existing configs, so either wired endpoint provides Memory coverage.
+  const hasMemory = memory || pages;
   const fixes = [];
   if (!pages) fixes.push(add[h]("open-artifacts", `${origin}/mcp`));
-  if (!memory)
-    fixes.push(add[h]("open-artifacts-memory", `${origin}/memory/mcp`));
   const state = invalid
     ? "unreadable config. "
     : !found
       ? "missing config. "
       : "";
-  const line = `${h}: ${state}/mcp ${pages ? "wired" : "missing"}, /memory/mcp ${memory ? "wired" : "missing"}.`;
-  return { found: found || invalid, pages, memory, line, fixes, invalid };
+  const line = `${h}: ${state}/mcp ${pages ? "wired" : "missing"}, memory ${hasMemory ? "wired" : "missing"}.`;
+  return {
+    found: found || invalid,
+    pages,
+    memory: hasMemory,
+    line,
+    fixes,
+    invalid,
+  };
 }
 
 // No network or credential lookup on the startup path. An enabled local

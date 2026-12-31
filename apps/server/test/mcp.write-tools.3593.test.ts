@@ -24,7 +24,7 @@ describe("write tool classification (#3593)", () => {
 
   it("a split-brain agy copy is let through exactly the read tools, plus shared memory's (#3520)", () => {
     expect([...AGY_READ_TOOLS].sort()).toEqual(
-      [...READ_TOOLS, "load_memory"].sort(),
+      [...new Set([...READ_TOOLS, "load_memory"])].sort(),
     );
   });
 });

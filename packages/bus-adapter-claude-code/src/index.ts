@@ -109,6 +109,7 @@ export {
   memoryCredentialsDir,
   readSafeMemoryCredential,
   refreshMemoryOAuthToken,
+  resolveMemoryClientName,
   storedMemoryCredentialOrigins,
   writeSafeMemoryCredential,
 } from "./memory-auth.ts";

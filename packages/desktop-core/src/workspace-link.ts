@@ -36,12 +36,20 @@ function workspacePath(path: string): boolean {
     case "settings":
     case "agents":
       return true;
+    case "mine":
+    case "shared":
+    case "team":
+      return parts.length === 1;
     case "a":
     case "f":
     case "folders":
       return parts.length >= 2;
     default:
-      return /^@[^@]+$/.test(route) && parts.length >= 2;
+      return (
+        /^(?:@|%40)/i.test(route) &&
+        /^@[^@]+$/.test(decodeURIComponent(route)) &&
+        parts.length >= 2
+      );
   }
 }
 

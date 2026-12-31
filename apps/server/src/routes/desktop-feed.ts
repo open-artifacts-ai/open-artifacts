@@ -1,8 +1,9 @@
-import { DesktopFeedQuerySchema, R } from "@oa/shared";
+import { DesktopFeedQuerySchema, MCP_UNIFIED_MEMORY_FLAG, R } from "@oa/shared";
 import { interactiveSession, requireUser } from "../auth/authz.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { requestCaller } from "../http/middleware.js";
+import { execCtx, requestCaller } from "../http/middleware.js";
 import { desktopConnections, desktopQuery } from "../mcp/desktop-connection.js";
 import { desktopFeedOf } from "../services/desktop-feed.js";
 import { sha256Hex } from "../util/crypto.js";
@@ -16,14 +17,21 @@ export function mountDesktopFeed(app: AppType): void {
     if (c.var.authMethod !== "pat" || c.var.tokenScope !== "full" || !token)
       throw new ApiError("forbidden", "Desktop sign-in required");
     c.header("Cache-Control", "no-store");
-    const connections = await desktopConnections(
-      c.env,
-      token,
-      user.id,
-      new URL(c.req.url).origin,
-      body,
-    );
-    // Only a routing id and the signed-in member, never a credential.
+    const [connections, flags] = await Promise.all([
+      desktopConnections(
+        c.env,
+        token,
+        user.id,
+        new URL(c.req.url).origin,
+        body,
+      ),
+      runtimeFlags(c.env, user, execCtx(c), {
+        only: [MCP_UNIFIED_MEMORY_FLAG],
+      }),
+    ]);
+    // #6135: When mcp.unified_memory is ON, Private Memory is unified into /mcp
+    // so Desktop omits the separate open-artifacts-memory companion payload.
+    if (flags[MCP_UNIFIED_MEMORY_FLAG]) return c.json(connections);
     const memory = { userId: user.id, profile: await sha256Hex(token) };
     return c.json({ ...connections, memory });
   });

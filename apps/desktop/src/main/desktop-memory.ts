@@ -143,6 +143,7 @@ export function createDesktopMemory(
           await authenticateMemoryOAuth({
             home,
             origin,
+            clientName: "Open Artifacts Desktop",
             browserSignal: signal,
             fetch: (input, init) => {
               sameWorkspace(

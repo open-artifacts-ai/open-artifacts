@@ -11,6 +11,7 @@ import { billingCreateEntitlementSql } from "../billing/memory.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { mintHostedAiJobCaller } from "../page-reads/index.js";
+import { isGrantDisabled } from "../services/agent-usage.js";
 import { getUserWithEpoch } from "../services/users.js";
 import {
   DESKTOP_ACTIVE,
@@ -168,12 +169,19 @@ async function verifyLiveOAuthGrantAndToken(
   }
   const expectedRes = mcpResource(env, endpoint);
   const freshEnv = freshOAuthEnv(env);
-  const [grant, accessToken, active] = await Promise.all([
+  const [grant, accessToken, active, disabled] = await Promise.all([
     lookupUserGrant(freshEnv, userId, cred.grantId),
     lookupUserAccessToken(freshEnv, userId, cred.grantId, cred.tokenId),
     cred.desktopTokenId === undefined ||
       desktopGrantActive(env, userId, cred.desktopTokenId),
+    isGrantDisabled(env, cred.grantId, userId),
   ]);
+  if (disabled) {
+    throw new ApiError(
+      "unauthorized",
+      "This app is currently disabled in Settings.",
+    );
+  }
   if (!grant || !active) {
     throw new ApiError(
       "unauthorized",
@@ -265,7 +273,7 @@ function buildCredentialGuardSql(
     // Like a machine token: main /mcp only, never /memory/mcp.
     if (!allowWorkspace) return { sql: "0", params: [] };
     return {
-      sql: `exists (select 1 from gateway_grants gg where gg.grant_id = ? and gg.user_id = ? and gg.revoked_at is null)`,
+      sql: `exists (select 1 from gateway_grants gg where gg.grant_id = ? and gg.user_id = ? and gg.revoked_at is null and gg.disabled_at is null)`,
       params: [cred.grantId, userId],
     };
   }
@@ -294,7 +302,7 @@ function buildCredentialGuardSql(
   const endpoint: McpEndpoint = allowWorkspace ? MCP_PATH : MEMORY_MCP_PATH;
   const grantKey = `grant:${userId}:${cred.grantId}`;
   const tokenKey = `token:${userId}:${cred.grantId}:${cred.tokenId}`;
-  const statusCheck = `exists (select 1 from users ug where ug.id = ? and (ug.status_changed_at is null or ? > ug.status_changed_at))`;
+  const statusCheck = `exists (select 1 from users ug where ug.id = ? and (ug.status_changed_at is null or ? > ug.status_changed_at)) and not exists (select 1 from agent_grants ag where ag.grant_id = ? and ag.user_id = ? and ag.disabled_at is not null)`;
   const hasExp = typeof cred.expiresAt === "number";
   // Compare against live SQLite unixepoch() at statement execution time (never a
   // precomputed JS timestamp) so mid-flight expiry or revocation aborts cleanly.
@@ -310,7 +318,15 @@ function buildCredentialGuardSql(
   if (mode === "d1") {
     return {
       sql: `(${statusCheck}${expCheck} and exists (select 1 from oauth_kv ok where ok.key = ? and (ok.expires_at is null or ok.expires_at > unixepoch()) and (not json_valid(ok.value) or json_extract(ok.value, '$.expiresAt') is null or json_extract(ok.value, '$.expiresAt') > unixepoch())) and exists (select 1 from oauth_kv ot where ot.key = ? and (ot.expires_at is null or ot.expires_at > unixepoch()) and (not json_valid(ot.value) or json_extract(ot.value, '$.expiresAt') is null or json_extract(ot.value, '$.expiresAt') > unixepoch())))`,
-      params: [userId, cred.issuedAt ?? 0, ...expParams, grantKey, tokenKey],
+      params: [
+        userId,
+        cred.issuedAt ?? 0,
+        cred.grantId,
+        userId,
+        ...expParams,
+        grantKey,
+        tokenKey,
+      ],
     };
   }
   // kv / dual: every revokeGrant / token delete writes a tombstone
@@ -320,7 +336,15 @@ function buildCredentialGuardSql(
   // not revoked, not expired) right before the D1 batch commits.
   return {
     sql: `(${statusCheck}${expCheck} and not exists (select 1 from oauth_kv ok where ok.key = ? and ((ok.expires_at is not null and ok.expires_at <= unixepoch()) or (json_valid(ok.value) and json_extract(ok.value, '$.expiresAt') is not null and json_extract(ok.value, '$.expiresAt') <= unixepoch()))) and not exists (select 1 from oauth_kv ot where ot.key = ? and ((ot.expires_at is not null and ot.expires_at <= unixepoch()) or (json_valid(ot.value) and json_extract(ot.value, '$.expiresAt') is not null and json_extract(ot.value, '$.expiresAt') <= unixepoch()))))`,
-    params: [userId, cred.issuedAt ?? 0, ...expParams, grantKey, tokenKey],
+    params: [
+      userId,
+      cred.issuedAt ?? 0,
+      cred.grantId,
+      userId,
+      ...expParams,
+      grantKey,
+      tokenKey,
+    ],
     beforeCommit: () =>
       verifyLiveOAuthGrantAndToken(env, userId, cred, endpoint),
   };
@@ -332,13 +356,15 @@ function buildCredentialGuardSql(
  * - OAuth grant: `users.status_changed_at` has not overtaken `issuedAt`, AND
  *   BOTH the grant row (`grant:<u>:<g>`) AND the individual access-token row
  *   (`token:<u>:<g>:<id>`) are live and unexpired against SQLite `unixepoch()`.
- * - Machine token: always `0` (fail closed; #3847 machine token isolation).
+ * - Machine token: always `0` on `/memory/mcp` (fail closed; #3847 machine token isolation);
+ *   on unified `/mcp` (`allowWorkspace: true`), verifies `bus_machines.revoked_at is null`.
  */
 export function memoryCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
   intent?: MemoryIntent,
+  opts?: MemoryReadCredentialOptions,
 ): MemoryWriteGuard {
   if (cred.kind === "assistant_forget") {
     if (
@@ -390,7 +416,7 @@ export function memoryCredentialGuardSql(
       params: [userId, cred.sessionEpoch, ...plan.params],
     };
   }
-  return buildCredentialGuardSql(env, userId, cred, false);
+  return buildCredentialGuardSql(env, userId, cred, false, opts);
 }
 
 /**
@@ -471,12 +497,15 @@ async function verifyMemoryCredential(
   if (cred.kind === "gateway_grant") {
     const live = await env.DB.prepare(
       `select 1 as ok from gateway_grants
-        where grant_id = ?1 and user_id = ?2 and revoked_at is null`,
+        where grant_id = ?1 and user_id = ?2 and revoked_at is null and disabled_at is null`,
     )
       .bind(cred.grantId, userId)
       .first<{ ok: number }>();
     if (!live) {
-      throw new ApiError("unauthorized", "Your gateway grant was revoked.");
+      throw new ApiError(
+        "unauthorized",
+        "Your gateway grant was revoked or disabled.",
+      );
     }
     return row.user;
   }
@@ -550,6 +579,7 @@ export async function verifyMemoryWriteCredential(
   userId: string,
   cred: MemoryCredential,
   intent?: MemoryIntent,
+  opts?: MemoryReadCredentialOptions,
 ): Promise<Member> {
   if (
     cred.kind === "assistant_stage" ||
@@ -557,7 +587,7 @@ export async function verifyMemoryWriteCredential(
     cred.kind === "assistant_forget"
   ) {
     const live = await mintHostedAiJobCaller(env, userId);
-    const guard = memoryCredentialGuardSql(env, userId, cred, intent);
+    const guard = memoryCredentialGuardSql(env, userId, cred, intent, opts);
     if (
       !live ||
       !canConnect(live.user) ||
@@ -575,7 +605,7 @@ export async function verifyMemoryWriteCredential(
       );
     return live.user;
   }
-  return await verifyMemoryCredential(env, userId, cred, false);
+  return await verifyMemoryCredential(env, userId, cred, false, opts);
 }
 
 /**

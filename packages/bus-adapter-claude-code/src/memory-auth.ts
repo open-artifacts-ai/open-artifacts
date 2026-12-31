@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isMachineToken } from "@oa/bus-ipc";
@@ -772,6 +773,8 @@ function readPrivateTokenFile(
 export type InteractiveMemoryAuthOpts = {
   home: string;
   origin: string;
+  /** Host app or CLI name shown during OAuth consent (never generic "Open Artifacts Memory"). */
+  clientName?: string;
   beforeSave?: (record: MemoryCredentialRecord) => void;
   /** Desktop has no terminal fallback and cancels pending consent on sign-out. */
   browserSignal?: AbortSignal;
@@ -809,6 +812,23 @@ function defaultOpenBrowser(url: string): Promise<boolean> {
   });
 }
 
+export function resolveMemoryClientName(explicit?: string): string {
+  const candidate = (
+    explicit ??
+    process.env.OA_MEMORY_CLIENT_NAME ??
+    ""
+  ).trim();
+  if (candidate) return candidate.slice(0, 64);
+  try {
+    const shortHost = hostname()
+      .split(".")[0]
+      ?.replace(/[^A-Za-z0-9 _.-]/g, "")
+      .trim();
+    if (shortHost) return `Open Artifacts CLI (${shortHost})`.slice(0, 64);
+  } catch {}
+  return "Open Artifacts CLI";
+}
+
 /**
  * Runs the interactive OAuth 2.1 PKCE + dynamic public-client registration flow
  * for `<origin>/memory/mcp` over an ephemeral loopback (`127.0.0.1`) callback
@@ -821,6 +841,7 @@ export async function authenticateMemoryOAuth(
   const fetchFn = opts.fetch ?? fetch;
   const now = opts.now ?? Date.now;
   const canonicalOrigin = memoryMcpUrl(opts.origin).origin;
+  const clientName = resolveMemoryClientName(opts.clientName);
   const metadata = await discoverMemoryOAuth(canonicalOrigin, fetchFn);
   if (!metadata.registrationEndpoint) {
     throw new Error(
@@ -913,7 +934,7 @@ export async function authenticateMemoryOAuth(
         accept: "application/json",
       },
       body: JSON.stringify({
-        client_name: "Open Artifacts Memory",
+        client_name: clientName,
         redirect_uris: [redirectUri],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],

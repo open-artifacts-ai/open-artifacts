@@ -67,10 +67,11 @@ describe.each([
     );
     expect(await run(ctx)).toBe(0);
     const out = ctx.all().join(" ");
-    expect(out).toContain("open-artifacts-memory");
-    expect(out).toContain(`${HUB}/memory/mcp`);
+    expect(out).toContain("open-artifacts");
+    expect(out).toContain(`${HUB}/mcp`);
     expect(out).toContain("load_memory");
     expect(out).toContain("save_memory");
+    expect(out).not.toContain("open-artifacts-memory");
     expect(out).not.toContain("other.invalid");
     expect(request).toHaveBeenCalledTimes(1);
     const [url, init] = request.mock.calls[0] ?? [];
@@ -190,12 +191,10 @@ it("never displays credentials, malformed addresses or non-local HTTP in a Memor
   ])
     expect(memorySetupHint(hub)).toBeUndefined();
   expect(memorySetupHint("http://127.0.0.1:8787")).toContain(
-    "http://127.0.0.1:8787/memory/mcp",
+    "http://127.0.0.1:8787/mcp",
   );
-  expect(memorySetupHint("wss://bus.example.com/")).toContain(
-    `${HUB}/memory/mcp`,
-  );
+  expect(memorySetupHint("wss://bus.example.com/")).toContain(`${HUB}/mcp`);
   expect(
     memorySetupHint("https://a-long-name.open-artifacts.app", 38),
-  ).toContain("/memory/mcp on this instance");
+  ).toContain("/mcp on this instance");
 });

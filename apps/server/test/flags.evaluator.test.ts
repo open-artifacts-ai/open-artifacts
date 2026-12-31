@@ -113,6 +113,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "ai.assistant_personalization": false,
       "ai.frontier_models": false,
       "mcp.instance_config": false,
+      "mcp.unified_memory": false,
       "onboarding.context_bootstrap": false,
       "onboarding.desktop_first": false,
       "onboarding.wizard_v1": false,

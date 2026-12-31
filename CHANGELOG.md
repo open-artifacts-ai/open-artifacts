@@ -5,12 +5,16 @@
 
 ### Features
 
+* **dashboard,desktop:** add Preferences auto-open toggle and post-login Desktop handoff ([#6092](https://github.com/open-artifacts-ai/open-artifacts/issues/6092)) ([#6190](https://github.com/open-artifacts-ai/open-artifacts/issues/6190)) ([b470180](https://github.com/open-artifacts-ai/open-artifacts/commit/b470180c18b78867d5f358718079319e2f6e38b7))
 * **docs:** consolidate Doc image Alt and Caption into a single Caption field ([#6166](https://github.com/open-artifacts-ai/open-artifacts/issues/6166)) ([#6184](https://github.com/open-artifacts-ai/open-artifacts/issues/6184)) ([7783b55](https://github.com/open-artifacts-ai/open-artifacts/commit/7783b55c58e4e0a01c455edd03812b594abfeee7))
 
 
 ### Bug Fixes
 
 * **ai:** distinguish unreadable Docs from edit access refusals ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429), [#6170](https://github.com/open-artifacts-ai/open-artifacts/issues/6170)) ([#6187](https://github.com/open-artifacts-ai/open-artifacts/issues/6187)) ([7e02b40](https://github.com/open-artifacts-ai/open-artifacts/commit/7e02b402bfd64afa01072dca4363dc9648e6b953))
+* **inbox,viewer:** align Inbox tray TopNavV2 icon and version chip ordering ([#6163](https://github.com/open-artifacts-ai/open-artifacts/issues/6163)) ([#6189](https://github.com/open-artifacts-ai/open-artifacts/issues/6189)) ([ef6d6fb](https://github.com/open-artifacts-ai/open-artifacts/commit/ef6d6fb6a3e817aea69e0e7a0a4c10b86bf002fc))
+* **release:** restore version files to v0.705.2 after untagged [#6188](https://github.com/open-artifacts-ai/open-artifacts/issues/6188) ([#6192](https://github.com/open-artifacts-ai/open-artifacts/issues/6192)) ([a75af0e](https://github.com/open-artifacts-ai/open-artifacts/commit/a75af0ea742d9eeaac89117ae6a30894b2bc62d3))
+* **shortcuts:** use Cmd+P only for print on macOS ([#6164](https://github.com/open-artifacts-ai/open-artifacts/issues/6164)) ([#6186](https://github.com/open-artifacts-ai/open-artifacts/issues/6186)) ([6366f9f](https://github.com/open-artifacts-ai/open-artifacts/commit/6366f9f175465b11872acad02a9130cb8d4c65c1))
 
 ## [0.705.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.1...v0.705.2) (2026-12-31)
 

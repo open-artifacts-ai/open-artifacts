@@ -9,6 +9,7 @@ import {
   type Harness,
   harnessSkills,
   MCP_INSTANCE_CONFIG_FLAG,
+  MCP_UNIFIED_MEMORY_FLAG,
   parseFeatures,
   parseHarness,
   REACT_RUNTIME_FLAG,
@@ -127,19 +128,22 @@ export function formatFeaturesOf(
     flags[DOCS_UNIFY_MARKDOWN_FLAG] === true
       ? { unifyMarkdown: true }
       : {}),
+    ...(flags[MCP_UNIFIED_MEMORY_FLAG] === true ? { unifiedMemory: true } : {}),
   };
 }
 
 /** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
 const flagMemoKey = (f: FormatFeatures): string =>
-  `${f.docCreation ? 1 : 0}${f.instanceConfig ? 1 : 0}${f.unifyMarkdown ? "u" : ""}`;
+  `${f.docCreation ? 1 : 0}${f.instanceConfig ? 1 : 0}${f.unifiedMemory ? 1 : 0}${f.contextBootstrap ? 1 : 0}${f.unifyMarkdown ? "u" : ""}`;
 
 const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
   Boolean(
     f.docCreation === false ||
       f.docCreation ||
       f.instanceConfig ||
-      f.unifyMarkdown,
+      f.unifyMarkdown ||
+      f.unifiedMemory ||
+      f.contextBootstrap,
   );
 
 /** Parts whose rendered output and ETag depend on runtime feature flags. */
@@ -166,7 +170,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|reactRuntime|github|bus|instanceConfig|contextBootstrap)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|reactRuntime|github|bus|instanceConfig|contextBootstrap|unifiedMemory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -197,7 +201,8 @@ export const applyFeatureGates = (
           | "github"
           | "bus"
           | "instanceConfig"
-          | "contextBootstrap",
+          | "contextBootstrap"
+          | "unifiedMemory",
         inner: string,
       ) => {
         const on =
@@ -475,9 +480,11 @@ export const skillEtag = (
   const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
   const hash =
-    hasRuntimeFormatFlag(features) || features.contextBootstrap
+    hasRuntimeFormatFlag(features) ||
+    features.contextBootstrap ||
+    features.unifiedMemory
       ? fnv(
-          `${baseHash}\0${coreFormatHabits(features)}${features.contextBootstrap ? "\0context-bootstrap" : ""}`,
+          `${baseHash}\0${coreFormatHabits(features)}${features.contextBootstrap ? "\0context-bootstrap" : ""}${features.unifiedMemory ? "\0unified-memory" : ""}`,
         )
       : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
@@ -513,9 +520,10 @@ export const skillPartEtag = (
       ? features.reactRuntime ||
         features.contextBootstrap ||
         features.unifyMarkdown ||
+        features.unifiedMemory ||
         (features.docs && features.docCreation === false)
         ? fnv(
-            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}${features.unifyMarkdown ? "\0unify-markdown" : ""}`,
+            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}${features.unifiedMemory ? "\0unified-memory" : ""}${features.unifyMarkdown ? "\0unify-markdown" : ""}`,
           )
         : baseHash
       : flagAware && hasRuntimeFormatFlag(features)

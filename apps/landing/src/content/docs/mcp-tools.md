@@ -358,17 +358,16 @@ When a self-hosted instance connects its GitHub App and your agent connection or
 
 ## Shared memory
 
-When [Memory](/docs/memory/) is enabled, connect to `/memory/mcp` to use the same private notes across your AI apps. This connection has five tools. A read-only token omits the two write tools.
+When [Memory](/docs/memory/) is enabled, your main `/mcp` connection includes all private Memory tools (and `/memory/mcp` remains supported for legacy setups). A read-only token omits the write tools.
 
 - `load_memory` returns Global Always-on rules, an index of other Global notes and the selected project's notes in full. Pass `project` or let a verified agent bus session supply its project key.
 - `save_memory` requires `title`, a one-line `summary` and Markdown `body`. To update a note, include both `id` and `expectedVersion`. Optional `sources` record where it came from and `ttl` sets its lifetime in seconds. A new note defaults to the linked project when available. Specify `project` to choose one explicitly.
 - `forget_memory` takes `id`, `expectedVersion` and an optional `reason`. It moves the note to Trash for {LIMIT_SOFT_DELETE}.
-- `memory_search` takes `q` and optional `project`, `scopes` and `limit` (1 to 30). Results include snippets and pointers. On this connection the only scope is `memory`. The `recall` field reports `hybrid` for meaning and keyword search or `keyword` for keywords alone.
-- `memory_read` takes a result's pointer, such as `{ kind: "memory", id }`. Use `fromLine` and `maxLines` to read part of a note.
+- `stage_memory_proposals` stages a single Ask card with proposed Memory updates for owner review when memory consolidation is enabled.
+- `memory_search` takes `q` and optional `project`, `scopes` and `limit` (1 to 30). Results include snippets and pointers. On `/memory/mcp` the only scope is `memory`; on `/mcp` you can also search accessible workspace content in the `decisions`, `threads` and `versions` scopes. The `recall` field reports `hybrid` for meaning and keyword search or `keyword` for keywords alone.
+- `memory_read` takes a result's pointer, such as `{ kind: "memory", id }`. Use `fromLine` and `maxLines` to read part of a note. Reads of a thread or decision require `threadId` and the artifact ID.
 
 To propose a rule with `save_memory`, pass `alwaysOn: true`. This targets Global unless you explicitly pass `project`. The rule only activates after the owner confirms the Ask card. Changing the text of an active rule needs fresh approval.
-
-The workspace connection at `/mcp` also offers `memory_search` and `memory_read`. It can search private notes and accessible workspace content in the `decisions`, `threads` and `versions` scopes. Reads of a thread or decision require `threadId` and the artifact ID. Only `/memory/mcp` offers the load, save and forget tools.
 
 ## Live streams
 

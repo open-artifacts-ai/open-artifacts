@@ -117,6 +117,15 @@ export function oaInventory(options: {
   const tools: CatalogTool[] = [];
   for (const { name } of TOOL_DEFS) {
     if (HOSTED_EXCLUDED_DISK_TOOLS.has(name)) continue;
+    // Private memory write/load tools stay in the "memory" registry below so
+    // hosted Assistant's single-note review credentials keep routing to them.
+    if (
+      name === "load_memory" ||
+      name === "save_memory" ||
+      name === "forget_memory" ||
+      name === "stage_memory_proposals"
+    )
+      continue;
     if (
       (!options.docs && name === "edit_doc") ||
       (!options.spaces && name === "list_spaces")

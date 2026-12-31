@@ -482,7 +482,7 @@ describe("Phase 2 — transparent alias, Doc revisions, read-only backup fallbac
 
     // Exact template hash parity with origin/main when docs.unify_markdown is OFF.
     expect(SKILL_PART_HASHES.files).toBe("cd7f03fe");
-    expect(SKILL_PART_HASHES.import).toBe("e2924fb8");
+    expect(SKILL_PART_HASHES.import).toBe("8c6ef1f4");
 
     const offSkill = await renderSkill(env, undefined, offFlags);
     const onSkill = await renderSkill(env, undefined, onFlags);

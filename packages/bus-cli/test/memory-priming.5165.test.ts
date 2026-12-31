@@ -71,7 +71,7 @@ it("reports live Memory coverage for all five formats without printing config va
   await doctor(ctx);
   const out = ctx.all().join("\n");
   for (const h of memoryHarnesses) {
-    expect(out).toContain(`${h}: /mcp wired, /memory/mcp wired.`);
+    expect(out).toContain(`${h}: /mcp wired, memory wired.`);
     expect(sessionRules(ctx, h, BRIEF_RULES)).toBe(MEMORY_RULES);
   }
   expect(out).not.toContain(secret);
@@ -82,29 +82,43 @@ it("warns for wrong hosts, disabled servers, missing files and malformed configs
   const { ctx, p } = fixture();
   write(p.claude, {
     mcpServers: {
-      pages,
+      pages: { url: `${HUB}.evil/mcp?token=${secret}` },
       memory: { url: `${HUB}.evil/memory/mcp?token=${secret}` },
     },
   });
-  write(p.codex, codex(`url="${url}"\nenabled=false`));
+  write(
+    p.codex,
+    `[mcp_servers.pages]
+url="${pages.url}"
+enabled=false
+[mcp_servers.memory]
+url="${url}"
+enabled=false
+[mcp_servers.memory.http_headers]
+Authorization="Bearer ${secret}"`,
+  );
   write(p.agyMcp, {
-    mcpServers: { pages, memory: { serverUrl: url, disabled: true } },
+    mcpServers: {
+      pages: { serverUrl: pages.url, disabled: true },
+      memory: { serverUrl: url, disabled: true },
+    },
   });
   write(p.opencodeConfigs[0] as string, `{"mcp":{${secret}`);
   await doctor(ctx);
   const out = ctx.all().join("\n");
   for (const h of ["claude", "codex", "antigravity"])
-    expect(out).toContain(`${h}: /mcp wired, /memory/mcp missing.`);
+    expect(out).toContain(`${h}: /mcp missing, memory missing.`);
   expect(out).toContain("pi: missing config.");
   expect(out).toContain("opencode: unreadable config.");
   for (const cmd of [
-    "claude mcp add --transport http -s user open-artifacts-memory",
-    "codex mcp add open-artifacts-memory --url",
-    "agy mcp add --type http open-artifacts-memory",
-    "opencode mcp add --global open-artifacts-memory --url",
-    "pi mcp add open-artifacts-memory --url",
+    "claude mcp add --transport http -s user open-artifacts",
+    "codex mcp add open-artifacts --url",
+    "agy mcp add --type http open-artifacts",
+    "opencode mcp add --global open-artifacts --url",
+    "pi mcp add open-artifacts --url",
   ])
-    expect(out).toContain(`${cmd} ${url}`);
+    expect(out).toContain(`${cmd} ${pages.url}`);
+  expect(out).not.toContain("open-artifacts-memory");
   expect(out).not.toContain(secret);
   expect(out).not.toContain(TOKEN);
 });
@@ -116,9 +130,11 @@ it.each(["enabled", "disabled", "missing", "other host", "opted out"])(
     if (mode !== "missing")
       write(
         p.codex,
-        codex(
-          `url="${mode === "other host" ? "https://elsewhere.test/memory/mcp" : url}"\nenabled=${mode !== "disabled"}`,
-        ),
+        `[mcp_servers.memory]
+url="${mode === "other host" ? "https://elsewhere.test/memory/mcp" : url}"
+enabled=${mode !== "disabled"}
+[mcp_servers.memory.http_headers]
+Authorization="Bearer ${secret}"`,
       );
     await rules({ sub: "codex-hook" }, ctx, {
       stdin: async () => "",
@@ -192,11 +208,11 @@ it("defaults unmapped folders to main, respects --none opt-out, and uses the map
   );
   expect(ctx.raw()).toContain("load_memory");
   await doctor(ctx);
-  expect(ctx.raw()).toContain("claude: /mcp missing, /memory/mcp wired.");
+  expect(ctx.raw()).toContain("claude: /mcp missing, memory wired.");
   expect(ctx.raw()).toContain("open-artifacts https://work.example.com/mcp");
 });
 
-it("warns when only the active Pages proxy is wired", async () => {
+it("treats the active /mcp Pages proxy as full Private Memory coverage without suggesting open-artifacts-memory (#6135)", async () => {
   const { ctx, p } = fixture();
   write(p.opencodeConfigs[0] as string, {
     mcp: {
@@ -207,8 +223,6 @@ it("warns when only the active Pages proxy is wired", async () => {
     },
   });
   await doctor(ctx);
-  expect(ctx.raw()).toContain("opencode: /mcp wired, /memory/mcp missing.");
-  expect(ctx.raw()).toContain(
-    `opencode mcp add --global open-artifacts-memory --url ${url}`,
-  );
+  expect(ctx.raw()).toContain("opencode: /mcp wired, memory wired.");
+  expect(ctx.raw()).not.toContain("open-artifacts-memory");
 });

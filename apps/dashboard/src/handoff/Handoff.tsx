@@ -4,6 +4,7 @@ import { useRouterState } from "@tanstack/react-router";
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -19,24 +20,37 @@ import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { isStandalone } from "../foryou/push";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
-import { AppLink } from "../library/AppLink";
 import { NotFound } from "../pages/NotFound";
 import { ArtifactLoader } from "../viewer/Loaders";
 import {
+  AUTO_FALLBACK_MS,
   AUTO_OPEN,
   appLink,
+  clearPostLoginHandoff,
+  clearWebStay,
   destination,
+  type HandoffDestination,
   handoffPlatform,
+  hasWebBypass,
+  isManualButtonDestination,
   launch,
+  markWebStay,
+  matchesPostLoginHandoff,
   readAutoOpen,
+  readPostLoginHandoff,
+  readWebStay,
+  writeAutoOpen,
 } from "./browser";
 import { HandoffIcon } from "./HandoffIcon";
 import "./handoff.css";
 
 type Platform = ReturnType<typeof handoffPlatform>;
-type Destination = NonNullable<ReturnType<typeof destination>>;
+type Destination = HandoffDestination;
 const PlatformContext = createContext<Platform>(null);
-const DestinationContext = createContext<Destination | null>(null);
+const DestinationContext = createContext<Exclude<
+  Destination,
+  "library"
+> | null>(null);
 export const usePreferencesAvailable = () =>
   useContext(PlatformContext) === "desktop";
 export const useHasHandoff = () => useContext(DestinationContext) !== null;
@@ -60,16 +74,22 @@ export function Handoff({ children }: { children: ReactNode }) {
       ? handoffPlatform(location.hostname, !!me.me.instance.hosted, navigator)
       : null;
   const kind = platform && destination(loc.pathname);
-  const target =
+  const linkTarget =
     kind && appLink(new URL(location.href), import.meta.env.DEV) ? kind : null;
+  const manualTarget = isManualButtonDestination(linkTarget)
+    ? linkTarget
+    : null;
+  const guestBlocked =
+    me.status === "authed" &&
+    me.me.user.role === "guest" &&
+    (linkTarget === "inbox" ||
+      (linkTarget === "library" &&
+        !loc.pathname.toLowerCase().startsWith("/shared")));
   const key =
-    target &&
+    linkTarget &&
     platform === "desktop" &&
-    !(
-      me.status === "authed" &&
-      me.me.user.role === "guest" &&
-      target === "inbox"
-    )
+    !guestBlocked &&
+    !hasWebBypass(loc.searchStr)
       ? (loc.state.__TSR_key ?? loc.href)
       : null;
 
@@ -79,16 +99,57 @@ export function Handoff({ children }: { children: ReactNode }) {
     key: null,
     auto: false,
   });
-  if (visit.key !== key) setVisit({ key, auto: !!key && readAutoOpen() });
+  if (visit.key !== key) {
+    const postLogin =
+      Boolean(key) && matchesPostLoginHandoff(loc.pathname, loc.searchStr);
+    const shouldAuto =
+      Boolean(key) && readAutoOpen() && (postLogin || !readWebStay());
+    setVisit({ key, auto: shouldAuto });
+  }
+
+  useEffect(() => {
+    if (me.status !== "authed") return;
+    const normalizedPath = loc.pathname.toLowerCase();
+    if (normalizedPath === "/sign-in" || normalizedPath.startsWith("/auth/")) {
+      return;
+    }
+    if (key && matchesPostLoginHandoff(loc.pathname, loc.searchStr)) {
+      clearPostLoginHandoff();
+      clearWebStay();
+    } else if (readPostLoginHandoff() !== null) {
+      // Clear any stale marker on settled arrival at an unrelated or non-handoff
+      // route (e.g. /settings) without touching the tab's stay-in-browser choice.
+      clearPostLoginHandoff();
+    }
+  }, [me.status, key, loc.pathname, loc.searchStr]);
+
+  useEffect(() => {
+    const normalizedPath = loc.pathname.toLowerCase();
+    if (normalizedPath === "/sign-in" || normalizedPath.startsWith("/auth/")) {
+      return;
+    }
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && readPostLoginHandoff() !== null) {
+        // Restoring any non-auth route from bfcache (e.g. Back after a cancelled
+        // OAuth click) does not rerun mount effects and is never a fresh login
+        // completion; drop only the stale marker.
+        clearPostLoginHandoff();
+      }
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [loc.pathname]);
+
+  const stay = useCallback(() => {
+    markWebStay();
+    setVisit((prev) => ({ key: prev.key, auto: false }));
+  }, []);
+
   return (
     <PlatformContext.Provider value={platform}>
-      <DestinationContext.Provider value={target}>
-        {key && target && visit.auto && visit.key === key ? (
-          <Automatic
-            key={key}
-            kind={target}
-            stay={() => setVisit({ key, auto: false })}
-          />
+      <DestinationContext.Provider value={manualTarget}>
+        {key && linkTarget && visit.auto && visit.key === key ? (
+          <Automatic key={key} kind={linkTarget} stay={stay} />
         ) : (
           children
         )}
@@ -113,14 +174,84 @@ export function CheckingSession() {
 
 function Automatic({ kind, stay }: { kind: Destination; stay: () => void }) {
   const attempted = useRef(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (attempted.current) return;
     attempted.current = true;
     launch();
   }, []);
+
+  // Only count focused, visible foreground time toward the 4-second fallback.
+  // If Desktop or an OS protocol prompt steals focus (`blur` / `document.hidden`),
+  // pause the timer; if focus/visibility returns to this tab (e.g. prompt canceled
+  // or Desktop did not take over), resume counting and fall back cleanly with the
+  // tab stay marker so reload never loops.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt resets the 4s fallback window when the user retries.
+  useEffect(() => {
+    let remaining = AUTO_FALLBACK_MS;
+    let since: number | undefined;
+    let timer: number | undefined;
+    let blurred = false;
+
+    function pause() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (since !== undefined) {
+        remaining = Math.max(0, remaining - (Date.now() - since));
+        since = undefined;
+      }
+    }
+
+    function schedule() {
+      if (document.hidden || blurred || timer !== undefined) return;
+      if (remaining <= 0) {
+        stay();
+        return;
+      }
+      since = Date.now();
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        since = undefined;
+        remaining = 0;
+        if (!document.hidden && !blurred) stay();
+      }, remaining);
+    }
+
+    function onVisibilityChange() {
+      if (document.hidden) pause();
+      else schedule();
+    }
+
+    function onBlur() {
+      blurred = true;
+      pause();
+    }
+
+    function onFocus() {
+      blurred = false;
+      schedule();
+    }
+
+    schedule();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [stay, attempt]);
+
   return (
     <main id="oa-main" className="oa-handoff launchpad">
-      <Card kind={kind} stay={stay} auto />
+      <Card
+        kind={kind}
+        stay={stay}
+        auto
+        onRetry={() => setAttempt((n) => n + 1)}
+      />
     </main>
   );
 }
@@ -161,6 +292,7 @@ type CardProps = {
   title?: string;
   stay: () => void;
   auto?: boolean;
+  onRetry?: () => void;
 };
 function Manual(props: CardProps) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -188,7 +320,7 @@ function Manual(props: CardProps) {
 function useStillHere(attempt: number) {
   const [expired, setExpired] = useState<number>();
   useEffect(() => {
-    let remaining = 4000;
+    let remaining = AUTO_FALLBACK_MS;
     let since: number | undefined;
     let timer: number | undefined;
     function observe() {
@@ -209,7 +341,7 @@ function useStillHere(attempt: number) {
   return expired === attempt;
 }
 
-function Card({ kind, title, stay, auto = false }: CardProps) {
+function Card({ kind, title, stay, auto = false, onRetry }: CardProps) {
   const prefs = usePreferencesAvailable();
   const [attempt, setAttempt] = useState(0);
   const slow = useStillHere(attempt);
@@ -264,6 +396,7 @@ function Card({ kind, title, stay, auto = false }: CardProps) {
           className="link"
           onClick={() => {
             setAttempt((n) => n + 1);
+            onRetry?.();
             launch();
             current.current?.focus();
           }}
@@ -291,6 +424,7 @@ function Card({ kind, title, stay, auto = false }: CardProps) {
 // acknowledge unread activity behind the automatic launch screen.
 function TargetTitle({ kind }: { kind: Destination }) {
   const parts = location.pathname.split("/");
+  if (kind === "library") return <b>Library</b>;
   if (kind === "inbox") return <b>Inbox</b>;
   if (kind === "folder") return <FolderTitle id={parts[2]} />;
   if (kind === "slug")
@@ -320,20 +454,39 @@ function SlugTitle({ handle, slug }: { handle: string; slug: string }) {
 
 function usePreference() {
   const available = usePreferencesAvailable();
-  const [enabled, setEnabled] = useState(() => available && readAutoOpen());
+  const [enabled, setEnabled] = useState(() => readAutoOpen());
   const [failed, setFailed] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!available) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === AUTO_OPEN) {
+        setEnabled(readAutoOpen());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [available]);
+
   function save(next: boolean) {
-    try {
-      localStorage.setItem(AUTO_OPEN, String(next));
-      setEnabled(next);
-      setFailed(false);
+    const previous = enabled;
+    setEnabled(next);
+    setFailed(false);
+    if (writeAutoOpen(next)) {
+      setSavedNotice(
+        next
+          ? "Auto-open enabled for this browser."
+          : "Auto-open turned off for this browser.",
+      );
       return true;
-    } catch {
-      setFailed(true);
-      return false;
     }
+    setEnabled(previous);
+    setSavedNotice(null);
+    setFailed(true);
+    return false;
   }
-  return { enabled, save, failed };
+  return { enabled, save, failed, savedNotice };
 }
 
 function Preference({
@@ -354,7 +507,7 @@ function Preference({
           Always open Open Artifacts links in the Desktop app
           <small>Only in this browser for {location.host}.</small>
         </span>
-        <i className="switch" />
+        <i className="switch" aria-hidden="true" />
       </button>
       {failed && (
         <div className="error" role="alert">
@@ -368,25 +521,90 @@ function Preference({
   );
 }
 
+/**
+ * Settings -> Preferences (Design of Record RJyAniBj5HwMUCpE v4, #6092).
+ */
 export function Preferences() {
   const available = usePreferencesAvailable();
+  const me = useMe();
   const pref = usePreference();
   useDocumentTitle(available ? "Preferences" : null);
   if (!available) return <NotFound />;
+  const hosted = me.status === "authed" && Boolean(me.me.instance.hosted);
   return (
-    <article className="oa-handoff setting">
-      <h2>Preferences</h2>
-      <p className="note">Choose how Open Artifacts works in this browser.</p>
-      <h3>Opening links</h3>
-      <Preference {...pref} />
-      <p className="note">
-        Applies to artifacts, Inbox, folders and profile links. You can still
-        continue in the browser each time.
-      </p>
+    <article className="oa-handoff setting" data-preferences-page="">
       <div>
-        <AppLink className="link" href="/inbox">
-          Preview next link <HandoffIcon name="launch" size={13} />
-        </AppLink>
+        <h2>Preferences</h2>
+        <p className="pref-note">
+          Choose how Open Artifacts links behave in this browser.
+        </p>
+      </div>
+
+      <h3>Opening links</h3>
+
+      <button
+        type="button"
+        className="pref-card"
+        role="switch"
+        aria-checked={pref.enabled}
+        onClick={() => pref.save(!pref.enabled)}
+      >
+        <span>
+          <strong>Always open links in Desktop app</strong>
+          <small>
+            Only in this browser for {location.host}. Stored locally so other
+            browsers and devices stay independent.
+          </small>
+        </span>
+        <i className="switch" aria-hidden="true" />
+      </button>
+
+      {pref.savedNotice && (
+        <div className="pref-saved" role="status" aria-live="polite">
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3.5 8.5l3 3 6-7" />
+          </svg>
+          <span>{pref.savedNotice}</span>
+        </div>
+      )}
+
+      {pref.failed && (
+        <div className="error" role="alert">
+          <HandoffIcon name="ic-info" />
+          <span>
+            Couldn’t save this preference. Check browser storage and try again.
+          </span>
+        </div>
+      )}
+
+      <div className="pref-detail-box">
+        <div className="pref-detail-head">
+          <span className="pref-detail-title">Matched link types</span>
+          <span className="selfhost-chip">
+            {hosted ? "Hosted workspace" : "Self-hosted custom origin"}
+          </span>
+        </div>
+        <div>
+          Artifacts (<code>/a/:id</code> and <code>/@handle/:slug</code>),
+          folders (<code>/f/:id</code>), threads, and Inbox links. You can
+          always choose Stay in browser if Desktop is unavailable.
+        </div>
+        {!hosted && (
+          <div className="pref-selfhost-note">
+            Custom self-hosted origin verified before handoff:{" "}
+            <code>{location.origin}</code>.
+          </div>
+        )}
       </div>
     </article>
   );

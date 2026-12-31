@@ -166,6 +166,7 @@ export async function attachAlwaysOnConfirmCard(args: {
   sources?: readonly MemorySource[];
   credential?: MemoryCredential;
   writeGuard?: MemoryWriteGuard;
+  allowWorkspace?: boolean;
 }): Promise<MemoryAlwaysOnProposalRef> {
   const {
     env,
@@ -180,13 +181,20 @@ export async function attachAlwaysOnConfirmCard(args: {
     sources,
     credential,
     writeGuard,
+    allowWorkspace,
   } = args;
   // #3895: re-verify credential liveness right before posting the Ask card to the DO.
   if (credential) {
-    await verifyMemoryWriteCredential(env, user.id, credential, {
-      operation: "save_memory",
-      target: version === 1 ? null : artifactId,
-    });
+    await verifyMemoryWriteCredential(
+      env,
+      user.id,
+      credential,
+      {
+        operation: "save_memory",
+        target: version === 1 ? null : artifactId,
+      },
+      allowWorkspace ? { allowWorkspace: true } : undefined,
+    );
   }
   const authCaller = args.caller ?? callerOf(user);
   const { artifact } = await authorize(

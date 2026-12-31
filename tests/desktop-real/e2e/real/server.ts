@@ -40,6 +40,9 @@ const FLAGS = [
   "desktop.app=true",
   "app.command_palette=true",
   "desktop.local_sync=true",
+  // #6135: desktop-real exercises the default flag-off Desktop Memory one-click
+  // flow; unified /mcp memory is tested under mcp.unified_memory=true.
+  "mcp.unified_memory=false",
 ];
 
 /** The child env: never the dashboard's mock build. */
