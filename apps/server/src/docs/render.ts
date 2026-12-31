@@ -8,6 +8,7 @@ import {
   formatSmartChipDate,
   isAllowedAlertType,
   isAllowedArtifactId,
+  isAllowedExternalImageUrl,
   isAllowedFootnoteLabel,
   isAllowedHref,
   isAllowedIsoDate,
@@ -125,11 +126,23 @@ function renderSmartChip(n: DocJSON): string {
 const IMAGE_ID_RE = /^[\w-]{1,64}$/;
 const IMAGE_WIDTHS = new Set(["fit", "wide", "full"]);
 
-// #4400: an image is a figure whose src is the doc's own private image route.
+// #4400 / #6161: an image is a figure whose src is either this doc's own
+// private image route (when imageId is set — always wins over attrs.src) or a
+// strictly validated external https:// URL (with referrerpolicy="no-referrer").
 function renderDocImage(n: DocJSON, artifactId: string | null): string {
   const a = n.attrs ?? {};
   const imageId = typeof a.imageId === "string" ? a.imageId : "";
-  if (!artifactId || !IMAGE_ID_RE.test(imageId)) return "";
+  let src: string | null = null;
+  let isExternal = false;
+  if (imageId) {
+    if (!artifactId || !IMAGE_ID_RE.test(imageId)) return "";
+    src = `/api/v1/artifacts/${encodeURIComponent(artifactId)}/doc/images/${imageId}`;
+  } else if (isAllowedExternalImageUrl(a.src)) {
+    src = a.src;
+    isExternal = true;
+  } else {
+    return "";
+  }
   const customPx = parseDocImageWidthPx(a.width);
   const widthAttr =
     customPx !== null
@@ -137,7 +150,6 @@ function renderDocImage(n: DocJSON, artifactId: string | null): string {
       : ` data-width="${IMAGE_WIDTHS.has(String(a.width)) ? String(a.width) : "fit"}"`;
   const alt = typeof a.alt === "string" ? a.alt : "";
   const caption = typeof a.caption === "string" ? a.caption : "";
-  const src = `/api/v1/artifacts/${encodeURIComponent(artifactId)}/doc/images/${imageId}`;
   // A pending suggestion shows as one (#4400 S3): an inserted or deleted
   // figure is marked, a caption change shows the old caption struck and the
   // proposed one added.
@@ -156,7 +168,8 @@ function renderDocImage(n: DocJSON, artifactId: string | null): string {
     sug === "insert" || sug === "delete"
       ? ` class="oa-sug-fig oa-sug-fig-${sug}" data-suggestion="${sug}"`
       : "";
-  return `<figure${mark}${widthAttr}><img src="${esc(src)}" alt="${esc(alt)}">${figcaption}</figure>`;
+  const refAttr = isExternal ? ' referrerpolicy="no-referrer"' : "";
+  return `<figure${mark}${widthAttr}><img src="${esc(src)}" alt="${esc(alt)}"${refAttr}>${figcaption}</figure>`;
 }
 
 function renderTableCell(tag: "th" | "td", n: DocJSON): string {

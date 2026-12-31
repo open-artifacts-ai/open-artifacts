@@ -228,7 +228,7 @@ export function applyOpsToDoc(
       const ctx: OpContext = {
         tr,
         md: (src) => {
-          const parsed = markdownToDoc(src);
+          const parsed = markdownToDoc(src, { frontmatter: false });
           checkLinks(parsed.doc);
           for (const c of parsed.changes) changes.push({ ...c, opIndex: i });
           return parsed.doc;

@@ -1,16 +1,31 @@
+export {
+  type ExtractedFrontmatter,
+  extractFrontmatter,
+  type FrontmatterMeta,
+  isAllowedFrontmatter,
+  MAX_FRONTMATTER_CHARS,
+  parseFrontmatterMeta,
+} from "./frontmatter.ts";
 export { type DocJSON, docFromJSON } from "./json.ts";
 export {
   docToMarkdown,
   type ImportChange,
   type ImportChangeKind,
   type MarkdownImport,
+  type MarkdownToDocOptions,
   markdownToDoc,
 } from "./markdown.ts";
+export {
+  extractMarkdownImageSources,
+  RASTER_DATA_IMAGE_URL_RE,
+  rewriteMarkdownImageSources,
+} from "./markdown-images.ts";
 export { resolvePosition } from "./positions.ts";
 export {
   ALERT_TYPES,
   type AlertType,
   cleanChipMentionName,
+  cleanDocImageText,
   DOC_IMAGE_NODE,
   DOC_IMAGE_WIDTH_PRESETS,
   type DocImageWidth,
@@ -29,7 +44,9 @@ export {
   isAllowedChipMeta,
   isAllowedChipToken,
   isAllowedCreatedAt,
+  isAllowedDocImageSrc,
   isAllowedDocImageWidth,
+  isAllowedExternalImageUrl,
   isAllowedFootnoteLabel,
   isAllowedHref,
   isAllowedIsoDate,
@@ -67,7 +84,11 @@ export {
 } from "./suggestions.ts";
 export {
   DOC_FRAGMENT,
+  DOC_FRONTMATTER_KEY,
+  DOC_META_MAP,
   docFragment,
   docToYXmlFragment,
+  readDocFrontmatter,
+  syncDocFrontmatter,
   yXmlFragmentToDoc,
 } from "./yjs.ts";

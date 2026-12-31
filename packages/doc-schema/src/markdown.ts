@@ -10,12 +10,20 @@ import {
   type MarkdownSerializerState,
 } from "prosemirror-markdown";
 import type { Node as PMNode } from "prosemirror-model";
+import {
+  extractFrontmatter,
+  type FrontmatterMeta,
+  isAllowedFrontmatter,
+  parseFrontmatterMeta,
+} from "./frontmatter.ts";
 import { type DocJSON, toDocNode } from "./json.ts";
 import {
   cleanChipMentionName,
+  cleanDocImageText,
   docSchema,
   isAllowedAlertType,
   isAllowedArtifactId,
+  isAllowedExternalImageUrl,
   isAllowedFootnoteLabel,
   isAllowedHref,
   isAllowedIsoDate,
@@ -49,6 +57,18 @@ export interface MarkdownImport {
   doc: PMNode;
   json: DocJSON;
   changes: ImportChange[];
+  /** Leading YAML frontmatter block (`--- ... ---` or `--- ... ...`), if present (#6161). */
+  frontmatter: string | null;
+  /** Title/description extracted from leading YAML frontmatter, if present (#6161). */
+  frontmatterMeta: FrontmatterMeta;
+}
+
+export interface MarkdownToDocOptions {
+  /**
+   * Whether to strip and preserve leading YAML frontmatter (default `true`).
+   * Pass `false` for inline/snippet operations such as `edit_doc`.
+   */
+  frontmatter?: boolean;
 }
 
 const FOOTNOTE_DEF_ANY = /^\[\^[^\]\s]+\]:/;
@@ -232,8 +252,8 @@ function plainParagraphs(text: string, level: number, map: Token["map"]) {
   return out;
 }
 
-function lineOf(token: Token): number | null {
-  return token.map ? token.map[0] + 1 : null;
+function lineOf(token: Token, lineOffset = 0): number | null {
+  return token.map ? token.map[0] + 1 + lineOffset : null;
 }
 
 function parseCellAlign(token: Token): TableAlign | null {
@@ -248,6 +268,7 @@ interface InlineRewriteOpts {
   inHeading: boolean;
   inTableCell: boolean;
   definedFootnotes: ReadonlySet<string>;
+  lineOffset: number;
 }
 
 function rewriteInline(
@@ -257,7 +278,7 @@ function rewriteInline(
 ): void {
   const children = inline.children;
   if (!children) return;
-  const line = lineOf(inline);
+  const line = lineOf(inline, opts.lineOffset);
   let dropClose = false;
   // A hard break at the very end of a block means nothing: drop it.
   while (children.at(-1)?.type === "hardbreak") children.pop();
@@ -333,32 +354,165 @@ function matchingClose(tokens: Token[], open: number): number {
 const DOC_IMAGE_SCHEME = "oa-doc-image://";
 const DOC_IMAGE_SRC_RE = /^oa-doc-image:\/\/([\w-]{1,64})$/;
 
-/**
- * A top-level paragraph that is exactly `![alt](oa-doc-image://<id>)`, then
- * optionally a line break and `*caption*` (#4400 Slice 2), as docImage attrs.
- */
-function docImageAttrs(inline: Token): Record<string, unknown> | null {
-  const kids = inline.children ?? [];
-  const img = kids[0];
-  if (img?.type !== "image") return null;
-  const m = DOC_IMAGE_SRC_RE.exec(img.attrGet("src") ?? "");
-  if (!m) return null;
-  const alt = (img.children ?? []).map((c) => c.content).join("") || null;
-  let caption: string | null = null;
-  if (kids.length > 1) {
-    if (
-      kids[1]?.type !== "softbreak" ||
-      kids[2]?.type !== "em_open" ||
-      kids[kids.length - 1]?.type !== "em_close" ||
-      kids.length < 5
-    )
-      return null;
-    const inner = kids.slice(3, -1);
-    if (inner.some((c) => c.type !== "text" && c.type !== "code_inline"))
-      return null;
-    caption = inner.map((c) => c.content).join("") || null;
+function imageTokenAttrs(
+  img: Token,
+  caption: string | null,
+): Record<string, unknown> | null {
+  if (img.type !== "image") return null;
+  const rawSrc = img.attrGet("src") ?? "";
+  const alt = cleanDocImageText(
+    (img.children ?? []).map((c) => c.content).join(""),
+  );
+  const titleCaption = cleanDocImageText(img.attrGet("title"));
+  const finalCaption = caption ?? titleCaption;
+  const internal = DOC_IMAGE_SRC_RE.exec(rawSrc);
+  if (internal) {
+    return {
+      imageId: internal[1],
+      src: null,
+      alt,
+      caption: finalCaption,
+    };
   }
-  return { imageId: m[1], alt, caption };
+  if (isAllowedExternalImageUrl(rawSrc)) {
+    return {
+      imageId: null,
+      src: rawSrc,
+      alt,
+      caption: finalCaption,
+    };
+  }
+  return null;
+}
+
+/**
+ * Extract caption text from a line of inline tokens that is exactly `*caption*`
+ * (plain text and inline code only, matching `#4400` Slice 2).
+ */
+function parseCaptionLine(lineTokens: Token[]): string | null | undefined {
+  if (
+    lineTokens.length < 3 ||
+    lineTokens[0]?.type !== "em_open" ||
+    lineTokens[lineTokens.length - 1]?.type !== "em_close"
+  ) {
+    return undefined;
+  }
+  const inner = lineTokens.slice(1, -1);
+  if (inner.some((c) => c.type !== "text" && c.type !== "code_inline")) {
+    return undefined;
+  }
+  return cleanDocImageText(inner.map((c) => c.content).join(""));
+}
+
+/**
+ * Split a paragraph's inline tokens into blocks whenever one or more standalone
+ * lines contain a valid `docImage` (`oa-doc-image://<id>` or safe external
+ * `https://` URL), optionally followed by a `*caption*` line (#4400, #6161).
+ * Returns `null` when no line produces a `docImage` node.
+ */
+function splitParagraphDocImages(
+  openTok: Token,
+  inlineTok: Token,
+  closeTok: Token,
+  changes: ImportChange[],
+  definedFootnotes: ReadonlySet<string>,
+  lineOffset: number,
+): Token[] | null {
+  const kids = inlineTok.children ?? [];
+  if (!kids.some((k) => k.type === "image")) return null;
+
+  // Split inline children into visual lines on softbreak/hardbreak.
+  const lines: { tokens: Token[]; breakAfter: Token | null }[] = [];
+  let cur: Token[] = [];
+  for (const child of kids) {
+    if (child.type === "softbreak" || child.type === "hardbreak") {
+      lines.push({ tokens: cur, breakAfter: child });
+      cur = [];
+    } else {
+      cur.push(child);
+    }
+  }
+  lines.push({ tokens: cur, breakAfter: null });
+
+  const out: Token[] = [];
+  let hasImageNode = false;
+  let pendingTextTokens: Token[] = [];
+
+  const flushParagraph = () => {
+    // Drop trailing line break before a split-out image block.
+    while (
+      pendingTextTokens.length > 0 &&
+      (pendingTextTokens[pendingTextTokens.length - 1]?.type === "softbreak" ||
+        pendingTextTokens[pendingTextTokens.length - 1]?.type === "hardbreak")
+    ) {
+      pendingTextTokens.pop();
+    }
+    if (pendingTextTokens.length === 0) return;
+    const pOpen = new TokenCtor("paragraph_open", "p", 1);
+    pOpen.level = openTok.level;
+    pOpen.block = true;
+    pOpen.map = openTok.map;
+    const pInline = new TokenCtor("inline", "", 0);
+    pInline.level = inlineTok.level;
+    pInline.block = true;
+    pInline.map = inlineTok.map;
+    pInline.content = pendingTextTokens.map((t) => t.content).join("");
+    pInline.children = pendingTextTokens;
+    rewriteInline(pInline, changes, {
+      inHeading: false,
+      inTableCell: false,
+      definedFootnotes,
+      lineOffset,
+    });
+    const pClose = new TokenCtor("paragraph_close", "p", -1);
+    pClose.level = closeTok.level;
+    pClose.block = true;
+    out.push(pOpen, pInline, pClose);
+    pendingTextTokens = [];
+  };
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    if (!line) continue;
+    const nonEmpty = line.tokens.filter(
+      (t) => !(t.type === "text" && t.content.trim() === ""),
+    );
+    if (nonEmpty.length === 1 && nonEmpty[0]?.type === "image") {
+      let caption: string | null = null;
+      let consumedNext = false;
+      const nextLine = lines[idx + 1];
+      if (
+        nextLine &&
+        line.breakAfter?.type === "softbreak" &&
+        nextLine.tokens.length >= 3
+      ) {
+        const parsedCaption = parseCaptionLine(nextLine.tokens);
+        if (parsedCaption !== undefined) {
+          caption = parsedCaption;
+          consumedNext = true;
+        }
+      }
+      const attrs = imageTokenAttrs(nonEmpty[0], caption);
+      if (attrs) {
+        hasImageNode = true;
+        flushParagraph();
+        const node = new TokenCtor("doc_image", "", 0);
+        node.block = true;
+        node.level = openTok.level;
+        node.map = openTok.map;
+        node.meta = attrs;
+        out.push(node);
+        if (consumedNext) idx++;
+        continue;
+      }
+    }
+    pendingTextTokens.push(...line.tokens);
+    if (line.breakAfter) pendingTextTokens.push(line.breakAfter);
+  }
+
+  if (!hasImageNode) return null;
+  flushParagraph();
+  return out;
 }
 
 /**
@@ -422,6 +576,7 @@ function rewriteTable(
   closeIdx: number,
   changes: ImportChange[],
   definedFootnotes: ReadonlySet<string>,
+  lineOffset: number,
   headerless = false,
 ): Token[] {
   const out: Token[] = [tokens[openIdx]];
@@ -453,6 +608,7 @@ function rewriteTable(
           inHeading: false,
           inTableCell: true,
           definedFootnotes,
+          lineOffset,
         });
         const pOpen = new TokenCtor("paragraph_open", "p", 1);
         pOpen.level = tok.level + 1;
@@ -486,25 +642,56 @@ function rewriteBlocks(
   changes: ImportChange[],
   definedFootnotes: ReadonlySet<string>,
   inFootnote: boolean,
+  lineOffset: number,
 ): Token[] {
   const out: Token[] = [];
+  // Track enclosing container blocks so docImage is promoted only where the
+  // schema permits a block image (doc root, blockquote, or non-first child of a
+  // list item, since listItem/taskItem content is "paragraph block*").
+  const containerStack: { kind: string; childCount: number }[] = [];
+  const bumpChild = () => {
+    const top = containerStack[containerStack.length - 1];
+    if (top) top.childCount++;
+  };
+  const canPlaceDocImage = (): boolean => {
+    if (inFootnote) return false;
+    const top = containerStack[containerStack.length - 1];
+    if (!top) return true; // doc root
+    if (top.kind === "blockquote") return true;
+    if (top.kind === "list_item") return top.childCount > 0;
+    return false;
+  };
+
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    const attrs =
-      !inFootnote &&
+    if (t.type === "blockquote_close" || t.type === "list_item_close") {
+      containerStack.pop();
+      out.push(t);
+      continue;
+    }
+    if (t.type === "list_item_open") {
+      bumpChild();
+      containerStack.push({ kind: "list_item", childCount: 0 });
+      out.push(t);
+      continue;
+    }
+    const splitImages =
       t.type === "paragraph_open" &&
-      t.level === 0 &&
       tokens[i + 1]?.type === "inline" &&
-      tokens[i + 2]?.type === "paragraph_close"
-        ? docImageAttrs(tokens[i + 1])
+      tokens[i + 2]?.type === "paragraph_close" &&
+      canPlaceDocImage()
+        ? splitParagraphDocImages(
+            t,
+            tokens[i + 1],
+            tokens[i + 2],
+            changes,
+            definedFootnotes,
+            lineOffset,
+          )
         : null;
-    if (attrs) {
-      const node = new TokenCtor("doc_image", "", 0);
-      node.block = true;
-      node.level = 0;
-      node.map = t.map;
-      node.meta = attrs;
-      out.push(node);
+    if (splitImages) {
+      bumpChild();
+      out.push(...splitImages);
       i += 2;
     } else if (
       t.type === "html_block" &&
@@ -512,6 +699,7 @@ function rewriteBlocks(
       tokens[i + 1]?.type === "table_open" &&
       tokens[i + 1].level === t.level
     ) {
+      bumpChild();
       const tableIdx = i + 1;
       const close = matchingClose(tokens, tableIdx);
       out.push(
@@ -521,26 +709,34 @@ function rewriteBlocks(
           close,
           changes,
           definedFootnotes,
+          lineOffset,
           true,
         ),
       );
       i = close;
     } else if (t.type === "html_block") {
-      changes.push({ kind: "html", line: lineOf(t), text: short(t.content) });
+      bumpChild();
+      changes.push({
+        kind: "html",
+        line: lineOf(t, lineOffset),
+        text: short(t.content),
+      });
       out.push(...plainParagraphs(t.content, t.level, t.map));
     } else if (t.type === "oa_footnote_invalid") {
+      bumpChild();
       changes.push({
         kind: "footnote",
-        line: lineOf(t),
+        line: lineOf(t, lineOffset),
         text: short(t.content),
       });
       out.push(...plainParagraphs(t.content, t.level, t.map));
     } else if (t.type === "oa_footnote_def") {
+      bumpChild();
       const label = String(t.meta?.label ?? "1");
       if (inFootnote || !isAllowedFootnoteLabel(label)) {
         changes.push({
           kind: "footnote",
-          line: lineOf(t),
+          line: lineOf(t, lineOffset),
           text: short(t.content),
         });
         out.push(...plainParagraphs(t.content, t.level, t.map));
@@ -548,7 +744,13 @@ function rewriteBlocks(
         const innerRaw = t.content.trim()
           ? md.parse(t.content, {})
           : emptyParagraphTokens(0, t.map);
-        const inner = rewriteBlocks(innerRaw, changes, definedFootnotes, true);
+        const inner = rewriteBlocks(
+          innerRaw,
+          changes,
+          definedFootnotes,
+          true,
+          lineOffset,
+        );
         markTaskLists(inner);
         const body = inner.length > 0 ? inner : emptyParagraphTokens(0, t.map);
         const open = new TokenCtor("footnote_def_open", "div", 1);
@@ -565,18 +767,31 @@ function rewriteBlocks(
       t.type === "fence" &&
       !isAllowedLanguage(t.info.trim() || null)
     ) {
+      bumpChild();
       changes.push({
         kind: "code_language",
-        line: lineOf(t),
+        line: lineOf(t, lineOffset),
         text: short(t.info),
       });
       t.info = "";
       out.push(t);
     } else if (t.type === "table_open") {
+      bumpChild();
       const close = matchingClose(tokens, i);
-      out.push(...rewriteTable(tokens, i, close, changes, definedFootnotes));
+      out.push(
+        ...rewriteTable(
+          tokens,
+          i,
+          close,
+          changes,
+          definedFootnotes,
+          lineOffset,
+        ),
+      );
       i = close;
     } else if (t.type === "blockquote_open") {
+      bumpChild();
+      containerStack.push({ kind: "blockquote", childCount: 0 });
       const alertInfo = extractBlockquoteAlert(tokens, i);
       if (alertInfo) {
         t.meta = { alert: alertInfo.alert };
@@ -588,11 +803,23 @@ function rewriteBlocks(
         out.push(t);
       }
     } else {
+      if (
+        t.type === "paragraph_open" ||
+        t.type === "heading_open" ||
+        t.type === "fence" ||
+        t.type === "code_block" ||
+        t.type === "hr" ||
+        t.type === "bullet_list_open" ||
+        t.type === "ordered_list_open"
+      ) {
+        bumpChild();
+      }
       if (t.type === "inline") {
         rewriteInline(t, changes, {
           inHeading: tokens[i - 1]?.type === "heading_open",
           inTableCell: false,
           definedFootnotes,
+          lineOffset,
         });
       }
       out.push(t);
@@ -657,7 +884,11 @@ function markTaskLists(tokens: Token[]): void {
   }
 }
 
-function tokenize(source: string, changes: ImportChange[]): Token[] {
+function tokenize(
+  source: string,
+  changes: ImportChange[],
+  lineOffset: number,
+): Token[] {
   const raw = md.parse(source, {});
   const definedFootnotes = new Set<string>();
   for (const t of raw) {
@@ -665,14 +896,23 @@ function tokenize(source: string, changes: ImportChange[]): Token[] {
       definedFootnotes.add(t.meta.label);
     }
   }
-  const tokens = rewriteBlocks(raw, changes, definedFootnotes, false);
+  const tokens = rewriteBlocks(
+    raw,
+    changes,
+    definedFootnotes,
+    false,
+    lineOffset,
+  );
   markTaskLists(tokens);
   return tokens;
 }
 
-function parserFor(changes: ImportChange[]): MarkdownParser {
+function parserFor(
+  changes: ImportChange[],
+  lineOffset: number,
+): MarkdownParser {
   const tokenizer = {
-    parse: (source: string) => tokenize(source, changes),
+    parse: (source: string) => tokenize(source, changes, lineOffset),
   } as unknown as MarkdownIt;
   return new MarkdownParser(docSchema, tokenizer, {
     blockquote: {
@@ -757,15 +997,42 @@ function parserFor(changes: ImportChange[]): MarkdownParser {
 
 /**
  * Markdown to a doc. Raw HTML and unsupported schemes become plain text, and
- * `changes` lists each such spot.
+ * `changes` lists each such spot. Leading YAML frontmatter is hidden from the
+ * body and preserved in `doc.attrs.frontmatter` for lossless `.md` export
+ * (#6161) unless `opts.frontmatter === false`.
  */
-export function markdownToDoc(source: string): MarkdownImport {
+export function markdownToDoc(
+  source: string,
+  opts?: MarkdownToDocOptions,
+): MarkdownImport {
   const changes: ImportChange[] = [];
+  const normalized = source.replace(/\r\n?/g, "\n");
+  const extract = opts?.frontmatter !== false;
+  const fm = extract
+    ? extractFrontmatter(normalized)
+    : { frontmatter: null, body: normalized, lineOffset: 0 };
+  const validFm =
+    fm.frontmatter !== null && isAllowedFrontmatter(fm.frontmatter)
+      ? fm.frontmatter
+      : null;
+  const body = validFm !== null ? fm.body : normalized;
+  const lineOffset = validFm !== null ? fm.lineOffset : 0;
+
   // toDocNode rebuilds the doc: a break carries no marks.
-  const doc = toDocNode(
-    parserFor(changes).parse(source.replace(/\r\n?/g, "\n")),
-  );
-  return { doc, json: doc.toJSON() as DocJSON, changes };
+  const parsed = parserFor(changes, lineOffset).parse(body);
+  const withFm =
+    validFm !== null
+      ? docSchema.topNodeType.create({ frontmatter: validFm }, parsed.content)
+      : parsed;
+  const doc = toDocNode(withFm);
+  const frontmatterMeta = validFm !== null ? parseFrontmatterMeta(validFm) : {};
+  return {
+    doc,
+    json: doc.toJSON() as DocJSON,
+    changes,
+    frontmatter: validFm,
+    frontmatterMeta,
+  };
 }
 
 type ListName = "bulletList" | "taskList" | "orderedList";
@@ -1188,14 +1455,22 @@ const serializer = new MarkdownSerializer(
       }
     },
     docImage(state, node) {
-      // An image still uploading (no imageId yet) has no Markdown form.
+      // An image still uploading (neither imageId nor safe external https:// src)
+      // has no Markdown form.
       const imageId = node.attrs.imageId;
-      if (typeof imageId !== "string" || !imageId) {
+      const rawSrc = node.attrs.src;
+      let dest: string | null = null;
+      if (typeof imageId === "string" && imageId) {
+        dest = `${DOC_IMAGE_SCHEME}${imageId}`;
+      } else if (isAllowedExternalImageUrl(rawSrc)) {
+        dest = /[()]/.test(rawSrc) ? `<${rawSrc}>` : rawSrc;
+      }
+      if (!dest) {
         state.closeBlock(node);
         return;
       }
       const alt = state.esc(String(node.attrs.alt ?? ""));
-      state.write(`![${alt}](${DOC_IMAGE_SCHEME}${imageId})`);
+      state.write(`![${alt}](${dest})`);
       const caption = String(node.attrs.caption ?? "").trim();
       if (caption) state.write(`\n*${state.esc(caption)}*`);
       state.closeBlock(node);
@@ -1266,5 +1541,13 @@ const serializer = new MarkdownSerializer(
 export function docToMarkdown(doc: PMNode | DocJSON): string {
   const node = toDocNode(doc);
   const out = serializer.serialize(node).replace(/\s+$/, "");
+  const fm =
+    typeof node.attrs.frontmatter === "string" &&
+    isAllowedFrontmatter(node.attrs.frontmatter)
+      ? node.attrs.frontmatter
+      : null;
+  if (fm !== null) {
+    return out === "" ? `${fm}\n` : `${fm}\n\n${out}\n`;
+  }
   return out === "" ? "" : `${out}\n`;
 }

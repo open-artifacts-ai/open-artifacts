@@ -4,15 +4,54 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { isAllowedFrontmatter } from "./frontmatter.ts";
 import { type DocJSON, toDocNode } from "./json.ts";
 import { docSchema } from "./schema.ts";
 
 /** The Y.Doc field that holds a doc: Tiptap Collaboration's default. */
 export const DOC_FRAGMENT = "default";
 
+/** The Y.Doc map that holds hidden document metadata such as raw YAML frontmatter (#6161). */
+export const DOC_META_MAP = "oa_meta";
+export const DOC_FRONTMATTER_KEY = "frontmatter";
+
 /** The doc's fragment in a Y.Doc, created if missing. */
 export function docFragment(ydoc: Y.Doc): Y.XmlFragment {
   return ydoc.getXmlFragment(DOC_FRAGMENT);
+}
+
+/**
+ * Sync document-level YAML frontmatter into `ydoc`'s hidden metadata map.
+ * Leaves `ydoc.share` untouched when `frontmatter` is null and no metadata map
+ * exists yet so existing docs without frontmatter carry zero extra Yjs state.
+ */
+export function syncDocFrontmatter(
+  ydoc: Y.Doc,
+  frontmatter: string | null,
+): void {
+  if (!isAllowedFrontmatter(frontmatter)) {
+    throw new RangeError("Invalid doc frontmatter");
+  }
+  if (frontmatter !== null) {
+    const meta = ydoc.getMap(DOC_META_MAP);
+    if (meta.get(DOC_FRONTMATTER_KEY) !== frontmatter) {
+      meta.set(DOC_FRONTMATTER_KEY, frontmatter);
+    }
+  } else if (ydoc.share.has(DOC_META_MAP)) {
+    const meta = ydoc.getMap(DOC_META_MAP);
+    if (meta.has(DOC_FRONTMATTER_KEY)) {
+      meta.delete(DOC_FRONTMATTER_KEY);
+    }
+  }
+}
+
+/** Read document-level YAML frontmatter from `ydoc` without mutating `ydoc.share`. */
+export function readDocFrontmatter(ydoc: Y.Doc): string | null {
+  if (!ydoc.share.has(DOC_META_MAP)) return null;
+  const raw = ydoc.getMap(DOC_META_MAP).get(DOC_FRONTMATTER_KEY);
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === "string" && isAllowedFrontmatter(raw)) return raw;
+  throw UNREADABLE;
 }
 
 /**
@@ -28,7 +67,15 @@ export function docToYXmlFragment(
     throw new Error("docToYXmlFragment needs an empty fragment");
   }
   const node = toDocNode(doc);
-  return prosemirrorToYXmlFragment(node, fragment);
+  const res = prosemirrorToYXmlFragment(node, fragment);
+  if (fragment.doc) {
+    const fm =
+      typeof node.attrs.frontmatter === "string"
+        ? node.attrs.frontmatter
+        : null;
+    syncDocFrontmatter(fragment.doc, fm);
+  }
+  return res;
 }
 
 /**
@@ -42,7 +89,10 @@ export function docToYXmlFragment(
  */
 export function yXmlFragmentToDoc(fragment: Y.XmlFragment): PMNode {
   if (fragment.length === 0) {
-    const empty = docSchema.topNodeType.createAndFill();
+    const frontmatter = fragment.doc ? readDocFrontmatter(fragment.doc) : null;
+    const empty = docSchema.topNodeType.createAndFill(
+      frontmatter !== null ? { frontmatter } : null,
+    );
     if (!empty) throw new Error("Could not build an empty doc");
     empty.check();
     return empty;
@@ -62,6 +112,7 @@ export function yXmlFragmentToDoc(fragment: Y.XmlFragment): PMNode {
       "yXmlFragmentToDoc: the fragment is not a top-level field of its Y.Doc",
     );
   }
+  const frontmatter = readDocFrontmatter(source);
   const copy = new Y.Doc();
   const scratch = new Y.Doc();
   try {
@@ -71,8 +122,12 @@ export function yXmlFragmentToDoc(fragment: Y.XmlFragment): PMNode {
       if (tr.deleteSet.clients.size > 0) deleted = true;
     });
     const copied = copy.getXmlFragment(key);
-    const node = yXmlFragmentToProseMirrorRootNode(copied, docSchema);
+    const rawNode = yXmlFragmentToProseMirrorRootNode(copied, docSchema);
     if (deleted) throw UNREADABLE;
+    const node =
+      frontmatter !== null
+        ? docSchema.topNodeType.create({ frontmatter }, rawNode.content)
+        : rawNode;
     node.check();
     // y-prosemirror also drops things without deleting them (embeds, unknown
     // attributes). Writing the node back must give the same content.

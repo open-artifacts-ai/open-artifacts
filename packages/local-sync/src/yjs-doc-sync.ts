@@ -4,6 +4,7 @@ import {
   docToYXmlFragment,
   type ImportChange,
   markdownToDoc,
+  syncDocFrontmatter,
 } from "@oa/doc-schema";
 import { updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
@@ -120,6 +121,7 @@ export function applyMarkdownToYDoc(
           mapping: new Map(),
           isOMark: new Map(),
         });
+        syncDocFrontmatter(scratch, imported.frontmatter);
       }
     }, opts.origin);
     const projectedBytes = Y.encodeStateAsUpdate(scratch).byteLength;
@@ -149,6 +151,7 @@ export function applyMarkdownToYDoc(
           mapping: new Map(),
           isOMark: new Map(),
         });
+        syncDocFrontmatter(ydoc, imported.frontmatter);
       }
     }, opts.origin);
   } finally {

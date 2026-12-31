@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   DocImagePasteDrop,
+  docImageDisplaySrc,
   docImageRoute,
   insertDocImage,
 } from "../src/viewer/doc/DocImageNode";
@@ -96,11 +97,37 @@ describe("DocImage view src (#4400 S2)", () => {
     });
   });
 
+  it("renders a safe external https:// src with referrerpolicy=no-referrer when imageId is null (#6161)", async () => {
+    expect(
+      docImageDisplaySrc("art_mine", null, "https://cdn.example.com/pic.png"),
+    ).toBe("https://cdn.example.com/pic.png");
+    expect(
+      docImageDisplaySrc(
+        "art_mine",
+        "img_ok1",
+        "https://cdn.example.com/pic.png",
+      ),
+    ).toBe(ROUTE);
+    render(<Harness />);
+    await waitFor(() => expect(lastEditor).not.toBeNull());
+    insert({ src: "https://cdn.example.com/pic.png", alt: "Chart" });
+    await waitFor(() => {
+      const img = document.querySelector("[data-doc-image] img");
+      expect(img?.getAttribute("src")).toBe("https://cdn.example.com/pic.png");
+      expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    });
+  });
+
   it.each([
-    "https://evil.example/x.png",
     "javascript:alert(1)",
+    "data:image/svg+xml;base64,PHN2Zy8+",
+    "data:text/html,<script>alert(1)</script>",
+    "http://insecure.example/x.png",
+    "file:///etc/passwd",
     "blob:http://x/1",
-  ])("renders no image for src %s without an imageId", async (src) => {
+    "/api/v1/artifacts/art_other/doc/images/img_ok1",
+  ])("renders no image for unsafe src %s without an imageId", async (src) => {
+    expect(docImageDisplaySrc("art_mine", null, src)).toBeNull();
     render(<Harness />);
     await waitFor(() => expect(lastEditor).not.toBeNull());
     insert({ src });
