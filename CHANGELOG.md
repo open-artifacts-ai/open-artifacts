@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.700.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.699.0...v0.700.0) (2026-12-31)
+
+
+### Features
+
+* **docs:** full white light-mode canvas and surface contrast polish ([#6129](https://github.com/open-artifacts-ai/open-artifacts/issues/6129)) ([#6137](https://github.com/open-artifacts-ai/open-artifacts/issues/6137)) ([24d7a6a](https://github.com/open-artifacts-ai/open-artifacts/commit/24d7a6a2e92d2458a218e34d6a4f836f51d72961))
+
+
+### Bug Fixes
+
+* **assistant:** move Save identity bar under Handle & Avatar and fix end-to-end [@mention](https://github.com/mention) propagation ([#6138](https://github.com/open-artifacts-ai/open-artifacts/issues/6138)) ([#6140](https://github.com/open-artifacts-ai/open-artifacts/issues/6140)) ([bdf4d87](https://github.com/open-artifacts-ai/open-artifacts/commit/bdf4d8719783a6b2b086eab827994a998af1c7fa))
+
 ## [0.699.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.698.1...v0.699.0) (2026-12-31)
 
 
