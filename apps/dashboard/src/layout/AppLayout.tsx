@@ -284,19 +284,29 @@ function Layout() {
       // The artifact view owns its height: a flex column of the viewport, so a
       // banner above the viewer takes its own height out of the viewer's
       // instead of pushing the bottom of the frame below the fold.
-      <main id="oa-main" className={viewerRoute(path) ? "oa-bare" : undefined}>
-        {state.status === "authed" && <ImpersonationBanner me={state.me} />}
-        <QuotaBanner />
-        {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
-        {/* Not on /full: its fixed toolbar would cover the dismiss button. */}
-        {state.status === "authed" && !isFullPath(path) && (
-          <UpdateBanner
-            me={state.me}
-            className="!mb-0 px-5 pt-[var(--oa-space-2)]"
-          />
-        )}
-        <Outlet />
-      </main>
+      <>
+        <main
+          id="oa-main"
+          className={viewerRoute(path) ? "oa-bare" : undefined}
+        >
+          {state.status === "authed" && <ImpersonationBanner me={state.me} />}
+          <QuotaBanner />
+          {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
+          {/* Not on /full: its fixed toolbar would cover the dismiss button. */}
+          {state.status === "authed" && !isFullPath(path) && (
+            <UpdateBanner
+              me={state.me}
+              className="!mb-0 px-5 pt-[var(--oa-space-2)]"
+            />
+          )}
+          <Outlet />
+        </main>
+        {state.status === "authed" &&
+          viewerRoute(path) &&
+          !isFullPath(path) && (
+            <DisplayNamePrompt key={state.me.user.id} me={state.me} />
+          )}
+      </>
     );
   if (state.status === "error")
     return (
@@ -311,11 +321,14 @@ function Layout() {
       </main>
     );
   const me = state.status === "authed" ? state.me : null;
+  const sessionLoadingOnWizardEntry =
+    state.status === "loading" && wizardEntryRoute;
   const wizardPending =
-    me !== null &&
-    wizardState.eligible &&
-    wizardEntryRoute &&
-    wizardState.query.isPending;
+    sessionLoadingOnWizardEntry ||
+    (me !== null &&
+      wizardState.eligible &&
+      wizardEntryRoute &&
+      wizardState.query.isPending);
   const showWizard =
     me !== null &&
     wizardState.eligible &&
