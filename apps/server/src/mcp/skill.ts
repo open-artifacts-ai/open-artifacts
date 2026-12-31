@@ -8,6 +8,7 @@ import {
   type Harness,
   harnessSkills,
   MCP_INSTANCE_CONFIG_FLAG,
+  MCP_UNIFIED_MEMORY_FLAG,
   parseFeatures,
   parseHarness,
   REACT_RUNTIME_FLAG,
@@ -121,6 +122,7 @@ export function formatFeaturesOf(
     ...(flags[CONTEXT_BOOTSTRAP_FLAG] === true
       ? { contextBootstrap: true }
       : {}),
+    ...(flags[MCP_UNIFIED_MEMORY_FLAG] === true ? { unifiedMemory: true } : {}),
   };
 }
 

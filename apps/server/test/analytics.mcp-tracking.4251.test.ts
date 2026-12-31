@@ -212,7 +212,7 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
     expect(normalizeMcpToolName("memory_search", MCP_PATH)).toBe(
       "memory_search",
     );
-    expect(normalizeMcpToolName("save_memory", MCP_PATH)).toBe("unknown");
+    expect(normalizeMcpToolName("save_memory", MCP_PATH)).toBe("save_memory");
     expect(normalizeMcpToolName("save_memory", MEMORY_MCP_PATH)).toBe(
       "save_memory",
     );

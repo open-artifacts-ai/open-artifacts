@@ -547,6 +547,7 @@ const STREAM_SURFACES = new Set([
  * hosted and self-hosted).
  */
 const CONTEXT_BOOTSTRAP_OFF = true;
+const CONTEXT_BOOTSTRAP_SURFACES = new Set(["mcp stage_memory_proposals"]);
 const CONTEXT_BOOTSTRAP_OFF_ROUTES = new Set([
   "GET /api/v1/memory/proposals",
   "POST /api/v1/memory/proposals",
@@ -707,7 +708,8 @@ const BUS_OFF_ROUTES = new Set([
 const notOffered = (s: Surface) =>
   (HOSTED_RUN && s.offeredTool?.startsWith("github_")) ||
   (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
-  (STREAMS_OFF && STREAM_SURFACES.has(s.name));
+  (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
+  (CONTEXT_BOOTSTRAP_OFF && CONTEXT_BOOTSTRAP_SURFACES.has(s.name));
 
 /**
  * One caller's row on one surface: every artifact, probed. A surface with a

@@ -21,6 +21,7 @@ const ALL_ON = [
   "artifacts.streams",
   "folders.bulk_mcp_move",
   "mcp.instance_config",
+  "mcp.unified_memory",
   "onboarding.context_bootstrap",
   "knowledge.graph",
 ];

@@ -456,10 +456,18 @@ const planCols = (
 
 const userById = (
   plan: string,
-) => `select ${USER_COLS}, ${CAP_SINCE}${plan} from ${STATE}, users
+  grant = "",
+) => `select ${USER_COLS}, ${CAP_SINCE}${plan}${grant} from ${STATE}, users
   where id = ?1 and status = 'active' and not ${MISMATCH} limit 1`;
+const grantDisabledCol = (param: string) =>
+  `, exists (select 1 from agent_grants ag where ag.grant_id = ${param} and ag.user_id = users.id and ag.disabled_at is not null) as grantDisabled`;
 const USER_BY_ID = userById("");
 const USER_BY_ID_HOSTED = userById(planCols("?3"));
+const USER_BY_ID_WITH_GRANT = userById("", grantDisabledCol("?3"));
+const USER_BY_ID_HOSTED_WITH_GRANT = userById(
+  planCols("?3"),
+  grantDisabledCol("?4"),
+);
 /** Only an active owner protected from directory offboarding can recover.
  * Recheck on every request, including sessions minted before a role change. */
 const mismatchOwner = (
@@ -489,6 +497,8 @@ type UserByIdRow = Pick<
   billingContact?: number;
   billingPlan?: string | null;
   billingCheck?: string | null;
+  /** OAuth grant lookup only (#6135): 1 when agent_grants.disabled_at is set. */
+  grantDisabled?: number;
 };
 
 export type UserWithEpoch = {
@@ -503,6 +513,8 @@ export type UserWithEpoch = {
    * user; null otherwise (the 24 h browser session cap, T18).
    */
   capSince: number | null;
+  /** True when the caller supplied `grantId` and that grant is paused in Settings (#6135). */
+  grantDisabled: boolean;
 };
 
 function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
@@ -532,6 +544,7 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
     sessionEpoch: row.sessionEpoch,
     statusChangedAt: row.statusChangedAt ?? null,
     capSince: typeof row.capSince === "number" ? row.capSince : null,
+    grantDisabled: row.grantDisabled === 1,
   };
 }
 
@@ -540,21 +553,30 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
  * A deactivated user (status not 'active') resolves to null, so their session
  * cookie, PATs and OAuth tokens all stop working; so does a synced user while
  * the directory is in customer_mismatch (P3 T18). `sessionEpoch` is what a
- * session cookie's `e` must equal. `cookie` adds capSince.
+ * session cookie's `e` must equal. `cookie` adds capSince; `grantId` checks
+ * `agent_grants.disabled_at` in the same D1 statement (#6135).
  */
 export async function getUserWithEpoch(
   env: Env,
   id: string,
-  o: { cookie?: boolean } = {},
+  o: { cookie?: boolean; grantId?: string } = {},
 ): Promise<UserWithEpoch | null> {
   const hosted = billingActive(env);
+  const query = o.grantId
+    ? hosted
+      ? USER_BY_ID_HOSTED_WITH_GRANT
+      : USER_BY_ID_WITH_GRANT
+    : hosted
+      ? USER_BY_ID_HOSTED
+      : USER_BY_ID;
   return withEpoch(
     env,
-    await stmt(env.DB, hosted ? USER_BY_ID_HOSTED : USER_BY_ID)
+    await stmt(env.DB, query)
       .bind(
         id,
         o.cookie ? 1 : 0,
         ...(hosted ? [configuredOwnerEmail(env)] : []),
+        ...(o.grantId ? [o.grantId] : []),
       )
       .first<UserByIdRow>(),
   );

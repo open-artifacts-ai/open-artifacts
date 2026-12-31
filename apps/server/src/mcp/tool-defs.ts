@@ -1047,6 +1047,7 @@ export const TOOL_DEFS = [
       proposals: [
         {
           scope: "global",
+          cadence: "alwaysOn",
           title: "Prefer pnpm",
           summary: "Use pnpm instead of npm in workspace scripts",
           body: "Always run pnpm commands in this repo.",

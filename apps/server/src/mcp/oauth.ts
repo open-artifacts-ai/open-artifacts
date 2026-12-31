@@ -62,7 +62,6 @@ import {
   grantDisabledStmt,
   grantsDisabledBulkStmt,
   grantUsage,
-  isGrantDisabled,
   lateVersion,
   pruneGrantUsage,
   redirectInfo,
@@ -212,8 +211,16 @@ async function apiFetch(
   {
     const props = (ctx as ExecutionContext & { props?: Partial<GrantProps> })
       .props;
+    const authInfo = (
+      ctx as ExecutionContext & {
+        auth?: { token?: string; expiresAt?: number };
+      }
+    ).auth;
+    const grantId = grantIdOf(authInfo?.token);
     const row = props?.userId
-      ? await getUserWithEpoch(env, props.userId)
+      ? await getUserWithEpoch(env, props.userId, {
+          ...(grantId ? { grantId } : {}),
+        })
       : null;
     // A grant issued at or before the user's last status change (or with no
     // issuedAt, from before P3 T6) is refused: one minted during a
@@ -224,6 +231,12 @@ async function apiFetch(
         !((props?.issuedAt ?? 0) > row.statusChangedAt))
     )
       return mcpUnauthorized(env, undefined, endpoint);
+    if (row.grantDisabled)
+      return mcpUnauthorized(
+        env,
+        "This app is currently disabled in Settings.",
+        endpoint,
+      );
     const { user } = row;
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
@@ -239,18 +252,6 @@ async function apiFetch(
     if (capped0 instanceof Response) return capped0;
     const link = await linkOrUnlinked(env, user.id, capped0, ctx);
     const capped = link.req;
-    const authInfo = (
-      ctx as ExecutionContext & {
-        auth?: { token?: string; expiresAt?: number };
-      }
-    ).auth;
-    const grantId = grantIdOf(authInfo?.token);
-    if (grantId && (await isGrantDisabled(env, grantId, user.id)))
-      return mcpUnauthorized(
-        env,
-        "This app is currently disabled in Settings.",
-        endpoint,
-      );
     const tokenId = authInfo?.token
       ? await oauthTokenIdOf(authInfo.token)
       : null;
