@@ -598,8 +598,10 @@ describe("a provider that refuses tool history without tools", () => {
       const AI = { gateway, run: vi.fn() } as unknown as Ai;
       const local = {
         ...localEnv(AI, hosted),
+        TIER: "team",
         AI_GATEWAY_ID: "test",
-        FLAG_OVERRIDES: "agents.hosted_ai=true,ai.connectors=true",
+        FLAG_OVERRIDES:
+          "agents.hosted_ai=true,ai.connectors=true,ai.frontier_models=true",
       } as Env;
       vi.spyOn(AssistantAgent.prototype, "step").mockImplementation((step) =>
         generateStep(local, step),

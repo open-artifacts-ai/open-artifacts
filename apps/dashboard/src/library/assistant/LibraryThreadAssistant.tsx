@@ -1,9 +1,12 @@
 import {
   AI_BYOK_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
+  type AiModelCreditFamily,
   collectLibraryMultiWordCandidates,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_ASK_PROMPT_MAX,
+  hostedAiModelIdOf,
   LIBRARY_PICTURES_MAX,
   type LibraryAudience,
   type LibraryDraftFormat,
@@ -48,7 +51,11 @@ import {
 } from "react";
 import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
-import { aiQk } from "../../api/ai";
+import {
+  aiQk,
+  getHostedAiModelOption,
+  useAssistantDefaultModel,
+} from "../../api/ai";
 import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
 import { byokComposerCueText } from "../../api/byok";
 import { ApiClientError } from "../../api/client";
@@ -384,9 +391,33 @@ function LibraryThreadAssistantInner({
   const canManageBilling =
     hosted && (me?.user.role === "owner" || me?.user.role === "admin");
   const tier = me?.instance.billing?.tier ?? "free";
+  const isPaidPlan = tier === "solo" || tier === "team" || tier === "business";
   const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
   const avail = useLibraryAvailability();
   const byok = byokFlagOn ? (avail?.byok ?? null) : null;
+  const defaultModel = useAssistantDefaultModel(
+    open && hosted && !byok && frontierOn,
+  );
+  const [overrideModel, setOverrideModel] =
+    useState<AiModelCreditFamily | null>(null);
+  const overrideModelRef = useRef<AiModelCreditFamily | null>(null);
+  const setComposerOverrideModel = useCallback(
+    (next: AiModelCreditFamily | null) => {
+      overrideModelRef.current = next;
+      setOverrideModel(next);
+    },
+    [],
+  );
+  const candidateModel =
+    frontierOn && hosted && !byok
+      ? (overrideModel ?? defaultModel.family)
+      : "deepseek";
+  const selectedModelFamily: AiModelCreditFamily =
+    !frontierOn ||
+    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
+      ? "deepseek"
+      : candidateModel;
   const identity = useEffectiveAssistantIdentity();
   const displayHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
   const ownerFirst = (me?.user.name ?? "").trim().split(/\s+/)[0] || "you";
@@ -661,6 +692,7 @@ function LibraryThreadAssistantInner({
       picCount: 0,
     };
     setQ("");
+    setComposerOverrideModel(null);
     setReplyScopes(new Map());
     setExcludedRecipients(new Set());
     setDismissedFolder(null);
@@ -681,7 +713,7 @@ function LibraryThreadAssistantInner({
     setStalledEntryId(null);
     setHandledStallIds(new Set());
     setFallbackStalled(false);
-  }, [clearPics]);
+  }, [clearPics, setComposerOverrideModel]);
 
   /** Track a best-effort server stop + refresh so Retry / new sends wait for it first. */
   const runTrackedAutoStop = useCallback(
@@ -902,8 +934,30 @@ function LibraryThreadAssistantInner({
             ...(ctxPages?.length ? { pageIds: ctxPages } : {}),
           }
         : undefined;
+    const targetsAssistant =
+      !resolvedTo &&
+      !resolvedTargets?.length &&
+      !(fromComposer && targetingPeer);
+    const outgoingOverride =
+      !opts.isRetry && extra?.model === undefined && targetsAssistant
+        ? overrideModelRef.current
+        : null;
+    const effectiveOverrideFamily: AiModelCreditFamily | null =
+      outgoingOverride !== null &&
+      frontierOn &&
+      hosted &&
+      !byok &&
+      (isPaidPlan || !getHostedAiModelOption(outgoingOverride).paidOnly)
+        ? outgoingOverride
+        : null;
+    const sendModel =
+      extra?.model ??
+      (effectiveOverrideFamily !== null
+        ? hostedAiModelIdOf(effectiveOverrideFamily)
+        : undefined);
     const storedExtra: Partial<LibraryThreadSend> = {
       ...extra,
+      ...(sendModel ? { model: sendModel } : {}),
       context,
       ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
     };
@@ -929,6 +983,9 @@ function LibraryThreadAssistantInner({
         baseMaxSeq,
       },
     ]);
+    if (outgoingOverride !== null) {
+      setComposerOverrideModel(null);
+    }
     if (fromComposer) {
       starterDraftRef.current = null;
       setQ("");
@@ -965,6 +1022,7 @@ function LibraryThreadAssistantInner({
         {
           ...extra,
           prompt,
+          ...(sendModel ? { model: sendModel } : {}),
           ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
           ...(context ? { context } : { context: undefined }),
           ...(resolvedTo ? { to: resolvedTo } : {}),
@@ -1101,6 +1159,8 @@ function LibraryThreadAssistantInner({
         return;
       }
       if (refusedHere(err)) {
+        // refusedHere() already resets panel state (including clearing overrideModel)
+        // and closes the drawer; never reintroduce a denied override after 401/403/404.
         setOutgoing((o) => {
           revokeOutgoingPictures(o.filter((m) => m.key === key));
           return o.filter((m) => m.key !== key);
@@ -1117,9 +1177,13 @@ function LibraryThreadAssistantInner({
         !composerRef.current.q &&
         composerRef.current.replyScopeCount === 0 &&
         composerRef.current.excludedCount === 0 &&
-        composerRef.current.picCount === 0;
+        composerRef.current.picCount === 0 &&
+        overrideModelRef.current === null;
       if (untouched) {
         setQ(rawDraft);
+        if (outgoingOverride !== null) {
+          setComposerOverrideModel(outgoingOverride);
+        }
         setReplyScopes(prevReplyScopes);
         setExcludedRecipients(prevExcluded);
         if (attachedItems.length > 0) pics.restore(attachedItems);
@@ -1132,7 +1196,7 @@ function LibraryThreadAssistantInner({
         setOutgoing((o) => o.filter((m) => m.key !== key));
         setFailure(message);
       } else {
-        // Keep the failed message and its original recipient isolated from newer composer text.
+        // Keep the failed message and its original recipient/model isolated from newer composer text.
         setOutgoing((o) =>
           o.map((m) => (m.key === key ? { ...m, failed: message } : m)),
         );
@@ -2240,10 +2304,17 @@ function LibraryThreadAssistantInner({
               {read === 1 ? "page" : "pages"}
             </div>
           )}
-          {identity && (
+          {(identity || (frontierOn && hosted && !byok && e.model)) && (
             <div className="oa-lib-asst-turn-h">
-              <AssistantMark avatar={identity.avatar} size="sm" />
-              <b>{displayHandle}</b>
+              {identity && (
+                <>
+                  <AssistantMark avatar={identity.avatar} size="sm" />
+                  <b>{displayHandle}</b>
+                </>
+              )}
+              {frontierOn && hosted && !byok && e.model && (
+                <HostedAiModelBadge hosted={hosted} model={e.model} />
+              )}
             </div>
           )}
           <div className="oa-lib-reply">
@@ -3302,11 +3373,9 @@ function LibraryThreadAssistantInner({
                   </span>
                 ) : hosted ? (
                   <HostedAiModelPicker
-                    model="deepseek"
-                    onChange={() => {}}
-                    isPaidPlan={
-                      tier === "solo" || tier === "team" || tier === "business"
-                    }
+                    model={selectedModelFamily}
+                    onChange={setComposerOverrideModel}
+                    isPaidPlan={isPaidPlan}
                     canManageBilling={canManageBilling}
                     turnCredits={credits}
                     creditsRemaining={credits.data?.totalRemainingCredits}

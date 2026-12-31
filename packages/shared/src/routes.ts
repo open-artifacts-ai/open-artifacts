@@ -922,6 +922,8 @@ export const R = {
   assistantIdentity: "/api/v1/assistant/identity",
   assistantIdentityHandle: "/api/v1/assistant/identity/handle",
   assistantIdentityAvatar: "/api/v1/assistant/identity/avatar",
+  /** #6142: per-member default hosted Assistant model preference (404 while `ai.frontier_models` or `agents.hosted_ai` is off). */
+  assistantModel: "/api/v1/assistant/model",
   assistantAvatar: (userId: string, version?: number) => {
     if (
       version !== undefined &&

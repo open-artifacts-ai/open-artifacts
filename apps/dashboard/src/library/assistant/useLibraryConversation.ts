@@ -1,6 +1,7 @@
 import type {
   AiTurnPayer,
   ByokFallbackReason,
+  HostedAiModel,
   LibraryAskInput,
   LibraryAudience,
   LibraryCreateInput,
@@ -24,6 +25,7 @@ export type Turn = {
   reply: string;
   sources: LibrarySource[];
   saveable?: LibraryDraft;
+  model?: string;
 };
 export type Preview = { draft: LibraryDraft; request: string };
 export type Failure =
@@ -98,9 +100,13 @@ export function useLibraryConversation({
     void qc.invalidateQueries({ queryKey: aiQk.credits });
   };
 
-  const send = async (text: string, format?: LibraryDraftFormat) => {
+  const send = async (
+    text: string,
+    format?: LibraryDraftFormat,
+    model?: HostedAiModel,
+  ): Promise<boolean> => {
     const prompt = text.trim();
-    if (!prompt || running.current) return;
+    if (!prompt || running.current) return false;
     const ctl = new AbortController();
     running.current = ctl;
     replaced.current = preview;
@@ -116,10 +122,11 @@ export function useLibraryConversation({
           prompt,
           history: historyOf(turns),
           ...(format ? { format } : {}),
+          ...(model ? { model } : {}),
         },
         ctl.signal,
       );
-      if (running.current !== ctl) return;
+      if (running.current !== ctl) return false;
       if (result.payer) {
         setLastTurnPayer({
           payer: result.payer,
@@ -139,11 +146,16 @@ export function useLibraryConversation({
             reply: result.reply,
             sources: result.sources,
             saveable: result.saveable,
+            ...(result.model ? { model: result.model } : {}),
           },
         ]);
+      return true;
     } catch (err) {
-      if (running.current !== ctl) return;
-      if (accessGone(err)) return onAccessGone();
+      if (running.current !== ctl) return false;
+      if (accessGone(err)) {
+        onAccessGone();
+        return false;
+      }
       if (replaced.current) setPreview(replaced.current);
       else setQ(prompt);
       const exhausted =
@@ -176,6 +188,7 @@ export function useLibraryConversation({
             : {}),
         });
       }
+      return false;
     } finally {
       if (running.current === ctl) {
         running.current = null;

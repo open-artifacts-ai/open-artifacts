@@ -3,6 +3,7 @@
 import {
   AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_BYOK_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   type LibraryAskInput,
@@ -42,6 +43,7 @@ import {
   SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "./loop.js";
 import type { HostedAiMeter } from "./meter-types.js";
+import { getAssistantDefaultModel } from "./model-policy.js";
 import { getAssistantIdentity } from "./personalization.js";
 import { wrapUntrustedContent } from "./tools.js";
 
@@ -67,6 +69,8 @@ export async function libraryAvailability({ env, user, exec }: Args) {
   const personalizationOn =
     flags[HOSTED_AI_FLAG] === true &&
     flags[AI_ASSISTANT_PERSONALIZATION_FLAG] === true;
+  const frontierOn =
+    flags[HOSTED_AI_FLAG] === true && flags[AI_FRONTIER_MODELS_FLAG] === true;
   let byokBlocked = false;
   let byokRoute: Awaited<ReturnType<typeof resolveByokRoute>> = null;
   try {
@@ -80,10 +84,13 @@ export async function libraryAvailability({ env, user, exec }: Args) {
   }
   const available =
     !byokBlocked && (typeof env.AI?.run === "function" || byokRoute !== null);
-  const [docs, assistantIdentity] = await Promise.all([
+  const [docs, assistantIdentity, modelPref] = await Promise.all([
     docsCreationEnabled(env, user, exec),
     personalizationOn
       ? getAssistantIdentity(env, user.id)
+      : Promise.resolve(undefined),
+    frontierOn
+      ? getAssistantDefaultModel(env, user.id, { frontierOn: true })
       : Promise.resolve(undefined),
   ]);
   return {
@@ -98,6 +105,7 @@ export async function libraryAvailability({ env, user, exec }: Args) {
         }
       : {}),
     ...(assistantIdentity ? { assistant: assistantIdentity } : {}),
+    ...(modelPref ? { defaultModel: modelPref.model } : {}),
   };
 }
 
@@ -220,6 +228,7 @@ export async function runLibraryAsk(
       reply: "",
       sources: [],
       draft: await signPreview(env, user.id, preview),
+      model: turn.model,
       ...byokMeta,
     };
   if (turn.stoppedReason === "unavailable")
@@ -231,6 +240,7 @@ export async function runLibraryAsk(
   return {
     reply: turn.reply,
     sources,
+    model: turn.model,
     ...(docs && turn.stoppedReason === "completed"
       ? {
           saveable: await signPreview(

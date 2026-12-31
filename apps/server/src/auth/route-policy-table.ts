@@ -4,6 +4,7 @@ import {
   AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
   AI_LOCAL_STDIO_CONNECTORS_FLAG,
   AI_MEMBER_CREDITS_FLAG,
   AI_TOOL_SEARCH_FLAG,
@@ -821,6 +822,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: [AI_ASSISTANT_PERSONALIZATION_FLAG, HOSTED_AI_FLAG],
   },
+  // #6142: per-member default hosted Assistant model preference (404 while ai.frontier_models or agents.hosted_ai is off).
+  "GET /api/v1/assistant/model": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_FRONTIER_MODELS_FLAG, HOSTED_AI_FLAG],
+  },
+  "PATCH /api/v1/assistant/model": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_FRONTIER_MODELS_FLAG, HOSTED_AI_FLAG],
+  },
   "POST /api/v1/design": { org: "artifact.create" },
   [`GET ${ARTS}/design`]: art("version.file"),
   [`POST ${ARTS}/design`]: art("publish", signedIn),
@@ -1473,6 +1483,8 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "PUT /api/v1/assistant/identity/avatar",
   "DELETE /api/v1/assistant/identity/avatar",
   "GET /api/v1/assistant/avatars/:userId",
+  "GET /api/v1/assistant/model",
+  "PATCH /api/v1/assistant/model",
   "GET /api/v1/ai/github-reads",
   "PATCH /api/v1/ai/github-reads",
   "GET /api/v1/ai/byok",

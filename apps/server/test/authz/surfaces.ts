@@ -4323,6 +4323,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  // #6142: 404 here, as ai.frontier_models is off (FRONTIER_MODELS_OFF_ROUTES).
+  "PATCH /api/v1/assistant/model": {
+    real: {
+      req: () => ({ path: "", body: { model: "gpt-6-luna" } }),
+      allow: ok(200),
+    },
+  },
   // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access.
   "POST /api/v1/me/support-access": {
     real: {
@@ -4718,6 +4725,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/assistant/identity/avatar", org("mcp.connect")],
   ["DELETE /api/v1/assistant/identity/avatar", org("mcp.connect")],
   ["GET /api/v1/assistant/avatars/:userId", org("mcp.connect"), [200]],
+  // #6142: per-member default hosted Assistant model preference; flag-gated, browser session only.
+  ["GET /api/v1/assistant/model", org("mcp.connect"), [200]],
+  ["PATCH /api/v1/assistant/model", org("mcp.connect")],
   // #6109: 5-screen onboarding wizard; flag-gated (404 when onboarding.wizard_v1 is off).
   ["GET /api/v1/onboarding/wizard", org("onboarding.own"), [200]],
   ["PATCH /api/v1/onboarding", org("onboarding.own")],

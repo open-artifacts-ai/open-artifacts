@@ -1,5 +1,6 @@
 import {
   AI_CREDIT_PACKS,
+  AI_FRONTIER_MODELS_FLAG,
   type AiCreditPackUsd,
   type AiModelCreditFamily,
   type AnimalId,
@@ -19,6 +20,7 @@ import {
 } from "react";
 import {
   formatModelBadge,
+  getHostedAiModelOption,
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
   useAiCreditsCheckout,
@@ -27,7 +29,7 @@ import { ApiClientError } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
 import type { TurnCredits } from "../api/personalCredits";
 import { qk } from "../api/queries";
-import { useMePassiveQuery } from "../api/useFlag";
+import { useFlag, useMePassiveQuery } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
@@ -275,7 +277,7 @@ export function HostedAiStreamLine({
 
 /** Inline per-turn model picker (`DeepSeek v4.1 Flash ▾`) for Ask bar & Blank doc prompt. */
 export function HostedAiModelPicker({
-  model: _model,
+  model,
   onChange,
   isPaidPlan,
   canManageBilling = false,
@@ -356,12 +358,22 @@ export function HostedAiModelPicker({
     };
   }, [open]);
 
-  const effectiveKey: AiModelCreditFamily = "deepseek";
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
+  const requested = getHostedAiModelOption(model);
+  const effectiveKey: AiModelCreditFamily =
+    !frontierOn || (!isPaidPlan && requested.paidOnly)
+      ? "deepseek"
+      : requested.key;
   const current =
     HOSTED_AI_MODEL_OPTIONS.find((m) => m.key === effectiveKey) ??
     HOSTED_AI_MODEL_OPTIONS[0];
+  const effectiveWeight = modelWeightOf(effectiveKey, weights);
   const exhausted =
     typeof creditsRemaining === "number" && creditsRemaining <= 0;
+  const remainingTurns =
+    frontierOn && typeof creditsRemaining === "number" && effectiveWeight > 1
+      ? Math.floor(Math.max(0, creditsRemaining) / effectiveWeight)
+      : null;
 
   return (
     <div ref={wrapRef} className="oa-ai-mp-wrap" data-hosted-ai-model-picker="">
@@ -388,8 +400,8 @@ export function HostedAiModelPicker({
           aria-label="Select model"
         >
           {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
-            const disabled =
-              Boolean(opt.comingSoon) || (!isPaidPlan && opt.paidOnly);
+            const showComingSoon = !frontierOn && Boolean(opt.comingSoon);
+            const disabled = showComingSoon || (!isPaidPlan && opt.paidOnly);
             const checked = opt.key === effectiveKey;
             const w = modelWeightOf(opt.key, weights);
             return (
@@ -412,7 +424,7 @@ export function HostedAiModelPicker({
                   </span>
                   <span>
                     {opt.name}
-                    {opt.comingSoon && (
+                    {showComingSoon && (
                       <span className="ml-1.5 inline-flex whitespace-nowrap text-[10px] font-medium text-[var(--oa-text-muted)]">
                         Coming soon
                       </span>
@@ -424,14 +436,19 @@ export function HostedAiModelPicker({
             );
           })}
           {turnCredits?.personal.scoped ? (
-            <PersonalModelFooter credits={turnCredits} />
+            <PersonalModelFooter
+              credits={turnCredits}
+              modelWeight={effectiveWeight}
+            />
           ) : isPaidPlan ? (
             <div className="oa-ai-mp-foot">
               <span
                 style={exhausted ? { color: "var(--oa-warning)" } : undefined}
               >
                 {typeof creditsRemaining === "number"
-                  ? `AI credits: ${creditsRemaining.toLocaleString("en-US")} left`
+                  ? remainingTurns !== null
+                    ? `AI credits: ${creditsRemaining.toLocaleString("en-US")} left (${remainingTurns.toLocaleString("en-US")} ${remainingTurns === 1 ? "reply" : "replies"})`
+                    : `AI credits: ${creditsRemaining.toLocaleString("en-US")} left`
                   : "Shared AI credit pool"}
               </span>
               {canManageBilling ? (

@@ -1,5 +1,7 @@
 import { suggestionKey } from "@oa/doc-schema";
 import {
+  AI_FRONTIER_MODELS_FLAG,
+  type AiModelCreditFamily,
   type ArtifactAgent,
   COMMENT_BODY_MAX,
   COMMENT_GUEST_NAME_MAX,
@@ -10,6 +12,7 @@ import {
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_FLAG,
+  hostedAiModelFamilyOf,
   MENTIONS_MAX,
   type MentionCandidate,
   type ReplyBody,
@@ -38,10 +41,12 @@ import {
 } from "../../ai/HostedAiBits";
 import {
   type AiStatusFrame,
+  getHostedAiModelOption,
   isCreditsExhaustedMessage,
   isHostedAiAgent,
   isHostedAiAuthor,
   modelWeightOf,
+  useAssistantDefaultModel,
 } from "../../api/ai";
 import { ApiClientError } from "../../api/client";
 import {
@@ -1201,11 +1206,33 @@ function CommentComposer({
     return null;
   })();
   const matches = found?.items ?? [];
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
+  const hostedMentionVisible = hostedAiOn && matches.some(isHostedAiAgent);
   const assistantCreditsQ = useTurnCredits(
     meQ.data,
     canManageAiBilling,
-    hostedAiOn && matches.some(isHostedAiAgent),
+    hostedMentionVisible,
   );
+  const assistantDefaultModelQ = useAssistantDefaultModel(
+    hostedMentionVisible && isHostedInstance && frontierOn,
+  );
+  const hostedRosterModel = pickerAgents.find(isHostedAiAgent)?.model;
+  const planTier = meQ.data?.instance.billing?.tier ?? "free";
+  const isPaidPlan =
+    planTier === "solo" || planTier === "team" || planTier === "business";
+  const rawAssistantFamily =
+    frontierOn && isHostedInstance
+      ? hostedAiModelFamilyOf(
+          assistantDefaultModelQ.query.data?.model ??
+            hostedRosterModel ??
+            assistantDefaultModelQ.model,
+        )
+      : "deepseek";
+  const assistantModelFamily: AiModelCreditFamily =
+    !frontierOn ||
+    (!isPaidPlan && getHostedAiModelOption(rawAssistantFamily).paidOnly)
+      ? "deepseek"
+      : rawAssistantFamily;
   const recentCount = found?.recentCount ?? 0;
   const menuOpen = matches.length > 0;
   // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
@@ -1827,10 +1854,10 @@ function CommentComposer({
             assistantCreditsQ.data?.totalRemainingCredits
           }
           assistantCreditWeight={modelWeightOf(
-            "deepseek",
+            assistantModelFamily,
             assistantCreditsQ.data?.modelCreditWeights,
           )}
-          assistantModel="deepseek"
+          assistantModel={assistantModelFamily}
           onConfigureAssistant={() => void navigate({ to: "/settings/agents" })}
         />
       )}

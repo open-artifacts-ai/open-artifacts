@@ -1,16 +1,25 @@
 import {
   AI_BYOK_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
+  type AiModelCreditFamily,
   HOSTED_AI_AGENT_HANDLE,
+  hostedAiModelIdOf,
   LIBRARY_THREAD_FLAG,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
+import { useState } from "react";
 import {
+  getHostedAiModelOption,
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
   useAiCredits,
+  useAssistantDefaultModel,
+  useUpdateAssistantDefaultModel,
 } from "../api/ai";
 import { useAssistantPersonalizationOn } from "../api/assistantIdentity";
 import { byokProviderShortLabel, useByokSettings } from "../api/byok";
+import { ApiClientError } from "../api/client";
+import { errorCopy } from "../api/errorCopy";
 import { useLibraryAvailabilityQuery } from "../api/libraryAssistant";
 import { libraryThreadCacheScope } from "../api/libraryThreadCache";
 import { usePersonalCredits } from "../api/personalCredits";
@@ -41,8 +50,10 @@ export function HostedAssistantSettingsCard() {
   const searchOn = useFlag("ai.tool_search");
   const readsOn = useFlag("ai.workspace_reads");
   const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
   const threadOn = useFlag(LIBRARY_THREAD_FLAG);
   const personalizationFlagOn = useAssistantPersonalizationOn();
+  const [modelSaveError, setModelSaveError] = useState<string | null>(null);
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
@@ -114,6 +125,22 @@ export function HostedAssistantSettingsCard() {
   const creditsQ = useAiCredits(
     canManageBilling && !personal.scoped && needCredits,
   );
+  const defaultModelQ = useAssistantDefaultModel(
+    hosted && routing === "oa" && frontierOn,
+  );
+  const updateDefaultModel = useUpdateAssistantDefaultModel(me?.user.id, {
+    onRollbackError: (err) => {
+      const msg =
+        err instanceof ApiClientError &&
+        err.message &&
+        (err.code === "plan_required" ||
+          err.code === "forbidden" ||
+          err.code === "bad_request")
+          ? err.message
+          : errorCopy(err, "Couldn't save your default model. Try again.");
+      setModelSaveError(msg);
+    },
+  });
 
   // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
   if (meState.status === "loading" || (meState.status === "authed" && !me)) {
@@ -135,11 +162,26 @@ export function HostedAssistantSettingsCard() {
 
   const showPersonalization =
     personalizationFlagOn && me.canConnect === true && me.user.role !== "guest";
+  const activeModelFamily: AiModelCreditFamily =
+    frontierOn && hosted && routing === "oa" && isPaidPlan
+      ? defaultModelQ.family
+      : "deepseek";
+  const activeModelOption = getHostedAiModelOption(activeModelFamily);
+  const handleModelChange = (nextKey: AiModelCreditFamily) => {
+    if (!frontierOn || !hosted || routing !== "oa") return;
+    const opt = getHostedAiModelOption(nextKey);
+    if (!isPaidPlan && opt.paidOnly) return;
+    if (nextKey === activeModelFamily) return;
+    setModelSaveError(null);
+    updateDefaultModel.mutate(hostedAiModelIdOf(nextKey));
+  };
   const previewModelLabel = !hosted
     ? "Self-hosted AI"
     : byokActive
       ? `Workspace ${byokProviderLabel} key`
-      : "Built-in assistant";
+      : frontierOn
+        ? activeModelOption.shortName
+        : "Built-in assistant";
 
   const middleSections = (
     <>
@@ -249,8 +291,10 @@ export function HostedAssistantSettingsCard() {
               aria-label="Assistant model"
             >
               {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
-                const disabled = Boolean(opt.comingSoon);
-                const checked = opt.key === "deepseek";
+                const showComingSoon = !frontierOn && Boolean(opt.comingSoon);
+                const disabled =
+                  showComingSoon || (frontierOn && !isPaidPlan && opt.paidOnly);
+                const checked = opt.key === activeModelFamily;
                 const weight = modelWeightOf(
                   opt.key,
                   workspace?.modelCreditWeights,
@@ -269,12 +313,12 @@ export function HostedAssistantSettingsCard() {
                       value={opt.key}
                       checked={checked}
                       disabled={disabled}
-                      onChange={() => {}}
+                      onChange={() => handleModelChange(opt.key)}
                     />
                     <div>
                       <b>
                         {opt.name}
-                        {opt.comingSoon && (
+                        {showComingSoon && (
                           <span className="ml-1.5 inline-flex whitespace-nowrap rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
                             Coming soon
                           </span>
@@ -289,6 +333,15 @@ export function HostedAssistantSettingsCard() {
                 );
               })}
             </div>
+            {modelSaveError && (
+              <p
+                role="alert"
+                className="mt-2 mb-0 text-[length:var(--oa-text-xs)] text-[var(--oa-danger)]"
+                data-model-save-error=""
+              >
+                {modelSaveError}
+              </p>
+            )}
           </div>
         )
       ) : (
@@ -391,7 +444,8 @@ export function HostedAssistantSettingsCard() {
           </span>
         ) : isPaidPlan ? (
           <span className="oa-ai-model-tag acc">
-            Paid tier · DeepSeek active
+            Paid tier · {frontierOn ? activeModelOption.shortName : "DeepSeek"}{" "}
+            active
           </span>
         ) : (
           <span className="oa-ai-model-tag">Free tier · DeepSeek default</span>

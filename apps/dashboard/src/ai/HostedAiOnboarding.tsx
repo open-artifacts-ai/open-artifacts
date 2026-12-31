@@ -1,14 +1,26 @@
-import { HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
+import {
+  AI_BYOK_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
+  type AiModelCreditFamily,
+  type ByokFallbackReason,
+  HOSTED_AI_AGENT_HANDLE,
+  hostedAiModelIdOf,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useState } from "react";
 import {
+  getHostedAiModelOption,
   isCreditsExhaustedError,
   isSelfHostedAiLimitError,
+  useAssistantDefaultModel,
   useHostedAiAsk,
 } from "../api/ai";
 import { useEffectiveAssistantIdentity } from "../api/assistantIdentity";
+import { byokComposerCueText, byokFallbackNoticeText } from "../api/byok";
 import { errorCopy } from "../api/errorCopy";
+import { useLibraryAvailability } from "../api/libraryAssistant";
 import { useTurnCredits, useTurnRefusal } from "../api/personalCredits";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import {
   HostedAiCreditsExhaustedCard,
@@ -43,7 +55,17 @@ export function BlankDocAssistantPrompt({
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const creditsQ = useTurnCredits(me, canManageBilling, visible);
+  const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
+  const byokAvail = useLibraryAvailability(byokFlagOn && visible && hosted);
+  const byok =
+    byokFlagOn && visible && hosted ? (byokAvail?.byok ?? null) : null;
+  const creditsQ = useTurnCredits(me, canManageBilling, visible && !byok);
+  const defaultModel = useAssistantDefaultModel(
+    visible && hosted && frontierOn && !byok,
+  );
+  const [overrideModel, setOverrideModel] =
+    useState<AiModelCreditFamily | null>(null);
   const ask = useHostedAiAsk(artifactId);
   const identity = useEffectiveAssistantIdentity(visible);
 
@@ -51,38 +73,61 @@ export function BlankDocAssistantPrompt({
   const turnRefused = useTurnRefusal(creditsQ, ask, prompt);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [exhausted, setExhausted] = useState(false);
+  const [byokFallbackNotice, setByokFallbackNotice] = useState<{
+    reason?: ByokFallbackReason;
+  } | null>(null);
 
   if (!visible && !ask.isPending && !exhausted) return null;
 
   const atHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
-  const modelKey = "deepseek" as const;
+  const candidateModel =
+    frontierOn && hosted && !byok
+      ? (overrideModel ?? defaultModel.family)
+      : "deepseek";
+  const modelKey: AiModelCreditFamily =
+    !frontierOn ||
+    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
+      ? "deepseek"
+      : candidateModel;
+  const creditBlocked = !byok && creditsQ.blocked;
   const knownExhausted =
     hosted &&
+    !byok &&
     creditsQ.data !== undefined &&
     !creditsQ.data.unmetered &&
     creditsQ.data.totalRemainingCredits <= 0;
   const showExhausted =
-    !creditsQ.personal.scoped && (exhausted || knownExhausted);
+    !byok && creditsQ.personal.scoped ? false : exhausted || knownExhausted;
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || creditsQ.blocked || ask.isPending) return;
+    if (!trimmed || creditBlocked || ask.isPending) return;
     setErrorText(null);
     setExhausted(false);
+    setByokFallbackNotice(null);
     try {
       const result = await ask.mutateAsync({
         prompt: trimmed,
         anchor: { kind: "note" },
+        ...(overrideModel !== null && frontierOn && hosted && !byok
+          ? { model: hostedAiModelIdOf(modelKey) }
+          : {}),
       });
       setPrompt("");
+      setOverrideModel(null);
+      if (result.payer === "oa_fallback" && hosted) {
+        setByokFallbackNotice({ reason: result.fallbackReason });
+      } else {
+        setByokFallbackNotice(null);
+      }
       onDraftDone?.(result.threadId);
     } catch (err) {
       if (
         isCreditsExhaustedError(err) ||
-        (!hosted && isSelfHostedAiLimitError(err))
+        (!hosted && !byok && isSelfHostedAiLimitError(err))
       ) {
-        if (!creditsQ.personal.scoped) setExhausted(true);
+        if (byok || !creditsQ.personal.scoped) setExhausted(true);
       } else {
         setErrorText(errorCopy(err, "Couldn't draft into this doc."));
       }
@@ -109,10 +154,16 @@ export function BlankDocAssistantPrompt({
               setErrorText(null);
             }}
           />
-          {hosted ? (
+          {byok ? (
+            <span className="oa-byok-cue" data-byok-composer-cue="">
+              {byokFallbackNotice
+                ? "Open Artifacts credits · DeepSeek v4.1 Flash"
+                : byokComposerCueText(byok)}
+            </span>
+          ) : hosted ? (
             <HostedAiModelPicker
               model={modelKey}
-              onChange={() => {}}
+              onChange={setOverrideModel}
               isPaidPlan={isPaidPlan}
               canManageBilling={canManageBilling}
               turnCredits={creditsQ}
@@ -127,15 +178,24 @@ export function BlankDocAssistantPrompt({
             type="submit"
             size="sm"
             className="h-7 px-2.5"
-            disabled={!prompt.trim() || creditsQ.blocked || ask.isPending}
+            disabled={!prompt.trim() || creditBlocked || ask.isPending}
           >
             Draft
           </Button>
         </form>
       )}
 
-      {!ask.isPending && (
+      {!ask.isPending && !byok && (
         <TurnCreditNotice credits={creditsQ} refused={turnRefused} />
+      )}
+      {byokFallbackNotice && (
+        <p
+          role="status"
+          data-byok-fallback-notice=""
+          className="mt-1.5 mb-0 text-[length:var(--oa-text-xs)] text-[var(--oa-fg-muted)]"
+        >
+          {byokFallbackNoticeText(byokFallbackNotice.reason)}
+        </p>
       )}
       {ask.isPending && (
         <div className="mt-2">

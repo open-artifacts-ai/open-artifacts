@@ -10,6 +10,10 @@ import {
 } from "@oa/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isEmbed } from "../embed";
+import {
+  captureAvailabilityFetchSnapshot,
+  reconcileAvailabilityRead,
+} from "./assistantModelSync";
 import { api } from "./client";
 import { useFlag, useMePassiveQuery } from "./useFlag";
 
@@ -17,8 +21,10 @@ export const libraryAssistantQk = ["ai", "library"] as const;
 
 /** Raw query wrapper so Settings can distinguish pending/error from confirmed OA routing. */
 export function useLibraryAvailabilityQuery(active = true) {
+  const qc = useQueryClient();
   const flag = useFlag(HOSTED_AI_FLAG);
   const me = useMePassiveQuery().data;
+  const userId = me?.user.id;
   const eligible =
     active &&
     flag &&
@@ -27,12 +33,19 @@ export function useLibraryAvailabilityQuery(active = true) {
     me?.canConnect === true &&
     me.user.role !== "guest";
   const query = useQuery({
-    queryKey: [...libraryAssistantQk, "availability", me?.user.id],
+    queryKey: [...libraryAssistantQk, "availability", userId],
     enabled: eligible,
     retry: false,
     staleTime: 60_000,
-    queryFn: ({ signal }) =>
-      api.get(R.aiLibrary, LibraryAvailabilitySchema, signal),
+    queryFn: async ({ signal }) => {
+      const start = captureAvailabilityFetchSnapshot(qc, userId);
+      const avail = await api.get(
+        R.aiLibrary,
+        LibraryAvailabilitySchema,
+        signal,
+      );
+      return reconcileAvailabilityRead(qc, userId, start, avail);
+    },
   });
   return { eligible, query };
 }

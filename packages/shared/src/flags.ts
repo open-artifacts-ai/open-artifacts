@@ -135,6 +135,12 @@ import { z } from "zod";
  * personalization (#6108). Off, `/api/v1/assistant/identity*` and
  * `/api/v1/assistant/avatars/*` 404 and all surfaces fail closed to
  * `@Assistant` and the default mark.
+ * `ai.frontier_models`: Unlock non-default hosted Assistant frontier models
+ * (`gpt-6-luna`, `gpt-6.1-terra`, `claude-sonnet-5-5`) alongside `deepseek`,
+ * plus member default model persistence (#6142). Off, `/api/v1/assistant/model`
+ * 404s, explicit non-default hosted model requests fail closed, saved defaults
+ * safely fall back to `deepseek`, and all UI surfaces keep the existing
+ * DeepSeek-only / Coming soon layout.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -219,6 +225,8 @@ export const LIBRARY_THREAD_FLAG = "ai.library_thread" as const;
 /** #6108: per-member Assistant custom @handle and avatar (animal mark or uploaded photo). Needs `agents.hosted_ai` too. */
 export const AI_ASSISTANT_PERSONALIZATION_FLAG =
   "ai.assistant_personalization" as const;
+/** #6142: unlock hosted Assistant frontier models (gpt-6-luna, gpt-6.1-terra, claude-sonnet-5-5) and default model persistence. Needs `agents.hosted_ai` too. */
+export const AI_FRONTIER_MODELS_FLAG = "ai.frontier_models" as const;
 export const AI_CONNECTORS_FLAG = "ai.connectors" as const;
 /** Runtime flag key for local stdio MCP connectors via Desktop helper relay (#5309). */
 export const AI_LOCAL_STDIO_CONNECTORS_FLAG =
@@ -305,6 +313,7 @@ export const RUNTIME_FLAGS = [
   AI_BYOK_FLAG,
   LIBRARY_THREAD_FLAG,
   AI_ASSISTANT_PERSONALIZATION_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
@@ -388,6 +397,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_BYOK_FLAG]: false,
   [LIBRARY_THREAD_FLAG]: false,
   [AI_ASSISTANT_PERSONALIZATION_FLAG]: false,
+  [AI_FRONTIER_MODELS_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
   [ONBOARDING_DESKTOP_FIRST_FLAG]: false,
@@ -459,6 +469,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_BYOK_FLAG]: z.boolean().default(false),
   [LIBRARY_THREAD_FLAG]: z.boolean().default(false),
   [AI_ASSISTANT_PERSONALIZATION_FLAG]: z.boolean().default(false),
+  [AI_FRONTIER_MODELS_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
   [ONBOARDING_DESKTOP_FIRST_FLAG]: z.boolean().default(false),
@@ -623,6 +634,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_BYOK_FLAG]: { tier: "internal" },
   [LIBRARY_THREAD_FLAG]: { tier: "internal" },
   [AI_ASSISTANT_PERSONALIZATION_FLAG]: { tier: "internal" },
+  [AI_FRONTIER_MODELS_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
   [ONBOARDING_DESKTOP_FIRST_FLAG]: { tier: "internal" },

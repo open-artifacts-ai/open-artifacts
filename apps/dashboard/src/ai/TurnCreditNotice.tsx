@@ -10,7 +10,13 @@ function reservedCopy(amount: number) {
   return `${creditAmount(amount)} ${subject} reserved for work in progress. Check again when it finishes.`;
 }
 
-export function PersonalModelFooter({ credits }: { credits: TurnCredits }) {
+export function PersonalModelFooter({
+  credits,
+  modelWeight = 1,
+}: {
+  credits: TurnCredits;
+  modelWeight?: number;
+}) {
   const { enabled, balance } = credits.personal;
   if (!enabled || balance.isError || !balance.data) return null;
   const {
@@ -20,11 +26,16 @@ export function PersonalModelFooter({ credits }: { credits: TurnCredits }) {
     assignedMicroUsd,
     workspaceLimited,
   } = balance.data;
+  const weight = Math.max(1, Math.floor(modelWeight));
+  const perReplyCopy =
+    weight === 1
+      ? "Up to 1 credit per reply."
+      : `Up to ${weight} credits per reply.`;
   const detail = workspaceLimited
     ? `${creditAmount(includedRemainingMicroUsd)} monthly credits left · ${creditAmount(assignedMicroUsd)} prepaid credits assigned`
     : availableMicroUsd
       ? balance.data.monthlyAllowanceMicroUsd
-        ? "Up to 1 credit per reply."
+        ? perReplyCopy
         : prepaid
       : reservedMicroUsd
         ? reservedCopy(reservedMicroUsd)

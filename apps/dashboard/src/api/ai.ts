@@ -1,4 +1,5 @@
 import {
+  AI_FRONTIER_MODELS_FLAG,
   AI_MODEL_CREDIT_WEIGHTS,
   type AiCreditsAutoReloadPatch,
   AiCreditsAutoReloadViewSchema,
@@ -9,22 +10,48 @@ import {
   AiCreditsViewSchema,
   type AiModelCreditFamily,
   type ArtifactAgent,
+  type AssistantModelPref,
+  AssistantModelPrefSchema,
   type CommentAuthor,
   HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
   type HostedAiAskInput,
   HostedAiAskResultSchema,
   type HostedAiCreditsExhaustedDetails,
   HostedAiCreditsExhaustedDetailsSchema,
+  type HostedAiModel,
   type HostedAiStatusPhase,
+  hostedAiModelFamilyOf,
+  type LibraryAvailability,
+  R,
 } from "@oa/shared";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { isEmbed } from "../embed";
+import {
+  type AssistantModelSyncState,
+  getAssistantModelSyncState,
+  type QueuedAssistantModelSave,
+} from "./assistantModelSync";
 import { ApiClientError, api } from "./client";
 import { commentsKey } from "./comments";
 import { activityKey } from "./connectors";
-import { useMePassiveQuery } from "./useFlag";
+import {
+  libraryAssistantQk,
+  useLibraryAvailabilityQuery,
+} from "./libraryAssistant";
+import { useFlag, useMePassiveQuery } from "./useFlag";
 
 export const aiQk = {
   credits: ["billing", "ai-credits"] as const,
+  assistantModel: (userId?: string) =>
+    ["ai", "assistant-model", userId ?? ""] as const,
 };
 
 export type AiStatusFrame = {
@@ -306,5 +333,265 @@ export function useHostedAiAsk(artifactId: string) {
       void qc.invalidateQueries({ queryKey: commentsKey(artifactId) });
       void qc.invalidateQueries({ queryKey: aiQk.credits });
     },
+  });
+}
+
+/** True when both `agents.hosted_ai` and `ai.frontier_models` are ON (#6142). */
+export function useAssistantFrontierModelsOn(): boolean {
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
+  return hostedAiOn && frontierOn;
+}
+
+/**
+ * Reads the signed-in member's default hosted Assistant model preference (#6142).
+ * Makes zero network requests when `ai.frontier_models` is OFF, self-hosted,
+ * embedded, or ineligible, and safely clamps paid-only models to `"deepseek"`
+ * when on a free/trial tier.
+ */
+export function useAssistantDefaultModel(active = true) {
+  const qc = useQueryClient();
+  const frontierOn = useAssistantFrontierModelsOn();
+  const meQuery = useMePassiveQuery();
+  const me401 =
+    meQuery.error instanceof ApiClientError && meQuery.error.status === 401;
+  const me = me401 ? undefined : meQuery.data;
+  const hosted = me?.instance.hosted === true;
+  const planTier = me?.instance.billing?.tier ?? "free";
+  const isPaidPlan =
+    planTier === "solo" || planTier === "team" || planTier === "business";
+  const eligible =
+    active &&
+    frontierOn &&
+    hosted &&
+    !isEmbed() &&
+    me?.canConnect === true &&
+    me.user.role !== "guest";
+  const userId = me?.user.id;
+  const query = useQuery<AssistantModelPref>({
+    queryKey: aiQk.assistantModel(userId),
+    enabled: eligible,
+    retry: false,
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      const pref = await api.get(
+        R.assistantModel,
+        AssistantModelPrefSchema,
+        signal,
+      );
+      const syncState = getAssistantModelSyncState(qc, userId);
+      if (!syncState.inFlight && !syncState.pending) {
+        syncState.confirmed = pref;
+        const libKey = [...libraryAssistantQk, "availability", userId] as const;
+        syncState.applyingCache = true;
+        try {
+          qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
+            cur ? { ...cur, defaultModel: pref.model } : cur,
+          );
+        } finally {
+          syncState.applyingCache = false;
+        }
+      }
+      return pref;
+    },
+  });
+  const libAvail = useLibraryAvailabilityQuery(
+    eligible && !query.data && !query.isError,
+  );
+  const rawModel: HostedAiModel = !frontierOn
+    ? HOSTED_AI_DEFAULT_MODEL
+    : (query.data?.model ??
+      libAvail.query.data?.defaultModel ??
+      HOSTED_AI_DEFAULT_MODEL);
+  const rawFamily = hostedAiModelFamilyOf(rawModel);
+  const clamped =
+    !frontierOn || (!isPaidPlan && getHostedAiModelOption(rawFamily).paidOnly);
+  const family: AiModelCreditFamily = clamped ? "deepseek" : rawFamily;
+  const model: HostedAiModel = clamped ? HOSTED_AI_DEFAULT_MODEL : rawModel;
+  return {
+    model,
+    family,
+    frontierOn,
+    isPaidPlan,
+    eligible,
+    query,
+  };
+}
+
+function applyAssistantModelCaches(
+  qc: QueryClient,
+  userId: string | undefined,
+  pref: AssistantModelPref,
+  state: AssistantModelSyncState,
+) {
+  const modelKey = aiQk.assistantModel(userId);
+  const libKey = [...libraryAssistantQk, "availability", userId] as const;
+  state.applyingCache = true;
+  try {
+    qc.setQueryData<AssistantModelPref>(modelKey, pref);
+    qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
+      cur ? { ...cur, defaultModel: pref.model } : cur,
+    );
+  } finally {
+    state.applyingCache = false;
+  }
+}
+
+async function drainAssistantModelQueue(
+  qc: QueryClient,
+  userId: string | undefined,
+  state: AssistantModelSyncState,
+  initial: QueuedAssistantModelSave,
+) {
+  state.inFlight = true;
+  let current: QueuedAssistantModelSave | null = initial;
+  try {
+    while (current) {
+      const batch = current;
+      current = null;
+      state.inFlightModel = batch.model;
+      try {
+        const next = await api.send(
+          "PATCH",
+          R.assistantModel,
+          { model: batch.model },
+          AssistantModelPrefSchema,
+        );
+        state.confirmed = next;
+        if (state.pending) {
+          // A newer selection arrived while this PATCH was in flight: keep the
+          // newer optimistic UI and advance immediately to the latest choice.
+          for (const w of batch.waiters) w.resolve(next);
+          current = state.pending;
+          state.pending = null;
+          continue;
+        }
+        applyAssistantModelCaches(qc, userId, next, state);
+        void qc.invalidateQueries({ queryKey: ["comment-agents"] });
+        for (const w of batch.waiters) w.resolve(next);
+      } catch (err) {
+        if (state.pending) {
+          // Superseded click failed: ignore stale error and proceed immediately
+          // to the newer pending selection without rolling back.
+          for (const w of batch.waiters) w.reject(err);
+          current = state.pending;
+          state.pending = null;
+          continue;
+        }
+        const rollback = state.confirmed;
+        const modelKey = aiQk.assistantModel(userId);
+        if (rollback) {
+          applyAssistantModelCaches(qc, userId, rollback, state);
+        } else {
+          qc.removeQueries({ queryKey: modelKey, exact: true });
+        }
+        void qc.invalidateQueries({ queryKey: modelKey });
+        for (const listener of state.errorListeners) {
+          listener(err);
+        }
+        for (const w of batch.waiters) w.reject(err);
+      }
+    }
+  } finally {
+    state.inFlight = false;
+    state.inFlightModel = null;
+    if (state.pending) {
+      const nextPending = state.pending;
+      state.pending = null;
+      void drainAssistantModelQueue(qc, userId, state, nextPending);
+    }
+  }
+}
+
+function enqueueAssistantModelUpdate(
+  qc: QueryClient,
+  userId: string | undefined,
+  model: HostedAiModel,
+): Promise<AssistantModelPref> {
+  const state = getAssistantModelSyncState(qc, userId);
+  const modelKey = aiQk.assistantModel(userId);
+  const libKey = [...libraryAssistantQk, "availability", userId] as const;
+
+  // Record if a Library availability GET is already in flight before this write
+  // so its late settlement cannot overwrite the newer optimistic/confirmed model.
+  if (
+    state.libFetchStart === null &&
+    qc.isFetching({ queryKey: libKey, exact: true }) > 0
+  ) {
+    state.libFetchStart = { seq: state.latestSeq, duringWrite: false };
+  }
+  const seq = ++state.latestSeq;
+
+  if (!state.inFlight && !state.pending) {
+    const currentPref = qc.getQueryData<AssistantModelPref>(modelKey);
+    const currentLib = qc.getQueryData<LibraryAvailability>(libKey);
+    state.confirmed =
+      currentPref ??
+      (currentLib?.defaultModel
+        ? { model: currentLib.defaultModel, updatedAt: null }
+        : { model: HOSTED_AI_DEFAULT_MODEL, updatedAt: null });
+  }
+
+  void qc.cancelQueries({ queryKey: modelKey });
+  const prev = qc.getQueryData<AssistantModelPref>(modelKey);
+  applyAssistantModelCaches(
+    qc,
+    userId,
+    {
+      model,
+      updatedAt: prev?.updatedAt ?? null,
+    },
+    state,
+  );
+
+  return new Promise<AssistantModelPref>((resolve, reject) => {
+    const waiter = { resolve, reject };
+    if (state.inFlight) {
+      if (state.pending) {
+        // Coalesce intermediate un-sent selections into the latest choice.
+        state.pending.model = model;
+        state.pending.seq = seq;
+        state.pending.waiters.push(waiter);
+      } else {
+        state.pending = { model, seq, waiters: [waiter] };
+      }
+      return;
+    }
+    void drainAssistantModelQueue(qc, userId, state, {
+      model,
+      seq,
+      waiters: [waiter],
+    });
+  });
+}
+
+/**
+ * Optimistically persists the member's default hosted Assistant model in
+ * `assistant_prefs.model`, reconciles from the server response, and rolls back
+ * cleanly on error (#6142). Serializes and coalesces PATCHes per `(QueryClient,
+ * userId)` across component mounts so earlier writes can never commit after
+ * newer picks or roll back stale state across remounts, while keeping both
+ * preference and Library availability caches in lockstep.
+ */
+export function useUpdateAssistantDefaultModel(
+  userId?: string,
+  opts?: { onRollbackError?: (err: unknown) => void },
+) {
+  const qc = useQueryClient();
+  const onRollbackErrorRef = useRef(opts?.onRollbackError);
+  onRollbackErrorRef.current = opts?.onRollbackError;
+
+  useEffect(() => {
+    const state = getAssistantModelSyncState(qc, userId);
+    const listener = (err: unknown) => onRollbackErrorRef.current?.(err);
+    state.errorListeners.add(listener);
+    return () => {
+      state.errorListeners.delete(listener);
+    };
+  }, [qc, userId]);
+
+  return useMutation({
+    mutationFn: (model: HostedAiModel) =>
+      enqueueAssistantModelUpdate(qc, userId, model),
   });
 }

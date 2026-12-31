@@ -13,11 +13,11 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_KIND,
-  HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
   NAME_FILLERS,
   PRESENCE_PALETTE_SIZE,
   stripNameControls,
 } from "@oa/shared";
+import { hostedAiAttributionLabel } from "../ai/identity.js";
 
 /** Longest name shown, in code points. */
 const NAME_MAX = 80;
@@ -493,11 +493,7 @@ export function versionAgentRef(
       : undefined;
     const hostedProduct =
       isHosted && model !== undefined && opts?.hostedInstall !== undefined
-        ? model === HOSTED_AI_DEFAULT_MODEL
-          ? opts.hostedInstall
-            ? HOSTED_AI_ATTRIBUTION_PRODUCT
-            : HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT
-          : `${opts.hostedInstall ? "Hosted" : "Self-hosted"} · ${model.split("/").pop() || model}`
+        ? hostedAiAttributionLabel(model, opts.hostedInstall)
         : undefined;
     return {
       name: linkedAgentName(identity, opts?.face, row.createdAt),
@@ -550,11 +546,7 @@ export function agentFace(
     const resolvedModel = a.model ?? HOSTED_AI_DEFAULT_MODEL;
     const hostedProduct =
       isHosted && !v.outsider && v.hostedInstall !== undefined
-        ? resolvedModel === HOSTED_AI_DEFAULT_MODEL
-          ? v.hostedInstall
-            ? HOSTED_AI_ATTRIBUTION_PRODUCT
-            : HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT
-          : `${v.hostedInstall ? "Hosted" : "Self-hosted"} · ${resolvedModel.split("/").pop() || resolvedModel}`
+        ? hostedAiAttributionLabel(resolvedModel, v.hostedInstall)
         : undefined;
     const canPersonalize = isHosted && !v.outsider && !(v.guest && !me);
     const customName = canPersonalize

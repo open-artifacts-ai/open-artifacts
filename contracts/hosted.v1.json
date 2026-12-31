@@ -1339,6 +1339,15 @@
         "ai.assistant_personalization"
       ]
     },
+    "GET /api/v1/assistant/model": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.frontier_models"
+      ]
+    },
     "GET /api/v1/assistant/thread": {
       "action": "mcp.connect",
       "auth": "org",
@@ -1949,6 +1958,15 @@
       "runtimeFlags": [
         "agents.hosted_ai",
         "ai.assistant_personalization"
+      ]
+    },
+    "PATCH /api/v1/assistant/model": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.frontier_models"
       ]
     },
     "PATCH /api/v1/billing/ai-credits/auto-reload": {
@@ -3184,6 +3202,10 @@
       "tier": "internal"
     },
     "ai.connectors": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.frontier_models": {
       "defaultEnabled": false,
       "tier": "internal"
     },

@@ -2,6 +2,7 @@ import {
   AI_ASK_RESUME_FLAG,
   AI_ASSISTANT_PERSONALIZATION_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
   ASSISTANT_HANDLE_RE,
   type ConnectorPrompt,
   type ConnectorTrace,
@@ -105,6 +106,10 @@ import {
   type HostedAiMeter,
   type HostedAiMeterSettlement,
 } from "./meter-types.js";
+import {
+  assertRequestedHostedModelAllowed,
+  isPaidPlanForFrontierModels,
+} from "./model-policy.js";
 import { isModel, models } from "./models.js";
 import { isMove, previewMove } from "./move-preview.js";
 import { getAssistantIdentity } from "./personalization.js";
@@ -606,8 +611,12 @@ export async function runHostedAiTurn(
   const configOn = Boolean(
     !peer && flags?.[HOSTED_AI_FLAG] && flags[MCP_INSTANCE_CONFIG_FLAG],
   );
+  const frontierOn = Boolean(
+    !peer && flags?.[HOSTED_AI_FLAG] && flags[AI_FRONTIER_MODELS_FLAG],
+  );
+  const needPrefs = configOn || (frontierOn && !byokRoute && !opts.model);
   const [prefs, customIdentity] = await Promise.all([
-    configOn
+    needPrefs
       ? raceWithSignal(
           getAssistantPrefs(env, user.id, {
             personalizationEnabled: personalizationOn,
@@ -637,19 +646,32 @@ export async function runHostedAiTurn(
     errorKind: string;
     status?: number;
   } | null = null;
-  let model = activeByok
-    ? activeByok.model
-    : (opts.model ??
-      (agent ? prefs?.model : undefined) ??
-      HOSTED_AI_DEFAULT_MODEL);
+  let model: string;
+  if (activeByok) {
+    model = activeByok.model;
+  } else if (opts.model !== undefined) {
+    model = await raceWithSignal(
+      assertRequestedHostedModelAllowed(env, flags, opts.model, now()),
+      opts.signal,
+    );
+  } else if (
+    frontierOn &&
+    prefs?.model &&
+    prefs.model !== HOSTED_AI_DEFAULT_MODEL &&
+    isModel(prefs.model)
+  ) {
+    const paid = await raceWithSignal(
+      isPaidPlanForFrontierModels(env, now()),
+      opts.signal,
+    );
+    model = paid ? prefs.model : HOSTED_AI_DEFAULT_MODEL;
+  } else {
+    model = HOSTED_AI_DEFAULT_MODEL;
+  }
   let attribution = activeByok
     ? hostedAiByokAttributionLabel(activeByok.model)
     : hostedAiAttributionLabel(model, hosted);
-  if (
-    !activeByok &&
-    ((agent && !isModel(model)) ||
-      (!agent && model !== HOSTED_AI_DEFAULT_MODEL && isModel(model)))
-  )
+  if (!activeByok && !isModel(model))
     throw new ApiError("ai_unavailable", "Model unavailable.");
   const trace: ConnectorTrace = [];
   let connectorPrompt: ConnectorPrompt | undefined;
@@ -1069,9 +1091,17 @@ export async function runHostedAiTurn(
       ...(opts.runId ? { runId: opts.runId } : {}),
     };
     if (!agent) {
-      return await runBounded((signal) =>
-        invokeWorkersAiChat(env, oaInput, signal),
-      );
+      if (model === HOSTED_AI_DEFAULT_MODEL) {
+        return await runBounded((signal) =>
+          invokeWorkersAiChat(env, oaInput, signal),
+        );
+      }
+      try {
+        return await runBounded((signal) => generateStep(env, oaInput, signal));
+      } catch (err) {
+        if (err instanceof ApiError || isTurnAbortError(err)) throw err;
+        throw new ApiError("ai_unavailable", "Model unavailable.");
+      }
     }
     const result: StepOutcome | null = await runBounded(() =>
       agent.step(oaInput),
@@ -1434,7 +1464,7 @@ export async function runHostedAiTurn(
               ],
               !!catalog,
               mode,
-              prefs?.customInstructions,
+              configOn ? prefs?.customInstructions : undefined,
               customIdentity?.handle ?? null,
             ),
       },

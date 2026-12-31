@@ -1,0 +1,9 @@
+{
+  "changes": [
+    "add routes GET /api/v1/assistant/model",
+    "add routes PATCH /api/v1/assistant/model",
+    "add runtimeFlags ai.frontier_models"
+  ],
+  "compatibility": "additive",
+  "tests": "Server and dashboard Vitest suites (frontier-models.6142.test.ts, frontier-models.6142.test.tsx, authz.surface-matrix.test.ts) cover ai.frontier_models off (404 on model pref routes, 403 fail-closed on non-default requests, safe DeepSeek fallback) and on (default persistence, paid-plan gating, per-turn overrides, 1/1/4/8 credit weights, BYOK precedence)."
+}
