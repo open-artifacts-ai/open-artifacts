@@ -744,7 +744,7 @@ export function TopNavV2({
         </button>
       )}
       {!phone && newVersionButton}
-      {!phone && !embedded && connections && (
+      {!phone && connections && (
         <button
           type="button"
           className="vbtn icon"
@@ -758,14 +758,14 @@ export function TopNavV2({
           <Link2 size={14} aria-hidden="true" />
         </button>
       )}
-      {!phone && !embedded && versionChip}
+      {!phone && versionChip}
       {!phone && (
         <>
           <span className="vsep" />
           {docMode}
         </>
       )}
-      {phone && !embedded && connections && (
+      {phone && connections && (
         <button
           type="button"
           className="vbtn icon"
@@ -934,8 +934,9 @@ export function TopNavV2({
         </Popover>
       )}
       {!phone &&
-        !embedded &&
-        (gone ? (
+        (embedded ? (
+          embedded.openFull
+        ) : gone ? (
           <button
             type="button"
             className="vbtn icon"
@@ -1263,7 +1264,6 @@ export function TopNavV2({
           )}
           {!phone && !editingTitle && docSync}
           {!phone && !editingTitle && showReadOnlyPill && <ReadOnlyPill />}
-          {!phone && embedded && versionChip}
           <VisibilityCue
             visibility={artifact.visibility}
             org={org}
@@ -1299,7 +1299,6 @@ export function TopNavV2({
         >
           {embedded && !phone && live}
           {!phone && actions}
-          {embedded?.openFull}
         </div>
       </div>
       {!embedded && mobileNavigation}
