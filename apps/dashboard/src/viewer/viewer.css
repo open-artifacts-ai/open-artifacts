@@ -4518,7 +4518,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     position: relative;
     height: 28px;
     min-height: 28px;
-    min-width: 26px;
+    min-width: 28px;
     padding: 0 4px;
   }
   .oa-fb-btn[data-tool="headings"] {
