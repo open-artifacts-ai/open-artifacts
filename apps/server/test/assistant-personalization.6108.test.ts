@@ -837,6 +837,24 @@ describe("Assistant personalization backend (#6108 Slice 1)", () => {
       avatar: { kind: "animal", animal: "owl", color: 4 },
     });
 
+    // #6138: GET /api/v1/artifacts/:id pageAgent also preserves personalized handle AND custom avatar for Leo!
+    const leoArtifact = (await (
+      await api(app as never, R.artifact(page.id), leo.cookie, {}, eOn)
+    ).json()) as {
+      pageAgent?: {
+        key: string;
+        name: string;
+        hosted?: boolean;
+        avatar?: unknown;
+      };
+    };
+    expect(leoArtifact.pageAgent).toMatchObject({
+      key: HOSTED_AI_AGENT_KEY,
+      name: jarvis,
+      hosted: true,
+      avatar: { kind: "animal", animal: "owl", color: 4 },
+    });
+
     const mayaRoster = (await (
       await api(app as never, R.artifactAgents(page.id), maya.cookie, {}, eOn)
     ).json()) as ArtifactAgent[];

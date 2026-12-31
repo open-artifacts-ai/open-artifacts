@@ -1818,7 +1818,10 @@ function CommentComposer({
           anchorRef={ref}
           hostedAi={hostedAiOn}
           hosted={isHostedInstance}
-          assistantHandle={HOSTED_AI_AGENT_NAME}
+          assistantHandle={
+            agents?.find((a) => isHostedAiAgent(a))?.name ??
+            HOSTED_AI_AGENT_NAME
+          }
           personalCreditsLabel={mentionCreditLabel(assistantCreditsQ)}
           assistantCreditsRemaining={
             assistantCreditsQ.data?.totalRemainingCredits

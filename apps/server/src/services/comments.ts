@@ -3410,6 +3410,7 @@ export async function pageAgentFor(
       ...(p.product ? { product: p.product } : {}),
       ...(p.appKind ? { appKind: p.appKind } : {}),
       ...(p.animal ? { animal: p.animal } : {}),
+      ...(p.avatar ? { avatar: p.avatar } : {}),
     };
   } catch {
     return null;
@@ -3454,6 +3455,7 @@ export async function linkedAgentOverride(
       ...(p.product ? { product: p.product } : {}),
       ...(p.appKind ? { appKind: p.appKind } : {}),
       ...(p.animal ? { animal: p.animal } : {}),
+      ...(p.avatar ? { avatar: p.avatar } : {}),
     };
   } catch {
     return null;

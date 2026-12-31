@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentReceiptSchema } from "./agent-actions.js";
+import { AssistantAvatarSchema } from "./assistant-identity.js";
 import { DEFAULT_RUNTIME_FLAGS, RuntimeFlagsSchema } from "./flags.js";
 import { FORMATS, type Format, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
@@ -562,6 +563,8 @@ export const PageAgentSchema = z.object({
   animal: z
     .object({ id: z.string(), color: z.number().int().min(0) })
     .optional(),
+  /** #6108/#6138: personalized assistant avatar when ai.assistant_personalization is on. */
+  avatar: AssistantAvatarSchema.optional(),
 });
 export type PageAgent = z.infer<typeof PageAgentSchema>;
 

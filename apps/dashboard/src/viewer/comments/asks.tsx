@@ -605,10 +605,12 @@ function MentionToken({
         kind: "agent",
         name: face.name,
         for: face.for,
+        hosted: face.hosted,
         linked: face.linked,
         product: face.product,
         appKind: face.appKind,
         animal: face.animal,
+        avatar: face.avatar,
         me: false,
       };
   const line = person?.invited

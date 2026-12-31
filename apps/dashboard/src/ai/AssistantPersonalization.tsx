@@ -1,15 +1,18 @@
 import {
   type AnimalId,
   type AssistantAvatar,
+  type AssistantIdentity,
   type AssistantIdentityPatch,
   HOSTED_AI_AGENT_HANDLE,
   normalizeAssistantHandleInput,
   validateAssistantHandleFormat,
 } from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { ImagePlus } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   assistantIdentityErrorCopy,
+  assistantIdentityQk,
   DEFAULT_ASSISTANT_IDENTITY,
   useAssistantIdentity,
   useCheckAssistantHandle,
@@ -34,10 +37,10 @@ function firstNameOf(name: string): string {
 }
 
 /**
- * #6108 Settings -> Agents personalization frame (ported from DoR GCQ79KA9b5ANE9ZA v2).
- * Wraps the middle sections of `.oa-ai-assistant-card` so Live Identity Preview,
- * Handle input, and Avatar picker sit above Model/Connectors/Instructions and the
- * Save bar sits at the bottom. Only rendered when `ai.assistant_personalization` is ON.
+ * #6108/#6138 Settings -> Agents personalization frame (ported from DoR GCQ79KA9b5ANE9ZA v3).
+ * Places Live Identity Preview, Handle input, Avatar picker, inline save error, and
+ * Save bar together above Model/BYOK/Connectors/Instructions. Only rendered when
+ * `ai.assistant_personalization` is ON.
  */
 export function AssistantPersonalizationFrame({
   userId,
@@ -50,6 +53,7 @@ export function AssistantPersonalizationFrame({
   modelLabel: string;
   children: ReactNode;
 }) {
+  const qc = useQueryClient();
   const { query } = useAssistantIdentity(true);
   const loaded = query.isSuccess && query.data !== undefined;
   const loadPending = query.isPending && !query.data;
@@ -79,18 +83,63 @@ export function AssistantPersonalizationFrame({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [justSavedMsg, setJustSavedMsg] = useState<string | null>(null);
+  const [partialSaveHandle, setPartialSaveHandle] = useState<string | null>(
+    null,
+  );
   const [resetNotice, setResetNotice] = useState<string | null>(null);
 
-  // Sync draft fields once the confirmed server baseline arrives.
-  const hydratedRef = useRef(Boolean(query.data));
+  // Sync untouched draft fields independently whenever the confirmed server
+  // baseline updates (e.g. initial load or a sibling tab saving a rename/preset),
+  // without clobbering dirty edits or a staged upload photo.
+  const draftRef = useRef({
+    draftHandle,
+    avatarTab,
+    animal,
+    color,
+    pendingFile,
+  });
+  draftRef.current = { draftHandle, avatarTab, animal, color, pendingFile };
+  const syncedBaselineRef = useRef<typeof query.data>(query.data);
   useEffect(() => {
-    if (!query.data || hydratedRef.current) return;
-    hydratedRef.current = true;
-    setDraftHandle(query.data.handle ?? "");
-    setAvatarTab(query.data.avatar.kind);
-    if (query.data.avatar.kind === "animal") {
+    if (!query.data || syncedBaselineRef.current === query.data) return;
+    const prev = syncedBaselineRef.current;
+    const cur = draftRef.current;
+    const handleWasClean =
+      !prev ||
+      normalizeAssistantHandleInput(cur.draftHandle) === (prev.handle ?? "");
+    const avatarWasClean =
+      !prev ||
+      (cur.avatarTab === prev.avatar.kind &&
+        cur.pendingFile === null &&
+        (prev.avatar.kind !== "animal" ||
+          (cur.animal === prev.avatar.animal &&
+            cur.color === prev.avatar.color)));
+    const animalPresetWasClean =
+      !prev ||
+      (prev.avatar.kind !== "animal"
+        ? cur.avatarTab !== "animal"
+        : cur.animal === prev.avatar.animal && cur.color === prev.avatar.color);
+    const serverHandleChanged =
+      prev !== undefined && (prev.handle ?? "") !== (query.data.handle ?? "");
+    syncedBaselineRef.current = query.data;
+    if (handleWasClean) {
+      setDraftHandle(query.data.handle ?? "");
+    }
+    if (avatarWasClean) {
+      setAvatarTab(query.data.avatar.kind);
+    }
+    if (
+      query.data.avatar.kind === "animal" &&
+      (avatarWasClean || animalPresetWasClean)
+    ) {
       setAnimal(query.data.avatar.animal as AnimalId);
       setColor(query.data.avatar.color);
+    }
+    if (serverHandleChanged) {
+      setPartialSaveHandle((current) =>
+        current && current !== query.data?.displayHandle ? null : current,
+      );
+      setJustSavedMsg(null);
     }
   }, [query.data]);
 
@@ -199,6 +248,7 @@ export function AssistantPersonalizationFrame({
     syncDraftTo(saved);
     setSaveError(null);
     setJustSavedMsg(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
   };
 
@@ -206,6 +256,7 @@ export function AssistantPersonalizationFrame({
     setSaveError(null);
     setUploadError(null);
     setJustSavedMsg(null);
+    setPartialSaveHandle(null);
     if (!hasSavedCustom) {
       syncDraftTo(DEFAULT_ASSISTANT_IDENTITY);
       setResetNotice("Reset to default @Assistant and Open Artifacts mark.");
@@ -231,6 +282,7 @@ export function AssistantPersonalizationFrame({
     if (!file) return;
     setSaveError(null);
     setJustSavedMsg(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
     const err = validateAvatarFile(file);
     if (err) {
@@ -264,6 +316,7 @@ export function AssistantPersonalizationFrame({
     setSaveError(null);
     setUploadError(null);
     setJustSavedMsg(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
     if (pendingFile) {
       clearPendingPhoto();
@@ -291,16 +344,22 @@ export function AssistantPersonalizationFrame({
     setSaveError(null);
     setUploadError(null);
     setJustSavedMsg(null);
+    setPartialSaveHandle(null);
     setResetNotice(null);
+    let failedStep: "handle" | "upload" | "patch" = "patch";
+    let savedHandleDisplay: string | null = null;
     try {
       let latest = saved;
       // If switching to upload with a new pending file:
       if (avatarTab === "upload" && pendingFile) {
         if (handleChanged) {
+          failedStep = "handle";
           latest = await updateMut.mutateAsync({
             handle: cleanDraftHandle === "" ? null : cleanDraftHandle,
           });
+          savedHandleDisplay = latest.displayHandle;
         }
+        failedStep = "upload";
         latest = await uploadMut.mutateAsync({
           file: pendingFile,
           zoom: cropZoom,
@@ -337,13 +396,35 @@ export function AssistantPersonalizationFrame({
       setJustSavedMsg(`Saved identity as ${latest.displayHandle}`);
     } catch (err) {
       const msg = assistantIdentityErrorCopy(err);
-      if (avatarTab === "upload" && pendingFile) {
+      if (failedStep === "upload") {
         setUploadError(msg);
+        if (savedHandleDisplay) {
+          const liveIdentity = qc.getQueryData<AssistantIdentity>(
+            assistantIdentityQk.identity(userId),
+          );
+          const liveDisplayHandle =
+            liveIdentity?.displayHandle ?? saved.displayHandle;
+          if (liveDisplayHandle === savedHandleDisplay) {
+            setDraftHandle(
+              savedHandleDisplay === HOSTED_AI_AGENT_HANDLE
+                ? ""
+                : savedHandleDisplay.replace(/^@/, ""),
+            );
+            setPartialSaveHandle(savedHandleDisplay);
+          } else {
+            setPartialSaveHandle(null);
+          }
+        }
       } else {
         setSaveError(msg);
       }
     }
   };
+
+  const partialSaveNote =
+    partialSaveHandle !== null && partialSaveHandle === saved.displayHandle
+      ? `Handle saved as ${partialSaveHandle}. Photo not uploaded yet.`
+      : null;
 
   const isHandleError =
     handleCheck.status === "invalid" || handleCheck.status === "error";
@@ -472,6 +553,7 @@ export function AssistantPersonalizationFrame({
                 setDraftHandle(stripped);
                 setSaveError(null);
                 setJustSavedMsg(null);
+                setPartialSaveHandle(null);
                 setResetNotice(null);
               }}
             />
@@ -533,6 +615,7 @@ export function AssistantPersonalizationFrame({
                 setAvatarTab(tabKey);
                 setSaveError(null);
                 setJustSavedMsg(null);
+                setPartialSaveHandle(null);
                 setResetNotice(null);
                 if (tabKey !== "upload") setUploadError(null);
               }}
@@ -711,9 +794,6 @@ export function AssistantPersonalizationFrame({
         )}
       </div>
 
-      {/* Existing BYOK / Model / Self-hosted / Connectors / Instructions blocks */}
-      {children}
-
       {/* Inline save error banner (rolls back optimistic state on server refusal/error) */}
       {saveError && (
         <div className="oa-ai-error-banner" role="alert">
@@ -724,8 +804,8 @@ export function AssistantPersonalizationFrame({
         </div>
       )}
 
-      {/* Save bar */}
-      <div className="oa-ai-save-bar">
+      {/* Save bar directly under Handle + Avatar, above Model/BYOK/Connectors/Instructions (DoR v3, #6138) */}
+      <div className="oa-ai-save-bar" data-assistant-save-bar="">
         <span
           className={`oa-ai-save-status${
             dirty ? " dirty" : justSavedMsg ? " saved" : ""
@@ -739,13 +819,15 @@ export function AssistantPersonalizationFrame({
               ? "Loading assistant identity…"
               : loadError
                 ? "Assistant identity unavailable"
-                : dirty
-                  ? "Unsaved changes"
-                  : justSavedMsg
-                    ? `✓ ${justSavedMsg}`
-                    : saved.handle
-                      ? `Saved · visible as ${saved.displayHandle} (fallback @Assistant)`
-                      : "Saved · using default @Assistant"}
+                : partialSaveNote
+                  ? partialSaveNote
+                  : dirty
+                    ? "Unsaved changes"
+                    : justSavedMsg
+                      ? `✓ ${justSavedMsg}`
+                      : saved.handle
+                        ? `Saved · visible as ${saved.displayHandle} (fallback @Assistant)`
+                        : "Saved · using default @Assistant"}
         </span>
         <div className="oa-ai-save-actions">
           <button
@@ -766,6 +848,9 @@ export function AssistantPersonalizationFrame({
           </button>
         </div>
       </div>
+
+      {/* Existing BYOK / Model / Self-hosted / Connectors / Instructions blocks */}
+      {children}
     </div>
   );
 }

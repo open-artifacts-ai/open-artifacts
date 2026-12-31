@@ -185,4 +185,150 @@ test.describe("Assistant personalization (#6108)", () => {
       ).toBeVisible();
     }
   });
+
+  test("#6138: Save identity bar sits directly under Handle & Avatar above Model/Connectors/Instructions and saves @Monito + photo in one click", async ({
+    page,
+  }) => {
+    for (const cfg of [
+      {
+        qs: "&hosted=plan-team",
+        hosted: true,
+        width: 1280,
+        height: 900,
+        scheme: "light" as const,
+      },
+      {
+        qs: "&hosted=plan-team",
+        hosted: true,
+        width: 390,
+        height: 844,
+        scheme: "dark" as const,
+      },
+      {
+        qs: "",
+        hosted: false,
+        width: 1280,
+        height: 900,
+        scheme: "dark" as const,
+      },
+      {
+        qs: "",
+        hosted: false,
+        width: 390,
+        height: 844,
+        scheme: "light" as const,
+      },
+    ]) {
+      await page.setViewportSize({ width: cfg.width, height: cfg.height });
+      await page.emulateMedia({ colorScheme: cfg.scheme });
+      await page.goto(`/settings/agents?${FLAGS_ON}${cfg.qs}`);
+      await expect(
+        page.locator('[data-personalization-loaded="true"]'),
+      ).toBeVisible();
+
+      const avatarPanel = page.locator(".oa-ai-avatar-panel");
+      const saveBar = page.locator("[data-assistant-save-bar]");
+      const belowBlock = cfg.hosted
+        ? page.locator(".oa-ai-model-grid")
+        : page.locator("[data-selfhosted-ai-info]");
+      const instructions = page.locator(".oa-ai-inst-field");
+
+      const [avBox, barBox, belowBox, instBox] = await Promise.all([
+        avatarPanel.boundingBox(),
+        saveBar.boundingBox(),
+        belowBlock.boundingBox(),
+        instructions.boundingBox(),
+      ]);
+      expect(avBox && barBox && belowBox && instBox).toBeTruthy();
+      if (avBox && barBox && belowBox && instBox) {
+        expect(barBox.y).toBeGreaterThanOrEqual(avBox.y + avBox.height - 2);
+        expect(barBox.y + barBox.height).toBeLessThanOrEqual(belowBox.y + 2);
+        expect(belowBox.y).toBeLessThan(instBox.y);
+      }
+
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    }
+
+    // Combined @Monito + uploaded photo save in ONE Save click
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto(`/settings/agents?${FLAGS_ON}&hosted=plan-team`);
+    await expect(
+      page.locator('[data-personalization-loaded="true"]'),
+    ).toBeVisible();
+    await page.getByLabel("Assistant handle").fill("Monito");
+    await expect(page.getByText(/@Monito is available/)).toBeVisible();
+    await page.getByRole("tab", { name: "Upload photo" }).click();
+    await page
+      .locator('[data-assistant-personalization] input[type="file"]')
+      .setInputFiles({
+        name: "monito.png",
+        mimeType: "image/png",
+        buffer: TINY_PNG,
+      });
+    await page.getByRole("button", { name: "Save identity" }).click();
+    await expect(page.getByText(/Saved identity as @Monito/)).toBeVisible();
+    await expect(
+      page.locator('[data-assistant-preview] [data-avatar-kind="upload"] img'),
+    ).toBeVisible();
+  });
+
+  test("#6138: saving @Monito + photo in Settings tab immediately updates an already-open Library tab without reload", async ({
+    context,
+  }) => {
+    // Tab 1: already-open Library showing default @Assistant (sharedMock=1 shares mock server state via localStorage)
+    const libraryTab = await context.newPage();
+    await libraryTab.addInitScript(() => {
+      if (!window.sessionStorage.getItem("oa:e2e:cleared-shared-mock")) {
+        window.localStorage.removeItem("oa:mock:assistant-identity");
+        window.sessionStorage.setItem("oa:e2e:cleared-shared-mock", "1");
+      }
+    });
+    await libraryTab.goto(`/?${FLAGS_ON}&hosted=plan-team&sharedMock=1`);
+    await expect(
+      libraryTab.getByRole("button", { name: "Open Assistant" }),
+    ).toBeVisible();
+
+    // Tab 2: Settings -> Agents saves @Monito + custom PNG
+    const settingsTab = await context.newPage();
+    await settingsTab.goto(
+      `/settings/agents?${FLAGS_ON}&hosted=plan-team&sharedMock=1`,
+    );
+    await expect(
+      settingsTab.locator('[data-personalization-loaded="true"]'),
+    ).toBeVisible();
+
+    await settingsTab.getByLabel("Assistant handle").fill("Monito");
+    await expect(settingsTab.getByText(/@Monito is available/)).toBeVisible();
+    await settingsTab.getByRole("tab", { name: "Upload photo" }).click();
+    await settingsTab
+      .locator('[data-assistant-personalization] input[type="file"]')
+      .setInputFiles({
+        name: "monito.png",
+        mimeType: "image/png",
+        buffer: TINY_PNG,
+      });
+    await settingsTab.getByRole("button", { name: "Save identity" }).click();
+    await expect(
+      settingsTab.getByText(/Saved identity as @Monito/),
+    ).toBeVisible();
+
+    // Tab 1 (already-open Library) updates to @Monito + uploaded photo WITHOUT reloading!
+    await libraryTab.bringToFront();
+    const monitoPill = libraryTab.getByRole("button", { name: "Open @Monito" });
+    await expect(monitoPill).toBeVisible();
+    await expect(
+      monitoPill.locator(
+        'img[src="/api/v1/assistant/avatars/MockUser00000001?v=1"]',
+      ),
+    ).toBeVisible();
+
+    await settingsTab.close();
+    await libraryTab.close();
+  });
 });

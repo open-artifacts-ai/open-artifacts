@@ -4,7 +4,12 @@ import {
   docFromJSON,
   docToYXmlFragment,
 } from "@oa/doc-schema";
-import type { ArtifactAgent, CommentThread } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  type CommentThread,
+  HOSTED_AI_AGENT_HANDLE,
+  HOSTED_AI_AGENT_KEY,
+} from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -194,6 +199,7 @@ function simulateKey(editor: import("@tiptap/core").Editor, key: string) {
 }
 
 function mockApis(opts?: {
+  agents?: ArtifactAgent[];
   artifactsImpl?: (url: string) => Promise<unknown>;
   commentPosts?: Array<{ path: string; body: unknown }>;
 }) {
@@ -202,7 +208,7 @@ function mockApis(opts?: {
     path: string,
   ) => {
     if (path.includes("/agents")) {
-      return Promise.resolve(MOCK_AGENTS);
+      return Promise.resolve(opts?.agents ?? MOCK_AGENTS);
     }
     if (path.startsWith("/api/v1/artifacts")) {
       if (opts?.artifactsImpl) return opts.artifactsImpl(path);
@@ -1059,5 +1065,331 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       expect(dateChip?.getAttribute("data-chip-date")).toBe(todayIso);
     });
     expect(container.querySelector('[data-chip-kind="artifact"]')).toBeNull();
+  });
+
+  it("#6138: Doc @mention menu prioritizes personalized @Monito with custom avatar, matches fallback @Assistant, and inserts personalized smart chip", async () => {
+    const monitoAvatarUrl = "/api/v1/assistant/avatars/usr_leo?v=2";
+    const personalizedAgents: ArtifactAgent[] = [
+      ...MOCK_AGENTS,
+      {
+        key: "role:design",
+        name: "Design",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        appKind: "claude",
+        askState: "listening",
+      },
+      {
+        key: "role:security",
+        name: "Security",
+        online: true,
+        state: "online",
+        product: "Codex",
+        appKind: "codex",
+        askState: "listening",
+      },
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Monito",
+        online: true,
+        state: "online",
+        hosted: true,
+        product: "Hosted · DeepSeek v4.1 Flash",
+        model: "deepseek-v4.1-flash",
+        avatar: { kind: "upload", url: monitoAvatarUrl, version: 2 },
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        askState: "listening",
+      },
+    ];
+    mockApis({ agents: personalizedAgents });
+
+    const { container } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canMention: true,
+      initialDoc: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Review " }] },
+        ],
+      },
+    });
+    const editor = getPmView(container);
+
+    // 1. Bare `@` keeps personalized @Monito first in Agents even with 3+ live roles
+    act(() => {
+      editor.commands.focus("end");
+      simulateTypeText(editor, "@");
+    });
+
+    await waitFor(() => {
+      const opt = document.querySelector("[data-hosted-ai-option]");
+      expect(opt).toBeTruthy();
+      expect(opt?.textContent).toContain("Monito");
+      expect(opt?.textContent).toContain("Your assistant · also @Assistant");
+      expect(opt?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+    });
+
+    // 2. Typing fallback `@Ass` surfaces @Monito with matched-fallback copy
+    act(() => {
+      simulateTypeText(editor, "Ass");
+    });
+    await waitFor(() => {
+      const opt = document.querySelector("[data-hosted-ai-option]");
+      expect(opt?.textContent).toContain("Monito");
+      expect(opt?.textContent).toContain("Matched fallback alias @Assistant");
+    });
+
+    // 3. Clearing back to `@Mo` matches @Monito and pressing Enter inserts a smart chip with custom photo
+    act(() => {
+      const { from } = editor.state.selection;
+      editor.view.dispatch(editor.state.tr.delete(from - 3, from));
+      simulateTypeText(editor, "Mo");
+    });
+    await waitFor(() => {
+      const opt = document.querySelector("[data-hosted-ai-option]");
+      expect(opt?.textContent).toContain("Monito");
+      expect(opt?.getAttribute("aria-selected")).toBe("true");
+    });
+
+    act(() => {
+      simulateKey(editor, "Enter");
+    });
+
+    await waitFor(() => {
+      const chip = container.querySelector('[data-chip-kind="agent"]');
+      expect(chip).toBeTruthy();
+      expect(chip?.getAttribute("data-agent-key")).toBe(HOSTED_AI_AGENT_KEY);
+      expect(chip?.textContent).toContain("@Monito");
+      expect(chip?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+    });
+  });
+
+  it("#6138: existing hosted assistant smart chip dynamically renders live handle + avatar and pings current handle without mutating stored node attrs", async () => {
+    const monitoAvatarUrl = "/api/v1/assistant/avatars/usr_leo?v=4";
+    const commentPosts: Array<{ path: string; body: unknown }> = [];
+    mockApis({
+      commentPosts,
+      agents: [
+        ...MOCK_AGENTS,
+        {
+          key: HOSTED_AI_AGENT_KEY,
+          name: "Monito",
+          online: true,
+          state: "online",
+          hosted: true,
+          product: "Hosted · DeepSeek v4.1 Flash",
+          avatar: { kind: "upload", url: monitoAvatarUrl, version: 4 },
+          fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+          askState: "listening",
+        },
+      ],
+    });
+
+    const initialDoc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Owner: " },
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "agent",
+                label: "Jarvis",
+                agentKey: HOSTED_AI_AGENT_KEY,
+                product: "Hosted · DeepSeek v4.1 Flash",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { container } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canComment: true,
+      canMention: true,
+      initialDoc,
+    });
+    const editor = getPmView(container);
+
+    // Chip resolves live hosted assistant handle + uploaded avatar instead of stale stored label "Jarvis"
+    const chip = await waitFor(() => {
+      const el = container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      expect(el?.textContent).toContain("@Monito");
+      expect(el?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+      return el as HTMLButtonElement;
+    });
+
+    // Opening popover shows live handle + avatar and pings @Monito
+    fireEvent.click(chip);
+    const pop = await waitFor(() => {
+      const el = document.querySelector('[data-chip-popover="agent"]');
+      expect(el?.textContent).toContain("Monito");
+      expect(el?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+      return el;
+    });
+    expect(pop).toBeTruthy();
+
+    const pingBtn = await screen.findByRole("button", {
+      name: /Ping @Monito in comment/i,
+    });
+    fireEvent.click(pingBtn);
+
+    await waitFor(() => {
+      expect(commentPosts).toHaveLength(1);
+    });
+    expect(commentPosts[0]?.body).toMatchObject({
+      body: "@Monito — pinged from doc",
+      mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+    });
+
+    // Stored doc node attrs remain untouched ("Jarvis") — live resolution never silently rewrites doc content
+    const storedJson = editor.getJSON();
+    const paragraph = storedJson.content?.[0];
+    const chipNode = paragraph?.content?.find((n) => n.type === "smartChip");
+    expect(
+      chipNode && "attrs" in chipNode ? chipNode.attrs?.label : undefined,
+    ).toBe("Jarvis");
+  });
+
+  it("#6138: already-mounted hosted assistant smart chip updates live when roster renames Jarvis -> Monito without remounting or mutating stored attrs", async () => {
+    const monitoAvatarUrl = "/api/v1/assistant/avatars/usr_leo?v=5";
+    const commentPosts: Array<{ path: string; body: unknown }> = [];
+    let currentAgents: ArtifactAgent[] = [
+      ...MOCK_AGENTS,
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Jarvis",
+        online: true,
+        state: "online",
+        hosted: true,
+        product: "Hosted · DeepSeek v4.1 Flash",
+        avatar: { kind: "animal", animal: "fox", color: 8 },
+        animal: { id: "fox", color: 8 },
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        askState: "listening",
+      },
+    ];
+
+    vi.spyOn(apiClient, "get").mockImplementation(((path: string) => {
+      if (path.includes("/agents")) {
+        return Promise.resolve(currentAgents);
+      }
+      if (path.startsWith("/api/v1/artifacts")) {
+        return Promise.resolve({ items: MOCK_ARTIFACTS, nextCursor: null });
+      }
+      return Promise.resolve({});
+    }) as typeof apiClient.get);
+    vi.spyOn(apiClient, "send").mockImplementation(((
+      method: string,
+      path: string,
+      body?: unknown,
+    ) => {
+      if (method === "POST" && path.includes("/comments")) {
+        commentPosts.push({ path, body });
+        const b = (body as { body?: string } | undefined)?.body ?? "";
+        return Promise.resolve(
+          makeThreadResponse(`thr_${commentPosts.length}`, b),
+        );
+      }
+      return Promise.resolve({ items: MOCK_PEOPLE });
+    }) as typeof apiClient.send);
+
+    const initialDoc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Owner: " },
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "agent",
+                label: "Jarvis",
+                agentKey: HOSTED_AI_AGENT_KEY,
+                product: "Hosted · DeepSeek v4.1 Flash",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { container, qc } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canComment: true,
+      canMention: true,
+      initialDoc,
+    });
+    const editor = getPmView(container);
+
+    // 1. Mounted chip initially renders @Jarvis with fox mark
+    await waitFor(() => {
+      const el = container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      expect(el?.textContent).toContain("@Jarvis");
+      expect(el?.querySelector('[data-animal="fox"]')).toBeTruthy();
+    });
+
+    // 2. Roster updates in place to @Monito + uploaded photo (e.g. after cross-tab save)
+    currentAgents = [
+      ...MOCK_AGENTS,
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Monito",
+        online: true,
+        state: "online",
+        hosted: true,
+        product: "Hosted · DeepSeek v4.1 Flash",
+        avatar: { kind: "upload", url: monitoAvatarUrl, version: 5 },
+        fallbackHandle: HOSTED_AI_AGENT_HANDLE,
+        askState: "listening",
+      },
+    ];
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ["comment-agents"] });
+    });
+
+    // 3. Same mounted chip updates live to @Monito + uploaded photo and pings @Monito
+    const updatedChip = await waitFor(() => {
+      const el = container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      expect(el?.textContent).toContain("@Monito");
+      expect(el?.querySelector(`img[src="${monitoAvatarUrl}"]`)).toBeTruthy();
+      return el as HTMLButtonElement;
+    });
+
+    fireEvent.click(updatedChip);
+    const pingBtn = await screen.findByRole("button", {
+      name: /Ping @Monito in comment/i,
+    });
+    fireEvent.click(pingBtn);
+
+    await waitFor(() => {
+      expect(commentPosts).toHaveLength(1);
+    });
+    expect(commentPosts[0]?.body).toMatchObject({
+      body: "@Monito — pinged from doc",
+      mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+    });
+
+    // Stored doc node attrs remain untouched ("Jarvis")
+    const storedJson = editor.getJSON();
+    const paragraph = storedJson.content?.[0];
+    const chipNode = paragraph?.content?.find((n) => n.type === "smartChip");
+    expect(
+      chipNode && "attrs" in chipNode ? chipNode.attrs?.label : undefined,
+    ).toBe("Jarvis");
   });
 });

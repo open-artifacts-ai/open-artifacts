@@ -9,6 +9,8 @@ import {
 } from "@oa/ui/shadcn";
 import { Check, ChevronDown, Users } from "lucide-react";
 import { type RefObject, useMemo, useRef, useState } from "react";
+import { HostedAiMark } from "../ai/HostedAiBits";
+import { isHostedAiAgent } from "../api/ai";
 import { useArtifactAgents, useCreateThread } from "../api/comments";
 import { errorCopy } from "../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../api/queries";
@@ -279,12 +281,16 @@ export function AskAgentComposer({
                 onMouseDown={(e) => e.preventDefault()}
               >
                 {targetAgent ? (
-                  <AppMark
-                    product={targetAgent.product}
-                    kind={targetAgent.appKind}
-                    name={targetAgent.name}
-                    className="size-3"
-                  />
+                  isHostedAiAgent(targetAgent) ? (
+                    <HostedAiMark size="xs" avatar={targetAgent.avatar} />
+                  ) : (
+                    <AppMark
+                      product={targetAgent.product}
+                      kind={targetAgent.appKind}
+                      name={targetAgent.name}
+                      className="size-3"
+                    />
+                  )
                 ) : (
                   <Users className="size-3 shrink-0" aria-hidden="true" />
                 )}
@@ -326,12 +332,16 @@ export function AskAgentComposer({
                   onMouseDown={(e) => e.preventDefault()}
                   onSelect={() => setChoice({ kind: "agent", agent })}
                 >
-                  <AppMark
-                    product={agent.product}
-                    kind={agent.appKind}
-                    name={agent.name}
-                    className="size-3.5"
-                  />
+                  {isHostedAiAgent(agent) ? (
+                    <HostedAiMark size="xs" avatar={agent.avatar} />
+                  ) : (
+                    <AppMark
+                      product={agent.product}
+                      kind={agent.appKind}
+                      name={agent.name}
+                      className="size-3.5"
+                    />
+                  )}
                   <span className="oa-fb-menu-main">
                     <span className="oa-fb-menu-lbl">@{agent.name}</span>
                   </span>
