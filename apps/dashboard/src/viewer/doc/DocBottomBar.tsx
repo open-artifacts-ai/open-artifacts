@@ -194,9 +194,10 @@ export function extractAskAnchor(
     (picked.attrs.imageId || isAllowedExternalImageUrl(picked.attrs.src))
   ) {
     const exact = docImageSource(
-      picked.attrs.alt || picked.attrs.caption || null,
+      picked.attrs.alt,
       picked.attrs.imageId,
       picked.attrs.src,
+      picked.attrs.caption,
     );
     const before = state.doc.textBetween(
       Math.max(0, from - ANCHOR_LIMITS.context),

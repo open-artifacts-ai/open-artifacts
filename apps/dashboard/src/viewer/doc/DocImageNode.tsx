@@ -1,6 +1,7 @@
 import {
   DOC_IMAGE_WIDTH_PRESETS,
   type DocImageWidth,
+  formatDocImageMarkdown,
   isAllowedExternalImageUrl,
   MAX_DOC_IMAGE_WIDTH_PX,
   MIN_DOC_IMAGE_WIDTH_PX,
@@ -494,7 +495,7 @@ export const DocImage = Node.create({
     return [
       "figure",
       mergeAttributes(HTMLAttributes, { "data-doc-image": "" }),
-      ["img", { alt: HTMLAttributes.caption || HTMLAttributes.alt || "" }],
+      ["img", { alt: HTMLAttributes.alt || HTMLAttributes.caption || "" }],
     ];
   },
 
@@ -567,13 +568,9 @@ export function docImageSource(
   alt: string | null,
   imageId: string | null,
   src?: string | null,
+  caption?: string | null,
 ): string {
-  if (imageId) return `![${alt ?? ""}](oa-doc-image://${imageId})`;
-  if (isAllowedExternalImageUrl(src)) {
-    const dest = /[()]/.test(src) ? `<${src}>` : src;
-    return `![${alt ?? ""}](${dest})`;
-  }
-  return "";
+  return formatDocImageMarkdown({ alt, caption, imageId, src });
 }
 
 /** Direct editing, or Suggesting mode (where an image is a tracked insert). */
@@ -721,10 +718,13 @@ function DocImageView({
   const isExternal = !imageId && src !== null;
 
   // Unified Caption field (#6166): caption is the single user-facing field
-  // (synced to alt under the hood); legacy images with only alt fall back here.
+  // (synced to alt on edit/accept); legacy images with only alt fall back here.
   const effectiveCaption =
     (caption && caption.length > 0 ? caption : null) ??
     (alt && alt.length > 0 ? alt : null);
+  // Preserve distinct legacy alt on <img alt> until the user edits/clears the
+  // caption (or accepts a caption suggestion), falling back to caption if empty.
+  const imgAlt = (alt && alt.length > 0 ? alt : null) ?? effectiveCaption ?? "";
 
   const [dragPx, setDragPx] = useState<number | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -800,11 +800,7 @@ function DocImageView({
   };
 
   const commentOnImage = () => {
-    const line = docImageSource(
-      (alt && alt.length > 0 ? alt : null) ?? effectiveCaption,
-      imageId,
-      rawSrc,
-    );
+    const line = docImageSource(alt, imageId, rawSrc, caption);
     if (!line) return;
     const quote = quoteLines(line);
     if (quote) opts?.onCommentRef?.current?.(quote);
@@ -989,7 +985,7 @@ function DocImageView({
         {src && (
           <img
             src={src}
-            alt={effectiveCaption ?? ""}
+            alt={imgAlt}
             referrerPolicy={isExternal ? "no-referrer" : undefined}
             draggable={false}
           />

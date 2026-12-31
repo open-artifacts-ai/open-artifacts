@@ -1,9 +1,11 @@
 // #4400 Slice 2: inline image toolbar, resize handles, caption, alt, comment/ask.
 import {
   docFragment,
+  docToMarkdown,
   docToYXmlFragment,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
+import { resolveTextAnchor } from "@oa/shared";
 import {
   act,
   fireEvent,
@@ -230,6 +232,103 @@ describe("docImage inline controls (#4400 Slice 2)", () => {
       exact: "![R2 flow](oa-doc-image://img_ready)",
     });
     expect(anchor.label).toContain("R2 flow");
+  });
+
+  it("escapes captions with brackets in Comment and Ask Agent anchors so both resolve as exact against exported doc.md (#6166)", async () => {
+    const onComment = vi.fn();
+    await mountWithImage(
+      { onComment },
+      { caption: "Q1 [net]", alt: "Q1 [net]" },
+    );
+
+    const exportedMd = docToMarkdown(lastEditor!.state.doc);
+    expect(exportedMd).toContain("![Q1 \\[net\\]](oa-doc-image://img_ready)");
+
+    // Comment button quotes the escaped Markdown image line and resolves exact.
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(onComment).toHaveBeenCalledWith(
+      "> ![Q1 \\[net\\]](oa-doc-image://img_ready)\n\n",
+    );
+    const commentedExact = String(onComment.mock.calls[0]?.[0] ?? "")
+      .replace(/^> /, "")
+      .trim();
+    expect(
+      resolveTextAnchor(exportedMd, {
+        kind: "text",
+        version: 1,
+        exact: commentedExact,
+        prefix: "",
+        suffix: "",
+      }),
+    ).toMatchObject({ state: "exact" });
+
+    // Ask Agent anchor uses the exact escaped Markdown line and resolves exact.
+    const askAnchor = extractAskAnchor(lastEditor!, false);
+    expect(askAnchor.kind).toBe("block");
+    if (askAnchor.kind !== "block") {
+      throw new Error("Expected block anchor");
+    }
+    expect(askAnchor.exact).toBe("![Q1 \\[net\\]](oa-doc-image://img_ready)");
+    expect(
+      resolveTextAnchor(exportedMd, {
+        kind: "text",
+        version: 1,
+        exact: askAnchor.exact,
+        prefix: "",
+        suffix: "",
+      }),
+    ).toMatchObject({ state: "exact" });
+  });
+
+  it("matches doc.md 1:1 for Comment and Ask Agent on legacy images with distinct alt and caption (#6166)", async () => {
+    const onComment = vi.fn();
+    await mountWithImage(
+      { onComment },
+      {
+        alt: "Launch [chart]",
+        caption: "Traffic in the week before launch",
+      },
+    );
+
+    const exportedMd = docToMarkdown(lastEditor!.state.doc);
+    expect(exportedMd).toContain(
+      "![Launch \\[chart\\]](oa-doc-image://img_ready)",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    const commentedExact = String(onComment.mock.calls[0]?.[0] ?? "")
+      .replace(/^> /, "")
+      .trim();
+    expect(commentedExact).toBe(
+      "![Launch \\[chart\\]](oa-doc-image://img_ready)",
+    );
+    expect(
+      resolveTextAnchor(exportedMd, {
+        kind: "text",
+        version: 1,
+        exact: commentedExact,
+        prefix: "",
+        suffix: "",
+      }),
+    ).toMatchObject({ state: "exact" });
+
+    const askAnchor = extractAskAnchor(lastEditor!, false);
+    expect(askAnchor.kind).toBe("block");
+    if (askAnchor.kind !== "block") {
+      throw new Error("Expected block anchor");
+    }
+    expect(askAnchor.exact).toBe(
+      "![Launch \\[chart\\]](oa-doc-image://img_ready)",
+    );
+    expect(
+      resolveTextAnchor(exportedMd, {
+        kind: "text",
+        version: 1,
+        exact: askAnchor.exact,
+        prefix: "",
+        suffix: "",
+      }),
+    ).toMatchObject({ state: "exact" });
   });
 
   it("Delete removes the image", async () => {

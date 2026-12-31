@@ -360,4 +360,73 @@ describe("DocImageNode (#4400 Slice 1)", () => {
       ).toBe("");
     });
   });
+
+  it("preserves distinct legacy alt on <img alt> before edit and syncs both once caption is edited (#6166)", async () => {
+    render(<Harness />);
+    await waitFor(() => expect(lastEditor).not.toBeNull());
+
+    lastEditor!
+      .chain()
+      .focus()
+      .insertContent({
+        type: "docImage",
+        attrs: {
+          imageId: "img_distinct_legacy",
+          alt: "Launch traffic chart",
+          caption: "Traffic in the week before launch",
+          width: "fit",
+        },
+      })
+      .run();
+
+    // Unselected: <figcaption> shows caption, <img alt> preserves distinct legacy alt.
+    await waitFor(() => {
+      const cap = document.querySelector<HTMLElement>(
+        "figcaption.oa-doc-img-caption",
+      );
+      expect(cap?.textContent).toBe("Traffic in the week before launch");
+      const img = document.querySelector<HTMLImageElement>(
+        "[data-doc-image] img",
+      );
+      expect(img?.getAttribute("alt")).toBe("Launch traffic chart");
+    });
+
+    // Select the image: inline Caption input shows caption, <img alt> still preserves legacy alt.
+    let imgPos = -1;
+    lastEditor!.state.doc.descendants((node, pos) => {
+      if (node.type.name === "docImage") {
+        imgPos = pos;
+        return false;
+      }
+      return undefined;
+    });
+    lastEditor!.commands.setNodeSelection(imgPos);
+
+    const captionInput = (await screen.findByLabelText(
+      "Image caption",
+    )) as HTMLInputElement;
+    expect(captionInput.value).toBe("Traffic in the week before launch");
+    expect(
+      document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+    ).toBe("Launch traffic chart");
+
+    // Once edited, both caption and alt (and <img alt>) update together.
+    fireEvent.change(captionInput, {
+      target: { value: "Updated launch traffic" },
+    });
+    await waitFor(() => {
+      let attrs: Record<string, unknown> = {};
+      lastEditor!.state.doc.descendants((node) => {
+        if (node.type.name === "docImage") attrs = node.attrs;
+        return undefined;
+      });
+      expect(attrs).toMatchObject({
+        caption: "Updated launch traffic",
+        alt: "Updated launch traffic",
+      });
+      expect(
+        document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+      ).toBe("Updated launch traffic");
+    });
+  });
 });

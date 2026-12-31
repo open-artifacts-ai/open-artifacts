@@ -136,8 +136,13 @@ for (const scheme of ["light", "dark"] as const) {
         await tb.getByRole("button", { name: "Fit" }).click();
         await expect(figure(page)).toHaveAttribute("data-width", "fit");
 
-        // Unified caption: inline input syncs to <img alt>, no Saving/Saved chrome.
+        // Unified caption: preserves distinct legacy alt before edit, then syncs to <img alt> on edit, no Saving/Saved chrome.
+        await expect(page.locator(".oa-doc-img-box img")).toHaveAttribute(
+          "alt",
+          "Launch traffic chart",
+        );
         const caption = page.getByLabel("Image caption");
+        await expect(caption).toHaveValue("Traffic in the week before launch");
         await caption.fill("Line chart of launch week traffic");
         await expect(caption).toHaveValue("Line chart of launch week traffic");
         await expect(page.locator(".oa-doc-img-box img")).toHaveAttribute(

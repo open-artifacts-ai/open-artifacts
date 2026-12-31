@@ -7,6 +7,7 @@ import {
   docSchema,
   docToMarkdown,
   docToYXmlFragment,
+  formatDocImageMarkdown,
   isAllowedDocImageWidth,
   markdownToDoc,
   parseDocImageWidthPx,
@@ -86,6 +87,26 @@ describe("docImage markdown (#4400)", () => {
     expect(altOnly).toBe(
       "Before\n\n![Legacy alt](oa-doc-image://img_alt)\n\nAfter\n",
     );
+
+    // Escaped alt/caption text matches docToMarkdown 1:1 via formatDocImageMarkdown.
+    for (const sample of [
+      { imageId: "img_1", alt: "Q1 [net]", caption: "Q1 [net]" },
+      { imageId: "img_2", alt: null, caption: "Q1 [net] &amp; <tag> *em*" },
+      { imageId: "img_3", alt: "1) foo_bar _ital_", caption: "Other" },
+      {
+        imageId: null,
+        src: "https://example.com/a(1).png",
+        alt: "Chart [v2]",
+        caption: "Chart [v2]",
+      },
+    ]) {
+      const md = docToMarkdown({
+        type: "doc",
+        content: [{ type: "docImage", attrs: sample }],
+      });
+      const firstLine = md.split("\n")[0];
+      expect(formatDocImageMarkdown(sample)).toBe(firstLine);
+    }
   });
 
   it("writes nothing for an image still uploading (no imageId)", () => {
