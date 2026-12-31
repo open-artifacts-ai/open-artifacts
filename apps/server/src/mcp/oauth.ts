@@ -1074,6 +1074,12 @@ const notFound = () => new ApiError("not_found", "Not found");
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** Shared normalized display name for direct OAuth grants (used by both GET and PATCH so grouping cannot drift). */
+const directClientNameOf = (g: GrantSummary): string => {
+  const m = (g.metadata ?? {}) as GrantMetadata;
+  return stripNameControls(clientNameOf(m.clientName, g.clientId));
+};
+
 /** One grant as a card: its approval facts (KV metadata) and usage row. */
 function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
   const m = (g.metadata ?? {}) as GrantMetadata;
@@ -1081,7 +1087,7 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
   const from = ApprovedFromSchema.safeParse(m.approvedFrom);
   return {
     grantId: g.id,
-    clientName: stripNameControls(clientNameOf(m.clientName, g.clientId)),
+    clientName: directClientNameOf(g),
     createdAt: iso(g.createdAt * 1000),
     ...(u?.label ? { label: u.label } : {}),
     ...(kind.success ? { redirectKind: kind.data } : {}),
@@ -1230,17 +1236,24 @@ export function mountOAuth(app: AppType): void {
         listAllUserGrants(c.env, user.id),
         listActiveGatewayGrants(c.env, user.id),
       ]);
-      const matchedKv = kvList.items.filter((g) => {
-        const m = g.metadata as GrantMetadata | undefined;
-        return (
+      // Fail closed if direct-grant pagination stopped before reaching the end:
+      // returning 200 OK on a partial listing could silently leave matching
+      // direct grants on unread pages active.
+      if (!kvList.complete) {
+        throw new ApiError(
+          "storage_unavailable",
+          "Too many connected app grants to update this app completely in one request.",
+        );
+      }
+      const matchedKv = kvList.items.filter(
+        (g) =>
           connectedAppBucketKey({
             grantId: g.id,
-            clientName: clientNameOf(m?.clientName, g.clientId),
+            clientName: directClientNameOf(g),
             resource: resourceEndpointPath(g.resource),
             source: "oauth",
-          }) === targetBucket
-        );
-      });
+          }) === targetBucket,
+      );
       const matchedGw = gwList.filter(
         (gw) =>
           connectedAppBucketKey({

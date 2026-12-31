@@ -338,10 +338,13 @@ export function grantsDisabledBulkStmt(
   grantIds: readonly string[],
   disabledAt: number | null,
 ): D1PreparedStatement {
+  // SQLite requires `where true` between `from json_each(...)` and
+  // `on conflict (...)` so `on` is parsed as UPSERT rather than a JOIN clause.
   return stmt(
     env.DB,
     `insert into agent_grants (grant_id, user_id, disabled_at, artifacts_connected)
      select value, ?1, ?2, 0 from json_each(?3)
+     where true
      on conflict (grant_id) do update set disabled_at = excluded.disabled_at
      where agent_grants.user_id = excluded.user_id`,
   ).bind(userId, disabledAt, JSON.stringify(grantIds));

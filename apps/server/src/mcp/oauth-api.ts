@@ -187,13 +187,20 @@ export function asIssuerRequest(req: Request, env: Env): Request {
 export const oauthApi = (env: Env): OAuthHelpers =>
   authServer(env).getOAuthApi(oauthEnv(env));
 
-/** Upper bound on grant pages walked per revocation (100 grants per page). */
+/** Upper bound on grant pages walked per listing (100 grants per page). */
 const MAX_GRANT_PAGES = 10;
 
+/** Runtime pagination bounds for `listAllUserGrants`; tests may override and restore in finally. */
+export const grantListBounds = {
+  maxPages: MAX_GRANT_PAGES,
+  pageSize: 100,
+};
+
 /**
- * Every grant the user holds, page by page (100 per page, at most
- * MAX_GRANT_PAGES). `complete` is false when pages were left unread, so a
- * caller never prunes against a partial list (review item 40).
+ * Every grant the user holds, page by page (`grantListBounds.pageSize` per
+ * page, at most `grantListBounds.maxPages`). `complete` is false when pages
+ * were left unread, so callers never prune or bulk-toggle against a partial
+ * list (review item 40, #6135).
  */
 export async function listAllUserGrants(
   env: Env,
@@ -201,9 +208,11 @@ export async function listAllUserGrants(
 ): Promise<{ items: GrantSummary[]; complete: boolean }> {
   const oauth = oauthApi(env);
   const items: GrantSummary[] = [];
+  const limit = Math.max(1, grantListBounds.pageSize);
+  const maxPages = Math.max(1, grantListBounds.maxPages);
   let cursor: string | undefined;
-  for (let page = 0; page < MAX_GRANT_PAGES; page++) {
-    const r = await oauth.listUserGrants(userId, { limit: 100, cursor });
+  for (let page = 0; page < maxPages; page++) {
+    const r = await oauth.listUserGrants(userId, { limit, cursor });
     items.push(...r.items);
     cursor = r.cursor;
     if (!cursor) return { items, complete: true };

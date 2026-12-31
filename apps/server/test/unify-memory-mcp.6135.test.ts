@@ -19,6 +19,7 @@ import {
   memoryCredentialGuardSql,
   oauthTokenIdOf,
 } from "../src/mcp/memory-auth.js";
+import { grantListBounds, oauthApi } from "../src/mcp/oauth-api.js";
 import { direct, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
 import { cachePlan, fakeBilling } from "./billing-helpers.js";
 import { api, login } from "./helpers.js";
@@ -910,6 +911,207 @@ describe("#6135 flag ON (mcp.unified_memory=true): Unified Private Memory on /mc
         .filter((g) => g.clientName === "Claude")
         .every((g) => g.disabledAt === undefined),
     ).toBe(true);
+  });
+
+  it("Codex R4 #1: mixed direct OAuth (30) + gateway (30) group (>50) toggles OFF and ON atomically via bulk UPSERT + UPDATE", async () => {
+    const id = newId();
+    const email = uniq("mixed-60-grants", "x.com");
+    await env.DB.prepare(
+      "insert into users (id, email, name, role, created_at) values (?, ?, ?, 'member', 1)",
+    )
+      .bind(id, email, "mixed-60")
+      .run();
+
+    // Seed 30 real direct OAuth KV grants ("Claude") + 30 gateway grants ("Claude").
+    const oauth = oauthApi(HOSTED_ENV);
+    const { challenge } = await pkce();
+    const clientId = await register("Claude");
+    await Promise.all(
+      Array.from({ length: 30 }, (_, i) =>
+        oauth.completeAuthorization({
+          request: {
+            responseType: "code",
+            clientId,
+            redirectUri: REDIRECT,
+            scope: [],
+            state: `s${i}`,
+            codeChallenge: challenge,
+            codeChallengeMethod: "S256",
+            resource: MCP_URL,
+          },
+          userId: id,
+          metadata: { clientName: "Claude", redirectKind: "computer" },
+          scope: [],
+          props: { userId: id, clientName: "Claude", issuedAt: Date.now() },
+        }),
+      ),
+    );
+    const gwIds = Array.from({ length: 30 }, (_, i) => `gm60_${i}`);
+    await env.DB.prepare(
+      `insert into gateway_grants (grant_id, user_id, client_name, first_seen_at, last_seen_at)
+       select value, ?1, 'Claude', 10000 + key, 20000 + key from json_each(?2)`,
+    )
+      .bind(id, JSON.stringify(gwIds))
+      .run();
+
+    const cookie = await cookieFor(HOSTED_ENV, id, { provider: "google" });
+
+    // Pause all 60 (30 direct + 30 gateway) atomically -> must succeed with 200 and zero SQLite syntax error.
+    const offRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: { enabled: false, appKey: "claude" },
+    });
+    expect(offRes.status).toBe(200);
+    const offBody = (await offRes.json()) as OAuthClient[];
+    expect(offBody).toHaveLength(60);
+    expect(offBody.filter((g) => g.source === "gateway")).toHaveLength(30);
+    expect(offBody.filter((g) => g.source !== "gateway")).toHaveLength(30);
+    expect(offBody.every((g) => Boolean(g.disabledAt))).toBe(true);
+
+    // Confirm persistence in GET /api/v1/oauth-clients for BOTH direct and gateway grants.
+    const listedOff = (await (
+      await callApi(HOSTED_ENV, R.oauthClients, cookie, { hosted: true })
+    ).json()) as OAuthClient[];
+    expect(listedOff).toHaveLength(60);
+    expect(listedOff.every((g) => Boolean(g.disabledAt))).toBe(true);
+
+    // Resume all 60 atomically -> every direct and gateway grant clears disabledAt.
+    const onRes = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+      method: "PATCH",
+      hosted: true,
+      body: { enabled: true, appKey: "claude" },
+    });
+    expect(onRes.status).toBe(200);
+    const onBody = (await onRes.json()) as OAuthClient[];
+    expect(onBody).toHaveLength(60);
+    expect(onBody.every((g) => g.disabledAt === undefined)).toBe(true);
+
+    const listedOn = (await (
+      await callApi(HOSTED_ENV, R.oauthClients, cookie, { hosted: true })
+    ).json()) as OAuthClient[];
+    expect(listedOn.every((g) => g.disabledAt === undefined)).toBe(true);
+  });
+
+  it("Codex R4 #2: PATCH { appKey } fails closed with 503 and zero writes when direct-grant pagination is incomplete", async () => {
+    const id = newId();
+    const email = uniq("incomplete-kv-page", "x.com");
+    await env.DB.prepare(
+      "insert into users (id, email, name, role, created_at) values (?, ?, ?, 'member', 1)",
+    )
+      .bind(id, email, "incomplete-kv")
+      .run();
+
+    const oauth = oauthApi(HOSTED_ENV);
+    const { challenge } = await pkce();
+    const clientId = await register("Claude");
+    await Promise.all(
+      Array.from({ length: 3 }, (_, i) =>
+        oauth.completeAuthorization({
+          request: {
+            responseType: "code",
+            clientId,
+            redirectUri: REDIRECT,
+            scope: [],
+            state: `p${i}`,
+            codeChallenge: challenge,
+            codeChallengeMethod: "S256",
+            resource: MCP_URL,
+          },
+          userId: id,
+          metadata: { clientName: "Claude", redirectKind: "computer" },
+          scope: [],
+          props: { userId: id, clientName: "Claude", issuedAt: Date.now() },
+        }),
+      ),
+    );
+
+    const cookie = await cookieFor(HOSTED_ENV, id, { provider: "google" });
+    const prevMaxPages = grantListBounds.maxPages;
+    const prevPageSize = grantListBounds.pageSize;
+    try {
+      // Force listAllUserGrants to stop after 1 page of 1 grant -> complete=false.
+      grantListBounds.pageSize = 1;
+      grantListBounds.maxPages = 1;
+      const res = await callApi(HOSTED_ENV, R.oauthClients, cookie, {
+        method: "PATCH",
+        hosted: true,
+        body: { enabled: false, appKey: "claude" },
+      });
+      expect(res.status).toBe(503);
+    } finally {
+      grantListBounds.maxPages = prevMaxPages;
+      grantListBounds.pageSize = prevPageSize;
+    }
+
+    // Zero writes must have occurred while pagination was incomplete.
+    const listed = (await (
+      await callApi(HOSTED_ENV, R.oauthClients, cookie, { hosted: true })
+    ).json()) as OAuthClient[];
+    expect(listed).toHaveLength(3);
+    expect(listed.every((g) => g.disabledAt === undefined)).toBe(true);
+  });
+
+  it("Codex R4 #3: direct grant with invisible control/bidi chars (Ac\\u061cme) normalizes identically on GET and PATCH { appKey: 'acme' }", async () => {
+    const testEnv = E({ FLAG_OVERRIDES: "mcp.unified_memory=1" });
+    const id = newId();
+    const email = uniq("bidi-client-name", "x.com");
+    await env.DB.prepare(
+      "insert into users (id, email, name, role, created_at) values (?, ?, ?, 'member', 1)",
+    )
+      .bind(id, email, "bidi-user")
+      .run();
+    const cookie = await cookieFor(testEnv, id, { provider: "google" });
+    const oauth = oauthApi(testEnv);
+    const { challenge } = await pkce();
+    const rawName = "Ac\u061cme";
+    const clientId = await register(rawName);
+    await oauth.completeAuthorization({
+      request: {
+        responseType: "code",
+        clientId,
+        redirectUri: REDIRECT,
+        scope: [],
+        state: "bidi",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        resource: MCP_URL,
+      },
+      userId: id,
+      metadata: { clientName: rawName, redirectKind: "computer" },
+      scope: [],
+      props: {
+        userId: id,
+        clientName: rawName,
+        issuedAt: Date.now(),
+      },
+    });
+
+    // GET strips bidi control characters -> clientName is "Acme".
+    const listed = (await (
+      await callApi(testEnv, R.oauthClients, cookie)
+    ).json()) as OAuthClient[];
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.clientName).toBe("Acme");
+
+    // PATCH with { appKey: "acme" } resolves the exact same grant -> pauses and resumes cleanly!
+    const offRes = await callApi(testEnv, R.oauthClients, cookie, {
+      method: "PATCH",
+      body: { enabled: false, appKey: "acme" },
+    });
+    expect(offRes.status).toBe(200);
+    const offBody = (await offRes.json()) as OAuthClient[];
+    expect(offBody).toHaveLength(1);
+    expect(offBody[0]?.disabledAt).toBeTruthy();
+
+    const onRes = await callApi(testEnv, R.oauthClients, cookie, {
+      method: "PATCH",
+      body: { enabled: true, appKey: "acme" },
+    });
+    expect(onRes.status).toBe(200);
+    const onBody = (await onRes.json()) as OAuthClient[];
+    expect(onBody).toHaveLength(1);
+    expect(onBody[0]?.disabledAt).toBeUndefined();
   });
 
   it("Desktop /auth/desktop/token and /api/v1/desktop/connections omit memory_oauth & connections.memory when mcp.unified_memory=1", async () => {
