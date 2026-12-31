@@ -430,4 +430,50 @@ describe("doc-ops tracked image inserts (#4400 S3)", () => {
       ).toHaveLength(0);
     }
   });
+
+  it("writes suggestionDelete on a run carrying both bare code and hashed code--<hash> marks (#6170)", () => {
+    const ydoc = new Y.Doc();
+    const frag = docFragment(ydoc);
+    const p = new Y.XmlElement("paragraph");
+    const t = new Y.XmlText();
+    p.insert(0, [t]);
+    t.insert(0, "Hello", { code: {}, "code--LpaW+ak5": {} });
+    frag.insert(0, [p]);
+
+    // Capture a baseline replica before applyDocOps, and capture all updates
+    // emitted during applyDocOps's transaction.
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, Y.encodeStateAsUpdate(ydoc));
+    const updates: Uint8Array[] = [];
+    const onUpdate = (u: Uint8Array) => updates.push(u);
+    ydoc.on("update", onUpdate);
+
+    let plannedDoc: ReturnType<typeof yXmlFragmentToDoc> | null = null;
+    const r = applyDocOps(ydoc, [{ op: "delete", quote: "Hello" }], {
+      suggest: mkSuggest(),
+      onPlanned: (doc) => {
+        plannedDoc = doc;
+      },
+    });
+    ydoc.off("update", onUpdate);
+
+    expect(r.ok).toBe(true);
+    if (!plannedDoc) throw new Error("expected plannedDoc");
+    expect(updates.length).toBeGreaterThan(0);
+    for (const u of updates) Y.applyUpdate(replica, u);
+
+    // Both the live Y.Doc and the replayed replica must match plannedDoc and
+    // contain the `suggestionDelete` mark on "Hello".
+    for (const target of [ydoc, replica]) {
+      const actual = yXmlFragmentToDoc(docFragment(target));
+      expect(actual.eq(plannedDoc)).toBe(true);
+      const sugs = extractSuggestions(actual);
+      expect(sugs).toHaveLength(1);
+      expect(sugs[0]?.kind).toBe("delete");
+      expect(sugs[0]?.deletedText).toBe("Hello");
+    }
+
+    ydoc.destroy();
+    replica.destroy();
+  });
 });
