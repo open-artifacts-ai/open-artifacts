@@ -489,13 +489,10 @@ for (const hosted of [false, true] as const) {
           await expect(
             commentsSurface.getByRole("button", { name: /Compact hero/ }),
           ).toBeVisible();
-          await shot(
-            page,
-            info,
-            `doc-ask-sidebar-${mode}-${width}-${colorScheme}.png`,
-          );
 
-          // 2. Closing Comments and clicking the amber Ask chip also opens Comments directly.
+          // 2. Immediately closing Comments and clicking the amber Ask chip MUST
+          // reopen Comments without waiting (regression for #6174 / PR #6178 R2:
+          // first-party Doc clicks must not hit the iframe bridge's 5/sec gate).
           await closeComments();
           await askChip.click();
           await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
@@ -503,8 +500,19 @@ for (const hosted of [false, true] as const) {
             page.getByRole("dialog", { name: "Inline ask" }),
           ).toHaveCount(0);
           await expect(commentsSurface).toBeVisible();
+          await expect(
+            commentsSurface.getByRole("button", {
+              name: "Show in page: landing page",
+              pressed: true,
+            }),
+          ).toBeVisible();
           await expect(commentsSurface).toContainText(
             "Which layout do we ship?",
+          );
+          await shot(
+            page,
+            info,
+            `doc-ask-sidebar-${mode}-${width}-${colorScheme}.png`,
           );
 
           // 3. Answering the Ask inside the Comments sidebar continues to work.

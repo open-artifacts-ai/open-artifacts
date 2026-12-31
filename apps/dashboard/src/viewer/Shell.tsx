@@ -4153,7 +4153,9 @@ function Viewer({
                       ? cmt.draft.anchor
                       : (cmt.heldQuote ?? null)
                   }
-                  onSelectThread={(threadId) => cmt.onOpen(threadId)}
+                  onSelectThread={(threadId) =>
+                    (cmt.openThread ?? cmt.onOpen)(threadId)
+                  }
                   onCommentImage={
                     cmt.canComment && commentsOn
                       ? (quote) => {
