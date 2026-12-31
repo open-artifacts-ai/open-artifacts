@@ -46,6 +46,7 @@ import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
 import {
   type MemoryCredential,
+  type MemoryReadCredentialOptions,
   type MemoryWriteGuard,
   memoryCredentialGuardSql,
   memoryReadCredentialGuardSql,
@@ -139,12 +140,13 @@ export async function recheckLiveMemoryAccess(
   userId: string,
   credential?: MemoryCredential,
   extraGuard?: MemoryWriteGuard,
+  opts?: MemoryReadCredentialOptions,
 ): Promise<void> {
   if (credential) {
-    await verifyMemoryReadCredential(env, userId, credential);
+    await verifyMemoryReadCredential(env, userId, credential, opts);
   }
   const credGuard = credential
-    ? memoryReadCredentialGuardSql(env, userId, credential)
+    ? memoryReadCredentialGuardSql(env, userId, credential, opts)
     : extraGuard;
   if (credGuard?.beforeCommit) await credGuard.beforeCommit();
   const guard = liveMemoryMemberGuard(env, userId, credGuard);
@@ -811,7 +813,11 @@ export async function loadMemory(
   user: Member,
   input: LoadMemoryInput,
   ctx?: Ctx,
-  opts?: { credential?: MemoryCredential; busNamespace?: string },
+  opts?: {
+    credential?: MemoryCredential;
+    busNamespace?: string;
+    allowWorkspace?: boolean;
+  },
 ): Promise<LoadMemoryOutput> {
   const parsed = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
   const rawProject =
@@ -902,7 +908,13 @@ export async function loadMemory(
   }
   // Re-verify live credential/grant & member eligibility AFTER reading D1/R2
   // content and BEFORE recording usage or releasing global/project memory.
-  await recheckLiveMemoryAccess(env, user.id, opts?.credential);
+  await recheckLiveMemoryAccess(
+    env,
+    user.id,
+    opts?.credential,
+    undefined,
+    opts?.allowWorkspace ? { allowWorkspace: true } : undefined,
+  );
   if (usedIds.length > 0) {
     await touchMemoryUsage(env, user.id, usedIds, now, ctx);
   }
@@ -1253,6 +1265,7 @@ export async function saveMemoryCore(
     writeGuard?: MemoryWriteGuard;
     credential?: MemoryCredential;
     busNamespace?: string;
+    allowWorkspace?: boolean;
     /** #5643: statements for the batch that creates a new item (never an update), after its rows. */
     onCreate?: (item: {
       id: string;
@@ -1499,6 +1512,7 @@ export async function saveMemoryCore(
         user.id,
         opts?.credential,
         opts?.writeGuard,
+        opts?.allowWorkspace ? { allowWorkspace: true } : undefined,
       );
       throw new ApiError(
         "version_conflict",

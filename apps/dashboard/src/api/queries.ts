@@ -416,6 +416,78 @@ export const useToggleOAuthClientGithubReads = () =>
       failToast(e, "Couldn't update GitHub repo reads. Try again."),
   });
 
+export type ToggleOAuthClientEnabledInput = {
+  grants: readonly { grantId: string; source?: OAuthClient["source"] }[];
+  enabled: boolean;
+};
+
+const sameGrantRef = (
+  c: OAuthClient,
+  ref: { grantId: string; source?: OAuthClient["source"] },
+) =>
+  c.grantId === ref.grantId &&
+  (ref.source === undefined || (c.source ?? "oauth") === ref.source);
+
+/** PATCH one or more paired grants for an AI app ON or OFF optimistically (#6135). */
+export const useToggleOAuthClientEnabled = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: ToggleOAuthClientEnabledInput) =>
+      Promise.all(
+        v.grants.map((g) => {
+          const path =
+            g.source === "gateway"
+              ? `${R.oauthClient(g.grantId)}?source=gateway`
+              : `${R.oauthClient(g.grantId)}?source=oauth`;
+          return api.send(
+            "PATCH",
+            path,
+            { enabled: v.enabled },
+            OAuthClientSchema,
+          );
+        }),
+      ),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: qk.oauthClients });
+      const prev = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
+      const optimisticDisabledAt = v.enabled
+        ? undefined
+        : new Date().toISOString();
+      if (prev) {
+        qc.setQueryData<OAuthClient[]>(
+          qk.oauthClients,
+          prev.map((c) => {
+            if (!v.grants.some((g) => sameGrantRef(c, g))) return c;
+            if (v.enabled) {
+              const { disabledAt: _dropped, ...rest } = c;
+              return rest;
+            }
+            return { ...c, disabledAt: optimisticDisabledAt };
+          }),
+        );
+      }
+      return { prev };
+    },
+    onSuccess: (updated, v) => {
+      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) => {
+        if (!list) return list;
+        return list.map((c) => {
+          const idx = v.grants.findIndex((g) => sameGrantRef(c, g));
+          return idx >= 0 && updated[idx] ? updated[idx] : c;
+        });
+      });
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev !== undefined) {
+        qc.setQueryData(qk.oauthClients, ctx.prev);
+      }
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.oauthClients });
+    },
+  });
+};
+
 export type RevokeOAuthClientInput =
   | string
   | { grantId: string; source?: OAuthClient["source"] };

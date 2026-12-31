@@ -1017,15 +1017,19 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       ),
     ).rejects.toMatchObject({ code: "not_found" });
 
-    // Main /mcp endpoint keeps private memory CRUD off /mcp (only on /memory/mcp),
-    // while exposing workspace L2 retrieval (`memory_search`, `memory_read`) gated on memory.enabled.
+    // #6135: Main /mcp now exposes the full unified Private Memory toolset
+    // alongside workspace L2 retrieval (`memory_search`, `memory_read`).
     const mainC = await connect(patA, { url: MCP_URL, env: memEnv() });
     const mainNames = (await mainC.listTools()).tools.map((t) => t.name);
-    for (const memOnly of ["load_memory", "save_memory", "forget_memory"]) {
-      expect(mainNames).not.toContain(memOnly);
+    for (const memTool of [
+      "load_memory",
+      "save_memory",
+      "forget_memory",
+      "memory_search",
+      "memory_read",
+    ]) {
+      expect(mainNames).toContain(memTool);
     }
-    expect(mainNames).toContain("memory_search");
-    expect(mainNames).toContain("memory_read");
 
     await close(mainC);
     await close(cA);

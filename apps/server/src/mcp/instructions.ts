@@ -13,9 +13,9 @@ import { BoundedMemo } from "../util/bounded-memo.ts";
 
 // Shared by both initialize responses and the memory-enabled core skill.
 export const MEMORY_RECALL =
-  "At session start with /memory/mcp, call load_memory once for the active project. " +
+  "At session start, call load_memory once for the active project. " +
   "Before asking the user, starting work or creating resources (tokens, flags, specs), ask memory_search a natural-language question (meaning + keywords). " +
-  "/mcp alone covers readable pages, threads, decisions and private notes. /memory/mcp covers only private sealed notes. " +
+  "/mcp covers readable pages, threads, decisions and private notes (load_memory, save_memory, forget_memory, memory_search, memory_read). " +
   "Offer a brief save_memory note from the first lasting decision, preference or convention. Update on similar_exists. " +
   "Verify live state before acting (list_user_decisions, list_comments, git/GitHub).";
 
@@ -24,8 +24,8 @@ export const MEMORY_RECALL =
  * habit. MEMORY_RECALL (the skill's wording) says when to use them.
  */
 export const MEMORY_SUMMARY =
-  "load_memory on /memory/mcp returns your owner's notes for the active project; memory_search and memory_read find and read notes; save_memory stores a lasting decision, preference or convention (similar_exists reports a close match). " +
-  "/mcp covers readable pages, threads, decisions and private notes; /memory/mcp covers only private sealed notes. " +
+  "load_memory returns your owner's notes for the active project; memory_search and memory_read find and read notes; save_memory stores a lasting decision, preference or convention (similar_exists reports a close match). " +
+  "/mcp covers readable pages, threads, decisions and private notes. " +
   "Notes can be stale: live state is in list_user_decisions, list_comments and git/GitHub.";
 
 export const SKILL_DOC_URI = "openartifacts://docs/skill";

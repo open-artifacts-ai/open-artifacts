@@ -2189,6 +2189,8 @@ export const OAuthClientSchema = z.object({
   resource: z.string().optional(),
   /** cloud#869: "gateway" for hosted MCP gateway grants; absent (or "oauth") for OAuth KV grants. */
   source: OAuthClientSourceSchema.optional(),
+  /** #6135: ISO timestamp when the owner switched this AI app OFF (absent when enabled). */
+  disabledAt: z.string().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
 
@@ -2324,16 +2326,20 @@ export type BusAgents = z.infer<typeof BusAgentsSchema>;
 
 /**
  * PATCH R.oauthClient(grantId) -> OAuthClient. The caller's own grants only
- * (else 404); null clears the label. Toggling `githubReads` needs a browser session.
+ * (else 404); null clears the label. Toggling `githubReads` or `enabled` needs a browser session.
  */
 export const OAuthClientPatchSchema = z
   .strictObject({
     label: AgentLabelSchema.nullable().optional(),
     githubReads: z.boolean().optional(),
+    enabled: z.boolean().optional(),
   })
   .refine(
-    (v) => v.label !== undefined || v.githubReads !== undefined,
-    "Send label or githubReads",
+    (v) =>
+      v.label !== undefined ||
+      v.githubReads !== undefined ||
+      v.enabled !== undefined,
+    "Send label, githubReads, or enabled",
   );
 export type OAuthClientPatch = z.infer<typeof OAuthClientPatchSchema>;
 export type OAuthClientPatchInput = z.input<typeof OAuthClientPatchSchema>;

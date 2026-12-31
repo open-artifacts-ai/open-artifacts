@@ -1,6 +1,4 @@
 import {
-  isMemoryResource,
-  type OAuthClient,
   R,
   SCOPED_PATS_FLAG,
   STREAM_NAME_RE,
@@ -19,14 +17,14 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   qk,
   useBusAgents,
   useOAuthClients,
-  useRevokeOAuthClient,
   useRevokeToken,
+  useToggleOAuthClientEnabled,
   useToggleTokenGithubReads,
   useTokens,
 } from "../api/queries";
@@ -36,15 +34,9 @@ import { useMe } from "../auth/useMe";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
-import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { AgentRequests } from "./AgentRequests";
-import {
-  AgentRow,
-  gatewayDisplayName,
-  grantProduct,
-  isGatewayGrant,
-} from "./AgentRow";
+import { AgentRow, type ConnectedAppRow, groupConnectedApps } from "./AgentRow";
 import {
   AgentSetupCard,
   useCanSetUpAgent,
@@ -55,7 +47,6 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { EmailCaptureCard } from "./EmailCaptureCard";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
 import { McpSetup, MEMORY_MCP_ANCHOR, SnippetTabs } from "./McpSetup";
-import { MemoryHint } from "./MemoryHint";
 import { ScopedTokensCard } from "./ScopedTokens";
 import { StreamsCard } from "./Streams";
 import { saveTokenCommand } from "./snippets";
@@ -132,66 +123,37 @@ const CardLine = ({ children }: { children: string }) => (
   <p className={`m-0 ${muted}`}>{children}</p>
 );
 
-function hostOfUrl(raw: string | undefined): string {
-  if (!raw) return "";
-  try {
-    return new URL(raw).host;
-  } catch {
-    return "";
-  }
-}
+type ToggleToastState = {
+  id: number;
+  text: string;
+  tone: "off" | "on";
+  row: ConnectedAppRow;
+  prevEnabled: boolean;
+};
 
 function OAuthClients() {
   const state = useMe();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
-  const workspaceName =
-    state.status === "authed" ? state.me.instance.name : "this workspace";
-  const workspaceHost =
-    state.status === "authed"
-      ? hostOfUrl(state.me.instance.appUrl) || window.location.host
-      : "";
   const q = useOAuthClients();
-  const revoke = useRevokeOAuthClient();
-  const confirmLast = useConfirmLastRevoke();
-  // Capped (guest, restricted): renaming answers 404, so no label controls.
+  const toggleEnabled = useToggleOAuthClientEnabled();
   const revokeOnly = useRevokeOnly();
+  const frozen = useFrozen();
   const bus = useBusAgents(!revokeOnly);
-  const [scopeFilter, setScopeFilter] = useState<"all" | "main" | "memory">(
-    "all",
-  );
-  const [target, setTarget] = useState<OAuthClient | null>(null);
-  const [revokeError, setRevokeError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!target || isGatewayGrant(target)) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      setTarget(null);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [target]);
+  const [toggleToast, setToggleToast] = useState<ToggleToastState | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  const toastSeq = useRef(0);
+
   const allGrants = q.data ?? [];
+  const apps = groupConnectedApps(allGrants);
   if (
     revokeOnly &&
     !q.isError &&
-    !revokeError &&
-    !revoke.isPending &&
-    !allGrants.length
+    !toggleError &&
+    !toggleEnabled.isPending &&
+    apps.length === 0
   )
     return null;
-  const mainCount = allGrants.filter(
-    (g) => !isMemoryResource(g.resource),
-  ).length;
-  const memoryCount = allGrants.length - mainCount;
-  const shownGrants =
-    revokeOnly || scopeFilter === "all"
-      ? allGrants
-      : allGrants.filter((g) =>
-          scopeFilter === "memory"
-            ? isMemoryResource(g.resource)
-            : !isMemoryResource(g.resource),
-        );
+
   const liveByProduct = (product: string) =>
     (bus.data?.agents ?? [])
       .filter((a) => a.state === "live" && a.product === product)
@@ -200,22 +162,54 @@ function OAuthClients() {
           (Date.parse(y.startedAt ?? y.updatedAt) || 0) -
           (Date.parse(x.startedAt ?? x.updatedAt) || 0),
       );
-  const runRevoke = (grant: OAuthClient) => {
-    setRevokeError(null);
-    const pending = revoke
-      .mutateAsync({ grantId: grant.grantId, source: grant.source })
-      .catch((e) => {
-        setRevokeError(
-          e instanceof ApiClientError
-            ? e.message
-            : "Couldn't revoke the app. Try again.",
-        );
-        throw e;
+
+  const runToggle = (
+    row: ConnectedAppRow,
+    nextEnabled: boolean,
+    opts?: { showToast?: boolean },
+  ) => {
+    setToggleError(null);
+    const seq = ++toastSeq.current;
+    if (opts?.showToast !== false) {
+      setToggleToast({
+        id: seq,
+        text: nextEnabled
+          ? `${row.shortName} connected (artifacts + memory).`
+          : `${row.shortName} disconnected (artifacts + memory).`,
+        tone: nextEnabled ? "on" : "off",
+        row,
+        prevEnabled: !nextEnabled,
       });
-    confirmLast(pending);
+    } else {
+      setToggleToast(null);
+    }
+    toggleEnabled.mutate(
+      {
+        grants: row.grants.map((g) => ({
+          grantId: g.grantId,
+          source: g.source,
+        })),
+        enabled: nextEnabled,
+      },
+      {
+        onError: (e) => {
+          setToggleToast((cur) => (cur?.id === seq ? null : cur));
+          setToggleError(
+            e instanceof ApiClientError
+              ? e.message
+              : `Couldn't ${nextEnabled ? "connect" : "disconnect"} ${row.shortName}. Try again.`,
+          );
+        },
+      },
+    );
   };
-  const gatewayTarget = target && isGatewayGrant(target) ? target : null;
-  const directTarget = target && !isGatewayGrant(target) ? target : null;
+
+  const handleUndo = () => {
+    if (!toggleToast) return;
+    const { row, prevEnabled } = toggleToast;
+    runToggle(row, prevEnabled, { showToast: false });
+  };
+
   return (
     <SettingsCard
       id="oa-oauth-h"
@@ -223,45 +217,48 @@ function OAuthClients() {
       subtitle={
         revokeOnly
           ? AGENTS_LINE
-          : "Apps you approved can act as you. Main and memory sign-ins are separate grants."
+          : "Apps you approved can act as you in this workspace."
       }
     >
-      {!revokeOnly && allGrants.length > 0 && (
-        <fieldset
-          className="oa-mem-seg m-0 w-fit"
-          aria-label="Filter connections by endpoint"
-          data-conn-filter-group=""
+      {toggleToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-app-toggle-toast=""
+          className="flex items-center justify-between gap-[10px] rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface-2)] px-3 py-2 text-[12.5px] text-foreground"
         >
-          {(
-            [
-              ["all", `All (${allGrants.length})`],
-              ["main", `Main (${mainCount})`],
-              ["memory", `Memory (${memoryCount})`],
-            ] as const
-          ).map(([val, lbl]) => (
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={`size-[7px] flex-none rounded-full ${
+                toggleToast.tone === "on"
+                  ? "bg-[var(--oa-success-fg)]"
+                  : "bg-muted-foreground"
+              }`}
+            />
+            <span>{toggleToast.text}</span>
+          </div>
+          {!revokeOnly && !frozen && (
             <button
-              key={val}
               type="button"
-              className={scopeFilter === val ? "active" : undefined}
-              aria-pressed={scopeFilter === val}
-              data-conn-filter={val}
-              onClick={() => setScopeFilter(val)}
+              className="cursor-pointer rounded-[4px] border-0 bg-transparent px-[6px] py-[2px] text-[12px] font-medium whitespace-nowrap text-[var(--oa-accent-fg)] hover:bg-[var(--oa-accent-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              onClick={handleUndo}
             >
-              {lbl}
+              Undo
             </button>
-          ))}
-        </fieldset>
+          )}
+        </div>
       )}
-      {revokeError && (
+      {toggleError && (
         <p role="alert" className={`m-0 ${errorText}`}>
-          {revokeError}
+          {toggleError}
         </p>
       )}
       {q.isError ? (
         <p role="alert" className={errorText}>
           Couldn't load connected apps.
         </p>
-      ) : q.data && allGrants.length === 0 ? (
+      ) : q.data && apps.length === 0 ? (
         revokeOnly ? null : (
           <div className="grid gap-[var(--oa-space-1)]">
             <p className="m-0">No apps connected yet.</p>
@@ -273,125 +270,30 @@ function OAuthClients() {
         )
       ) : (
         <>
-          {directTarget && (
-            <div
-              className="oa-mem-confirm-banner"
-              role="alert"
-              data-conn-revoke-banner=""
-            >
-              <div>
-                <b>
-                  Revoke {directTarget.clientName} (
-                  {isMemoryResource(directTarget.resource) ? "Memory" : "Main"}
-                  )?
-                </b>
-                <small>
-                  {isMemoryResource(directTarget.resource)
-                    ? `${directTarget.clientName} will stop reading or saving your memory. Your Main workspace connection stays active.`
-                    : `${directTarget.clientName} will lose workspace access. Any Memory connection stays separate.`}
-                </small>
-              </div>
-              <div className="oa-mem-confirm-actions">
-                <button
-                  type="button"
-                  className="oa-mem-btn"
-                  disabled={revoke.isPending}
-                  onClick={() => setTarget(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="oa-mem-btn oa-mem-btn-danger"
-                  disabled={revoke.isPending}
-                  onClick={() => {
-                    const grant = directTarget;
-                    setTarget(null);
-                    runRevoke(grant);
-                  }}
-                >
-                  Revoke
-                </button>
-              </div>
-            </div>
-          )}
-          <ul className="grid p-0">
-            {shownGrants.map((c) => {
-              const product = isGatewayGrant(c)
-                ? undefined
-                : grantProduct(c.clientName);
-              return (
-                <AgentRow
-                  key={`${c.source ?? "oauth"}:${c.grantId}`}
-                  c={c}
-                  canLabel={!revokeOnly}
-                  canToggleGithubReads={!revokeOnly && !hosted}
-                  onRevoke={() => {
-                    setRevokeError(null);
-                    setTarget(c);
-                  }}
-                  liveAgents={
-                    !revokeOnly && bus.data && product
-                      ? liveByProduct(product)
-                      : undefined
-                  }
-                />
-              );
-            })}
+          <ul className="m-0 grid min-w-0 list-none p-0">
+            {apps.map((row) => (
+              <AgentRow
+                key={row.id}
+                row={row}
+                canToggleGithubReads={!revokeOnly && !hosted}
+                revokeOnly={revokeOnly}
+                togglePending={toggleEnabled.isPending}
+                onToggleEnabled={(next) => runToggle(row, next)}
+                liveAgents={
+                  !revokeOnly && bus.data && row.product
+                    ? liveByProduct(row.product)
+                    : undefined
+                }
+              />
+            ))}
           </ul>
-          {!revokeOnly && memoryCount > 0 && (
-            <p className={`m-0 ${muted}`} data-memory-revoke-note="">
-              Revoking a <strong>Memory</strong> grant stops that app from
-              reading or saving memory without disconnecting its{" "}
-              <strong>Main</strong> workspace grant.
-            </p>
-          )}
           {!revokeOnly && (
-            <p className={`m-0 ${muted}`}>
-              Talk to any of them with @ on any page.{" "}
-              <AppLink
-                href="/agents"
-                className="text-[var(--oa-accent-fg)] hover:underline"
-              >
-                View all agents
-              </AppLink>
+            <p className="m-0 border-t border-[var(--oa-divider)] pt-[var(--oa-space-3)] text-[length:var(--oa-text-xs)] leading-[1.45] text-muted-foreground">
+              Each switch controls both artifacts and memory access for that
+              app.
             </p>
           )}
         </>
-      )}
-      {gatewayTarget && (
-        <ConfirmDialog
-          open
-          onClose={() => setTarget(null)}
-          title={`Revoke "${gatewayDisplayName(gatewayTarget)}" for this workspace?`}
-          body={
-            <>
-              <p className="m-0">
-                {gatewayDisplayName(gatewayTarget)} loses access to{" "}
-                <strong className="font-semibold text-foreground">
-                  {workspaceName}
-                </strong>
-                {workspaceHost && (
-                  <>
-                    {" "}
-                    (
-                    <code className="font-mono text-[12px] whitespace-nowrap">
-                      {workspaceHost}
-                    </code>
-                    )
-                  </>
-                )}{" "}
-                immediately.
-              </p>
-              <p className="m-0 text-[12.5px] leading-[1.45] text-muted-foreground">
-                Other workspaces connected to this app won't be affected.
-              </p>
-            </>
-          }
-          confirm="Revoke access"
-          danger
-          onConfirm={() => runRevoke(gatewayTarget)}
-        />
       )}
     </SettingsCard>
   );
@@ -841,7 +743,7 @@ function TokensAndStreams() {
 }
 
 export const CONNECTIONS_INTRO =
-  "Connect an agent, and see the apps and tokens that act as you. Revoke any you don't recognize.";
+  "Connect an agent, and manage which apps can act as you in this workspace.";
 
 /** Settings › AI Apps & Tokens (#6106, formerly Connections): setup, connected apps, tokens. */
 export function Connections() {
@@ -853,20 +755,12 @@ export function Connections() {
     select: (state) => state.location.hash === MEMORY_MCP_ANCHOR,
   });
   const memoryToggle = useRef<HTMLButtonElement>(null);
-  function showMemory() {
-    const toggle = memoryToggle.current;
-    if (!toggle) return;
-    if (toggle.getAttribute("aria-checked") !== "true") toggle.click();
-    toggle.focus({ preventScroll: true });
-    toggle.closest("section")?.scrollIntoView?.({ block: "start" });
-  }
   return (
     <div className={STACK}>
       <ReadOnlyNote />
       <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
         {CONNECTIONS_INTRO}
       </p>
-      {canConnect && <MemoryHint onSetup={showMemory} />}
       <AgentSetupCard />
       <AgentRequests />
       <EmailCaptureCard />

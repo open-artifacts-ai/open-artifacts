@@ -342,7 +342,8 @@
     "0148_assistant_thread_pictures.sql": "additive-reviewed",
     "0149_gateway_grants_client_name.sql": "additive-reviewed",
     "0150_assistant_personalization.sql": "additive-reviewed",
-    "0151_user_onboarding.sql": "additive-reviewed"
+    "0151_user_onboarding.sql": "additive-reviewed",
+    "0152_oauth_grants_disabled.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -3518,6 +3519,9 @@
       "action": "view",
       "auth": "artifact"
     },
+    "forget_memory": {
+      "auth": "user"
+    },
     "get_artifact": {
       "action": "view",
       "auth": "artifact"
@@ -3596,6 +3600,9 @@
       "action": "versions",
       "auth": "artifact"
     },
+    "load_memory": {
+      "auth": "user"
+    },
     "manage_connectors": {
       "action": "mcp.connect",
       "auth": "org",
@@ -3661,6 +3668,9 @@
       "action": "restore",
       "auth": "artifact"
     },
+    "save_memory": {
+      "auth": "user"
+    },
     "search_artifacts": {
       "auth": "user"
     },
@@ -3677,6 +3687,12 @@
       "auth": "artifact",
       "runtimeFlags": [
         "artifacts.esigning"
+      ]
+    },
+    "stage_memory_proposals": {
+      "auth": "user",
+      "runtimeFlags": [
+        "onboarding.context_bootstrap"
       ]
     },
     "stream_health": {

@@ -1337,6 +1337,8 @@ export const agentGrants = sqliteTable(
     versionsPublished: integer("versions_published").notNull().default(0),
     // #2619 Step 2: per-grant opt-in for shared GitHub repo reads (default off).
     githubReads: integer("github_reads").notNull().default(0),
+    // #6135: nullable timestamp when the owner switched this AI app OFF (reversible pause).
+    disabledAt: integer("disabled_at"),
   },
   // Member removal deletes by user_id.
   (t) => [index("agent_grants_user_idx").on(t.userId)],

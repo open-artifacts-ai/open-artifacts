@@ -738,13 +738,13 @@ describe("MCP auth: OAuth", () => {
     expect(page.body).toContain(
       "<small>Delete artifacts and share them, including with anyone with the link.</small>",
     );
-    expect(page.body).toContain("Search and read your private Memory");
+    expect(page.body).toContain("Read and change your private Memory");
     expect(page.body).not.toContain("{{desktop_memory}}");
     expect(page.body).not.toContain("\u2014");
   });
 
   it.each([false, true])(
-    "standard /mcp OAuth consent discloses private Memory search/read (hosted=%s)",
+    "standard /mcp OAuth consent discloses private Memory read/write (#6135, hosted=%s)",
     async (hosted) => {
       const base = hosted
         ? { HOSTED: "1", OAUTH_STORE: "d1", OAUTH_KV: undefined }
@@ -769,12 +769,12 @@ describe("MCP auth: OAuth", () => {
       );
       expect(onPage.r.status).toBe(200);
       expect(onPage.body).toContain(
-        "<b>Search and read your private Memory</b>",
+        "<b>Read and change your private Memory</b>",
       );
       expect(onPage.body).toContain(
-        "<small>Search and read your private memory notes, decisions, and threads. Cannot save or delete memory notes.</small>",
+        "<small>Read, search, save, and forget your private global and project memory notes.</small>",
       );
-      expect(onPage.body).not.toContain("Read and change your private Memory");
+      expect(onPage.body).not.toContain("Search and read your private Memory");
       expect(onPage.body).not.toContain("{{desktop_memory}}");
       expect(onPage.body).not.toContain("\u2014");
       expect(onPage.body.match(/<li>/g)).toHaveLength(4);

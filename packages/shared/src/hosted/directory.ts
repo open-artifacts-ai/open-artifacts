@@ -293,6 +293,8 @@ export const AuditActionSchema = z.enum([
   "token.revoke",
   "agent.grant",
   "agent.revoke",
+  "agent.disable",
+  "agent.enable",
   "machine.approve",
   "machine.revoke",
   "bus.run_version.set",

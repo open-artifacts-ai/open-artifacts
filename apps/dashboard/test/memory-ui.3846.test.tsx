@@ -173,135 +173,100 @@ function setFlags(flags: Partial<typeof DEFAULT_RUNTIME_FLAGS>) {
   server.use(...handlers);
 }
 
-describe("Shared Memory UI (#3846): Settings > Connections Main vs Memory badges", () => {
-  it("renders Main and Memory badges, endpoint paths, filter controls, hides workspace-only controls on Memory rows, and shows inline revoke confirmation banner inside Connected apps", async () => {
+describe("Shared Memory UI (#3846 / #6135): Settings > Connections unified single-switch rows", () => {
+  it("groups paired Main + Memory grants into one flat app row, toggles both with one ON/OFF switch, and supports optimistic Undo", async () => {
     setFlags({});
-    let revokedGrantId: string | null = null;
+    const patched: Array<{ id: string; enabled?: boolean }> = [];
+    let state: OAuthClient[] = [
+      MAIN_CLIENT,
+      MEMORY_CLIENT,
+      CODEX_MEMORY_CLIENT,
+    ];
     server.use(
-      http.get("*/api/v1/oauth-clients", () =>
-        HttpResponse.json(
-          [MAIN_CLIENT, MEMORY_CLIENT, CODEX_MEMORY_CLIENT].filter(
-            (g) => g.grantId !== revokedGrantId,
-          ),
-        ),
+      http.get("*/api/v1/oauth-clients", () => HttpResponse.json(state)),
+      http.patch(
+        "*/api/v1/oauth-clients/:grantId",
+        async ({ params, request }) => {
+          const id = String(params.grantId);
+          const body = (await request.json()) as { enabled?: boolean };
+          patched.push({ id, enabled: body.enabled });
+          state = state.map((g) => {
+            if (g.grantId !== id) return g;
+            if (body.enabled === false)
+              return { ...g, disabledAt: "2026-12-31T05:00:00.000Z" };
+            const copy = { ...g };
+            delete copy.disabledAt;
+            return copy;
+          });
+          return HttpResponse.json(state.find((g) => g.grantId === id));
+        },
       ),
-      http.delete("*/api/v1/oauth-clients/:grantId", ({ params }) => {
-        revokedGrantId = String(params.grantId);
-        return new HttpResponse(null, { status: 204 });
-      }),
     );
     mount("/settings/connections");
-    await screen.findByRole("heading", { name: "Connected apps" });
+    const card = await screen.findByRole("region", { name: "Connected apps" });
+    await within(card).findByText("Work MacBook");
 
-    // Badges rendered from resource
-    const mainBadges = await waitFor(() => {
-      const els = document.querySelectorAll('[data-connection-badge="main"]');
-      expect(els.length).toBe(1);
-      return els;
-    });
-    const memBadges = document.querySelectorAll(
-      '[data-connection-badge="memory"]',
+    // Paired Main + Memory grants for Claude Code collapse to ONE row; Codex Memory-only stays one row.
+    expect(within(card).getAllByRole("listitem")).toHaveLength(2);
+    expect(document.querySelectorAll("[data-connection-badge]")).toHaveLength(
+      0,
     );
-    expect(mainBadges[0]?.textContent).toContain("Main");
-    expect(memBadges.length).toBe(2);
-    expect(memBadges[0]?.textContent).toContain("Memory");
-
-    // Memory rows omit GitHub repo reads toggle; Main row keeps it
+    expect(within(card).queryByRole("button", { name: /All \(/ })).toBeNull();
     expect(
-      screen.getByRole("switch", {
+      within(card).queryByRole("button", { name: /Memory \(/ }),
+    ).toBeNull();
+
+    // Direct OAuth /mcp row keeps GitHub repo reads; Memory-only row omits it.
+    expect(
+      within(card).getByRole("switch", {
         name: /GitHub repo reads for Work MacBook/,
       }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("switch", {
+      within(card).queryByRole("switch", {
         name: /GitHub repo reads for CI Workstation/,
       }),
     ).toBeNull();
 
-    // Usage copy distinguishes memory grants
-    expect(
-      screen.getAllByText(/Personal memory only \(no workspace publish\)/),
-    ).toHaveLength(2);
-    expect(screen.getByText(/Revoking a/i)).toBeInTheDocument();
-
-    // Filter tabs work
-    fireEvent.click(screen.getByRole("button", { name: "Memory (2)" }));
-    expect(document.querySelectorAll('[data-conn-scope="main"]')).toHaveLength(
-      0,
-    );
-    expect(
-      document.querySelectorAll('[data-conn-scope="memory"]'),
-    ).toHaveLength(2);
-
-    fireEvent.click(screen.getByRole("button", { name: "Main (1)" }));
-    expect(document.querySelectorAll('[data-conn-scope="main"]')).toHaveLength(
-      1,
-    );
-    expect(
-      document.querySelectorAll('[data-conn-scope="memory"]'),
-    ).toHaveLength(0);
-
-    // Open inline revoke confirmation banner for Memory grant inside Connected apps (NO modal!)
-    fireEvent.click(screen.getByRole("button", { name: "Memory (2)" }));
-    const moreBtn = screen.getByRole("button", {
-      name: "More for CI Workstation",
+    // Toggling Work MacBook OFF pauses BOTH paired grants and shows Undo toast.
+    const sw = within(card).getByRole("switch", {
+      name: "Enable Work MacBook (artifacts and memory)",
     });
-    fireEvent.pointerDown(moreBtn, { button: 0, pointerType: "mouse" });
-    const menu = await screen.findByRole("menu");
-    expect(
-      within(menu).queryByText("View published versions"),
-    ).not.toBeInTheDocument();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Revoke…" }));
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(sw);
 
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    const banner = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        "[data-conn-revoke-banner]",
+    await waitFor(() => {
+      expect(sw).toHaveAttribute("aria-checked", "false");
+    });
+    expect(
+      within(card).getByText("Disconnected · artifacts and memory paused"),
+    ).toBeVisible();
+    const toast = within(card).getByRole("status");
+    expect(toast).toHaveTextContent(
+      "Work MacBook disconnected (artifacts + memory).",
+    );
+    await waitFor(() => {
+      expect(patched).toEqual(
+        expect.arrayContaining([
+          { id: "g-claude-main", enabled: false },
+          { id: "g-claude-mem", enabled: false },
+        ]),
       );
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
     });
-    expect(
-      within(banner).getByText("Revoke Codex (Memory)?"),
-    ).toBeInTheDocument();
-    expect(
-      within(banner).getByText(
-        /Codex will stop reading or saving your memory\. Your Main workspace connection stays active\./,
-      ),
-    ).toBeInTheDocument();
 
-    // Cancel dismisses banner without revoking
-    fireEvent.click(within(banner).getByRole("button", { name: "Cancel" }));
-    expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
-    expect(revokedGrantId).toBeNull();
-
-    // Re-open and press Escape -> dismisses inline banner without revoking
-    fireEvent.pointerDown(moreBtn, { button: 0, pointerType: "mouse" });
-    const menuEsc = await screen.findByRole("menu");
-    fireEvent.click(within(menuEsc).getByRole("menuitem", { name: "Revoke…" }));
-    await waitFor(() =>
-      expect(
-        document.querySelector("[data-conn-revoke-banner]"),
-      ).not.toBeNull(),
-    );
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
-    expect(revokedGrantId).toBeNull();
-
-    // Re-open and confirm Revoke deletes the grant and clears banner
-    fireEvent.pointerDown(moreBtn, { button: 0, pointerType: "mouse" });
-    const menu2 = await screen.findByRole("menu");
-    fireEvent.click(within(menu2).getByRole("menuitem", { name: "Revoke…" }));
-    const banner2 = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        "[data-conn-revoke-banner]",
+    // Clicking Undo immediately re-enables both grants without re-OAuth.
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(sw).toHaveAttribute("aria-checked", "true");
+    });
+    await waitFor(() => {
+      expect(patched).toEqual(
+        expect.arrayContaining([
+          { id: "g-claude-main", enabled: true },
+          { id: "g-claude-mem", enabled: true },
+        ]),
       );
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
     });
-    fireEvent.click(within(banner2).getByRole("button", { name: "Revoke" }));
-    await waitFor(() => expect(revokedGrantId).toBe("g-codex-mem"));
-    expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
   });
 });
 
@@ -412,9 +377,10 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
         await screen.findByRole("radio", { name: "Memory (/memory/mcp)" }),
       ).toBeChecked();
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(
-        await screen.findByRole("button", { name: "All (2)" }),
-      ).toHaveAttribute("aria-pressed", "true");
+      const apps = within(
+        await screen.findByRole("region", { name: "Connected apps" }),
+      );
+      expect(apps.getAllByRole("listitem")).toHaveLength(1);
       expect(screen.getByLabelText("Memory MCP URL")).toHaveValue(url);
     },
   );

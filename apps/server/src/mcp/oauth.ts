@@ -57,9 +57,11 @@ import {
   type GrantIdentity,
   type GrantUsage,
   grantUsage,
+  isGrantDisabled,
   lateVersion,
   pruneGrantUsage,
   redirectInfo,
+  setGrantDisabled,
   setGrantGithubReads,
   setGrantLabel,
   touchGrant,
@@ -105,6 +107,7 @@ import {
   OAUTH,
   oauthApi,
   revokeGatewayGrant,
+  setGatewayGrantDisabled,
 } from "./oauth-api.js";
 import { isOAuthCopyRequest } from "./oauth-copy.js";
 import {
@@ -235,6 +238,12 @@ async function apiFetch(
       }
     ).auth;
     const grantId = grantIdOf(authInfo?.token);
+    if (grantId && (await isGrantDisabled(env, grantId, user.id)))
+      return mcpUnauthorized(
+        env,
+        "This app is currently disabled in Settings.",
+        endpoint,
+      );
     const tokenId = authInfo?.token
       ? await oauthTokenIdOf(authInfo.token)
       : null;
@@ -733,12 +742,11 @@ const membersOnly = () =>
 /** The consent form's CSRF scope (http/pages.ts formCsrf). */
 const CONSENT_SCOPE = "oauth-consent";
 
-// Server-owned row for standard /mcp OAuth consent:
-// /mcp tokens can call memory_search and memory_read across workspace records
-// and sealed private memory (allowWorkspace: true), while /memory/mcp writes
-// remain separated by RFC 9728 resource binding.
+// Server-owned row for unified /mcp OAuth consent (#6135):
+// /mcp OAuth grants include workspace tools AND full Private Memory access
+// (load_memory, save_memory, forget_memory, memory_search, memory_read).
 const MCP_MEMORY_ROW = `
-      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Search and read your private Memory</b><small>Search and read your private memory notes, decisions, and threads. Cannot save or delete memory notes.</small></div></li>`;
+      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Read and change your private Memory</b><small>Read, search, save, and forget your private global and project memory notes.</small></div></li>`;
 
 /** `{exp}.{hmac}` bound to the session user and the consent handle (itself single-use). */
 const consentCsrf = (env: Env, uid: string, handle: string) =>
@@ -952,6 +960,7 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       scope: approved.request.scope,
       props,
     });
+    const newGrantId = grantIdOfRedirect(redirectTo);
     // agent.grant: the grant's id (second part of the code, never the code)
     // and the client's name, in the batch of the client's granted mark. The
     // grant itself lives in KV, so this row follows it.
@@ -961,7 +970,7 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
         "agent.grant",
         {
           type: "agent_grant",
-          id: grantIdOfRedirect(redirectTo) ?? approved.request.clientId,
+          id: newGrantId ?? approved.request.clientId,
         },
         userActor(user.id),
         {
@@ -972,6 +981,54 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
         },
       ),
     ]);
+    // #6135: supersede stale Never-used legacy /memory/mcp grants for the same
+    // user and client name so retries/re-auth never accumulate duplicate rows.
+    if (
+      approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH) &&
+      newGrantId
+    ) {
+      try {
+        const { items } = await listAllUserGrants(c.env, user.id);
+        const normName = props.clientName.trim().toLowerCase();
+        const candidates = items.filter((g) => {
+          if (g.id === newGrantId) return false;
+          if (resourceEndpointPath(g.resource) !== MEMORY_MCP_PATH)
+            return false;
+          const metaName = clientNameOf(
+            (g.metadata as GrantMetadata | undefined)?.clientName,
+            g.clientId,
+          )
+            .trim()
+            .toLowerCase();
+          return (
+            metaName === normName ||
+            /^open\s+artifacts\s+memory(?:\s+\d[\w.-]*)?$/i.test(metaName)
+          );
+        });
+        if (candidates.length > 0) {
+          const usage = await grantUsage(
+            c.env,
+            user.id,
+            candidates.map((g) => g.id),
+          );
+          const stale = candidates.filter(
+            (g) => usage.get(g.id)?.lastUsedAt == null,
+          );
+          await Promise.all(
+            stale.map((g) =>
+              oauth
+                .revokeGrant(g.id, user.id)
+                .then(() => dropGrantUsage(c.env, g.id, user.id)),
+            ),
+          );
+        }
+      } catch (cleanupErr) {
+        logWarn("memory_grant_dedup_failed", undefined, {
+          class:
+            cleanupErr instanceof Error ? cleanupErr.name : typeof cleanupErr,
+        });
+      }
+    }
     approved.headers.set("location", redirectTo);
     return new Response(null, { status: 302, headers: approved.headers });
   } catch (e) {
@@ -1026,6 +1083,7 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
       : {}),
     ...(from.success ? { versionsPublished: u?.versionsPublished ?? 0 } : {}),
     ...(u?.githubReads === 1 ? { githubReads: true } : {}),
+    ...(u?.disabledAt != null ? { disabledAt: iso(u.disabledAt) } : {}),
     resource: resourceEndpointPath(g.resource),
   };
 }
@@ -1059,6 +1117,7 @@ function toGatewayClient(g: GatewayGrantRow): OAuthClient {
     versionsPublished: 0,
     resource: MCP_PATH,
     source: "gateway",
+    ...(g.disabledAt != null ? { disabledAt: iso(g.disabledAt) } : {}),
   };
 }
 
@@ -1132,38 +1191,78 @@ export function mountOAuth(app: AppType): void {
     return c.json(await listClients(c.env, user, execCtx(c)));
   });
 
-  // Not for a capped caller (404): DELETE stays open so they can revoke.
+  // Capped callers (!canConnect) get 404 on label/githubReads/enable, but may
+  // pause (`{ enabled: false }`) their own grants just like DELETE revokes.
   app.patch(`${R.oauthClients}/:grantId`, async (c) => {
     const user = requireUser(c);
-    if (!canConnect(user)) throw notFound();
     const grantId = c.req.param("grantId") ?? "";
     if (!GRANT_ID.test(grantId)) throw notFound();
     const source = parseGrantSourceQuery(c);
+    // Check grant ownership before validating the body so missing/foreign grants
+    // always fail closed with 404 regardless of payload.
+    let gw: GatewayGrantRow | null = null;
+    let own: { grant: OAuthClient; isMemory: boolean } | null = null;
     if (source === "gateway") {
-      const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
-      if (gw) {
+      gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
+      if (!gw) throw notFound();
+    } else {
+      own = await ownKvGrant(c.env, user.id, grantId);
+      if (!own) {
+        if (source !== "oauth") {
+          gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
+        }
+        if (!gw) throw notFound();
+      }
+    }
+    const patch = await jsonBody(c, OAuthClientPatchSchema);
+    const pauseOnly =
+      patch.enabled === false &&
+      patch.label === undefined &&
+      patch.githubReads === undefined;
+    if (!canConnect(user) && !pauseOnly) throw notFound();
+    if (
+      patch.enabled !== undefined &&
+      (c.var.tokenId || !interactiveSession(c))
+    ) {
+      throw new ApiError(
+        "forbidden",
+        "Browser session required to change app access",
+      );
+    }
+    if (gw) {
+      if (patch.label !== undefined || patch.githubReads !== undefined) {
         throw new ApiError(
           "bad_request",
           "Gateway connections cannot be edited",
         );
       }
-      throw notFound();
+      const disabledAt = patch.enabled ? null : Date.now();
+      const updated = await setGatewayGrantDisabled(
+        c.env,
+        user.id,
+        gw.grantId,
+        disabledAt,
+        [
+          audit(
+            c.env,
+            patch.enabled ? "agent.enable" : "agent.disable",
+            { type: "agent_grant", id: gw.grantId },
+            userActor(user.id),
+            {
+              detail: {
+                clientName: auditText(gatewayClientNameOf(gw.clientName)),
+                source: "gateway",
+              },
+              when: { sql: "changes() > 0", args: [] },
+            },
+          ),
+        ],
+      );
+      if (!updated) throw notFound();
+      return c.json(toGatewayClient({ ...gw, disabledAt }));
     }
-    const own = await ownKvGrant(c.env, user.id, grantId);
-    if (!own) {
-      if (source !== "oauth") {
-        const gw = await lookupActiveGatewayGrant(c.env, user.id, grantId);
-        if (gw) {
-          throw new ApiError(
-            "bad_request",
-            "Gateway connections cannot be edited",
-          );
-        }
-      }
-      throw notFound();
-    }
+    if (!own) throw notFound();
     const { grant, isMemory } = own;
-    const patch = await jsonBody(c, OAuthClientPatchSchema);
     if (patch.githubReads !== undefined) {
       if (isMemory) {
         throw new ApiError(
@@ -1211,6 +1310,23 @@ export function mountOAuth(app: AppType): void {
         },
       ).run();
     }
+    let nextDisabledAt: number | null | undefined;
+    if (patch.enabled !== undefined) {
+      nextDisabledAt = patch.enabled ? null : Date.now();
+      await setGrantDisabled(c.env, grant.grantId, user.id, nextDisabledAt, [
+        audit(
+          c.env,
+          patch.enabled ? "agent.enable" : "agent.disable",
+          { type: "agent_grant", id: grant.grantId },
+          userActor(user.id),
+          {
+            detail: {
+              clientName: auditText(grant.clientName),
+            },
+          },
+        ),
+      ]);
+    }
     const next: OAuthClient = { ...grant };
     if (patch.label !== undefined) {
       if (patch.label === null) delete next.label;
@@ -1219,6 +1335,10 @@ export function mountOAuth(app: AppType): void {
     if (patch.githubReads !== undefined) {
       if (patch.githubReads) next.githubReads = true;
       else delete next.githubReads;
+    }
+    if (nextDisabledAt !== undefined) {
+      if (nextDisabledAt !== null) next.disabledAt = iso(nextDisabledAt);
+      else delete next.disabledAt;
     }
     return c.json(next);
   });

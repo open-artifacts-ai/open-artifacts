@@ -34,7 +34,7 @@ function serve(cap?: "plan" | "restricted") {
   return writeText;
 }
 
-it("switches the URL, client config, verification and auth together without touching the grant filter", async () => {
+it("switches the URL, client config, verification and auth together while keeping paired grants grouped as one app", async () => {
   const write = serve();
   mount(path);
   const card = within(
@@ -42,8 +42,12 @@ it("switches the URL, client config, verification and auth together without touc
   );
   expect(card.getByRole("radio", { name: "Main (/mcp)" })).toBeChecked();
   expect(card.getByLabelText("Main MCP URL")).toHaveValue(mainUrl);
-  const filter = await screen.findByRole("button", { name: "Memory (1)" });
-  fireEvent.click(filter);
+  // #6135: paired /mcp + /memory/mcp grants render as one flat app row with no filter bar.
+  const apps = within(
+    await screen.findByRole("region", { name: "Connected apps" }),
+  );
+  expect(apps.getAllByRole("listitem")).toHaveLength(1);
+  expect(apps.queryByRole("button", { name: /Memory \(/ })).toBeNull();
   fireEvent.mouseDown(card.getByRole("tab", { name: "Codex CLI" }));
   fireEvent.click(card.getByRole("radio", { name: "Token" }));
   expect(card.getByRole("tabpanel")).toHaveTextContent(
@@ -55,8 +59,7 @@ it("switches the URL, client config, verification and auth together without touc
     `codex mcp add open-artifacts-memory --url ${memoryUrl}`,
   );
   expect(card.getByText("load_memory")).toBeVisible();
-  expect(filter).toHaveAttribute("aria-pressed", "true");
-  expect(document.querySelector('[data-conn-scope="main"]')).toBeNull();
+  expect(apps.getAllByRole("listitem")).toHaveLength(1);
   fireEvent.click(card.getByRole("button", { name: "Copy URL" }));
   expect(await card.findByText("Copied")).toBeVisible();
   expect(write).toHaveBeenLastCalledWith(memoryUrl);
@@ -80,14 +83,13 @@ it("switches the URL, client config, verification and auth together without touc
     ),
   ).toBeVisible();
   expect(card.queryByRole("button", { name: "Copy setup" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Main (1)" }));
   expect(card.getByLabelText("Memory MCP URL")).toHaveValue(memoryUrl);
   fireEvent.click(card.getByRole("radio", { name: "Main (/mcp)" }));
   expect(card.getByRole("radio", { name: "OAuth" })).toBeChecked();
   expect(card.getByRole("tabpanel")).toHaveTextContent("~/.cursor/mcp.json");
   expect(card.getByRole("tabpanel")).toHaveTextContent(mainUrl);
   expect(card.queryByText("load_memory")).toBeNull();
-  expect(document.querySelector('[data-conn-scope="memory"]')).toBeNull();
+  expect(apps.getAllByRole("listitem")).toHaveLength(1);
 });
 
 it("reports a denied clipboard, ignores stale success, and allows a retry", async () => {

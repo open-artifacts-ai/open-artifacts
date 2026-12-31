@@ -135,23 +135,40 @@ describe("Agents settings", () => {
     expect(within(panel).queryByRole("button")).toBeNull();
   });
 
-  it("revokes an OAuth client only after confirm, via DELETE", async () => {
-    const deletes: string[] = [];
+  it("toggles an OAuth client OFF and back ON via PATCH { enabled }", async () => {
+    const patches: Array<{ path: string; body: unknown }> = [];
     server.events.on("request:start", ({ request }) => {
-      if (request.method === "DELETE")
-        deletes.push(new URL(request.url).pathname);
+      if (request.method === "PATCH") {
+        void request
+          .clone()
+          .json()
+          .then((body) => {
+            patches.push({ path: new URL(request.url).pathname, body });
+          });
+      }
     });
     mount("/settings/connections");
-    await startRevoke("Example MCP client");
-    expect(deletes).toEqual([]);
-    const apps = within(screen.getByRole("region", { name: "Connected apps" }));
-    const dlg = await apps.findByRole("alert");
-    fireEvent.click(within(dlg).getByRole("button", { name: /^revoke/i }));
+    const apps = within(
+      await screen.findByRole("region", { name: "Connected apps" }),
+    );
+    const sw = await apps.findByRole("switch", {
+      name: "Enable Example MCP client (artifacts and memory)",
+    });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(sw);
     await waitFor(() =>
-      expect(deletes).toEqual([
-        R.oauthClient(fixtures.oauthClients[0]?.grantId ?? ""),
+      expect(patches).toEqual([
+        {
+          path: R.oauthClient(fixtures.oauthClients[0]?.grantId ?? ""),
+          body: { enabled: false },
+        },
       ]),
     );
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"));
+    fireEvent.click(sw);
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]?.body).toEqual({ enabled: true });
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
   });
 
   it("revokes a token via DELETE after confirm; null lastUsedAt reads Never", async () => {
@@ -364,42 +381,31 @@ describe("Agents settings", () => {
     expect(posts).toBe(1);
   });
 
-  it.each([
-    ["token", "laptop", "*/api/v1/tokens/:id"],
-    ["OAuth client", "Example MCP client", "*/api/v1/oauth-clients/:grantId"],
-  ])(
-    "a failed %s revoke shows a danger toast with the server message",
-    async (kind, button, path) => {
-      server.use(
-        http.delete(path, () =>
-          HttpResponse.json(
-            { error: { code: "internal", message: "boom" } },
-            { status: 500 },
-          ),
+  it("a failed token revoke shows a danger toast with the server message", async () => {
+    server.use(
+      http.delete("*/api/v1/tokens/:id", () =>
+        HttpResponse.json(
+          { error: { code: "internal", message: "boom" } },
+          { status: 500 },
         ),
-      );
-      mount("/settings/connections");
-      await screen.findByText("laptop");
-      await startRevoke(button);
-      const confirmBox =
-        kind === "token"
-          ? await screen.findByRole("alertdialog")
-          : await within(
-              screen.getByRole("region", { name: "Connected apps" }),
-            ).findByRole("alert");
-      fireEvent.click(
-        within(confirmBox).getByRole("button", {
-          name: /^revoke/i,
-        }),
-      );
-      await screen.findAllByText(/couldn.t revoke/i, undefined, {
-        timeout: 3000,
-      });
-      await screen.findAllByText("boom");
-    },
-  );
+      ),
+    );
+    mount("/settings/connections");
+    await screen.findByText("laptop");
+    await startRevoke("laptop");
+    const confirmBox = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(confirmBox).getByRole("button", {
+        name: /^revoke/i,
+      }),
+    );
+    await screen.findAllByText(/couldn.t revoke/i, undefined, {
+      timeout: 3000,
+    });
+    await screen.findAllByText("boom");
+  });
 
-  it("shows live bus agents under each Connected app row, unnamed link, Show all >3, and footer (#3143)", async () => {
+  it("shows inline Bus linked indicator on apps with live bus sessions (#6135)", async () => {
     const now = new Date("2026-11-28T13:05:00.000Z").toISOString();
     const earlier = new Date("2026-11-28T08:10:00.000Z").toISOString();
     const baseClient = fixtures.oauthClients[0];
@@ -501,28 +507,24 @@ describe("Agents settings", () => {
     const card = await screen.findByRole("region", { name: "Connected apps" });
     expect(
       within(card).getByText(
-        "Apps you approved can act as you. Main and memory sign-ins are separate grants.",
+        "Apps you approved can act as you in this workspace.",
       ),
     ).toBeInTheDocument();
-    expect(await within(card).findByText("OA Manager L")).toBeInTheDocument();
-    expect(within(card).getByText(/not named yet/)).toBeInTheDocument();
-    expect(within(card).getByRole("link", { name: "Name" })).toHaveAttribute(
-      "href",
-      "/agents",
-    );
-    // 4th agent hidden behind "Show all 4"
-    expect(within(card).queryByText("OA Docs")).not.toBeInTheDocument();
-    fireEvent.click(within(card).getByRole("button", { name: "Show all 4" }));
-    expect(within(card).getByText("OA Docs")).toBeInTheDocument();
-    // Codex has 0 live agents
-    expect(within(card).getByText("No agents here now")).toBeInTheDocument();
-    // Footer links to @ and /agents
+    const claudeRow = (
+      await within(card).findByText("Claude Code 2.1.0")
+    ).closest("li") as HTMLElement;
+    expect(within(claudeRow).getByText("Bus linked")).toBeVisible();
+    // Codex has 0 live agents so no Bus linked indicator.
+    const codexRow = within(card)
+      .getByText("Codex 0.171.0")
+      .closest("li") as HTMLElement;
+    expect(within(codexRow).queryByText("Bus linked")).toBeNull();
+    // Quiet single-line card footer.
     expect(
-      within(card).getByText(/Talk to any of them with @ on any page\./),
-    ).toBeInTheDocument();
-    expect(
-      within(card).getByRole("link", { name: "View all agents" }),
-    ).toHaveAttribute("href", "/agents");
+      within(card).getByText(
+        "Each switch controls both artifacts and memory access for that app.",
+      ),
+    ).toBeVisible();
   });
 });
 

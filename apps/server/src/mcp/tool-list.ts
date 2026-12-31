@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   BULK_MCP_MOVE_FLAG,
+  CONTEXT_BOOTSTRAP_FLAG,
   ESIGNING_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
   REACT_RUNTIME_FLAG,
@@ -33,6 +34,7 @@ export const FLAG_LISTED_TOOLS: Readonly<
   get_entity_timeline: KNOWLEDGE_GRAPH_FLAG,
   link_artifacts: KNOWLEDGE_GRAPH_FLAG,
   tag_entity: KNOWLEDGE_GRAPH_FLAG,
+  stage_memory_proposals: CONTEXT_BOOTSTRAP_FLAG,
 };
 
 /** The registered tools `tools/list` leaves out under `flags`. */

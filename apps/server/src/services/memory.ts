@@ -70,6 +70,7 @@ export async function saveMemory(
     credential?: MemoryCredential;
     writeGuard?: MemoryWriteGuard;
     busNamespace?: string;
+    allowWorkspace?: boolean;
     onSaved?: () => void;
   },
 ): Promise<SaveMemoryOutput> {
@@ -77,6 +78,7 @@ export async function saveMemory(
     writeGuard: opts?.writeGuard,
     credential: opts?.credential,
     busNamespace: opts?.busNamespace,
+    allowWorkspace: opts?.allowWorkspace,
   });
   opts?.onSaved?.();
   // #4354: an edit rejected every pending always-on proposal on the item in
@@ -109,6 +111,7 @@ export async function saveMemory(
       caller: opts?.caller,
       credential: opts?.credential,
       writeGuard: opts?.writeGuard,
+      allowWorkspace: opts?.allowWorkspace,
       ...res.alwaysOnConfirmNeeded,
     });
   } catch (error) {

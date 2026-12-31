@@ -230,6 +230,7 @@ export type GatewayGrantRow = {
   firstSeenAt: number;
   lastSeenAt: number;
   clientName: string | null;
+  disabledAt: number | null;
 };
 
 /** Runtime page size for keyset pagination over active gateway_grants; tests may override and restore in finally. */
@@ -238,7 +239,7 @@ export const gatewayGrantListBounds = {
 };
 
 const LIST_ACTIVE_GATEWAY_GRANTS_FIRST = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
-    g.last_seen_at as lastSeenAt, g.client_name as clientName
+    g.last_seen_at as lastSeenAt, g.client_name as clientName, g.disabled_at as disabledAt
   from gateway_grants g
   left join settings s on s.key = ?2
   where g.user_id = ?1
@@ -248,7 +249,7 @@ const LIST_ACTIVE_GATEWAY_GRANTS_FIRST = `select g.grant_id as grantId, g.first_
   limit ?3`;
 
 const LIST_ACTIVE_GATEWAY_GRANTS_NEXT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
-    g.last_seen_at as lastSeenAt, g.client_name as clientName
+    g.last_seen_at as lastSeenAt, g.client_name as clientName, g.disabled_at as disabledAt
   from gateway_grants g
   left join settings s on s.key = ?2
   where g.user_id = ?1
@@ -259,13 +260,23 @@ const LIST_ACTIVE_GATEWAY_GRANTS_NEXT = `select g.grant_id as grantId, g.first_s
   limit ?5`;
 
 const LOOKUP_ACTIVE_GATEWAY_GRANT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
-    g.last_seen_at as lastSeenAt, g.client_name as clientName
+    g.last_seen_at as lastSeenAt, g.client_name as clientName, g.disabled_at as disabledAt
   from gateway_grants g
   left join settings s on s.key = ?3
   where g.grant_id = ?1
     and g.user_id = ?2
     and g.revoked_at is null
     and (s.value is null or g.first_seen_at > cast(s.value as integer))`;
+
+const SET_GATEWAY_GRANT_DISABLED = `update gateway_grants
+  set disabled_at = ?1
+  where grant_id = ?2
+    and user_id = ?3
+    and revoked_at is null
+    and (
+      not exists (select 1 from settings where key = ?4)
+      or first_seen_at > (select cast(value as integer) from settings where key = ?4)
+    )`;
 
 const REVOKE_ONE_GATEWAY_GRANT = `update gateway_grants
   set revoked_at = ?1
@@ -318,6 +329,29 @@ export async function lookupActiveGatewayGrant(
       .bind(grantId, userId, gatewayCutoffKey(userId))
       .first<GatewayGrantRow>()) ?? null
   );
+}
+
+/**
+ * Pauses (`disabledAt !== null`) or re-enables (`null`) a single live gateway
+ * grant for `userId` (#6135). Returns true if an active row matched.
+ */
+export async function setGatewayGrantDisabled(
+  env: Env,
+  userId: string,
+  grantId: string,
+  disabledAt: number | null,
+  extra: D1PreparedStatement[] = [],
+): Promise<boolean> {
+  const [res] = await env.DB.batch([
+    stmt(env.DB, SET_GATEWAY_GRANT_DISABLED).bind(
+      disabledAt,
+      grantId,
+      userId,
+      gatewayCutoffKey(userId),
+    ),
+    ...extra,
+  ]);
+  return (res?.meta?.changes ?? 0) > 0;
 }
 
 /**

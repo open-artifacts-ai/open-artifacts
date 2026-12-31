@@ -50,7 +50,6 @@ import {
   sessionUser,
 } from "../http/pages.js";
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
-import { desktopMemoryCode } from "../mcp/desktop-memory.js";
 import { escapeHtml, fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { noteMemberFirst } from "../services/analytics.js";
@@ -1125,22 +1124,8 @@ export function mountDesktopAuth(app: AppType): void {
       }
     }
 
-    // Never upgrade a plain Desktop approval from token request parameters.
-    // An unsuccessful optional grant must not cost the app its sign-in.
-    const memory =
-      client === "desktop" &&
-      webSessionSetCookie &&
-      sessionMeta?.memoryConsentAt &&
-      params.get("memory") === "1"
-        ? await desktopMemoryCode(
-            c.env,
-            user.id,
-            tokenId,
-            row.code_challenge,
-            sessionMeta.memoryConsentAt,
-          ).catch(() => null)
-        : undefined;
-
+    // #6135: Private Memory is unified directly into /mcp, so Desktop sign-in
+    // no longer mints a separate "Open Artifacts Desktop Memory" OAuth client.
     // Only the successful, single-use Desktop exchange counts. iOS shares
     // this endpoint. Old Desktop clients without an OS report "unknown".
     if (client === "desktop")
@@ -1160,7 +1145,6 @@ export function mountDesktopAuth(app: AppType): void {
         session_token: pat,
         access_token: pat,
         token_id: tokenId,
-        ...(memory !== undefined ? { memory_oauth: memory } : {}),
         ...(busMachine ? { bus_machine: busMachine } : {}),
         ...(busMachineError ? { bus_machine_error: busMachineError } : {}),
       },

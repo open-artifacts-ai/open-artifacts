@@ -5,7 +5,6 @@ import { ApiError } from "../http/errors.js";
 import { requestCaller } from "../http/middleware.js";
 import { desktopConnections, desktopQuery } from "../mcp/desktop-connection.js";
 import { desktopFeedOf } from "../services/desktop-feed.js";
-import { sha256Hex } from "../util/crypto.js";
 import type { AppType } from "./index.js";
 
 export function mountDesktopFeed(app: AppType): void {
@@ -23,9 +22,9 @@ export function mountDesktopFeed(app: AppType): void {
       new URL(c.req.url).origin,
       body,
     );
-    // Only a routing id and the signed-in member, never a credential.
-    const memory = { userId: user.id, profile: await sha256Hex(token) };
-    return c.json({ ...connections, memory });
+    // #6135: Private Memory is unified into /mcp; Desktop no longer wires a
+    // separate open-artifacts-memory companion server or OAuth client.
+    return c.json(connections);
   });
   // #4270: the desktop app's feed: the caller's open asks and the unread
   // replies and mentions an agent wrote to them, read with the app's token.

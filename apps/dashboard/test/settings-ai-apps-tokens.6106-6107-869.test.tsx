@@ -116,7 +116,7 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
     expect(document.title).toBe("AI Apps & Tokens · Acme Design");
   });
 
-  it("cloud#869 (hosted): renders direct OAuth + gateway_grants in ONE flat list with no MCP gateway badge, fallback Connected app copy, and per-workspace revoke dialog", async () => {
+  it("cloud#869 / #6135 (hosted): renders direct OAuth + gateway_grants in ONE flat list with single ON/OFF switches, filters internal Desktop/Memory bridge rows, and no filter bar or Revoke buttons", async () => {
     setMe({ hosted: true, scopedPats: true, streams: true });
     const longName = "Very Long External AI Assistant Application Name ".repeat(
       2,
@@ -131,6 +131,20 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
         grantId: "gw-long-4",
         clientName: longName.trim(),
       },
+      // Internal Desktop & generic Memory bridge rows must be excluded (#6135).
+      {
+        ...directOAuthGrant,
+        grantId: "g-desktop-bridge",
+        clientName: "Open Artifacts Desktop",
+        label: undefined,
+      },
+      {
+        ...directOAuthGrant,
+        grantId: "g-mem-bridge",
+        clientName: "Open Artifacts Memory 0.1.0",
+        label: undefined,
+        resource: "/memory/mcp",
+      },
     ];
     server.use(
       http.get(`*${R.oauthClients}`, () => HttpResponse.json(grants)),
@@ -141,35 +155,38 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
     const card = await screen.findByRole("region", { name: "Connected apps" });
     await within(card).findByText("Work laptop");
 
-    // Flat unified list: 5 list items in one <ul>, zero "MCP gateway" text.
+    // Flat unified list: 5 app rows in one <ul>, zero internal Desktop/Memory rows, zero "MCP gateway" text.
     expect(within(card).getAllByRole("listitem")).toHaveLength(5);
     expect(card.textContent).not.toMatch(/mcp gateway/i);
+    expect(within(card).queryByText(/Open Artifacts Desktop/)).toBeNull();
+    expect(within(card).queryByText(/Open Artifacts Memory/)).toBeNull();
 
-    // Filter counts include gateway grants under Main.
+    // No filter bar, no Revoke buttons, no separate Memory toggle.
+    expect(within(card).queryByRole("button", { name: /^All/ })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Main/ })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Memory/ })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /Revoke/i })).toBeNull();
     expect(
-      within(card).getByRole("button", { name: "All (5)" }),
-    ).toBeInTheDocument();
-    expect(
-      within(card).getByRole("button", { name: "Main (5)" }),
-    ).toBeInTheDocument();
-    expect(
-      within(card).getByRole("button", { name: "Memory (0)" }),
-    ).toBeInTheDocument();
+      within(card).getByText(
+        "Each switch controls both artifacts and memory access for that app.",
+      ),
+    ).toBeVisible();
 
-    // Named gateway row: plain Connected copy, no reported tag, no Main badge, direct Revoke.
+    // Named gateway row: plain Connected copy, no reported tag, single ON/OFF switch.
     const claudeRow = within(card)
       .getByText("Claude")
       .closest("li") as HTMLElement;
     expect(claudeRow).toHaveTextContent(/Connected · First seen Dec 20/);
     expect(claudeRow).toHaveTextContent(/Last used/);
     expect(within(claudeRow).queryByText("reported by the agent")).toBeNull();
-    expect(within(claudeRow).queryByText("Main")).toBeNull();
     expect(
       within(claudeRow).queryByRole("button", { name: /More/ }),
     ).toBeNull();
     expect(
-      within(claudeRow).getByRole("button", { name: "Revoke Claude" }),
-    ).toBeVisible();
+      within(claudeRow).getByRole("switch", {
+        name: "Enable Claude (artifacts and memory)",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
 
     // Unnamed / fallback gateway row ("MCP gateway" from server) renders "Connected app" + dashed globe face.
     const fallbackRow = within(card)
@@ -183,32 +200,12 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
     // Long name keeps full title attribute for hover/a11y.
     const longTitle = within(card).getByText(longName.trim());
     expect(longTitle).toHaveAttribute("title", longName.trim());
-
-    // Clicking Revoke opens per-workspace ConfirmDialog with one scope sentence.
-    fireEvent.click(
-      within(claudeRow).getByRole("button", { name: "Revoke Claude" }),
-    );
-    const dlg = await screen.findByRole("alertdialog");
-    expect(
-      within(dlg).getByText('Revoke "Claude" for this workspace?'),
-    ).toBeInTheDocument();
-    expect(dlg).toHaveTextContent(
-      "Claude loses access to Acme Design (acme.open-artifacts.app) immediately.",
-    );
-    expect(dlg).toHaveTextContent(
-      "Other workspaces connected to this app won't be affected.",
-    );
-    expect(
-      within(dlg).getByRole("button", { name: "Revoke access" }),
-    ).toBeVisible();
-    fireEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   });
 
-  it("cloud#869: optimistically removes gateway grant on revoke and rolls back with visible error on server refusal", async () => {
+  it("cloud#869 / #6135: optimistically toggles gateway grant OFF with Undo toast and rolls back cleanly with visible error on server refusal", async () => {
     setMe({ hosted: true, scopedPats: true, streams: true });
     let activeGrants: OAuthClient[] = [gatewayClaude, gatewayCodex];
-    const deleteCalls: string[] = [];
+    const patchCalls: Array<{ url: string; body: unknown }> = [];
 
     server.use(
       http.get(`*${R.oauthClients}`, () => HttpResponse.json(activeGrants)),
@@ -219,64 +216,81 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
     const card = await screen.findByRole("region", { name: "Connected apps" });
     await within(card).findByText("Claude");
 
-    // First attempt: server refuses -> optimistic remove, then rollback + visible error.
+    // First attempt: server refuses -> optimistic toggle OFF, then clean rollback + visible error.
     let gateResolve: () => void = () => {};
     const gate = new Promise<void>((r) => {
       gateResolve = r;
     });
     server.use(
-      http.delete(`*${R.oauthClients}/:grantId`, async ({ request }) => {
+      http.patch(`*${R.oauthClients}/:grantId`, async ({ request }) => {
         const u = new URL(request.url);
-        deleteCalls.push(`${u.pathname}${u.search}`);
+        const body = await request.json();
+        patchCalls.push({ url: `${u.pathname}${u.search}`, body });
         await gate;
         return HttpResponse.json(
-          { error: { code: "forbidden", message: "Revocation refused" } },
+          { error: { code: "forbidden", message: "Toggle refused" } },
           { status: 403 },
         );
       }),
     );
 
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Revoke Claude" }),
+    const sw = within(card).getByRole("switch", {
+      name: "Enable Claude (artifacts and memory)",
+    });
+    fireEvent.click(sw);
+
+    // Toggled OFF optimistically before the server responds!
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"));
+    expect(
+      within(card).getByText("Disconnected · artifacts and memory paused"),
+    ).toBeVisible();
+    expect(within(card).getByRole("status")).toHaveTextContent(
+      "Claude disconnected (artifacts + memory).",
     );
-    const dlg = await screen.findByRole("alertdialog");
-    fireEvent.click(within(dlg).getByRole("button", { name: "Revoke access" }));
 
-    // Removed optimistically before the server responds!
-    await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
-    expect(within(card).getByText("Codex")).toBeInTheDocument();
-
-    // Release server 403 -> Claude rolls back and error is visible!
+    // Release server 403 -> Claude rolls back to ON, toast clears, and error is visible!
     gateResolve();
-    await within(card).findByText("Claude");
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
     expect(await within(card).findByRole("alert")).toHaveTextContent(
-      "Revocation refused",
+      "Toggle refused",
     );
-    expect(deleteCalls[0]).toBe(
-      `${R.oauthClient("gw-claude-1")}?source=gateway`,
-    );
+    expect(within(card).queryByRole("status")).toBeNull();
+    expect(patchCalls[0]).toEqual({
+      url: `${R.oauthClient("gw-claude-1")}?source=gateway`,
+      body: { enabled: false },
+    });
 
-    // Second attempt: server succeeds -> row stays removed.
+    // Second attempt: server succeeds -> row stays OFF, Undo restores ON!
     server.use(
-      http.delete(`*${R.oauthClients}/:grantId`, ({ request, params }) => {
+      http.patch(`*${R.oauthClients}/:grantId`, async ({ request, params }) => {
         const u = new URL(request.url);
-        deleteCalls.push(`${u.pathname}${u.search}`);
-        activeGrants = activeGrants.filter((g) => g.grantId !== params.grantId);
-        return new HttpResponse(null, { status: 204 });
+        const body = (await request.json()) as { enabled?: boolean };
+        patchCalls.push({ url: `${u.pathname}${u.search}`, body });
+        activeGrants = activeGrants.map((g) => {
+          if (g.grantId !== params.grantId) return g;
+          if (body.enabled === false)
+            return { ...g, disabledAt: "2026-12-31T05:00:00.000Z" };
+          const copy = { ...g };
+          delete copy.disabledAt;
+          return copy;
+        });
+        return HttpResponse.json(
+          activeGrants.find((g) => g.grantId === params.grantId),
+        );
       }),
     );
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Revoke Claude" }),
-    );
-    const dlg2 = await screen.findByRole("alertdialog");
-    fireEvent.click(
-      within(dlg2).getByRole("button", { name: "Revoke access" }),
-    );
-    await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
-    expect(within(card).getByText("Codex")).toBeInTheDocument();
+    fireEvent.click(sw);
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"));
+    const toast = await within(card).findByRole("status");
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
+    expect(patchCalls.at(-1)).toEqual({
+      url: `${R.oauthClient("gw-claude-1")}?source=gateway`,
+      body: { enabled: true },
+    });
   });
 
-  it("cloud#869 (capped / restricted member): stays mounted on last-grant revoke in flight & 403 refusal, and redirects to /settings/profile only after confirmed success", async () => {
+  it("cloud#869 / #6135 (capped / restricted member): can pause an enabled gateway app OFF, rolls back on 403, and cannot re-enable once paused", async () => {
     let activeGrants: OAuthClient[] = [gatewayClaude];
     const capped = (m: Me): Me => ({
       ...m,
@@ -299,78 +313,60 @@ describe("Settings > AI Apps & Tokens (#6106, #6107, cloud#869)", () => {
       http.get("*/api/v1/me/agent-asks/held", () =>
         HttpResponse.json({ requests: [] }),
       ),
-      http.delete(`*${R.oauthClients}/:grantId`, async ({ params }) => {
+      http.patch(`*${R.oauthClients}/:grantId`, async ({ params }) => {
         await gate;
         if (nextStatus === 403) {
           return HttpResponse.json(
             {
               error: {
                 code: "forbidden",
-                message: "Last grant revocation refused",
+                message: "Last grant pause refused",
               },
             },
             { status: 403 },
           );
         }
-        activeGrants = activeGrants.filter((g) => g.grantId !== params.grantId);
-        return HttpResponse.json({ ok: true }, { status: 200 });
+        activeGrants = activeGrants.map((g) =>
+          g.grantId === params.grantId
+            ? { ...g, disabledAt: "2026-12-31T05:00:00.000Z" }
+            : g,
+        );
+        return HttpResponse.json(
+          activeGrants.find((g) => g.grantId === params.grantId),
+        );
       }),
     ]);
 
     const card = await screen.findByRole("region", { name: "Connected apps" });
-    await within(card).findByText("Claude");
+    const sw = await within(card).findByRole("switch", {
+      name: "Enable Claude (artifacts and memory)",
+    });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    expect(sw).toBeEnabled();
 
-    // 1. Trigger last-grant revoke while DELETE is in flight: must NOT redirect early.
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Revoke Claude" }),
-    );
-    const dlg = await screen.findByRole("alertdialog");
-    fireEvent.click(within(dlg).getByRole("button", { name: "Revoke access" }));
-
-    await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
+    // 1. Trigger pause while PATCH is in flight: stays mounted, optimistic OFF, no Undo button.
+    fireEvent.click(sw);
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"));
     expect(router.state.location.pathname).toBe("/settings/connections");
-    expect(within(card).queryByText("No apps connected yet.")).toBeNull();
-    expect(
-      within(card).queryByText(
-        /Connect any AI agent with the MCP server above/,
-      ),
-    ).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Undo" })).toBeNull();
 
-    // 2. Server returns 403: stays on /settings/connections, restores row, and shows inline error.
+    // 2. Server returns 403: rolls back to ON and shows inline error.
     gateResolve();
-    await within(card).findByText("Claude");
-    expect(router.state.location.pathname).toBe("/settings/connections");
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
     expect(await within(card).findByRole("alert")).toHaveTextContent(
-      "Last grant revocation refused",
+      "Last grant pause refused",
     );
 
-    // 3. Server confirms 200: redirects to /settings/profile and toasts "Revoked.".
+    // 3. Server confirms 200: stays mounted in paused state and switch disables so capped caller cannot re-enable.
     nextStatus = 200;
     gate = new Promise<void>((r) => {
       gateResolve = r;
     });
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Revoke Claude" }),
-    );
-    const dlg2 = await screen.findByRole("alertdialog");
-    fireEvent.click(
-      within(dlg2).getByRole("button", { name: "Revoke access" }),
-    );
-
-    await waitFor(() => expect(within(card).queryByText("Claude")).toBeNull());
-    expect(router.state.location.pathname).toBe("/settings/connections");
-    expect(within(card).queryByText("No apps connected yet.")).toBeNull();
-    expect(
-      within(card).queryByText(
-        /Connect any AI agent with the MCP server above/,
-      ),
-    ).toBeNull();
-
+    fireEvent.click(sw);
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"));
     gateResolve();
-    await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/settings/profile"),
-    );
-    expect(await screen.findByText("Revoked.")).toBeInTheDocument();
+    await waitFor(() => expect(sw).toBeDisabled());
+    expect(router.state.location.pathname).toBe("/settings/connections");
   });
 
   it("cloud#869 (self-hosted): renders cleanly without gateway clutter and preserves GitHub repo reads toggle", async () => {

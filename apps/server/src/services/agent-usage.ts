@@ -272,6 +272,7 @@ export type GrantUsage = {
   clientVersion: string | null;
   versionsPublished: number;
   githubReads: number;
+  disabledAt: number | null;
 };
 
 /** The usage rows of these grants of `userId` (one PK-driven read). */
@@ -286,7 +287,7 @@ export async function grantUsage(
     env.DB,
     `select grant_id as grantId, label, last_used_at as lastUsedAt,
        client_version as clientVersion, versions_published as versionsPublished,
-       github_reads as githubReads
+       github_reads as githubReads, disabled_at as disabledAt
      from agent_grants
      where grant_id in (select value from json_each(?)) and user_id = ?`,
   )
@@ -294,6 +295,42 @@ export async function grantUsage(
     .all<GrantUsage>();
   for (const r of results) out.set(r.grantId, r);
   return out;
+}
+
+/** True when the owner paused this OAuth grant via the Settings ON/OFF switch (#6135). */
+export async function isGrantDisabled(
+  env: Env,
+  grantId: string,
+  userId: string,
+): Promise<boolean> {
+  const row = await stmt(
+    env.DB,
+    "select disabled_at as disabledAt from agent_grants where grant_id = ? and user_id = ?",
+  )
+    .bind(grantId, userId)
+    .first<{ disabledAt: number | null }>();
+  return row?.disabledAt != null;
+}
+
+/** Pauses (`disabledAt !== null`) or re-enables (`null`) an OAuth grant (#6135). */
+export async function setGrantDisabled(
+  env: Env,
+  grantId: string,
+  userId: string,
+  disabledAt: number | null,
+  extra: D1PreparedStatement[] = [],
+): Promise<void> {
+  const write = stmt(
+    env.DB,
+    `insert into agent_grants (grant_id, user_id, disabled_at, artifacts_connected) values (?1, ?2, ?3, 0)
+     on conflict (grant_id) do update set disabled_at = excluded.disabled_at
+     where agent_grants.user_id = excluded.user_id`,
+  ).bind(grantId, userId, disabledAt);
+  if (extra.length > 0) {
+    await env.DB.batch([write, ...extra]);
+  } else {
+    await write.run();
+  }
 }
 
 /** Sets (or, with null, clears) a grant's label. The caller checked ownership. */

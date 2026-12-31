@@ -170,6 +170,20 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // #5718 Knowledge Graph Slice 1: neither artifact may be a sealed memory item.
   link_artifacts: { targets: ["sourceArtifactId", "targetArtifactId"] },
   tag_entity: { targets: ["artifactId"] },
+  // #6135: dedicated private memory write tools unified onto /mcp; each enforces
+  // sealed memory scope, ownership, and live credential guards internally.
+  save_memory: {
+    exempt:
+      "dedicated private memory write tool; enforces sealed memory rules and credential guards internally",
+  },
+  forget_memory: {
+    exempt:
+      "dedicated private memory trash tool; enforces sealed memory rules and credential guards internally",
+  },
+  stage_memory_proposals: {
+    exempt:
+      "stages distilled memory proposals for owner review; writes no artifact",
+  },
 };
 
 const ID = ["param.id"] as const;

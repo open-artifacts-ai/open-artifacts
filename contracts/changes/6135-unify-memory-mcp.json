@@ -1,0 +1,11 @@
+{
+  "compatibility": "additive",
+  "tests": "Migration test verifies nullable disabled_at on agent_grants and gateway_grants while preserving existing rows. Server MCP, gateway, OAuth, and scoped-PAT tests cover unified /mcp Private Memory tools, fail-closed disabled grant rejection, reversible ON/OFF toggle + Undo, and /memory/mcp backward compatibility.",
+  "changes": [
+    "add migrations 0152_oauth_grants_disabled.sql",
+    "add tools forget_memory",
+    "add tools load_memory",
+    "add tools save_memory",
+    "add tools stage_memory_proposals"
+  ]
+}

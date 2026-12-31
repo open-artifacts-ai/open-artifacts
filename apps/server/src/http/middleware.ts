@@ -827,6 +827,9 @@ const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
   ["DELETE", /^\/api\/v1\/artifacts\/[^/]+\/pin$/],
   ["DELETE", /^\/api\/v1\/tokens\/[^/]+$/],
   ["DELETE", /^\/api\/v1\/oauth-clients\/[^/]+$/],
+  // #6135: turning an existing connected app OFF works under any cap; the
+  // route refuses enable / label / githubReads for capped callers (404).
+  ["PATCH", /^\/api\/v1\/oauth-clients\/[^/]+$/],
   // #1291: revoking one's own bus machine (the route checks ownership).
   ["DELETE", /^\/api\/v1\/bus\/machines\/[^/]+$/],
   // #1346: removing one of their own reach grants (a remove always works, #863).

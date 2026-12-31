@@ -2830,6 +2830,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           if (r.data.githubReads) c.githubReads = true;
           else delete c.githubReads;
         }
+        if (r.data.enabled !== undefined) {
+          if (r.data.enabled) delete c.disabledAt;
+          else c.disabledAt = new Date().toISOString();
+        }
         return HttpResponse.json(c);
       },
     ),

@@ -23,6 +23,7 @@ import {
   E,
   MCP_URL,
   MEMORY_URL,
+  memoryToken,
   oauthToken,
   pkce,
   tokenRequest,
@@ -210,91 +211,61 @@ describe("Desktop Memory consent (#4889)", () => {
     },
   );
 
-  it("binds the private-scheme signup grant to the same PKCE verifier", async () => {
+  it("no longer mints a separate memory_oauth grant on private-scheme signup (#6135)", async () => {
     const s = await signIn({
       redirect: "open-artifacts://auth/callback",
       request: false,
     });
     expect(s.html).toContain(row);
-    if (!s.memory_oauth) throw new Error("Missing Memory authorization");
-    const wrong = await tokenRequest(
-      {
-        ...s.memory_oauth,
-        grant_type: "authorization_code",
-        redirect_uri: tokenUrl,
-        resource: MEMORY_URL,
-        code_verifier: (await pkce()).verifier,
-      },
+    expect(s.memory_oauth).toBeUndefined();
+    const list = await callWorker(
+      new Request(APP + R.oauthClients, { headers: { cookie: s.cookie } }),
       flags(true),
     );
-    expect(wrong.status).toBe(400);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual([]);
   });
 
-  it("uses a separate resource-bound OAuth grant, rejects the enrolled machine, and stops reads, writes and refresh at sign-out", async () => {
+  it("omits desktop memory_oauth and connections.memory, keeps machine tokens off /memory/mcp, and serves full Memory on /mcp (#6135)", async () => {
     const s = await signIn();
     expect(s.html).toContain(row);
     expect(s.html).toContain(
       "AI apps you connect can read, save and delete global and project notes.",
     );
-    expect((await connections(s.session_token, flags(true))).memory).toEqual({
-      userId: s.userId,
-      profile: await sha256Hex(s.token_id),
-    });
-    if (!s.memory_oauth || !s.bus_machine)
-      throw new Error("Missing grant or enrolled machine");
-    expect(Object.keys(s.memory_oauth).sort()).toEqual(["client_id", "code"]);
+    expect(
+      (await connections(s.session_token, flags(true))).memory,
+    ).toBeUndefined();
+    expect(s.memory_oauth).toBeUndefined();
+    if (!s.bus_machine) throw new Error("Missing enrolled machine");
     expect(s.bus_machine.machine_token).toMatch(/^oa_machine_/);
+    // Enrolled machine tokens remain rejected on legacy /memory/mcp (and still work on /mcp).
     expect(
       (await toolsList(MEMORY_URL, s.bus_machine.machine_token)).status,
     ).toBe(401);
-    const exchange = await tokenRequest(
-      {
-        ...s.memory_oauth,
-        grant_type: "authorization_code",
-        redirect_uri: tokenUrl,
-        resource: MEMORY_URL,
-        code_verifier: s.verifier,
-      },
-      flags(true),
-    );
-    expect(exchange.status).toBe(200);
-    type Tokens = { access_token: string; refresh_token: string };
-    const grant = (await exchange.json()) as Tokens;
-    expect((await toolsList(MCP_URL, grant.access_token)).status).toBe(401);
-    const refresh = (tokens: Tokens) =>
-      tokenRequest(
-        {
-          grant_type: "refresh_token",
-          resource: MEMORY_URL,
-          client_id: s.memory_oauth?.client_id ?? "",
-          refresh_token: tokens.refresh_token,
-        },
-        flags(true),
-      );
-    const rotated = await refresh(grant);
-    expect(rotated.status).toBe(200);
-    const tokens = (await rotated.json()) as Tokens;
-    const client = await connect(tokens.access_token, {
-      url: MEMORY_URL,
+    const mcpClient = await connect(s.bus_machine.machine_token, {
+      url: MCP_URL,
       env: flags(true),
     });
     try {
-      expect((await client.listTools()).tools.map((t) => t.name)).toContain(
-        "load_memory",
-      );
-      expect((await tool(client, "load_memory", {})).isError).not.toBe(true);
+      const names = (await mcpClient.listTools()).tools.map((t) => t.name);
+      expect(names).toContain("load_memory");
+      expect(names).toContain("save_memory");
+      expect(names).toContain("forget_memory");
+      expect((await tool(mcpClient, "load_memory", {})).isError).not.toBe(true);
     } finally {
-      await close(client);
+      await close(mcpClient);
     }
-    // A regular client's successful Memory tools also leave Artifacts unconnected.
-    expect((await onboarding(s.cookie, flags(true))).agentConnected).toBe(
-      false,
+    // Legacy /memory/mcp OAuth grants still enforce live SQL revocation guard.
+    const memGrant = await memoryToken(
+      s.email,
+      "Legacy Memory CLI",
+      s,
+      flags(true),
     );
-    // A revocation racing a write must also fail the statement's SQL predicate.
     const guard = memoryCredentialGuardSql(env, s.userId, {
       kind: "oauth_grant",
-      grantId: tokens.access_token.split(":")[1] ?? null,
-      tokenId: await oauthTokenIdOf(tokens.access_token),
+      grantId: memGrant.accessToken.split(":")[1] ?? null,
+      tokenId: await oauthTokenIdOf(memGrant.accessToken),
       desktopTokenId: s.token_id,
       issuedAt: Date.now(),
     });
@@ -309,10 +280,6 @@ describe("Desktop Memory consent (#4889)", () => {
     expect(await allowed()).toBeNull();
     if (guard.beforeCommit)
       await expect(guard.beforeCommit()).rejects.toThrow(/revoked/);
-    expect((await toolsList(MEMORY_URL, tokens.access_token)).status).toBe(401);
-    const denied = await refresh(tokens);
-    expect(denied.status).toBe(400);
-    expect(await denied.json()).toMatchObject({ error: "invalid_grant" });
   });
 });
 
@@ -383,24 +350,7 @@ describe.each([false, true])(
         await setup({ start });
         const url = `${MCP_URL}?oa_setup=${start.attempt}`;
         if (s.bus_machine) await probe(s.bus_machine.machine_token, url, e);
-        expect(!!s.memory_oauth).toBe(true);
-        if (s.memory_oauth) {
-          const exchange = await tokenRequest(
-            {
-              ...s.memory_oauth,
-              grant_type: "authorization_code",
-              redirect_uri: tokenUrl,
-              resource: MEMORY_URL,
-              code_verifier: s.verifier,
-            },
-            e,
-          );
-          expect(exchange.status).toBe(200);
-          const { access_token } = await exchange.json<{
-            access_token: string;
-          }>();
-          await probe(access_token, MEMORY_URL, e);
-        }
+        expect(s.memory_oauth).toBeUndefined();
         expect(await setup()).toMatchObject({
           connections: [{ state: "added" }],
         });
