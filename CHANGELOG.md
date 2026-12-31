@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.701.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.700.0...v0.701.0) (2026-12-31)
+
+
+### Features
+
+* **ai:** unlock hosted Assistant frontier models behind ai.frontier_models (Refs [#6142](https://github.com/open-artifacts-ai/open-artifacts/issues/6142)) ([#6144](https://github.com/open-artifacts-ai/open-artifacts/issues/6144)) ([e0adf6c](https://github.com/open-artifacts-ai/open-artifacts/commit/e0adf6cd1520fcbef6ee5aa990f6b8cab4d28f8a))
+
 ## [0.700.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.699.0...v0.700.0) (2026-12-31)
 
 
