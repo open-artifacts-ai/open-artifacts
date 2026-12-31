@@ -1627,4 +1627,102 @@ describe("Editable Tables & Full GFM in Docs UI (#6117 Slice 2)", () => {
     });
     expect(tableCount).toBe(2);
   });
+
+  it("pins Delete table inside .oa-tt-pin with scrollable .oa-tt-scroll and touch-safe pointerdown focus preservation (#6151)", () => {
+    const { container, provider } = renderDocWithMarkdown({
+      markdown: "Intro paragraph",
+    });
+
+    // Insert a freshly created empty 3x3 table via the bottom bar popover.
+    const tableBtn = container.querySelector<HTMLButtonElement>(
+      "[data-tool='table']",
+    );
+    if (!tableBtn) throw new Error("Missing Insert table trigger");
+    fireEvent.click(tableBtn);
+    const cell33 = document.querySelector<HTMLButtonElement>(
+      '[data-table-insert-popover] [data-gr="3"][data-gc="3"]',
+    );
+    if (!cell33) throw new Error("Missing 3x3 grid cell");
+    fireEvent.click(cell33);
+
+    // Toolbar immediately renders on the freshly inserted empty table.
+    const toolbar = container.querySelector("[data-doc-table-toolbar]");
+    if (!toolbar) throw new Error("Missing floating table toolbar");
+
+    const scrollStrip = toolbar.querySelector(".oa-tt-scroll");
+    const pinSlot = toolbar.querySelector(".oa-tt-pin");
+    expect(scrollStrip).not.toBeNull();
+    expect(pinSlot).not.toBeNull();
+
+    // Middle action groups live inside .oa-tt-scroll; Delete table is pinned inside .oa-tt-pin.
+    expect(
+      scrollStrip?.querySelector('[data-table-action="align-left"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="add-row"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="add-col"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="toggle-header"]'),
+    ).not.toBeNull();
+    expect(
+      scrollStrip?.querySelector('[data-table-action="del-table"]'),
+    ).toBeNull();
+
+    expect(pinSlot?.querySelector(".oa-tt-sep")).not.toBeNull();
+    const delTableBtn = pinSlot?.querySelector<HTMLButtonElement>(
+      '[data-table-action="del-table"]',
+    );
+    if (!delTableBtn) throw new Error("Missing pinned Delete table button");
+
+    // Every toolbar button prevents focus loss on both pointerdown and mousedown.
+    const allButtons = Array.from(
+      toolbar.querySelectorAll<HTMLButtonElement>("button.oa-tt-btn"),
+    );
+    expect(allButtons.length).toBeGreaterThanOrEqual(9);
+    for (const btn of allButtons) {
+      if (btn.disabled) continue;
+      const pd = new Event("pointerdown", { bubbles: true, cancelable: true });
+      btn.dispatchEvent(pd);
+      expect(
+        pd.defaultPrevented,
+        `pointerdown should prevent focus loss on ${btn.dataset.tableAction}`,
+      ).toBe(true);
+
+      const md = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+      });
+      btn.dispatchEvent(md);
+      expect(
+        md.defaultPrevented,
+        `mousedown should prevent focus loss on ${btn.dataset.tableAction}`,
+      ).toBe(true);
+    }
+
+    // Deleting the empty table removes it, leaves a valid doc paragraph, and shows Undo delete.
+    fireEvent.click(delTableBtn);
+    expect(container.querySelector("table.oa-doc-table")).toBeNull();
+    const pmDocAfterDelete = yXmlFragmentToDoc(docFragment(provider.doc));
+    expect(pmDocAfterDelete.childCount).toBeGreaterThanOrEqual(1);
+    expect(pmDocAfterDelete.firstChild?.type.name).toBe("paragraph");
+
+    const undoBtn = container.querySelector<HTMLButtonElement>(
+      "[data-table-undo-delete]",
+    );
+    if (!undoBtn) throw new Error("Missing Undo delete button");
+    const undoPd = new Event("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+    });
+    undoBtn.dispatchEvent(undoPd);
+    expect(undoPd.defaultPrevented).toBe(true);
+
+    // Undo restores the empty table cleanly.
+    fireEvent.click(undoBtn);
+    expect(container.querySelector("table.oa-doc-table")).not.toBeNull();
+    expect(container.querySelector("[data-table-deleted-banner]")).toBeNull();
+  });
 });

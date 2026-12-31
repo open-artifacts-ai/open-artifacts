@@ -1278,17 +1278,16 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   top: 0;
   left: 0;
   max-width: 100%;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
   padding: 3px 5px;
   border-radius: 8px;
   background: var(--oa-doc-dock-bg, var(--oa-surface));
   border: 1px solid var(--oa-doc-dock-border, var(--oa-border));
   box-shadow: var(--oa-doc-dock-elevation, var(--oa-shadow-float));
   z-index: 20;
-  overflow-x: auto;
-  scrollbar-width: none;
   opacity: 0;
   transform: translateY(4px);
   pointer-events: none;
@@ -1296,8 +1295,30 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     opacity 130ms var(--oa-ease),
     transform 130ms var(--oa-ease);
 }
-.oa-table-toolbar::-webkit-scrollbar {
+.oa-tt-scroll {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.oa-tt-scroll::-webkit-scrollbar {
   display: none;
+}
+.oa-tt-pin {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding-left: 4px;
+  box-shadow: -12px 0 10px -8px var(--oa-doc-dock-bg, var(--oa-surface));
+  background: var(--oa-doc-dock-bg, var(--oa-surface));
+  border-radius: 0 6px 6px 0;
 }
 .oa-table-toolbar.visible {
   opacity: 1;
@@ -1330,6 +1351,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 .oa-tt-btn {
   appearance: none;
+  position: relative;
   height: 26px;
   min-width: 26px;
   padding: 0 7px;
@@ -1347,6 +1369,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   cursor: pointer;
   white-space: nowrap;
   flex: none;
+  touch-action: manipulation;
   transition:
     background 110ms ease,
     color 110ms ease;
@@ -1376,6 +1399,13 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   width: 13px;
   height: 13px;
   flex: none;
+}
+@media (pointer: coarse) {
+  .oa-tt-pin .oa-tt-btn::after {
+    content: "";
+    position: absolute;
+    inset: -9px -6px;
+  }
 }
 
 .oa-table-shell {
@@ -1610,6 +1640,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   user-select: none;
 }
 .oa-deleted-banner button {
+  position: relative;
   height: 26px;
   padding: 0 10px;
   border-radius: 6px;
@@ -1621,6 +1652,14 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   font-weight: 500;
   cursor: pointer;
   flex: none;
+  touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  .oa-deleted-banner button::after {
+    content: "";
+    position: absolute;
+    inset: -9px -4px;
+  }
 }
 .oa-deleted-banner button:hover {
   border-color: var(--oa-accent);

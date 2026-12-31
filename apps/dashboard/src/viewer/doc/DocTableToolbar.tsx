@@ -180,7 +180,7 @@ export function DocTableToolbar({
 
   if (!directEditing || !info?.stageEl.isConnected) return null;
 
-  const preventFocusLoss = (e: React.MouseEvent) => e.preventDefault();
+  const preventFocusLoss = (e: React.SyntheticEvent) => e.preventDefault();
 
   return createPortal(
     <div
@@ -190,115 +190,126 @@ export function DocTableToolbar({
       data-doc-table-toolbar=""
       contentEditable={false}
     >
-      <fieldset className="oa-tt-group" aria-label="Column alignment">
-        <span className="oa-tt-label">Align</span>
-        {ALIGN_OPTIONS.map(({ value, title, Icon }) => (
+      <div className="oa-tt-scroll" data-table-toolbar-scroll="">
+        <fieldset className="oa-tt-group" aria-label="Column alignment">
+          <span className="oa-tt-label">Align</span>
+          {ALIGN_OPTIONS.map(({ value, title, Icon }) => (
+            <button
+              key={value}
+              type="button"
+              className="oa-tt-btn"
+              data-align={value}
+              data-table-action={`align-${value}`}
+              aria-pressed={info.align === value}
+              aria-label={title}
+              title={title}
+              onPointerDown={preventFocusLoss}
+              onMouseDown={preventFocusLoss}
+              onClick={() => setTableColumnAlign(editor, value)}
+            >
+              <Icon />
+            </button>
+          ))}
+        </fieldset>
+
+        <div className="oa-tt-sep" aria-hidden="true" />
+
+        <fieldset className="oa-tt-group" aria-label="Row actions">
+          <span className="oa-tt-label">Row</span>
           <button
-            key={value}
             type="button"
             className="oa-tt-btn"
-            data-align={value}
-            data-table-action={`align-${value}`}
-            aria-pressed={info.align === value}
-            aria-label={title}
-            title={title}
+            data-table-action="add-row"
+            title="Insert row below"
+            aria-label="Insert row below"
+            onPointerDown={preventFocusLoss}
             onMouseDown={preventFocusLoss}
-            onClick={() => setTableColumnAlign(editor, value)}
+            onClick={() => addTableRowBelow(editor)}
           >
-            <Icon />
+            <RowPlusSvg />
+            <span>Below</span>
           </button>
-        ))}
-      </fieldset>
+          <button
+            type="button"
+            className="oa-tt-btn danger"
+            data-table-action="del-row"
+            disabled={!info.canDeleteRow}
+            title="Delete row"
+            aria-label="Delete row"
+            onPointerDown={preventFocusLoss}
+            onMouseDown={preventFocusLoss}
+            onClick={() => deleteTableRow(editor)}
+          >
+            Delete
+          </button>
+        </fieldset>
 
-      <div className="oa-tt-sep" aria-hidden="true" />
+        <div className="oa-tt-sep" aria-hidden="true" />
 
-      <fieldset className="oa-tt-group" aria-label="Row actions">
-        <span className="oa-tt-label">Row</span>
+        <fieldset className="oa-tt-group" aria-label="Column actions">
+          <span className="oa-tt-label">Col</span>
+          <button
+            type="button"
+            className="oa-tt-btn"
+            data-table-action="add-col"
+            title="Insert column right"
+            aria-label="Insert column right"
+            onPointerDown={preventFocusLoss}
+            onMouseDown={preventFocusLoss}
+            onClick={() => addTableColumnRight(editor)}
+          >
+            <ColPlusSvg />
+            <span>Right</span>
+          </button>
+          <button
+            type="button"
+            className="oa-tt-btn danger"
+            data-table-action="del-col"
+            disabled={!info.canDeleteCol}
+            title="Delete column"
+            aria-label="Delete column"
+            onPointerDown={preventFocusLoss}
+            onMouseDown={preventFocusLoss}
+            onClick={() => deleteTableColumn(editor)}
+          >
+            Delete
+          </button>
+        </fieldset>
+
+        <div className="oa-tt-sep" aria-hidden="true" />
+
         <button
           type="button"
           className="oa-tt-btn"
-          data-table-action="add-row"
-          title="Insert row below"
-          aria-label="Insert row below"
+          data-table-action="toggle-header"
+          aria-pressed={info.hasHeaderRow}
+          title="Toggle header row"
+          aria-label="Toggle header row"
+          onPointerDown={preventFocusLoss}
           onMouseDown={preventFocusLoss}
-          onClick={() => addTableRowBelow(editor)}
+          onClick={() => toggleTableHeaderRow(editor)}
         >
-          <RowPlusSvg />
-          <span>Below</span>
+          <HeaderRowSvg />
+          <span>Header</span>
         </button>
+      </div>
+
+      <div className="oa-tt-pin" data-table-toolbar-pin="">
+        <div className="oa-tt-sep" aria-hidden="true" />
+
         <button
           type="button"
           className="oa-tt-btn danger"
-          data-table-action="del-row"
-          disabled={!info.canDeleteRow}
-          title="Delete row"
-          aria-label="Delete row"
+          data-table-action="del-table"
+          title="Delete table"
+          aria-label="Delete table"
+          onPointerDown={preventFocusLoss}
           onMouseDown={preventFocusLoss}
-          onClick={() => deleteTableRow(editor)}
+          onClick={() => deleteCurrentTable(editor)}
         >
-          Delete
+          <TrashSvg />
         </button>
-      </fieldset>
-
-      <div className="oa-tt-sep" aria-hidden="true" />
-
-      <fieldset className="oa-tt-group" aria-label="Column actions">
-        <span className="oa-tt-label">Col</span>
-        <button
-          type="button"
-          className="oa-tt-btn"
-          data-table-action="add-col"
-          title="Insert column right"
-          aria-label="Insert column right"
-          onMouseDown={preventFocusLoss}
-          onClick={() => addTableColumnRight(editor)}
-        >
-          <ColPlusSvg />
-          <span>Right</span>
-        </button>
-        <button
-          type="button"
-          className="oa-tt-btn danger"
-          data-table-action="del-col"
-          disabled={!info.canDeleteCol}
-          title="Delete column"
-          aria-label="Delete column"
-          onMouseDown={preventFocusLoss}
-          onClick={() => deleteTableColumn(editor)}
-        >
-          Delete
-        </button>
-      </fieldset>
-
-      <div className="oa-tt-sep" aria-hidden="true" />
-
-      <button
-        type="button"
-        className="oa-tt-btn"
-        data-table-action="toggle-header"
-        aria-pressed={info.hasHeaderRow}
-        title="Toggle header row"
-        aria-label="Toggle header row"
-        onMouseDown={preventFocusLoss}
-        onClick={() => toggleTableHeaderRow(editor)}
-      >
-        <HeaderRowSvg />
-        <span>Header</span>
-      </button>
-
-      <div className="oa-tt-sep" aria-hidden="true" />
-
-      <button
-        type="button"
-        className="oa-tt-btn danger"
-        data-table-action="del-table"
-        title="Delete table"
-        aria-label="Delete table"
-        onMouseDown={preventFocusLoss}
-        onClick={() => deleteCurrentTable(editor)}
-      >
-        <TrashSvg />
-      </button>
+      </div>
     </div>,
     info.stageEl,
   );
@@ -422,6 +433,7 @@ export function InsertTableButton({
                   onMouseEnter={() => setGridHover({ rows: r, cols: c })}
                   onFocus={() => setGridHover({ rows: r, cols: c })}
                   onKeyDown={(e) => handleGridKeyDown(e, r, c)}
+                  onPointerDown={(e) => e.preventDefault()}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleInsert(r, c)}
                 />
