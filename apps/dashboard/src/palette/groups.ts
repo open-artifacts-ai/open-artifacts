@@ -75,6 +75,7 @@ export type PaletteAccess = {
   captureUrlEnabled?: boolean;
   chromeExtensionOfferEnabled?: boolean;
   meetingsCaptureEnabled?: boolean;
+  unifyMarkdown?: boolean;
 };
 
 const FMT_ICON: Partial<Record<Format, IconName>> = {
@@ -259,7 +260,9 @@ export function quickActionItems(
       "qa-upload",
       "pdf",
       "Upload files",
-      "Import PDF, HTML, Markdown, or images",
+      a.unifyMarkdown
+        ? "Import PDF, HTML, Docs (.md), or images"
+        : "Import PDF, HTML, Markdown, or images",
       h.upload,
     );
   row(

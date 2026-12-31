@@ -95,7 +95,10 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
-import { ReadOnlyPill } from "./ReadOnlyMarkdownBanner";
+import {
+  type MarkdownReadOnlyReason,
+  ReadOnlyPill,
+} from "./ReadOnlyMarkdownBanner";
 import { EditableTitle } from "./TitleBar";
 import { VisibilityBadge } from "./ui";
 import type { Swapped } from "./useLiveVersions";
@@ -210,6 +213,7 @@ export function TopNavV2({
   artifact,
   version,
   explicitVersion,
+  markdownReadOnlyReason,
   authed,
   shareOpen,
   onShare,
@@ -270,6 +274,8 @@ export function TopNavV2({
   artifact: ArtifactSummary;
   version: number;
   explicitVersion: boolean;
+  /** #6162: version-aware read-only backup status from Shell when `docs.unify_markdown` is on. */
+  markdownReadOnlyReason?: MarkdownReadOnlyReason | null;
   authed: boolean;
   shareOpen?: boolean;
   onShare: (open: boolean) => void;
@@ -424,7 +430,12 @@ export function TopNavV2({
       : unifyMarkdown && rawFormat === "markdown"
         ? "doc"
         : rawFormat;
-  const showReadOnlyPill = Boolean(unifyMarkdown && artifact.markdownReadOnly);
+  const showReadOnlyPill = Boolean(
+    unifyMarkdown &&
+      (markdownReadOnlyReason !== undefined
+        ? markdownReadOnlyReason !== null
+        : Boolean(artifact.markdownReadOnly)),
+  );
   const entry = info?.entry;
 
   const next = viewerPath(artifact.id, explicitVersion ? version : undefined);

@@ -76,7 +76,10 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
-import { ReadOnlyPill } from "./ReadOnlyMarkdownBanner";
+import {
+  type MarkdownReadOnlyReason,
+  ReadOnlyPill,
+} from "./ReadOnlyMarkdownBanner";
 import { BAR, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
@@ -420,6 +423,7 @@ export function TitleBar({
   artifact,
   version,
   explicitVersion,
+  markdownReadOnlyReason,
   authed,
   onShare,
   onPrint,
@@ -443,6 +447,8 @@ export function TitleBar({
   docMode,
   inlineEdit,
 }: {
+  /** #6162: version-aware read-only backup status from Shell when `docs.unify_markdown` is on. */
+  markdownReadOnlyReason?: MarkdownReadOnlyReason | null;
   /** #4143: Pen icon toggle for direct in-place HTML & Markdown editing (flag + ACL gated). */
   inlineEdit?: {
     active: boolean;
@@ -683,7 +689,12 @@ export function TitleBar({
       : unifyMarkdown && rawFormat === "markdown"
         ? "doc"
         : rawFormat;
-  const showReadOnlyPill = Boolean(unifyMarkdown && artifact.markdownReadOnly);
+  const showReadOnlyPill = Boolean(
+    unifyMarkdown &&
+      (markdownReadOnlyReason !== undefined
+        ? markdownReadOnlyReason !== null
+        : Boolean(artifact.markdownReadOnly)),
+  );
   const deleting = useRef(false);
   const deleted = useRef(false);
   // Dropped only once the viewer has unmounted, so nothing refetches the 404.

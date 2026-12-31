@@ -166,7 +166,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|reactRuntime|github|bus|instanceConfig|contextBootstrap|unifyMarkdown)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|reactRuntime|github|bus|instanceConfig|contextBootstrap)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -197,8 +197,7 @@ export const applyFeatureGates = (
           | "github"
           | "bus"
           | "instanceConfig"
-          | "contextBootstrap"
-          | "unifyMarkdown",
+          | "contextBootstrap",
         inner: string,
       ) => {
         const on =
@@ -208,9 +207,27 @@ export const applyFeatureGates = (
         return (neg === "!" ? !on : on) ? inner : "";
       },
     );
-    if (next === out) return out;
+    if (next === out) break;
     out = next;
   }
+  // #6162: apply Markdown -> Doc unification copy ONLY when flag is ON so
+  // emitted templates and flag-OFF ETags stay byte-identical to main.
+  if (features.unifyMarkdown) {
+    out = out
+      .replace(
+        "- markdown: rendered with code highlighting and mermaid diagrams.\n",
+        "",
+      )
+      .replace(
+        '- **Markdown or documents**: `format: "markdown"`.',
+        '- **Documents or Markdown**: `format: "doc"` (`format: "markdown"` transparently aliases to `"doc"`).',
+      )
+      .replace(
+        '- **Mermaid**: `format: "markdown"` inside a fenced ```mermaid block.',
+        '- **Mermaid**: `format: "doc"` inside a fenced ```mermaid block.',
+      );
+  }
+  return out;
 };
 
 /**

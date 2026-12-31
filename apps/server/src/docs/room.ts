@@ -28,6 +28,7 @@ import {
   docFragment,
   docFromJSON,
   docSchema,
+  docToMarkdown,
   docToYXmlFragment,
   extractSuggestions,
   isAllowedAuthorId,
@@ -69,6 +70,7 @@ import {
 } from "../multitenant/do-snapshot.js";
 import {
   docImageExists,
+  loadVersionMarkdownForDoc,
   readLiveDocCurrentVersion,
 } from "../page-reads/index.js";
 import {
@@ -3637,23 +3639,17 @@ export class DocRoom extends DurableObject<Env> {
         .bind(this.artifactId(), from)
         .first<{ entry: string; manifest: string }>();
       if (!row) throw new Error("version_not_found");
-      const files = JSON.parse(row.manifest) as { path: string; key: string }[];
-      const read = async (path: string) => {
-        const f = files.find((e) => e.path === path);
-        const obj = f ? await this.env.FILES.get(f.key) : null;
-        return obj ? await obj.text() : null;
-      };
-      // doc.json, else doc.md, else pre-migration entry (e.g. README.md; #6162).
-      const json = await read("doc.json");
-      const mdPath = files.some((e) => e.path === "doc.md")
-        ? "doc.md"
-        : row.entry;
-      const md = json === null ? await read(mdPath) : null;
-      if (json === null && md === null) throw new Error("version_not_found");
+      const loaded = await loadVersionMarkdownForDoc(
+        this.env,
+        this.artifactId(),
+        from,
+        row,
+      );
+      if (!loaded) throw new Error("version_not_found");
       const node =
-        json !== null
-          ? docFromJSON(JSON.parse(json))
-          : markdownToDoc(md ?? "").doc;
+        loaded.json !== null
+          ? docFromJSON(loaded.json as Parameters<typeof docFromJSON>[0])
+          : markdownToDoc(loaded.md).doc;
       const doc = this.serverDoc();
       try {
         const before = Y.encodeStateVector(doc);
@@ -4560,8 +4556,15 @@ export class DocRoom extends DurableObject<Env> {
         if (canTryOps) {
           const opsPlan = applyOpsToDoc(beforePm, opsCandidate);
           if (opsPlan.ok) {
-            useSurgicalDocOps = true;
-            candidateOps.push(...opsCandidate);
+            // Verify the planned ProseMirror op produces the exact expected
+            // serialized Markdown (guards against frontmatter vs formatted body
+            // collisions such as `---\ntitle: Alpha\n---\n\nAl**ph**a`).
+            const plannedMd = docToMarkdown(opsPlan.doc);
+            const expectedMd = docToMarkdown(markdownToDoc(nextMd).doc);
+            if (plannedMd === nextMd || plannedMd === expectedMd) {
+              useSurgicalDocOps = true;
+              candidateOps.push(...opsCandidate);
+            }
           }
         }
       } finally {
@@ -4702,34 +4705,23 @@ export class DocRoom extends DurableObject<Env> {
     json: unknown | null;
   } | null> {
     const row = await this.env.DB.prepare(
-      `select v.entry, v.manifest from versions v join artifacts a
+      `select v.version, v.entry, v.manifest from versions v join artifacts a
          on a.id = v.artifact_id and a.current_version = v.version
        where a.id = ?`,
     )
       .bind(this.artifactId())
-      .first<{ entry: string; manifest: string }>();
+      .first<{ version: number; entry: string; manifest: string }>();
     if (!row) return null;
-    const files = JSON.parse(row.manifest) as { path: string; key: string }[];
-    const read = async (path: string) => {
-      const f = files.find((e) => e.path === path);
-      const o = f ? await this.env.FILES.get(f.key) : null;
-      return o ? await o.text() : null;
-    };
-    const raw = await read("doc.json");
-    let json: unknown | null = null;
-    if (raw !== null) {
-      try {
-        json = JSON.parse(raw);
-      } catch (e) {
+    return loadVersionMarkdownForDoc(
+      this.env,
+      this.artifactId(),
+      row.version,
+      row,
+      (e) => {
         // Seed from doc.md instead of failing every open.
         logError("doc_room_seed_bad_json", e);
-      }
-    }
-    const mdPath = files.some((e) => e.path === "doc.md")
-      ? "doc.md"
-      : row.entry;
-    const md = (await read(mdPath)) ?? "";
-    return { md, json };
+      },
+    );
   }
 
   private seeding: Promise<void> | null = null;

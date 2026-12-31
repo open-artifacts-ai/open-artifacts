@@ -49,7 +49,7 @@ import {
   docsCreationEnabled,
 } from "../services/docs-available.js";
 import type { ManifestEntry } from "../services/manifest.js";
-import { digestOf, type InlineSource } from "../services/publish-file.js";
+import type { InlineSource } from "../services/publish-file.js";
 import {
   isWellFormed,
   utf8Decoder,
@@ -239,6 +239,122 @@ export async function markdownReadOnlyReason(
   return cls.kind === "read_only" ? cls.reason : null;
 }
 
+/**
+ * Deterministic R2 key under `files/<artifactId>/` storing the Doc-normalized
+ * Markdown seed (with `oa-doc-image://` rewrites) for a pre-migration Markdown
+ * version. Lives outside `versions.manifest` so every original version's
+ * manifest and archive stay 100% untouched, and under `files/<artifactId>/` so
+ * artifact purge removes it automatically (#6162).
+ */
+export function migratedDocSeedKey(
+  artifactId: string,
+  version: number,
+): string {
+  return `files/${artifactId}/_doc-seed-v${version}.md`;
+}
+
+/**
+ * Loads the Markdown (and optional `doc.json`) for any version of a Doc
+ * artifact, including pre-migration Markdown versions whose entry is not
+ * `doc.md` and whose bundle may contain relative images (`./assets/chart.png`)
+ * or inline `data:image/*` URIs (#6162).
+ *
+ * Never mutates `versions.manifest`. Uses the cached `_doc-seed-v<N>.md` when
+ * present; otherwise ingests bundle/inline images on demand into
+ * `doc-images/<artifactId>/<imageId>` and caches the rewritten Markdown so
+ * repeated opens/restores never duplicate image blobs.
+ */
+export async function loadVersionMarkdownForDoc(
+  env: Env,
+  artifactId: string,
+  version: number,
+  row: { entry: string; manifest: string },
+  onBadJson?: (err: unknown) => void,
+): Promise<{ md: string; json: unknown | null } | null> {
+  let files: ManifestEntry[];
+  try {
+    files = JSON.parse(row.manifest) as ManifestEntry[];
+  } catch {
+    return null;
+  }
+  const read = async (path: string) => {
+    const f = files.find((e) => e.path === path);
+    const o = f ? await env.FILES.get(f.key) : null;
+    return o ? await o.text() : null;
+  };
+  const raw = await read("doc.json");
+  let json: unknown | null = null;
+  if (raw !== null) {
+    try {
+      json = JSON.parse(raw);
+    } catch (e) {
+      onBadJson?.(e);
+    }
+  }
+  const hasDocMd = files.some((e) => e.path === DOC_ENTRY);
+  if (json !== null || hasDocMd) {
+    const md = hasDocMd ? ((await read(DOC_ENTRY)) ?? "") : "";
+    return { md, json };
+  }
+
+  // Pre-migration Markdown version: check cached normalized seed first.
+  const seedKey = migratedDocSeedKey(artifactId, version);
+  const cachedSeed = await env.FILES.get(seedKey);
+  if (cachedSeed) {
+    return { md: await cachedSeed.text(), json: null };
+  }
+
+  const originalMd = await read(row.entry);
+  if (originalMd === null) return null;
+
+  const bundleImages = files.filter(
+    (f) =>
+      f.path !== row.entry &&
+      !SVG_EXT_RE.test(f.path) &&
+      RASTER_IMAGE_EXT_RE.test(f.path),
+  );
+  const needsImageIngest =
+    bundleImages.length > 0 || originalMd.includes("data:image/");
+  if (!needsImageIngest) {
+    return { md: originalMd, json: null };
+  }
+
+  const loaders = new Map<string, BundleImageLoader>();
+  for (const img of bundleImages) {
+    loaders.set(img.path, async () => {
+      const obj = await env.FILES.get(img.key);
+      if (!obj) {
+        throw new ApiError("not_found", `Missing bundle image ${img.path}`);
+      }
+      return new Uint8Array(await obj.arrayBuffer());
+    });
+  }
+  try {
+    const ingested = await ingestMarkdownImagesForDoc(
+      env,
+      artifactId,
+      originalMd,
+      {
+        bundleFiles: loaders,
+        entryPath: row.entry,
+        maxImages: MAX_IMPORT_DOC_IMAGES,
+      },
+    );
+    if (ingested.markdown !== originalMd) {
+      await putIdempotent(env.FILES, seedKey, ingested.markdown, {
+        httpMetadata: { contentType: "text/markdown; charset=utf-8" },
+      }).catch(() => {});
+    }
+    return { md: ingested.markdown, json: null };
+  } catch (err) {
+    logWarn("doc_version_restore_image_ingest_failed", err, {
+      artifactId,
+      version,
+    });
+    return { md: originalMd, json: null };
+  }
+}
+
 export interface MigrateMarkdownResult {
   status: "migrated" | "already_doc" | "read_only" | "skipped";
   reason?: MarkdownReadOnlyReason;
@@ -373,80 +489,57 @@ export async function migrateMarkdownArtifactToDoc(
     }
   }
 
-  let docMdKey = entryFile.key;
-  let docMdSize = entryFile.size;
-  let docMdDigest = entryFile.digest;
-  const contentType = "text/markdown; charset=utf-8";
-
+  // When images were rewritten to `oa-doc-image://`, store the Doc-normalized
+  // Markdown separately under `files/<id>/_doc-seed-v<currentVersion>.md`
+  // WITHOUT modifying `versions.manifest` or `versions.entry`, so the original
+  // version row, its files, and its downloadable archive remain 100% intact.
   if (finalMarkdown !== originalMarkdown) {
     const mdSource: InlineSource = !isWellFormed(finalMarkdown)
       ? { bytes: utf8Encoder.encode(finalMarkdown) }
       : { text: finalMarkdown, size: utf8Length(finalMarkdown) };
-    docMdSize = "text" in mdSource ? mdSource.size : mdSource.bytes.byteLength;
+    const docMdSize =
+      "text" in mdSource ? mdSource.size : mdSource.bytes.byteLength;
     if (docMdSize > DOC_UNIFY_MAX_MD_BYTES || docMdSize > LIMITS.publishBytes) {
       if (newlyWrittenKeys.length > 0) {
         await env.FILES.delete(newlyWrittenKeys).catch(() => {});
       }
       return { status: "read_only", reason: "oversized" };
     }
-    docMdKey = `files/${artifactId}/${newId()}`;
-    newlyWrittenKeys.push(docMdKey);
+    const seedKey = migratedDocSeedKey(artifactId, row.currentVersion);
+    newlyWrittenKeys.push(seedKey);
     try {
       await putIdempotent(
         env.FILES,
-        docMdKey,
+        seedKey,
         "text" in mdSource ? mdSource.text : mdSource.bytes,
-        { httpMetadata: { contentType } },
+        { httpMetadata: { contentType: "text/markdown; charset=utf-8" } },
       );
-      docMdDigest = await digestOf(mdSource);
     } catch (err) {
       await env.FILES.delete(newlyWrittenKeys).catch(() => {});
       throw err;
     }
   }
 
-  const nextManifest: ManifestEntry[] = [
-    {
-      path: DOC_ENTRY,
-      key: docMdKey,
-      size: docMdSize,
-      contentType,
-      ...(docMdDigest ? { digest: docMdDigest } : {}),
-    },
-  ];
+  // Atomic CAS upgrade: only flips `doc = 1` if still live, non-sealed,
+  // doc = 0, and current_version matches. Every version row (including v1) and
+  // all original R2 objects stay 100% untouched.
+  const upgraded = await env.DB.prepare(
+    `update artifacts
+        set doc = 1
+      where id = ?
+        and doc = 0
+        and format = 'markdown'
+        and native_design = 0
+        and slides = 0
+        and current_version = ?
+        and deleted_at is null
+        and ${notSealedRaw("artifacts")}
+      returning current_version`,
+  )
+    .bind(artifactId, row.currentVersion)
+    .first<{ current_version: number }>();
 
-  // Atomic CAS upgrade: only converts if still live, non-sealed, doc = 0, and
-  // current_version matches. Prior version rows and all prior R2 objects stay
-  // 100% untouched.
-  const res = await env.DB.batch<{ current_version: number }>([
-    env.DB.prepare(
-      `update artifacts
-          set doc = 1
-        where id = ?
-          and doc = 0
-          and format = 'markdown'
-          and native_design = 0
-          and slides = 0
-          and current_version = ?
-          and deleted_at is null
-          and ${notSealedRaw("artifacts")}
-        returning current_version`,
-    ).bind(artifactId, row.currentVersion),
-    env.DB.prepare(
-      `update versions
-          set entry = ?, manifest = ?
-        where artifact_id = ?
-          and version = ?
-          and changes() = 1`,
-    ).bind(
-      DOC_ENTRY,
-      JSON.stringify(nextManifest),
-      artifactId,
-      row.currentVersion,
-    ),
-  ]);
-
-  const migrated = (res[0]?.results.length ?? 0) === 1;
+  const migrated = upgraded !== null;
   if (!migrated) {
     if (newlyWrittenKeys.length > 0) {
       await env.FILES.delete(newlyWrittenKeys).catch(() => {});

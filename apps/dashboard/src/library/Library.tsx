@@ -53,7 +53,7 @@ import { useUploadSpace } from "../spaces/SpacePicker";
 import { isHostedSolo } from "../spaces/solo";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 import { DropZone } from "../upload/DropZone";
-import { KINDS_LINE } from "../upload/openable";
+import { KINDS_LINE, KINDS_LINE_UNIFIED } from "../upload/openable";
 import { GUEST } from "../viewer/guest";
 import { AppLink } from "./AppLink";
 import {
@@ -214,6 +214,7 @@ export function Library({ scope }: { scope: Scope }) {
     filter?: string;
   };
   const designEnabled = useFlag("design.enabled");
+  const unifyMarkdown = useFlag("docs.unify_markdown");
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
   const wizardEnabled = useOnboardingWizardFlag();
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
@@ -665,7 +666,7 @@ export function Library({ scope }: { scope: Scope }) {
                 <>
                   {emptyText}
                   <span className="mt-[4px] block text-[length:var(--oa-text-xs)]">
-                    {KINDS_LINE}
+                    {unifyMarkdown ? KINDS_LINE_UNIFIED : KINDS_LINE}
                   </span>
                 </>
               ) : (

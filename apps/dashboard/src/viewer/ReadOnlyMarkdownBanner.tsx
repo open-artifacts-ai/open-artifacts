@@ -57,7 +57,7 @@ export function ReadOnlyMarkdownBanner({
   return (
     <div
       data-readonly-markdown-banner={reason}
-      className="flex w-full items-center justify-between gap-x-3 gap-y-2 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-surface-2)] px-5 py-2 text-[length:var(--oa-text-xs)] text-[12.5px] leading-[1.45] text-[var(--oa-text-2)] max-[600px]:flex-col max-[600px]:items-start max-[600px]:px-4"
+      className="flex w-full items-center justify-between gap-x-3 gap-y-2 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-surface-2)] px-5 py-2 text-[12.5px] leading-[1.45] text-[var(--oa-text-2)] max-[600px]:flex-col max-[600px]:items-start max-[600px]:px-4"
     >
       <div className="flex min-w-0 items-center gap-2">
         <Info
@@ -68,7 +68,7 @@ export function ReadOnlyMarkdownBanner({
           {copy}
         </span>
       </div>
-      <Button asChild size="xs" variant="outline" className={`${BAR} shrink-0`}>
+      <Button asChild size="sm" variant="outline" className={`${BAR} shrink-0`}>
         <a href={href} download={downloadName} data-readonly-download="">
           <Download className="size-3" aria-hidden="true" />
           {buttonLabel}

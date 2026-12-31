@@ -264,6 +264,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
 
   const guest = me.user.role === "guest";
   const designEnabled = useOptionalFlag("design.enabled");
+  const unifyMarkdown = useOptionalFlag("docs.unify_markdown");
   const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
   const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
   const canUseExt = useCanUseChromeExtensionStatus();
@@ -281,6 +282,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     // Guests never see internal folders.
     foldersEnabled: !guest,
     designEnabled,
+    unifyMarkdown,
     captureUrlEnabled,
     chromeExtensionOfferEnabled,
     meetingsCaptureEnabled,

@@ -18,6 +18,7 @@ import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { resetFlagsMemoryCache } from "../../src/flags/index.js";
 import { INSTRUCTIONS, RUNTIME_DOC } from "../../src/mcp/instructions.js";
+import { SKILL_PART_HASHES } from "../../src/mcp/skill.generated.js";
 import {
   formatFeaturesOf,
   renderSkill,
@@ -449,14 +450,39 @@ describe("Phase 2 — transparent alias, Doc revisions, read-only backup fallbac
     });
     expect(fullPub.isError, textOf(fullPub)).toBeFalsy();
     expect(await room.markdown()).toContain("Merged content.");
+
+    // 6. Codex R1 regression: frontmatter vs inline-formatted body collision!
+    // Input `---\ntitle: Alpha\n---\n\nAl**ph**a` with `Alpha -> Beta` MUST
+    // update frontmatter `title: Beta` and leave body `Al**ph**a` intact!
+    const fmCreated = await tool(client, "publish_artifact", {
+      format: "markdown",
+      content: "---\ntitle: Alpha\n---\n\nAl**ph**a\n",
+    });
+    expect(fmCreated.isError, textOf(fmCreated)).toBeFalsy();
+    const { id: fmId } = fmCreated.structuredContent as { id: string };
+    const fmEdit = await tool(client, "publish_artifact", {
+      id: fmId,
+      expectedVersion: 1,
+      edits: [{ old: "Alpha", new: "Beta" }],
+    });
+    expect(fmEdit.isError, textOf(fmEdit)).toBeFalsy();
+    const fmRoom = env.DOC_ROOM.get(env.DOC_ROOM.idFromName(fmId));
+    const fmAfter = await fmRoom.markdown();
+    expect(fmAfter).toContain("title: Beta");
+    expect(fmAfter).toContain("Al**ph**a");
+    expect(fmAfter).not.toContain("\nBeta");
   });
 
-  it("gates Skill, Instructions, RUNTIME_DOC, and tool descriptions on docs.unify_markdown with distinct ETags", async () => {
+  it("gates Skill, Instructions, RUNTIME_DOC, and tool descriptions on docs.unify_markdown with exact flag-OFF parity", async () => {
     const offFlags = {
       "docs.enabled": true,
       [DOCS_UNIFY_MARKDOWN_FLAG]: false,
     };
     const onFlags = { "docs.enabled": true, [DOCS_UNIFY_MARKDOWN_FLAG]: true };
+
+    // Exact template hash parity with origin/main when docs.unify_markdown is OFF.
+    expect(SKILL_PART_HASHES.files).toBe("cd7f03fe");
+    expect(SKILL_PART_HASHES.import).toBe("e2924fb8");
 
     const offSkill = await renderSkill(env, undefined, offFlags);
     const onSkill = await renderSkill(env, undefined, onFlags);
@@ -477,8 +503,15 @@ describe("Phase 2 — transparent alias, Doc revisions, read-only backup fallbac
       skillPartEtag("files", env, offFlags),
     );
 
+    const offImport = await renderSkillPart("import", env, offFlags);
+    expect(offImport).toContain(
+      '- **Mermaid**: `format: "markdown"` inside a fenced ```mermaid block.\n- **Interactive React / JSX**',
+    );
     const onImport = await renderSkillPart("import", env, onFlags);
     expect(onImport).toContain('`format: "doc"`');
+    expect(onImport).toContain(
+      '- **Mermaid**: `format: "doc"` inside a fenced ```mermaid block.\n- **Interactive React / JSX**',
+    );
     expect(skillPartEtag("import", env, onFlags)).not.toBe(
       skillPartEtag("import", env, offFlags),
     );
@@ -514,15 +547,54 @@ describe("Phase 3 — lossless auto-migration with lazy DocRoom.seedOnce", () =>
     // Step 1: Seed legacy artifacts while docs.unify_markdown is OFF.
     setFlags(false, true);
 
-    // 1a. Eligible multi-version legacy Markdown with frontmatter + relative image + data-URI image.
-    const v1Md = "# Legacy V1\n\nOriginal v1 body.\n";
-    const legacyCreate = await post(R.artifacts, {
-      title: `Legacy Mig ${tag}`,
-      format: "markdown",
-      content: v1Md,
-    });
+    // 1a. Eligible multi-version legacy Markdown where v1 ALSO has a bundle image
+    // (to verify historical image-bearing v1 restores cleanly with ingested images!).
+    const v1Md =
+      "# Legacy V1\n\nOriginal v1 body.\n\n![V1 Chart](./assets/v1-chart.png)\n";
+    const legacyCreate = await uploadAndPublish(
+      [
+        {
+          path: "README.md",
+          bytes: new TextEncoder().encode(v1Md),
+          contentType: "text/markdown",
+        },
+        {
+          path: "assets/v1-chart.png",
+          bytes: PNG_BYTES,
+          contentType: "image/png",
+        },
+      ],
+      { title: `Legacy Mig ${tag}`, format: "markdown", entry: "README.md" },
+    );
     expect(legacyCreate.status).toBe(201);
     const { id: legacyId } = (await legacyCreate.json()) as { id: string };
+
+    // 1a-single. Single-version image-bearing Markdown bundle (v1 ONLY) —
+    // Codex R1 regression: migration MUST preserve v1's original manifest & archive!
+    const singleV1Md = "# Single V1\n\n![Solo Chart](./assets/chart.png)\n";
+    const singleCreate = await uploadAndPublish(
+      [
+        {
+          path: "README.md",
+          bytes: new TextEncoder().encode(singleV1Md),
+          contentType: "text/markdown",
+        },
+        {
+          path: "assets/chart.png",
+          bytes: PNG_BYTES,
+          contentType: "image/png",
+        },
+      ],
+      { title: `Single V1 Mig ${tag}`, format: "markdown", entry: "README.md" },
+    );
+    expect(singleCreate.status).toBe(201);
+    const { id: singleId } = (await singleCreate.json()) as { id: string };
+    const singleV1Before = await env.DB.prepare(
+      "select entry, manifest from versions where artifact_id = ? and version = 1",
+    )
+      .bind(singleId)
+      .first<{ entry: string; manifest: string }>();
+    expect(singleV1Before?.entry).toBe("README.md");
 
     const v2Md = [
       "---",
@@ -628,10 +700,51 @@ describe("Phase 3 — lossless auto-migration with lazy DocRoom.seedOnce", () =>
     const imageMatches = seededMd.match(/oa-doc-image:\/\//g) ?? [];
     expect(imageMatches.length).toBe(2);
 
-    // Rollback to pre-migration v1 (whose entry is README.md, NOT doc.md!) works seamlessly!
+    // Rollback to pre-migration v1 (whose entry is README.md + assets/v1-chart.png)
+    // MUST ingest v1's image into doc-images and NOT leave literal `![V1 Chart](./assets/v1-chart.png)`!
     const restoreRes = await post(R.docRestore(legacyId, 1), {});
     expect(restoreRes.status, await restoreRes.clone().text()).toBe(201);
-    expect(await room.markdown()).toContain("Original v1 body.");
+    const restoredMd = await room.markdown();
+    expect(restoredMd).toContain("Original v1 body.");
+    expect(restoredMd).not.toContain("./assets/v1-chart.png");
+    const restoredImgMatch = restoredMd.match(
+      /oa-doc-image:\/\/([A-Za-z0-9_-]+)/,
+    );
+    expect(restoredImgMatch?.[1]).toBeTruthy();
+    const restoredImgRes = await get(
+      `/api/v1/artifacts/${legacyId}/doc/images/${restoredImgMatch?.[1] ?? ""}`,
+    );
+    expect(restoredImgRes.status).toBe(200);
+    expect(new Uint8Array(await restoredImgRes.arrayBuffer())).toEqual(
+      PNG_BYTES,
+    );
+
+    // Single-version image-bearing v1: migrated to doc = 1 while preserving
+    // v1's EXACT original manifest (README.md + assets/chart.png) AND archive!
+    const singleV1After = await env.DB.prepare(
+      "select entry, manifest from versions where artifact_id = ? and version = 1",
+    )
+      .bind(singleId)
+      .first<{ entry: string; manifest: string }>();
+    expect(singleV1After).toEqual(singleV1Before);
+    const singleZipRes = await get(R.versionArchive(singleId, 1));
+    expect(singleZipRes.status).toBe(200);
+    const singleZipText = new TextDecoder("latin1").decode(
+      new Uint8Array(await singleZipRes.arrayBuffer()),
+    );
+    expect(singleZipText).toContain("README.md");
+    expect(singleZipText).toContain("assets/chart.png");
+    const singleRoom = env.DOC_ROOM.get(env.DOC_ROOM.idFromName(singleId));
+    const singleSeededMd = await singleRoom.markdown();
+    const singleImgMatch = singleSeededMd.match(
+      /oa-doc-image:\/\/([A-Za-z0-9_-]+)/,
+    );
+    expect(singleImgMatch?.[1]).toBeTruthy();
+    const singleImgRes = await get(
+      `/api/v1/artifacts/${singleId}/doc/images/${singleImgMatch?.[1] ?? ""}`,
+    );
+    expect(singleImgRes.status).toBe(200);
+    expect(new Uint8Array(await singleImgRes.arrayBuffer())).toEqual(PNG_BYTES);
 
     // Sealed Private Memory note is 100% untouched (doc = 0, format = markdown, memory.md intact).
     const memRow = await env.DB.prepare(

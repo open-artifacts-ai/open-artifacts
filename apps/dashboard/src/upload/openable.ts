@@ -6,6 +6,8 @@ import { isHeicPath } from "./heic";
 
 /** The kinds the viewer opens, for the copy. */
 export const KINDS = "a web page, Markdown, code, a PDF or an image";
+/** The kinds the viewer opens when `docs.unify_markdown` is enabled (#6162). */
+export const KINDS_UNIFIED = "a web page, a Doc (.md), code, a PDF or an image";
 /** The DropZone's muted line. */
 export const KINDS_LINE = "Web pages, Markdown, code, PDFs and images";
 /** DropZone muted line when `docs.unify_markdown` is enabled (#6162). */
@@ -34,8 +36,8 @@ const extOf = (path: string) => {
 
 export const heicCopy = (name: string) =>
   `${name} can't be opened here. Export it as JPEG or PNG, then upload it again.`;
-export const unsupportedCopy = (name: string) =>
-  `${name} can't be uploaded. Upload ${KINDS}.`;
+export const unsupportedCopy = (name: string, unifyMarkdown = false) =>
+  `${name} can't be uploaded. Upload ${unifyMarkdown ? KINDS_UNIFIED : KINDS}.`;
 
 /** NUL or invalid UTF-8 in the first 8 KB: not text (the server's own rule). */
 async function isBinary(file: Blob): Promise<boolean> {
@@ -58,10 +60,11 @@ async function isBinary(file: Blob): Promise<boolean> {
 export async function entryRefusal(
   entry: string,
   file: Blob,
+  unifyMarkdown = false,
 ): Promise<string | null> {
   const name = baseName(entry);
   if (isHeicPath(entry)) return heicCopy(name);
   const ext = extOf(entry);
   if (OPENS.has(ext) || IMAGES.has(ext)) return null;
-  return (await isBinary(file)) ? unsupportedCopy(name) : null;
+  return (await isBinary(file)) ? unsupportedCopy(name, unifyMarkdown) : null;
 }

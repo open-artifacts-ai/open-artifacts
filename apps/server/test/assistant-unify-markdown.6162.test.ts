@@ -536,5 +536,45 @@ describe.each([false, true])(
       expect(dlComp.status).toBe(200);
       expect(await dlComp.text()).toBe(mdSrc);
     });
+
+    it("flag OFF: Assistant publish_artifact error mapping matches origin/main without unification error codes", async () => {
+      const flagsOff = [
+        `${HOSTED_AI_FLAG}=true`,
+        `${AI_TOOL_SEARCH_FLAG}=true`,
+        `${AI_GUARDED_AUTHORING_FLAG}=true`,
+        "docs.enabled=true",
+        `${DOCS_IMAGES_FLAG}=true`,
+        `${DOCS_UNIFY_MARKDOWN_FLAG}=false`,
+      ].join(",");
+      const testEnv = makeEnv(hosted, flagsOff);
+      const created = await api(
+        app,
+        R.artifacts,
+        cookie,
+        {
+          method: "POST",
+          body: {
+            title: `FlagOff Err ${hosted ? "H" : "S"} ${tag}`,
+            format: "markdown",
+            content: "# Original\n\nBody text.\n",
+          },
+        },
+        testEnv,
+      );
+      expect(created.status).toBe(201);
+      const { id } = (await created.json()) as { id: string };
+
+      const ctx = makeCtx(actor, testEnv);
+      const failedEdit = await executePublish(ctx, {
+        id,
+        expectedVersion: 1,
+        edits: [{ old: "NONEXISTENT_TEXT", new: "Replacement" }],
+      });
+      expect(failedEdit.ok).toBe(false);
+      // Flag OFF: returns standard denied error (`unavailable`) without unification `edit_failed` code.
+      expect((failedEdit.output as { error: string }).error).toBe(
+        "unavailable",
+      );
+    });
   },
 );

@@ -1151,6 +1151,20 @@ function Viewer({
   const unifyMarkdown = useFlag(DOCS_UNIFY_MARKDOWN_FLAG);
   const markdownReadOnlyReason = useMemo<MarkdownReadOnlyReason | null>(() => {
     if (!unifyMarkdown || artifact.folderSealed) return null;
+    if (explicitVersion && version !== artifact.currentVersion) {
+      if (fmt !== "markdown" || !versionInfo) return null;
+      const hasCompanion = versionInfo.files.some(
+        (f) =>
+          f.path !== versionInfo.entry &&
+          !/\.(?:png|jpe?g|gif|webp)$/i.test(f.path),
+      );
+      if (hasCompanion) return "companion_files";
+      const entryFile = versionInfo.files.find(
+        (f) => f.path === versionInfo.entry,
+      );
+      if ((entryFile?.size ?? 0) > DOC_UNIFY_MAX_MD_BYTES) return "oversized";
+      return null;
+    }
     if (artifact.markdownReadOnly) return artifact.markdownReadOnly;
     if (fmt !== "markdown") return null;
     if (versionInfo) {
@@ -1167,10 +1181,13 @@ function Viewer({
     }
     return null;
   }, [
+    artifact.currentVersion,
     artifact.folderSealed,
     artifact.markdownReadOnly,
+    explicitVersion,
     fmt,
     unifyMarkdown,
+    version,
     versionInfo,
   ]);
   const isDocEarly =
@@ -3745,6 +3762,7 @@ function Viewer({
                     artifact={artifact}
                     version={effectiveVersion}
                     explicitVersion={explicitVersion}
+                    markdownReadOnlyReason={markdownReadOnlyReason}
                     authed={authed}
                     inlineEdit={
                       canInlineEdit
@@ -3920,6 +3938,7 @@ function Viewer({
                     artifact={artifact}
                     version={effectiveVersion}
                     explicitVersion={explicitVersion}
+                    markdownReadOnlyReason={markdownReadOnlyReason}
                     authed={authed}
                     inlineEdit={
                       canInlineEdit

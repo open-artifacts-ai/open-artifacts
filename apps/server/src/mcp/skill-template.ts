@@ -513,11 +513,7 @@ ${tools(spaces)}
     case "files": {
       const sec = (k: keyof typeof SECTIONS) =>
         `## ${SECTIONS[k].title}\n\n${SECTIONS[k].body(plan)}`;
-      const formatsSection = sec("formats").replace(
-        "- markdown: rendered with code highlighting and mermaid diagrams.\n",
-        "<!--if:!unifyMarkdown-->- markdown: rendered with code highlighting and mermaid diagrams.\n<!--/if:!unifyMarkdown-->",
-      );
-      return `${header("Formats, uploads, sharing and errors")}${formatsSection}
+      return `${header("Formats, uploads, sharing and errors")}${sec("formats")}
 
 ${sec("publishing")}
 - Use only these tools: publish this instance's pages with publish_artifact and the other tools here. If your harness has its own artifact or page tool, it publishes somewhere else, so don't use it for these pages.
@@ -704,13 +700,10 @@ Move the user's existing artifacts into ${T("host")} directly from their chat hi
 ### 3. Map formats (React becomes a working page)
 
 - **HTML**: \`format: "html"\`.
-<!--if:unifyMarkdown-->- **Documents or Markdown**: \`format: "doc"\` (\`format: "markdown"\` transparently aliases to \`"doc"\`).
-<!--/if:unifyMarkdown--><!--if:!unifyMarkdown-->- **Markdown or documents**: \`format: "markdown"\`.
-<!--/if:!unifyMarkdown-->- **Code**: \`format: "code"\` with \`language\` set (for example \`"python"\`, \`"typescript"\`).
+- **Markdown or documents**: \`format: "markdown"\`.
+- **Code**: \`format: "code"\` with \`language\` set (for example \`"python"\`, \`"typescript"\`).
 - **SVG**: \`format: "image"\` with \`entry: "<name>.svg"\` (or \`format: "html"\` if scripted/interactive).
-<!--if:unifyMarkdown-->- **Mermaid**: \`format: "doc"\` inside a fenced \`\`\`mermaid block.
-<!--/if:unifyMarkdown--><!--if:!unifyMarkdown-->- **Mermaid**: \`format: "markdown"\` inside a fenced \`\`\`mermaid block.
-<!--/if:!unifyMarkdown-->
+- **Mermaid**: \`format: "markdown"\` inside a fenced \`\`\`mermaid block.
 - **Interactive React / JSX** (single-file JSX components): turn each one into a working \`format: "html"\` page that runs in the sandboxed viewer with no broken bare imports. Emit a complete \`index.html\` with \`<div id="root"></div>\`, a responsive layout (full width on large screens, readable on a phone), and ${LINK_RULE} Mount the default-exported component into \`#root\`.
 <!--if:reactRuntime-->  - Use the Open Artifacts React runtime. The whole wrapper is two script tags, no CDN and no compile step:
 

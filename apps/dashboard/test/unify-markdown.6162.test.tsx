@@ -14,6 +14,9 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { ApiClientError } from "../src/api/client";
+import { errorCopy } from "../src/api/errorCopy";
+import { quickActionItems } from "../src/palette/groups";
 import { ReadOnlyMarkdownBanner } from "../src/viewer/ReadOnlyMarkdownBanner";
 import { arts, installHarness, mount, page, server } from "./harness";
 
@@ -198,5 +201,65 @@ describe("Unified Markdown UI (#6162)", () => {
     expect(
       document.querySelector("[data-readonly-download]")?.textContent,
     ).toContain("Download .md");
+    // Design R1 polish: no redundant text-[length:var(--oa-text-xs)] alongside text-[12.5px].
+    expect(
+      document
+        .querySelector("[data-readonly-markdown-banner]")
+        ?.getAttribute("class"),
+    ).not.toContain("text-[length:var(--oa-text-xs)]");
+  });
+
+  it("gates remaining Markdown UI copy (palette quick actions & upload errorCopy) behind docs.unify_markdown", () => {
+    const handlers = {
+      newDoc: () => {},
+      newSlides: () => {},
+      newDesign: () => {},
+      upload: () => {},
+      toggleTheme: () => {},
+    };
+    const offItems = quickActionItems(
+      {
+        guest: false,
+        canUseBus: false,
+        canCreateArtifacts: true,
+        canCreateFolder: false,
+        foldersEnabled: false,
+        designEnabled: false,
+        unifyMarkdown: false,
+      },
+      handlers,
+    );
+    const onItems = quickActionItems(
+      {
+        guest: false,
+        canUseBus: false,
+        canCreateArtifacts: true,
+        canCreateFolder: false,
+        foldersEnabled: false,
+        designEnabled: false,
+        unifyMarkdown: true,
+      },
+      handlers,
+    );
+    expect(offItems.find((i) => i.id === "qa-upload")?.sub).toContain(
+      "Markdown",
+    );
+    expect(onItems.find((i) => i.id === "qa-upload")?.sub).toContain(
+      "Docs (.md)",
+    );
+    expect(onItems.find((i) => i.id === "qa-upload")?.sub).not.toContain(
+      "Markdown",
+    );
+
+    const binErr = new ApiClientError("binary_entry", "binary", 400);
+    expect(errorCopy(binErr, "fallback", { unifyMarkdown: false })).toContain(
+      "Markdown",
+    );
+    expect(
+      errorCopy(binErr, "fallback", { unifyMarkdown: true }),
+    ).not.toContain("Markdown");
+    expect(errorCopy(binErr, "fallback", { unifyMarkdown: true })).toContain(
+      "a Doc",
+    );
   });
 });

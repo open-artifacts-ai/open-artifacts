@@ -153,6 +153,7 @@ export async function executePublish(
       !["html", "markdown", "code", "doc"].includes(input.format)
     )
       return denied;
+    let isDocTarget = false;
     if (input.id) {
       const original = await authorizePage(
         env,
@@ -176,6 +177,7 @@ export async function executePublish(
         live.artifact.format === "markdown" &&
         live.artifact.nativeDesign === 0 &&
         live.artifact.slides === 0;
+      isDocTarget = live.artifact.doc === 1 || isLegacyMarkdown;
       if (unifyOn && isLegacyMarkdown) {
         const roReason = await markdownReadOnlyReason(
           env,
@@ -232,6 +234,7 @@ export async function executePublish(
       }
     } else {
       input.visibility = "private";
+      isDocTarget = input.format === "doc" || input.format === "markdown";
       // Pin the personal space even when a folder fixes the destination.
       if (input.folderId !== undefined || input.folderPath !== undefined)
         input.spaceId = user.id;
@@ -262,22 +265,24 @@ export async function executePublish(
       },
     );
     if (!result) {
-      if (errorCode === "version_conflict") return changed;
-      if (errorCode === "edit_failed")
-        return failure(
-          "That edit did not match the current document. Read the current version and try again.",
-          "edit_failed",
-        );
-      if (errorCode === "too_large")
-        return failure(
-          "The document exceeds the collaborative Doc size limit.",
-          "too_large",
-        );
-      if (errorCode === "forbidden" && unifyOn)
-        return failure(
-          "This document is in read-only backup mode and cannot be edited. Download the original file instead.",
-          "read_only",
-        );
+      if (unifyOn && isDocTarget) {
+        if (errorCode === "version_conflict") return changed;
+        if (errorCode === "edit_failed")
+          return failure(
+            "That edit did not match the current document. Read the current version and try again.",
+            "edit_failed",
+          );
+        if (errorCode === "too_large")
+          return failure(
+            "The document exceeds the collaborative Doc size limit.",
+            "too_large",
+          );
+        if (errorCode === "forbidden")
+          return failure(
+            "This document is in read-only backup mode and cannot be edited. Download the original file instead.",
+            "read_only",
+          );
+      }
       return denied;
     }
     const { id, version, url } = PublishResultSchema.parse(

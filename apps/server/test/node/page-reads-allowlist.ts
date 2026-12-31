@@ -190,7 +190,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
   "docs/room.ts": {
     tag: "not yet moved",
     units: {
-      DocRoom: 11,
+      DocRoom: 5,
     },
   },
   "email/share-optout.ts": {
@@ -328,13 +328,13 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "ASKS_SECTION [450c55ba89ff] const ASKS_SECTION = `## Asks - Ephemeral subagents n...": 1,
       "renderSkillTemplate [32811f23a4fd] export function renderSkillTemplate(spaces = true): s...": 1,
       'renderSkillTemplate [2a19451f466a] return `--- name: ${T("name")} description: "Open Art...': 2,
-      "renderSkillPartTemplate [ba63763cfe7b] export function renderSkillPartTemplate( part: SkillP...": 1,
+      "renderSkillPartTemplate [319acbe8514c] export function renderSkillPartTemplate( part: SkillP...": 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [d9306316d2f2] return `${header("Tools")}## Tools tools/list leaves ...': 1,
-      'renderSkillPartTemplate [5b77dedf8487] return `${header("Formats, uploads, sharing and error...': 1,
+      'renderSkillPartTemplate [7ab3b890bd95] return `${header("Formats, uploads, sharing and error...': 1,
       'renderSkillPartTemplate [65fdc1be2d91] return `${header("Live data and public interactive pa...': 1,
       'renderSkillPartTemplate [21c641ccd937] return `${header("Ask cards")}${ASKS_SECTION} When co...': 2,
-      'renderSkillPartTemplate [08bd061d8eb3] return `${header("Import artifacts from past chats")}...': 5,
+      'renderSkillPartTemplate [8d1d0b19400a] return `${header("Import artifacts from past chats")}...': 5,
     },
   },
   "mcp/skill.generated.ts": {
@@ -343,8 +343,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "SKILL_TEMPLATE [b2c05b8dd8c2] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [2cea316609cd] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
-      "SKILL_PART_TEMPLATES [0a4d2d54902d] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [146ccd0bf92c] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [c5d913e2afcd] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [7639e7408945] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
     },
   },
   "mcp/skill.ts": {
@@ -356,10 +356,11 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "skillEtag [eba99b9e4c52] export const skillEtag = ( env: EtagEnv, harness?: Ha...": 1,
       "renderSkillPart [3d13131de62a] export async function renderSkillPart( part: SkillPar...": 1,
       "renderSkill [d7cd9d1aa606] export async function renderSkill( env: SkillEnv, har...": 1,
-      "applyFeatureGates [1c668cfead82] const next = out.replace( FLAG_IF_RE, ( _, neg: strin...": 1,
+      "applyFeatureGates [3ac1e7206c59] const next = out.replace( FLAG_IF_RE, ( _, neg: strin...": 1,
       "applyFeatureGates [8a9d9487ceb3] return out;": 1,
       "applyFeatureGates [b18d8def15bc] out = next;": 2,
-      "applyFeatureGates [eb70cefd7a38] if (next === out) return out;": 2,
+      "applyFeatureGates [91a72a370f84] if (next === out) break;": 2,
+      'applyFeatureGates [c6826a3f81c3] out = out .replace( "- markdown: rendered with code h...': 2,
       "applyFeatureGates [f658664f4ee1] let out = applyDocTools(md, docs) + (docs && features...": 1,
       'applyFeatureGates [7258ce6e38f6] const on = flag === "docCreation" ? docs && features....': 2,
       'applyDocTools [152893a9ddca] return withMarks .replaceAll(DOC_TOOL_OPEN, "") .repl...': 1,
