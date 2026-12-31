@@ -1,9 +1,12 @@
 import {
   AI_BYOK_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
+  type AiModelCreditFamily,
   collectLibraryMultiWordCandidates,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_ASK_PROMPT_MAX,
+  hostedAiModelIdOf,
   LIBRARY_PICTURES_MAX,
   type LibraryAudience,
   type LibraryDraftFormat,
@@ -48,7 +51,11 @@ import {
 } from "react";
 import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
-import { aiQk } from "../../api/ai";
+import {
+  aiQk,
+  getHostedAiModelOption,
+  useAssistantDefaultModel,
+} from "../../api/ai";
 import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
 import { byokComposerCueText } from "../../api/byok";
 import { ApiClientError } from "../../api/client";
@@ -384,9 +391,25 @@ function LibraryThreadAssistantInner({
   const canManageBilling =
     hosted && (me?.user.role === "owner" || me?.user.role === "admin");
   const tier = me?.instance.billing?.tier ?? "free";
+  const isPaidPlan = tier === "solo" || tier === "team" || tier === "business";
   const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
   const avail = useLibraryAvailability();
   const byok = byokFlagOn ? (avail?.byok ?? null) : null;
+  const defaultModel = useAssistantDefaultModel(
+    open && hosted && !byok && frontierOn,
+  );
+  const [overrideModel, setOverrideModel] =
+    useState<AiModelCreditFamily | null>(null);
+  const candidateModel =
+    frontierOn && hosted && !byok
+      ? (overrideModel ?? defaultModel.family)
+      : "deepseek";
+  const selectedModelFamily: AiModelCreditFamily =
+    !frontierOn ||
+    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
+      ? "deepseek"
+      : candidateModel;
   const identity = useEffectiveAssistantIdentity();
   const displayHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
   const ownerFirst = (me?.user.name ?? "").trim().split(/\s+/)[0] || "you";
@@ -961,10 +984,20 @@ function LibraryThreadAssistantInner({
           throw new DOMException("Aborted", "AbortError");
         }
       }
+      const sendModel =
+        !resolvedTo &&
+        !resolvedTargets?.length &&
+        !targetingPeer &&
+        frontierOn &&
+        hosted &&
+        !byok
+          ? (extra?.model ?? hostedAiModelIdOf(selectedModelFamily))
+          : extra?.model;
       const sent = await sendThreadMessage(
         {
           ...extra,
           prompt,
+          ...(sendModel ? { model: sendModel } : {}),
           ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
           ...(context ? { context } : { context: undefined }),
           ...(resolvedTo ? { to: resolvedTo } : {}),
@@ -2240,10 +2273,17 @@ function LibraryThreadAssistantInner({
               {read === 1 ? "page" : "pages"}
             </div>
           )}
-          {identity && (
+          {(identity || (frontierOn && hosted && !byok && e.model)) && (
             <div className="oa-lib-asst-turn-h">
-              <AssistantMark avatar={identity.avatar} size="sm" />
-              <b>{displayHandle}</b>
+              {identity && (
+                <>
+                  <AssistantMark avatar={identity.avatar} size="sm" />
+                  <b>{displayHandle}</b>
+                </>
+              )}
+              {frontierOn && hosted && !byok && e.model && (
+                <HostedAiModelBadge hosted={hosted} model={e.model} />
+              )}
             </div>
           )}
           <div className="oa-lib-reply">
@@ -3302,11 +3342,9 @@ function LibraryThreadAssistantInner({
                   </span>
                 ) : hosted ? (
                   <HostedAiModelPicker
-                    model="deepseek"
-                    onChange={() => {}}
-                    isPaidPlan={
-                      tier === "solo" || tier === "team" || tier === "business"
-                    }
+                    model={selectedModelFamily}
+                    onChange={setOverrideModel}
+                    isPaidPlan={isPaidPlan}
                     canManageBilling={canManageBilling}
                     turnCredits={credits}
                     creditsRemaining={credits.data?.totalRemainingCredits}

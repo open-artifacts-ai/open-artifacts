@@ -1,14 +1,22 @@
-import { HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
+import {
+  AI_FRONTIER_MODELS_FLAG,
+  type AiModelCreditFamily,
+  HOSTED_AI_AGENT_HANDLE,
+  hostedAiModelIdOf,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useState } from "react";
 import {
+  getHostedAiModelOption,
   isCreditsExhaustedError,
   isSelfHostedAiLimitError,
+  useAssistantDefaultModel,
   useHostedAiAsk,
 } from "../api/ai";
 import { useEffectiveAssistantIdentity } from "../api/assistantIdentity";
 import { errorCopy } from "../api/errorCopy";
 import { useTurnCredits, useTurnRefusal } from "../api/personalCredits";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import {
   HostedAiCreditsExhaustedCard,
@@ -44,6 +52,12 @@ export function BlankDocAssistantPrompt({
     planTier === "solo" || planTier === "team" || planTier === "business";
 
   const creditsQ = useTurnCredits(me, canManageBilling, visible);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
+  const defaultModel = useAssistantDefaultModel(
+    visible && hosted && frontierOn,
+  );
+  const [overrideModel, setOverrideModel] =
+    useState<AiModelCreditFamily | null>(null);
   const ask = useHostedAiAsk(artifactId);
   const identity = useEffectiveAssistantIdentity(visible);
 
@@ -55,7 +69,13 @@ export function BlankDocAssistantPrompt({
   if (!visible && !ask.isPending && !exhausted) return null;
 
   const atHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
-  const modelKey = "deepseek" as const;
+  const candidateModel =
+    frontierOn && hosted ? (overrideModel ?? defaultModel.family) : "deepseek";
+  const modelKey: AiModelCreditFamily =
+    !frontierOn ||
+    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
+      ? "deepseek"
+      : candidateModel;
   const knownExhausted =
     hosted &&
     creditsQ.data !== undefined &&
@@ -74,6 +94,7 @@ export function BlankDocAssistantPrompt({
       const result = await ask.mutateAsync({
         prompt: trimmed,
         anchor: { kind: "note" },
+        ...(frontierOn && hosted ? { model: hostedAiModelIdOf(modelKey) } : {}),
       });
       setPrompt("");
       onDraftDone?.(result.threadId);
@@ -112,7 +133,7 @@ export function BlankDocAssistantPrompt({
           {hosted ? (
             <HostedAiModelPicker
               model={modelKey}
-              onChange={() => {}}
+              onChange={setOverrideModel}
               isPaidPlan={isPaidPlan}
               canManageBilling={canManageBilling}
               turnCredits={creditsQ}

@@ -4310,6 +4310,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  // #6142: 404 here, as ai.frontier_models is off (FRONTIER_MODELS_OFF_ROUTES).
+  "PATCH /api/v1/assistant/model": {
+    real: {
+      req: () => ({ path: "", body: { model: "gpt-6-luna" } }),
+      allow: ok(200),
+    },
+  },
   // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access.
   "POST /api/v1/me/support-access": {
     real: {
@@ -4705,6 +4712,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/assistant/identity/avatar", org("mcp.connect")],
   ["DELETE /api/v1/assistant/identity/avatar", org("mcp.connect")],
   ["GET /api/v1/assistant/avatars/:userId", org("mcp.connect"), [200]],
+  // #6142: per-member default hosted Assistant model preference; flag-gated, browser session only.
+  ["GET /api/v1/assistant/model", org("mcp.connect"), [200]],
+  ["PATCH /api/v1/assistant/model", org("mcp.connect")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

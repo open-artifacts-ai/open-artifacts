@@ -1,7 +1,7 @@
 import {
   AI_ASK_RESUME_FLAG,
   AI_ASSISTANT_PERSONALIZATION_FLAG,
-  AI_CONNECTORS_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
   ASSISTANT_HANDLE_RE,
   COMMENT_BODY_MAX,
   HOSTED_AI_AGENT_KEY,
@@ -40,6 +40,7 @@ import { calculateTurnCostMicroUsd, createHostedAiMeter } from "./credits.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { HOSTED_AI_TURNS_PER_MIN } from "./loop.js";
 import { ContinuationLimit } from "./member-credits.js";
+import { isPaidPlanForFrontierModels } from "./model-policy.js";
 import { isModel } from "./models.js";
 import { getAssistantIdentity } from "./personalization.js";
 import { generateStep } from "./provider.js";
@@ -143,7 +144,9 @@ export async function executeAnswer(
   if (
     !byokRoute &&
     (!isModel(model) ||
-      (model !== HOSTED_AI_DEFAULT_MODEL && !first.flags[AI_CONNECTORS_FLAG]))
+      (model !== HOSTED_AI_DEFAULT_MODEL &&
+        (!first.flags[AI_FRONTIER_MODELS_FLAG] ||
+          !(await isPaidPlanForFrontierModels(env, now())))))
   ) {
     return false;
   }
@@ -197,7 +200,9 @@ export async function executeAnswer(
   const hosted = billingOn(env);
   const oaAvailable =
     typeof env.AI?.run === "function" &&
-    (oaModel === HOSTED_AI_DEFAULT_MODEL || Boolean(env.ASSISTANT_AGENT));
+    (oaModel === HOSTED_AI_DEFAULT_MODEL ||
+      Boolean(env.ASSISTANT_AGENT) ||
+      Boolean(env.AI_GATEWAY_ID?.trim()));
   if (!byokRoute && !oaAvailable) return post(expired);
   if (
     now() >= task.expiresAt ||
@@ -297,7 +302,9 @@ export async function executeAnswer(
     const invokeOa = async () =>
       oaModel === HOSTED_AI_DEFAULT_MODEL
         ? invokeWorkersAiChat(env, { ...input, model: oaModel })
-        : assistant(env, userId).step({ ...input, model: oaModel });
+        : env.ASSISTANT_AGENT
+          ? assistant(env, userId).step({ ...input, model: oaModel })
+          : generateStep(env, { ...input, model: oaModel });
     let fellBack: {
       provider: string;
       revision: number;

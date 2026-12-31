@@ -1,6 +1,7 @@
 import type {
   AiTurnPayer,
   ByokFallbackReason,
+  HostedAiModel,
   LibraryAskInput,
   LibraryAudience,
   LibraryCreateInput,
@@ -24,6 +25,7 @@ export type Turn = {
   reply: string;
   sources: LibrarySource[];
   saveable?: LibraryDraft;
+  model?: string;
 };
 export type Preview = { draft: LibraryDraft; request: string };
 export type Failure =
@@ -98,7 +100,11 @@ export function useLibraryConversation({
     void qc.invalidateQueries({ queryKey: aiQk.credits });
   };
 
-  const send = async (text: string, format?: LibraryDraftFormat) => {
+  const send = async (
+    text: string,
+    format?: LibraryDraftFormat,
+    model?: HostedAiModel,
+  ) => {
     const prompt = text.trim();
     if (!prompt || running.current) return;
     const ctl = new AbortController();
@@ -116,6 +122,7 @@ export function useLibraryConversation({
           prompt,
           history: historyOf(turns),
           ...(format ? { format } : {}),
+          ...(model ? { model } : {}),
         },
         ctl.signal,
       );
@@ -139,6 +146,7 @@ export function useLibraryConversation({
             reply: result.reply,
             sources: result.sources,
             saveable: result.saveable,
+            ...(result.model ? { model: result.model } : {}),
           },
         ]);
     } catch (err) {

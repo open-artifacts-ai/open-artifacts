@@ -15,7 +15,10 @@ import { ArtifactSummarySchema, IdSchema } from "./schemas.js";
 
 // Keep the selectable default in sync with the credit schedule.
 
-import { HOSTED_AI_DEFAULT_MODEL } from "./hosted/ai-credits.js";
+import {
+  type AiModelCreditFamily,
+  HOSTED_AI_DEFAULT_MODEL,
+} from "./hosted/ai-credits.js";
 
 /** Canonical hosted built-in agent identity and model defaults (#5211). */
 export const HOSTED_AI_AGENT_KEY = "hosted:assistant" as const;
@@ -70,6 +73,57 @@ export const HostedAiModelSchema = z.enum([
   "claude-sonnet-5-5",
 ]);
 export type HostedAiModel = z.infer<typeof HostedAiModelSchema>;
+
+/** Canonical mapping between user-facing credit family keys and server hosted model IDs (#6142). */
+export const HOSTED_AI_MODEL_ID_BY_FAMILY: Readonly<
+  Record<AiModelCreditFamily, HostedAiModel>
+> = {
+  deepseek: HOSTED_AI_DEFAULT_MODEL,
+  luna: "gpt-6-luna",
+  terra: "gpt-6.1-terra",
+  sonnet: "claude-sonnet-5-5",
+};
+
+/** Maps a canonical hosted model ID or family key to its credit family key, defaulting to `"deepseek"`. */
+export function hostedAiModelFamilyOf(
+  model: string | null | undefined,
+): AiModelCreditFamily {
+  if (!model) return "deepseek";
+  const lower = model.toLowerCase();
+  if (lower === "claude-sonnet-5-5" || lower === "sonnet") return "sonnet";
+  if (lower === "gpt-6.1-terra" || lower === "terra") return "terra";
+  if (lower === "gpt-6-luna" || lower === "luna") return "luna";
+  return "deepseek";
+}
+
+/** Maps a family key or canonical model ID to its canonical `HostedAiModel` ID, defaulting to DeepSeek. */
+export function hostedAiModelIdOf(
+  familyOrModel: string | null | undefined,
+): HostedAiModel {
+  if (!familyOrModel) return HOSTED_AI_DEFAULT_MODEL;
+  if (
+    familyOrModel === HOSTED_AI_DEFAULT_MODEL ||
+    familyOrModel === "gpt-6-luna" ||
+    familyOrModel === "gpt-6.1-terra" ||
+    familyOrModel === "claude-sonnet-5-5"
+  ) {
+    return familyOrModel;
+  }
+  return HOSTED_AI_MODEL_ID_BY_FAMILY[hostedAiModelFamilyOf(familyOrModel)];
+}
+
+/** GET/PATCH R.assistantModel response (#6142). */
+export const AssistantModelPrefSchema = z.object({
+  model: HostedAiModelSchema,
+  updatedAt: z.string().nullable(),
+});
+export type AssistantModelPref = z.infer<typeof AssistantModelPrefSchema>;
+
+/** PATCH R.assistantModel body (#6142). */
+export const AssistantModelPatchSchema = z.strictObject({
+  model: HostedAiModelSchema,
+});
+export type AssistantModelPatch = z.infer<typeof AssistantModelPatchSchema>;
 
 export const HostedAiAskInputSchema = z.strictObject({
   model: HostedAiModelSchema.optional(),
@@ -186,6 +240,8 @@ export const LibraryAskResultSchema = z.object({
   /** Present when ai.byok is active for this workspace or fallback occurred. */
   payer: AiTurnPayerSchema.optional(),
   fallbackReason: ByokFallbackReasonSchema.optional(),
+  /** Canonical server model ID used for this turn (#6142). */
+  model: z.string().optional(),
 });
 export type LibraryAskResult = z.infer<typeof LibraryAskResultSchema>;
 
@@ -197,6 +253,8 @@ export const LibraryAvailabilitySchema = z.object({
   byok: ByokPublicSummarySchema.nullable().optional(),
   /** Caller's personalized assistant identity when ai.assistant_personalization is on (#6108). */
   assistant: AssistantIdentitySchema.optional(),
+  /** Caller's effective default hosted model when ai.frontier_models is on (#6142). */
+  defaultModel: HostedAiModelSchema.optional(),
 });
 export type LibraryAvailability = z.infer<typeof LibraryAvailabilitySchema>;
 
@@ -320,6 +378,8 @@ export const LibraryThreadEntrySchema = z.object({
   replyTo: z.number().int().optional(),
   /** On a reply that made or revised the living draft. */
   drafted: z.boolean().optional(),
+  /** Canonical model ID that produced this assistant reply (#6142). */
+  model: z.string().optional(),
   /** The agent that wrote an `agent` entry. */
   agent: z.string().optional(),
   /** The namespace of the agent that wrote an `agent` entry (#6043). */

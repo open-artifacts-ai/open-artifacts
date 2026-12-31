@@ -1,4 +1,5 @@
 import {
+  AI_FRONTIER_MODELS_FLAG,
   AI_MODEL_CREDIT_WEIGHTS,
   type AiCreditsAutoReloadPatch,
   AiCreditsAutoReloadViewSchema,
@@ -9,22 +10,37 @@ import {
   AiCreditsViewSchema,
   type AiModelCreditFamily,
   type ArtifactAgent,
+  type AssistantModelPref,
+  AssistantModelPrefSchema,
   type CommentAuthor,
   HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
   type HostedAiAskInput,
   HostedAiAskResultSchema,
   type HostedAiCreditsExhaustedDetails,
   HostedAiCreditsExhaustedDetailsSchema,
+  type HostedAiModel,
   type HostedAiStatusPhase,
+  hostedAiModelFamilyOf,
+  type LibraryAvailability,
+  R,
 } from "@oa/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { isEmbed } from "../embed";
 import { ApiClientError, api } from "./client";
 import { commentsKey } from "./comments";
 import { activityKey } from "./connectors";
-import { useMePassiveQuery } from "./useFlag";
+import {
+  libraryAssistantQk,
+  useLibraryAvailabilityQuery,
+} from "./libraryAssistant";
+import { useFlag, useMePassiveQuery } from "./useFlag";
 
 export const aiQk = {
   credits: ["billing", "ai-credits"] as const,
+  assistantModel: (userId?: string) =>
+    ["ai", "assistant-model", userId ?? ""] as const,
 };
 
 export type AiStatusFrame = {
@@ -305,6 +321,124 @@ export function useHostedAiAsk(artifactId: string) {
       }
       void qc.invalidateQueries({ queryKey: commentsKey(artifactId) });
       void qc.invalidateQueries({ queryKey: aiQk.credits });
+    },
+  });
+}
+
+/** True when both `agents.hosted_ai` and `ai.frontier_models` are ON (#6142). */
+export function useAssistantFrontierModelsOn(): boolean {
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
+  return hostedAiOn && frontierOn;
+}
+
+/**
+ * Reads the signed-in member's default hosted Assistant model preference (#6142).
+ * Makes zero network requests when `ai.frontier_models` is OFF, self-hosted,
+ * embedded, or ineligible, and safely clamps paid-only models to `"deepseek"`
+ * when on a free/trial tier.
+ */
+export function useAssistantDefaultModel(active = true) {
+  const frontierOn = useAssistantFrontierModelsOn();
+  const meQuery = useMePassiveQuery();
+  const me401 =
+    meQuery.error instanceof ApiClientError && meQuery.error.status === 401;
+  const me = me401 ? undefined : meQuery.data;
+  const hosted = me?.instance.hosted === true;
+  const planTier = me?.instance.billing?.tier ?? "free";
+  const isPaidPlan =
+    planTier === "solo" || planTier === "team" || planTier === "business";
+  const eligible =
+    active &&
+    frontierOn &&
+    hosted &&
+    !isEmbed() &&
+    me?.canConnect === true &&
+    me.user.role !== "guest";
+  const query = useQuery<AssistantModelPref>({
+    queryKey: aiQk.assistantModel(me?.user.id),
+    enabled: eligible,
+    retry: false,
+    staleTime: 60_000,
+    queryFn: ({ signal }) =>
+      api.get(R.assistantModel, AssistantModelPrefSchema, signal),
+  });
+  const libAvail = useLibraryAvailabilityQuery(
+    eligible && !query.data && !query.isError,
+  );
+  const rawModel: HostedAiModel = !frontierOn
+    ? HOSTED_AI_DEFAULT_MODEL
+    : (query.data?.model ??
+      libAvail.query.data?.defaultModel ??
+      HOSTED_AI_DEFAULT_MODEL);
+  const rawFamily = hostedAiModelFamilyOf(rawModel);
+  const clamped =
+    !frontierOn || (!isPaidPlan && getHostedAiModelOption(rawFamily).paidOnly);
+  const family: AiModelCreditFamily = clamped ? "deepseek" : rawFamily;
+  const model: HostedAiModel = clamped ? HOSTED_AI_DEFAULT_MODEL : rawModel;
+  return {
+    model,
+    family,
+    frontierOn,
+    isPaidPlan,
+    eligible,
+    query,
+  };
+}
+
+/**
+ * Optimistically persists the member's default hosted Assistant model in
+ * `assistant_prefs.model`, reconciles from the server response, and rolls back
+ * cleanly on error (#6142).
+ */
+export function useUpdateAssistantDefaultModel(userId?: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (model: HostedAiModel) =>
+      api.send("PATCH", R.assistantModel, { model }, AssistantModelPrefSchema),
+    onMutate: async (model) => {
+      await qc.cancelQueries({ queryKey: aiQk.assistantModel(userId) });
+      const prev = qc.getQueryData<AssistantModelPref>(
+        aiQk.assistantModel(userId),
+      );
+      const prevLib = qc.getQueryData<LibraryAvailability>([
+        ...libraryAssistantQk,
+        "availability",
+        userId,
+      ]);
+      qc.setQueryData<AssistantModelPref>(aiQk.assistantModel(userId), {
+        model,
+        updatedAt: prev?.updatedAt ?? null,
+      });
+      qc.setQueryData<LibraryAvailability | undefined>(
+        [...libraryAssistantQk, "availability", userId],
+        (cur) => (cur ? { ...cur, defaultModel: model } : cur),
+      );
+      return { prev, prevLib };
+    },
+    onError: (_err, _model, ctx) => {
+      if (ctx?.prev !== undefined) {
+        qc.setQueryData(aiQk.assistantModel(userId), ctx.prev);
+      } else {
+        qc.removeQueries({
+          queryKey: aiQk.assistantModel(userId),
+          exact: true,
+        });
+      }
+      if (ctx?.prevLib !== undefined) {
+        qc.setQueryData(
+          [...libraryAssistantQk, "availability", userId],
+          ctx.prevLib,
+        );
+      }
+    },
+    onSuccess: (next) => {
+      qc.setQueryData<AssistantModelPref>(aiQk.assistantModel(userId), next);
+      qc.setQueryData<LibraryAvailability | undefined>(
+        [...libraryAssistantQk, "availability", userId],
+        (cur) => (cur ? { ...cur, defaultModel: next.model } : cur),
+      );
+      void qc.invalidateQueries({ queryKey: ["comment-agents"] });
     },
   });
 }

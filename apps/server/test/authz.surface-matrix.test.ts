@@ -665,6 +665,19 @@ const ASSISTANT_PERSONALIZATION_ON = {
   ...E,
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},ai.assistant_personalization=true,agents.hosted_ai=true`,
 };
+/**
+ * With ai.frontier_models off these answer 404 to everyone (#6142;
+ * frontier-models.6142.test.ts proves who may call them when on).
+ */
+const FRONTIER_MODELS_OFF = true;
+const FRONTIER_MODELS_OFF_ROUTES = new Set([
+  "GET /api/v1/assistant/model",
+  "PATCH /api/v1/assistant/model",
+]);
+const FRONTIER_MODELS_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},ai.frontier_models=true,agents.hosted_ai=true`,
+};
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -904,6 +917,7 @@ const switchedOff = (route: string) => {
     ASSISTANT_PERSONALIZATION_OFF_ROUTES.has(route)
   )
     return true;
+  if (FRONTIER_MODELS_OFF && FRONTIER_MODELS_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };
@@ -1763,13 +1777,19 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
                       req,
                       ASSISTANT_PERSONALIZATION_ON,
                     )
-                  : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                  : FRONTIER_MODELS_OFF_ROUTES.has(route)
                     ? await fetchAndWait(
                         worker as never,
                         req,
-                        SUPPORT_ACCESS_ON,
+                        FRONTIER_MODELS_ON,
                       )
-                    : await io.fetch?.(req);
+                    : SUPPORT_ACCESS_OFF_ROUTES.has(route)
+                      ? await fetchAndWait(
+                          worker as never,
+                          req,
+                          SUPPORT_ACCESS_ON,
+                        )
+                      : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

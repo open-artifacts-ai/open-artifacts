@@ -55,7 +55,7 @@ import { FakeAuthenticator } from "./passkey-helper.js";
 
 const app = createApp();
 const FLAGS =
-  "mcp.instance_config=true,asks.system=true,ai.connectors=true,agents.hosted_ai=true";
+  "mcp.instance_config=true,asks.system=true,ai.connectors=true,agents.hosted_ai=true,ai.frontier_models=true";
 const envFor = (hosted: boolean, more: Partial<Env> = {}) =>
   ({
     ...env,
@@ -812,7 +812,10 @@ describe("Assistant turns", () => {
     expect(picked.steps[0]?.model).toBe(HOSTED_AI_DEFAULT_MODEL);
 
     const off = await turn(user, [], {
-      flags: FLAGS.replace("config=true", "config=false"),
+      flags: FLAGS.replace("config=true", "config=false").replace(
+        "ai.frontier_models=true",
+        "ai.frontier_models=false",
+      ),
     });
     expect(off.steps[0]?.model).toBe(HOSTED_AI_DEFAULT_MODEL);
     expect(off.system).not.toContain("haiku");

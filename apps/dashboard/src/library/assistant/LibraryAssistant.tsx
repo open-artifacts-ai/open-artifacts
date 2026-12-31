@@ -1,8 +1,11 @@
 import {
   AI_BYOK_FLAG,
+  AI_FRONTIER_MODELS_FLAG,
+  type AiModelCreditFamily,
   type AssistantAvatar,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_ASK_PROMPT_MAX,
+  hostedAiModelIdOf,
   type LibraryAudience,
   type LibraryDraftFormat,
   viewerPath,
@@ -35,6 +38,7 @@ import {
   HostedAiModelPicker,
 } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
+import { getHostedAiModelOption, useAssistantDefaultModel } from "../../api/ai";
 import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
 import { byokComposerCueText, byokFallbackNoticeText } from "../../api/byok";
 import {
@@ -273,6 +277,26 @@ export function LibraryAssistant({
   audienceRetry.current = who.retry;
 
   const credits = useTurnCredits(me, canManageBilling, open && !byok);
+  const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
+  const isPaidPlan = tier === "solo" || tier === "team" || tier === "business";
+  const defaultModel = useAssistantDefaultModel(
+    open && hosted && !byok && frontierOn,
+  );
+  const [overrideModel, setOverrideModel] =
+    useState<AiModelCreditFamily | null>(null);
+  const candidateModel =
+    frontierOn && hosted && !byok
+      ? (overrideModel ?? defaultModel.family)
+      : "deepseek";
+  const selectedModelFamily: AiModelCreditFamily =
+    !frontierOn ||
+    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
+      ? "deepseek"
+      : candidateModel;
+  const sendModel =
+    frontierOn && hosted && !byok
+      ? hostedAiModelIdOf(selectedModelFamily)
+      : undefined;
   const fallbackUsed = hosted && lastTurnPayer?.payer === "oa_fallback";
   const refused = useTurnRefusal(
     credits,
@@ -542,10 +566,17 @@ export function LibraryAssistant({
                 // biome-ignore lint/suspicious/noArrayIndexKey: turns are only appended
                 <div key={i}>
                   <div className="oa-lib-bubble">{t.request}</div>
-                  {identity && (
+                  {(identity || (frontierOn && hosted && !byok && t.model)) && (
                     <div className="oa-lib-asst-turn-h">
-                      <AssistantMark avatar={identity.avatar} size="sm" />
-                      <b>{displayHandle}</b>
+                      {identity && (
+                        <>
+                          <AssistantMark avatar={identity.avatar} size="sm" />
+                          <b>{displayHandle}</b>
+                        </>
+                      )}
+                      {frontierOn && hosted && !byok && t.model && (
+                        <HostedAiModelBadge hosted={hosted} model={t.model} />
+                      )}
                     </div>
                   )}
                   <div className="oa-lib-reply">
@@ -720,7 +751,7 @@ export function LibraryAssistant({
                   onClick={() => {
                     redrafting.current = true;
                     setPicked(null);
-                    void chat.send(preview.request, redraftTo);
+                    void chat.send(preview.request, redraftTo, sendModel);
                   }}
                 >
                   Redraft as {FORMAT_LABEL[redraftTo]}
@@ -808,7 +839,7 @@ export function LibraryAssistant({
                   e.preventDefault();
                   if (byok || !credits.blocked) {
                     starterDraftRef.current = null;
-                    void chat.send(q);
+                    void chat.send(q, undefined, sendModel);
                   }
                 }}
               >
@@ -871,13 +902,9 @@ export function LibraryAssistant({
                     </span>
                   ) : hosted ? (
                     <HostedAiModelPicker
-                      model="deepseek"
-                      onChange={() => {}}
-                      isPaidPlan={
-                        tier === "solo" ||
-                        tier === "team" ||
-                        tier === "business"
-                      }
+                      model={selectedModelFamily}
+                      onChange={setOverrideModel}
+                      isPaidPlan={isPaidPlan}
                       canManageBilling={canManageBilling}
                       turnCredits={credits}
                       creditsRemaining={credits.data?.totalRemainingCredits}

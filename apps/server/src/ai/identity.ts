@@ -17,7 +17,13 @@ import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 
-/** Maps known Workers AI model IDs to their server-verified display attribution. */
+const HOSTED_MODEL_LABELS: Readonly<Record<string, string>> = {
+  "gpt-6-luna": "Luna",
+  "gpt-6.1-terra": "GPT Terra",
+  "claude-sonnet-5-5": "Sonnet 5.5",
+};
+
+/** Maps known Workers AI / AI Gateway model IDs to their server-verified display attribution. */
 export function hostedAiAttributionLabel(
   model: string = HOSTED_AI_DEFAULT_MODEL,
   hosted = true,
@@ -27,7 +33,7 @@ export function hostedAiAttributionLabel(
       ? HOSTED_AI_ATTRIBUTION_PRODUCT
       : HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT;
   }
-  const short = model.split("/").pop() || model;
+  const short = HOSTED_MODEL_LABELS[model] ?? (model.split("/").pop() || model);
   return `${hosted ? "Hosted" : "Self-hosted"} · ${short}`;
 }
 

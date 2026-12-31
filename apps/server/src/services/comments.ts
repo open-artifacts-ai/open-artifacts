@@ -63,6 +63,10 @@ import {
   isHostedAiParticipantKey,
 } from "../ai/identity.js";
 import {
+  getAssistantDefaultModel,
+  isFrontierModelsEnabled,
+} from "../ai/model-policy.js";
+import {
   getAssistantIdentitiesForUsers,
   getAssistantIdentity,
   isAssistantPersonalizationEnabled,
@@ -3671,13 +3675,19 @@ async function resolveExtras(
       const u = await getUser(env, viewerId);
       if (!isEligibleForHostedAi(env, u) || !(await isHostedAiEnabled(env, u)))
         return;
-      const personalization =
+      const [personalization, defaultModel] = await Promise.all([
         u && (await isAssistantPersonalizationEnabled(env, u))
-          ? await getAssistantIdentity(env, viewerId)
-          : null;
+          ? getAssistantIdentity(env, viewerId)
+          : Promise.resolve(null),
+        u && (await isFrontierModelsEnabled(env, u))
+          ? getAssistantDefaultModel(env, viewerId, { frontierOn: true }).then(
+              (pref) => pref.model,
+            )
+          : Promise.resolve(HOSTED_AI_DEFAULT_MODEL),
+      ]);
       return {
         ...hostedAiRosterEntry(
-          HOSTED_AI_DEFAULT_MODEL,
+          defaultModel,
           env.HOSTED === "1",
           personalization,
         ),
@@ -5919,16 +5929,18 @@ export async function artifactAgents(
   if (opts?.includeHostedAi && !masked && viewerId !== null && !outside) {
     const viewerUser = await getUser(env, viewerId);
     if (isEligibleForHostedAi(env, viewerUser)) {
-      const personalization =
+      const [personalization, defaultModel] = await Promise.all([
         viewerUser && (await isAssistantPersonalizationEnabled(env, viewerUser))
-          ? await getAssistantIdentity(env, viewerId)
-          : null;
+          ? getAssistantIdentity(env, viewerId)
+          : Promise.resolve(null),
+        viewerUser && (await isFrontierModelsEnabled(env, viewerUser))
+          ? getAssistantDefaultModel(env, viewerId, { frontierOn: true }).then(
+              (pref) => pref.model,
+            )
+          : Promise.resolve(HOSTED_AI_DEFAULT_MODEL),
+      ]);
       out.push(
-        hostedAiRosterEntry(
-          HOSTED_AI_DEFAULT_MODEL,
-          env.HOSTED === "1",
-          personalization,
-        ),
+        hostedAiRosterEntry(defaultModel, env.HOSTED === "1", personalization),
       );
     }
   }

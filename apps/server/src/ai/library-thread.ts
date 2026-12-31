@@ -3,6 +3,7 @@
 // agents' replies into it, and is the only source of the context a mention may
 // use, and then only on a page nobody else can read.
 import {
+  HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   LIBRARY_THREAD_FLAG,
   type LibraryDraftFormat,
@@ -72,6 +73,7 @@ import {
   SYNC_HTTP_TOKEN_BUDGET,
   SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "./loop.js";
+import { assertRequestedHostedModelAllowed } from "./model-policy.js";
 import {
   findOtherAssistantHandles,
   getAssistantIdentity,
@@ -820,6 +822,9 @@ export async function readLibraryThread(
             : {}),
           ...(meta.replyTo ? { replyTo: meta.replyTo } : {}),
           ...(meta.drafted ? { drafted: true } : {}),
+          ...(r.author === "assistant" && meta.model
+            ? { model: meta.model }
+            : {}),
           ...(meta.agent ? { agent: meta.agent } : {}),
           ...(meta.agentNamespace
             ? { agentNamespace: meta.agentNamespace }
@@ -1033,6 +1038,14 @@ export async function sendLibraryMessage(
     throw new ApiError("bad_request", "That format isn’t available here.", {
       path: "format",
     });
+  if (
+    !availability.byok &&
+    input.model &&
+    input.model !== HOSTED_AI_DEFAULT_MODEL
+  ) {
+    const flags = await runtimeFlags(env, user, exec, { allowStale: false });
+    await assertRequestedHostedModelAllowed(env, flags, input.model);
+  }
   await db.ensureThread(env, user.id);
   await recoverStaleLibraryRun(env, user.id, exec, { advance: false });
   if (input.retryEntryId) {
@@ -1720,6 +1733,7 @@ export async function runLibraryTurn(
         body: turn.reply,
         meta: {
           replyTo: message.seq,
+          model: turn.model,
           ...(preview ? { drafted: true } : {}),
           ...(turn.effects.read?.length
             ? { sources: turn.effects.read.slice(0, 20) }
@@ -1759,9 +1773,13 @@ export async function runLibraryTurn(
       error: timedOut
         ? db.TURN_TIMEOUT_ERROR
         : err instanceof ApiError &&
-            ["insufficient_credits", "rate_limited", "plan_read_only"].includes(
-              err.code,
-            )
+            [
+              "insufficient_credits",
+              "rate_limited",
+              "plan_read_only",
+              "plan_required",
+              "forbidden",
+            ].includes(err.code)
           ? err.message
           : db.TURN_FAILED_ERROR,
     });
@@ -1858,6 +1876,7 @@ export async function compactLibraryThread(env: Env, userId: string) {
       env,
       user: auth.user,
       caller: auth.caller,
+      model: HOSTED_AI_DEFAULT_MODEL,
       entryPoint: "library",
       toolless: true,
       skipRateLimit: true,
