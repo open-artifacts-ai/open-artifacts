@@ -3174,6 +3174,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         "notificationStatus",
         "openAgentsPanel",
         "openDesktopSettings",
+        "openOnboardingConnect",
         "openPresenter",
         "openSyncedFolders",
         "openTab",
