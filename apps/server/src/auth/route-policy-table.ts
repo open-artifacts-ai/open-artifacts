@@ -1449,6 +1449,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
       "link decision; interactive session, form CSRF, plan cap refuses (#1299), the caller's own hub, single use",
   },
   "GET /api/v1/oauth-clients": { user: "the caller's grants" },
+  "PATCH /api/v1/oauth-clients": { user: "the caller's grants" },
   "PATCH /api/v1/oauth-clients/:grantId": { user: "the caller's grants" },
   "DELETE /api/v1/oauth-clients/:grantId": { user: "the caller's grants" },
   "GET /a/:id": { public: "SPA shell; OG metadata only for public artifacts" },
@@ -1836,7 +1837,20 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   github_list_releases: { org: "github.read" },
   github_get_file: { org: "github.read" },
   github_get_diff: { org: "github.read" },
-  // #1218: workspace L2 memory retrieval on main /mcp.
+  // #1218 / #6135: unified Private Memory + workspace L2 memory tools on main /mcp.
+  load_memory: {
+    user: "caller's own sealed private memory notes (#6135)",
+  },
+  save_memory: {
+    user: "caller's own sealed private memory notes (#6135)",
+  },
+  forget_memory: {
+    user: "caller's own sealed private memory notes (#6135)",
+  },
+  stage_memory_proposals: {
+    user: "caller's own private memory review queue (#5643, #6135)",
+    runtimeFlag: CONTEXT_BOOTSTRAP_FLAG,
+  },
   memory_search: {
     user: "caller's own sealed memory and readable L2 records (#1218)",
   },

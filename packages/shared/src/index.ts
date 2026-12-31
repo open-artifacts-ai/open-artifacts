@@ -45,6 +45,7 @@ export * from "./memory-proposals.js";
 export * from "./meta.js";
 export * from "./navigation-shortcuts.js";
 export * from "./nonce.js";
+export * from "./oauth-apps.js";
 export * from "./onboarding-events.js";
 export * from "./onboarding-wizard.js";
 export * from "./passkeys.js";

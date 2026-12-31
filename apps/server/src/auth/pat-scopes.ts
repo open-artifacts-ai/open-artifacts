@@ -129,8 +129,15 @@ const COMMENTS_WRITE_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const MEMORY_MAIN_READ_TOOLS: ReadonlySet<string> = new Set([
+  "load_memory",
   "memory_search",
   "memory_read",
+]);
+
+const MEMORY_MAIN_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "save_memory",
+  "forget_memory",
+  "stage_memory_proposals",
 ]);
 
 export const PAT_SCOPE_MCP_TOOLS: Readonly<
@@ -141,7 +148,7 @@ export const PAT_SCOPE_MCP_TOOLS: Readonly<
   [WRITE_PAGES]: ARTIFACTS_WRITE_TOOLS,
   [WRITE_COMMENTS]: COMMENTS_WRITE_TOOLS,
   [READ_MEMORY]: MEMORY_MAIN_READ_TOOLS,
-  [WRITE_MEMORY]: EMPTY_SET,
+  [WRITE_MEMORY]: MEMORY_MAIN_WRITE_TOOLS,
 };
 
 /** #5782: `/memory/mcp` tool allowlists per Phase 1 PAT scope. */

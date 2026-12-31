@@ -2193,6 +2193,8 @@ export const OAuthClientSchema = z.object({
   resource: z.string().optional(),
   /** cloud#869: "gateway" for hosted MCP gateway grants; absent (or "oauth") for OAuth KV grants. */
   source: OAuthClientSourceSchema.optional(),
+  /** #6135: ISO timestamp when the owner switched this AI app OFF (absent when enabled). */
+  disabledAt: z.string().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
 
@@ -2328,19 +2330,53 @@ export type BusAgents = z.infer<typeof BusAgentsSchema>;
 
 /**
  * PATCH R.oauthClient(grantId) -> OAuthClient. The caller's own grants only
- * (else 404); null clears the label. Toggling `githubReads` needs a browser session.
+ * (else 404); null clears the label. Toggling `githubReads` or `enabled` needs a browser session.
  */
 export const OAuthClientPatchSchema = z
   .strictObject({
     label: AgentLabelSchema.nullable().optional(),
     githubReads: z.boolean().optional(),
+    enabled: z.boolean().optional(),
   })
   .refine(
-    (v) => v.label !== undefined || v.githubReads !== undefined,
-    "Send label or githubReads",
+    (v) =>
+      v.label !== undefined ||
+      v.githubReads !== undefined ||
+      v.enabled !== undefined,
+    "Send label, githubReads, or enabled",
   );
 export type OAuthClientPatch = z.infer<typeof OAuthClientPatchSchema>;
 export type OAuthClientPatchInput = z.input<typeof OAuthClientPatchSchema>;
+
+/** One grant reference in an atomic batch app ON/OFF toggle (#6135). */
+export const OAuthClientGrantRefSchema = z.strictObject({
+  grantId: z.string().min(1).max(128),
+  source: z.enum(["oauth", "gateway"]).optional(),
+});
+export type OAuthClientGrantRef = z.infer<typeof OAuthClientGrantRefSchema>;
+
+/**
+ * PATCH R.oauthClients -> OAuthClient[]. Atomically toggles every grant
+ * belonging to one AI app ON or OFF in a single D1 batch (#6135).
+ *
+ * Accepts either:
+ * - `{ enabled, appKey }`: resolves every active direct OAuth + gateway grant
+ *   in the caller's canonical AI app group server-side (supports arbitrarily
+ *   large groups, e.g. 1,001+ gateway grants, with a constant-size request).
+ * - `{ enabled, grants }`: toggles an explicit grant list (used for unnamed
+ *   legacy fallback gateway rows or targeted multi-grant toggles).
+ */
+export const OAuthClientsToggleSchema = z.union([
+  z.strictObject({
+    enabled: z.boolean(),
+    appKey: z.string().min(1).max(128),
+  }),
+  z.strictObject({
+    enabled: z.boolean(),
+    grants: z.array(OAuthClientGrantRefSchema).min(1).max(1000),
+  }),
+]);
+export type OAuthClientsToggle = z.infer<typeof OAuthClientsToggleSchema>;
 
 export const SettingsSchema = z.object({
   name: z.string().min(1).max(80),

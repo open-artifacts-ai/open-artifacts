@@ -272,6 +272,7 @@ export type GrantUsage = {
   clientVersion: string | null;
   versionsPublished: number;
   githubReads: number;
+  disabledAt: number | null;
 };
 
 /** The usage rows of these grants of `userId` (one PK-driven read). */
@@ -286,7 +287,7 @@ export async function grantUsage(
     env.DB,
     `select grant_id as grantId, label, last_used_at as lastUsedAt,
        client_version as clientVersion, versions_published as versionsPublished,
-       github_reads as githubReads
+       github_reads as githubReads, disabled_at as disabledAt
      from agent_grants
      where grant_id in (select value from json_each(?)) and user_id = ?`,
   )
@@ -294,6 +295,75 @@ export async function grantUsage(
     .all<GrantUsage>();
   for (const r of results) out.set(r.grantId, r);
   return out;
+}
+
+/** True when the owner paused this OAuth grant via the Settings ON/OFF switch (#6135). */
+export async function isGrantDisabled(
+  env: Env,
+  grantId: string,
+  userId: string,
+): Promise<boolean> {
+  const row = await stmt(
+    env.DB,
+    "select disabled_at as disabledAt from agent_grants where grant_id = ? and user_id = ?",
+  )
+    .bind(grantId, userId)
+    .first<{ disabledAt: number | null }>();
+  return row?.disabledAt != null;
+}
+
+/** Statement to pause (`disabledAt !== null`) or re-enable (`null`) an OAuth grant (#6135). */
+export function grantDisabledStmt(
+  env: Env,
+  grantId: string,
+  userId: string,
+  disabledAt: number | null,
+): D1PreparedStatement {
+  return stmt(
+    env.DB,
+    `insert into agent_grants (grant_id, user_id, disabled_at, artifacts_connected) values (?1, ?2, ?3, 0)
+     on conflict (grant_id) do update set disabled_at = excluded.disabled_at
+     where agent_grants.user_id = excluded.user_id`,
+  ).bind(grantId, userId, disabledAt);
+}
+
+/**
+ * Bulk statement to pause (`disabledAt !== null`) or re-enable (`null`) any
+ * number of owned OAuth grants in one SQL statement (3 bound params via
+ * `json_each`, safe for 1,001+ grants under D1's 100-parameter limit, #6135).
+ */
+export function grantsDisabledBulkStmt(
+  env: Env,
+  userId: string,
+  grantIds: readonly string[],
+  disabledAt: number | null,
+): D1PreparedStatement {
+  // SQLite requires `where true` between `from json_each(...)` and
+  // `on conflict (...)` so `on` is parsed as UPSERT rather than a JOIN clause.
+  return stmt(
+    env.DB,
+    `insert into agent_grants (grant_id, user_id, disabled_at, artifacts_connected)
+     select value, ?1, ?2, 0 from json_each(?3)
+     where true
+     on conflict (grant_id) do update set disabled_at = excluded.disabled_at
+     where agent_grants.user_id = excluded.user_id`,
+  ).bind(userId, disabledAt, JSON.stringify(grantIds));
+}
+
+/** Pauses (`disabledAt !== null`) or re-enables (`null`) an OAuth grant (#6135). */
+export async function setGrantDisabled(
+  env: Env,
+  grantId: string,
+  userId: string,
+  disabledAt: number | null,
+  extra: D1PreparedStatement[] = [],
+): Promise<void> {
+  const write = grantDisabledStmt(env, grantId, userId, disabledAt);
+  if (extra.length > 0) {
+    await env.DB.batch([write, ...extra]);
+  } else {
+    await write.run();
+  }
 }
 
 /** Sets (or, with null, clears) a grant's label. The caller checked ownership. */
@@ -340,8 +410,9 @@ export const PRUNE_GRACE_MS = 3600_000;
 /**
  * Deletes the user's usage rows whose grant is no longer in KV (revoked by
  * revokeAllGrants, expired, or removed elsewhere), except rows used within
- * PRUNE_GRACE_MS: one statement. Only call it with the user's complete
- * grant list.
+ * PRUNE_GRACE_MS and paused rows (`disabled_at is not null`, #6135: a delayed
+ * GET cleanup must never erase an active pause). Only call it with the user's
+ * complete grant list.
  */
 export async function pruneGrantUsage(
   env: Env,
@@ -353,6 +424,7 @@ export async function pruneGrantUsage(
     env.DB,
     `delete from agent_grants where user_id = ?
        and grant_id not in (select value from json_each(?))
+       and disabled_at is null
        and (last_used_at is null or last_used_at < ?)`,
   )
     .bind(userId, JSON.stringify(liveGrantIds), now - PRUNE_GRACE_MS)

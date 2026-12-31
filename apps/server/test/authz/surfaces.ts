@@ -2425,7 +2425,51 @@ export const SURFACES: readonly Surface[] = [
       (o) => !o.isError || /^not_found\b/.test(o.text),
     ),
   ),
-  // #1218: workspace L2 memory retrieval on main /mcp.
+  // #1218 / #6135: unified Private Memory + workspace L2 memory tools on main /mcp.
+  mcp(
+    "load_memory",
+    "reach",
+    tool("load_memory", () => ({})),
+  ),
+  mcp(
+    "save_memory",
+    "reach",
+    tool(
+      "save_memory",
+      () => ({
+        id: "7Hq2mXc9KpR4tWbZ",
+        expectedVersion: 1,
+        title: "probe",
+        summary: "probe",
+        body: "probe",
+      }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "forget_memory",
+    "reach",
+    tool(
+      "forget_memory",
+      () => ({ id: "7Hq2mXc9KpR4tWbZ", expectedVersion: 1 }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "stage_memory_proposals",
+    "reach",
+    tool("stage_memory_proposals", () => ({
+      proposals: [
+        {
+          scope: "global",
+          cadence: "alwaysOn",
+          title: "probe",
+          summary: "probe",
+          body: "probe",
+        },
+      ],
+    })),
+  ),
   mcp(
     "memory_search",
     "reach",
@@ -3877,13 +3921,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: hostedOnlyAllow,
     },
   },
-  // The grant lookup precedes the body: real only.
+  // The grant lookup precedes the body: real only. Capped callers & demoted
+  // guests can pause (`{ enabled: false }`) their own grants just like DELETE.
+  "PATCH /api/v1/oauth-clients": {
+    real: {
+      needs: ["grantId"],
+      req: (r) => ({
+        path: "/api/v1/oauth-clients",
+        body: { enabled: false, grants: [{ grantId: r.grantId }] },
+      }),
+      allow: ok(200),
+    },
+  },
   "PATCH /api/v1/oauth-clients/:grantId": {
     real: {
       needs: ["grantId"],
       req: (r) => ({
         path: `/api/v1/oauth-clients/${r.grantId}`,
-        body: { label: "probe" },
+        body: { enabled: false },
       }),
       allow: ok(200),
     },
@@ -4884,6 +4939,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/audit", org("audit.read"), [200]],
   ["GET /api/v1/audit/export", org("audit.read"), [200]],
   ["GET /api/v1/oauth-clients", U, [200]],
+  ["PATCH /api/v1/oauth-clients", U],
   ["PATCH /api/v1/oauth-clients/:grantId", U],
   ["DELETE /api/v1/oauth-clients/:grantId", U],
   // #1291: the caller's own bus machines (revoke is open to a capped caller,

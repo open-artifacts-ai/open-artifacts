@@ -547,6 +547,7 @@ const STREAM_SURFACES = new Set([
  * hosted and self-hosted).
  */
 const CONTEXT_BOOTSTRAP_OFF = true;
+const CONTEXT_BOOTSTRAP_SURFACES = new Set(["mcp stage_memory_proposals"]);
 const CONTEXT_BOOTSTRAP_OFF_ROUTES = new Set([
   "GET /api/v1/memory/proposals",
   "POST /api/v1/memory/proposals",
@@ -708,7 +709,8 @@ const BUS_OFF_ROUTES = new Set([
 const notOffered = (s: Surface) =>
   (HOSTED_RUN && s.offeredTool?.startsWith("github_")) ||
   (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
-  (STREAMS_OFF && STREAM_SURFACES.has(s.name));
+  (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
+  (CONTEXT_BOOTSTRAP_OFF && CONTEXT_BOOTSTRAP_SURFACES.has(s.name));
 
 /**
  * One caller's row on one surface: every artifact, probed. A surface with a
@@ -1820,6 +1822,42 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
       status: 403,
       code: "csrf",
     });
+  });
+});
+
+/**
+ * #6135: PATCH /api/v1/oauth-clients/:grantId admits capped callers and demoted
+ * guests for pause (`{ enabled: false }`, probed in ORG_WRITES above), while
+ * label edits (`{ label: "probe" }`) remain restricted to uncapped active team
+ * members. Verify both member allows and capped/guest refusals explicitly.
+ */
+describe("PATCH /api/v1/oauth-clients/:grantId label edit policy (#6135)", () => {
+  it.each([
+    ["orgOwner", 200],
+    ["orgAdmin", 200],
+    ["personalOwner", 200],
+    ["otherMember", 200],
+    ["staleSynced", 200],
+    ["restrictedContractor", 404],
+    ["guestShared", 404],
+    ["guestMappedEditor", 404],
+    ["everySpaceGuest", 404],
+    ["suspendedUser", 401],
+    ["removedUser", 401],
+  ] as const)("%s -> %i on { label: 'probe' }", async (who, want) => {
+    const { grantId } = await w.orgReal(who, ["grantId"]);
+    const r = await io.fetch?.(
+      new Request(`${BASE}/api/v1/oauth-clients/${grantId}`, {
+        method: "PATCH",
+        headers: {
+          cookie: w.creds[who].cookie as string,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ label: "probe" }),
+      }),
+    );
+    expect(r?.status).toBe(want);
   });
 });
 

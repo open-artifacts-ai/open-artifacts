@@ -16,6 +16,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { installCache } from "../install-cache.js";
 import { logWarn } from "../log.js";
+import { isGrantDisabled } from "../services/agent-usage.js";
 import { hmacSign } from "../util/crypto.js";
 import { oauthEnv } from "./oauth-store.js";
 import { issuerOrigin, mcpResource } from "./server.js";
@@ -89,6 +90,7 @@ export function authServerOptions(env: Env): AuthServerOptions {
     tokenExchangeCallback: async ({
       clientId,
       env,
+      grantId,
       props,
       userId,
       resource,
@@ -102,6 +104,14 @@ export function authServerOptions(env: Env): AuthServerOptions {
         throw new OAuthError("invalid_grant", {
           description: "Desktop sign-in ended.",
         });
+      // #6135: refuse refresh/exchange while paused WITHOUT tearing down the grant
+      // (only `invalid_grant` revokes the grant in workers-oauth-provider).
+      if (grantId && (await isGrantDisabled(env, grantId, userId))) {
+        throw new OAuthError("access_denied", {
+          description: "This app is currently paused in Settings.",
+          statusCode: 403,
+        });
+      }
       const rl = env.RL_ANON as RateLimit | undefined;
       if (!rl || (await rl.limit({ key: TOKEN_KEY + clientId })).success)
         return;
@@ -177,13 +187,20 @@ export function asIssuerRequest(req: Request, env: Env): Request {
 export const oauthApi = (env: Env): OAuthHelpers =>
   authServer(env).getOAuthApi(oauthEnv(env));
 
-/** Upper bound on grant pages walked per revocation (100 grants per page). */
+/** Upper bound on grant pages walked per listing (100 grants per page). */
 const MAX_GRANT_PAGES = 10;
 
+/** Runtime pagination bounds for `listAllUserGrants`; tests may override and restore in finally. */
+export const grantListBounds = {
+  maxPages: MAX_GRANT_PAGES,
+  pageSize: 100,
+};
+
 /**
- * Every grant the user holds, page by page (100 per page, at most
- * MAX_GRANT_PAGES). `complete` is false when pages were left unread, so a
- * caller never prunes against a partial list (review item 40).
+ * Every grant the user holds, page by page (`grantListBounds.pageSize` per
+ * page, at most `grantListBounds.maxPages`). `complete` is false when pages
+ * were left unread, so callers never prune or bulk-toggle against a partial
+ * list (review item 40, #6135).
  */
 export async function listAllUserGrants(
   env: Env,
@@ -191,9 +208,11 @@ export async function listAllUserGrants(
 ): Promise<{ items: GrantSummary[]; complete: boolean }> {
   const oauth = oauthApi(env);
   const items: GrantSummary[] = [];
+  const limit = Math.max(1, grantListBounds.pageSize);
+  const maxPages = Math.max(1, grantListBounds.maxPages);
   let cursor: string | undefined;
-  for (let page = 0; page < MAX_GRANT_PAGES; page++) {
-    const r = await oauth.listUserGrants(userId, { limit: 100, cursor });
+  for (let page = 0; page < maxPages; page++) {
+    const r = await oauth.listUserGrants(userId, { limit, cursor });
     items.push(...r.items);
     cursor = r.cursor;
     if (!cursor) return { items, complete: true };
@@ -230,6 +249,7 @@ export type GatewayGrantRow = {
   firstSeenAt: number;
   lastSeenAt: number;
   clientName: string | null;
+  disabledAt: number | null;
 };
 
 /** Runtime page size for keyset pagination over active gateway_grants; tests may override and restore in finally. */
@@ -238,7 +258,7 @@ export const gatewayGrantListBounds = {
 };
 
 const LIST_ACTIVE_GATEWAY_GRANTS_FIRST = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
-    g.last_seen_at as lastSeenAt, g.client_name as clientName
+    g.last_seen_at as lastSeenAt, g.client_name as clientName, g.disabled_at as disabledAt
   from gateway_grants g
   left join settings s on s.key = ?2
   where g.user_id = ?1
@@ -248,7 +268,7 @@ const LIST_ACTIVE_GATEWAY_GRANTS_FIRST = `select g.grant_id as grantId, g.first_
   limit ?3`;
 
 const LIST_ACTIVE_GATEWAY_GRANTS_NEXT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
-    g.last_seen_at as lastSeenAt, g.client_name as clientName
+    g.last_seen_at as lastSeenAt, g.client_name as clientName, g.disabled_at as disabledAt
   from gateway_grants g
   left join settings s on s.key = ?2
   where g.user_id = ?1
@@ -259,13 +279,33 @@ const LIST_ACTIVE_GATEWAY_GRANTS_NEXT = `select g.grant_id as grantId, g.first_s
   limit ?5`;
 
 const LOOKUP_ACTIVE_GATEWAY_GRANT = `select g.grant_id as grantId, g.first_seen_at as firstSeenAt,
-    g.last_seen_at as lastSeenAt, g.client_name as clientName
+    g.last_seen_at as lastSeenAt, g.client_name as clientName, g.disabled_at as disabledAt
   from gateway_grants g
   left join settings s on s.key = ?3
   where g.grant_id = ?1
     and g.user_id = ?2
     and g.revoked_at is null
     and (s.value is null or g.first_seen_at > cast(s.value as integer))`;
+
+const SET_GATEWAY_GRANT_DISABLED = `update gateway_grants
+  set disabled_at = ?1
+  where grant_id = ?2
+    and user_id = ?3
+    and revoked_at is null
+    and (
+      not exists (select 1 from settings where key = ?4)
+      or first_seen_at > (select cast(value as integer) from settings where key = ?4)
+    )`;
+
+const SET_GATEWAY_GRANTS_DISABLED_BULK = `update gateway_grants
+  set disabled_at = ?1
+  where user_id = ?2
+    and grant_id in (select value from json_each(?3))
+    and revoked_at is null
+    and (
+      not exists (select 1 from settings where key = ?4)
+      or first_seen_at > (select cast(value as integer) from settings where key = ?4)
+    )`;
 
 const REVOKE_ONE_GATEWAY_GRANT = `update gateway_grants
   set revoked_at = ?1
@@ -318,6 +358,58 @@ export async function lookupActiveGatewayGrant(
       .bind(grantId, userId, gatewayCutoffKey(userId))
       .first<GatewayGrantRow>()) ?? null
   );
+}
+
+/** Statement to pause or re-enable one active gateway grant (#6135). */
+export function gatewayGrantDisabledStmt(
+  env: Env,
+  userId: string,
+  grantId: string,
+  disabledAt: number | null,
+): D1PreparedStatement {
+  return stmt(env.DB, SET_GATEWAY_GRANT_DISABLED).bind(
+    disabledAt,
+    grantId,
+    userId,
+    gatewayCutoffKey(userId),
+  );
+}
+
+/**
+ * Bulk statement to pause or re-enable any number of active gateway grants in
+ * one SQL statement (4 bound params via `json_each`, safe for 1,001+ grants
+ * under D1's 100-parameter limit, #6135).
+ */
+export function gatewayGrantsDisabledBulkStmt(
+  env: Env,
+  userId: string,
+  grantIds: readonly string[],
+  disabledAt: number | null,
+): D1PreparedStatement {
+  return stmt(env.DB, SET_GATEWAY_GRANTS_DISABLED_BULK).bind(
+    disabledAt,
+    userId,
+    JSON.stringify(grantIds),
+    gatewayCutoffKey(userId),
+  );
+}
+
+/**
+ * Pauses (`disabledAt !== null`) or re-enables (`null`) a single live gateway
+ * grant for `userId` (#6135). Returns true if an active row matched.
+ */
+export async function setGatewayGrantDisabled(
+  env: Env,
+  userId: string,
+  grantId: string,
+  disabledAt: number | null,
+  extra: D1PreparedStatement[] = [],
+): Promise<boolean> {
+  const [res] = await env.DB.batch([
+    gatewayGrantDisabledStmt(env, userId, grantId, disabledAt),
+    ...extra,
+  ]);
+  return (res?.meta?.changes ?? 0) > 0;
 }
 
 /**

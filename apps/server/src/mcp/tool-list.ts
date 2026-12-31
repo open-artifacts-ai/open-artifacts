@@ -1,8 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   BULK_MCP_MOVE_FLAG,
+  CONTEXT_BOOTSTRAP_FLAG,
   ESIGNING_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
+  MCP_UNIFIED_MEMORY_FLAG,
   REACT_RUNTIME_FLAG,
   type RuntimeFlagKey,
   type RuntimeFlags,
@@ -33,6 +35,10 @@ export const FLAG_LISTED_TOOLS: Readonly<
   get_entity_timeline: KNOWLEDGE_GRAPH_FLAG,
   link_artifacts: KNOWLEDGE_GRAPH_FLAG,
   tag_entity: KNOWLEDGE_GRAPH_FLAG,
+  load_memory: MCP_UNIFIED_MEMORY_FLAG,
+  save_memory: MCP_UNIFIED_MEMORY_FLAG,
+  forget_memory: MCP_UNIFIED_MEMORY_FLAG,
+  stage_memory_proposals: CONTEXT_BOOTSTRAP_FLAG,
 };
 
 /** The registered tools `tools/list` leaves out under `flags`. */
@@ -45,6 +51,9 @@ export function unlistedTools(
       .filter(([, flag]) => flags[flag] !== true)
       .map(([name]) => name),
   );
+  if (flags[MCP_UNIFIED_MEMORY_FLAG] !== true) {
+    off.add("stage_memory_proposals");
+  }
   if (!env.STREAM_HUB) off.add("stream_health");
   return off;
 }

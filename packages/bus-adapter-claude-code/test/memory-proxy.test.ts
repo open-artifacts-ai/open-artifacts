@@ -33,6 +33,7 @@ import {
   probeMemoryEndpoint,
   readSafeMemoryCredential,
   refreshMemoryOAuthToken,
+  resolveMemoryClientName,
   SingleFlightTokenStore,
   writeSafeMemoryCredential,
 } from "../src/index.ts";
@@ -357,6 +358,15 @@ describe("Desktop Memory proxy (#4889)", () => {
 });
 
 describe("oa-bus /memory/mcp proxy support (#1218)", () => {
+  it("resolveMemoryClientName never defaults to generic Open Artifacts Memory (#6135)", () => {
+    expect(resolveMemoryClientName("Open Artifacts Desktop")).toBe(
+      "Open Artifacts Desktop",
+    );
+    const fallback = resolveMemoryClientName();
+    expect(fallback).toMatch(/^Open Artifacts CLI \(.+\)$/);
+    expect(fallback).not.toBe("Open Artifacts Memory");
+  });
+
   it("memoryMcpUrl builds <origin>/memory/mcp and rejects unsafe origins or paths", () => {
     expect(memoryMcpUrl("https://artifacts.example.com").href).toBe(
       "https://artifacts.example.com/memory/mcp",

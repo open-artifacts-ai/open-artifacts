@@ -45,6 +45,9 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "propose_instance_change",
   "link_artifacts",
   "tag_entity",
+  "save_memory",
+  "forget_memory",
+  "stage_memory_proposals",
 ]);
 
 /** The tools that only read. */
@@ -70,6 +73,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "github_list_releases",
   "github_get_file",
   "github_get_diff",
+  "load_memory",
   "memory_search",
   "memory_read",
   "stream_health",

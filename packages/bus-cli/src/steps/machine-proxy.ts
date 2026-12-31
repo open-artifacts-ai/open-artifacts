@@ -65,13 +65,12 @@ export function memorySetupHint(
   maxUrlLength = Infinity,
 ): string | undefined {
   try {
-    const url = memoryMcpUrl(hub.replace(/^ws(s?):/, "http$1:"));
+    const origin = memoryMcpUrl(hub.replace(/^ws(s?):/, "http$1:")).origin;
+    const url = new URL("/mcp", origin);
     // A clipped URL in the status screen would not be usable.
     const address =
-      url.href.length <= maxUrlLength
-        ? url.href
-        : "/memory/mcp on this instance";
-    return `For Private Memory, add open-artifacts-memory at ${address} with OAuth. Check for load_memory and save_memory.`;
+      url.href.length <= maxUrlLength ? url.href : "/mcp on this instance";
+    return `For Private Memory, connect open-artifacts at ${address} with OAuth. Check for load_memory and save_memory.`;
   } catch {
     return undefined;
   }

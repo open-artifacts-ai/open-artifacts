@@ -83,6 +83,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   // Agents and machines
   "agent.grant": "agents",
   "agent.revoke": "agents",
+  "agent.disable": "agents",
+  "agent.enable": "agents",
   "machine.approve": "agents",
   "machine.revoke": "agents",
   "bus.run_version.set": "agents",
@@ -631,6 +633,14 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   "agent.revoke": (e) => {
     const client = str(e.detail?.clientName) ?? str(e.display?.targetName);
     return client ? `Revoked the agent ${client}` : "Revoked an agent";
+  },
+  "agent.disable": (e) => {
+    const client = str(e.detail?.clientName) ?? str(e.display?.targetName);
+    return client ? `Paused the agent ${client}` : "Paused an agent";
+  },
+  "agent.enable": (e) => {
+    const client = str(e.detail?.clientName) ?? str(e.display?.targetName);
+    return client ? `Re-enabled the agent ${client}` : "Re-enabled an agent";
   },
   "machine.approve": (e) => {
     const label = str(e.detail?.label) ?? str(e.display?.targetName);

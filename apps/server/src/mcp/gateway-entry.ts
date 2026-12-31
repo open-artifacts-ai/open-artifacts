@@ -219,7 +219,7 @@ export async function serveGatewayPreflight(
 const USER_BY_EMAIL =
   "select id, created_at as createdAt from users where email = ?1 limit 1";
 const GRANT_ROW =
-  "select user_id as userId, revoked_at as revokedAt, last_seen_at as lastSeenAt, client_name as clientName from gateway_grants where grant_id = ?1";
+  "select user_id as userId, revoked_at as revokedAt, disabled_at as disabledAt, last_seen_at as lastSeenAt, client_name as clientName from gateway_grants where grant_id = ?1";
 const CUTOFF_ROW = "select value from settings where key = ?1";
 const GRANT_INSERT = `insert or ignore into gateway_grants (grant_id, user_id, first_seen_at, last_seen_at, client_name)
   select ?1, ?2,
@@ -317,6 +317,7 @@ async function serveGatewayMcpUnguarded(
   const grant = (grantRes?.results?.[0] ?? null) as {
     userId: string;
     revokedAt: number | null;
+    disabledAt: number | null;
     lastSeenAt: number;
     clientName: string | null;
   } | null;
@@ -334,6 +335,7 @@ async function serveGatewayMcpUnguarded(
   }
   if (!grant || grant.userId !== user.id) return refused("stale_grant");
   if (grant.revokedAt !== null) return refused("revoked");
+  if (grant.disabledAt !== null) return refused("disabled");
   // 8. Members only, never a capped caller.
   if (!canConnect(user)) return refused("cannot_connect");
   // 9. The same pipeline as a machine token.

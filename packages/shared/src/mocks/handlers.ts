@@ -93,6 +93,7 @@ import {
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_LIMITS,
 } from "../memory.js";
+import { connectedAppBucketKey } from "../oauth-apps.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
   ArtifactPatchSchema,
@@ -116,7 +117,9 @@ import {
   MemberInviteSchema,
   MemberPatchSchema,
   MePatchSchema,
+  type OAuthClient,
   OAuthClientPatchSchema,
+  OAuthClientsToggleSchema,
   type Onboarding,
   OnboardingPatchSchema,
   OwnerCandidateQuerySchema,
@@ -2815,6 +2818,35 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return noContent();
     }),
     http.get("*/api/v1/oauth-clients", () => HttpResponse.json(clients)),
+    http.patch("*/api/v1/oauth-clients", async ({ request }) => {
+      const r = await body(request, OAuthClientsToggleSchema);
+      if (r.error) return r.error;
+      const matched: OAuthClient[] = [];
+      if ("appKey" in r.data) {
+        const target = `app:${r.data.appKey}`;
+        for (const c of clients) {
+          if (connectedAppBucketKey(c) === target) matched.push(c);
+        }
+        if (matched.length === 0) return notFound();
+      } else {
+        for (const ref of r.data.grants) {
+          const found = clients.find(
+            (x) =>
+              x.grantId === ref.grantId &&
+              (ref.source === undefined ||
+                (x.source ?? "oauth") === ref.source),
+          );
+          if (!found) return notFound();
+          matched.push(found);
+        }
+      }
+      const nowIso = new Date().toISOString();
+      for (const c of matched) {
+        if (r.data.enabled) delete c.disabledAt;
+        else c.disabledAt = nowIso;
+      }
+      return HttpResponse.json(matched);
+    }),
     http.patch(
       "*/api/v1/oauth-clients/:grantId",
       async ({ request, params }) => {
@@ -2829,6 +2861,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (r.data.githubReads !== undefined) {
           if (r.data.githubReads) c.githubReads = true;
           else delete c.githubReads;
+        }
+        if (r.data.enabled !== undefined) {
+          if (r.data.enabled) delete c.disabledAt;
+          else c.disabledAt = new Date().toISOString();
         }
         return HttpResponse.json(c);
       },

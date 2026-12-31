@@ -1428,7 +1428,7 @@ describe("MCP tool annotations (#4216)", () => {
         GITHUB_APP_ID: "123",
         GITHUB_APP_PRIVATE_KEY: "fixture",
         FLAG_OVERRIDES:
-          "memory.enabled=1,artifacts.esigning=1,artifacts.streams=1,mcp.instance_config=1,design.enabled=1,artifacts.react_runtime=1,folders.bulk_mcp_move=1,knowledge.graph=1",
+          "memory.enabled=1,mcp.unified_memory=1,onboarding.context_bootstrap=1,artifacts.esigning=1,artifacts.streams=1,mcp.instance_config=1,design.enabled=1,artifacts.react_runtime=1,folders.bulk_mcp_move=1,knowledge.graph=1",
       }),
     });
     const { tools } = await c.listTools();
@@ -1469,6 +1469,7 @@ describe("MCP tool annotations (#4216)", () => {
       "request_signatures",
       "withdraw_signature_request",
       "detach_artifact",
+      "forget_memory",
     ]);
     const expectedOpenWorld = new Set([
       ...GITHUB_TOOLS,
@@ -1492,6 +1493,7 @@ describe("MCP tool annotations (#4216)", () => {
       "attach_artifact",
       "detach_artifact",
       "propose_instance_change",
+      "stage_memory_proposals",
       "edit_comment",
       "place_ask",
       "set_visibility",

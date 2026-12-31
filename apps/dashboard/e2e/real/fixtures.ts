@@ -189,6 +189,8 @@ export function devConfig(): Record<string, unknown> {
       // #4263: the first-party React runtime at /_oa/react-v1/ for
       // react-runtime-4263.spec.ts. Off is the server tests' (404 on every path).
       "artifacts.react_runtime=true",
+      // #6135: unified Private Memory on /mcp and single ON/OFF switch per AI app.
+      "mcp.unified_memory=true",
       typeof cfg.vars?.FLAG_OVERRIDES === "string"
         ? cfg.vars.FLAG_OVERRIDES
         : "",
