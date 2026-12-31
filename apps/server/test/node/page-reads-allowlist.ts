@@ -309,7 +309,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      "TOOL_GUIDES [01ac7f993910] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
+      "TOOL_GUIDES [edcfb3e23f6b] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
       "guideFor [ba1469a7deeb] let text = TOOL_GUIDES[name];": 1,
       "guideFor [91facd1cf242] if (text === undefined) return descriptionFor(name, s...": 1,
       "guideFor [e90fdfedb30a] text = text.replace(r.from, r.to);": 2,
@@ -341,8 +341,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "SKILL_TEMPLATE [b2c05b8dd8c2] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [2cea316609cd] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
-      "SKILL_PART_TEMPLATES [517d5a22ef16] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [ce8ac01243ad] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [c5d913e2afcd] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [7639e7408945] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
     },
   },
   "mcp/skill.ts": {
@@ -410,7 +410,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "MCP tool descriptions (copy)",
     statements: {
-      'TOOL_DEFS [3ce2e6c9c2f7] export const TOOL_DEFS = [ { name: "design_create", i...': 29,
+      'TOOL_DEFS [d603d6d37842] export const TOOL_DEFS = [ { name: "design_create", i...': 29,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
       "defOf [7f77464ff60a] if (!d) throw new Error(`unknown tool ${name}`);": 1,
       "defOf [c3e4c2326b21] return d as Extract<ToolDef, { name: N }>;": 1,

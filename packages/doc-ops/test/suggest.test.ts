@@ -404,4 +404,30 @@ describe("doc-ops tracked image inserts (#4400 S3)", () => {
     );
     expect(r.ok).toBe(true);
   });
+
+  it("refuses tableIndex delete and replace in suggest mode cleanly without mutating the doc (#6150)", () => {
+    const md = "Before\n\n|  |  |\n| --- | --- |\n|  |  |\n\nAfter\n";
+    for (const ops of [
+      [{ op: "delete", tableIndex: 0 }],
+      [{ op: "replace", tableIndex: 0, with: "Replaced." }],
+    ]) {
+      const ydoc = makeYDoc(md);
+      const r = applyDocOps(ydoc, ops, { suggest: mkSuggest() });
+      expect(r.ok, JSON.stringify(ops)).toBe(false);
+      if (!r.ok) {
+        expect(r.error).toMatchObject({
+          code: "invalid_op",
+          opIndex: 0,
+          tableCount: 1,
+        });
+        expect(r.error.message).toMatch(
+          /tableIndex.*suggestions|Omit suggest/i,
+        );
+      }
+      expect(readDoc(ydoc)).toBe(md);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(ydoc))),
+      ).toHaveLength(0);
+    }
+  });
 });

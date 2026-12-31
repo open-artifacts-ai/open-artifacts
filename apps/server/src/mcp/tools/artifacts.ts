@@ -1034,13 +1034,43 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     server.registerTool("edit_doc", toolConfig("edit_doc", sp), (input) =>
       guard(async () => {
         const { id, ...body } = input;
-        const r = await editDoc(env, user, t.agentNow(), id, body, t.exec);
-        return ok(
-          r.suggested
-            ? `Suggested edits on doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, ${r.suggestionIds?.length ?? 0} suggestion${r.suggestionIds?.length === 1 ? "" : "s"}, now ${r.bytes} bytes): ${viewUrl(env, id)}`
-            : `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
-          r as unknown as Record<string, unknown>,
-        );
+        try {
+          const r = await editDoc(env, user, t.agentNow(), id, body, t.exec);
+          return ok(
+            r.suggested
+              ? `Suggested edits on doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, ${r.suggestionIds?.length ?? 0} suggestion${r.suggestionIds?.length === 1 ? "" : "s"}, now ${r.bytes} bytes): ${viewUrl(env, id)}`
+              : `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
+            r as unknown as Record<string, unknown>,
+          );
+        } catch (e) {
+          if (
+            t.onDocEditError &&
+            e instanceof ApiError &&
+            e.code === "bad_request" &&
+            e.details &&
+            typeof e.details === "object" &&
+            !Array.isArray(e.details)
+          ) {
+            const d = e.details as Record<string, unknown>;
+            if (
+              d.reason === "invalid_op" &&
+              typeof d.tableCount === "number" &&
+              Number.isInteger(d.tableCount) &&
+              d.tableCount >= 0
+            ) {
+              t.onDocEditError({
+                reason: "invalid_op",
+                tableCount: d.tableCount,
+                ...(typeof d.opIndex === "number" &&
+                Number.isInteger(d.opIndex) &&
+                d.opIndex >= 0
+                  ? { opIndex: d.opIndex }
+                  : {}),
+              });
+            }
+          }
+          throw e;
+        }
       }),
     );
 

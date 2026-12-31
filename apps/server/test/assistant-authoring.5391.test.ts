@@ -196,6 +196,134 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     });
     expect(ctx.effects.editedDocs).toHaveLength(2);
   });
+  it("exposes tableIndex ops to @Assistant and deletes/replaces an empty table in one call (#6150)", async () => {
+    const ctx = context(actor, hosted, docFlags);
+    const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, actor), []);
+    const editFn = catalog.tools.find(
+      (t) => t.function.name === "edit_doc",
+    )?.function;
+    expect(editFn?.description).toContain("tableIndex");
+    const opsAnyOf = (
+      editFn?.parameters as
+        | {
+            properties?: {
+              ops?: { items?: { anyOf?: Record<string, unknown>[] } };
+            };
+          }
+        | undefined
+    )?.properties?.ops?.items?.anyOf;
+    const tableBranches = (opsAnyOf ?? []).filter((b) => {
+      const props = b.properties as Record<string, unknown> | undefined;
+      return props && "tableIndex" in props;
+    });
+    expect(tableBranches).toHaveLength(2);
+    for (const branch of tableBranches) {
+      expect(branch.additionalProperties).toBe(false);
+    }
+
+    const emptyTable = "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n";
+    const createRes = await api(
+      app as never,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Table Doc",
+          format: "doc",
+          content: `# Table Doc\n\n${emptyTable}\nKeep.\n`,
+          visibility: "private",
+          comments: "signed-in",
+        },
+      },
+      ctx.env,
+    );
+    expect(createRes.status).toBe(201);
+    const { id } = await createRes.json<{ id: string }>();
+    const room = ctx.env.DOC_ROOM?.get(ctx.env.DOC_ROOM.idFromName(id));
+    const initialMd = `# Table Doc\n\n${emptyTable}\nKeep.\n`;
+
+    // Unauthorized caller sending an out-of-range tableIndex gets access denial (no tableCount leak).
+    const otherCtx = context(other, hosted, docFlags);
+    const unauthOob = await executeDocEdit(otherCtx, {
+      id,
+      ops: [{ op: "delete", tableIndex: 5 }],
+    });
+    expect(unauthOob).toMatchObject({
+      ok: false,
+      output: { error: "unavailable" },
+    });
+    expect(unauthOob.output).not.toHaveProperty("tableCount");
+    expect(otherCtx.effects.editedDocs).toEqual([]);
+
+    // Authorized out-of-range tableIndex returns typed invalid_op + numeric tableCount without mutating.
+    const oobRes = await executeDocEdit(ctx, {
+      id,
+      ops: [{ op: "delete", tableIndex: 5 }],
+    });
+    expect(oobRes).toMatchObject({
+      ok: false,
+      output: { error: "invalid_op", tableCount: 1, opIndex: 0 },
+    });
+    expect(ctx.effects.editedDocs).toEqual([]);
+    expect(await room?.markdown()).toBe(initialMd);
+
+    // Authorized invalid/ambiguous ops and rolled-back multi-op batch preserve numeric tableCount + opIndex.
+    const negRes = await executeDocEdit(ctx, {
+      id,
+      ops: [{ op: "replace", tableIndex: -1, with: "nope" }],
+    });
+    expect(negRes).toMatchObject({
+      ok: false,
+      output: { error: "invalid_op", tableCount: 1, opIndex: 0 },
+    });
+    const batchFail = await executeDocEdit(ctx, {
+      id,
+      ops: [
+        { op: "delete", tableIndex: 0 },
+        { op: "delete", tableIndex: -1 },
+      ],
+    });
+    expect(batchFail).toMatchObject({
+      ok: false,
+      output: { error: "invalid_op", tableCount: 0, opIndex: 1 },
+    });
+    expect(ctx.effects.editedDocs).toEqual([]);
+    expect(await room?.markdown()).toBe(initialMd);
+
+    // Passing suggest: true with tableIndex returns typed invalid_op + tableCount without mutating.
+    const sugRefusal = await executeDocEdit(ctx, {
+      id,
+      suggest: true,
+      ops: [{ op: "delete", tableIndex: 0 }],
+    });
+    expect(sugRefusal).toMatchObject({
+      ok: false,
+      output: { error: "invalid_op", tableCount: 1, opIndex: 0 },
+    });
+    expect(ctx.effects.editedDocs).toEqual([]);
+
+    // Replacing the empty table directly succeeds in one call.
+    const repRes = await executeDocEdit(ctx, {
+      id,
+      ops: [
+        {
+          op: "replace",
+          tableIndex: 0,
+          with: "| A | B |\n| --- | --- |\n| 1 | 2 |",
+        },
+      ],
+    });
+    expect(repRes).toMatchObject({ ok: true, output: { id, applied: 1 } });
+
+    // Deleting the table directly succeeds in one call.
+    const delRes = await executeDocEdit(ctx, {
+      id,
+      ops: [{ op: "delete", tableIndex: 0 }],
+    });
+    expect(delRes).toMatchObject({ ok: true, output: { id, applied: 1 } });
+    expect(await room?.markdown()).toBe("# Table Doc\n\nKeep.\n");
+  });
   if (hosted)
     it.each(["edit_doc", "call_tool"])(
       "preserves the committed Doc edit at cutoff through %s",

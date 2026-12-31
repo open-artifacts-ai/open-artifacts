@@ -1367,3 +1367,133 @@ it("Free edit_doc spends the direct room budget and refuses exhausted credits", 
     (env as { PLAN?: string }).PLAN = prior;
   }
 });
+
+describe("tableIndex structural table operations over REST and MCP (#6150)", () => {
+  const EMPTY_TABLE = "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |";
+
+  it("reads empty tables as GFM Markdown and deletes/replaces tables by tableIndex over REST", async () => {
+    const room = await fresh(
+      `# Notes\n\n${EMPTY_TABLE}\n\nMiddle\n\n<!-- oa:table-no-header -->\n|  |  |\n| --- | --- |\n|  |  |\n\nEnd\n`,
+    );
+
+    // Live doc read exposes both empty tables so agents can count tableIndex reliably.
+    const liveBefore = await room.stub.markdown();
+    expect(liveBefore).toContain("|  |  |  |");
+    expect(liveBefore).toContain("<!-- oa:table-no-header -->");
+
+    // Out-of-bounds tableIndex returns structured invalid_op with tableCount without mutating.
+    const oob = await post(room.id, {
+      ops: [{ op: "delete", tableIndex: 5 }],
+    });
+    expect(oob.status).toBe(400);
+    expect(await errOf(oob)).toMatchObject({
+      code: "bad_request",
+      details: { path: "ops", reason: "invalid_op", tableCount: 2 },
+    });
+    expect(await room.stub.markdown()).toBe(liveBefore);
+
+    // Ambiguous both quote & tableIndex and missing both fail cleanly.
+    const both = await post(room.id, {
+      ops: [{ op: "delete", quote: "Middle", tableIndex: 0 }],
+    });
+    expect(both.status).toBe(400);
+    expect(await errOf(both)).toMatchObject({
+      code: "bad_request",
+      details: { path: "ops", reason: "invalid_op" },
+    });
+
+    const neither = await post(room.id, { ops: [{ op: "delete" }] });
+    expect(neither.status).toBe(400);
+    expect(await errOf(neither)).toMatchObject({
+      code: "bad_request",
+      details: { path: "ops", reason: "invalid_op" },
+    });
+
+    // Delete 2nd table (tableIndex: 1) cleanly while keeping 1st empty table intact.
+    const delSecond = await post(room.id, {
+      ops: [{ op: "delete", tableIndex: 1 }],
+    });
+    expect(delSecond.status).toBe(200);
+    expect(await room.stub.markdown()).toBe(
+      `# Notes\n\n${EMPTY_TABLE}\n\nMiddle\n\nEnd\n`,
+    );
+
+    // Replace 1st empty table (tableIndex: 0) with a populated GFM table.
+    const repFirst = await post(room.id, {
+      ops: [
+        {
+          op: "replace",
+          tableIndex: 0,
+          with: "| Owner | Status |\n| --- | --- |\n| Leo | Shipped |",
+        },
+      ],
+    });
+    expect(repFirst.status).toBe(200);
+    expect(await room.stub.markdown()).toBe(
+      "# Notes\n\n| Owner | Status |\n| --- | --- |\n| Leo | Shipped |\n\nMiddle\n\nEnd\n",
+    );
+
+    // Delete the now-populated table via tableIndex: 0.
+    const delFirst = await post(room.id, {
+      ops: [{ op: "delete", tableIndex: 0 }],
+    });
+    expect(delFirst.status).toBe(200);
+    expect(await room.stub.markdown()).toBe("# Notes\n\nMiddle\n\nEnd\n");
+  });
+
+  it("deletes the sole empty table in a Doc over MCP and exposes strict tableIndex schemas", async () => {
+    const room = await fresh(`${EMPTY_TABLE}\n`);
+    const client = await mcpConnect(ownerPat);
+    try {
+      // Advertised MCP schema includes strictly-typed tableIndex delete & replace branches (zero additionalProperties maps).
+      const { tools } = await client.listTools();
+      const editTool = tools.find((t) => t.name === "edit_doc");
+      expect(editTool).toBeDefined();
+      expect(editTool?.description).toContain("tableIndex");
+      const opsItems = (
+        editTool?.inputSchema?.properties as
+          | Record<string, { items?: { anyOf?: Record<string, unknown>[] } }>
+          | undefined
+      )?.ops?.items?.anyOf;
+      expect(Array.isArray(opsItems)).toBe(true);
+      const tableBranches = (opsItems ?? []).filter((b) => {
+        const props = b.properties as Record<string, unknown> | undefined;
+        return props && "tableIndex" in props;
+      });
+      expect(tableBranches).toHaveLength(2);
+      for (const branch of tableBranches) {
+        expect(branch.additionalProperties).toBe(false);
+        expect(
+          (branch.properties as Record<string, Record<string, unknown>>)
+            .tableIndex,
+        ).toMatchObject({ type: "integer", minimum: 0 });
+      }
+
+      // get_artifact shows the empty table as GFM Markdown.
+      const readRes = await tool(client, "get_artifact", {
+        id: room.id,
+        includeContent: true,
+      });
+      expect(readRes.isError).toBeFalsy();
+      expect(readRes.structuredContent?.content).toContain("|  |  |  |");
+
+      // Delete the sole empty table in one MCP edit_doc call.
+      const delRes = await tool(client, "edit_doc", {
+        id: room.id,
+        ops: [{ op: "delete", tableIndex: 0 }],
+      });
+      expect(delRes.isError).toBeFalsy();
+      expect(await room.stub.markdown()).toBe("");
+
+      // Subsequent out-of-range tableIndex: 0 fails cleanly with 0 tables.
+      const oobRes = await tool(client, "edit_doc", {
+        id: room.id,
+        ops: [{ op: "delete", tableIndex: 0 }],
+      });
+      expect(oobRes.isError).toBe(true);
+      expect(textOf(oobRes)).toContain("0 tables");
+    } finally {
+      await client.close();
+    }
+  });
+});

@@ -479,7 +479,7 @@ export function hostedAiToolDefinitions(
       function: {
         name: "edit_doc",
         description:
-          "Read the Doc first. Use suggest:true for existing prose and direct edits for an empty Doc. Pass the version you read.",
+          "Read the Doc first. Use suggest:true for existing prose, and direct edits (omit suggest) for empty Docs or tableIndex table delete/replace operations (0-based document order, including empty tables). Pass the version you read.",
         parameters: docParameters,
       },
     },

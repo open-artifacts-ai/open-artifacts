@@ -38,24 +38,29 @@ export interface QuoteContext {
  * One agent operation. Quotes are the text people see, without Markdown
  * symbols; a quote may span blocks, with a line break between them.
  *
- * - replace: the quoted text becomes `with` (Markdown). Inline Markdown keeps
- *   the marks the whole quote shared (replacing a word in bold text stays
- *   bold). Block Markdown splits the block at the quote.
+ * - replace: the quoted text becomes `with` (Markdown), or with `tableIndex`
+ *   replaces the 0-based `tableIndex`-th table in document order with `with`.
+ *   Inline Markdown keeps the marks the whole quote shared (replacing a word
+ *   in bold text stays bold). Block Markdown splits the block at the quote.
  * - insert: Markdown before or after a quote, or at the start or end of the
  *   doc. Next to a quote that ends (after) or starts (before) inside a block,
  *   inline Markdown goes into the sentence and block Markdown splits it. At a
  *   block's edge the Markdown becomes new blocks beside it; a list next to an
  *   item of the same kind of list adds items to that list.
- * - delete: removes the quoted text; blocks it covers whole go too.
+ * - delete: removes the quoted text (blocks it covers whole go too), or with
+ *   `tableIndex` removes the 0-based `tableIndex`-th table in document order
+ *   (even when every cell is empty).
  * - format: an inline mark on the quoted range (`remove: true` takes it off;
  *   link needs `href`), or a block format on every block the quote touches.
  */
 export type DocOp =
   | ({ op: "replace"; quote: string; with: string } & QuoteContext)
+  | { op: "replace"; tableIndex: number; with: string }
   | ({ op: "insert"; after: string; markdown: string } & QuoteContext)
   | ({ op: "insert"; before: string; markdown: string } & QuoteContext)
   | { op: "insert"; at: "start" | "end"; markdown: string }
   | ({ op: "delete"; quote: string } & QuoteContext)
+  | { op: "delete"; tableIndex: number }
   | ({
       op: "format";
       quote: string;
@@ -88,6 +93,8 @@ export interface DocOpError {
   sizeBytes?: number;
   /** too_many_ops: the most one call may carry. */
   maxOps?: number;
+  /** Out-of-bounds tableIndex: how many tables the doc currently has. */
+  tableCount?: number;
 }
 
 /** What a Markdown import inside an operation changed, by operation. */
@@ -217,7 +224,7 @@ export function applyOpsToDoc(
   const suggestionIds: string[] = [];
   for (let i = 0; i < ops.length; i++) {
     try {
-      const op = validate(ops[i]);
+      const op = validate(ops[i], tr.doc);
       const ctx: OpContext = {
         tr,
         md: (src) => {
@@ -307,21 +314,104 @@ function context(o: Record<string, unknown>): QuoteContext {
   return out;
 }
 
-function validate(raw: unknown): DocOp {
+function countTables(doc: PMNode): number {
+  let count = 0;
+  doc.descendants((node) => {
+    if (node.type === nodes.table) {
+      count++;
+      return false;
+    }
+    return true;
+  });
+  return count;
+}
+
+function invalidTable(message: string, doc: PMNode): OpFailure {
+  const tableCount = countTables(doc);
+  return new OpFailure({
+    code: "invalid_op",
+    message: `${message} (the doc has ${tableCount} ${tableCount === 1 ? "table" : "tables"}).`,
+    tableCount,
+  });
+}
+
+function tableIndexOf(value: unknown, doc: PMNode): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw invalidTable(
+      "tableIndex must be a non-negative integer (0-based index of the table in document order)",
+      doc,
+    );
+  }
+  return value === 0 ? 0 : value;
+}
+
+function refuseTableContext(o: Record<string, unknown>, doc: PMNode): void {
+  if (o.prefix !== undefined || o.suffix !== undefined) {
+    throw invalidTable(
+      "prefix and suffix only apply to quote-based operations, not tableIndex",
+      doc,
+    );
+  }
+}
+
+function validate(raw: unknown, doc: PMNode): DocOp {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw invalid("Each operation is an object with an op field.");
   }
   const o = raw as Record<string, unknown>;
   switch (o.op) {
-    case "replace":
+    case "replace": {
+      const hasQuote = o.quote !== undefined;
+      const hasTableIndex = o.tableIndex !== undefined;
+      if (hasQuote && hasTableIndex) {
+        throw invalidTable(
+          "replace takes either quote or tableIndex, not both",
+          doc,
+        );
+      }
+      if (!hasQuote && !hasTableIndex) {
+        throw invalidTable("replace requires either quote or tableIndex", doc);
+      }
+      if (hasTableIndex) {
+        refuseTableContext(o, doc);
+        const tableIndex = tableIndexOf(o.tableIndex, doc);
+        if (typeof o.with !== "string") {
+          throw invalidTable("with must be a string", doc);
+        }
+        return {
+          op: "replace",
+          tableIndex,
+          with: o.with,
+        };
+      }
       return {
         op: "replace",
         quote: quoteOf(o.quote, "quote"),
         with: str(o.with, "with", true),
         ...context(o),
       };
-    case "delete":
+    }
+    case "delete": {
+      const hasQuote = o.quote !== undefined;
+      const hasTableIndex = o.tableIndex !== undefined;
+      if (hasQuote && hasTableIndex) {
+        throw invalidTable(
+          "delete takes either quote or tableIndex, not both",
+          doc,
+        );
+      }
+      if (!hasQuote && !hasTableIndex) {
+        throw invalidTable("delete requires either quote or tableIndex", doc);
+      }
+      if (hasTableIndex) {
+        refuseTableContext(o, doc);
+        return {
+          op: "delete",
+          tableIndex: tableIndexOf(o.tableIndex, doc),
+        };
+      }
       return { op: "delete", quote: quoteOf(o.quote, "quote"), ...context(o) };
+    }
     case "insert": {
       const markdown = str(o.markdown, "markdown");
       const anchors = ["after", "before", "at"].filter(
@@ -675,11 +765,59 @@ function markFragmentInsert(
   return Fragment.fromArray(out);
 }
 
+function locateTable(
+  doc: PMNode,
+  tableIndex: number,
+): { from: number; to: number } {
+  const tables: { from: number; to: number }[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type === nodes.table) {
+      tables.push({ from: pos, to: pos + node.nodeSize });
+      return false;
+    }
+    return true;
+  });
+  const target = tables[tableIndex];
+  if (!target) {
+    const count = tables.length;
+    throw new OpFailure({
+      code: "invalid_op",
+      message: `tableIndex ${tableIndex} is out of range (the doc has ${count} ${count === 1 ? "table" : "tables"}). Read the doc again to count tables in document order (0-based).`,
+      tableCount: count,
+    });
+  }
+  return target;
+}
+
+function deleteNodeRange(tr: Transform, from: number, to: number): void {
+  const $pos = tr.doc.resolve(from);
+  let d = $pos.depth;
+  let delFrom = from;
+  let delTo = to;
+  while (d > 0 && delFrom === $pos.start(d) && delTo === $pos.end(d)) {
+    delFrom = $pos.before(d);
+    delTo = $pos.after(d);
+    d--;
+  }
+  // A doc needs at least one block: emptying it leaves one empty paragraph.
+  if (delFrom === 0 && delTo === tr.doc.content.size) {
+    tr.replaceWith(0, delTo, nodes.paragraph.create());
+  } else {
+    tr.delete(delFrom, delTo);
+  }
+}
+
 function suggestReplace(
   { tr, md, suggest, suggestionIds }: OpContext,
   op: Extract<DocOp, { op: "replace" }>,
 ): void {
   if (!suggest || !suggestionIds) return;
+  if ("tableIndex" in op) {
+    throw invalidTable(
+      "Table operations using tableIndex cannot be tracked as suggestions. Omit suggest (use direct edit) to delete or replace a table by tableIndex",
+      tr.doc,
+    );
+  }
   const { from, to } = locate(tr, op.quote, op);
   assertSuggestTargetClean(tr.doc, from, to);
   const $to = tr.doc.resolve(to);
@@ -727,6 +865,12 @@ function suggestDelete(
   op: Extract<DocOp, { op: "delete" }>,
 ): void {
   if (!suggest || !suggestionIds) return;
+  if ("tableIndex" in op) {
+    throw invalidTable(
+      "Table operations using tableIndex cannot be tracked as suggestions. Omit suggest (use direct edit) to delete or replace a table by tableIndex",
+      tr.doc,
+    );
+  }
   const { from, to } = locate(tr, op.quote, op);
   assertSuggestTargetClean(tr.doc, from, to);
   const { attrs, delMark } = makeSuggestionMarks(suggest);
@@ -871,7 +1015,7 @@ function guardTableBoundary(
   const whole = wholeNodes($from, $to);
   if (whole) return whole;
   throw invalid(
-    "This quote spans across table cells without covering the whole table. Edit one cell at a time, or quote the entire table to replace or delete it.",
+    "This quote spans across table cells without covering the whole table. Edit one cell at a time, or use tableIndex to replace or delete the entire table.",
   );
 }
 
@@ -879,6 +1023,27 @@ function replace(
   { tr, md }: OpContext,
   op: Extract<DocOp, { op: "replace" }>,
 ): void {
+  if ("tableIndex" in op) {
+    const target = locateTable(tr.doc, op.tableIndex);
+    const parsed = md(op.with);
+    const isEmpty =
+      parsed.childCount === 1 &&
+      parsed.firstChild?.type === nodes.paragraph &&
+      parsed.firstChild.content.size === 0;
+    if (isEmpty) {
+      deleteNodeRange(tr, target.from, target.to);
+      return;
+    }
+    const $from = tr.doc.resolve(target.from);
+    const index = $from.index($from.depth);
+    if (!$from.parent.canReplace(index, index + 1, parsed.content)) {
+      throw invalid(
+        "This Markdown cannot replace the table at its current position.",
+      );
+    }
+    tr.replaceWith(target.from, target.to, parsed.content);
+    return;
+  }
   const { from, to } = locate(tr, op.quote, op);
   const $from = tr.doc.resolve(from);
   const $to = tr.doc.resolve(to);
@@ -995,6 +1160,11 @@ function wholeNodes(
 }
 
 function remove({ tr }: OpContext, op: Extract<DocOp, { op: "delete" }>): void {
+  if ("tableIndex" in op) {
+    const target = locateTable(tr.doc, op.tableIndex);
+    deleteNodeRange(tr, target.from, target.to);
+    return;
+  }
   const { from, to } = locate(tr, op.quote, op);
   deleteRange(tr, from, to);
 }

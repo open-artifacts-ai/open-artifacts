@@ -337,7 +337,7 @@ export async function runHostedAiAsk(args: {
       `- Active comment thread ID: ${threadId}`,
       ...context.lines,
       ...(library?.lines ?? []),
-      "Read the selection in context. Suggest edits to existing prose with suggest:true. Draft directly in an empty Doc.",
+      "Read the selection in context. Suggest edits to existing prose with suggest:true. Draft directly in an empty Doc, and omit suggest when deleting or replacing tables by tableIndex.",
     ],
     onStatus: (status) => broadcastAiStatus(env, proof, status),
   });
