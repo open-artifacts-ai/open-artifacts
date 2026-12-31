@@ -34,6 +34,11 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { isEmbed } from "../embed";
+import {
+  type AssistantModelSyncState,
+  getAssistantModelSyncState,
+  type QueuedAssistantModelSave,
+} from "./assistantModelSync";
 import { ApiClientError, api } from "./client";
 import { commentsKey } from "./comments";
 import { activityKey } from "./connectors";
@@ -378,9 +383,14 @@ export function useAssistantDefaultModel(active = true) {
       if (!syncState.inFlight && !syncState.pending) {
         syncState.confirmed = pref;
         const libKey = [...libraryAssistantQk, "availability", userId] as const;
-        qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
-          cur ? { ...cur, defaultModel: pref.model } : cur,
-        );
+        syncState.applyingCache = true;
+        try {
+          qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
+            cur ? { ...cur, defaultModel: pref.model } : cur,
+          );
+        } finally {
+          syncState.applyingCache = false;
+        }
       }
       return pref;
     },
@@ -408,63 +418,23 @@ export function useAssistantDefaultModel(active = true) {
   };
 }
 
-type QueuedAssistantModelSave = {
-  model: HostedAiModel;
-  seq: number;
-  waiters: Array<{
-    resolve: (pref: AssistantModelPref) => void;
-    reject: (err: unknown) => void;
-  }>;
-};
-
-type AssistantModelSyncState = {
-  latestSeq: number;
-  inFlight: boolean;
-  pending: QueuedAssistantModelSave | null;
-  confirmed: AssistantModelPref | null;
-  errorListeners: Set<(err: unknown) => void>;
-};
-
-const assistantModelSyncByClient = new WeakMap<
-  QueryClient,
-  Map<string, AssistantModelSyncState>
->();
-
-function getAssistantModelSyncState(
-  qc: QueryClient,
-  userId?: string,
-): AssistantModelSyncState {
-  let byUser = assistantModelSyncByClient.get(qc);
-  if (!byUser) {
-    byUser = new Map();
-    assistantModelSyncByClient.set(qc, byUser);
-  }
-  const key = userId ?? "";
-  let state = byUser.get(key);
-  if (!state) {
-    state = {
-      latestSeq: 0,
-      inFlight: false,
-      pending: null,
-      confirmed: null,
-      errorListeners: new Set(),
-    };
-    byUser.set(key, state);
-  }
-  return state;
-}
-
 function applyAssistantModelCaches(
   qc: QueryClient,
   userId: string | undefined,
   pref: AssistantModelPref,
+  state: AssistantModelSyncState,
 ) {
   const modelKey = aiQk.assistantModel(userId);
   const libKey = [...libraryAssistantQk, "availability", userId] as const;
-  qc.setQueryData<AssistantModelPref>(modelKey, pref);
-  qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
-    cur ? { ...cur, defaultModel: pref.model } : cur,
-  );
+  state.applyingCache = true;
+  try {
+    qc.setQueryData<AssistantModelPref>(modelKey, pref);
+    qc.setQueryData<LibraryAvailability | undefined>(libKey, (cur) =>
+      cur ? { ...cur, defaultModel: pref.model } : cur,
+    );
+  } finally {
+    state.applyingCache = false;
+  }
 }
 
 async function drainAssistantModelQueue(
@@ -479,6 +449,7 @@ async function drainAssistantModelQueue(
     while (current) {
       const batch = current;
       current = null;
+      state.inFlightModel = batch.model;
       try {
         const next = await api.send(
           "PATCH",
@@ -495,7 +466,7 @@ async function drainAssistantModelQueue(
           state.pending = null;
           continue;
         }
-        applyAssistantModelCaches(qc, userId, next);
+        applyAssistantModelCaches(qc, userId, next, state);
         void qc.invalidateQueries({ queryKey: ["comment-agents"] });
         for (const w of batch.waiters) w.resolve(next);
       } catch (err) {
@@ -510,7 +481,7 @@ async function drainAssistantModelQueue(
         const rollback = state.confirmed;
         const modelKey = aiQk.assistantModel(userId);
         if (rollback) {
-          applyAssistantModelCaches(qc, userId, rollback);
+          applyAssistantModelCaches(qc, userId, rollback, state);
         } else {
           qc.removeQueries({ queryKey: modelKey, exact: true });
         }
@@ -523,6 +494,7 @@ async function drainAssistantModelQueue(
     }
   } finally {
     state.inFlight = false;
+    state.inFlightModel = null;
     if (state.pending) {
       const nextPending = state.pending;
       state.pending = null;
@@ -537,9 +509,18 @@ function enqueueAssistantModelUpdate(
   model: HostedAiModel,
 ): Promise<AssistantModelPref> {
   const state = getAssistantModelSyncState(qc, userId);
-  const seq = ++state.latestSeq;
   const modelKey = aiQk.assistantModel(userId);
   const libKey = [...libraryAssistantQk, "availability", userId] as const;
+
+  // Record if a Library availability GET is already in flight before this write
+  // so its late settlement cannot overwrite the newer optimistic/confirmed model.
+  if (
+    state.libFetchStartSeq === null &&
+    qc.isFetching({ queryKey: libKey, exact: true }) > 0
+  ) {
+    state.libFetchStartSeq = state.latestSeq;
+  }
+  const seq = ++state.latestSeq;
 
   if (!state.inFlight && !state.pending) {
     const currentPref = qc.getQueryData<AssistantModelPref>(modelKey);
@@ -553,10 +534,15 @@ function enqueueAssistantModelUpdate(
 
   void qc.cancelQueries({ queryKey: modelKey });
   const prev = qc.getQueryData<AssistantModelPref>(modelKey);
-  applyAssistantModelCaches(qc, userId, {
-    model,
-    updatedAt: prev?.updatedAt ?? null,
-  });
+  applyAssistantModelCaches(
+    qc,
+    userId,
+    {
+      model,
+      updatedAt: prev?.updatedAt ?? null,
+    },
+    state,
+  );
 
   return new Promise<AssistantModelPref>((resolve, reject) => {
     const waiter = { resolve, reject };

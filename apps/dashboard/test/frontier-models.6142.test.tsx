@@ -36,7 +36,10 @@ import { HostedAiModelPicker } from "../src/ai/HostedAiBits";
 import { BlankDocAssistantPrompt } from "../src/ai/HostedAiOnboarding";
 import { HostedAssistantSettingsCard } from "../src/ai/HostedAssistantSettingsCard";
 import { aiQk } from "../src/api/ai";
-import { libraryAssistantQk } from "../src/api/libraryAssistant";
+import {
+  libraryAssistantQk,
+  useLibraryAvailabilityQuery,
+} from "../src/api/libraryAssistant";
 import { qk } from "../src/api/queries";
 import { LibraryAssistant } from "../src/library/assistant/LibraryAssistant";
 import { LibraryThreadAssistant } from "../src/library/assistant/LibraryThreadAssistant";
@@ -691,6 +694,143 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       });
     });
 
+    it("guards overlapping deferred Library availability GETs so late stale reads never split caches", async () => {
+      const me = mockMe({ hosted: true, tier: "team", frontierFlag: true });
+      const libKey = [...libraryAssistantQk, "availability", me.user.id];
+
+      let resolveLibGet!: () => void;
+      let libGetStarted = false;
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({
+            model: "gpt-6.1-terra",
+            updatedAt: "2026-12-30T23:00:00.000Z",
+          }),
+        ),
+        http.get(`*${R.aiLibrary}`, async () => {
+          libGetStarted = true;
+          await new Promise<void>((resolve) => {
+            resolveLibGet = resolve;
+          });
+          return HttpResponse.json({
+            available: true,
+            docs: true,
+            slides: false,
+            defaultModel: "gpt-6.1-terra",
+          });
+        }),
+        http.patch(`*${R.assistantModel}`, async ({ request }) => {
+          const body = (await request.json()) as { model: string };
+          return HttpResponse.json({
+            model: body.model,
+            updatedAt: "2026-12-31T00:05:00.000Z",
+          });
+        }),
+      );
+
+      function LibraryAvailabilityObserver() {
+        useLibraryAvailabilityQuery(true);
+        return null;
+      }
+
+      await renderWithApp(
+        <>
+          <LibraryAvailabilityObserver />
+          <HostedAssistantSettingsCard />
+        </>,
+        me,
+      );
+
+      // Wait for the Library availability GET at Terra to start, and Settings to show Terra.
+      await waitFor(() => expect(libGetStarted).toBe(true));
+      const grid = await screen.findByRole("radiogroup", {
+        name: "Assistant model",
+      });
+      const terraRadio = within(grid).getByRole("radio", {
+        name: /GPT Terra/i,
+      }) as HTMLInputElement;
+      const sonnetRadio = within(grid).getByRole("radio", {
+        name: /Sonnet 5\.5/i,
+      }) as HTMLInputElement;
+      await waitFor(() => expect(terraRadio.checked).toBe(true));
+
+      // Save Sonnet while the Library availability GET (which will return Terra) is still in flight.
+      fireEvent.click(sonnetRadio);
+      await waitFor(() =>
+        expect(
+          lastClient.getQueryData(aiQk.assistantModel(me.user.id)),
+        ).toEqual({
+          model: "claude-sonnet-5-5",
+          updatedAt: "2026-12-31T00:05:00.000Z",
+        }),
+      );
+
+      // Now settle the stale Library availability GET with Terra -> MUST reconcile to Sonnet while keeping unrelated fields.
+      resolveLibGet();
+      await waitFor(() =>
+        expect(lastClient.getQueryData(libKey)).toEqual({
+          available: true,
+          docs: true,
+          slides: false,
+          defaultModel: "claude-sonnet-5-5",
+        }),
+      );
+      expect(lastClient.getQueryData(aiQk.assistantModel(me.user.id))).toEqual({
+        model: "claude-sonnet-5-5",
+        updatedAt: "2026-12-31T00:05:00.000Z",
+      });
+
+      // Also verify direct raw fetchQuery overlap: start a raw GET returning Terra, save Luna, then settle the raw GET.
+      let resolveRawGet!: () => void;
+      const rawFetch = lastClient.fetchQuery({
+        queryKey: libKey,
+        queryFn: async () => {
+          await new Promise<void>((resolve) => {
+            resolveRawGet = resolve;
+          });
+          return {
+            available: true,
+            docs: false,
+            slides: true,
+            defaultModel: "gpt-6.1-terra",
+          };
+        },
+      });
+      await waitFor(() => expect(resolveRawGet).toBeTypeOf("function"));
+
+      const lunaRadio = within(grid).getByRole("radio", {
+        name: /Luna/i,
+      }) as HTMLInputElement;
+      fireEvent.click(lunaRadio);
+      await waitFor(() =>
+        expect(
+          lastClient.getQueryData(aiQk.assistantModel(me.user.id)),
+        ).toEqual({
+          model: "gpt-6-luna",
+          updatedAt: "2026-12-31T00:05:00.000Z",
+        }),
+      );
+
+      resolveRawGet();
+      await rawFetch;
+      await waitFor(() =>
+        expect(lastClient.getQueryData(libKey)).toEqual({
+          available: true,
+          docs: false,
+          slides: true,
+          defaultModel: "gpt-6-luna",
+        }),
+      );
+      expect(lastClient.getQueryData(aiQk.assistantModel(me.user.id))).toEqual({
+        model: "gpt-6-luna",
+        updatedAt: "2026-12-31T00:05:00.000Z",
+      });
+    });
+
     it("keeps self-hosted info card unchanged and makes zero /assistant/model calls when hosted=false", async () => {
       const modelFetch = vi.fn();
       server.use(
@@ -1205,6 +1345,106 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       expect(sentBodies[9]).toMatchObject({ prompt: "After redraft" });
       expect(sentBodies[9]).not.toHaveProperty("model");
       postResolvers[9](202);
+    });
+
+    it("does not reintroduce a denied Sonnet override after 403 when a newer Terra pick was chosen", async () => {
+      const sentBodies: Array<Record<string, unknown>> = [];
+      let resolvePost!: () => void;
+      const onOpenChange = vi.fn();
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({ model: "gpt-6-luna", updatedAt: null }),
+        ),
+        http.get(`*${R.aiLibrary}`, () =>
+          HttpResponse.json({
+            available: true,
+            docs: true,
+            slides: true,
+            defaultModel: "gpt-6-luna",
+          }),
+        ),
+        http.get(`*${R.assistantThread}`, () =>
+          HttpResponse.json({
+            status: "idle",
+            entries: [],
+            hasEarlier: false,
+            summarized: false,
+            draft: null,
+            steps: [],
+            pending: [],
+            unread: false,
+            empty: true,
+          }),
+        ),
+        http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
+          sentBodies.push((await request.json()) as Record<string, unknown>);
+          await new Promise<void>((resolve) => {
+            resolvePost = resolve;
+          });
+          return HttpResponse.json(
+            {
+              error: {
+                code: "plan_required",
+                message: "Upgrade to use Sonnet 5.5.",
+              },
+            },
+            { status: 403 },
+          );
+        }),
+      );
+
+      const me = mockMe({
+        hosted: true,
+        tier: "team",
+        frontierFlag: true,
+        threadFlag: true,
+      });
+      await renderWithApp(
+        <LibraryThreadAssistant
+          open
+          hidden={false}
+          onOpenChange={onOpenChange}
+          destination={{ label: "Library", readOnly: false }}
+          docs
+          slides
+        />,
+        me,
+      );
+
+      const pickerBtn = await screen.findByRole("button", {
+        name: /choose model/i,
+      });
+      await waitFor(() => expect(pickerBtn.textContent).toContain("Luna"));
+      const input = screen.getByLabelText("Message @Assistant");
+
+      // Send Sonnet, pick Terra while waiting, then return 403.
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "Denied paid turn" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(1));
+      expect(sentBodies[0]).toMatchObject({
+        prompt: "Denied paid turn",
+        model: "claude-sonnet-5-5",
+      });
+
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /GPT Terra/i }),
+      );
+      expect(pickerBtn.textContent).toContain("GPT Terra");
+
+      resolvePost();
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      // Denied Sonnet override must NEVER be reintroduced after 403 reset.
+      expect(pickerBtn.textContent).toContain("Luna");
+      expect(pickerBtn.textContent).not.toContain("Sonnet 5.5");
     });
 
     it("wires per-turn model picker in DocBottomBar AskAgentComposer and BlankDocAssistantPrompt", async () => {

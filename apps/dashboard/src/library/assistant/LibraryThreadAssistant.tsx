@@ -1159,9 +1159,8 @@ function LibraryThreadAssistantInner({
         return;
       }
       if (refusedHere(err)) {
-        if (outgoingOverride !== null && overrideModelRef.current === null) {
-          setComposerOverrideModel(outgoingOverride);
-        }
+        // refusedHere() already resets panel state (including clearing overrideModel)
+        // and closes the drawer; never reintroduce a denied override after 401/403/404.
         setOutgoing((o) => {
           revokeOutgoingPictures(o.filter((m) => m.key === key));
           return o.filter((m) => m.key !== key);
