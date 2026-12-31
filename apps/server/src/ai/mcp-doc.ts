@@ -7,7 +7,7 @@ import {
 } from "@oa/shared";
 import { capOfCaller } from "../auth/authz.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
-import { createServer } from "../mcp/server.js";
+import { createServer, type DocEditDiagnostic } from "../mcp/server.js";
 import { authorizePage, refuseMemoryWrite } from "../page-reads/index.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { currentAuthor } from "./author-access.js";
@@ -62,9 +62,7 @@ export async function executeDocEdit(
           message: "Read the current Doc before editing.",
         },
       };
-    let docEditError:
-      | { reason: "invalid_op"; tableCount: number; opIndex?: number }
-      | undefined;
+    let docEditError: DocEditDiagnostic | undefined;
     const server = createServer({
       env,
       agent,
@@ -79,6 +77,15 @@ export async function executeDocEdit(
     const data = (await callRegisteredTool(server, "edit_doc", args))
       ?.structuredContent as EditDocResult | undefined;
     if (data?.id !== id || typeof data.version !== "number") {
+      if (docEditError?.reason === "doc_unreadable") {
+        return {
+          ok: false,
+          output: {
+            error: "doc_unreadable",
+            message: "Part of the Doc could not be read. No edit was applied.",
+          },
+        };
+      }
       if (docEditError) {
         const count = docEditError.tableCount;
         return {
