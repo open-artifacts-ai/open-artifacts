@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.704.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.703.0...v0.704.0) (2026-12-31)
+
+
+### Features
+
+* **docs:** syntax highlighting, Copy button, and toolbar insertion for fenced code blocks ([#6159](https://github.com/open-artifacts-ai/open-artifacts/issues/6159)) ([#6169](https://github.com/open-artifacts-ai/open-artifacts/issues/6169)) ([092897e](https://github.com/open-artifacts-ai/open-artifacts/commit/092897e48284b5102f9064e85507739e100a4815))
+
+
+### Bug Fixes
+
+* **onboarding:** keep guest DisplayNamePrompt, prevent wizard shell unmount race, and update T19 fixtures ([#6165](https://github.com/open-artifacts-ai/open-artifacts/issues/6165)) ([#6176](https://github.com/open-artifacts-ai/open-artifacts/issues/6176)) ([fde6b6e](https://github.com/open-artifacts-ai/open-artifacts/commit/fde6b6ec901599b0bd10cd3d37b2104060122ddd))
+
 ## [0.703.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.3...v0.703.0) (2026-12-31)
 
 
