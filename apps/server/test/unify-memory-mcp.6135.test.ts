@@ -20,6 +20,10 @@ import {
   oauthTokenIdOf,
 } from "../src/mcp/memory-auth.js";
 import { grantListBounds, oauthApi } from "../src/mcp/oauth-api.js";
+import {
+  isGrantDisabled,
+  pruneGrantUsage,
+} from "../src/services/agent-usage.js";
 import { direct, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
 import { cachePlan, fakeBilling } from "./billing-helpers.js";
 import { api, login } from "./helpers.js";
@@ -1112,6 +1116,75 @@ describe("#6135 flag ON (mcp.unified_memory=true): Unified Private Memory on /mc
     const onBody = (await onRes.json()) as OAuthClient[];
     expect(onBody).toHaveLength(1);
     expect(onBody[0]?.disabledAt).toBeUndefined();
+  });
+
+  it("Codex R5: stale GET pruneGrantUsage never erases a paused direct grant with null last_used_at", async () => {
+    const testEnv = E({ FLAG_OVERRIDES: "mcp.unified_memory=1" });
+    const id = newId();
+    const email = uniq("prune-race-pause", "x.com");
+    await env.DB.prepare(
+      "insert into users (id, email, name, role, created_at) values (?, ?, ?, 'member', 1)",
+    )
+      .bind(id, email, "prune-race")
+      .run();
+    const cookie = await cookieFor(testEnv, id, { provider: "google" });
+    const oauth = oauthApi(testEnv);
+    const { challenge } = await pkce();
+    const clientId = await register("Claude");
+
+    const makeGrant = (i: number, cid = clientId) =>
+      oauth.completeAuthorization({
+        request: {
+          responseType: "code",
+          clientId: cid,
+          redirectUri: REDIRECT,
+          scope: [],
+          state: `pr${i}`,
+          codeChallenge: challenge,
+          codeChallengeMethod: "S256",
+          resource: MCP_URL,
+        },
+        userId: id,
+        metadata: { clientName: "Claude", redirectKind: "computer" },
+        scope: [],
+        props: { userId: id, clientName: "Claude", issuedAt: Date.now() },
+      });
+
+    // 1. Seed 50 direct grants and snapshot their IDs (simulating an in-flight GET).
+    await Promise.all(Array.from({ length: 50 }, (_, i) => makeGrant(i)));
+    const snap50 = (
+      (await (
+        await callApi(testEnv, R.oauthClients, cookie)
+      ).json()) as OAuthClient[]
+    ).map((g) => g.grantId);
+    expect(snap50).toHaveLength(50);
+
+    // 2. Grant #51 is created (distinct clientId, never used -> last_used_at IS NULL) and ALL 51 are paused.
+    const clientId51 = await register("Claude");
+    await makeGrant(50, clientId51);
+    const offRes = await callApi(testEnv, R.oauthClients, cookie, {
+      method: "PATCH",
+      body: { enabled: false, appKey: "claude" },
+    });
+    expect(offRes.status).toBe(200);
+    const offBody = (await offRes.json()) as OAuthClient[];
+    expect(offBody).toHaveLength(51);
+    const snapSet = new Set(snap50);
+    const grant51 = offBody.find((g) => !snapSet.has(g.grantId));
+    expect(grant51?.disabledAt).toBeTruthy();
+
+    // 3. Delayed GET runs pruneGrantUsage with the earlier 50-ID snapshot.
+    await pruneGrantUsage(testEnv, id, snap50);
+
+    // 4. Grant #51 (and all 51 rows) must stay paused — prune must never undo OFF.
+    expect(await isGrantDisabled(testEnv, grant51?.grantId ?? "", id)).toBe(
+      true,
+    );
+    const afterPrune = (await (
+      await callApi(testEnv, R.oauthClients, cookie)
+    ).json()) as OAuthClient[];
+    expect(afterPrune).toHaveLength(51);
+    expect(afterPrune.every((g) => Boolean(g.disabledAt))).toBe(true);
   });
 
   it("Desktop /auth/desktop/token and /api/v1/desktop/connections omit memory_oauth & connections.memory when mcp.unified_memory=1", async () => {

@@ -410,8 +410,9 @@ export const PRUNE_GRACE_MS = 3600_000;
 /**
  * Deletes the user's usage rows whose grant is no longer in KV (revoked by
  * revokeAllGrants, expired, or removed elsewhere), except rows used within
- * PRUNE_GRACE_MS: one statement. Only call it with the user's complete
- * grant list.
+ * PRUNE_GRACE_MS and paused rows (`disabled_at is not null`, #6135: a delayed
+ * GET cleanup must never erase an active pause). Only call it with the user's
+ * complete grant list.
  */
 export async function pruneGrantUsage(
   env: Env,
@@ -423,6 +424,7 @@ export async function pruneGrantUsage(
     env.DB,
     `delete from agent_grants where user_id = ?
        and grant_id not in (select value from json_each(?))
+       and disabled_at is null
        and (last_used_at is null or last_used_at < ?)`,
   )
     .bind(userId, JSON.stringify(liveGrantIds), now - PRUNE_GRACE_MS)
