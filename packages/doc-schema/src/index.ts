@@ -3,6 +3,7 @@ export {
   extractFrontmatter,
   type FrontmatterMeta,
   isAllowedFrontmatter,
+  MAX_FRONTMATTER_BYTES,
   MAX_FRONTMATTER_CHARS,
   parseFrontmatterMeta,
 } from "./frontmatter.ts";

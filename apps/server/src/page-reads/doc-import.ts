@@ -15,7 +15,7 @@ import {
   type FrontmatterMeta,
   isAllowedExternalImageUrl,
   isAllowedFrontmatter,
-  MAX_FRONTMATTER_CHARS,
+  MAX_FRONTMATTER_BYTES,
   parseFrontmatterMeta,
   RASTER_DATA_IMAGE_URL_RE,
   rewriteMarkdownImageSources,
@@ -636,7 +636,7 @@ async function buildImportPlan(
     throw bad(
       "content",
       "frontmatter_too_large",
-      `YAML frontmatter exceeds the ${MAX_FRONTMATTER_CHARS} character limit or contains invalid characters.`,
+      `YAML frontmatter must be under ${MAX_FRONTMATTER_BYTES} UTF-8 bytes and contain valid characters.`,
     );
   }
   const frontmatterMeta = frontmatter ? parseFrontmatterMeta(frontmatter) : {};

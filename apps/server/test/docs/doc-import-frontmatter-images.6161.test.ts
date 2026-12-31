@@ -208,15 +208,95 @@ describe("YAML frontmatter on Doc import (#6161, strip_preserve_meta)", () => {
     });
   });
 
-  it("rejects oversized (>= 64 KiB) YAML frontmatter consistently before storage", async () => {
-    const huge = `---\ntitle: Oversized\nnotes: ${"x".repeat(65_536)}\n---\n\n# Body\n`;
-    const r = await post(R.artifacts, {
-      title: "Oversized FM",
+  it("supports YAML keys with spaces and Unicode (hidden body, title fallback, lossless export)", async () => {
+    for (const md of [
+      "---\ntitle: Plan\nlast edited: yesterday\n---\n\nBody\n",
+      "---\ntitle: Plan\n作者: 太郎\n---\n\nBody\n",
+    ]) {
+      const res = await post(R.artifacts, { format: "doc", content: md });
+      expect(res.status, await res.clone().text()).toBe(201);
+      const { id } = (await res.json()) as { id: string };
+      const summary = (await (await get(R.artifact(id))).json()) as {
+        title: string;
+      };
+      expect(summary.title).toBe("Plan");
+
+      const jsonTool = await tool(client, "get_artifact", {
+        id,
+        path: "doc.json",
+      });
+      expect(jsonTool.isError, textOf(jsonTool)).toBeFalsy();
+      const docJson = JSON.parse(
+        (jsonTool.structuredContent as { content: string }).content,
+      ) as {
+        attrs?: { frontmatter?: string | null };
+        content?: Array<{ type: string }>;
+      };
+      expect(docJson.attrs?.frontmatter).toContain("title: Plan");
+      expect(docJson.content?.map((n) => n.type)).toEqual(["paragraph"]);
+
+      const mdTool = await tool(client, "get_artifact", { id });
+      expect(mdTool.isError, textOf(mdTool)).toBeFalsy();
+      expect((mdTool.structuredContent as { content: string }).content).toBe(
+        md,
+      );
+    }
+  });
+
+  it("enforces exclusive 64 KiB UTF-8 byte boundary (just below accepted, at 65,536 bytes and multi-byte UTF-8 rejected)", async () => {
+    // 65,535 UTF-8 bytes including fences -> accepted cleanly and preserved hidden from body.
+    const justBelow = `---\nnotes: ${"a".repeat(65_520)}\n---\n\n# Body\n`;
+    const rOk = await post(R.artifacts, {
+      title: "Just Below FM Cap",
       format: "doc",
-      content: huge,
+      content: justBelow,
     });
-    expect(r.status).toBe(400);
-    expect((await errOf(r)).details).toMatchObject({
+    expect(rOk.status, await rOk.clone().text()).toBe(201);
+    const { id } = (await rOk.json()) as { id: string };
+    expect(await (await get(R.versionFile(id, 1, "doc.md"))).text()).toBe(
+      justBelow,
+    );
+    // Seed live DocRoom via edit_doc, then save v2 to verify full 65,535-byte
+    // frontmatter survives Yjs seeding, live editing, and snapshot export hidden from HTML.
+    const editOk = await tool(client, "edit_doc", {
+      id,
+      ops: [{ op: "replace", quote: "Body", with: "Body updated" }],
+    });
+    expect(editOk.isError, textOf(editOk)).toBeFalsy();
+    const saveOk = await post(R.docSaveVersion(id), { name: "near-limit" });
+    expect(saveOk.status, await saveOk.clone().text()).toBe(201);
+    const { version: v2 } = (await saveOk.json()) as { version: number };
+    expect(await (await get(R.versionFile(id, v2, "doc.md"))).text()).toBe(
+      justBelow.replace("# Body", "# Body updated"),
+    );
+    const v2Html = await (
+      await get(R.versionFile(id, v2, "index.html"))
+    ).text();
+    expect(v2Html).toContain("<h1>Body updated</h1>");
+    expect(v2Html).not.toContain("notes:");
+
+    // Exactly 65,536 UTF-8 bytes ASCII inclusive of fences -> 400 frontmatter_too_large.
+    const atBoundary = `---\nnotes: ${"a".repeat(65_521)}\n---\n\n# Body\n`;
+    const rAt = await post(R.artifacts, {
+      title: "At FM Cap",
+      format: "doc",
+      content: atBoundary,
+    });
+    expect(rAt.status).toBe(400);
+    expect((await errOf(rAt)).details).toMatchObject({
+      path: "content",
+      reason: "frontmatter_too_large",
+    });
+
+    // Multi-byte UTF-8: 34,000 'é' = 68,015 UTF-8 bytes (34,015 UTF-16 length) -> 400 frontmatter_too_large.
+    const multiByte = `---\nnotes: ${"é".repeat(34_000)}\n---\n\n# Body\n`;
+    const rMb = await post(R.artifacts, {
+      title: "Multi-byte FM Cap",
+      format: "doc",
+      content: multiByte,
+    });
+    expect(rMb.status).toBe(400);
+    expect((await errOf(rMb)).details).toMatchObject({
       path: "content",
       reason: "frontmatter_too_large",
     });

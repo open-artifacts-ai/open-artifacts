@@ -3,19 +3,43 @@
 // strip_preserve_meta — hide from Doc body, preserve raw block in metadata
 // for lossless LF-normalized .md export).
 
-/** Maximum raw YAML frontmatter block size stored in Doc metadata (64 KiB). */
-export const MAX_FRONTMATTER_CHARS = 64 * 1024;
+/** Exclusive UTF-8 byte upper limit for YAML frontmatter stored in Doc metadata (must be < 64 KiB). */
+export const MAX_FRONTMATTER_BYTES = 64 * 1024;
+/** @deprecated Alias for `MAX_FRONTMATTER_BYTES`. */
+export const MAX_FRONTMATTER_CHARS = MAX_FRONTMATTER_BYTES;
 
 const MAX_META_TITLE_CHARS = 200;
 const MAX_META_DESCRIPTION_CHARS = 2000;
 
+const utf8Encoder = new TextEncoder();
+
 const OPEN_DELIM_RE = /^---[ \t]*$/;
 const CLOSE_DELIM_RE = /^(?:---|\.\.\.)[ \t]*$/;
-const YAML_MAPPING_LINE_RE =
-  /^(?:[A-Za-z0-9_.-]+|"[^"\n]+"|'[^'\n]+')[ \t]*:(?:[ \t]|$)/;
 const YAML_SEQ_LINE_RE = /^-(?:[ \t]|$)/;
+const PLAIN_KEY_FORBIDDEN_START = new Set([
+  "#",
+  ":",
+  "[",
+  "]",
+  "{",
+  "}",
+  ",",
+  "&",
+  "*",
+  "!",
+  "|",
+  ">",
+  "'",
+  '"',
+  "%",
+  "@",
+  "`",
+  "?",
+]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are stripped from extracted metadata
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are rejected in YAML keys
+const HAS_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const CONTROL_KEEP_NL_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters excluding newline/tab are stripped from multiline descriptions
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
@@ -35,6 +59,71 @@ export interface FrontmatterMeta {
 }
 
 /**
+ * Whether a top-level (0-indent) line is a valid YAML mapping entry (`key: ...`),
+ * supporting plain keys with internal spaces and Unicode (e.g. `last edited:`,
+ * `作者:`) as well as single/double-quoted keys, while rejecting Markdown
+ * headings (`# Heading`), URLs (`https://...`), and unkeyed prose.
+ */
+function isYamlMappingLine(line: string): boolean {
+  if (line.length === 0) return false;
+  const first = line[0] ?? "";
+  if (first === '"') {
+    let i = 1;
+    while (i < line.length) {
+      if (line[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (line[i] === '"') {
+        return /^[ \t]*:(?:[ \t]|$)/.test(line.slice(i + 1));
+      }
+      i++;
+    }
+    return false;
+  }
+  if (first === "'") {
+    let i = 1;
+    while (i < line.length) {
+      if (line[i] === "'") {
+        if (line[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        return /^[ \t]*:(?:[ \t]|$)/.test(line.slice(i + 1));
+      }
+      i++;
+    }
+    return false;
+  }
+  if (
+    first === " " ||
+    first === "\t" ||
+    PLAIN_KEY_FORBIDDEN_START.has(first) ||
+    YAML_SEQ_LINE_RE.test(line)
+  ) {
+    return false;
+  }
+  // Find the first YAML mapping separator `:` followed by whitespace or EOL.
+  let colonIdx = -1;
+  for (let i = 1; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "#" && (line[i - 1] === " " || line[i - 1] === "\t")) {
+      return false;
+    }
+    if (ch === ":") {
+      const next = line[i + 1];
+      if (next === undefined || next === " " || next === "\t") {
+        colonIdx = i;
+        break;
+      }
+    }
+  }
+  if (colonIdx <= 0) return false;
+  const key = line.slice(0, colonIdx).trimEnd();
+  return key.length > 0 && !HAS_CONTROL_CHARS_RE.test(key);
+}
+
+/**
  * Verify that the inner lines between `---` and `---`/`...` form a YAML
  * mapping rather than a Markdown heading or prose framed by thematic breaks
  * (e.g. `---\n\n# Introduction\n\n---\n\nBody`).
@@ -48,7 +137,7 @@ function looksLikeYamlFrontmatterBody(innerLines: readonly string[]): boolean {
     // Top-level YAML comments (note: a heading `# Intro` without any mapping
     // line still fails because `hasMapping` stays false).
     if (line[0] === "#") continue;
-    if (YAML_MAPPING_LINE_RE.test(line)) {
+    if (isYamlMappingLine(line)) {
       hasMapping = true;
       continue;
     }
@@ -102,7 +191,7 @@ export function isAllowedFrontmatter(value: unknown): value is string | null {
   if (typeof value !== "string") return false;
   if (
     value.length === 0 ||
-    value.length > MAX_FRONTMATTER_CHARS ||
+    utf8Encoder.encode(value).byteLength >= MAX_FRONTMATTER_BYTES ||
     value.includes("\u0000") ||
     value.includes("\r")
   ) {

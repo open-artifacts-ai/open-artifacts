@@ -248,17 +248,58 @@ describe("YAML frontmatter preservation (#6161, strip_preserve_meta)", () => {
     }
   });
 
-  it("strips oversized (>= 64 KiB) YAML frontmatter without leaking hr or raw YAML into visible body", () => {
-    const huge = `---\ntitle: Oversized\nnotes: ${"a".repeat(65_536)}\n---\n\n# Visible Heading\n\nKeep me.\n`;
-    const imp = markdownToDoc(huge);
-    expect(imp.frontmatter).toBeNull();
-    expect(imp.changes.map((c) => c.kind)).toEqual(["frontmatter"]);
-    expect(imp.json.content?.map((n) => n.type)).toEqual([
+  it("preserves YAML frontmatter with spaced and Unicode keys (hidden body, title fallback, lossless export)", () => {
+    for (const md of [
+      "---\ntitle: Plan\nlast edited: yesterday\n---\n\nBody\n",
+      "---\ntitle: Plan\n作者: 太郎\n---\n\nBody\n",
+      "---\ntitle: Plan\n\"quoted: key\": ok\n'single''s key': yes\n---\n\nBody\n",
+    ]) {
+      const imp = markdownToDoc(md);
+      expect(imp.changes, md).toEqual([]);
+      expect(imp.frontmatter, md).not.toBeNull();
+      expect(imp.frontmatterMeta, md).toEqual({ title: "Plan" });
+      expect(
+        imp.json.content?.map((n) => n.type),
+        md,
+      ).toEqual(["paragraph"]);
+      expect(imp.doc.textContent, md).toBe("Body");
+      expect(docToMarkdown(imp.doc), md).toBe(md);
+    }
+  });
+
+  it("enforces exclusive 64 KiB UTF-8 byte boundary (just below accepted, at/above and multi-byte stripped without leaking)", () => {
+    // "---\nnotes: " (11 bytes) + value + "\n---" (4 bytes) = 15 + value UTF-8 bytes.
+    const justBelow = `---\nnotes: ${"a".repeat(65_520)}\n---\n\n# Visible Heading\n`;
+    const okImp = markdownToDoc(justBelow);
+    expect(new TextEncoder().encode(okImp.frontmatter ?? "").byteLength).toBe(
+      65_535,
+    );
+    expect(okImp.changes).toEqual([]);
+    expect(okImp.json.content?.map((n) => n.type)).toEqual(["heading"]);
+    expect(docToMarkdown(okImp.doc)).toBe(justBelow);
+
+    // Exactly 65,536 UTF-8 bytes inclusive of fences -> rejected/stripped without leaking into body.
+    const atBoundary = `---\nnotes: ${"a".repeat(65_521)}\n---\n\n# Visible Heading\n\nKeep me.\n`;
+    const atImp = markdownToDoc(atBoundary);
+    expect(atImp.frontmatter).toBeNull();
+    expect(atImp.changes.map((c) => c.kind)).toEqual(["frontmatter"]);
+    expect(atImp.json.content?.map((n) => n.type)).toEqual([
       "heading",
       "paragraph",
     ]);
-    expect(imp.doc.textContent).toBe("Visible HeadingKeep me.");
-    expect(imp.doc.textContent).not.toContain("notes:");
+    expect(atImp.doc.textContent).toBe("Visible HeadingKeep me.");
+
+    // Multi-byte UTF-8: 34,000 'é' = 68,000 bytes (68,015 bytes incl. fences, < 65,536 UTF-16 code units).
+    const multiByte = `---\nnotes: ${"é".repeat(34_000)}\n---\n\n# Visible Heading\n\nKeep me.\n`;
+    const mbImp = markdownToDoc(multiByte);
+    expect(mbImp.frontmatter).toBeNull();
+    expect(mbImp.changes.map((c) => c.kind)).toEqual(["frontmatter"]);
+    expect(mbImp.json.content?.map((n) => n.type)).toEqual([
+      "heading",
+      "paragraph",
+    ]);
+    expect(mbImp.doc.textContent).toBe("Visible HeadingKeep me.");
+    expect(mbImp.doc.textContent).not.toContain("notes:");
   });
 });
 
