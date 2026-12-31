@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.706.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.2...v0.706.0) (2026-12-31)
+
+
+### Features
+
+* **docs:** consolidate Doc image Alt and Caption into a single Caption field ([#6166](https://github.com/open-artifacts-ai/open-artifacts/issues/6166)) ([#6184](https://github.com/open-artifacts-ai/open-artifacts/issues/6184)) ([7783b55](https://github.com/open-artifacts-ai/open-artifacts/commit/7783b55c58e4e0a01c455edd03812b594abfeee7))
+
+
+### Bug Fixes
+
+* **ai:** distinguish unreadable Docs from edit access refusals ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429), [#6170](https://github.com/open-artifacts-ai/open-artifacts/issues/6170)) ([#6187](https://github.com/open-artifacts-ai/open-artifacts/issues/6187)) ([7e02b40](https://github.com/open-artifacts-ai/open-artifacts/commit/7e02b402bfd64afa01072dca4363dc9648e6b953))
+
 ## [0.705.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.1...v0.705.2) (2026-12-31)
 
 
