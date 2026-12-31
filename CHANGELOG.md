@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.705.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.1...v0.705.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **auth:** bootstrap OWNER_EMAIL as owner during email-code sign-in ([#6172](https://github.com/open-artifacts-ai/open-artifacts/issues/6172)) ([#6182](https://github.com/open-artifacts-ai/open-artifacts/issues/6182)) ([a9d8382](https://github.com/open-artifacts-ai/open-artifacts/commit/a9d838240e1e20661fb257eeefe139f6a7ee78ae))
+* **docs:** fix Tiptap/doc-schema Yjs parity, recover hashed code marks, and add structured UNREADABLE diagnostics (Refs [#6170](https://github.com/open-artifacts-ai/open-artifacts/issues/6170)) ([#6180](https://github.com/open-artifacts-ai/open-artifacts/issues/6180)) ([6e4cec3](https://github.com/open-artifacts-ai/open-artifacts/commit/6e4cec3b14bcfec598e8bbffcef3d28089ff1474))
+
 ## [0.705.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.0...v0.705.1) (2026-12-31)
 
 
