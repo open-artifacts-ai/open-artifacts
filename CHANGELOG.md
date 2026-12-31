@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.702.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.2...v0.702.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **slides:** fix presenter blank-screen sync and close-cleanup race ([#6158](https://github.com/open-artifacts-ai/open-artifacts/issues/6158)) ([4210d25](https://github.com/open-artifacts-ai/open-artifacts/commit/4210d25d49794af2572a7dcbe67ac967de766c14))
+
 ## [0.702.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.702.1...v0.702.2) (2026-12-31)
 
 
