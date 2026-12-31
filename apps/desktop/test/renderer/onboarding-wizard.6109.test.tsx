@@ -172,10 +172,7 @@ function makeDesktopBridge(opts: {
       reload: vi.fn().mockResolvedValue({ ok: true }),
     },
     connectors: {
-      detect: vi.fn().mockResolvedValue({
-        connectors: opts.connectors ?? mixedConnectors,
-        guided: [],
-      }),
+      detect: vi.fn().mockResolvedValue(opts.connectors ?? mixedConnectors),
       connect: vi.fn().mockResolvedValue({ ok: true }),
       disconnect: vi.fn().mockResolvedValue({ ok: true }),
       restart: vi.fn().mockResolvedValue({ ok: true }),
@@ -288,9 +285,16 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
     ).toBeVisible();
   });
 
-  it("restricts memory scan strictly to connected sources and never scans disconnected apps", async () => {
+  it("advances immediately to Step 5 while background memory import runs strictly for connected sources", async () => {
     const onWizardStep = vi.fn();
+    let resolveDetect!: (v: unknown) => void;
     const memoryScan = makeMemoryScanMock();
+    (memoryScan.detect as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDetect = resolve;
+        }),
+    );
 
     // Case A: zero connected apps -> checkbox disabled, zero memoryScan calls, bgMemoryOptIn=false
     const { rerender } = render(
@@ -318,12 +322,9 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
     expect(memoryScan.detect).not.toHaveBeenCalled();
-    expect(onWizardStep).toHaveBeenCalledWith(5, {
-      bgMemoryOptIn: false,
-      skipped: undefined,
-    });
+    expect(onWizardStep).toHaveBeenCalledWith(5, { bgMemoryOptIn: false });
 
-    // Case B: only Claude Code is connected (Codex is disconnected) -> scans ONLY ["claude-code"]
+    // Case B: only Claude Code is connected (Codex is disconnected) -> advances IMMEDIATELY before detect resolves, and scans ONLY ["claude-code"]
     onWizardStep.mockClear();
     rerender(
       <OnboardingConnectView
@@ -350,6 +351,36 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
     expect(document.querySelector(".oa-setup.oa-onboard-body")).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    // Immediate advance to Step 5 BEFORE detect/run/submit complete (and never prematurely marking bgMemoryOptIn=true)
+    expect(onWizardStep).toHaveBeenCalledTimes(1);
+    expect(onWizardStep).toHaveBeenCalledWith(5, {});
+    expect(memoryScan.detect).toHaveBeenCalledTimes(1);
+    expect(memoryScan.run).not.toHaveBeenCalled();
+
+    // Resolve background detect -> finishes run + submit strictly for connected claude-code only
+    resolveDetect({
+      ok: true,
+      sinceDays: 90,
+      matchedApps: 2,
+      totalSessions: 5,
+      sources: [
+        {
+          harness: "claude-code",
+          displayName: "Claude Code",
+          sessions: 3,
+          status: "ok",
+          core: true,
+        },
+        {
+          harness: "codex",
+          displayName: "Codex",
+          sessions: 2,
+          status: "ok",
+          core: true,
+        },
+      ],
+    });
+
     await waitFor(() => {
       expect(memoryScan.run).toHaveBeenCalledWith({
         harnesses: ["claude-code"],
@@ -360,11 +391,112 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
         scanId: "scan_6109_1",
         keptSignalIndices: [0, 1],
       });
-      expect(onWizardStep).toHaveBeenCalledWith(5, { bgMemoryOptIn: true });
     });
   });
 
-  it("surfaces memory scan failure with Retry and Continue without importing, and cancels on Back/Skip", async () => {
+  it("resets busy state and cancels old scan when workspaceHost changes mid-scan without unmounting", async () => {
+    const onWizardStep = vi.fn();
+    let resolveFirstDetect!: (v: unknown) => void;
+    const memoryScan = makeMemoryScanMock();
+    (memoryScan.detect as ReturnType<typeof vi.fn>)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstDetect = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        sinceDays: 90,
+        matchedApps: 1,
+        totalSessions: 3,
+        sources: [
+          {
+            harness: "claude-code",
+            displayName: "Claude Code",
+            sessions: 3,
+            status: "ok",
+            core: true,
+          },
+        ],
+      });
+
+    const { rerender } = render(
+      <OnboardingConnectView
+        wizardV1
+        contextBootstrapEnabled
+        memoryScan={memoryScan}
+        onWizardStep={onWizardStep}
+        os="mac"
+        theme="light"
+        workspaceHost="ws-one.open-artifacts.app"
+        mcpUrl="https://ws-one.open-artifacts.app/mcp"
+        connectors={mixedConnectors}
+        onConnect={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    expect(
+      document.querySelector('[data-wizard-memory-status="running"]'),
+    ).not.toBeNull();
+    expect(memoryScan.detect).toHaveBeenCalledTimes(1);
+
+    // Switch workspace prop mid-scan WITHOUT unmounting
+    rerender(
+      <OnboardingConnectView
+        wizardV1
+        contextBootstrapEnabled
+        memoryScan={memoryScan}
+        onWizardStep={onWizardStep}
+        os="mac"
+        theme="light"
+        workspaceHost="ws-two.open-artifacts.app"
+        mcpUrl="https://ws-two.open-artifacts.app/mcp"
+        connectors={mixedConnectors}
+        onConnect={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+      />,
+    );
+
+    // Old scan cancelled and busy state cleared immediately for the new workspace
+    expect(memoryScan.cancel).toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-wizard-memory-status="running"]'),
+    ).toBeNull();
+
+    // Late resolution from ws-one must be ignored (no run/submit for cancelled scan)
+    resolveFirstDetect({
+      ok: true,
+      sinceDays: 90,
+      matchedApps: 1,
+      totalSessions: 3,
+      sources: [
+        {
+          harness: "claude-code",
+          displayName: "Claude Code",
+          sessions: 3,
+          status: "ok",
+          core: true,
+        },
+      ],
+    });
+    expect(memoryScan.run).not.toHaveBeenCalled();
+
+    // Starting on ws-two works cleanly (not stuck busy)
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    await waitFor(() => {
+      expect(memoryScan.detect).toHaveBeenCalledTimes(2);
+      expect(memoryScan.submit).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("surfaces inline memory import error with Retry when background import fails while on Step 4", async () => {
     const onWizardStep = vi.fn();
     const memoryScan = makeMemoryScanMock();
     (memoryScan.submit as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
@@ -391,19 +523,21 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
       />,
     );
 
-    // First Continue hits submit failure -> stays on Step 4, displays error + Retry + Continue without importing
     fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    expect(onWizardStep).toHaveBeenCalledWith(5, {});
+
     await waitFor(() => {
       expect(
         screen.getByText("Memory processing unavailable right now."),
       ).toBeVisible();
     });
-    expect(onWizardStep).not.toHaveBeenCalled();
 
-    // Retry succeeds -> advances with bgMemoryOptIn: true
+    // Retry succeeds cleanly
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
-      expect(onWizardStep).toHaveBeenCalledWith(5, { bgMemoryOptIn: true });
+      expect(
+        document.querySelector('[data-wizard-memory-status="submitted"]'),
+      ).not.toBeNull();
     });
   });
 
@@ -559,5 +693,112 @@ describe("DesktopApp #6109 wizard routing (bridge switch, fresh sign-in, returni
       ).not.toBeNull();
     });
     expect(document.querySelector(".oa-setup.oa-onboard-body")).not.toBeNull();
+  });
+
+  it("keeps background memory import alive after advancing to Step 5 and shows Retry recovery on workspace if submit fails", async () => {
+    const { bridge, emitStateChanged } = makeDesktopBridge({
+      signedIn: true,
+      wizardOnboarding: true,
+      wizardResumeStep4: false,
+      contextBootstrapEnabled: true,
+      connectors: mixedConnectors,
+    });
+    let resolveDetect!: (v: unknown) => void;
+    const scan = bridge.memoryScan as BackgroundMemoryScanApi;
+    (scan.detect as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDetect = resolve;
+        }),
+    );
+    (scan.submit as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: false,
+      code: "processing_unavailable",
+      error: "Background memory import failed temporarily.",
+    });
+
+    render(<DesktopApp bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(bridge.app.status).toHaveBeenCalled();
+    });
+
+    // Enter Desktop Step 4 via workspace bridge force event
+    emitStateChanged({
+      screen: "onboarding",
+      force: true,
+      wizardOnboarding: true,
+      wizardResumeStep4: true,
+      contextBootstrapEnabled: true,
+    });
+
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-onboarding-wizard-desktop-s4]"),
+      ).not.toBeNull();
+      expect(screen.getByRole("checkbox")).toBeChecked();
+    });
+
+    // Click Continue -> advances IMMEDIATELY to Step 5 (unmounting Screen 4) while detect is still pending
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    expect(bridge.tabs.open).toHaveBeenCalledWith(
+      "https://acme.open-artifacts.app/?wizardStep=5",
+    );
+    expect(scan.detect).toHaveBeenCalledTimes(1);
+    expect(scan.cancel).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-onboarding-wizard-desktop-s4]"),
+      ).toBeNull();
+      expect(document.querySelector(".oa-win")).not.toBeNull();
+    });
+
+    // Background scan continues after Screen 4 unmounted and hits submit failure -> recovery dialog appears on workspace
+    resolveDetect({
+      ok: true,
+      sinceDays: 90,
+      matchedApps: 2,
+      totalSessions: 5,
+      sources: [
+        {
+          harness: "claude-code",
+          displayName: "Claude Code",
+          sessions: 3,
+          status: "ok",
+          core: true,
+        },
+        {
+          harness: "codex",
+          displayName: "Codex",
+          sessions: 2,
+          status: "ok",
+          core: true,
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-bg-memory-error-dialog]"),
+      ).not.toBeNull();
+      expect(
+        screen.getByText("Background memory import failed temporarily."),
+      ).toBeVisible();
+    });
+    expect(scan.run).toHaveBeenCalledWith({
+      harnesses: ["claude-code"],
+      sinceDays: 90,
+      transcriptsOnly: true,
+    });
+
+    // Clicking Retry import restarts the scan in background and clears the recovery dialog on success
+    fireEvent.click(screen.getByRole("button", { name: "Retry import" }));
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-bg-memory-error-dialog]"),
+      ).toBeNull();
+      expect(scan.submit).toHaveBeenCalledTimes(2);
+    });
   });
 });

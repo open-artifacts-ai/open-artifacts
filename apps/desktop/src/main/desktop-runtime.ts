@@ -2877,10 +2877,13 @@ export function createDesktopRuntime(
         screen === "onboarding"
           ? {
               screen,
-              force: true,
               desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
               ...(signedIn && wizardOnboarding
-                ? { wizardOnboarding: true, wizardResumeStep4: true }
+                ? {
+                    force: true,
+                    wizardOnboarding: true,
+                    wizardResumeStep4: true,
+                  }
                 : {}),
               contextBootstrapEnabled: isContextBootstrapEnabled(),
             }

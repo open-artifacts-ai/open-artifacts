@@ -183,6 +183,24 @@ export interface OnboardingWizardProps {
   onRefresh?: () => void;
 }
 
+interface DesktopHandoffParams {
+  readonly nextStep: 3 | 5;
+  readonly bgMemoryParam: string | null;
+  readonly skipped: boolean;
+}
+
+function readDesktopHandoffParams(): DesktopHandoffParams | null {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  const rawStep = params.get("wizardStep");
+  if (rawStep !== "3" && rawStep !== "5") return null;
+  return {
+    nextStep: Number(rawStep) as 3 | 5,
+    bgMemoryParam: params.get("bgMemory"),
+    skipped: params.get("skipped") === "1",
+  };
+}
+
 export function OnboardingWizard({
   me,
   wizard,
@@ -210,23 +228,34 @@ export function OnboardingWizard({
   const updateAsstMut = useUpdateAssistantIdentity(me.user.id);
   const uploadAsstMut = useUploadAssistantAvatar(me.user.id);
 
-  // Active step synced with server `currentStep`
-  const [step, setStep] = useState<OnboardingWizardStep>(wizard.currentStep);
+  // Consume Desktop Screen 4 handoff query params (`/?wizardStep=3|5&bgMemory=1|0`)
+  // synchronously on mount so initial `step` never briefly renders Step 4 and
+  // automatic native Step 4 open stays suppressed across return & 503 rollback.
+  const initialHandoffRef = useRef<DesktopHandoffParams | null>(
+    readDesktopHandoffParams(),
+  );
+  const suppressAutoOpenStep4Ref = useRef(initialHandoffRef.current !== null);
+
+  // Active step synced with server `currentStep` changes
+  const [step, setStep] = useState<OnboardingWizardStep>(
+    () => initialHandoffRef.current?.nextStep ?? wizard.currentStep,
+  );
+  const prevServerStepRef = useRef<OnboardingWizardStep>(wizard.currentStep);
   useEffect(() => {
-    setStep(wizard.currentStep);
+    if (wizard.currentStep !== prevServerStepRef.current) {
+      prevServerStepRef.current = wizard.currentStep;
+      setStep(wizard.currentStep);
+    }
   }, [wizard.currentStep]);
 
-  // Consume Desktop Screen 4 handoff query params (`/?wizardStep=3|5&bgMemory=1|0`)
   const consumedHandoffRef = useRef(false);
   useEffect(() => {
     if (consumedHandoffRef.current || typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const rawStep = params.get("wizardStep");
-    if (rawStep !== "3" && rawStep !== "5") return;
+    const handoff = initialHandoffRef.current ?? readDesktopHandoffParams();
+    if (!handoff) return;
     consumedHandoffRef.current = true;
-    const nextStep = Number(rawStep) as 3 | 5;
-    const bgMemoryParam = params.get("bgMemory");
-    const skipped = params.get("skipped") === "1";
+    suppressAutoOpenStep4Ref.current = true;
+    const params = new URLSearchParams(window.location.search);
     params.delete("wizardStep");
     params.delete("bgMemory");
     params.delete("skipped");
@@ -237,19 +266,20 @@ export function OnboardingWizard({
       `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
     );
     const patch: OnboardingWizardPatch = {
-      currentStep: nextStep,
-      ...(nextStep === 5 && !skipped
+      currentStep: handoff.nextStep,
+      ...(handoff.nextStep === 5 && !handoff.skipped
         ? { completedSteps: mergeCompleted(wizard.completedSteps, 4) }
         : {}),
-      ...(bgMemoryParam === "1"
+      ...(handoff.bgMemoryParam === "1"
         ? { bgMemoryOptIn: true }
-        : bgMemoryParam === "0"
+        : handoff.bgMemoryParam === "0"
           ? { bgMemoryOptIn: false }
           : {}),
     };
-    setStep(nextStep);
+    setStep(handoff.nextStep);
     onExternalError?.(null);
     void patchMut.mutateAsync(patch).catch((err) => {
+      suppressAutoOpenStep4Ref.current = true;
       setStep(wizard.currentStep);
       onExternalError?.(onboardingWizardErrorCopy(err));
     });
@@ -374,6 +404,9 @@ export function OnboardingWizard({
       desktopBridgeOpenedStep4.current = false;
       return;
     }
+    if (suppressAutoOpenStep4Ref.current) {
+      return;
+    }
     const bridge = window.oaDesktop as
       | {
           openOnboardingConnect?: () => Promise<void>;
@@ -471,6 +504,9 @@ export function OnboardingWizard({
   ): Promise<boolean> => {
     setErr?.(null);
     onExternalError?.(null);
+    if (nextStep === 4) {
+      suppressAutoOpenStep4Ref.current = false;
+    }
     try {
       await patchMut.mutateAsync({ ...extra, currentStep: nextStep });
       setStep(nextStep);

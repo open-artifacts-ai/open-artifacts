@@ -837,4 +837,137 @@ describe("5-Screen New-User Onboarding Wizard (#6109)", () => {
     });
     expect(patches[0]).toEqual({ currentStep: 4 });
   });
+
+  it("suppresses auto-open of native Step 4 on Desktop return (/?wizardStep=5&bgMemory=1) when PATCH succeeds", async () => {
+    const openOnboardingConnect = vi.fn().mockResolvedValue(undefined);
+    (window as { oaDesktop?: unknown }).oaDesktop = {
+      isDesktop: true,
+      openOnboardingConnect,
+      openAgentsPanel: vi.fn().mockResolvedValue(undefined),
+    };
+
+    let wizardSuccess = makeWizardState({
+      status: "in_progress",
+      shouldShow: true,
+      currentStep: 4,
+      completedSteps: [1, 2, 3],
+      role: "engineering",
+    });
+    let resolvePatch!: () => void;
+    const patches: OnboardingWizardPatch[] = [];
+
+    window.history.replaceState(null, "", "/?wizardStep=5&bgMemory=1");
+    mountHosted(
+      "/?wizardStep=5&bgMemory=1",
+      true,
+      (m) => ({
+        ...m,
+        user: { ...m.user, role: "owner" },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      }),
+      [
+        http.get("*/api/v1/onboarding/wizard", () =>
+          HttpResponse.json(wizardSuccess),
+        ),
+        http.patch("*/api/v1/onboarding", async ({ request }) => {
+          const body = (await request.json()) as OnboardingWizardPatch;
+          patches.push(body);
+          await new Promise<void>((resolve) => {
+            resolvePatch = resolve;
+          });
+          wizardSuccess = applyPatch(wizardSuccess, body);
+          return HttpResponse.json(wizardSuccess);
+        }),
+      ],
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="5"]')).not.toBeNull();
+      expect(patches.length).toBe(1);
+    });
+    // Zero auto-open calls before PATCH resolves
+    expect(openOnboardingConnect).toHaveBeenCalledTimes(0);
+
+    resolvePatch();
+    await waitFor(() => {
+      expect(window.location.search).toBe("");
+      expect(document.querySelector('[data-wizard-screen="5"]')).not.toBeNull();
+    });
+    expect(openOnboardingConnect).toHaveBeenCalledTimes(0);
+    expect(patches[0]).toMatchObject({
+      currentStep: 5,
+      bgMemoryOptIn: true,
+      completedSteps: [1, 2, 3, 4],
+    });
+  });
+
+  it("suppresses auto-open of native Step 4 on Desktop return 503 rollback while preserving explicit retry", async () => {
+    const openOnboardingConnect = vi.fn().mockResolvedValue(undefined);
+    (window as { oaDesktop?: unknown }).oaDesktop = {
+      isDesktop: true,
+      openOnboardingConnect,
+      openAgentsPanel: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const wizardRollback = makeWizardState({
+      status: "in_progress",
+      shouldShow: true,
+      currentStep: 4,
+      completedSteps: [1, 2, 3],
+      role: "engineering",
+    });
+    let rejectPatch!: () => void;
+
+    window.history.replaceState(null, "", "/?wizardStep=5&bgMemory=1");
+    mountHosted(
+      "/?wizardStep=5&bgMemory=1",
+      true,
+      (m) => ({
+        ...m,
+        user: { ...m.user, role: "owner" },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      }),
+      [
+        http.get("*/api/v1/onboarding/wizard", () =>
+          HttpResponse.json(wizardRollback),
+        ),
+        http.patch("*/api/v1/onboarding", async () => {
+          await new Promise<void>((resolve) => {
+            rejectPatch = resolve;
+          });
+          return HttpResponse.json(
+            {
+              error: {
+                code: "storage_unavailable",
+                message: "Temporary wizard sync error.",
+              },
+            },
+            { status: 503 },
+          );
+        }),
+      ],
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="5"]')).not.toBeNull();
+      expect(rejectPatch).toBeTypeOf("function");
+    });
+    expect(openOnboardingConnect).toHaveBeenCalledTimes(0);
+
+    rejectPatch();
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="4"]')).not.toBeNull();
+      expect(
+        screen.getByText("Temporary wizard sync error."),
+      ).toBeInTheDocument();
+    });
+    // Still zero automatic opens after rollback back to Step 4
+    expect(openOnboardingConnect).toHaveBeenCalledTimes(0);
+
+    // Explicit retry button on Step 4 still invokes native Desktop app setup
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Desktop app setup" }),
+    );
+    expect(openOnboardingConnect).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,4 +1,8 @@
-import type { ConnectorId, DesktopLoadError } from "@oa/desktop-core";
+import type {
+  ConnectorId,
+  DesktopLoadError,
+  MemoryScanHarnessId,
+} from "@oa/desktop-core";
 import type { GuidedId } from "@oa/desktop-core/connector-registry";
 import { isPaletteKey } from "@oa/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -6,6 +10,7 @@ import type { LiveAgentSummary } from "../live-agents.ts";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
+import type { BackgroundMemoryImportState } from "./background-memory-import.ts";
 import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
 import { HelperPopover } from "./components/HelperPopover.tsx";
 import type { InstanceUiSummary } from "./components/InstancesUi.tsx";
@@ -107,6 +112,10 @@ export interface DesktopShellProps {
   memoryDistillEnabled?: boolean;
   workspaceHosted?: boolean;
   memoryScan?: ChromeDesktopApi["memoryScan"];
+  bgMemoryImportState?: BackgroundMemoryImportState;
+  onStartBgMemoryImport?: (harnesses: readonly MemoryScanHarnessId[]) => void;
+  onRetryBgMemoryImport?: () => void;
+  onDismissBgMemoryImport?: () => void;
   onOpenMemoryBootstrap?: () => void;
   onOpenMemoryUrl?: (
     path: "/memory" | "/memory/import" | "/memory/review",
@@ -231,6 +240,10 @@ export function DesktopShell({
   memoryDistillEnabled = false,
   workspaceHosted = false,
   memoryScan,
+  bgMemoryImportState,
+  onStartBgMemoryImport,
+  onRetryBgMemoryImport,
+  onDismissBgMemoryImport,
   onOpenMemoryBootstrap,
   onOpenMemoryUrl,
   onOpenWizardStepUrl,
@@ -558,12 +571,22 @@ export function DesktopShell({
           desktopFirst={desktopFirstOnboarding}
           wizardV1={wizardOnboarding}
           memoryScan={memoryScan}
+          bgMemoryImportState={bgMemoryImportState}
+          onStartBgMemoryImport={onStartBgMemoryImport}
+          onRetryBgMemoryImport={onRetryBgMemoryImport}
+          onDismissBgMemoryImport={onDismissBgMemoryImport}
           contextBootstrapEnabled={contextBootstrapEnabled}
           onWizardStep={(nextStep, opts) => {
             if (onOpenWizardStepUrl) {
-              const qs = `/?wizardStep=${nextStep}${
-                opts.bgMemoryOptIn ? "&bgMemory=1" : "&bgMemory=0"
-              }${opts.skipped ? "&skipped=1" : ""}`;
+              const bgParam =
+                opts.bgMemoryOptIn === true
+                  ? "&bgMemory=1"
+                  : opts.bgMemoryOptIn === false
+                    ? "&bgMemory=0"
+                    : "";
+              const qs = `/?wizardStep=${nextStep}${bgParam}${
+                opts.skipped ? "&skipped=1" : ""
+              }`;
               onOpenWizardStepUrl(qs);
             } else {
               onActivateTab?.(tabSnapshot.homeTab.id);
