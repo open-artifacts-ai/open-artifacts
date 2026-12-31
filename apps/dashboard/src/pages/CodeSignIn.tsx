@@ -317,9 +317,10 @@ export function CodeSignIn({
     setBusy(true);
     try {
       const verified = await verifyCode(normalizeCode(code));
-      markPostLoginHandoff();
+      const destination = safeNext(verified.next);
+      markPostLoginHandoff(destination);
       // The server's address, through the same guard: a hostile `next` never leaves the app.
-      location.assign(safeNext(verified.next));
+      location.assign(destination);
     } catch (e) {
       const failure =
         e instanceof ApiClientError ? verifyFailure(e.details) : null;

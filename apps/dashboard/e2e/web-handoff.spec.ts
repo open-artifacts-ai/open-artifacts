@@ -237,6 +237,81 @@ test("abandoned /sign-in -> Back honors Continue in browser without re-launching
   expect(await launches(page)).toEqual([firstUrl]);
 });
 
+test("Ctrl-clicking Google on /sign-in?next=/shared and going Back does not relaunch the artifact", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.goto(enabled);
+  const firstUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  await stay(page).click();
+  await expect(openApp(page)).toBeVisible();
+
+  await page.goto(
+    `/sign-in?hosted=1&next=${encodeURIComponent(`/shared?${flags}`)}`,
+  );
+  const google = page.getByRole("link", { name: "Continue with Google" });
+  await expect(google).toBeVisible();
+
+  // Ctrl-click opens a separate tab without arming post-login handoff on this tab.
+  const [popup] = await Promise.all([
+    page.context().waitForEvent("page"),
+    google.click({ modifiers: ["Control"] }),
+  ]);
+  await popup.close();
+
+  await page.goBack();
+  await expect(openApp(page)).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl]);
+});
+
+test("cancelled same-tab OAuth click returning to an unrelated artifact does not relaunch, while matching target does", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.clock.install();
+  await page.goto(enabled);
+  const firstUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  await stay(page).click();
+  await expect(openApp(page)).toBeVisible();
+
+  const targetPath = `/shared?${flags}`;
+  await page.goto(`/sign-in?hosted=1&next=${encodeURIComponent(targetPath)}`);
+  const google = page.getByRole("link", { name: "Continue with Google" });
+  await expect(google).toBeVisible();
+
+  // Intercept navigation to simulate a cancelled same-tab OAuth click, then go Back to the artifact.
+  await page.evaluate(() => {
+    const a = document.querySelector<HTMLAnchorElement>(
+      'a[href*="/auth/login/google"]',
+    );
+    a?.addEventListener("click", (e) => e.preventDefault(), { once: false });
+  });
+  await google.click();
+  // Explicitly arm for /shared to verify unrelated Back to artifact still does not consume it.
+  await page.evaluate((target) => {
+    sessionStorage.setItem("oa.desktop.postLogin", target);
+  }, targetPath);
+
+  await page.goBack();
+  await expect(openApp(page)).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl]);
+
+  // Now verify landing on the matching destination (/shared) after login DOES hand off cleanly.
+  await page.evaluate((target) => {
+    sessionStorage.setItem("oa.desktop.postLogin", target);
+  }, targetPath);
+  await page.goto(targetPath);
+  const sharedUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl, sharedUrl]);
+
+  await page.clock.fastForward(4000);
+  await expect(stay(page)).toHaveCount(0);
+  await expect(openApp(page)).toHaveCount(0);
+});
+
 test("confirmed email-code sign-in completion triggers post-login auto-handoff with 4s fallback", async ({
   page,
 }) => {

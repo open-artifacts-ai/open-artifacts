@@ -1,3 +1,4 @@
+import { safeNext } from "../auth/safeNext";
 import { isIos } from "../foryou/push";
 
 export const AUTO_OPEN = "oa.desktop.autoOpen";
@@ -51,20 +52,58 @@ export function clearWebStay() {
   }
 }
 
-export function markPostLoginHandoff() {
+export function normalizePostLoginTarget(raw: string): string | null {
+  const safe = safeNext(raw);
   try {
-    sessionStorage.setItem(POST_LOGIN_HANDOFF, "1");
+    const url = new URL(safe, "https://oa.invalid");
+    const pathname =
+      url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+    return `${pathname}${url.search}`;
+  } catch {
+    return null;
+  }
+}
+
+export function markPostLoginHandoff(next: string) {
+  const target = normalizePostLoginTarget(next);
+  if (!target) return;
+  try {
+    sessionStorage.setItem(POST_LOGIN_HANDOFF, target);
   } catch {
     // Session storage unavailable.
   }
 }
 
-export function hasPostLoginHandoff() {
+export function readPostLoginHandoff(): string | null {
   try {
-    return sessionStorage.getItem(POST_LOGIN_HANDOFF) === "1";
+    const value = sessionStorage.getItem(POST_LOGIN_HANDOFF);
+    return value?.startsWith("/") ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function hasPostLoginHandoff() {
+  return readPostLoginHandoff() !== null;
+}
+
+function isBackForwardNavigation() {
+  try {
+    const nav = performance.getEntriesByType("navigation")[0] as
+      | PerformanceNavigationTiming
+      | undefined;
+    return nav?.type === "back_forward";
   } catch {
     return false;
   }
+}
+
+export function matchesPostLoginHandoff(pathname: string, search: string) {
+  if (isBackForwardNavigation()) return false;
+  const expected = readPostLoginHandoff();
+  if (!expected) return false;
+  const actual = normalizePostLoginTarget(`${pathname}${search}`);
+  return actual !== null && actual === expected;
 }
 
 export function clearPostLoginHandoff() {

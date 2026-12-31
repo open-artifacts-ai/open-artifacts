@@ -31,12 +31,13 @@ import {
   destination,
   type HandoffDestination,
   handoffPlatform,
-  hasPostLoginHandoff,
   hasWebBypass,
   isManualButtonDestination,
   launch,
   markWebStay,
+  matchesPostLoginHandoff,
   readAutoOpen,
+  readPostLoginHandoff,
   readWebStay,
   writeAutoOpen,
 } from "./browser";
@@ -99,18 +100,24 @@ export function Handoff({ children }: { children: ReactNode }) {
     auto: false,
   });
   if (visit.key !== key) {
-    const postLogin = Boolean(key) && hasPostLoginHandoff();
+    const postLogin =
+      Boolean(key) && matchesPostLoginHandoff(loc.pathname, loc.searchStr);
     const shouldAuto =
       Boolean(key) && readAutoOpen() && (postLogin || !readWebStay());
     setVisit({ key, auto: shouldAuto });
   }
 
   useEffect(() => {
-    if (key && hasPostLoginHandoff()) {
+    if (!key) return;
+    if (matchesPostLoginHandoff(loc.pathname, loc.searchStr)) {
       clearPostLoginHandoff();
       clearWebStay();
+    } else if (readPostLoginHandoff() !== null) {
+      // Clear any stale marker from an unrelated or abandoned sign-in
+      // without touching the tab's "Continue in browser" choice.
+      clearPostLoginHandoff();
     }
-  }, [key]);
+  }, [key, loc.pathname, loc.searchStr]);
 
   const stay = useCallback(() => {
     markWebStay();

@@ -15,8 +15,10 @@ import {
   isManualButtonDestination,
   markPostLoginHandoff,
   markWebStay,
+  matchesPostLoginHandoff,
   POST_LOGIN_HANDOFF,
   readAutoOpen,
+  readPostLoginHandoff,
   readWebStay,
   WEB_STAY_SESSION,
   writeAutoOpen,
@@ -155,10 +157,14 @@ describe("web handoff (#4656, #6092)", () => {
     expect(readWebStay()).toBe(false);
 
     markWebStay();
-    markPostLoginHandoff();
-    // Arming post-login handoff must NOT delete the tab's stay choice prematurely.
+    markPostLoginHandoff("/shared");
+    // Arming post-login handoff must NOT delete the tab's stay choice prematurely
+    // and only matches the exact intended destination.
     expect(readWebStay()).toBe(true);
     expect(hasPostLoginHandoff()).toBe(true);
+    expect(readPostLoginHandoff()).toBe("/shared");
+    expect(matchesPostLoginHandoff("/shared", "")).toBe(true);
+    expect(matchesPostLoginHandoff("/a/Cd5fGhJkLm6nPqRs", "")).toBe(false);
     clearPostLoginHandoff();
     clearWebStay();
   });
@@ -460,6 +466,99 @@ describe("web handoff (#4656, #6092)", () => {
     mount("/a/Cd5fGhJkLm6nPqRs");
     await screen.findByRole("button", { name: "Open in app" });
     expect(launches).toEqual([]);
+    expect(readWebStay()).toBe(true);
+  });
+
+  it("does NOT arm post-login handoff on Ctrl/Cmd/middle-click of Google OAuth and ignores unrelated destinations", async () => {
+    server.use(
+      http.get("*/auth/providers", () =>
+        HttpResponse.json({
+          mode: "direct",
+          hosted: true,
+          providers: [
+            {
+              id: "google",
+              start: "/auth/login/google",
+              domains: ["example.com"],
+            },
+          ],
+        }),
+      ),
+      ...createHandlers({ flags: { "desktop.app": true } }),
+    );
+    localStorage.setItem(AUTO_OPEN, "true");
+    markWebStay();
+
+    mount("/sign-in?next=%2Fshared");
+    const googleLink = await screen.findByRole("link", {
+      name: "Continue with Google",
+    });
+    // Modified / non-primary clicks (Ctrl-click, Cmd-click, middle-click) never arm the current tab.
+    fireEvent.click(googleLink, { ctrlKey: true });
+    expect(hasPostLoginHandoff()).toBe(false);
+    fireEvent.click(googleLink, { metaKey: true });
+    expect(hasPostLoginHandoff()).toBe(false);
+    fireEvent.click(googleLink, { button: 1 });
+    expect(hasPostLoginHandoff()).toBe(false);
+    cleanup();
+
+    const launches = stubDesktopLaunches();
+    mount("/a/Cd5fGhJkLm6nPqRs");
+    await screen.findByRole("button", { name: "Open in app" });
+    expect(launches).toEqual([]);
+    expect(readWebStay()).toBe(true);
+  });
+
+  it("ignores a same-tab OAuth marker when returning to an unrelated destination and honors it on the matching destination", async () => {
+    server.use(
+      http.get("*/auth/providers", () =>
+        HttpResponse.json({
+          mode: "direct",
+          hosted: true,
+          providers: [
+            {
+              id: "google",
+              start: "/auth/login/google",
+              domains: ["example.com"],
+            },
+          ],
+        }),
+      ),
+      ...createHandlers({ flags: { "desktop.app": true } }),
+    );
+    localStorage.setItem(AUTO_OPEN, "true");
+    markWebStay();
+
+    // Plain same-tab click arms post-login handoff specifically for /shared.
+    mount("/sign-in?next=%2Fshared");
+    const googleLink = await screen.findByRole("link", {
+      name: "Continue with Google",
+    });
+    fireEvent.click(googleLink, { button: 0 });
+    expect(readPostLoginHandoff()).toBe("/shared");
+    cleanup();
+
+    // Returning to an unrelated artifact does NOT consume the override or relaunch it.
+    const launches = stubDesktopLaunches();
+    mount("/a/Cd5fGhJkLm6nPqRs");
+    await screen.findByRole("button", { name: "Open in app" });
+    expect(launches).toEqual([]);
+    expect(readWebStay()).toBe(true);
+    expect(hasPostLoginHandoff()).toBe(false);
+    cleanup();
+
+    // Landing on the matching destination (/shared) after login hands off cleanly.
+    markPostLoginHandoff("/shared");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mount("/shared");
+    await screen.findByRole("button", { name: "Continue in browser" });
+    expect(launches).toHaveLength(1);
+    await act(async () => {
+      vi.advanceTimersByTime(AUTO_FALLBACK_MS);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Continue in browser" }),
+    ).toBeNull();
     expect(readWebStay()).toBe(true);
   });
 

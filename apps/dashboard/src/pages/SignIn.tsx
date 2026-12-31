@@ -1,6 +1,6 @@
 import { AUTH, type InviteInfo } from "@oa/shared";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useState } from "react";
 import { useAuthProviders } from "../api/auth";
 import {
   type AuthProviders,
@@ -123,6 +123,26 @@ const errorCopy = (
 };
 
 /**
+ * Arms post-login Desktop handoff only on plain same-tab clicks (never on
+ * Ctrl/Cmd/Shift/Alt/middle-clicks that open a separate tab) and binds it to
+ * the exact intended `next` destination.
+ */
+const armSameTabLogin =
+  (next: string) => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      e.defaultPrevented ||
+      e.button !== 0 ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.shiftKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    markPostLoginHandoff(next);
+  };
+
+/**
  * A provider's start with `next` added to whatever query it already has
  * ("/auth/login?via=access" keeps `via`). Same-origin path out.
  */
@@ -168,7 +188,7 @@ function AccessSignIn({
         <a
           className="b pri"
           href={next === "/" ? AUTH.login : startHref(AUTH.login, next)}
-          onClick={markPostLoginHandoff}
+          onClick={armSameTabLogin(next)}
         >
           <KeyIcon />
           Continue with single sign-on
@@ -310,7 +330,7 @@ function HostedSignIn({
       <a
         className={primary ? "b pri" : "b sec"}
         href={startHref(access.start, next)}
-        onClick={markPostLoginHandoff}
+        onClick={armSameTabLogin(next)}
       >
         <KeyIcon />
         Continue with single sign-on
@@ -325,7 +345,7 @@ function HostedSignIn({
       key={p.id}
       className={primary ? "b pri" : "b sec"}
       href={startHref(p.start, next)}
-      onClick={markPostLoginHandoff}
+      onClick={armSameTabLogin(next)}
     >
       <ProviderGlyph provider={p.id} />
       <span>{label}</span>
@@ -411,7 +431,7 @@ function HostedSignIn({
             <a
               className="b sec"
               href={googleHref}
-              onClick={markPostLoginHandoff}
+              onClick={armSameTabLogin(next)}
             >
               Try another account
             </a>
@@ -512,7 +532,7 @@ function HostedSignIn({
             <a
               className="b pri"
               href={googleHref}
-              onClick={markPostLoginHandoff}
+              onClick={armSameTabLogin(next)}
             >
               Try another account
             </a>
@@ -559,7 +579,7 @@ function HostedSignIn({
               <a
                 href={googleHref}
                 className="lk"
-                onClick={markPostLoginHandoff}
+                onClick={armSameTabLogin(next)}
               >
                 Continue with Google
               </a>
@@ -696,7 +716,7 @@ function Invited({
               <a
                 className="b pri"
                 href={startHref(google.start, next)}
-                onClick={markPostLoginHandoff}
+                onClick={armSameTabLogin(next)}
               >
                 <ProviderGlyph provider="google" />
                 <span>Join with Google</span>

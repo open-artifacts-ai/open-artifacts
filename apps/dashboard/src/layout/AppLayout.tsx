@@ -228,7 +228,7 @@ function Layout() {
     .every((m) => m.routeId === "__root__");
   useEffect(() => {
     if (anonymous) {
-      markPostLoginHandoff();
+      markPostLoginHandoff(dead ? "/" : loc.pathname + loc.searchStr);
       redirect(
         dead
           ? `${SIGN_IN_PAGE}?dead=1`

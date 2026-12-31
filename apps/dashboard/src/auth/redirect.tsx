@@ -21,7 +21,7 @@ export function useLoginRedirect(when: boolean, next: string) {
   const redirect = useRedirect();
   useEffect(() => {
     if (when && !isEmbed()) {
-      markPostLoginHandoff();
+      markPostLoginHandoff(next);
       redirect(`${AUTH.login}?next=${encodeURIComponent(next)}`);
     }
   }, [when, redirect, next]);
