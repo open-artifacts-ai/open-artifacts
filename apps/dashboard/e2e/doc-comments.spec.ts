@@ -308,3 +308,225 @@ test.describe(`${scheme} ${width}`, () => {
     await axe(page);
   });
 });
+
+// #6174: clicking an inline Ask highlight or chip in a Doc when Comments is
+// closed opens the Comments sidebar/sheet directly to that Ask thread and
+// never renders a floating .oa-doc-ask-popover (desktop & 390px, light & dark,
+// hosted & self-hosted).
+for (const hosted of [false, true] as const) {
+  for (const width of [1280, 390] as const) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      const mode = hosted ? "hosted" : "self-hosted";
+      test.describe(`#6174 inline Ask click (${mode}, ${width}px, ${colorScheme})`, () => {
+        test.use({
+          colorScheme,
+          viewport: { width, height: 844 },
+          hasTouch: width === 390,
+        });
+
+        test("opens Comments sidebar directly to the Ask thread with zero floating ask popover", async ({
+          page,
+        }, info) => {
+          // Anchor the mock Ask thread ("Which layout do we ship?") to "landing page"
+          // in the live doc while keeping MSW's real answer mutation intact.
+          await page.addInitScript((artifactId) => {
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const res = await origFetch(input, init);
+              const url =
+                typeof input === "string"
+                  ? input
+                  : input instanceof URL
+                    ? input.href
+                    : input.url;
+              const method = (
+                init?.method ??
+                (input instanceof Request ? input.method : "GET")
+              ).toUpperCase();
+              if (
+                method === "GET" &&
+                url.includes(`/api/v1/artifacts/${artifactId}/comments`)
+              ) {
+                const clone = res.clone();
+                try {
+                  const data = (await clone.json()) as {
+                    threads?: Array<{
+                      anchor?: Record<string, unknown>;
+                      comments?: Array<{ ask?: { question?: string } }>;
+                    }>;
+                  };
+                  const askTarget = data.threads?.find((t) =>
+                    t.comments?.some(
+                      (c) => c.ask?.question === "Which layout do we ship?",
+                    ),
+                  );
+                  const regularTarget = data.threads?.find(
+                    (t) => t !== askTarget && t.comments?.every((c) => !c.ask),
+                  );
+                  if (askTarget) {
+                    askTarget.anchor = {
+                      kind: "text",
+                      version: 2,
+                      exact: "landing page",
+                      prefix: "",
+                      suffix: "",
+                    };
+                  }
+                  if (regularTarget) {
+                    regularTarget.anchor = {
+                      kind: "text",
+                      version: 2,
+                      exact: "rollout",
+                      prefix: "",
+                      suffix: "",
+                    };
+                  }
+                  if (askTarget || regularTarget) {
+                    return new Response(JSON.stringify(data), {
+                      status: res.status,
+                      statusText: res.statusText,
+                      headers: res.headers,
+                    });
+                  }
+                } catch {
+                  // Fall through to original response if non-JSON.
+                }
+              }
+              return res;
+            };
+          }, LANDING);
+
+          await open(page, info, `&asks=1${hosted ? "&hosted=1" : ""}`);
+
+          const regularHighlight = page.locator(
+            ".oa-doc-anchor:not(.oa-doc-anchor-ask)",
+          );
+          const askHighlight = page.locator(".oa-doc-anchor-ask");
+          const askChip = page.locator(".oa-doc-ask-chip");
+          await expect(regularHighlight).toBeVisible();
+          await expect(askHighlight).toBeVisible();
+          await expect(askChip).toBeVisible();
+
+          const commentsSurface = page
+            .getByRole("tabpanel", { name: /^Comments/ })
+            .or(page.getByRole("complementary", { name: "Comments" }))
+            .or(page.getByRole("dialog", { name: "Comments" }));
+          await expect(commentsSurface).toHaveCount(0);
+
+          const closeComments = async () => {
+            const closeBtn = page
+              .getByRole("button", { name: "Close panel" })
+              .or(page.getByRole("button", { name: "Close comments" }));
+            if ((await closeBtn.count()) > 0) {
+              await closeBtn.first().click();
+            } else {
+              await page.getByRole("button", { name: /^Comments/ }).click();
+            }
+            await expect(commentsSurface).toHaveCount(0);
+          };
+
+          // Open regular comment highlight first, then verify open-thread switching
+          // on desktop (or modal sheet backdrop dismissal parity on 390px phone).
+          await regularHighlight.click();
+          await expect(commentsSurface).toBeVisible();
+          await expect(
+            commentsSurface.getByRole("button", {
+              name: "Show in page: rollout",
+              pressed: true,
+            }),
+          ).toBeVisible();
+          if (width === 1280) {
+            await askHighlight.click();
+            await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+            await expect(
+              page.getByRole("dialog", { name: "Inline ask" }),
+            ).toHaveCount(0);
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: landing page",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await regularHighlight.click();
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: rollout",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await askChip.click();
+            await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+            await expect(
+              commentsSurface.getByRole("button", {
+                name: "Show in page: landing page",
+                pressed: true,
+              }),
+            ).toBeVisible();
+            await closeComments();
+          } else {
+            const backdrop = page.locator("[data-sheet-backdrop]");
+            await expect(backdrop).toBeVisible();
+            await backdrop.click({ position: { x: 16, y: 16 } });
+            await expect(commentsSurface).toHaveCount(0);
+          }
+
+          // 1. Clicking the inline Ask highlight opens Comments directly to the Ask thread.
+          await askHighlight.click();
+          await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+          await expect(
+            page.getByRole("dialog", { name: "Inline ask" }),
+          ).toHaveCount(0);
+          await expect(commentsSurface).toBeVisible();
+          await expect(
+            commentsSurface.getByRole("button", {
+              name: "Show in page: landing page",
+              pressed: true,
+            }),
+          ).toBeVisible();
+          await expect(commentsSurface).toContainText(
+            "Which layout do we ship?",
+          );
+          await expect(
+            commentsSurface.getByRole("button", { name: /Compact hero/ }),
+          ).toBeVisible();
+
+          // 2. Immediately closing Comments and clicking the amber Ask chip MUST
+          // reopen Comments without waiting (regression for #6174 / PR #6178 R2:
+          // first-party Doc clicks must not hit the iframe bridge's 5/sec gate).
+          await closeComments();
+          await askChip.click();
+          await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+          await expect(
+            page.getByRole("dialog", { name: "Inline ask" }),
+          ).toHaveCount(0);
+          await expect(commentsSurface).toBeVisible();
+          await expect(
+            commentsSurface.getByRole("button", {
+              name: "Show in page: landing page",
+              pressed: true,
+            }),
+          ).toBeVisible();
+          await expect(commentsSurface).toContainText(
+            "Which layout do we ship?",
+          );
+          await shot(
+            page,
+            info,
+            `doc-ask-sidebar-${mode}-${width}-${colorScheme}.png`,
+          );
+
+          // 3. Answering the Ask inside the Comments sidebar continues to work.
+          await commentsSurface
+            .getByRole("button", { name: /Compact hero/ })
+            .click();
+          await commentsSurface
+            .getByRole("button", { name: "Send now" })
+            .click();
+          await expect(
+            commentsSurface.getByRole("button", { name: "Change" }),
+          ).toBeVisible();
+        });
+      });
+    }
+  }
+}

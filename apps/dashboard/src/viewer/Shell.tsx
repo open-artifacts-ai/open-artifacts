@@ -4147,14 +4147,15 @@ function Viewer({
                   onTouchSelection={cmt.onDocSelection}
                   onDocPositions={cmt.onPositions}
                   commentThreads={commentsOn ? cmt.threads : undefined}
-                  commentsVisible={listShown}
                   selectedThreadId={cmt.active}
                   draftAnchor={
                     cmt.draft && "anchor" in cmt.draft
                       ? cmt.draft.anchor
                       : (cmt.heldQuote ?? null)
                   }
-                  onSelectThread={(threadId) => cmt.onOpen(threadId)}
+                  onSelectThread={(threadId) =>
+                    (cmt.openThread ?? cmt.onOpen)(threadId)
+                  }
                   onCommentImage={
                     cmt.canComment && commentsOn
                       ? (quote) => {
