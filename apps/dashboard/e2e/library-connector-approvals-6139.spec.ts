@@ -127,6 +127,21 @@ for (const [install, q] of INSTALLS) {
           await expect(
             panel.getByRole("button", { name: "Approve & create" }),
           ).toBeVisible();
+          const dims = await panel
+            .locator('.oa-lib-approval[data-approval-state="pending"]')
+            .evaluate((el) => ({
+              width: Math.round((el as HTMLElement).offsetWidth),
+              height: Math.round((el as HTMLElement).offsetHeight),
+            }));
+          if (vpName === "1280") {
+            expect(dims.width).toBe(512);
+            expect(dims.height).toBeGreaterThanOrEqual(267);
+            expect(dims.height).toBeLessThanOrEqual(268);
+          } else {
+            expect(dims.width).toBe(344);
+            expect(dims.height).toBeGreaterThanOrEqual(298);
+            expect(dims.height).toBeLessThanOrEqual(300);
+          }
           if (vpName === "1280" && theme === "light") {
             await maybeShot(page, `${install}-pending-write-1280-light`);
           }
