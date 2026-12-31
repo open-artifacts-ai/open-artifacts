@@ -1,5 +1,5 @@
-import type { MemoryScanHarnessId } from "@oa/desktop-core";
-import { type RefObject, useState } from "react";
+import type { ConnectorId, MemoryScanHarnessId } from "@oa/desktop-core";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import type {
   MemoryScanDetectResponse,
   MemoryScanRunResponse,
@@ -32,34 +32,102 @@ export type BackgroundMemoryScanApi = NonNullable<
   ChromeDesktopApi["memoryScan"]
 >;
 
+/** Strict allowlist mapping connected Desktop connectors to local memory-scan harnesses. */
+const CONNECTOR_TO_MEMORY_HARNESS: Readonly<
+  Partial<Record<ConnectorId, MemoryScanHarnessId>>
+> = {
+  "claude-code": "claude-code",
+  codex: "codex",
+  antigravity: "antigravity",
+  opencode: "opencode",
+  cursor: "cursor",
+};
+
+/** Returns only the memory-scan harnesses whose app is actively connected by the user. */
+export function connectedMemoryHarnessesOf(
+  connectors: readonly ConnectorItemState[],
+): MemoryScanHarnessId[] {
+  const out = new Set<MemoryScanHarnessId>();
+  for (const c of connectors) {
+    if (c.status !== "connected") continue;
+    const harness = CONNECTOR_TO_MEMORY_HARNESS[c.id];
+    if (harness) out.add(harness);
+  }
+  return [...out];
+}
+
+export type BackgroundMemoryImportResult =
+  | { readonly status: "submitted"; readonly stagedCount: number }
+  | { readonly status: "no_sources" }
+  | { readonly status: "cancelled" }
+  | { readonly status: "failed"; readonly error: string };
+
 /**
  * #6109 Screen 4 Desktop automatic background memory import:
  * runs `memory-scan:detect` -> `memory-scan:run` (with local secret redaction
- * from #5643) -> `memory-scan:submit` asynchronously without blocking navigation.
+ * from #5643) -> `memory-scan:submit` strictly scoped to consented, connected
+ * harnesses, honoring AbortSignal cancellation cleanly.
  */
 export async function runBackgroundMemoryImport(
   memoryScan: BackgroundMemoryScanApi,
-): Promise<{ submitted: boolean; stagedCount: number }> {
+  allowedHarnesses: readonly MemoryScanHarnessId[],
+  opts?: { signal?: AbortSignal },
+): Promise<BackgroundMemoryImportResult> {
+  const signal = opts?.signal;
+  const checkCancelled = () => {
+    if (signal?.aborted) {
+      void memoryScan.cancel().catch(() => {});
+      return true;
+    }
+    return false;
+  };
+  if (allowedHarnesses.length === 0) {
+    return { status: "no_sources" };
+  }
+  if (checkCancelled()) return { status: "cancelled" };
+
+  const allowedSet = new Set<MemoryScanHarnessId>(allowedHarnesses);
   try {
     const detected = (await memoryScan.detect(90)) as
       | MemoryScanDetectResponse
       | undefined;
+    if (checkCancelled()) return { status: "cancelled" };
     if (!detected?.ok) {
-      return { submitted: false, stagedCount: 0 };
+      return {
+        status: "failed",
+        error:
+          (detected && "error" in detected && detected.error) ||
+          "Couldn't check local conversations right now.",
+      };
     }
     const harnesses: MemoryScanHarnessId[] = detected.sources
-      .filter((s) => s.sessions > 0)
+      .filter((s) => s.sessions > 0 && allowedSet.has(s.harness))
       .map((s) => s.harness);
     if (harnesses.length === 0) {
-      return { submitted: false, stagedCount: 0 };
+      return { status: "no_sources" };
     }
     const runRes = (await memoryScan.run({
       harnesses,
       sinceDays: 90,
       transcriptsOnly: true,
     })) as MemoryScanRunResponse | undefined;
-    if (!runRes?.ok || runRes.items.length === 0) {
-      return { submitted: false, stagedCount: 0 };
+    if (checkCancelled()) return { status: "cancelled" };
+    if (!runRes?.ok) {
+      if (runRes && "code" in runRes && runRes.code === "cancelled") {
+        return { status: "cancelled" };
+      }
+      if (runRes && "code" in runRes && runRes.code === "no_signals") {
+        return { status: "no_sources" };
+      }
+      return {
+        status: "failed",
+        error:
+          (runRes && "error" in runRes && runRes.error) ||
+          "Couldn't scan local conversations right now.",
+      };
+    }
+    if (runRes.items.length === 0) {
+      return { status: "no_sources" };
     }
     const keptSet = new Set<number>();
     for (const item of runRes.items) {
@@ -71,18 +139,28 @@ export async function runBackgroundMemoryImport(
     }
     const keptSignalIndices = [...keptSet].sort((a, b) => a - b);
     if (keptSignalIndices.length === 0) {
-      return { submitted: false, stagedCount: 0 };
+      return { status: "no_sources" };
     }
     const submitRes = (await memoryScan.submit({
       scanId: runRes.scanId,
       keptSignalIndices,
     })) as MemoryScanSubmitResponse | undefined;
+    if (checkCancelled()) return { status: "cancelled" };
     if (submitRes?.ok) {
-      return { submitted: true, stagedCount: submitRes.stagedCount };
+      return { status: "submitted", stagedCount: submitRes.stagedCount };
     }
-    return { submitted: false, stagedCount: 0 };
+    return {
+      status: "failed",
+      error:
+        (submitRes && "error" in submitRes && submitRes.error) ||
+        "Couldn't draft memory proposals right now.",
+    };
   } catch {
-    return { submitted: false, stagedCount: 0 };
+    if (signal?.aborted) return { status: "cancelled" };
+    return {
+      status: "failed",
+      error: "Couldn't import local memories right now. Try again.",
+    };
   }
 }
 
@@ -432,23 +510,96 @@ export function OnboardingConnectView({
   const ready = busState === "running" && !offline;
   const starting = busState === "starting" || busState === "restarting";
   const [bgMemoryOptIn, setBgMemoryOptIn] = useState(true);
+  const [importingMemory, setImportingMemory] = useState(false);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const scanSessionRef = useRef(0);
 
-  const handleWizardAdvance = (
+  const connectedHarnesses = connectedMemoryHarnessesOf(connectors);
+  const canImportMemory =
+    contextBootstrapEnabled &&
+    Boolean(memoryScan) &&
+    connectedHarnesses.length > 0;
+
+  // Cancel any in-flight memory scan on workspace change or unmount.
+  useEffect(() => {
+    void workspaceHost;
+    return () => {
+      scanSessionRef.current += 1;
+      scanAbortRef.current?.abort();
+      scanAbortRef.current = null;
+      void memoryScan?.cancel().catch(() => {});
+    };
+  }, [workspaceHost, memoryScan]);
+
+  const cancelActiveImport = () => {
+    scanSessionRef.current += 1;
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setImportingMemory(false);
+    setMemoryError(null);
+  };
+
+  const navigateWizard = (
     nextStep: 3 | 5,
-    opts?: { skipped?: boolean },
+    opts: { bgMemoryOptIn: boolean; skipped?: boolean },
   ) => {
-    const optIn = nextStep === 5 && !opts?.skipped && bgMemoryOptIn;
-    if (optIn && contextBootstrapEnabled && memoryScan) {
-      void runBackgroundMemoryImport(memoryScan);
-    }
     if (onWizardStep) {
-      onWizardStep(nextStep, {
-        bgMemoryOptIn: optIn,
-        skipped: opts?.skipped,
-      });
+      onWizardStep(nextStep, opts);
     } else {
       onOpenWorkspace();
     }
+  };
+
+  const handleWizardAdvance = async (
+    nextStep: 3 | 5,
+    opts?: { skipped?: boolean; skipMemoryImport?: boolean },
+  ) => {
+    if (nextStep === 3 || opts?.skipped || opts?.skipMemoryImport) {
+      cancelActiveImport();
+      navigateWizard(nextStep, {
+        bgMemoryOptIn: false,
+        skipped: opts?.skipped,
+      });
+      return;
+    }
+
+    // Deduplicate concurrent Continue presses while a memory scan is running.
+    if (importingMemory) return;
+
+    const shouldRunImport =
+      nextStep === 5 &&
+      bgMemoryOptIn &&
+      canImportMemory &&
+      memoryScan !== undefined;
+
+    if (!shouldRunImport) {
+      setMemoryError(null);
+      navigateWizard(5, { bgMemoryOptIn: false });
+      return;
+    }
+
+    const session = ++scanSessionRef.current;
+    const ac = new AbortController();
+    scanAbortRef.current = ac;
+    setImportingMemory(true);
+    setMemoryError(null);
+
+    const res = await runBackgroundMemoryImport(
+      memoryScan,
+      connectedHarnesses,
+      { signal: ac.signal },
+    );
+    if (session !== scanSessionRef.current) return;
+    scanAbortRef.current = null;
+    setImportingMemory(false);
+
+    if (res.status === "cancelled") return;
+    if (res.status === "failed") {
+      setMemoryError(res.error);
+      return;
+    }
+    navigateWizard(5, { bgMemoryOptIn: res.status === "submitted" });
   };
 
   return (
@@ -506,10 +657,11 @@ export function OnboardingConnectView({
                     type="button"
                     className={cls}
                     aria-current={n === 4 ? "step" : undefined}
-                    disabled={n === 4}
+                    disabled={n === 4 || importingMemory}
                     onClick={() => {
-                      if (n < 4) handleWizardAdvance(3);
-                      else if (n > 4) handleWizardAdvance(5);
+                      if (n < 4) void handleWizardAdvance(3);
+                      else if (n > 4)
+                        void handleWizardAdvance(5, { skipMemoryImport: true });
                     }}
                   >
                     <span className="oa-wiz4-bar" />
@@ -539,28 +691,64 @@ export function OnboardingConnectView({
             os={os}
             {...props}
           >
-            <label className="oa-wiz4-optin" data-wizard-bg-memory-optin="">
-              <input
-                type="checkbox"
-                checked={bgMemoryOptIn}
-                onChange={(e) => setBgMemoryOptIn(e.target.checked)}
-              />
-              <div>
-                <div className="oa-wiz4-optin-title">
-                  Also import context &amp; memory from these apps in the
-                  background
+            {contextBootstrapEnabled && memoryScan && (
+              <label className="oa-wiz4-optin" data-wizard-bg-memory-optin="">
+                <input
+                  type="checkbox"
+                  checked={canImportMemory ? bgMemoryOptIn : false}
+                  disabled={!canImportMemory || importingMemory}
+                  onChange={(e) => {
+                    setBgMemoryOptIn(e.target.checked);
+                    setMemoryError(null);
+                  }}
+                />
+                <div>
+                  <div className="oa-wiz4-optin-title">
+                    Also import context &amp; memory from connected apps in the
+                    background
+                  </div>
+                  <div className="oa-wiz4-optin-sub">
+                    {canImportMemory
+                      ? "Scans only the apps you connected above. Review and approve any proposals later before they save."
+                      : "Connect at least one supported AI app above to import memories from its local conversations."}
+                  </div>
                 </div>
-                <div className="oa-wiz4-optin-sub">
-                  Runs quietly after you start. Review and approve any proposals
-                  later before they save.
+              </label>
+            )}
+            {memoryError && (
+              <div
+                className="oa-row-bar bad"
+                role="alert"
+                data-wizard-memory-error=""
+              >
+                <span>{memoryError}</span>
+                <div className="oa-app-actions">
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    disabled={importingMemory}
+                    onClick={() => void handleWizardAdvance(5)}
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    disabled={importingMemory}
+                    onClick={() =>
+                      void handleWizardAdvance(5, { skipMemoryImport: true })
+                    }
+                  >
+                    Continue without importing
+                  </button>
                 </div>
               </div>
-            </label>
+            )}
             <div className="oa-wiz4-foot">
               <button
                 type="button"
                 className="oa-btn ghost"
-                onClick={() => handleWizardAdvance(5, { skipped: true })}
+                onClick={() => void handleWizardAdvance(5, { skipped: true })}
               >
                 Skip
               </button>
@@ -568,16 +756,17 @@ export function OnboardingConnectView({
                 <button
                   type="button"
                   className="oa-btn"
-                  onClick={() => handleWizardAdvance(3)}
+                  onClick={() => void handleWizardAdvance(3)}
                 >
                   Back
                 </button>
                 <button
                   type="button"
                   className="oa-btn accent"
-                  onClick={() => handleWizardAdvance(5)}
+                  disabled={importingMemory}
+                  onClick={() => void handleWizardAdvance(5)}
                 >
-                  Continue →
+                  {importingMemory ? "Importing memories..." : "Continue →"}
                 </button>
               </div>
             </div>

@@ -46,11 +46,7 @@ export function useOnboardingWizard(active = true) {
     retry: false,
     staleTime: 30_000,
     queryFn: ({ signal }) =>
-      api.get(
-        `${R.onboardingWizard}?excludeMemory=true`,
-        OnboardingWizardStateSchema,
-        signal,
-      ),
+      api.get(R.onboardingWizard, OnboardingWizardStateSchema, signal),
   });
   return { eligible, flagOn, me, query };
 }
@@ -134,12 +130,7 @@ export function usePatchOnboardingWizard(userId?: string) {
   const key = onboardingWizardQk.state(userId);
   return useMutation({
     mutationFn: (patch: OnboardingWizardPatch) =>
-      api.send(
-        "PATCH",
-        `${R.onboarding}?excludeMemory=true`,
-        patch,
-        OnboardingWizardStateSchema,
-      ),
+      api.send("PATCH", R.onboarding, patch, OnboardingWizardStateSchema),
     onMutate: async (patch) => {
       await qc.cancelQueries({ queryKey: key });
       const prev = qc.getQueryData<OnboardingWizardState>(key);
@@ -191,7 +182,7 @@ export function useCreateOnboardingStarter(userId?: string) {
     mutationFn: (input: OnboardingStarterCreate) =>
       api.send(
         "POST",
-        `${R.onboardingStarter}?excludeMemory=true`,
+        R.onboardingStarter,
         input,
         OnboardingStarterResponseSchema,
       ),

@@ -624,4 +624,217 @@ describe("5-Screen New-User Onboarding Wizard (#6109)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss checklist" }));
     expect(document.querySelector("[data-finish-setup-card]")).toBeNull();
   });
+
+  it("reverts skipped edits on Step 2 and Step 3, never marks Step 3 complete when personalization is off, and sends real team invites", async () => {
+    let wizard = makeWizardState({ currentStep: 2, role: "engineering" });
+    const patches: OnboardingWizardPatch[] = [];
+    const invites: unknown[] = [];
+    const wizardUrls: string[] = [];
+
+    mountHosted(
+      "/",
+      true,
+      (m) => ({
+        ...m,
+        user: { ...m.user, role: "owner", name: "Leo Urbina" },
+        flags: {
+          ...m.flags,
+          "onboarding.wizard_v1": true,
+          "agents.hosted_ai": true,
+          "ai.assistant_personalization": true,
+        },
+      }),
+      [
+        http.get("*/api/v1/onboarding/wizard", ({ request }) => {
+          wizardUrls.push(request.url);
+          return HttpResponse.json(wizard);
+        }),
+        http.patch("*/api/v1/onboarding", async ({ request }) => {
+          const body = (await request.json()) as OnboardingWizardPatch;
+          patches.push(body);
+          wizard = applyPatch(wizard, body);
+          return HttpResponse.json(wizard);
+        }),
+        http.post("*/api/v1/members", async ({ request }) => {
+          const body = (await request.json()) as {
+            email: string;
+            role: string;
+          };
+          invites.push(body);
+          return HttpResponse.json({
+            ...fixtures.members[0],
+            id: "usr_invited_1",
+            email: body.email,
+            role: body.role,
+            emailed: true,
+          });
+        }),
+        http.get("*/api/v1/assistant/identity", () =>
+          HttpResponse.json({
+            handle: null,
+            displayHandle: "@Assistant",
+            fallbackHandle: "@Assistant",
+            avatar: { kind: "default" },
+            updatedAt: null,
+          }),
+        ),
+        http.get("*/api/v1/assistant/identity/handle", ({ request }) => {
+          const h = new URL(request.url).searchParams.get("handle") ?? "";
+          return HttpResponse.json({
+            handle: h,
+            available: true,
+            reason: "available",
+            message: `@${h} is available.`,
+          });
+        }),
+      ],
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="2"]')).not.toBeNull();
+    });
+    // Never blindly sends excludeMemory=true so manual memory imports count
+    expect(wizardUrls[0]).not.toContain("excludeMemory=true");
+
+    // Step 2 real team invite shortcut
+    fireEvent.click(
+      screen.getByRole("button", { name: "Team docs & decisions" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "+ Invite teammates later or send a quick invite",
+      }),
+    );
+    const emailInput = screen.getByLabelText("Teammate email");
+    fireEvent.change(emailInput, { target: { value: "not-an-email" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send invite" }));
+    expect(
+      screen.getByText("Enter a valid teammate email address."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(emailInput, { target: { value: "alex@acme.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send invite" }));
+    await waitFor(() => {
+      expect(screen.getByText("Invited alex@acme.com")).toBeInTheDocument();
+    });
+    expect(invites).toEqual([{ email: "alex@acme.com", role: "member" }]);
+
+    // Pick Design role locally, then Skip -> must revert to saved Engineering!
+    fireEvent.click(screen.getByRole("button", { name: "Design" }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="3"]')).not.toBeNull();
+    });
+    const suggestions = document.querySelector<HTMLElement>(
+      "[data-wizard-handle-suggestions]",
+    );
+    expect(suggestions).not.toBeNull();
+    if (suggestions) {
+      // Saved role is engineering -> @Forge present, NOT leaked @Pixel from skipped Design
+      expect(within(suggestions).getByText("@Forge")).toBeInTheDocument();
+      expect(within(suggestions).queryByText("@Pixel")).toBeNull();
+      // Select @Forge locally, then Skip Step 3 -> must NOT leak @Forge into Step 4/5!
+      fireEvent.click(within(suggestions).getByText("@Forge"));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="4"]')).not.toBeNull();
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "Skip straight to your built-in @Assistant",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/@Forge/)).toBeNull();
+  });
+
+  it("shows visible rollback alert when Step 5 Skip PATCH fails 503 after optimistic unmount", async () => {
+    const wizard = makeWizardState({ currentStep: 5, role: "engineering" });
+    let rejectDismiss!: () => void;
+
+    mountSelfHosted(
+      (m) => ({
+        ...m,
+        user: { ...m.user, role: "owner" },
+        flags: { ...m.flags, "onboarding.wizard_v1": true },
+      }),
+      [
+        http.get("*/api/v1/onboarding/wizard", () => HttpResponse.json(wizard)),
+        http.get("*/api/v1/artifacts", () => page([], null)),
+        http.patch("*/api/v1/onboarding", async () => {
+          await new Promise<void>((resolve) => {
+            rejectDismiss = resolve;
+          });
+          return HttpResponse.json(
+            {
+              error: {
+                code: "storage_unavailable",
+                message: "Service unavailable during dismiss.",
+              },
+            },
+            { status: 503 },
+          );
+        }),
+      ],
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="5"]')).not.toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    // Optimistically unmounts wizard
+    await waitFor(() => {
+      expect(document.querySelector("[data-onboarding-wizard]")).toBeNull();
+    });
+
+    // Server returns 503 -> wizard re-mounts AND preserves visible alert banner
+    rejectDismiss();
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="5"]')).not.toBeNull();
+      expect(
+        screen.getByText("Service unavailable during dismiss."),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("does not mark Step 3 complete when personalization flag is off", async () => {
+    let wizard = makeWizardState({ currentStep: 3, role: "engineering" });
+    const patches: OnboardingWizardPatch[] = [];
+
+    mountSelfHosted(
+      (m) => ({
+        ...m,
+        user: { ...m.user, role: "owner" },
+        flags: {
+          ...m.flags,
+          "onboarding.wizard_v1": true,
+          "agents.hosted_ai": false,
+          "ai.assistant_personalization": false,
+        },
+      }),
+      [
+        http.get("*/api/v1/onboarding/wizard", () => HttpResponse.json(wizard)),
+        http.patch("*/api/v1/onboarding", async ({ request }) => {
+          const body = (await request.json()) as OnboardingWizardPatch;
+          patches.push(body);
+          wizard = applyPatch(wizard, body);
+          return HttpResponse.json(wizard);
+        }),
+      ],
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="3"]')).not.toBeNull();
+    });
+    expect(screen.getByLabelText("Handle")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-wizard-screen="4"]')).not.toBeNull();
+    });
+    expect(patches[0]).toEqual({ currentStep: 4 });
+  });
 });

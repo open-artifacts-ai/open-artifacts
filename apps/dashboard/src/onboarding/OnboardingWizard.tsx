@@ -7,6 +7,7 @@ import {
   getOnboardingStartersForRole,
   HOSTED_AI_AGENT_HANDLE,
   type Me,
+  MemberInviteSchema,
   normalizeAssistantHandleInput,
   ONBOARDING_COMPANY_SIZE_LABELS,
   ONBOARDING_COMPANY_SIZES,
@@ -59,8 +60,10 @@ import {
   useCreateOnboardingStarter,
   usePatchOnboardingWizard,
 } from "../api/onboardingWizard";
+import { useInviteMember } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { AppLink } from "../library/AppLink";
 import { useDesktopDownloadTarget } from "../library/DesktopFirstOnboarding";
 import { isEmbeddedDesktopApp } from "../library/desktopPlatform";
 import { AnimalIcon } from "../viewer/presence/animals";
@@ -173,6 +176,9 @@ function copyClipboard(text: string): Promise<boolean> {
 export interface OnboardingWizardProps {
   me: Me;
   wizard: OnboardingWizardState;
+  /** Error preserved by mounted parent across optimistic dismiss/rollback. */
+  externalError?: string | null;
+  onExternalError?: (msg: string | null) => void;
   /** Optional refetch callback (e.g. when returning from native Desktop Screen 4). */
   onRefresh?: () => void;
 }
@@ -180,6 +186,8 @@ export interface OnboardingWizardProps {
 export function OnboardingWizard({
   me,
   wizard,
+  externalError,
+  onExternalError,
   onRefresh,
 }: OnboardingWizardProps) {
   useDocumentTitle("Set up your workspace");
@@ -187,6 +195,8 @@ export function OnboardingWizard({
   const track = useOnboardingEvents();
   const patchMut = usePatchOnboardingWizard(me.user.id);
   const starterMut = useCreateOnboardingStarter(me.user.id);
+  const inviteMut = useInviteMember();
+  const navGenRef = useRef(0);
 
   const hosted = me.instance.hosted === true;
   const isDesktop = isEmbeddedDesktopApp();
@@ -238,8 +248,12 @@ export function OnboardingWizard({
           : {}),
     };
     setStep(nextStep);
-    void patchMut.mutateAsync(patch).catch(() => {});
-  }, [patchMut, wizard.completedSteps]);
+    onExternalError?.(null);
+    void patchMut.mutateAsync(patch).catch((err) => {
+      setStep(wizard.currentStep);
+      onExternalError?.(onboardingWizardErrorCopy(err));
+    });
+  }, [onExternalError, patchMut, wizard.completedSteps, wizard.currentStep]);
 
   // Screen 1 local drafts
   const [orgDraft, setOrgDraft] = useState(wizard.orgName);
@@ -260,7 +274,8 @@ export function OnboardingWizard({
   );
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteCopied, setInviteCopied] = useState(false);
+  const [inviteFeedback, setInviteFeedback] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [s2Error, setS2Error] = useState<string | null>(null);
 
   // Screen 3 local drafts
@@ -410,6 +425,10 @@ export function OnboardingWizard({
     return { kind: "animal", animal, color: colorIdx };
   })();
 
+  // Persisted handle shown on Screens 4 & 5 so skipped drafts never leak.
+  const savedHandleDisplay =
+    savedAsst.handle || HOSTED_AI_AGENT_HANDLE.replace(/^@/, "");
+
   const isHandleError =
     (localFmt !== null && !localFmt.ok) ||
     handleCheck.status === "invalid" ||
@@ -423,6 +442,9 @@ export function OnboardingWizard({
       handleCheck.status === "unchanged");
 
   const handleStatusMessage = (() => {
+    if (!persEnabled) {
+      return "Assistant personalization is not enabled on this workspace. Using default @Assistant.";
+    }
     if (!cleanDraftHandle) {
       return "Using default @Assistant. Pick a suggestion or enter 2 to 24 characters.";
     }
@@ -448,6 +470,7 @@ export function OnboardingWizard({
     setErr?: (msg: string | null) => void,
   ): Promise<boolean> => {
     setErr?.(null);
+    onExternalError?.(null);
     try {
       await patchMut.mutateAsync({ ...extra, currentStep: nextStep });
       setStep(nextStep);
@@ -458,8 +481,51 @@ export function OnboardingWizard({
     }
   };
 
+  const anyBusy =
+    patchMut.isPending ||
+    starterMut.isPending ||
+    updateAsstMut.isPending ||
+    uploadAsstMut.isPending;
+
+  const restoreSavedStep2 = () => {
+    setUseCase(wizard.useCase);
+    setRole(wizard.role);
+    setCompanySize(wizard.companySize);
+    setBrowseRole(wizard.role ?? "engineering");
+    setInviteOpen(false);
+    setInviteEmail("");
+    setInviteFeedback(null);
+    setInviteError(null);
+    setS2Error(null);
+  };
+
+  const restoreSavedStep3 = () => {
+    setHandleDraft(savedAsst.handle ?? "");
+    setAvatarTab(savedAsst.avatar.kind === "upload" ? "upload" : "animal");
+    setAnimal(
+      savedAsst.avatar.kind === "animal"
+        ? (savedAsst.avatar.animal as AnimalId)
+        : "fox",
+    );
+    setColorIdx(
+      savedAsst.avatar.kind === "animal" ? savedAsst.avatar.color : 2,
+    );
+    setAnimalTouched(false);
+    setPendingFile(null);
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    setUploadError(null);
+    setS3Error(null);
+  };
+
   const handleJumpStep = (target: OnboardingWizardStep) => {
-    if (target === step || patchMut.isPending || starterMut.isPending) return;
+    if (target === step || anyBusy) return;
+    navGenRef.current += 1;
+    if (step === 2) restoreSavedStep2();
+    if (step === 3) restoreSavedStep3();
     void persistStep(target);
   };
 
@@ -505,6 +571,8 @@ export function OnboardingWizard({
   };
 
   const handleScreen2Skip = async () => {
+    navGenRef.current += 1;
+    restoreSavedStep2();
     track?.({ event: "onboarding_wizard_step_skipped", step: 2 });
     await persistStep(3, {}, setS2Error);
   };
@@ -543,46 +611,53 @@ export function OnboardingWizard({
   const handleScreen3Continue = async () => {
     setS3Error(null);
     setUploadError(null);
+    onExternalError?.(null);
+    const gen = ++navGenRef.current;
+    if (!persEnabled) {
+      // Personalization is disabled on this workspace: advance without falsely marking Step 3 completed.
+      await persistStep(4, {}, setS3Error);
+      return;
+    }
     if (isHandleError) {
       setS3Error(handleStatusMessage);
       return;
     }
-    if (persEnabled) {
-      const savedHandle = savedAsst.handle ?? "";
-      const handleChanged = cleanDraftHandle !== savedHandle;
-      const animalChanged =
-        avatarTab === "animal" &&
-        (animalTouched ||
-          (asstQ.isSuccess &&
-            (savedAsst.avatar.kind !== "animal" ||
-              savedAsst.avatar.animal !== animal ||
-              savedAsst.avatar.color !== colorIdx)));
-      const hasPhotoUpload = avatarTab === "upload" && pendingFile !== null;
+    const savedHandle = savedAsst.handle ?? "";
+    const handleChanged = cleanDraftHandle !== savedHandle;
+    const animalChanged =
+      avatarTab === "animal" &&
+      (animalTouched ||
+        (asstQ.isSuccess &&
+          (savedAsst.avatar.kind !== "animal" ||
+            savedAsst.avatar.animal !== animal ||
+            savedAsst.avatar.color !== colorIdx)));
+    const hasPhotoUpload = avatarTab === "upload" && pendingFile !== null;
 
-      try {
-        if (hasPhotoUpload && pendingFile) {
-          if (handleChanged) {
-            await updateAsstMut.mutateAsync({
-              handle: cleanDraftHandle || null,
-            });
-          }
-          await uploadAsstMut.mutateAsync({ file: pendingFile, zoom: 1 });
-          setPendingFile(null);
-        } else if (handleChanged || animalChanged) {
-          const asstPatch: AssistantIdentityPatch = {};
-          if (handleChanged) {
-            asstPatch.handle = cleanDraftHandle || null;
-          }
-          if (animalChanged) {
-            asstPatch.avatar = { kind: "animal", animal, color: colorIdx };
-          }
-          await updateAsstMut.mutateAsync(asstPatch);
+    try {
+      if (hasPhotoUpload && pendingFile) {
+        if (handleChanged) {
+          await updateAsstMut.mutateAsync({
+            handle: cleanDraftHandle || null,
+          });
         }
-      } catch (err) {
-        setS3Error(assistantIdentityErrorCopy(err));
-        return;
+        await uploadAsstMut.mutateAsync({ file: pendingFile, zoom: 1 });
+        setPendingFile(null);
+      } else if (handleChanged || animalChanged) {
+        const asstPatch: AssistantIdentityPatch = {};
+        if (handleChanged) {
+          asstPatch.handle = cleanDraftHandle || null;
+        }
+        if (animalChanged) {
+          asstPatch.avatar = { kind: "animal", animal, color: colorIdx };
+        }
+        await updateAsstMut.mutateAsync(asstPatch);
       }
+    } catch (err) {
+      if (navGenRef.current !== gen) return;
+      setS3Error(assistantIdentityErrorCopy(err));
+      return;
     }
+    if (navGenRef.current !== gen) return;
     await persistStep(
       4,
       { completedSteps: mergeCompleted(wizard.completedSteps, 3) },
@@ -591,7 +666,8 @@ export function OnboardingWizard({
   };
 
   const handleScreen3Skip = async () => {
-    setS3Error(null);
+    navGenRef.current += 1;
+    restoreSavedStep3();
     track?.({ event: "onboarding_wizard_step_skipped", step: 3 });
     await persistStep(4, {}, setS3Error);
   };
@@ -631,15 +707,26 @@ export function OnboardingWizard({
     }
   };
 
-  const handleCopyInviteLink = async () => {
-    const link =
-      typeof location !== "undefined"
-        ? `${location.origin}/settings/members`
-        : "/settings/members";
-    const ok = await copyClipboard(link);
-    if (ok) {
-      setInviteCopied(true);
-      window.setTimeout(() => setInviteCopied(false), 1600);
+  const handleSendQuickInvite = async () => {
+    setInviteFeedback(null);
+    setInviteError(null);
+    const cleaned = inviteEmail.trim().toLowerCase();
+    const parsed = MemberInviteSchema.shape.email.safeParse(cleaned);
+    if (!parsed.success) {
+      setInviteError("Enter a valid teammate email address.");
+      return;
+    }
+    try {
+      await inviteMut.mutateAsync({ email: parsed.data, role: "member" });
+      setInviteEmail("");
+      setInviteFeedback(`Invited ${parsed.data}`);
+    } catch (err) {
+      setInviteError(
+        onboardingWizardErrorCopy(
+          err,
+          "Couldn't send that invite right now. Try again in Settings.",
+        ),
+      );
     }
   };
 
@@ -676,16 +763,18 @@ export function OnboardingWizard({
 
   const handleDismissWizard = async () => {
     setS5Error(null);
+    onExternalError?.(null);
     track?.({ event: "onboarding_wizard_step_skipped", step: 5 });
     try {
       await patchMut.mutateAsync({ dismissed: true });
     } catch (err) {
-      setS5Error(onboardingWizardErrorCopy(err));
+      const msg = onboardingWizardErrorCopy(err);
+      setS5Error(msg);
+      onExternalError?.(msg);
     }
   };
 
-  const s3Busy =
-    patchMut.isPending || updateAsstMut.isPending || uploadAsstMut.isPending;
+  const s3Busy = anyBusy;
 
   return (
     <div
@@ -747,6 +836,7 @@ export function OnboardingWizard({
                   key={item.step}
                   type="button"
                   className={cls}
+                  disabled={anyBusy}
                   aria-current={isActive ? "step" : undefined}
                   aria-label={`Go to step ${item.step}: ${item.label}`}
                   onClick={() => handleJumpStep(item.step)}
@@ -801,7 +891,7 @@ export function OnboardingWizard({
                         <path d="M19 8v6M22 11h-6" />
                       </svg>
                     </span>
-                    <span>
+                    <span className="oa-wiz-invite-ctx-text">
                       Joining{" "}
                       <strong>{wizard.orgName || me.instance.name}</strong>
                       {me.instanceOwner?.name ? (
@@ -995,23 +1085,53 @@ export function OnboardingWizard({
                     + Invite teammates later or send a quick invite
                   </button>
                   {inviteOpen && (
-                    <div className="oa-wiz-inline-invite-box">
-                      <div className="oa-wiz-input-wrap">
-                        <input
-                          type="email"
-                          value={inviteEmail}
-                          placeholder="teammate@company.com"
-                          aria-label="Teammate email"
-                          onChange={(e) => setInviteEmail(e.target.value)}
-                        />
+                    <div>
+                      <div className="oa-wiz-inline-invite-box">
+                        <div className="oa-wiz-input-wrap">
+                          <input
+                            type="email"
+                            value={inviteEmail}
+                            placeholder="teammate@company.com"
+                            aria-label="Teammate email"
+                            disabled={inviteMut.isPending}
+                            onChange={(e) => {
+                              setInviteEmail(e.target.value);
+                              setInviteError(null);
+                              setInviteFeedback(null);
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="oa-wiz-btn oa-wiz-btn-secondary oa-wiz-btn-sm"
+                          disabled={inviteMut.isPending}
+                          onClick={() => void handleSendQuickInvite()}
+                        >
+                          {inviteMut.isPending ? "Sending..." : "Send invite"}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className="oa-wiz-btn oa-wiz-btn-secondary oa-wiz-btn-sm"
-                        onClick={() => void handleCopyInviteLink()}
+                      {inviteFeedback && (
+                        <div
+                          className="oa-wiz-inline-invite-status"
+                          role="status"
+                        >
+                          {inviteFeedback}
+                        </div>
+                      )}
+                      {inviteError && (
+                        <div
+                          className="oa-wiz-inline-invite-status err"
+                          role="alert"
+                        >
+                          {inviteError}
+                        </div>
+                      )}
+                      <AppLink
+                        href="/settings/members"
+                        className="oa-wiz-inline-invite-link"
                       >
-                        {inviteCopied ? "Copied link" : "Copy invite link"}
-                      </button>
+                        Manage members in Settings →
+                      </AppLink>
                     </div>
                   )}
                 </div>
@@ -1110,7 +1230,7 @@ export function OnboardingWizard({
                     placeholder="Assistant"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={s3Busy}
+                    disabled={s3Busy || !persEnabled}
                     aria-invalid={isHandleError || undefined}
                     onChange={(e) => {
                       const raw = e.target.value;
@@ -1142,6 +1262,7 @@ export function OnboardingWizard({
                       key={name}
                       type="button"
                       className="oa-wiz-suggest-chip"
+                      disabled={s3Busy || !persEnabled}
                       aria-pressed={
                         cleanDraftHandle.toLowerCase() === name.toLowerCase()
                       }
@@ -1166,6 +1287,7 @@ export function OnboardingWizard({
                   <button
                     type="button"
                     role="tab"
+                    disabled={s3Busy || !persEnabled}
                     aria-selected={avatarTab === "animal"}
                     onClick={() => {
                       setAvatarTab("animal");
@@ -1177,6 +1299,7 @@ export function OnboardingWizard({
                   <button
                     type="button"
                     role="tab"
+                    disabled={s3Busy || !persEnabled}
                     aria-selected={avatarTab === "upload"}
                     onClick={() => setAvatarTab("upload")}
                   >
@@ -1193,6 +1316,7 @@ export function OnboardingWizard({
                           type="button"
                           className="oa-wiz-animal-tile"
                           data-wizard-animal={item.id}
+                          disabled={s3Busy || !persEnabled}
                           aria-label={item.label}
                           aria-pressed={animal === item.id}
                           title={item.label}
@@ -1217,6 +1341,7 @@ export function OnboardingWizard({
                           type="button"
                           className="oa-wiz-swatch-btn"
                           data-wizard-swatch={sw.id}
+                          disabled={s3Busy || !persEnabled}
                           aria-pressed={colorIdx === sw.colorIndex}
                           onClick={() => {
                             setColorIdx(sw.colorIndex);
@@ -1250,6 +1375,7 @@ export function OnboardingWizard({
                         ref={fileInputRef}
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
+                        disabled={s3Busy || !persEnabled}
                         hidden
                         onChange={onPhotoChange}
                       />
@@ -1451,7 +1577,7 @@ export function OnboardingWizard({
                         disabled={patchMut.isPending}
                         onClick={() => void handleScreen4Skip()}
                       >
-                        Skip straight to your built-in @{effectiveHandleDisplay}
+                        Skip straight to your built-in @{savedHandleDisplay}
                       </button>
                     </div>
                     <div className="oa-wiz-mcp-row">
@@ -1470,9 +1596,9 @@ export function OnboardingWizard({
                 </div>
               )}
 
-              {s4Error && (
+              {(s4Error || externalError) && (
                 <div className="oa-wiz-alert" role="alert">
-                  <span>{s4Error}</span>
+                  <span>{s4Error || externalError}</span>
                 </div>
               )}
             </div>
@@ -1524,8 +1650,8 @@ export function OnboardingWizard({
               </h1>
               <p className="oa-wiz-desc">
                 Matched to your role. Each starter includes a live Ask card from{" "}
-                <strong>@{effectiveHandleDisplay}</strong> so you can try the
-                loop immediately.
+                <strong>@{savedHandleDisplay}</strong> so you can try the loop
+                immediately.
               </p>
 
               <fieldset
@@ -1580,17 +1706,19 @@ export function OnboardingWizard({
                 })}
               </div>
 
-              {s5Error && (
+              {(s5Error || externalError) && (
                 <div className="oa-wiz-alert" role="alert">
-                  <span>{s5Error}</span>
-                  <button
-                    type="button"
-                    className="oa-wiz-btn oa-wiz-btn-secondary oa-wiz-btn-sm"
-                    disabled={starterMut.isPending}
-                    onClick={() => void handlePublishStarter()}
-                  >
-                    Try again
-                  </button>
+                  <span>{s5Error || externalError}</span>
+                  {s5Error && (
+                    <button
+                      type="button"
+                      className="oa-wiz-btn oa-wiz-btn-secondary oa-wiz-btn-sm"
+                      disabled={starterMut.isPending}
+                      onClick={() => void handlePublishStarter()}
+                    >
+                      Try again
+                    </button>
+                  )}
                 </div>
               )}
             </div>

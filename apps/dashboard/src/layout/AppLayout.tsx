@@ -253,6 +253,9 @@ function Layout() {
     state.status === "authed" &&
     state.me.user.role !== "guest";
   const wizardState = useOnboardingWizard(wizardEligible);
+  const [wizardBannerError, setWizardBannerError] = useState<string | null>(
+    null,
+  );
   useEffect(() => {
     if (guestHome) void navigate({ to: "/shared" as string, replace: true });
   }, [guestHome, navigate]);
@@ -318,6 +321,8 @@ function Layout() {
         <OnboardingWizard
           me={me}
           wizard={wizardState.query.data}
+          externalError={wizardBannerError}
+          onExternalError={setWizardBannerError}
           onRefresh={() => void wizardState.query.refetch()}
         />
       </>

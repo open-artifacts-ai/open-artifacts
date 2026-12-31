@@ -213,7 +213,9 @@ export function FinishSetupBanner() {
                 title = "Import memory";
                 right = item.done ? (
                   <span className="oa-finish-item-badge">
-                    {wizard.bgMemoryOptIn ? "Background scan ready" : "Done"}
+                    {wizard.bgMemoryOptIn && pendingProposals.length > 0
+                      ? "Background scan ready"
+                      : "Done"}
                   </span>
                 ) : (
                   <AppLink

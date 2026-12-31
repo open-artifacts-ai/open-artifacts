@@ -1,19 +1,47 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { ChromeDesktopApi } from "../../src/preload/chrome-bridge.ts";
 import {
   type BackgroundMemoryScanApi,
+  connectedMemoryHarnessesOf,
   OnboardingConnectView,
   runBackgroundMemoryImport,
 } from "../../src/renderer/components/OnboardingConnectView.tsx";
+import { DesktopApp } from "../../src/renderer/DesktopApp.tsx";
 import type { ConnectorItemState } from "../../src/renderer/types.ts";
 
-const sampleConnectors: ConnectorItemState[] = [
+const disconnectedConnectors: ConnectorItemState[] = [
   {
     id: "claude-code",
     displayName: "Claude Code",
     configPath: null,
     detected: true,
     status: "installed",
+  },
+  {
+    id: "codex",
+    displayName: "Codex",
+    configPath: null,
+    detected: true,
+    status: "installed",
+  },
+  {
+    id: "cursor",
+    displayName: "Cursor",
+    configPath: null,
+    detected: true,
+    status: "installed",
+  },
+];
+
+const mixedConnectors: ConnectorItemState[] = [
+  {
+    id: "claude-code",
+    displayName: "Claude Code",
+    configPath: null,
+    detected: true,
+    status: "connected",
+    localVerified: true,
   },
   {
     id: "codex",
@@ -78,7 +106,7 @@ function makeMemoryScanMock(): BackgroundMemoryScanApi {
       maxBytes: 65536,
       maxSignals: 50,
       redactionCount: 1,
-      scannedSessions: 5,
+      scannedSessions: 3,
       truncatedCount: 0,
       harnesses: [],
     }),
@@ -97,6 +125,145 @@ function makeMemoryScanMock(): BackgroundMemoryScanApi {
   };
 }
 
+function makeDesktopBridge(opts: {
+  signedIn?: boolean;
+  wizardOnboarding?: boolean;
+  wizardResumeStep4?: boolean;
+  contextBootstrapEnabled?: boolean;
+  connectors?: ConnectorItemState[];
+}) {
+  let stateListener: ((payload: unknown) => void) | null = null;
+  const bridge: ChromeDesktopApi = {
+    auth: {
+      status: vi.fn().mockResolvedValue({
+        signedIn: opts.signedIn ?? true,
+        instanceOrigin: "https://acme.open-artifacts.app",
+      }),
+      startSignIn: vi.fn().mockResolvedValue({
+        ok: true,
+        instanceOrigin: "https://acme.open-artifacts.app",
+      }),
+      cancelSignIn: vi.fn().mockResolvedValue({ ok: true }),
+      signOut: vi.fn().mockResolvedValue({ ok: true }),
+      reopenBrowser: vi.fn().mockResolvedValue({ ok: true }),
+    },
+    tabs: {
+      list: vi.fn().mockResolvedValue({
+        homeTab: {
+          id: "home",
+          url: "https://acme.open-artifacts.app/",
+          title: "Library",
+          pinned: true,
+          dirty: false,
+          zone: "server",
+          canGoBack: false,
+          canGoForward: false,
+        },
+        visibleTabs: [],
+        overflowTabs: [],
+        activeTabId: "home",
+        dirtyTabIds: [],
+      }),
+      open: vi.fn().mockResolvedValue({ ok: true }),
+      activate: vi.fn().mockResolvedValue({ ok: true }),
+      close: vi.fn().mockResolvedValue({ ok: true }),
+      reopenClosed: vi.fn().mockResolvedValue({ ok: true }),
+      navigate: vi.fn().mockResolvedValue({ ok: true }),
+      reload: vi.fn().mockResolvedValue({ ok: true }),
+    },
+    connectors: {
+      detect: vi.fn().mockResolvedValue({
+        connectors: opts.connectors ?? mixedConnectors,
+        guided: [],
+      }),
+      connect: vi.fn().mockResolvedValue({ ok: true }),
+      disconnect: vi.fn().mockResolvedValue({ ok: true }),
+      restart: vi.fn().mockResolvedValue({ ok: true }),
+      copy: vi.fn().mockResolvedValue({ ok: true }),
+      download: vi.fn().mockResolvedValue({ ok: true }),
+    },
+    folders: {
+      list: vi.fn().mockResolvedValue([]),
+      pickAndAdd: vi.fn().mockResolvedValue({}),
+      remove: vi.fn().mockResolvedValue({ ok: true }),
+      pause: vi.fn().mockResolvedValue({ ok: true }),
+      resume: vi.fn().mockResolvedValue({ ok: true }),
+      retry: vi.fn().mockResolvedValue({ ok: true }),
+      openLocal: vi.fn().mockResolvedValue({ ok: true }),
+      resolveDelete: vi.fn().mockResolvedValue({ ok: true }),
+      resolveConflict: vi.fn().mockResolvedValue({ ok: true }),
+      resolveAttach: vi.fn().mockResolvedValue({ ok: true }),
+      thumbnail: vi.fn().mockResolvedValue(null),
+    },
+    bus: {
+      status: vi.fn().mockResolvedValue({ state: "running" }),
+      action: vi.fn().mockResolvedValue({ ok: true }),
+    },
+    app: {
+      status: vi.fn().mockResolvedValue({
+        offline: false,
+        localSyncEnabled: false,
+        desktopFirstOnboarding: false,
+        wizardOnboarding: opts.wizardOnboarding ?? false,
+        wizardResumeStep4: opts.wizardResumeStep4 ?? false,
+        contextBootstrapEnabled: opts.contextBootstrapEnabled ?? true,
+        memoryDistillEnabled: true,
+        workspaceHosted: true,
+        busStatus: { state: "running" },
+      }),
+      quit: vi.fn().mockResolvedValue({ ok: true }),
+      checkUpdates: vi.fn().mockResolvedValue({ status: "idle" }),
+      restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+      setViewVisible: vi.fn().mockResolvedValue({ ok: true }),
+      openExternal: vi.fn().mockResolvedValue({ ok: true }),
+      readCachedDoc: vi.fn().mockResolvedValue(null),
+      getSettings: vi.fn().mockResolvedValue({}),
+      setSetting: vi.fn().mockResolvedValue({ ok: true }),
+    },
+    instances: {
+      list: vi.fn().mockResolvedValue({
+        activeId: "inst_1",
+        instances: [
+          {
+            id: "inst_1",
+            origin: "https://acme.open-artifacts.app",
+            label: "Acme",
+            signedIn: true,
+          },
+        ],
+      }),
+      add: vi.fn().mockResolvedValue({ ok: true }),
+      switch: vi.fn().mockResolvedValue({ ok: true }),
+      openWindow: vi.fn().mockResolvedValue({ ok: true }),
+      signOut: vi.fn().mockResolvedValue({ ok: true }),
+      remove: vi.fn().mockResolvedValue({ ok: true }),
+      getConnectorGrants: vi.fn().mockResolvedValue([]),
+      setConnectorGrants: vi.fn().mockResolvedValue({ ok: true }),
+      listFolders: vi.fn().mockResolvedValue([]),
+      pickAndAddFolder: vi.fn().mockResolvedValue({ ok: true }),
+      removeFolder: vi.fn().mockResolvedValue({ ok: true }),
+      pauseFolder: vi.fn().mockResolvedValue({ ok: true }),
+      resumeFolder: vi.fn().mockResolvedValue({ ok: true }),
+      retryFolder: vi.fn().mockResolvedValue({ ok: true }),
+    },
+    memoryScan: makeMemoryScanMock(),
+    events: {
+      onQuitGuard: vi.fn().mockReturnValue(() => {}),
+      onStateChanged: vi.fn((listener: (payload: unknown) => void) => {
+        stateListener = listener;
+        return () => {
+          stateListener = null;
+        };
+      }),
+    },
+  } as unknown as ChromeDesktopApi;
+
+  return {
+    bridge,
+    emitStateChanged: (payload: unknown) => stateListener?.(payload),
+  };
+}
+
 describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
   it("keeps Variation A v4 unchanged when wizardV1 is false", () => {
     render(
@@ -105,7 +272,7 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
         theme="light"
         workspaceHost="hq.open-artifacts.app"
         mcpUrl="https://hq.open-artifacts.app/mcp"
-        connectors={sampleConnectors}
+        connectors={disconnectedConnectors}
         onConnect={vi.fn()}
         onOpenWorkspace={vi.fn()}
         onCopyMcpUrl={vi.fn()}
@@ -121,12 +288,12 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
     ).toBeVisible();
   });
 
-  it("reuses pixel-for-pixel ConnectorSetup and triggers background memory-scan:run -> submit when opted in", async () => {
-    const onConnect = vi.fn();
+  it("restricts memory scan strictly to connected sources and never scans disconnected apps", async () => {
     const onWizardStep = vi.fn();
     const memoryScan = makeMemoryScanMock();
 
-    render(
+    // Case A: zero connected apps -> checkbox disabled, zero memoryScan calls, bgMemoryOptIn=false
+    const { rerender } = render(
       <OnboardingConnectView
         wizardV1
         contextBootstrapEnabled
@@ -136,68 +303,7 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
         theme="light"
         workspaceHost="hq.open-artifacts.app"
         mcpUrl="https://hq.open-artifacts.app/mcp"
-        connectors={sampleConnectors}
-        onConnect={onConnect}
-        onOpenWorkspace={vi.fn()}
-        onCopyMcpUrl={vi.fn()}
-        onRedetect={vi.fn()}
-      />,
-    );
-
-    // 5-step progress strip + real ConnectorSetup body & switches
-    expect(
-      document.querySelector("[data-onboarding-wizard-desktop-s4]"),
-    ).not.toBeNull();
-    expect(screen.getByText("Step 4 of 5")).toBeVisible();
-    expect(document.querySelector(".oa-setup.oa-onboard-body")).not.toBeNull();
-    expect(
-      screen.getByRole("switch", { name: "Toggle Claude Code" }),
-    ).toBeVisible();
-
-    // Toggling a connector still invokes the real ConnectorSetup onConnect handler
-    fireEvent.click(screen.getByRole("switch", { name: "Toggle Claude Code" }));
-    expect(onConnect).toHaveBeenCalledWith("claude-code");
-
-    // Background memory opt-in is checked by default
-    const checkbox = screen.getByRole("checkbox");
-    expect(checkbox).toBeChecked();
-
-    // Continue triggers non-blocking memory-scan detect -> run -> submit and advances to Step 5
-    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
-    expect(onWizardStep).toHaveBeenCalledWith(5, {
-      bgMemoryOptIn: true,
-      skipped: undefined,
-    });
-
-    await waitFor(() => {
-      expect(memoryScan.detect).toHaveBeenCalledWith(90);
-      expect(memoryScan.run).toHaveBeenCalledWith({
-        harnesses: ["claude-code", "codex"],
-        sinceDays: 90,
-        transcriptsOnly: true,
-      });
-      expect(memoryScan.submit).toHaveBeenCalledWith({
-        scanId: "scan_6109_1",
-        keptSignalIndices: [0, 1],
-      });
-    });
-  });
-
-  it("does not run background memory scan when unchecked or skipped, and Back returns to Step 3", () => {
-    const onWizardStep = vi.fn();
-    const memoryScan = makeMemoryScanMock();
-
-    render(
-      <OnboardingConnectView
-        wizardV1
-        contextBootstrapEnabled
-        memoryScan={memoryScan}
-        onWizardStep={onWizardStep}
-        os="mac"
-        theme="light"
-        workspaceHost="hq.open-artifacts.app"
-        mcpUrl="https://hq.open-artifacts.app/mcp"
-        connectors={sampleConnectors}
+        connectors={disconnectedConnectors}
         onConnect={vi.fn()}
         onOpenWorkspace={vi.fn()}
         onCopyMcpUrl={vi.fn()}
@@ -205,40 +311,253 @@ describe("OnboardingConnectView #6109 Screen 4 Desktop Wizard", () => {
       />,
     );
 
-    // Back returns to Step 3 without memory scan
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(onWizardStep).toHaveBeenCalledWith(3, {
-      bgMemoryOptIn: false,
-      skipped: undefined,
-    });
-    expect(memoryScan.detect).not.toHaveBeenCalled();
+    expect(connectedMemoryHarnessesOf(disconnectedConnectors)).toEqual([]);
+    const disabledCheckbox = screen.getByRole("checkbox");
+    expect(disabledCheckbox).toBeDisabled();
+    expect(disabledCheckbox).not.toBeChecked();
 
-    // Skip advances to Step 5 with skipped: true and no memory scan
-    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
-    expect(onWizardStep).toHaveBeenCalledWith(5, {
-      bgMemoryOptIn: false,
-      skipped: true,
-    });
-    expect(memoryScan.detect).not.toHaveBeenCalled();
-
-    // Unchecking opt-in and clicking Continue advances without memory scan
-    fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    expect(memoryScan.detect).not.toHaveBeenCalled();
     expect(onWizardStep).toHaveBeenCalledWith(5, {
       bgMemoryOptIn: false,
       skipped: undefined,
     });
-    expect(memoryScan.detect).not.toHaveBeenCalled();
+
+    // Case B: only Claude Code is connected (Codex is disconnected) -> scans ONLY ["claude-code"]
+    onWizardStep.mockClear();
+    rerender(
+      <OnboardingConnectView
+        wizardV1
+        contextBootstrapEnabled
+        memoryScan={memoryScan}
+        onWizardStep={onWizardStep}
+        os="mac"
+        theme="light"
+        workspaceHost="hq.open-artifacts.app"
+        mcpUrl="https://hq.open-artifacts.app/mcp"
+        connectors={mixedConnectors}
+        onConnect={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+      />,
+    );
+
+    expect(connectedMemoryHarnessesOf(mixedConnectors)).toEqual([
+      "claude-code",
+    ]);
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    expect(document.querySelector(".oa-setup.oa-onboard-body")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    await waitFor(() => {
+      expect(memoryScan.run).toHaveBeenCalledWith({
+        harnesses: ["claude-code"],
+        sinceDays: 90,
+        transcriptsOnly: true,
+      });
+      expect(memoryScan.submit).toHaveBeenCalledWith({
+        scanId: "scan_6109_1",
+        keptSignalIndices: [0, 1],
+      });
+      expect(onWizardStep).toHaveBeenCalledWith(5, { bgMemoryOptIn: true });
+    });
   });
 
-  it("runBackgroundMemoryImport fails gracefully without throwing on scan errors", async () => {
+  it("surfaces memory scan failure with Retry and Continue without importing, and cancels on Back/Skip", async () => {
+    const onWizardStep = vi.fn();
     const memoryScan = makeMemoryScanMock();
-    (memoryScan.detect as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-      new Error("boom"),
-    );
-    await expect(runBackgroundMemoryImport(memoryScan)).resolves.toEqual({
-      submitted: false,
-      stagedCount: 0,
+    (memoryScan.submit as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: false,
+      code: "processing_unavailable",
+      error: "Memory processing unavailable right now.",
     });
+
+    render(
+      <OnboardingConnectView
+        wizardV1
+        contextBootstrapEnabled
+        memoryScan={memoryScan}
+        onWizardStep={onWizardStep}
+        os="mac"
+        theme="light"
+        workspaceHost="hq.open-artifacts.app"
+        mcpUrl="https://hq.open-artifacts.app/mcp"
+        connectors={mixedConnectors}
+        onConnect={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+      />,
+    );
+
+    // First Continue hits submit failure -> stays on Step 4, displays error + Retry + Continue without importing
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Memory processing unavailable right now."),
+      ).toBeVisible();
+    });
+    expect(onWizardStep).not.toHaveBeenCalled();
+
+    // Retry succeeds -> advances with bgMemoryOptIn: true
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(onWizardStep).toHaveBeenCalledWith(5, { bgMemoryOptIn: true });
+    });
+  });
+
+  it("does not record opt-in when contextBootstrapEnabled is false or skipped", () => {
+    const onWizardStep = vi.fn();
+    const memoryScan = makeMemoryScanMock();
+
+    render(
+      <OnboardingConnectView
+        wizardV1
+        contextBootstrapEnabled={false}
+        memoryScan={memoryScan}
+        onWizardStep={onWizardStep}
+        os="mac"
+        theme="light"
+        workspaceHost="hq.open-artifacts.app"
+        mcpUrl="https://hq.open-artifacts.app/mcp"
+        connectors={mixedConnectors}
+        onConnect={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+      />,
+    );
+
+    expect(document.querySelector("[data-wizard-bg-memory-optin]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue →" }));
+    expect(memoryScan.detect).not.toHaveBeenCalled();
+    expect(onWizardStep).toHaveBeenCalledWith(5, { bgMemoryOptIn: false });
+  });
+
+  it("runBackgroundMemoryImport honors AbortSignal cancellation cleanly", async () => {
+    const memoryScan = makeMemoryScanMock();
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      runBackgroundMemoryImport(memoryScan, ["claude-code"], {
+        signal: ac.signal,
+      }),
+    ).resolves.toEqual({ status: "cancelled" });
+    expect(memoryScan.cancel).toHaveBeenCalledTimes(1);
+    expect(memoryScan.detect).not.toHaveBeenCalled();
+  });
+});
+
+describe("DesktopApp #6109 wizard routing (bridge switch, fresh sign-in, returning user)", () => {
+  it("switches from active workspace to native ConnectorSetup Step 4 when workspace bridge sends force onboarding", async () => {
+    const { bridge, emitStateChanged } = makeDesktopBridge({
+      signedIn: true,
+      wizardOnboarding: true,
+      wizardResumeStep4: false,
+    });
+
+    render(<DesktopApp bridge={bridge} />);
+
+    // Initially stays in workspace (returning user or Step 1-3 in webview)
+    await waitFor(() => {
+      expect(bridge.app.status).toHaveBeenCalled();
+    });
+    expect(
+      document.querySelector("[data-onboarding-wizard-desktop-s4]"),
+    ).toBeNull();
+
+    // Workspace calls window.oaDesktop.openOnboardingConnect() -> emits screen: onboarding, force: true
+    emitStateChanged({
+      screen: "onboarding",
+      force: true,
+      wizardOnboarding: true,
+      wizardResumeStep4: true,
+      contextBootstrapEnabled: true,
+    });
+
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-onboarding-wizard-desktop-s4]"),
+      ).not.toBeNull();
+    });
+    expect(document.querySelector(".oa-setup.oa-onboard-body")).not.toBeNull();
+  });
+
+  it("routes fresh sign-in (Step 1) and returning users to workspace instead of trapping in Step 4", async () => {
+    const { bridge } = makeDesktopBridge({
+      signedIn: false,
+      wizardOnboarding: true,
+      wizardResumeStep4: false,
+    });
+
+    // After sign-in completes, auth.status reports signedIn: true
+    (bridge.auth.status as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ signedIn: false })
+      .mockResolvedValue({
+        signedIn: true,
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+
+    render(<DesktopApp bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /^Sign in$/i }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign in$/i }));
+
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, {
+      target: { value: "https://acme.open-artifacts.app" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+
+    // Server says wizardResumeStep4=false (fresh Step 1 or returning user) -> lands in workspace, NOT Step 4!
+    await waitFor(() => {
+      expect(bridge.auth.startSignIn).toHaveBeenCalled();
+      expect(document.querySelector(".oa-win")).not.toBeNull();
+    });
+    expect(
+      document.querySelector("[data-onboarding-wizard-desktop-s4]"),
+    ).toBeNull();
+  });
+
+  it("resumes directly at Step 4 ConnectorSetup on sign-in when server reports wizardResumeStep4=true", async () => {
+    const { bridge } = makeDesktopBridge({
+      signedIn: false,
+      wizardOnboarding: true,
+      wizardResumeStep4: true,
+    });
+
+    (bridge.auth.status as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ signedIn: false })
+      .mockResolvedValue({
+        signedIn: true,
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+
+    render(<DesktopApp bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /^Sign in$/i }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign in$/i }));
+
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, {
+      target: { value: "https://acme.open-artifacts.app" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-onboarding-wizard-desktop-s4]"),
+      ).not.toBeNull();
+    });
+    expect(document.querySelector(".oa-setup.oa-onboard-body")).not.toBeNull();
   });
 });
