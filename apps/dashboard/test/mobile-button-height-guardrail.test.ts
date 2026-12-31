@@ -507,13 +507,6 @@ const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
   },
   {
     file: "apps/dashboard/src/viewer/viewer.css",
-    selector: ".oa-doc-img-alt-input",
-    property: "min-height",
-    category: "input",
-    reason: "Genuine image alt-text input (>= 16px iOS anti-zoom field)",
-  },
-  {
-    file: "apps/dashboard/src/viewer/viewer.css",
     selector: ".oa-chip-date-input",
     property: "height",
     category: "input",

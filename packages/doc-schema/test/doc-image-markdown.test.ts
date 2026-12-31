@@ -7,6 +7,7 @@ import {
   docSchema,
   docToMarkdown,
   docToYXmlFragment,
+  formatDocImageMarkdown,
   isAllowedDocImageWidth,
   markdownToDoc,
   parseDocImageWidthPx,
@@ -57,6 +58,55 @@ describe("docImage markdown (#4400)", () => {
       alt: null,
       caption: null,
     });
+  });
+
+  it("falls back to caption for markdown alt text when alt is empty (#6166)", () => {
+    const capOnly = docToMarkdown(
+      img({ imageId: "img_cap", alt: null, caption: "Only caption" }),
+    );
+    expect(capOnly).toBe(
+      "Before\n\n![Only caption](oa-doc-image://img_cap)\n*Only caption*\n\nAfter\n",
+    );
+
+    const unified = docToMarkdown(
+      img({ imageId: "img_sync", alt: "Same text", caption: "Same text" }),
+    );
+    expect(unified).toBe(
+      "Before\n\n![Same text](oa-doc-image://img_sync)\n*Same text*\n\nAfter\n",
+    );
+    const back = markdownToDoc(unified);
+    expect(back.json.content?.[1]?.attrs).toMatchObject({
+      imageId: "img_sync",
+      alt: "Same text",
+      caption: "Same text",
+    });
+
+    const altOnly = docToMarkdown(
+      img({ imageId: "img_alt", alt: "Legacy alt", caption: null }),
+    );
+    expect(altOnly).toBe(
+      "Before\n\n![Legacy alt](oa-doc-image://img_alt)\n\nAfter\n",
+    );
+
+    // Escaped alt/caption text matches docToMarkdown 1:1 via formatDocImageMarkdown.
+    for (const sample of [
+      { imageId: "img_1", alt: "Q1 [net]", caption: "Q1 [net]" },
+      { imageId: "img_2", alt: null, caption: "Q1 [net] &amp; <tag> *em*" },
+      { imageId: "img_3", alt: "1) foo_bar _ital_", caption: "Other" },
+      {
+        imageId: null,
+        src: "https://example.com/a(1).png",
+        alt: "Chart [v2]",
+        caption: "Chart [v2]",
+      },
+    ]) {
+      const md = docToMarkdown({
+        type: "doc",
+        content: [{ type: "docImage", attrs: sample }],
+      });
+      const firstLine = md.split("\n")[0];
+      expect(formatDocImageMarkdown(sample)).toBe(firstLine);
+    }
   });
 
   it("writes nothing for an image still uploading (no imageId)", () => {

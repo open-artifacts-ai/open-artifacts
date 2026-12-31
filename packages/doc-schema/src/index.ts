@@ -10,6 +10,8 @@ export {
 export { type DocJSON, docFromJSON } from "./json.ts";
 export {
   docToMarkdown,
+  escapeDocImageAlt,
+  formatDocImageMarkdown,
   type ImportChange,
   type ImportChangeKind,
   type MarkdownImport,

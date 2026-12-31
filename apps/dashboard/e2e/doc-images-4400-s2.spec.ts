@@ -1,5 +1,6 @@
-// #4400 Slice 2: the selected-image toolbar (Fit / Wide / Full), caption, alt
-// popover, Delete, and the 390px action sheet, behind the docs.images flag.
+// #4400 Slice 2 / #6166: the selected-image toolbar (Fit / Wide / Full /
+// Comment / Ask Agent / Delete), unified inline caption (synced to alt), and
+// the 390px action sheet, behind the docs.images flag.
 // Flag off: no image controls at all. Writes PNGs to SHOTS_DIR when set (every
 // surface, 1280x800 and 390x844, light and dark). Zero sleeps.
 import type { ChildProcess } from "node:child_process";
@@ -93,7 +94,7 @@ for (const scheme of ["light", "dark"] as const) {
         await shot(page, `flag-off-figure-${tag}`);
       });
 
-      test("select -> toolbar; Fit / Wide / Full; caption; alt; Delete", async ({
+      test("select -> toolbar; Fit / Wide / Full; unified caption/alt; Delete", async ({
         page,
       }, info) => {
         await open(page, info, { flag: ON });
@@ -103,7 +104,6 @@ for (const scheme of ["light", "dark"] as const) {
           "Fit",
           "Wide",
           "Full",
-          "Alt",
           "Comment",
           "Ask Agent",
           "Delete",
@@ -114,6 +114,10 @@ for (const scheme of ["light", "dark"] as const) {
             toolbar(page).getByRole("button", { name }),
           ).toBeVisible();
         }
+        await expect(
+          toolbar(page).getByRole("button", { name: "Alt" }),
+        ).toHaveCount(0);
+        await expect(page.locator(".oa-doc-img-alt-pop")).toHaveCount(0);
         await expect(page.locator(".oa-doc-img-handle")).toHaveCount(2);
         await shot(page, `selected-toolbar-${tag}`);
 
@@ -132,27 +136,21 @@ for (const scheme of ["light", "dark"] as const) {
         await tb.getByRole("button", { name: "Fit" }).click();
         await expect(figure(page)).toHaveAttribute("data-width", "fit");
 
-        // Caption: an inline input, no Saving/Saved chrome.
+        // Unified caption: preserves distinct legacy alt before edit, then syncs to <img alt> on edit, no Saving/Saved chrome.
+        await expect(page.locator(".oa-doc-img-box img")).toHaveAttribute(
+          "alt",
+          "Launch traffic chart",
+        );
         const caption = page.getByLabel("Image caption");
-        await caption.fill("A new caption");
-        await expect(caption).toHaveValue("A new caption");
-        await expect(page.getByText(/^(Saving|Saved)/)).toHaveCount(0);
-        await shot(page, `caption-editing-${tag}`);
-
-        // Alt popover.
-        await page.locator(".oa-doc-img-box img").click();
-        await tb.getByRole("button", { name: "Alt" }).click();
-        const alt = page.getByPlaceholder("Describe this image…");
-        await expect(alt).toBeVisible();
-        await expect(alt).toHaveValue("Launch traffic chart");
-        await alt.fill("Line chart of launch week traffic");
-        await shot(page, `alt-popover-${tag}`);
-        await alt.press("Enter");
-        await expect(alt).toHaveCount(0);
+        await expect(caption).toHaveValue("Traffic in the week before launch");
+        await caption.fill("Line chart of launch week traffic");
+        await expect(caption).toHaveValue("Line chart of launch week traffic");
         await expect(page.locator(".oa-doc-img-box img")).toHaveAttribute(
           "alt",
           "Line chart of launch week traffic",
         );
+        await expect(page.getByText(/^(Saving|Saved)/)).toHaveCount(0);
+        await shot(page, `caption-editing-${tag}`);
 
         // Delete.
         if (!(await tb.isVisible())) await selectImage(page);

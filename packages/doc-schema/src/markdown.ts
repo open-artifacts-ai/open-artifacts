@@ -1432,6 +1432,51 @@ function delimiterForAlign(align: unknown): string {
   return "---";
 }
 
+const ESCAPE_EXTRA_CHARACTERS = /<|&(?=#?[a-zA-Z0-9]+;)|(?<=^\s*\d+)\)/g;
+
+/**
+ * Escape text identically to `docToMarkdown`'s `MarkdownSerializerState.esc`
+ * (including `ESCAPE_EXTRA_CHARACTERS`), so image anchors match `doc.md` 1:1.
+ */
+export function escapeDocImageAlt(str: string): string {
+  return str
+    .replace(/[`*\\~[\]_]/g, (m, i: number) =>
+      m === "_" &&
+      i > 0 &&
+      i + 1 < str.length &&
+      /\w/.test(str[i - 1] ?? "") &&
+      /\w/.test(str[i + 1] ?? "")
+        ? m
+        : `\\${m}`,
+    )
+    .replace(ESCAPE_EXTRA_CHARACTERS, "\\$&");
+}
+
+/**
+ * The single `![alt](dest)` Markdown line `docToMarkdown` writes for a
+ * `docImage` node. Shared with Comment / Ask Agent anchors so escaped captions
+ * (e.g. `Q1 [net]`) resolve as `exact` against exported `doc.md`.
+ */
+export function formatDocImageMarkdown(attrs: {
+  alt?: string | null;
+  caption?: string | null;
+  imageId?: string | null;
+  src?: string | null;
+}): string {
+  const { imageId, src } = attrs;
+  let dest: string | null = null;
+  if (typeof imageId === "string" && imageId) {
+    dest = `${DOC_IMAGE_SCHEME}${imageId}`;
+  } else if (isAllowedExternalImageUrl(src)) {
+    dest = /[()]/.test(src) ? `<${src}>` : src;
+  }
+  if (!dest) return "";
+  const rawAlt =
+    (typeof attrs.alt === "string" && attrs.alt) ||
+    (typeof attrs.caption === "string" ? attrs.caption : "");
+  return `![${escapeDocImageAlt(rawAlt)}](${dest})`;
+}
+
 const serializer = new MarkdownSerializer(
   {
     paragraph(state, node) {
@@ -1617,20 +1662,19 @@ const serializer = new MarkdownSerializer(
     docImage(state, node) {
       // An image still uploading (neither imageId nor safe external https:// src)
       // has no Markdown form.
-      const imageId = node.attrs.imageId;
-      const rawSrc = node.attrs.src;
-      let dest: string | null = null;
-      if (typeof imageId === "string" && imageId) {
-        dest = `${DOC_IMAGE_SCHEME}${imageId}`;
-      } else if (isAllowedExternalImageUrl(rawSrc)) {
-        dest = /[()]/.test(rawSrc) ? `<${rawSrc}>` : rawSrc;
-      }
-      if (!dest) {
+      const line = formatDocImageMarkdown({
+        alt: typeof node.attrs.alt === "string" ? node.attrs.alt : null,
+        caption:
+          typeof node.attrs.caption === "string" ? node.attrs.caption : null,
+        imageId:
+          typeof node.attrs.imageId === "string" ? node.attrs.imageId : null,
+        src: typeof node.attrs.src === "string" ? node.attrs.src : null,
+      });
+      if (!line) {
         state.closeBlock(node);
         return;
       }
-      const alt = state.esc(String(node.attrs.alt ?? ""));
-      state.write(`![${alt}](${dest})`);
+      state.write(line);
       const caption = String(node.attrs.caption ?? "").trim();
       if (caption) state.write(`\n*${state.esc(caption)}*`);
       state.closeBlock(node);
@@ -1693,7 +1737,7 @@ const serializer = new MarkdownSerializer(
     ...({ tightLists: true } as object),
     // Beyond the default escapes: "<" (raw HTML), "&" before an entity, ")"
     // after a number at the start of text ("1) " starts a list).
-    escapeExtraCharacters: /<|&(?=#?[a-zA-Z0-9]+;)|(?<=^\s*\d+)\)/g,
+    escapeExtraCharacters: ESCAPE_EXTRA_CHARACTERS,
   },
 );
 

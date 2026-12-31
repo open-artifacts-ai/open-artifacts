@@ -149,8 +149,10 @@ function renderDocImage(n: DocJSON, artifactId: string | null): string {
     customPx !== null
       ? ` data-width="${customPx}px" style="width:${customPx}px;max-width:100%"`
       : ` data-width="${IMAGE_WIDTHS.has(String(a.width)) ? String(a.width) : "fit"}"`;
-  const alt = typeof a.alt === "string" ? a.alt : "";
-  const caption = typeof a.caption === "string" ? a.caption : "";
+  const rawAlt = typeof a.alt === "string" ? a.alt : "";
+  const rawCaption = typeof a.caption === "string" ? a.caption : "";
+  const alt = rawAlt || rawCaption;
+  const caption = rawCaption || rawAlt;
   // A pending suggestion shows as one (#4400 S3): an inserted or deleted
   // figure is marked, a caption change shows the old caption struck and the
   // proposed one added.

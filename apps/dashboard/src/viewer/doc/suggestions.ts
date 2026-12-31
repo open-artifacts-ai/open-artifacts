@@ -481,11 +481,19 @@ export function suggestImageCaption(
   const st = node.attrs.suggestionType;
   const own = node.attrs.authorId === author.authorId;
   const tr = state.tr.setMeta(SUGGESTION_TR_META, true);
+  const currentCaption = captionValue(
+    (typeof node.attrs.caption === "string" && node.attrs.caption) ||
+      (typeof node.attrs.alt === "string" ? node.attrs.alt : null),
+  );
   if (st === "insert" && own) {
-    tr.setNodeMarkup(pos, undefined, { ...node.attrs, caption: next });
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      caption: next,
+      alt: next,
+    });
   } else if (st && !(st === "caption" && own)) {
     return false;
-  } else if (next === captionValue(node.attrs.caption)) {
+  } else if (next === currentCaption) {
     if (!st) return false;
     tr.setNodeMarkup(pos, undefined, {
       ...node.attrs,

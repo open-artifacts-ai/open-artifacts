@@ -223,6 +223,7 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
     ).toBe(true);
     expect(imageNode(editor)?.attrs).toMatchObject({
       caption: "Newer",
+      alt: "Newer",
       pendingCaption: null,
       suggestionType: null,
     });
@@ -233,6 +234,7 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
     ).toBe(true);
     expect(imageNode(editor)?.attrs).toMatchObject({
       caption: "Newer",
+      alt: "Newer",
       suggestionType: null,
     });
   });
@@ -247,6 +249,7 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
     expect(s?.image).toMatchObject({ op: "caption", newCaption: "" });
     acceptSuggestion(editor, s?.suggestionId as string, s?.authorId);
     expect(imageNode(editor)?.attrs.caption).toBeNull();
+    expect(imageNode(editor)?.attrs.alt).toBeNull();
   });
 
   it("another author's suggestion on an image blocks yours", () => {
@@ -455,6 +458,76 @@ describe("the figure in Suggesting mode (#4400 S3)", () => {
     await waitFor(() => expect(attrsNow().pendingCaption).toBe("Proposed"));
     expect(attrsNow().caption).toBe("Old");
     expect(attrsNow().suggestionType).toBe("caption");
+  });
+
+  it("suggesting a caption on a legacy alt-only image pre-fills alt and syncs both on accept (#6166)", async () => {
+    await mountSuggesting({ alt: "Legacy chart", caption: null });
+    const input = screen.getByLabelText(
+      "Suggest a caption",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("Legacy chart");
+    fireEvent.change(input, { target: { value: "Refined chart" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(attrsNow().pendingCaption).toBe("Refined chart"),
+    );
+    const [s] = extractSuggestions(lastEditor!.state.doc);
+    expect(s?.image).toMatchObject({
+      op: "caption",
+      oldCaption: "Legacy chart",
+      newCaption: "Refined chart",
+    });
+    act(() => {
+      acceptSuggestion(lastEditor!, s?.suggestionId as string, s?.authorId);
+    });
+    await waitFor(() => {
+      expect(attrsNow()).toMatchObject({
+        caption: "Refined chart",
+        alt: "Refined chart",
+        suggestionType: null,
+        pendingCaption: null,
+      });
+    });
+  });
+
+  it("preserves distinct legacy alt on <img alt> until a caption suggestion is accepted (#6166)", async () => {
+    await mountSuggesting({
+      alt: "Launch traffic chart",
+      caption: "Traffic in the week before launch",
+    });
+    expect(
+      document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+    ).toBe("Launch traffic chart");
+
+    const input = screen.getByLabelText(
+      "Suggest a caption",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("Traffic in the week before launch");
+    fireEvent.change(input, { target: { value: "Refined launch traffic" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(attrsNow().pendingCaption).toBe("Refined launch traffic"),
+    );
+    // Still preserves legacy alt while suggestion is pending.
+    expect(
+      document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+    ).toBe("Launch traffic chart");
+
+    const [s] = extractSuggestions(lastEditor!.state.doc);
+    act(() => {
+      acceptSuggestion(lastEditor!, s?.suggestionId as string, s?.authorId);
+    });
+    await waitFor(() => {
+      expect(attrsNow()).toMatchObject({
+        caption: "Refined launch traffic",
+        alt: "Refined launch traffic",
+        suggestionType: null,
+        pendingCaption: null,
+      });
+      expect(
+        document.querySelector("[data-doc-image] img")?.getAttribute("alt"),
+      ).toBe("Refined launch traffic");
+    });
   });
 
   it("shows the Insert badge on a suggested image", async () => {

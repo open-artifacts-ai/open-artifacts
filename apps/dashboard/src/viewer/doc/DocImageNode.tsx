@@ -1,6 +1,7 @@
 import {
   DOC_IMAGE_WIDTH_PRESETS,
   type DocImageWidth,
+  formatDocImageMarkdown,
   isAllowedDocImageSrc,
   isAllowedDocImageWidth,
   isAllowedExternalImageUrl,
@@ -527,7 +528,7 @@ export const DocImage = Node.create({
     return [
       "figure",
       mergeAttributes(HTMLAttributes, { "data-doc-image": "" }),
-      ["img", { alt: HTMLAttributes.alt }],
+      ["img", { alt: HTMLAttributes.alt || HTMLAttributes.caption || "" }],
     ];
   },
 
@@ -549,7 +550,7 @@ export interface DocImagePasteDropOptions {
   /** Whether the viewer may comment (Comment / Ask Agent on an image). */
   canCommentRef?: { current: boolean };
   /**
-   * False in Suggesting mode: image edits (width, alt, caption, delete, paste,
+   * False in Suggesting mode: image edits (width, caption, delete, paste,
    * drop) would land untracked, so only Comment / Ask Agent show there.
    * Absent means direct editing (#4400).
    */
@@ -600,13 +601,9 @@ export function docImageSource(
   alt: string | null,
   imageId: string | null,
   src?: string | null,
+  caption?: string | null,
 ): string {
-  if (imageId) return `![${alt ?? ""}](oa-doc-image://${imageId})`;
-  if (isAllowedExternalImageUrl(src)) {
-    const dest = /[()]/.test(src) ? `<${src}>` : src;
-    return `![${alt ?? ""}](${dest})`;
-  }
-  return "";
+  return formatDocImageMarkdown({ alt, caption, imageId, src });
 }
 
 /** Direct editing, or Suggesting mode (where an image is a tracked insert). */
@@ -753,8 +750,15 @@ function DocImageView({
   const src = docImageDisplaySrc(opts?.artifactId, imageId, rawSrc);
   const isExternal = !imageId && src !== null;
 
-  const [altOpen, setAltOpen] = useState(false);
-  const [altDraft, setAltDraft] = useState(alt ?? "");
+  // Unified Caption field (#6166): caption is the single user-facing field
+  // (synced to alt on edit/accept); legacy images with only alt fall back here.
+  const effectiveCaption =
+    (caption && caption.length > 0 ? caption : null) ??
+    (alt && alt.length > 0 ? alt : null);
+  // Preserve distinct legacy alt on <img alt> until the user edits/clears the
+  // caption (or accepts a caption suggestion), falling back to caption if empty.
+  const imgAlt = (alt && alt.length > 0 ? alt : null) ?? effectiveCaption ?? "";
+
   const [dragPx, setDragPx] = useState<number | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
@@ -828,13 +832,8 @@ function DocImageView({
     if (next !== width) updateAttributes({ width: next });
   };
 
-  const saveAlt = () => {
-    updateAttributes({ alt: cleanImageText(altDraft)?.trim() ?? null });
-    setAltOpen(false);
-  };
-
   const commentOnImage = () => {
-    const line = docImageSource(alt, imageId, rawSrc);
+    const line = docImageSource(alt, imageId, rawSrc, caption);
     if (!line) return;
     const quote = quoteLines(line);
     if (quote) opts?.onCommentRef?.current?.(quote);
@@ -956,23 +955,13 @@ function DocImageView({
                     {w === "fit" ? "Fit" : w === "wide" ? "Wide" : "Full"}
                   </button>
                 ))}
-                <span className="oa-doc-img-tb-sep" aria-hidden="true" />
-                <button
-                  {...tb("Alt", altOpen ? "is-active" : "")}
-                  aria-pressed={altOpen}
-                  aria-expanded={altOpen}
-                  onClick={() => {
-                    setAltDraft(alt ?? "");
-                    setAltOpen((v) => !v);
-                  }}
-                >
-                  Alt
-                </button>
               </>
             )}
             {canComment && (imageId || isExternal) && (
               <>
-                <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                {canEditImage && (
+                  <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                )}
                 {opts?.onCommentRef?.current && (
                   <button {...tb("Comment")} onClick={commentOnImage}>
                     Comment
@@ -993,7 +982,9 @@ function DocImageView({
             )}
             {canSuggestImage && sug.suggestionType !== "caption" && (
               <>
-                <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                {canComment && (imageId || isExternal) && (
+                  <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                )}
                 <button
                   {...tb(
                     sug.suggestionType === "insert"
@@ -1027,7 +1018,7 @@ function DocImageView({
         {src && (
           <img
             src={src}
-            alt={alt ?? ""}
+            alt={imgAlt}
             referrerPolicy={isExternal ? "no-referrer" : undefined}
             draggable={false}
           />
@@ -1056,41 +1047,6 @@ function DocImageView({
         )}
       </div>
 
-      {altOpen && canEditImage && (
-        <div className="oa-doc-img-alt-pop" contentEditable={false}>
-          <label className="oa-doc-img-alt-label" htmlFor="oa-doc-img-alt-in">
-            Alt text (screen readers &amp; doc.md)
-          </label>
-          <input
-            id="oa-doc-img-alt-in"
-            type="text"
-            className="oa-doc-img-alt-input"
-            value={altDraft}
-            maxLength={500}
-            placeholder="Describe this image…"
-            onChange={(e) => setAltDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                saveAlt();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                setAltOpen(false);
-              }
-            }}
-          />
-          <div className="oa-doc-img-alt-actions">
-            <button
-              type="button"
-              className="oa-doc-img-btn oa-doc-img-btn-primary"
-              onClick={saveAlt}
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      )}
-
       {canSuggestImage && selected ? (
         <input
           type="text"
@@ -1102,7 +1058,7 @@ function DocImageView({
             capDraft ??
             (sug.suggestionType === "caption"
               ? (sug.pendingCaption ?? "")
-              : (caption ?? ""))
+              : (effectiveCaption ?? ""))
           }
           onChange={(e) => setCapDraft(e.target.value)}
           onBlur={commitCaption}
@@ -1118,8 +1074,10 @@ function DocImageView({
         />
       ) : viewSug === "caption" ? (
         <figcaption className="oa-doc-img-caption">
-          {caption && <del className="oa-sug-del">{caption}</del>}
-          {caption && sug.pendingCaption ? " " : null}
+          {effectiveCaption && (
+            <del className="oa-sug-del">{effectiveCaption}</del>
+          )}
+          {effectiveCaption && sug.pendingCaption ? " " : null}
           {sug.pendingCaption && (
             <ins className="oa-sug-ins">{sug.pendingCaption}</ins>
           )}
@@ -1131,14 +1089,17 @@ function DocImageView({
           aria-label="Image caption"
           placeholder="Add a caption…"
           maxLength={500}
-          value={caption ?? ""}
-          onChange={(e) =>
-            updateAttributes({ caption: cleanImageText(e.target.value) })
-          }
+          value={effectiveCaption ?? ""}
+          onChange={(e) => {
+            const next = cleanImageText(e.target.value);
+            updateAttributes({ caption: next, alt: next });
+          }}
         />
       ) : (
-        caption && (
-          <figcaption className="oa-doc-img-caption">{caption}</figcaption>
+        effectiveCaption && (
+          <figcaption className="oa-doc-img-caption">
+            {effectiveCaption}
+          </figcaption>
         )
       )}
     </NodeViewWrapper>
