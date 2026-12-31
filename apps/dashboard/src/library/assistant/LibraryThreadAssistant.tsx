@@ -1958,6 +1958,7 @@ function LibraryThreadAssistantInner({
         next,
         caret: nextCaret,
         insertedToken,
+        replacedEnd,
       } = replaceLibraryMentionToken(q, activeTok.start, endPos, entry.name);
       starterDraftRef.current = null;
       composerRef.current = {
@@ -1967,7 +1968,7 @@ function LibraryThreadAssistantInner({
       setDismissedMentions((cur) => {
         const shifted = shiftDismissedMentions(q, next, nextCaret, cur, {
           start: activeTok.start,
-          end: endPos,
+          end: replacedEnd,
         }).filter((d) => d.at !== activeTok.start);
         return [...shifted, { at: activeTok.start, pick: insertedToken }];
       });
@@ -3413,8 +3414,14 @@ function LibraryThreadAssistantInner({
                     syncSel(e.currentTarget);
                     setCaret(e.currentTarget.selectionStart);
                   }}
-                  onKeyUp={(e) => syncSel(e.currentTarget)}
-                  onMouseUp={(e) => syncSel(e.currentTarget)}
+                  onKeyUp={(e) => {
+                    syncSel(e.currentTarget);
+                    setCaret(e.currentTarget.selectionStart);
+                  }}
+                  onMouseUp={(e) => {
+                    syncSel(e.currentTarget);
+                    setCaret(e.currentTarget.selectionStart);
+                  }}
                   onScroll={composerAutoGrow.handleScroll}
                   onChange={(e) => {
                     const nextVal = e.target.value;
@@ -3461,9 +3468,11 @@ function LibraryThreadAssistantInner({
                     }
                   }}
                   onKeyDown={(e) => {
+                    const composing =
+                      e.nativeEvent.isComposing || e.keyCode === 229;
                     if (
                       e.key === "Backspace" &&
-                      !e.nativeEvent.isComposing &&
+                      !composing &&
                       !e.shiftKey &&
                       !e.metaKey &&
                       !e.ctrlKey &&
@@ -3480,7 +3489,7 @@ function LibraryThreadAssistantInner({
                       if (cut) t.setSelectionRange(cut.start, cut.end);
                     }
                     syncSel(e.currentTarget);
-                    if (mentionMenuOpen) {
+                    if (mentionMenuOpen && !composing) {
                       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                         e.preventDefault();
                         const n = mentionMatches.length;
@@ -3490,7 +3499,6 @@ function LibraryThreadAssistantInner({
                       }
                       if (
                         (e.key === "Enter" || e.key === "Tab") &&
-                        !e.nativeEvent.isComposing &&
                         !e.shiftKey &&
                         !e.metaKey &&
                         !e.ctrlKey &&
@@ -3512,7 +3520,11 @@ function LibraryThreadAssistantInner({
                       dismissMention();
                       return;
                     }
-                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    if (
+                      !composing &&
+                      e.key === "Enter" &&
+                      (e.ctrlKey || e.metaKey)
+                    ) {
                       e.preventDefault();
                       e.currentTarget.form?.requestSubmit();
                     }

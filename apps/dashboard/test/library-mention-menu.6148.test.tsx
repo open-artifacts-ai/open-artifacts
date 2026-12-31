@@ -158,6 +158,7 @@ describe("libraryMentionToken, matchLibraryMentionPool & replaceLibraryMentionTo
       makeAgent({ id: "des-1", name: "Design", role: "Design", state: "away" }),
       makeAgent({ id: "oad-1", name: "OA Design", role: "OA Design" }),
       makeAgent({ id: "spec-1", name: "AlphaBot" }),
+      makeAgent({ id: "oa-mgr", name: "oa-manager" }),
       makeAgent({
         id: "auto-1",
         name: "agy-2",
@@ -181,12 +182,23 @@ describe("libraryMentionToken, matchLibraryMentionPool & replaceLibraryMentionTo
       "OA Design",
       "Design",
       "AlphaBot",
+      "oa-manager",
     ]);
 
-    // Fallback alias "@Assistant" matches personalized "@Nova".
+    // Strict prefix filtering: "@m" matches Manager and excludes substring-only "oa-manager".
+    expect(matchLibraryMentionPool(pool, "m")?.map((e) => e.name)).toEqual([
+      "Manager",
+    ]);
+    expect(matchLibraryMentionPool(pool, "oa")?.map((e) => e.name)).toEqual([
+      "OA Design",
+      "oa-manager",
+    ]);
+
+    // Fallback alias "@Assistant" matches personalized "@Nova" by prefix, not substring.
     expect(matchLibraryMentionPool(pool, "Ass")?.map((e) => e.name)).toEqual([
       "Nova",
     ]);
+    expect(matchLibraryMentionPool(pool, "ss")?.map((e) => e.name)).toEqual([]);
     expect(matchLibraryMentionPool(pool, "Nov")?.map((e) => e.name)).toEqual([
       "Nova",
     ]);
@@ -200,18 +212,46 @@ describe("libraryMentionToken, matchLibraryMentionPool & replaceLibraryMentionTo
     ]);
   });
 
-  it("replaces active @query range preserving surrounding text and sets caret after trailing space", () => {
+  it("replaces active @query range (including mid-token suffix) preserving surrounding prose and punctuation", () => {
     expect(
       replaceLibraryMentionToken("Hey @M please check", 4, 6, "Manager"),
     ).toEqual({
       next: "Hey @Manager please check",
       caret: 13,
       insertedToken: "@Manager ",
+      replacedEnd: 6,
+    });
+    // Mid-token caret: Hey @ma|n please -> Hey @Manager please (no stray suffix "n").
+    expect(
+      replaceLibraryMentionToken("Hey @man please", 4, 7, "Manager"),
+    ).toEqual({
+      next: "Hey @Manager please",
+      caret: 13,
+      insertedToken: "@Manager ",
+      replacedEnd: 8,
+    });
+    // Mid-token caret preserves following punctuation.
+    expect(
+      replaceLibraryMentionToken("Hey @man, please", 4, 7, "Manager"),
+    ).toEqual({
+      next: "Hey @Manager , please",
+      caret: 13,
+      insertedToken: "@Manager ",
+      replacedEnd: 8,
+    });
+    expect(
+      replaceLibraryMentionToken("Hey @man. Next", 4, 7, "Manager"),
+    ).toEqual({
+      next: "Hey @Manager . Next",
+      caret: 13,
+      insertedToken: "@Manager ",
+      replacedEnd: 8,
     });
     expect(replaceLibraryMentionToken("@OA", 0, 3, "OA Design")).toEqual({
       next: '@"OA Design" ',
       caret: 13,
       insertedToken: '@"OA Design" ',
+      replacedEnd: 3,
     });
     expect(
       replaceLibraryMentionToken("Hi @M\nnext line", 3, 5, "Manager"),
@@ -219,6 +259,7 @@ describe("libraryMentionToken, matchLibraryMentionPool & replaceLibraryMentionTo
       next: "Hi @Manager \nnext line",
       caret: 12,
       insertedToken: "@Manager ",
+      replacedEnd: 5,
     });
   });
 
@@ -291,6 +332,12 @@ describe.each([
           id: "session-1",
           name: "AlphaHelper",
           product: "Codex",
+          machineLabel: "DevBox",
+        }),
+        makeAgent({
+          id: "session-oa-mgr",
+          name: "oa-manager",
+          product: "Claude Code",
           machineLabel: "DevBox",
         }),
       ];
@@ -383,6 +430,7 @@ describe.each([
         expect.stringContaining("@Design"),
         expect.stringContaining("@Manager"),
         expect.stringContaining("@AlphaHelper"),
+        expect.stringContaining("@oa-manager"),
       ]);
       // Hosted vs self-hosted model badge + footer copy parity, zero em dashes or vendor names.
       expect(listbox.textContent).toContain(
@@ -398,7 +446,7 @@ describe.each([
         expect(listbox.textContent).toContain("Using your self-hosted AI");
       }
 
-      // Filter with "@M" -> Manager matches.
+      // Strict prefix filtering: "@M" matches only @Manager and excludes @oa-manager.
       fireEvent.change(input, {
         target: { value: "@M", selectionStart: 2, selectionEnd: 2 },
       });
@@ -465,21 +513,52 @@ describe.each([
         expect(lastClient.getQueryData(qk.busRoles)).toBeTruthy(),
       );
 
-      // Tab picks the highlighted item in the middle of a sentence.
+      // Mid-token Tab replaces full active word without leaving a suffix.
       input.focus();
       fireEvent.change(input, {
         target: {
-          value: "Hey @Des please check",
-          selectionStart: 8,
-          selectionEnd: 8,
+          value: "Hey @man please check",
+          selectionStart: 7,
+          selectionEnd: 7,
         },
       });
+      input.setSelectionRange(7, 7);
       expect(screen.getByRole("listbox")).toBeTruthy();
       fireEvent.keyDown(input, { key: "Tab" });
-      expect(input.value).toBe("Hey @Design please check");
-      expect(input.selectionStart).toBe(12);
+      expect(input.value).toBe("Hey @Manager please check");
+      expect(input.selectionStart).toBe(13);
       expect(screen.queryByRole("listbox")).toBeNull();
       expect(sentPayloads).toHaveLength(0);
+
+      // IME composition must not hijack ArrowDown/ArrowUp/Enter/Tab.
+      fireEvent.change(input, {
+        target: { value: "@", selectionStart: 1, selectionEnd: 1 },
+      });
+      expect(screen.getByRole("listbox")).toBeTruthy();
+      for (const key of ["ArrowDown", "ArrowUp", "Enter", "Tab"] as const) {
+        const ev = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          isComposing: true,
+        });
+        input.dispatchEvent(ev);
+        expect(ev.defaultPrevented, `IME ${key} should not be canceled`).toBe(
+          false,
+        );
+      }
+      const key229 = new KeyboardEvent("keydown", {
+        key: "ArrowDown",
+        keyCode: 229,
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(key229);
+      expect(key229.defaultPrevented).toBe(false);
+      expect(
+        within(screen.getByRole("listbox")).getAllByRole("option")[0],
+      ).toHaveAttribute("aria-selected", "true");
+      expect(input.value).toBe("@");
 
       // Mouse/touch selection via mousedown keeps focus and preserves surrounding text.
       fireEvent.change(input, {

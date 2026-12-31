@@ -106,14 +106,31 @@ for (const [install, installQs] of INSTALLS) {
           );
         }
 
-        // Keyboard ArrowDown + Enter selects without submitting.
+        // Strict prefix filtering: @m matches @manager and @memory, NOT @oa-manager.
         await input.fill("");
         await input.type("Hey @m");
         await expect(listbox).toBeVisible();
+        const mOptions = await listbox.getByRole("option").allTextContents();
+        expect(mOptions.some((t) => t.includes("@manager"))).toBe(true);
+        expect(mOptions.some((t) => t.includes("@oa-manager"))).toBe(false);
+
+        // Keyboard Enter selects without submitting.
         await input.press("Enter");
         await expect(listbox).toBeHidden();
         await expect(input).toHaveValue("Hey @manager ");
         await expect(dialog.locator(".oa-lib-bubble")).toHaveCount(0);
+
+        // Mid-token caret replacement: Hey @ma|n please + Tab -> Hey @manager please.
+        await input.fill("Hey @man please");
+        for (let i = 0; i < 8; i++) {
+          await input.press("ArrowLeft");
+        }
+        await expect(
+          listbox.getByRole("option", { name: /@manager/ }),
+        ).toBeVisible();
+        await input.press("Tab");
+        await expect(listbox).toBeHidden();
+        await expect(input).toHaveValue("Hey @manager please");
 
         // Escape dismisses MentionMenu without closing the Library dialog.
         await input.fill("@");
@@ -129,52 +146,88 @@ for (const [install, installQs] of INSTALLS) {
         }
       });
 
-      test(`mobile 390x480 keyboard viewport (${theme}): anchors upward unclipped and tap-selects`, async ({
-        page,
+      test(`mobile 390x480 keyboard viewport (${theme}): anchors upward unclipped, 44px touch targets, and tap-selects`, async ({
+        browser,
       }) => {
-        await page.setViewportSize({ width: 390, height: 480 });
-        const { dialog, input } = await openLibraryPanel(
-          page,
-          installQs,
-          theme,
-        );
-
-        await input.click();
-        await input.type("@");
-
-        const listbox = page.getByRole("listbox");
-        await expect(listbox).toBeVisible();
-
-        const composeBox = await dialog
-          .locator("form.oa-lib-compose")
-          .boundingBox();
-        const menuBox = await listbox.boundingBox();
-        expect(composeBox).not.toBeNull();
-        expect(menuBox).not.toBeNull();
-        if (composeBox && menuBox) {
-          expect(menuBox.y).toBeGreaterThanOrEqual(0);
-          expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(
-            composeBox.y + 1,
-          );
-          expect(menuBox.x).toBeGreaterThanOrEqual(0);
-          expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(390);
-        }
-
-        await maybeShot(page, `mobile-390x480-${install}-${theme}-open.png`);
-
-        await listbox.getByRole("option", { name: /@manager/ }).click();
-        await expect(listbox).toBeHidden();
-        await expect(dialog).toBeVisible();
-        await expect(input).toHaveValue("@manager ");
-        await expect(
-          dialog.locator('[data-oa-mirror] [data-oa-pill=""]'),
-        ).toHaveText("@manager");
-
-        if (install === "hosted" && theme === "light") {
-          await maybeShot(
+        const context = await browser.newContext({
+          viewport: { width: 390, height: 480 },
+          hasTouch: true,
+          isMobile: true,
+          colorScheme: theme,
+        });
+        const page = await context.newPage();
+        try {
+          const { dialog, input } = await openLibraryPanel(
             page,
-            `mobile-390x480-${install}-${theme}-selected.png`,
+            installQs,
+            theme,
           );
+
+          await input.tap();
+          await input.type("@");
+
+          const listbox = page.getByRole("listbox");
+          await expect(listbox).toBeVisible();
+
+          const composeBox = await dialog
+            .locator("form.oa-lib-compose")
+            .boundingBox();
+          const menuBox = await listbox.boundingBox();
+          expect(composeBox).not.toBeNull();
+          expect(menuBox).not.toBeNull();
+          if (composeBox && menuBox) {
+            expect(menuBox.y).toBeGreaterThanOrEqual(0);
+            expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(
+              composeBox.y + 1,
+            );
+            expect(menuBox.x).toBeGreaterThanOrEqual(0);
+            expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(390);
+          }
+
+          // Every option row must reserve >= 44px independent touch height.
+          const optionBoxes = await listbox
+            .getByRole("option")
+            .evaluateAll((els) =>
+              els.map((el) => {
+                const r = el.getBoundingClientRect();
+                return { y: r.y, height: r.height };
+              }),
+            );
+          expect(optionBoxes.length).toBeGreaterThanOrEqual(3);
+          for (const box of optionBoxes) {
+            expect(box.height).toBeGreaterThanOrEqual(44);
+          }
+          for (let i = 1; i < optionBoxes.length; i++) {
+            const prevCenter =
+              optionBoxes[i - 1].y + optionBoxes[i - 1].height / 2;
+            const curCenter = optionBoxes[i].y + optionBoxes[i].height / 2;
+            expect(curCenter - prevCenter).toBeGreaterThanOrEqual(44);
+          }
+
+          await maybeShot(page, `mobile-390x480-${install}-${theme}-open.png`);
+
+          // Real touch tap() selects @manager, preserves focus, and places caret at 9.
+          await listbox.getByRole("option", { name: /@manager/ }).tap();
+          await expect(listbox).toBeHidden();
+          await expect(dialog).toBeVisible();
+          await expect(input).toHaveValue("@manager ");
+          await expect(input).toBeFocused();
+          const caretPos = await input.evaluate(
+            (el: HTMLTextAreaElement) => el.selectionStart,
+          );
+          expect(caretPos).toBe(9);
+          await expect(
+            dialog.locator('[data-oa-mirror] [data-oa-pill=""]'),
+          ).toHaveText("@manager");
+
+          if (install === "hosted" && theme === "light") {
+            await maybeShot(
+              page,
+              `mobile-390x480-${install}-${theme}-selected.png`,
+            );
+          }
+        } finally {
+          await context.close();
         }
       });
     }

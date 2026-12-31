@@ -652,7 +652,7 @@ export function matchLibraryMentionPool(
   }
 
   const matched = pool.filter((entry) =>
-    entryMatchNames(entry).some((n) => n.toLowerCase().includes(q)),
+    entryMatchNames(entry).some((n) => n.toLowerCase().startsWith(q)),
   );
   const assistant = matched.filter((e) => e.key === HOSTED_AI_AGENT_KEY);
   const roles = sortLibraryEntries(
@@ -673,27 +673,39 @@ export function matchLibraryMentionPool(
   return [...assistant, ...roles, ...sessions];
 }
 
+const ACTIVE_MENTION_TAIL_RE = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/u;
+
 /**
- * Replaces the active `@query` span `[tokenStart, caretEnd)` with the canonical
- * `@Name ` token (quoted for multi-word names), preserving surrounding text and
- * positioning the caret immediately after the inserted space.
+ * Replaces the full active `@query` word starting at `tokenStart` (extending
+ * past `caretEnd` when the caret sits mid-token like `Hey @ma|n please`) with
+ * the canonical `@Name ` token (quoted for multi-word names), preserving
+ * surrounding prose and punctuation and positioning the caret immediately
+ * after the inserted space.
  */
 export function replaceLibraryMentionToken(
   text: string,
   tokenStart: number,
   caretEnd: number,
   name: string,
-): { next: string; caret: number; insertedToken: string } {
+): {
+  next: string;
+  caret: number;
+  insertedToken: string;
+  replacedEnd: number;
+} {
   const mention = formatInlineMention(name);
   const insertedToken = `${mention} `;
   const before = text.slice(0, tokenStart);
-  // Collapse redundant leading horizontal spaces after the caret while preserving newlines.
-  const after = text.slice(caretEnd).replace(/^ +/, "");
+  const tailMatch = ACTIVE_MENTION_TAIL_RE.exec(text.slice(caretEnd));
+  const replacedEnd = caretEnd + (tailMatch ? tailMatch[0].length : 0);
+  // Collapse redundant leading horizontal spaces after the replaced word while preserving newlines.
+  const after = text.slice(replacedEnd).replace(/^ +/, "");
   const next = `${before}${insertedToken}${after}`;
   return {
     next,
     caret: before.length + insertedToken.length,
     insertedToken,
+    replacedEnd,
   };
 }
 

@@ -3727,7 +3727,7 @@ export function MentionMenu({
           tabIndex={-1}
           aria-selected={i === active}
           data-hosted-ai-option=""
-          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left ${TXT} hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)]`}
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left ${TXT} hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11`}
           onMouseDown={(e) => {
             e.preventDefault();
             onPick(a);
@@ -3771,7 +3771,7 @@ export function MentionMenu({
         tabIndex={-1}
         aria-selected={i === active}
         aria-disabled={a.askState === "off" ? true : undefined}
-        className={`flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 text-left ${TXT} hover:bg-muted aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
+        className={`flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 text-left ${TXT} hover:bg-muted aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11 ${a.askState === "off" ? "opacity-60" : ""}`}
         // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
         onMouseDown={(e) => {
           e.preventDefault();
