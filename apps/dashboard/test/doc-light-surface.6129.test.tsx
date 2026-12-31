@@ -186,7 +186,7 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     checkPairs("dark", dark, pairs);
   });
 
-  it("wires inline code, fenced pre, blockquotes, dividers, tables, alerts, footnotes, ask popover, and doc bottom dock to --oa-doc-* tokens", () => {
+  it("wires inline code, fenced pre, blockquotes, dividers, tables, alerts, footnotes, and doc bottom dock to --oa-doc-* tokens", () => {
     expect(viewerCss).toMatch(
       /\.oa-doc-prose :not\(pre\) > code \{[^}]*background: var\(--oa-doc-code-bg\);[^}]*color: var\(--oa-doc-ink-h\);/,
     );
@@ -205,9 +205,8 @@ describe("#6129 Collaborative Docs light & dark surface tokens (DoR dWsEbduG7jki
     expect(viewerCss).toMatch(
       /\.oa-doc-prose \.oa-doc-table th \{[^}]*background: var\(--oa-doc-tbl-head, var\(--oa-surface-2\)\);/,
     );
-    expect(viewerCss).toMatch(
-      /\.oa-doc-ask-popover \{[^}]*border: 1px solid var\(--oa-doc-ask-border\);[^}]*background: var\(--oa-doc-ask-bg\);/,
-    );
+    // #6174: floating Ask popover removed from Docs; inline Ask clicks open the Comments sidebar.
+    expect(viewerCss).not.toContain(".oa-doc-ask-popover");
     expect(viewerCss).toMatch(
       /\.oa-doc \.oa-float-pill \{[^}]*background: var\(--oa-doc-dock-bg\);/,
     );

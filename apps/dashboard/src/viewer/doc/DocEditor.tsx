@@ -13,7 +13,6 @@ import {
   LoaderCircleIcon,
   type LucideIcon,
   TriangleAlertIcon,
-  XIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -28,12 +27,10 @@ import { BlankDocAssistantPrompt } from "../../ai/HostedAiOnboarding";
 import { useArtifactAgents } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import { dismissToast } from "../../layout/toast";
-import { AskBlock } from "../comments/asks";
 import {
   buildDocAnchor,
   COMMENT_ANCHORS_KEY,
   type CommentAnchorsConfig,
-  isOpenAsk,
 } from "./commentAnchors";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
@@ -238,8 +235,6 @@ export interface DocEditorProps {
   draftAnchor?: SelectionAnchor | null;
   /** Called when the user clicks an inline comment/Ask highlight. */
   onSelectThread?: (threadId: string) => void;
-  /** The same Ask is already drawn in the comments surface. */
-  commentsVisible?: boolean;
   /** A test seam: whether the viewer is still signed in. */
   checkAuth?: () => Promise<boolean>;
   /** A test seam: the provider for a room. */
@@ -407,7 +402,6 @@ export function DocEditor(props: DocEditorProps) {
 
 function Loaded({
   enhancements = false,
-  commentsVisible = false,
   room,
   snap,
   pendingFocusBodyRef,
@@ -482,12 +476,8 @@ function Loaded({
     snap.ended === null &&
     // "You can read, and editing comes back when it reconnects."
     !snap.reconnecting;
-  const [answerError, setAnswerError] = useState<string | null>(null);
-  const [inlineAsk, setInlineAsk] = useState<{
-    threadId: string;
-    top: number;
-    left: number;
-  } | null>(null);
+  const onSelectThreadRef = useRef(onSelectThread);
+  onSelectThreadRef.current = onSelectThread;
   const enhancementsRef = useRef(enhancements);
   enhancementsRef.current = enhancements;
   const anchorCfgRef = useRef<CommentAnchorsConfig>({
@@ -502,26 +492,8 @@ function Loaded({
     selectedThreadId,
     draftAnchor: enhancements ? draftAnchor : null,
     onPositions: onDocPositions,
-    onSelectThread: (threadId, el) => {
-      setAnswerError(null);
-      const thread = (commentThreads ?? []).find((t) => t.id === threadId);
-      const hasAsk =
-        thread?.status === "open" && thread.comments.some(isOpenAsk);
-      if (!commentsVisible && hasAsk && page.current) {
-        const r = el.getBoundingClientRect();
-        const h = page.current.getBoundingClientRect();
-        setInlineAsk({
-          threadId,
-          top: Math.max(8, r.bottom - h.top + 8),
-          left: Math.max(
-            8,
-            Math.min(r.left - h.left, Math.max(8, h.width - 340)),
-          ),
-        });
-      } else {
-        onSelectThread?.(threadId);
-        setInlineAsk(null);
-      }
+    onSelectThread: (threadId) => {
+      onSelectThreadRef.current?.(threadId);
     },
   };
   const directEditing =
@@ -1006,52 +978,6 @@ function Loaded({
               }}
             />
           )}
-          {enhancements &&
-            !commentsVisible &&
-            inlineAsk &&
-            (() => {
-              const thread = (commentThreads ?? []).find(
-                (t) => t.id === inlineAsk.threadId,
-              );
-              const askComment = thread?.comments.find(isOpenAsk);
-              if (!thread || thread.status !== "open" || !askComment)
-                return null;
-              return (
-                <div
-                  className="oa-doc-ask-popover"
-                  role="dialog"
-                  aria-label="Inline ask"
-                  style={{ top: inlineAsk.top, left: inlineAsk.left }}
-                >
-                  <div className="oa-doc-ask-popover-head">
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="Close ask"
-                      onClick={() => setInlineAsk(null)}
-                    >
-                      <XIcon aria-hidden="true" />
-                    </Button>
-                  </div>
-                  {answerError && <div role="alert">{answerError}</div>}
-                  <AskBlock
-                    artifactId={artifactId}
-                    thread={thread}
-                    c={askComment}
-                    guest={guest}
-                    outsider={outsider}
-                    body={
-                      <div className="whitespace-pre-wrap break-words">
-                        {askComment.body}
-                      </div>
-                    }
-                    openCard={() => onSelectThread?.(thread.id)}
-                    onAnswerError={setAnswerError}
-                  />
-                </div>
-              );
-            })()}
           <SmartChipContext.Provider value={smartChipCtx}>
             <div
               style={loading ? { display: "none" } : undefined}

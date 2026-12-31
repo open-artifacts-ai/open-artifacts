@@ -2520,21 +2520,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     background: #f2b51d;
   }
 }
-.oa-doc-ask-popover {
-  position: absolute;
-  z-index: 20;
-  width: min(340px, calc(100% - 16px));
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--oa-doc-ask-border);
-  background: var(--oa-doc-ask-bg);
-  box-shadow: var(--oa-doc-dock-shadow);
-}
-.oa-doc-ask-popover-head {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 4px;
-}
 /* #2118 / #1100: transient highlight for recent agent edits. */
 .oa-doc-agent-edit {
   background-color: color-mix(

@@ -1,23 +1,24 @@
 import { docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
 import type { CommentThread } from "@oa/shared";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { EditorView } from "@tiptap/pm/view";
 import { expect, it, vi } from "vitest";
 import { DocEditor } from "../src/viewer/doc/DocEditor";
 import { fakeProviders } from "./doc-fake-provider";
 
-// Exercise the editor's popover lifecycle separately from AskBlock's own
-// mutation/query tests. The editor must never mount a stale or duplicate card.
-vi.mock("../src/viewer/comments/asks", () => ({
-  AskBlock: () => <div>Active ask card</div>,
-}));
 globalThis.ResizeObserver ??= class {
   observe() {}
   unobserve() {}
   disconnect() {}
 };
 
-it("removes inline asks when resolved, replaced or already visible in comments", async () => {
+it("#6174: clicking an inline Ask highlight or chip opens the Comments sidebar thread and never renders a floating popover", async () => {
   const providers = fakeProviders();
   const onSelectThread = vi.fn();
   const ask = {
@@ -26,7 +27,7 @@ it("removes inline asks when resolved, replaced or already visible in comments",
     replacedBy: undefined,
     closed: false,
   };
-  const thread = {
+  const askThread = {
     id: "t1",
     status: "open",
     anchor: {
@@ -36,7 +37,19 @@ it("removes inline asks when resolved, replaced or already visible in comments",
       prefix: "",
       suffix: "",
     },
-    comments: [{ id: "c1", ask }],
+    comments: [{ id: "c1", body: "Need a call here.", ask }],
+  } as unknown as CommentThread;
+  const regularThread = {
+    id: "t2",
+    status: "open",
+    anchor: {
+      kind: "text",
+      version: 1,
+      exact: "second",
+      prefix: "",
+      suffix: "",
+    },
+    comments: [{ id: "c2", body: "Regular comment." }],
   } as unknown as CommentThread;
   const base = {
     artifactId: "A1",
@@ -48,81 +61,100 @@ it("removes inline asks when resolved, replaced or already visible in comments",
     makeProvider: providers.make,
     onSelectThread,
   };
-  const view = render(<DocEditor {...base} commentThreads={[thread]} />);
+  const view = render(
+    <DocEditor {...base} commentThreads={[askThread, regularThread]} />,
+  );
   act(() => providers.made.last!.connect(false));
   await screen.findByRole("toolbar");
   const provider = providers.made.last!;
   act(() => {
     provider.doc.transact(() => {
       docToYXmlFragment(
-        markdownToDoc("target text").doc,
+        markdownToDoc("target text and second paragraph").doc,
         provider.doc.getXmlFragment("default"),
       );
     }, provider);
   });
-  const click = async () => {
-    await waitFor(() =>
-      expect(document.querySelector(".oa-doc-anchor")).not.toBeNull(),
-    );
-    const hit = document.querySelector(".oa-doc-anchor")!;
-    // jsdom has no coordinates for ProseMirror's pointer-to-position lookup.
-    // Invoke its installed click handler with the real decorated DOM target.
-    const prose = document.querySelector(".ProseMirror") as unknown as {
-      editor: { view: EditorView };
-    };
-    const editorView = prose.editor.view;
+
+  await waitFor(() =>
+    expect(document.querySelector(".oa-doc-anchor-ask")).not.toBeNull(),
+  );
+  const askHighlight = document.querySelector<HTMLElement>(
+    '.oa-doc-anchor-ask[data-thread-id="t1"]',
+  )!;
+  const askChip =
+    document.querySelector<HTMLButtonElement>(".oa-doc-ask-chip")!;
+  expect(askChip).toBeInTheDocument();
+
+  // Click the inline Ask highlight itself (jsdom has no coords for PM lookup).
+  const prose = document.querySelector(".ProseMirror") as unknown as {
+    editor: { view: EditorView };
+  };
+  const editorView = prose.editor.view;
+  const clickHighlight = (el: HTMLElement, pos: number) => {
     const event = new MouseEvent("click", { bubbles: true });
-    Object.defineProperty(event, "target", { value: hit });
+    Object.defineProperty(event, "target", { value: el });
     act(() => {
       editorView.someProp("handleClick", (handler) =>
-        handler(editorView, 1, event),
+        handler(editorView, pos, event),
       );
     });
   };
-  await click();
-  expect(
-    await screen.findByRole("dialog", { name: "Inline ask" }),
-  ).toBeInTheDocument();
-  expect(onSelectThread).not.toHaveBeenCalled();
-  view.rerender(
-    <DocEditor
-      {...base}
-      commentThreads={[{ ...thread, status: "resolved" }]}
-    />,
-  );
+
+  clickHighlight(askHighlight, 1);
+  expect(onSelectThread).toHaveBeenCalledTimes(1);
+  expect(onSelectThread).toHaveBeenLastCalledWith("t1");
+  expect(document.querySelector(".oa-doc-ask-popover")).toBeNull();
   expect(
     screen.queryByRole("dialog", { name: "Inline ask" }),
   ).not.toBeInTheDocument();
-  view.rerender(<DocEditor {...base} commentThreads={[thread]} />);
-  await click();
+
+  // Click the amber Ask chip above the highlight.
+  fireEvent.click(askChip);
+  expect(onSelectThread).toHaveBeenCalledTimes(2);
+  expect(onSelectThread).toHaveBeenLastCalledWith("t1");
+  expect(document.querySelector(".oa-doc-ask-popover")).toBeNull();
   expect(
-    await screen.findByRole("dialog", { name: "Inline ask" }),
-  ).toBeInTheDocument();
+    screen.queryByRole("dialog", { name: "Inline ask" }),
+  ).not.toBeInTheDocument();
+
+  // Regular anchored comment highlight keeps opening via onSelectThread too.
+  const regularHighlight = document.querySelector<HTMLElement>(
+    '.oa-doc-anchor[data-thread-id="t2"]',
+  )!;
+  expect(regularHighlight).toBeInTheDocument();
+  clickHighlight(regularHighlight, 18);
+  expect(onSelectThread).toHaveBeenCalledTimes(3);
+  expect(onSelectThread).toHaveBeenLastCalledWith("t2");
+
+  // Resolving or replacing the Ask removes the Ask chip decoration.
+  view.rerender(
+    <DocEditor
+      {...base}
+      commentThreads={[{ ...askThread, status: "resolved" }, regularThread]}
+    />,
+  );
+  await waitFor(() =>
+    expect(document.querySelector(".oa-doc-ask-chip")).toBeNull(),
+  );
   view.rerender(
     <DocEditor
       {...base}
       commentThreads={[
         {
-          ...thread,
+          ...askThread,
           comments: [
             {
-              ...thread.comments[0],
-              ask: { ...thread.comments[0].ask!, replacedBy: "replacement" },
+              ...askThread.comments[0],
+              ask: { ...askThread.comments[0].ask!, replacedBy: "replacement" },
             },
           ],
         },
+        regularThread,
       ]}
     />,
   );
-  expect(
-    screen.queryByRole("dialog", { name: "Inline ask" }),
-  ).not.toBeInTheDocument();
-  view.rerender(
-    <DocEditor {...base} commentThreads={[thread]} commentsVisible />,
+  await waitFor(() =>
+    expect(document.querySelector(".oa-doc-ask-chip")).toBeNull(),
   );
-  await click();
-  expect(
-    screen.queryByRole("dialog", { name: "Inline ask" }),
-  ).not.toBeInTheDocument();
-  expect(document.querySelector(".ProseMirror")).toBeInTheDocument();
 });

@@ -63,14 +63,65 @@ for (const width of [1280, 1024, 390])
               .first();
             await expect(text).toBeVisible();
             if (doc) {
+              const askMark = page.locator(".oa-doc-anchor-ask");
               const chip = page.locator(".oa-doc-ask-chip");
+              await expect(askMark).toBeVisible();
               await expect(chip).toBeVisible();
-              await chip.click();
+              const commentsSurface = page
+                .getByRole("tabpanel", { name: /^Comments/ })
+                .or(page.getByRole("complementary", { name: "Comments" }))
+                .or(page.getByRole("dialog", { name: "Comments" }));
+              await expect(commentsSurface).toHaveCount(0);
+
+              // #6174: clicking an inline Ask highlight opens the Comments sidebar directly
+              // to that Ask thread and never renders a floating .oa-doc-ask-popover.
+              await askMark.click();
+              await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
               await expect(
                 page.getByRole("dialog", { name: "Inline ask" }),
-              ).toContainText("The team needs a day to prepare.");
+              ).toHaveCount(0);
+              await expect(commentsSurface).toBeVisible();
+              await expect(
+                commentsSurface.getByRole("button", {
+                  name: "Show in page: delivery date",
+                  pressed: true,
+                }),
+              ).toBeVisible();
+              await expect(commentsSurface).toContainText(
+                "The team needs a day to prepare.",
+              );
+              await expect(commentsSurface).toContainText(
+                "When should we publish?",
+              );
+              await expect(
+                commentsSurface.getByRole("button", { name: /Thursday/ }),
+              ).toBeVisible();
               await shot("ask");
-              await page.getByLabel("Close ask").click();
+
+              const closeComments = async () => {
+                const closeBtn = page
+                  .getByRole("button", { name: "Close panel" })
+                  .or(page.getByRole("button", { name: "Close comments" }));
+                if ((await closeBtn.count()) > 0) {
+                  await closeBtn.first().click();
+                } else {
+                  await page.getByRole("button", { name: /^Comments/ }).click();
+                }
+                await expect(commentsSurface).toHaveCount(0);
+              };
+              await closeComments();
+
+              // Clicking the inline Ask chip also opens the Comments sidebar directly.
+              await chip.click();
+              await expect(page.locator(".oa-doc-ask-popover")).toHaveCount(0);
+              await expect(
+                page.getByRole("dialog", { name: "Inline ask" }),
+              ).toHaveCount(0);
+              await expect(commentsSurface).toBeVisible();
+              await expect(commentsSurface).toContainText(
+                "When should we publish?",
+              );
+              await closeComments();
             }
             await shot("highlights");
             await text.evaluate((el) => {
