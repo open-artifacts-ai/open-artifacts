@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.707.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.706.0...v0.707.0) (2026-12-31)
+
+
+### Features
+
+* **mcp,settings,desktop:** unify Private Memory into /mcp with single ON/OFF switch per AI app ([#6135](https://github.com/open-artifacts-ai/open-artifacts/issues/6135)) ([#6173](https://github.com/open-artifacts-ai/open-artifacts/issues/6173)) ([fa28c91](https://github.com/open-artifacts-ai/open-artifacts/commit/fa28c9139a7b89e5f558dece6977d488394fec87))
+
 ## [0.706.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.705.2...v0.706.0) (2026-12-31)
 
 
