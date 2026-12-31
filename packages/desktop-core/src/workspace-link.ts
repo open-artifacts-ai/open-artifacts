@@ -36,6 +36,10 @@ function workspacePath(path: string): boolean {
     case "settings":
     case "agents":
       return true;
+    case "mine":
+    case "shared":
+    case "team":
+      return parts.length === 1;
     case "a":
     case "f":
     case "folders":

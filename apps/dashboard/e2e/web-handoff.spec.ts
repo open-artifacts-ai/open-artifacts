@@ -62,7 +62,7 @@ const openApp = (page: Page) =>
 const stay = (page: Page) =>
   page.getByRole("button", { name: "Continue in browser" });
 const toggle = (page: Page) =>
-  page.getByRole("switch", { name: /Always open Open Artifacts/ });
+  page.getByRole("switch", { name: /Always open links in Desktop app/ });
 async function noOverflow(page: Page) {
   expect(
     await page.evaluate(
@@ -138,17 +138,23 @@ test("manual, retry after four visible seconds, Escape, preference and immediate
   );
 });
 
-test("Settings persists across reload and preview launches once on SPA navigation, with a way to turn it off", async ({
+test("Settings persists across reload, auto-opens on next link, and can be turned off", async ({
   page,
 }) => {
   await capture(page);
   await page.goto(`/settings/profile?${flags}`);
   await page.getByRole("link", { name: "Preferences" }).click();
+  await expect(
+    page.getByText("Choose how Open Artifacts links behave in this browser."),
+  ).toBeVisible();
   await toggle(page).click();
+  await expect(
+    page.getByText("Auto-open enabled for this browser."),
+  ).toBeVisible();
   await page.goto(`/settings/preferences?${flags}`);
   await expect(toggle(page)).toBeChecked();
   expect(await launches(page)).toEqual([]);
-  await page.getByText("Preview next link").click();
+  await page.getByRole("link", { name: "Inbox" }).click();
   await expect(stay(page)).toBeVisible();
   expect(await launches(page)).toEqual([link(page)]);
   await page.getByText("Turn off auto-open").click();
@@ -156,6 +162,59 @@ test("Settings persists across reload and preview launches once on SPA navigatio
   await page.goto(`/inbox?${flags}`);
   await expect(openApp(page)).toBeVisible();
   expect(await launches(page)).toHaveLength(1);
+});
+
+test("auto-handoff falls back cleanly to browser after 4s and does not loop on reload", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.clock.install();
+  await page.goto(enabled);
+  const url = link(page);
+  await expect(stay(page)).toBeVisible();
+  expect(await launches(page)).toEqual([url]);
+  await page.clock.fastForward(4000);
+  await expect(stay(page)).toHaveCount(0);
+  await expect(openApp(page)).toBeVisible();
+  await page.reload();
+  await expect(openApp(page)).toBeVisible();
+  expect(await launches(page)).toEqual([url]);
+});
+
+test("?web=1 bypasses automatic handoff while keeping manual Open in app", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.goto(`${viewer}?mock=foryou&${flags}&web=1#focus`);
+  await expect(openApp(page)).toBeVisible();
+  expect(await launches(page)).toEqual([]);
+});
+
+test("post-login navigation triggers automatic handoff even after an earlier stay-in-browser", async ({
+  page,
+}) => {
+  await capture(page, { auto: true });
+  await page.clock.install();
+  await page.goto(enabled);
+  const firstUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  await stay(page).click();
+  await expect(openApp(page)).toBeVisible();
+
+  // Visiting /sign-in clears prior stay suppression so post-login return re-opens Desktop.
+  await page.goto(
+    `/sign-in?mock=signed-out&next=${encodeURIComponent(`/?${flags}`)}`,
+  );
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await page.goto(`/?${flags}`);
+  const libraryUrl = link(page);
+  await expect(stay(page)).toBeVisible();
+  expect(await launches(page)).toEqual([firstUrl, libraryUrl]);
+
+  // 4-second fallback lands back on Library without showing a new top-bar button.
+  await page.clock.fastForward(4000);
+  await expect(stay(page)).toHaveCount(0);
+  await expect(openApp(page)).toHaveCount(0);
 });
 
 for (const path of [

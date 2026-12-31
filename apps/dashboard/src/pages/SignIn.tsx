@@ -12,6 +12,7 @@ import {
 } from "../api/contract";
 import { PROVIDER_LABEL, ProviderGlyph } from "../auth/ProviderIcon";
 import { safeNext } from "../auth/safeNext";
+import { markPostLoginHandoff } from "../handoff/browser";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
 import {
   KeyIcon,
@@ -730,6 +731,9 @@ export function SignIn({
   relay?: boolean;
 }) {
   useDocumentTitle("Log in");
+  useEffect(() => {
+    markPostLoginHandoff();
+  }, []);
   const providers = useAuthProviders();
   const parsed =
     error !== undefined ? SignInErrorSchema.safeParse(error) : null;

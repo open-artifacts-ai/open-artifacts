@@ -1,6 +1,7 @@
 import { AUTH } from "@oa/shared";
 import { createContext, useContext, useEffect } from "react";
 import { isEmbed, openInNewTab } from "../embed";
+import { markPostLoginHandoff } from "../handoff/browser";
 
 export type Redirect = (url: string) => void;
 
@@ -19,7 +20,9 @@ export const useRedirect = () => useContext(RedirectContext);
 export function useLoginRedirect(when: boolean, next: string) {
   const redirect = useRedirect();
   useEffect(() => {
-    if (when && !isEmbed())
+    if (when && !isEmbed()) {
+      markPostLoginHandoff();
       redirect(`${AUTH.login}?next=${encodeURIComponent(next)}`);
+    }
   }, [when, redirect, next]);
 }

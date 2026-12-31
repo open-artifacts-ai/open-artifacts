@@ -1,5 +1,7 @@
-/* #4656 · knxfctpi8hf1gaWU v1. Keep the prototype palette scoped to the handoff. */
-.oa-handoff {
+/* #4656 · knxfctpi8hf1gaWU v1. Keep the prototype palette scoped to the handoff
+   dialog/launchpad; Settings -> Preferences (.oa-handoff.setting) uses the
+   canonical tokens from packages/ui/src/tokens/tokens.css (DoR RJyAniBj5HwMUCpE v4). */
+.oa-handoff:not(.setting) {
   font: 400 13.5px / 1.45 var(--oa-font-sans);
   color: var(--oa-text);
   -webkit-font-smoothing: antialiased;
@@ -27,7 +29,7 @@
   --oa-shadow-2: 0 14px 36px rgba(15, 18, 26, 0.14), 0 0 0 1px var(--oa-border);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .oa-handoff {
+  :root:not([data-theme="light"]) .oa-handoff:not(.setting) {
     --oa-bg: #0f1116;
     --oa-chrome: #14171d;
     --oa-sunken: #12151b;
@@ -49,7 +51,7 @@
     --oa-shadow-2: 0 18px 46px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--oa-border);
   }
 }
-:root[data-theme="dark"] .oa-handoff {
+:root[data-theme="dark"] .oa-handoff:not(.setting) {
   --oa-bg: #0f1116;
   --oa-chrome: #14171d;
   --oa-sunken: #12151b;
@@ -146,8 +148,13 @@ button.oa-handoff {
 .oa-handoff.setting {
   display: grid;
   align-content: start;
-  gap: 15px;
+  gap: 14px;
   max-width: 586px;
+  font-family: var(--oa-font-sans);
+  font-size: var(--oa-text-sm);
+  line-height: 1.45;
+  color: var(--oa-text);
+  -webkit-font-smoothing: antialiased;
 }
 .oa-handoff .note {
   color: var(--oa-text-muted);
@@ -298,14 +305,15 @@ button.oa-handoff {
   border-radius: 20px;
   background: var(--oa-border-strong);
   flex: none;
+  transition: background 140ms var(--oa-ease);
 }
 .oa-handoff .switch:after {
   content: "";
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: white;
-  box-shadow: 0 1px 3px #0003;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 .oa-handoff .pref[aria-checked="true"] .switch {
   background: var(--oa-accent);
@@ -367,12 +375,119 @@ button.oa-handoff {
   color: var(--oa-danger);
   font-size: 13px;
 }
-.oa-handoff.setting .pref {
-  background: var(--oa-surface);
-  padding: 19px;
-  border-radius: 11px;
-  border: 1px solid var(--oa-divider);
+.oa-handoff.setting h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--oa-text);
+}
+.oa-handoff.setting h3 {
+  margin: 8px 0 0;
   font-size: 14px;
+  font-weight: 620;
+  line-height: 1.4;
+  color: var(--oa-text);
+}
+.oa-handoff.setting .pref-note {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--oa-text-muted);
+}
+.oa-handoff.setting .pref-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  text-align: left;
+  cursor: pointer;
+  color: var(--oa-text);
+  font: inherit;
+  transition: border-color var(--oa-duration-fast) var(--oa-ease);
+}
+.oa-handoff.setting .pref-card:hover {
+  border-color: var(--oa-border);
+}
+.oa-handoff.setting .pref-card:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+.oa-handoff.setting .pref-card > span {
+  min-width: 0;
+}
+.oa-handoff.setting .pref-card strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 560;
+  color: var(--oa-text);
+}
+.oa-handoff.setting .pref-card small {
+  display: block;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+.oa-handoff.setting .pref-card[aria-checked="true"] .switch {
+  background: var(--oa-accent);
+  justify-content: flex-end;
+}
+.oa-handoff.setting .pref-saved {
+  font-size: 12px;
+  color: var(--oa-success-fg);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.oa-handoff.setting .pref-detail-box {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--oa-text-2);
+}
+.oa-handoff.setting .pref-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oa-handoff.setting .pref-detail-title {
+  font-weight: 560;
+  color: var(--oa-text);
+}
+.oa-handoff.setting .pref-detail-box code {
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  color: var(--oa-text);
+}
+.oa-handoff.setting .selfhost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 560;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.oa-handoff.setting .pref-selfhost-note {
+  color: var(--oa-text-2);
+  border-top: 1px solid var(--oa-divider);
+  padding-top: 8px;
 }
 .oa-handoff.checking .identity {
   height: 36px;

@@ -14,7 +14,11 @@ const invalid = { action: "reject", reason: "invalid" };
 describe("Desktop workspace URL handoff", () => {
   it.each([
     "/",
+    "/mine",
+    "/shared",
+    "/team",
     "/a/abc/v/2?x=a%2Bb&next=%2Ffoo#note",
+    "/a/abc?thread=thr_123",
     "/inbox",
     "/inbox/threads/123",
     "/f/FldQ4Launch00001",
@@ -50,6 +54,9 @@ describe("Desktop workspace URL handoff", () => {
     "/f",
     "/f/",
     "/folders/",
+    "/mine/extra",
+    "/shared/extra",
+    "/team/extra",
     "/@leo",
     "/@/id",
     "/inbox-old",
