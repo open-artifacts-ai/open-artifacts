@@ -1,6 +1,6 @@
 import { AUTH, type InviteInfo } from "@oa/shared";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useState } from "react";
 import { useAuthProviders } from "../api/auth";
 import {
   type AuthProviders,
@@ -12,6 +12,10 @@ import {
 } from "../api/contract";
 import { PROVIDER_LABEL, ProviderGlyph } from "../auth/ProviderIcon";
 import { safeNext } from "../auth/safeNext";
+import {
+  clearPostLoginHandoff,
+  markPostLoginHandoff,
+} from "../handoff/browser";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
 import {
   KeyIcon,
@@ -119,6 +123,26 @@ const errorCopy = (
 };
 
 /**
+ * Arms post-login Desktop handoff only on plain same-tab clicks (never on
+ * Ctrl/Cmd/Shift/Alt/middle-clicks that open a separate tab) and binds it to
+ * the exact intended `next` destination.
+ */
+const armSameTabLogin =
+  (next: string) => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      e.defaultPrevented ||
+      e.button !== 0 ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.shiftKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    markPostLoginHandoff(next);
+  };
+
+/**
  * A provider's start with `next` added to whatever query it already has
  * ("/auth/login?via=access" keeps `via`). Same-origin path out.
  */
@@ -164,6 +188,7 @@ function AccessSignIn({
         <a
           className="b pri"
           href={next === "/" ? AUTH.login : startHref(AUTH.login, next)}
+          onClick={armSameTabLogin(next)}
         >
           <KeyIcon />
           Continue with single sign-on
@@ -305,6 +330,7 @@ function HostedSignIn({
       <a
         className={primary ? "b pri" : "b sec"}
         href={startHref(access.start, next)}
+        onClick={armSameTabLogin(next)}
       >
         <KeyIcon />
         Continue with single sign-on
@@ -319,6 +345,7 @@ function HostedSignIn({
       key={p.id}
       className={primary ? "b pri" : "b sec"}
       href={startHref(p.start, next)}
+      onClick={armSameTabLogin(next)}
     >
       <ProviderGlyph provider={p.id} />
       <span>{label}</span>
@@ -401,7 +428,11 @@ function HostedSignIn({
         {/* Design: a quiet way to try again with Google when Google-only; otherwise all enabled providers + back link so never a dead end. */}
         {googleOnly && googleHref ? (
           <div className="stack">
-            <a className="b sec" href={googleHref}>
+            <a
+              className="b sec"
+              href={googleHref}
+              onClick={armSameTabLogin(next)}
+            >
               Try another account
             </a>
           </div>
@@ -498,7 +529,11 @@ function HostedSignIn({
           />
         ) : (
           <div className="stack">
-            <a className="b pri" href={googleHref}>
+            <a
+              className="b pri"
+              href={googleHref}
+              onClick={armSameTabLogin(next)}
+            >
               Try another account
             </a>
             {email && (
@@ -541,7 +576,11 @@ function HostedSignIn({
               {domain
                 ? `Have a Google account at ${domain}?`
                 : "Have a work Google account?"}{" "}
-              <a href={googleHref} className="lk">
+              <a
+                href={googleHref}
+                className="lk"
+                onClick={armSameTabLogin(next)}
+              >
                 Continue with Google
               </a>
               .
@@ -674,7 +713,11 @@ function Invited({
           </p>
           {google && (
             <div className="stack">
-              <a className="b pri" href={startHref(google.start, next)}>
+              <a
+                className="b pri"
+                href={startHref(google.start, next)}
+                onClick={armSameTabLogin(next)}
+              >
                 <ProviderGlyph provider="google" />
                 <span>Join with Google</span>
               </a>
@@ -730,6 +773,14 @@ export function SignIn({
   relay?: boolean;
 }) {
   useDocumentTitle("Log in");
+  // Visiting or returning to /sign-in without finishing login must never clear
+  // a tab's "Continue in browser" choice or leave a stale post-login handoff armed.
+  useEffect(() => {
+    clearPostLoginHandoff();
+    const onPageShow = () => clearPostLoginHandoff();
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
   const providers = useAuthProviders();
   const parsed =
     error !== undefined ? SignInErrorSchema.safeParse(error) : null;

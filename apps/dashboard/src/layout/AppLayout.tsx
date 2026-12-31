@@ -84,6 +84,7 @@ import "../folders/folderTree.css";
 import { MeetingCaptureHost } from "../capture/MeetingCaptureModal";
 import { UrlCaptureModalHost } from "../capture/UrlCaptureModal";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
+import { markPostLoginHandoff } from "../handoff/browser";
 import { Handoff, OpenInApp } from "../handoff/Handoff";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
 import {
@@ -226,12 +227,14 @@ function Layout() {
     .matchRoutes(loc.pathname)
     .every((m) => m.routeId === "__root__");
   useEffect(() => {
-    if (anonymous)
+    if (anonymous) {
+      markPostLoginHandoff(dead ? "/" : loc.pathname + loc.searchStr);
       redirect(
         dead
           ? `${SIGN_IN_PAGE}?dead=1`
           : `${AUTH.login}?next=${encodeURIComponent(loc.pathname + loc.searchStr)}`,
       );
+    }
   }, [anonymous, dead, redirect, loc.pathname, loc.searchStr]);
 
   const navigate = useNavigate();

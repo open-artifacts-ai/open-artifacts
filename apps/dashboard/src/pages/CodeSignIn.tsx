@@ -9,6 +9,7 @@ import {
 } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { safeNext } from "../auth/safeNext";
+import { markPostLoginHandoff } from "../handoff/browser";
 import { useInstanceName } from "../layout/useDocumentTitle";
 import { InfoIcon, MailIcon } from "./auth/AuthShell";
 import { requestLinkedCode } from "./codeLink";
@@ -316,8 +317,10 @@ export function CodeSignIn({
     setBusy(true);
     try {
       const verified = await verifyCode(normalizeCode(code));
+      const destination = safeNext(verified.next);
+      markPostLoginHandoff(destination);
       // The server's address, through the same guard: a hostile `next` never leaves the app.
-      location.assign(safeNext(verified.next));
+      location.assign(destination);
     } catch (e) {
       const failure =
         e instanceof ApiClientError ? verifyFailure(e.details) : null;
