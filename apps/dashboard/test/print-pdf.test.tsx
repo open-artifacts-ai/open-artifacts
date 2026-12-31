@@ -136,4 +136,52 @@ describe("Viewer print CSS & Download PDF menu (#3996)", () => {
       });
     });
   });
+
+  it.each(["MacIntel", "Win32", "Linux x86_64"])(
+    "only intercepts the platform print shortcut in viewer on %s (#6164)",
+    async (os) => {
+      const platform = vi
+        .spyOn(navigator, "platform", "get")
+        .mockReturnValue(os);
+      const mac = os === "MacIntel";
+      try {
+        mockFlags();
+        mount(viewerPath(artifact.id));
+        await screen.findByRole("button", { name: "More actions" });
+
+        // Wrong-platform modifier and mixed/extra modifiers stay uncanceled
+        // (preserving native macOS Ctrl+P up-line navigation).
+        expect(
+          fireEvent.keyDown(window, {
+            key: "p",
+            ...(mac ? { ctrlKey: true } : { metaKey: true }),
+          }),
+        ).toBe(true);
+        expect(
+          fireEvent.keyDown(window, {
+            key: "p",
+            metaKey: true,
+            ctrlKey: true,
+          }),
+        ).toBe(true);
+        expect(
+          fireEvent.keyDown(window, {
+            key: "P",
+            ...(mac ? { metaKey: true } : { ctrlKey: true }),
+            shiftKey: true,
+          }),
+        ).toBe(true);
+
+        // Platform modifier (Cmd+P on macOS, Ctrl+P on Windows/Linux) is intercepted.
+        expect(
+          fireEvent.keyDown(window, {
+            key: "p",
+            ...(mac ? { metaKey: true } : { ctrlKey: true }),
+          }),
+        ).toBe(false);
+      } finally {
+        platform.mockRestore();
+      }
+    },
+  );
 });

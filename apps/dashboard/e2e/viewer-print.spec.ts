@@ -41,9 +41,15 @@ for (const width of [1280, 390]) {
     await expect(print).toBeVisible();
     await print.click();
     await expect(body).toHaveAttribute("data-prints", "1");
-    await more.press("Control+p");
+    const nonPlatformPrint =
+      process.platform === "darwin" ? "Control+p" : "Meta+p";
+    await more.press(nonPlatformPrint);
+    await expect(body).toHaveAttribute("data-prints", "1");
+    await more.press("ControlOrMeta+p");
     await expect(body).toHaveAttribute("data-prints", "2");
-    await body.press("Meta+p");
+    await body.press(nonPlatformPrint);
+    await expect(body).toHaveAttribute("data-prints", "2");
+    await body.press("ControlOrMeta+p");
     await expect(body).toHaveAttribute("data-prints", "3");
     await page.emulateMedia({ media: "print" });
     await expect(page.getByText(/choose Print \/ Save as PDF/i)).toBeVisible();
