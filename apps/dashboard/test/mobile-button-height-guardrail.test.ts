@@ -381,38 +381,18 @@ const TSX_MOBILE_HEIGHT_ALLOWLIST: readonly TsxAllowlistEntry[] = [
   {
     file: "apps/dashboard/src/viewer/comments/asks.tsx",
     token: "max-[640px]:min-h-11",
-    marker:
-      "hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11",
+    marker: '" max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11"',
     category: "menu-or-choice-row",
     reason:
-      "MentionMenu built-in assistant option row reserves 44px touch height on mobile (#6148)",
+      "Opt-in MentionMenu touchFriendlyRows option row reserves 44px touch height on mobile (#6148)",
   },
   {
     file: "apps/dashboard/src/viewer/comments/asks.tsx",
     token: "[@media(pointer:coarse)]:min-h-11",
-    marker:
-      "hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11",
+    marker: '" max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11"',
     category: "menu-or-choice-row",
     reason:
-      "MentionMenu built-in assistant option row reserves 44px touch height on coarse pointers (#6148)",
-  },
-  {
-    file: "apps/dashboard/src/viewer/comments/asks.tsx",
-    token: "max-[640px]:min-h-11",
-    marker:
-      "hover:bg-muted aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11",
-    category: "menu-or-choice-row",
-    reason:
-      "MentionMenu role/session/person option row reserves 44px independent touch height on mobile (#6148)",
-  },
-  {
-    file: "apps/dashboard/src/viewer/comments/asks.tsx",
-    token: "[@media(pointer:coarse)]:min-h-11",
-    marker:
-      "hover:bg-muted aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11",
-    category: "menu-or-choice-row",
-    reason:
-      "MentionMenu role/session/person option row reserves 44px independent touch height on coarse pointers (#6148)",
+      "Opt-in MentionMenu touchFriendlyRows option row reserves 44px touch height on coarse pointers (#6148)",
   },
 ];
 

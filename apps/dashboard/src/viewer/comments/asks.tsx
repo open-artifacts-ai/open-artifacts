@@ -3456,6 +3456,7 @@ export function MentionMenu({
   unnamedCount = 0,
   anchorRef,
   preferAbove = false,
+  touchFriendlyRows = false,
   hostedAi = false,
   hosted = true,
   assistantHandle,
@@ -3486,6 +3487,8 @@ export function MentionMenu({
   anchorRef?: { current: HTMLElement | null };
   /** #6148: prefer anchoring upward above the composer (e.g. bottom-docked Library composer above mobile keyboard). */
   preferAbove?: boolean;
+  /** #6148: reserve 44px touch height per option row on mobile / coarse pointers (opt-in so compact comments picker stays < 34px per #4858). */
+  touchFriendlyRows?: boolean;
   /** #5213: true when `agents.hosted_ai` is enabled. */
   hostedAi?: boolean;
   /** #5213: true on hosted instances (HOSTED=1), false on self-hosted. */
@@ -3698,6 +3701,9 @@ export function MentionMenu({
       </>
     );
   };
+  const touchRowClass = touchFriendlyRows
+    ? " max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11"
+    : "";
   const row = (a: MentionEntry, i: number) => {
     if (hostedAi && isHostedAiAgent(a)) {
       const displayHandle = a.name || assistantHandle || "Assistant";
@@ -3727,7 +3733,7 @@ export function MentionMenu({
           tabIndex={-1}
           aria-selected={i === active}
           data-hosted-ai-option=""
-          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left ${TXT} hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11`}
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left ${TXT} hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)]${touchRowClass}`}
           onMouseDown={(e) => {
             e.preventDefault();
             onPick(a);
@@ -3771,7 +3777,7 @@ export function MentionMenu({
         tabIndex={-1}
         aria-selected={i === active}
         aria-disabled={a.askState === "off" ? true : undefined}
-        className={`flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 text-left ${TXT} hover:bg-muted aria-selected:bg-[var(--oa-accent-soft)] max-[640px]:min-h-11 [@media(pointer:coarse)]:min-h-11 ${a.askState === "off" ? "opacity-60" : ""}`}
+        className={`flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 text-left ${TXT} hover:bg-muted aria-selected:bg-[var(--oa-accent-soft)]${touchRowClass} ${a.askState === "off" ? "opacity-60" : ""}`}
         // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
         onMouseDown={(e) => {
           e.preventDefault();

@@ -3553,6 +3553,7 @@ function LibraryThreadAssistantInner({
                   unnamedCount={unnamedCount}
                   anchorRef={composeRef}
                   preferAbove
+                  touchFriendlyRows
                   hostedAi
                   hosted={hosted}
                   assistantHandle={identity?.handle ?? HOSTED_AI_AGENT_NAME}
