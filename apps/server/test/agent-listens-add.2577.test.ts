@@ -318,6 +318,30 @@ describe("POST agent-listens", () => {
     expect(await rows(m.userId)).toHaveLength(2);
   });
 
+  it("keeps request order and scope when a batch mixes new and existing members", async () => {
+    const a = await mk("mixed-a");
+    const b = await mk("mixed-b");
+    const pageId = await page([a, b]);
+    const onPage = { ...base, scope: "page", artifactId: pageId };
+    const first = await add({ ...onPage, memberId: a.userId, until: 365 });
+    const original = ((await first.json()) as ListenAddResult).entries[0];
+    expect((await add({ ...base, memberId: b.userId })).status).toBe(200);
+
+    const mixed = await add({
+      ...onPage,
+      memberIds: [b.userId, a.userId, b.userId],
+    });
+    expect(mixed.status).toBe(200);
+    const { entries } = (await mixed.json()) as ListenAddResult;
+    expect(entries.map((e) => e.member.id)).toEqual([b.userId, a.userId]);
+    expect(entries[1]).toEqual(original);
+    expect(await rows(a.userId)).toHaveLength(1);
+    expect((await rows(b.userId)).map((r) => r.scope).sort()).toEqual([
+      "all",
+      "page",
+    ]);
+  });
+
   it("batch: all members, one refusal refuses all, at most 50", async () => {
     const a = await mk("la-b1");
     const b = await mk("la-b2");

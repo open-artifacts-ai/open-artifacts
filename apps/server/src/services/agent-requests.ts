@@ -52,13 +52,14 @@ import { HELD_EXCERPT, itemExcerpt } from "./inbox-items.js";
 import {
   giveBackReceiverSlot,
   isOutsideMember,
+  isOutsideUser,
   takeReceiverSlot,
 } from "./mention-guards.js";
 import { getPrefs } from "./notification-prefs.js";
 import { listenChallenge } from "./passkeys.js";
 import { deliverPushEvent, HELD_PUSH_PREFIX } from "./push.js";
 import { heldBinding, systemAsksOn } from "./system-ask-bindings.js";
-import { getUser, personName } from "./users.js";
+import { getUser, getUsers, personName } from "./users.js";
 
 // #2577: asking someone else's agent. The comment posts; its delivery to the
 // receiver's agents is held until the receiver allows it (or the sender is on
@@ -1403,23 +1404,12 @@ export async function addListens(
   } else if (body.artifactId || body.spaceId)
     throw refuse("All pages takes no page or space", "scope");
 
-  const names = new Map<string, string>();
+  if (ids.some((id) => !id || id === ownerId))
+    throw refuse("Not a teammate you can add");
+  const members = await getUsers(env, ids);
   for (const id of ids) {
-    const m = id && id !== ownerId ? await getUser(env, id) : null;
-    if (!m || (await isOutsideMember(env, id)))
-      throw refuse("Not a teammate you can add");
-    // The app's name for them (never the email), from the raw columns.
-    const raw = await stmt(
-      env.DB,
-      "select name, display_name as displayName, email from users where id = ?1",
-    )
-      .bind(id)
-      .first<{
-        name: string | null;
-        displayName: string | null;
-        email: string;
-      }>();
-    names.set(id, raw ? personName(raw) : "Someone");
+    const m = members.get(id);
+    if (!m || isOutsideUser(env, m)) throw refuse("Not a teammate you can add");
     if (artifactId) {
       const acc = await accessLevel(env, callerOf(m), artifactId);
       if (!acc || !meetsLevel(acc.level, "editor"))
@@ -1427,18 +1417,35 @@ export async function addListens(
     }
   }
 
+  // Read raw names (never fall back to email) and this owner's live entries
+  // together. If legacy duplicates exist, keep the longest expiry per member.
+  // page-read-ok: own-rows the owner's own entries; title from the access check
+  const { results } = await stmt(
+    env.DB,
+    `select u.id as memberId, u.name, u.display_name as displayName, u.email,
+            l.id, l.until, l.created_at
+       from users u left join agent_listens l on l.member_id = u.id
+        and l.owner_id = ?1 and l.scope = ?2 and l.removed_at is null and l.until > ?3
+        and l.artifact_id is ?4 and l.space_id is ?5
+      where u.id in (select value from json_each(?6))
+      order by l.until, l.id`,
+  )
+    .bind(ownerId, body.scope, now, artifactId, spaceId, JSON.stringify(ids))
+    .all<
+      {
+        memberId: string;
+        name: string | null;
+        displayName: string | null;
+        email: string;
+      } & ({ id: string; until: number; created_at: number } | { id: null })
+    >();
+  const byMember = new Map(results.map((row) => [row.memberId, row]));
   const stmts: D1PreparedStatement[] = [];
   const written: ListenEntry[] = [];
   for (const id of ids) {
-    // page-read-ok: own-rows the owner's own entries; the title comes from the access check
-    const live = await stmt(
-      env.DB,
-      `select id, until, created_at from agent_listens
-        where owner_id = ?1 and member_id = ?2 and scope = ?3 and removed_at is null and until > ?4
-          and artifact_id is ?5 and space_id is ?6 limit 1`,
-    )
-      .bind(ownerId, id, body.scope, now, artifactId, spaceId)
-      .first<{ id: string; until: number; created_at: number }>();
+    const row = byMember.get(id);
+    if (!row) throw refuse("Not a teammate you can add");
+    const live = row.id === null ? null : row;
     let entryId: string;
     if (live) {
       entryId = live.id;
@@ -1471,7 +1478,7 @@ export async function addListens(
     }
     written.push({
       id: entryId,
-      member: { id, name: names.get(id) ?? "Someone" },
+      member: { id, name: personName(row) },
       scope: body.scope,
       artifact: artifactId ? { id: artifactId, title: pageTitle } : null,
       space: spaceId ? { id: spaceId, name: spaceName } : null,
