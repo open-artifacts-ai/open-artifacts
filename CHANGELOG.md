@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.711.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.710.1...v0.711.0) (2027-01-02)
+
+
+### Features
+
+* **settings:** Settings redesign behind settings.redesign flag ([#6175](https://github.com/open-artifacts-ai/open-artifacts/issues/6175)) ([#6203](https://github.com/open-artifacts-ai/open-artifacts/issues/6203)) ([73884b6](https://github.com/open-artifacts-ai/open-artifacts/commit/73884b6c0356aed714e7821be538b002c86843ee))
+
+
+### Bug Fixes
+
+* **bus-cli:** recognize Desktop 'mcp open-artifacts --instance' entries in isProxy() ([#6212](https://github.com/open-artifacts-ai/open-artifacts/issues/6212)) ([#6230](https://github.com/open-artifacts-ai/open-artifacts/issues/6230)) ([3f958e4](https://github.com/open-artifacts-ai/open-artifacts/commit/3f958e49f7bfbfce91a08471f720cd774b8069e9))
+* **bus,assistant:** correlate same-destination overlapping routes and preserve routes on refusal ([#6222](https://github.com/open-artifacts-ai/open-artifacts/issues/6222)) ([#6226](https://github.com/open-artifacts-ai/open-artifacts/issues/6226)) ([7624fc6](https://github.com/open-artifacts-ai/open-artifacts/commit/7624fc658aa880c534554d9bf7eba8e63045e661))
+* **bus:** record and surface wrong_instance on link_proof mismatch ([#6213](https://github.com/open-artifacts-ai/open-artifacts/issues/6213)) ([#6231](https://github.com/open-artifacts-ai/open-artifacts/issues/6231)) ([a2ad148](https://github.com/open-artifacts-ai/open-artifacts/commit/a2ad148bcb6e05e29fcbc33de940f300cbc051cf))
+
 ## [0.710.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.710.0...v0.710.1) (2027-01-02)
 
 
