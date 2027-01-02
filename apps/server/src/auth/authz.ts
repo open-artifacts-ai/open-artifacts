@@ -571,18 +571,20 @@ export function refuseSealedVisibility(
     );
 }
 
-/** The levels that may read an artifact's share list (GET R.shares). */
-const SHARE_LEVELS = (["owner", "manager", "editor", "viewer"] as const).filter(
-  (l) => evalCan(l, "share", { cap: null, personal: true }),
-);
+const ALL_ACCESS_LEVELS = ["owner", "manager", "editor", "viewer"] as const;
 
 /**
  * Whether `user`'s roles let them read the share list, over levelSql's joins.
  * Under no cap: a cap reads every level as viewer, and a restricted member
  * still owns their personal artifacts (Me.notices.guestShares).
  */
-export const readsSharesSql = (user: Member): SQL =>
-  inArray(levelSql({ kind: "user", user }), SHARE_LEVELS);
+export const readsSharesSql = (user: Member): SQL => {
+  const levels = ALL_ACCESS_LEVELS.filter((l) =>
+    evalCan(l, "share", { cap: null, personal: true }),
+  );
+  if (levels.length === 0) return sql`1 = 0`;
+  return inArray(levelSql({ kind: "user", user }), levels);
+};
 
 /**
  * A viewer's first-thumbnail right (can "thumbnail.write" with

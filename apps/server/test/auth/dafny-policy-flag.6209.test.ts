@@ -1,7 +1,9 @@
 import { env } from "cloudflare:workers";
-import { AUTH_DAFNY_POLICY_FLAG, newId, R } from "@oa/shared";
+import { AUTH_DAFNY_POLICY_FLAG, type Member, newId, R } from "@oa/shared";
+import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
+import { readsSharesSql } from "../../src/auth/authz.js";
 import {
   dafnyCan,
   dafnyCanSuggestAsCommenter,
@@ -429,6 +431,75 @@ describe("auth.dafny_policy runtime scope and dual-run guard (#6209)", () => {
     expect(evalCan("viewer", "view", sampleCanCtx, true)).toBe(true);
     expect(evalCan("viewer", "delete", sampleCanCtx, false)).toBe(false);
     expect(evalCan("viewer", "delete", sampleCanCtx, true)).toBe(false);
+  });
+
+  it("evaluates readsSharesSql inside request scope and fails closed when Dafny denies share after import", async () => {
+    const logged: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: unknown) => {
+      logged.push(String(msg));
+    });
+    const dialect = new SQLiteSyncDialect();
+    const member: Member = {
+      id: "u-shares-1",
+      email: "owner@secret-corp.example",
+      name: "Owner",
+      role: "owner",
+      lastSeenAt: null,
+    };
+
+    // Flag ON, normal Dafny: invokes Dafny per level and yields owner + manager.
+    const spyNormal = vi.spyOn(Policy.__default, "Can");
+    const normalQuery = withDafnyPolicy(true, () =>
+      dialect.sqlToQuery(readsSharesSql(member)),
+    );
+    expect(spyNormal).toHaveBeenCalled();
+    expect(normalQuery.params).toContain("owner");
+    expect(normalQuery.params).toContain("manager");
+    expect(logged).toEqual([]);
+    spyNormal.mockRestore();
+
+    // Flag ON, Dafny forced to deny `share` AFTER module import:
+    // invokes Dafny, logs privacy-safe mismatch, and fails closed to a non-matching SQL predicate.
+    const shareTag = Policy.PolicyAction.create_ActShare().$tag;
+    const origCan = Policy.__default.Can.bind(Policy.__default);
+    const denyShareSpy = vi
+      .spyOn(Policy.__default, "Can")
+      .mockImplementation((level, action, ctx) =>
+        action.$tag === shareTag ? false : origCan(level, action, ctx),
+      );
+    const deniedQuery = withDafnyPolicy(true, () =>
+      dialect.sqlToQuery(readsSharesSql(member)),
+    );
+    expect(denyShareSpy).toHaveBeenCalled();
+    expect(deniedQuery.params).not.toContain("owner");
+    expect(deniedQuery.params).not.toContain("manager");
+    expect(deniedQuery.sql).toBe("1 = 0");
+    // Confirm the fail-closed SQL executes validly in D1 and matches zero rows.
+    const row = await env.DB.prepare(`SELECT 1 AS hit WHERE ${deniedQuery.sql}`)
+      .bind(...deniedQuery.params)
+      .first();
+    expect(row).toBeNull();
+    expect(
+      logged.some(
+        (l) =>
+          l.includes('"evt":"auth_dafny_policy_mismatch"') &&
+          l.includes('"action":"share"'),
+      ),
+    ).toBe(true);
+    expect(logged.join("\n")).not.toContain("secret-corp");
+    expect(logged.join("\n")).not.toContain("u-shares-1");
+
+    // Flag OFF with the same spy: Dafny is not invoked and TS returns owner + manager.
+    denyShareSpy.mockClear();
+    logged.length = 0;
+    const offQuery = withDafnyPolicy(false, () =>
+      dialect.sqlToQuery(readsSharesSql(member)),
+    );
+    expect(denyShareSpy).not.toHaveBeenCalled();
+    expect(offQuery.params).toContain("owner");
+    expect(offQuery.params).toContain("manager");
+    expect(logged).toEqual([]);
+    denyShareSpy.mockRestore();
   });
 });
 
