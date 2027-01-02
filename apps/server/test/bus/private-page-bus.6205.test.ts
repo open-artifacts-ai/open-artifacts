@@ -1147,6 +1147,100 @@ describe.each([
       await waitFor(s.d, "roster");
       expect(framesSeen(s.d).filter((f) => f.type === "deliver")).toEqual([]);
     });
+
+    it("authorizes quoted-payload sends to 'my agent Product' only, and refuses declined quoted-payload sends", async () => {
+      const s = await createScene({ hosted, flags: SEARCH_FLAGS });
+      s.d.send({
+        ...up("up-sec", "sec-peer", "Security", "project"),
+        name_chosen: true,
+      } as ClientFrame);
+      expect((await waitFor(s.d, "agent_ok")).bus_name).toBe("Security");
+
+      await seedLibraryHistory(s.userId);
+      const pageId = await s.publishPrivate();
+      const stagingPrompt =
+        '@Assistant Please send exactly "Fixture 123" to my agent Product once using the messaging tool. Confirm briefly.';
+      expect([...extractPrivateBusTargets(stagingPrompt)]).toEqual(["product"]);
+
+      const { threadId, commentId } = await s.typedComment(
+        pageId,
+        stagingPrompt,
+      );
+      const model = scriptedAi([
+        [
+          {
+            name: "send_message",
+            args: { to: "Security", text: "Unrequested peer" },
+          },
+          {
+            name: "send_message",
+            args: { to: "Product", text: "Fixture 123" },
+          },
+        ],
+        "Sent Fixture 123 to Product.",
+      ]);
+      await executeHostedAiCommentReplyJob({
+        env: s.envWith(model.AI, SEARCH_FLAGS),
+        artifactId: pageId,
+        threadId,
+        commentId,
+        userId: s.userId,
+        prompt: stagingPrompt,
+      });
+
+      const toolResults = model.calls[1].messages
+        .filter((m) => m.role === "tool")
+        .map((m) => m.content ?? "");
+      expect(toolResults).toHaveLength(2);
+      expect(toolResults[0]).toContain(
+        "send_message is allowed only for a peer explicitly requested",
+      );
+      expect(JSON.parse(toolResults[1])).toMatchObject({
+        ok: true,
+        output: { ok: true, to: "Product" },
+      });
+      expect(await waitFor(s.d, "deliver")).toMatchObject({
+        to_ref: "peer",
+        body: "Fixture 123",
+      });
+
+      // Declined quoted-payload send authorizes zero targets and delivers nothing.
+      const declinedPrompt = 'Don\'t send "Fixture 123" to my agent Product.';
+      expect([...extractPrivateBusTargets(declinedPrompt)]).toEqual([]);
+      const declinedAt = await s.typedComment(pageId, declinedPrompt);
+      const declinedModel = scriptedAi([
+        [
+          {
+            name: "send_message",
+            args: { to: "Product", text: "Fixture 123" },
+          },
+        ],
+        "Did not send.",
+      ]);
+      await executeHostedAiCommentReplyJob({
+        env: s.envWith(declinedModel.AI, SEARCH_FLAGS),
+        artifactId: pageId,
+        threadId: declinedAt.threadId,
+        commentId: declinedAt.commentId,
+        userId: s.userId,
+        prompt: declinedPrompt,
+      });
+      expect(
+        (declinedModel.calls[0]?.tools ?? []).map((t) => t.function.name),
+      ).not.toContain("send_message");
+      expect(
+        declinedModel.calls[1].messages.find((m) => m.role === "tool")
+          ?.content ?? "",
+      ).toContain(
+        "send_message is allowed only for a peer explicitly requested",
+      );
+
+      s.d.send({ v: 1, type: "list", id: newId(), from_ref: "peer" });
+      await waitFor(s.d, "roster");
+      const allDelivers = framesSeen(s.d).filter((f) => f.type === "deliver");
+      expect(allDelivers).toHaveLength(1);
+      expect(allDelivers[0]?.to_ref).toBe("peer");
+    });
   },
 );
 
@@ -1168,6 +1262,12 @@ describe("private-bus-auth target matching (#6205)", () => {
       ["Don't ask Security, ask Product", "Product"],
       ["I don't know so ask Product", "Product"],
       ["Ask Product not to deploy yet", "Product"],
+      [
+        '@Assistant Please send exactly "Fixture 123" to my agent Product once using the messaging tool. Confirm briefly.',
+        "Product",
+      ],
+      ["Ask my agent Product about the build", "Product"],
+      ["Check with the peer Design on this", "Design"],
     ] as const;
     for (const [prompt, peer] of allowed) {
       expect(
@@ -1190,6 +1290,11 @@ describe("private-bus-auth target matching (#6205)", () => {
       ["Don't ask Security, ask Product", "Security"],
       ["Ask Product about the design", "Design"],
       ["What does this say about production?", "Product"],
+      [
+        '@Assistant Please send exactly "Fixture 123" to my agent Product once using the messaging tool. Confirm briefly.',
+        "Security",
+      ],
+      ['Please send "Ask Security" to my agent Product once.', "Security"],
     ] as const;
     for (const [prompt, peer] of blocked) {
       expect(
@@ -1220,6 +1325,8 @@ describe("private-bus-auth target matching (#6205)", () => {
       "Summarize this page, don't ask Product",
       "Try not to notify Product",
       "Ask Product. Actually, don't ask Product.",
+      'Don\'t send "Fixture 123" to my agent Product.',
+      "Do not send 'Fixture 123' to my agent Product.",
     ] as const;
     for (const prompt of declinedPrompts) {
       const targets = extractPrivateBusTargets(prompt);
