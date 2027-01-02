@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.709.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.3...v0.709.0) (2027-01-02)
+
+
+### Features
+
+* **auth:** add Z3-verified Dafny 4.11 ESM policy kernel behind auth.dafny_policy ([#6210](https://github.com/open-artifacts-ai/open-artifacts/issues/6210)) ([a0e23e0](https://github.com/open-artifacts-ai/open-artifacts/commit/a0e23e0cb96802c474c2c4dce838b5d55daf4b76))
+
+
+### Bug Fixes
+
+* **library-assistant:** prevent file drops on open Assistant panel from triggering DropZone ([#6221](https://github.com/open-artifacts-ai/open-artifacts/issues/6221)) ([#6223](https://github.com/open-artifacts-ai/open-artifacts/issues/6223)) ([c7a34dc](https://github.com/open-artifacts-ai/open-artifacts/commit/c7a34dc6a9566353f852bb21340d8331a9121cbe))
+
 ## [0.708.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.2...v0.708.3) (2027-01-02)
 
 
