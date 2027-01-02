@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.710.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.710.0...v0.710.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **connectors:** support HOSTED=1 DO-alarm broker refresh and classify refresh errors ([#6219](https://github.com/open-artifacts-ai/open-artifacts/issues/6219)) ([#6228](https://github.com/open-artifacts-ai/open-artifacts/issues/6228)) ([d2b7dc3](https://github.com/open-artifacts-ai/open-artifacts/commit/d2b7dc30dfbf652c207543963de87e7b780ed030))
+* **library-assistant:** keep composer model picker sticky across turns ([#6220](https://github.com/open-artifacts-ai/open-artifacts/issues/6220)) ([#6224](https://github.com/open-artifacts-ai/open-artifacts/issues/6224)) ([97dd32b](https://github.com/open-artifacts-ai/open-artifacts/commit/97dd32b6ca13937846c3cd0ad03e4f7e5af6d900))
+
 ## [0.710.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.709.0...v0.710.0) (2027-01-02)
 
 
