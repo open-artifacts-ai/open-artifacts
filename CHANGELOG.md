@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.708.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.2...v0.708.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* **ai:** restore member oa_bus peer messaging on private pages with ai.library_thread ([#6205](https://github.com/open-artifacts-ai/open-artifacts/issues/6205)) ([#6208](https://github.com/open-artifacts-ai/open-artifacts/issues/6208)) ([5e2c8af](https://github.com/open-artifacts-ai/open-artifacts/commit/5e2c8afe5fd2df52785af393fa3a0add7ab29a8b))
+* **docs:** validate quote-only Doc comment anchors and stamp Yjs positions ([#6201](https://github.com/open-artifacts-ai/open-artifacts/issues/6201)) ([#6202](https://github.com/open-artifacts-ai/open-artifacts/issues/6202)) ([1af95ae](https://github.com/open-artifacts-ai/open-artifacts/commit/1af95aed7775a5977c9122cd46fe63ebe7705745))
+
 ## [0.708.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.1...v0.708.2) (2027-01-02)
 
 
