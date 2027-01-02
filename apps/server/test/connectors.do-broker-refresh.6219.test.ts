@@ -802,10 +802,11 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
     expect(joinedLogs).not.toContain("google-access-v1");
   });
 
-  it("preserves provider network errors, 429, and 503 as transient end-to-end through real auth-broker without disconnecting or clearing grants", async () => {
+  it("preserves provider network errors, 429, 503, and unauthorized_client as transient end-to-end through real auth-broker without disconnecting or clearing grants", async () => {
     const { brokerEnv, hostedEnv, brokerGate } = await makeBrokerFixture();
     let validToken = "google-access-v1";
-    let providerMode: "network" | "429" | "503" = "network";
+    let providerMode: "network" | "429" | "503" | "unauthorized_client" =
+      "network";
 
     stubGmailUpstream({
       getValidToken: () => validToken,
@@ -815,6 +816,12 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
         }
         if (providerMode === "429") {
           return Response.json({ error: "rate_limit" }, { status: 429 });
+        }
+        if (providerMode === "unauthorized_client") {
+          return Response.json(
+            { error: "unauthorized_client" },
+            { status: 400 },
+          );
         }
         return new Response("upstream 503", { status: 503 });
       },
@@ -839,6 +846,10 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
       ],
       [
         "503",
+        { ok: false, kind: "transient", reason: "upstream_5xx", status: 503 },
+      ],
+      [
+        "unauthorized_client",
         { ok: false, kind: "transient", reason: "upstream_5xx", status: 503 },
       ],
     ] as const) {
@@ -1068,6 +1079,152 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
       );
       expect(await readGrant(hostedEnv, connectorId)).toBeUndefined();
     }
+  });
+
+  it("maps Slack 200 { ok: false, error: invalid_refresh_token } through real auth-broker to needs_reconnect and clears grants", async () => {
+    const { brokerEnv, hostedEnv, brokerGate } = await makeBrokerFixture();
+    const spec = CONNECTOR_OAUTH_SPECS.slack;
+    const paths = connectorBrokerPaths("slack");
+    let validToken = "slack-access-v1";
+
+    vi.stubGlobal(
+      "fetch",
+      async (input: URL | Request | string, init?: RequestInit) => {
+        const r = new Request(input, init);
+        const u = new URL(r.url);
+        if (u.href === spec.tokenUrl) {
+          const form = new URLSearchParams(await r.text());
+          if (form.get("grant_type") === "refresh_token") {
+            return Response.json({
+              ok: false,
+              error: "invalid_refresh_token",
+            });
+          }
+          return Response.json({
+            access_token: "slack-access-v1",
+            token_type: "bearer",
+            refresh_token: "slack-refresh-v1",
+            expires_in: 3600,
+          });
+        }
+        if (u.href === spec.serverUrl) {
+          if (r.headers.get("authorization") !== `Bearer ${validToken}`) {
+            return new Response(null, { status: 401 });
+          }
+          if (r.method === "GET") return new Response(null, { status: 405 });
+          const rpc = (await r.json()) as {
+            id?: number;
+            method: string;
+            params?: { protocolVersion?: string };
+          };
+          if (rpc.method === "initialize") {
+            return mcpSseResponse(rpc.id, {
+              protocolVersion: rpc.params?.protocolVersion ?? "2025-03-26",
+              serverInfo: { name: "Slack MCP", version: "1" },
+              capabilities: { tools: {} },
+            });
+          }
+          if (rpc.method === "tools/list") {
+            return mcpSseResponse(rpc.id, {
+              tools: [
+                {
+                  name: "list_channels",
+                  annotations: { readOnlyHint: true },
+                  inputSchema: { type: "object" },
+                },
+              ],
+            });
+          }
+          return mcpSseResponse(rpc.id, {});
+        }
+        throw new Error(`unexpected fetch ${u.href}`);
+      },
+    );
+
+    await runInDurableObject(
+      assistant(hostedEnv, alice.userId),
+      async (instance) => {
+        (instance as unknown as { env: Env }).env = hostedEnv;
+      },
+    );
+    const props = { AUTH_BROKER: brokerGate };
+    const startRes = await req(
+      R.aiConnectorsOAuthStart,
+      "POST",
+      { presetId: "slack" },
+      hostedEnv,
+      props,
+    );
+    expect(startRes.status).toBe(200);
+    const { authorizeUrl, connectorId } = (await startRes.json()) as {
+      authorizeUrl: string;
+      connectorId: string;
+    };
+    const authRes = await broker.fetch(
+      new Request(authorizeUrl) as never,
+      brokerEnv,
+    );
+    const brokerState =
+      new URL(authRes.headers.get("location") ?? "").searchParams.get(
+        "state",
+      ) ?? "";
+    const brokerCb = await broker.fetch(
+      new Request(
+        `${BROKER_ORIGIN}${paths.callback}?code=slack-code&state=${encodeURIComponent(brokerState)}`,
+      ) as never,
+      brokerEnv,
+    );
+    const installCbUrl = new URL(brokerCb.headers.get("location") ?? "");
+    const cbRes = await req(
+      `${installCbUrl.pathname}${installCbUrl.search}`,
+      "GET",
+      undefined,
+      hostedEnv,
+      props,
+    );
+    expect(cbRes.status).toBe(302);
+    await runInDurableObject(
+      assistant(hostedEnv, alice.userId),
+      async (_instance, state) => {
+        state.storage.kv.put(`grant:read:${connectorId}`, {
+          scope: "always",
+          grantedAt: Date.now(),
+          expiresAt: null,
+        });
+      },
+    );
+
+    validToken = "slack-access-v2";
+    expect(
+      await withoutBrokerProps(() =>
+        refreshBrokerConnectorTokens(
+          hostedEnv,
+          alice.userId,
+          connectorId,
+          "slack",
+        ),
+      ),
+    ).toEqual({
+      ok: false,
+      kind: "needs_reconnect",
+      reason: "revoked",
+      status: 400,
+    });
+
+    const reply = await withoutBrokerProps(() =>
+      assistant(hostedEnv, alice.userId).invoke("slack", {
+        tool: "list_channels",
+        args: {},
+        afterRead: false,
+        allowBrokerRefresh: true,
+      }),
+    );
+    expect(reply.error).toBe("Reconnect this account.");
+    expect(reply.prompt?.kind).toBe("expired");
+    expect((await connectorStatus(hostedEnv, connectorId))?.status).toBe(
+      "needs_reconnect",
+    );
+    expect(await readGrant(hostedEnv, connectorId)).toBeUndefined();
   });
 
   it("verifies brokerFetch uses props before binding on HOSTED=1 even when both are present", async () => {

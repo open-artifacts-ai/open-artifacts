@@ -1222,9 +1222,14 @@ type ConnectorRefreshBody = {
 const OAUTH_REVOKED_ERRORS: ReadonlySet<string> = new Set([
   "invalid_grant",
   "invalid_token",
-  "unauthorized_client",
   "access_denied",
   "invalid_rapt",
+]);
+
+const SLACK_REVOKED_ERRORS: ReadonlySet<string> = new Set([
+  "invalid_refresh_token",
+  "token_revoked",
+  "account_inactive",
 ]);
 
 /**
@@ -1373,13 +1378,18 @@ async function connectorRefresh(
     return json({ error: "upstream_unavailable" }, 503);
   }
   const raw = (await res.json().catch(() => null)) as {
+    ok?: unknown;
     error?: unknown;
   } | null;
   const tokens = sanitizeOAuthTokens(raw);
   if (!tokens) {
     const errCode =
       typeof raw?.error === "string" ? raw.error.trim().toLowerCase() : "";
-    if (errCode && OAUTH_REVOKED_ERRORS.has(errCode)) {
+    if (
+      errCode &&
+      (OAUTH_REVOKED_ERRORS.has(errCode) ||
+        (raw?.ok === false && SLACK_REVOKED_ERRORS.has(errCode)))
+    ) {
       log(`connector_${preset}_refresh`, "invalid_grant");
       return json({ error: "invalid_grant" }, 400);
     }

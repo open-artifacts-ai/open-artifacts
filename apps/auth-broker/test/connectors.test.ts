@@ -657,6 +657,16 @@ describe.each([
       error: "upstream_unavailable",
     });
 
+    // RFC 6749 §5.2 unauthorized_client is a client grant-type configuration
+    // error, NOT user token revocation -> must stay retryable 503.
+    tokenHandler = () =>
+      Response.json({ error: "unauthorized_client" }, { status: 400 });
+    const unauthClient400 = await sendRefresh();
+    expect(unauthClient400.status).toBe(503);
+    expect(await unauthClient400.json()).toEqual({
+      error: "upstream_unavailable",
+    });
+
     tokenHandler = () =>
       new Response("<html>Bad Request</html>", { status: 400 });
     const html400 = await sendRefresh();
@@ -668,11 +678,30 @@ describe.each([
     expect(noTokRes.status).toBe(502);
     expect(await noTokRes.json()).toEqual({ error: "upstream_unavailable" });
 
+    // Slack-style 200 { ok: false, error: ... } explicit revocation -> 400 invalid_grant.
+    for (const code of [
+      "invalid_refresh_token",
+      "token_revoked",
+      "account_inactive",
+    ] as const) {
+      tokenHandler = () => Response.json({ ok: false, error: code });
+      const slackRev = await sendRefresh();
+      expect(slackRev.status, code).toBe(400);
+      expect(await slackRev.json()).toEqual({ error: "invalid_grant" });
+    }
+    // Slack-style 200 { ok: false, error: "service_unavailable" } -> retryable 502.
+    tokenHandler = () =>
+      Response.json({ ok: false, error: "service_unavailable" });
+    const slackTransient = await sendRefresh();
+    expect(slackTransient.status).toBe(502);
+    expect(await slackTransient.json()).toEqual({
+      error: "upstream_unavailable",
+    });
+
     // Explicit provider revocation codes on 400 / 401 map to 400 invalid_grant.
     for (const code of [
       "invalid_grant",
       "invalid_token",
-      "unauthorized_client",
       "access_denied",
       "invalid_rapt",
     ] as const) {
