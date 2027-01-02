@@ -121,6 +121,10 @@ import {
 import { isModel, models } from "./models.js";
 import { isMove, previewMove } from "./move-preview.js";
 import { getAssistantIdentity } from "./personalization.js";
+import {
+  extractPrivateBusTargets,
+  isPrivateBusTargetRequested,
+} from "./private-bus-auth.js";
 import { generateStep } from "./provider.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
@@ -297,7 +301,11 @@ export type HostedAiTurnOptions = {
    * page only the member reads. Writes stay on that page, and only while it
    * is still theirs alone.
    */
-  privateThread?: { stillPrivate: () => Promise<boolean> };
+  privateThread?: {
+    stillPrivate: () => Promise<boolean>;
+    /** #6205: verified current typed comment/ask text for server-side bus send authz. */
+    typedPrompt?: string;
+  };
   /** A model call with no tools (summaries). */
   toolless?: boolean;
   /** True once the member pressed Stop: no further step or tool runs. */
@@ -332,14 +340,21 @@ function privatePageTools(
     unifyMarkdown?: boolean;
     mentionKey?: string;
     includeBusSelf?: boolean;
+    allowBusSend?: boolean;
   } = {},
 ): AiToolDefinition[] {
-  const { unifyMarkdown = false, mentionKey, includeBusSelf = false } = opts;
+  const {
+    unifyMarkdown = false,
+    mentionKey,
+    includeBusSelf = false,
+    allowBusSend = false,
+  } = opts;
   const kept = tools
     .filter(
       ({ function: fn }) =>
         isLocalRead(fn.name) ||
-        isLibraryBusTool(fn.name) ||
+        fn.name === "list_agents" ||
+        (allowBusSend && fn.name === "send_message") ||
         PAGE_WRITES.has(fn.name),
     )
     .map((tool) => {
@@ -466,7 +481,7 @@ export function buildSystemPrompt(
   mode: "page" | "private" | "limited",
   customInstructions = "",
   assistantHandle?: string | null,
-  privateBus: "bus" | "mention" | "none" = "none",
+  privateBus: "bus" | "bus_read" | "mention" | "none" = "none",
 ): string {
   const cleanHandle =
     assistantHandle && ASSISTANT_HANDLE_RE.test(assistantHandle)
@@ -486,10 +501,12 @@ export function buildSystemPrompt(
     ...(mode === "private"
       ? [
           privateBus === "bus"
-            ? "With private Library history, change only this page. You may reach the invoking user's own bus peers when requested in this turn, but you cannot mention agents, create Ask cards or change settings here. Ask any needed question in your reply."
-            : privateBus === "mention"
-              ? "With private Library history, change only this page. You may use add_comment once with the authorized mention key for the requested agent, but you cannot send separate messages, create Ask cards or change settings here. Ask any needed question in your reply."
-              : "With private Library history, change only this page. You cannot send messages, mention agents, create Ask cards or change settings here. Ask any needed question in your reply.",
+            ? "With private Library history, change only this page. You may reach the invoking user's own bus peer explicitly requested in this turn, but you cannot mention agents, create Ask cards or change settings here. Ask any needed question in your reply."
+            : privateBus === "bus_read"
+              ? "With private Library history, change only this page. You may check the invoking user's own bus roster if asked, but you cannot send messages, mention agents, create Ask cards or change settings here. Ask any needed question in your reply."
+              : privateBus === "mention"
+                ? "With private Library history, change only this page. You may use add_comment once with the authorized mention key for the requested agent, but you cannot send separate messages, create Ask cards or change settings here. Ask any needed question in your reply."
+                : "With private Library history, change only this page. You cannot send messages, mention agents, create Ask cards or change settings here. Ask any needed question in your reply.",
         ]
       : mode === "page"
         ? [
@@ -1492,7 +1509,22 @@ export async function runHostedAiTurn(
           ),
           opts.signal,
         );
-    const privateBus = ctx.mention ? "mention" : ctx.bus ? "bus" : "none";
+    const privateBusTargets = opts.privateThread
+      ? extractPrivateBusTargets(opts.privateThread.typedPrompt)
+      : null;
+    const allowPrivateBusSend = Boolean(
+      ctx.bus &&
+        !ctx.mention &&
+        privateBusTargets &&
+        privateBusTargets.size > 0,
+    );
+    const privateBus = ctx.mention
+      ? "mention"
+      : allowPrivateBusSend
+        ? "bus"
+        : ctx.bus
+          ? "bus_read"
+          : "none";
     const messages: AiMessage[] = [
       {
         role: "system",
@@ -1537,6 +1569,7 @@ export async function runHostedAiTurn(
           includeBusSelf: Boolean(
             ctx.bus && !ctx.mention && searchEnabled(flags),
           ),
+          allowBusSend: allowPrivateBusSend,
         })
       : offered;
     const tools = opts.toolless
@@ -1958,7 +1991,13 @@ export async function runHostedAiTurn(
                   ctx.bus &&
                   !ctx.mention &&
                   (action.name !== "self" || searchEnabled(flags))) ||
-                  (action.name === "send_message" && ctx.bus && !ctx.mention) ||
+                  (action.name === "send_message" &&
+                    allowPrivateBusSend &&
+                    privateBusTargets !== null &&
+                    isPrivateBusTargetRequested(
+                      privateBusTargets,
+                      action.arguments.to,
+                    )) ||
                   staysOnPage(
                     action.name,
                     action.arguments,
@@ -1968,8 +2007,21 @@ export async function runHostedAiTurn(
                 (await opts.privateThread.stillPrivate())
               )
             ) {
-              content =
-                "Unavailable here: only changes to this private page are allowed.";
+              const unrequestedSend =
+                action.name === "send_message" &&
+                ctx.bus &&
+                !ctx.mention &&
+                !(
+                  allowPrivateBusSend &&
+                  privateBusTargets !== null &&
+                  isPrivateBusTargetRequested(
+                    privateBusTargets,
+                    action.arguments.to,
+                  )
+                );
+              content = unrequestedSend
+                ? "Unavailable here: on a private page, send_message is allowed only for a peer explicitly requested in the current typed message."
+                : "Unavailable here: only changes to this private page are allowed.";
             } else if (route?.kind === "reply") {
               content = route.content;
             } else if (
