@@ -38,6 +38,7 @@ import {
   type NodeView,
 } from "@tiptap/pm/view";
 import type { MutableRefObject } from "react";
+import * as Y from "yjs";
 import { toast } from "../../layout/toast";
 
 export const DOC_TABLE_REFRESH_META = "oaDocTableRefresh$";
@@ -51,20 +52,23 @@ const docTableDecoKey = new PluginKey("oaDocTableDecorations");
 const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
 
 export interface PendingTableWidthEntry {
-  /** Live ProseMirror position of the table, mapped across every transaction. */
+  /**
+   * True Yjs `Y.XmlElement` identity when backed by Collaboration/y-prosemirror.
+   * When present, ONLY this exact Yjs element is ever matched or rolled back,
+   * so a newly inserted replacement table at the same ordinal is never touched.
+   */
+  yElement: Y.XmlElement | null;
+  /** Live ProseMirror position (used when running without Yjs). */
   pos: number;
   /** Last server-acknowledged width before the first un-ACKed edit on this table. */
   ackWidth: TableWidth;
-  /** Latest optimistic width written for this table. */
-  pendingWidth: TableWidth;
-  /** Ordinal index of the table in document order for bulk-replace fallback. */
-  tableIndex: number;
 }
 
 type PendingTableWidthMeta =
   | { kind: "clear" }
   | {
       kind: "record";
+      yElement: Y.XmlElement | null;
       pos: number;
       previousWidth: TableWidth;
       nextWidth: TableWidth;
@@ -73,6 +77,96 @@ type PendingTableWidthMeta =
 const docTableWidthPendingKey = new PluginKey<PendingTableWidthEntry[]>(
   "oaDocTableWidthPending",
 );
+
+interface YSyncStateLike {
+  type?: Y.XmlFragment;
+  binding?: {
+    mapping?: Map<unknown, unknown>;
+  };
+}
+
+function getYSyncFragment(state: EditorState): Y.XmlFragment | null {
+  for (const plugin of state.plugins) {
+    const st = plugin.getState(state) as YSyncStateLike | undefined;
+    if (
+      st?.type instanceof Y.XmlFragment &&
+      st.binding?.mapping instanceof Map
+    ) {
+      return st.type;
+    }
+  }
+  return null;
+}
+
+/** Walk a ProseMirror tree in lockstep with its bound Yjs XmlFragment/XmlElement. */
+function walkBoundYElements(
+  pmParent: PMNode,
+  yParent: Y.XmlFragment | Y.XmlElement,
+  contentStart: number,
+  visit: (pmNode: PMNode, yEl: Y.XmlElement, pos: number) => boolean,
+): boolean {
+  const yChildren = yParent.toArray();
+  let pos = contentStart;
+  let yi = 0;
+  for (let i = 0; i < pmParent.childCount; i++) {
+    const child = pmParent.child(i);
+    if (child.isText) {
+      pos += child.nodeSize;
+      continue;
+    }
+    while (yi < yChildren.length && !(yChildren[yi] instanceof Y.XmlElement)) {
+      yi++;
+    }
+    const yChild = yChildren[yi];
+    if (yChild instanceof Y.XmlElement) {
+      yi++;
+      if (visit(child, yChild, pos)) return true;
+      if (!child.isLeaf && !child.isTextblock) {
+        if (walkBoundYElements(child, yChild, pos + 1, visit)) return true;
+      }
+    }
+    pos += child.nodeSize;
+  }
+  return false;
+}
+
+function findYElementAtTablePos(
+  state: EditorState,
+  tablePos: number,
+): Y.XmlElement | null {
+  const frag = getYSyncFragment(state);
+  if (!frag) return null;
+  let found: Y.XmlElement | null = null;
+  walkBoundYElements(state.doc, frag, 0, (pmNode, yEl, pos) => {
+    if (
+      pos === tablePos &&
+      pmNode.type.name === "table" &&
+      yEl.nodeName === "table"
+    ) {
+      found = yEl;
+      return true;
+    }
+    return false;
+  });
+  return found;
+}
+
+function findTablePosForYElement(
+  state: EditorState,
+  targetYEl: Y.XmlElement,
+): number | null {
+  const frag = getYSyncFragment(state);
+  if (!frag) return null;
+  let foundPos: number | null = null;
+  walkBoundYElements(state.doc, frag, 0, (pmNode, yEl, pos) => {
+    if (yEl === targetYEl && pmNode.type.name === "table") {
+      foundPos = pos;
+      return true;
+    }
+    return false;
+  });
+  return foundPos;
+}
 
 /** Read pending un-ACKed table width entries tracked by ProseMirror plugin state (#6207). */
 export function getPendingTableWidths(
@@ -94,8 +188,9 @@ export function clearPendingTableWidths(editor: Editor): void {
 
 /**
  * Roll back every un-ACKed optimistic table width edit to its last acknowledged
- * width using live mapped positions (never throwing RangeError on shifted or
- * deleted tables). Returns true when at least one pending edit was rolled back.
+ * width using true Yjs `Y.XmlElement` identity (or strict StepMap mapping when
+ * non-Yjs). Never touches replacement tables and never throws RangeError on
+ * shifted or deleted tables. Returns true when at least one edit was rolled back.
  */
 export function rollbackPendingTableWidths(editor: Editor): boolean {
   if (editor.isDestroyed) return false;
@@ -109,11 +204,15 @@ export function rollbackPendingTableWidths(editor: Editor): boolean {
 
   let rolledBackAny = false;
   for (const entry of entries) {
-    if (entry.pos < 0 || entry.pos >= doc.content.size) continue;
-    const node = doc.nodeAt(entry.pos);
+    const pos =
+      entry.yElement !== null
+        ? findTablePosForYElement(editor.state, entry.yElement)
+        : entry.pos;
+    if (pos === null || pos < 0 || pos >= doc.content.size) continue;
+    const node = doc.nodeAt(pos);
     if (node?.type.name !== "table") continue;
-    if (normalizeTableWidth(node.attrs.width) !== entry.pendingWidth) continue;
-    tr.setNodeMarkup(entry.pos, undefined, {
+    if (normalizeTableWidth(node.attrs.width) === entry.ackWidth) continue;
+    tr.setNodeMarkup(pos, undefined, {
       ...node.attrs,
       width: entry.ackWidth,
     });
@@ -763,6 +862,8 @@ export function setTableWidth(
   const nextWidth = normalizeTableWidth(width);
   if (previousWidth === nextWidth) return true;
 
+  const yElement = findYElementAtTablePos(state, pos);
+
   try {
     const tr = state.tr
       .setNodeMarkup(pos, undefined, {
@@ -771,6 +872,7 @@ export function setTableWidth(
       })
       .setMeta(DOC_TABLE_WIDTH_PENDING_META, {
         kind: "record",
+        yElement,
         pos,
         previousWidth,
         nextWidth,
@@ -2199,14 +2301,17 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
           },
         },
       }),
-      // Track un-ACKed optimistic table width changes across local and remote Yjs
-      // transactions so save-failure rollback always targets each table's live mapped
-      // position (never throwing RangeError) and restores its last acknowledged width (#6207).
+      // Track un-ACKed optimistic table width changes by true Yjs `Y.XmlElement`
+      // identity (or strict StepMap mapping when non-Yjs) so save-failure rollback:
+      // - never throws RangeError on shifted/deleted tables,
+      // - never touches a newly inserted replacement table at the same ordinal, and
+      // - preserves the last acknowledged `ackWidth` across chained edits and Undo/Redo
+      //   until save ACK (`clearPendingTableWidths`) (#6207).
       new Plugin<PendingTableWidthEntry[]>({
         key: docTableWidthPendingKey,
         state: {
           init: () => [],
-          apply(tr, prev, oldState, newState) {
+          apply(tr, prev, _oldState, newState) {
             const meta = tr.getMeta(DOC_TABLE_WIDTH_PENDING_META) as
               | PendingTableWidthMeta
               | undefined;
@@ -2214,111 +2319,52 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
 
             let next = prev;
             if (tr.docChanged && prev.length > 0) {
-              const oldTables = collectTables(oldState.doc);
-              const newTables = collectTables(newState.doc);
-              const newIndexByPos = new Map<number, number>();
-              for (let j = 0; j < newTables.length; j++) {
-                newIndexByPos.set(newTables[j].pos, j);
-              }
-              let oldToNew: Array<number | null> | null = null;
-              const getOldToNew = () => {
-                if (!oldToNew) {
-                  oldToNew = mapOldTableIndices(
-                    oldTables,
-                    newTables,
-                    tr,
-                    newState.doc,
-                  );
-                }
-                return oldToNew;
-              };
-
               const mapped: PendingTableWidthEntry[] = [];
               for (const entry of prev) {
-                let targetIdx: number | undefined;
+                if (entry.yElement !== null) {
+                  // Yjs-backed entries keep their exact Y.XmlElement identity
+                  // across all local/remote/undo/redo transactions and resolve
+                  // live in `rollbackPendingTableWidths`.
+                  mapped.push(entry);
+                  continue;
+                }
+                // Non-Yjs fallback: map strictly via StepMap without guessing by ordinal.
                 if (meta?.kind === "record" && entry.pos === meta.pos) {
-                  // setNodeMarkup emits a ReplaceAroundStep at meta.pos (which marks
-                  // deletedAfter=true in StepMap); keep matching this exact table so
-                  // chained un-ACKed width edits preserve the original ackWidth baseline.
-                  targetIdx = newIndexByPos.get(meta.pos);
+                  mapped.push(entry);
+                  continue;
                 }
-                if (targetIdx === undefined) {
-                  const res = tr.mapping.mapResult(entry.pos, 1);
-                  if (
-                    !res.deletedAfter &&
-                    res.pos >= 0 &&
-                    res.pos < newState.doc.content.size
-                  ) {
-                    targetIdx = newIndexByPos.get(res.pos);
-                  }
-                }
-                if (targetIdx === undefined) {
-                  const oldIdx = oldTables.findIndex(
-                    (t) => t.pos === entry.pos,
-                  );
-                  const fallbackOldIdx =
-                    oldIdx >= 0 ? oldIdx : entry.tableIndex;
-                  const fromMap =
-                    fallbackOldIdx >= 0 && fallbackOldIdx < oldTables.length
-                      ? getOldToNew()[fallbackOldIdx]
-                      : null;
-                  if (fromMap !== null && fromMap !== undefined) {
-                    targetIdx = fromMap;
-                  } else if (
-                    oldTables.length === newTables.length &&
-                    entry.tableIndex >= 0 &&
-                    entry.tableIndex < newTables.length &&
-                    normalizeTableWidth(
-                      newTables[entry.tableIndex].node.attrs.width,
-                    ) === entry.pendingWidth
-                  ) {
-                    targetIdx = entry.tableIndex;
-                  }
-                }
-                if (targetIdx === undefined) continue;
-                const live = newTables[targetIdx];
-                if (!live) continue;
-                const isRecordingHere =
-                  meta?.kind === "record" && live.pos === meta.pos;
+                const res = tr.mapping.mapResult(entry.pos, 1);
                 if (
-                  !isRecordingHere &&
-                  normalizeTableWidth(live.node.attrs.width) === entry.ackWidth
+                  res.deletedAfter ||
+                  res.pos < 0 ||
+                  res.pos >= newState.doc.content.size
                 ) {
                   continue;
                 }
-                mapped.push({
-                  ...entry,
-                  pos: live.pos,
-                  tableIndex: targetIdx,
-                });
+                if (newState.doc.nodeAt(res.pos)?.type.name !== "table") {
+                  continue;
+                }
+                mapped.push({ ...entry, pos: res.pos });
               }
               next = mapped;
             }
 
             if (meta?.kind === "record") {
-              const newTables = collectTables(newState.doc);
-              const tableIndex = newTables.findIndex((t) => t.pos === meta.pos);
-              if (tableIndex < 0) return next;
-              const existingIdx = next.findIndex((e) => e.pos === meta.pos);
+              const existingIdx = next.findIndex((e) =>
+                meta.yElement !== null
+                  ? e.yElement === meta.yElement
+                  : e.yElement === null && e.pos === meta.pos,
+              );
               if (existingIdx >= 0) {
-                const existing = next[existingIdx];
-                // Preserve the original last-acknowledged baseline across chained un-ACKed edits.
-                if (meta.nextWidth === existing.ackWidth) {
-                  return next.filter((_, i) => i !== existingIdx);
-                }
-                return next.map((e, i) =>
-                  i === existingIdx
-                    ? { ...e, pendingWidth: meta.nextWidth, tableIndex }
-                    : e,
-                );
+                // Keep the original last-acknowledged `ackWidth` intact until save ACK.
+                return next;
               }
               return [
                 ...next,
                 {
+                  yElement: meta.yElement,
                   pos: meta.pos,
                   ackWidth: meta.previousWidth,
-                  pendingWidth: meta.nextWidth,
-                  tableIndex,
                 },
               ];
             }
