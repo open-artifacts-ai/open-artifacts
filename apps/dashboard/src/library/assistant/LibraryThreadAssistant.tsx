@@ -100,6 +100,7 @@ import { useBusAgents, useBusRoles } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { canUseBus } from "../../bus/access";
+import { isExternalFileDrag } from "../../upload/fileDrag";
 import { MentionMenu } from "../../viewer/comments/asks";
 import { Markdown } from "../../viewer/comments/Markdown";
 import { WhoIsNotified } from "../../viewer/comments/notifyMenu";
@@ -108,7 +109,6 @@ import {
   type Attached,
   AttachedThumbs,
   filesOf,
-  hasFiles,
   PictureNotes,
   UploadStatus,
   usePictureAttachments,
@@ -2983,30 +2983,35 @@ function LibraryThreadAssistantInner({
           className={`oa-lib-panel oa-lib-thread${dragging ? " is-drag" : ""}`}
           style={column}
           data-keyboard={keyboard || undefined}
+          data-library-assistant-drop="true"
           aria-describedby={undefined}
           onDragEnter={(e) => {
-            if (targetingPeer || loadFailed || !hasFiles(e.dataTransfer))
-              return;
+            if (!isExternalFileDrag(e)) return;
             e.preventDefault();
+            e.stopPropagation();
+            if (targetingPeer || loadFailed) return;
             dragDepth.current += 1;
             setDragging(true);
           }}
           onDragOver={(e) => {
-            if (targetingPeer || loadFailed || !hasFiles(e.dataTransfer))
-              return;
+            if (!isExternalFileDrag(e)) return;
             e.preventDefault();
+            e.stopPropagation();
           }}
-          onDragLeave={() => {
+          onDragLeave={(e) => {
+            e.stopPropagation();
             if (dragDepth.current > 0) {
               dragDepth.current -= 1;
               if (dragDepth.current === 0) setDragging(false);
             }
           }}
           onDrop={(e) => {
-            e.preventDefault();
             dragDepth.current = 0;
             setDragging(false);
-            const files = filesOf(e.dataTransfer);
+            if (!isExternalFileDrag(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const files = e.dataTransfer?.files ? filesOf(e.dataTransfer) : [];
             if (files.length && !targetingPeer && !loadFailed) {
               void pics.add(files);
             }
