@@ -94,6 +94,30 @@ class ProofServers(unittest.TestCase):
                     "command": "oa-bus",
                     "args": ["mcp-artifacts", "--instance", ORIGIN, "--no-color"],
                 },
+                "leading_space": {
+                    "command": "oa-bus",
+                    "args": ["--instance", "https://example.org", "mcp-artifacts"],
+                },
+                "leading_eq": {
+                    "command": "/Users/leo/.oa-bus/runtime/desktop/node",
+                    "args": [
+                        "/Users/leo/.oa-bus/runtime/desktop/oa-bus.mjs",
+                        "--home",
+                        directory,
+                        "--instance=https://Example.ORG/",
+                        "--no-color",
+                        "mcp",
+                        "open-artifacts",
+                    ],
+                },
+                "bad_unknown": {
+                    "command": "oa-bus",
+                    "args": ["--instance", "https://example.org", "mcp-artifacts", "--unknown"],
+                },
+                "bad_empty": {
+                    "command": "oa-bus",
+                    "args": ["--instance=", "mcp-artifacts"],
+                },
             }
             rows = [{"file": str(home / "config.yaml"), "path": ["mcp_servers", name], "installed": entry}
                     for name, entry in servers.items()]
@@ -108,6 +132,8 @@ class ProofServers(unittest.TestCase):
                     {
                         "desktop": ("https://hq.open-artifacts.app", True),
                         "cli": (ORIGIN, True),
+                        "leading_space": ("https://example.org", True),
+                        "leading_eq": ("https://example.org", True),
                     },
                 )
 

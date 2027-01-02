@@ -301,7 +301,7 @@ describe("which tools get it", () => {
     },
   );
 
-  it("managedTargets recognizes Desktop 'mcp open-artifacts --instance' entries (#6212)", () => {
+  it("managedTargets recognizes Desktop 'mcp open-artifacts --instance' and leading flag entries (#6212)", () => {
     const home = mkdtempSync(join(tmpdir(), "oa-openclaw-6212-"));
     const servers = {
       primary: {
@@ -322,6 +322,35 @@ describe("which tools get it", () => {
           "https://secondary.test",
           "--no-color",
         ],
+      },
+      leadingSpace: {
+        command: "oa-bus",
+        args: ["--instance", "https://example.org", "mcp-artifacts"],
+      },
+      leadingEq: {
+        command: "/Users/leo/.oa-bus/runtime/desktop/node",
+        args: [
+          "/Users/leo/.oa-bus/runtime/desktop/oa-bus.mjs",
+          "--home",
+          home,
+          "--instance=https://Example.ORG/",
+          "--no-color",
+          "mcp",
+          "open-artifacts",
+        ],
+      },
+      badUnknownFlag: {
+        command: "oa-bus",
+        args: [
+          "--instance",
+          "https://example.org",
+          "mcp-artifacts",
+          "--unknown",
+        ],
+      },
+      badEmptyInstance: {
+        command: "oa-bus",
+        args: ["--instance=", "mcp-artifacts"],
       },
     };
     try {
@@ -344,6 +373,16 @@ describe("which tools get it", () => {
         origin: "https://secondary.test",
         local: true,
       });
+      expect(targets.get("leadingSpace")).toEqual({
+        origin: "https://example.org",
+        local: true,
+      });
+      expect(targets.get("leadingEq")).toEqual({
+        origin: "https://example.org",
+        local: true,
+      });
+      expect(targets.has("badUnknownFlag")).toBe(false);
+      expect(targets.has("badEmptyInstance")).toBe(false);
     } finally {
       vi.unstubAllEnvs();
       rmSync(home, { recursive: true, force: true });

@@ -181,6 +181,20 @@ describe("isProxy / isMemoryProxy Desktop and CLI arg shapes (#6212)", () => {
           HQ,
         ],
       },
+      {
+        command: "oa-bus",
+        args: ["--instance", HQ, "mcp-artifacts"],
+      },
+      {
+        command: "/usr/bin/node",
+        args: [
+          "/opt/oa-bus.mjs",
+          `--instance=${HQ}/`,
+          "--no-color",
+          "mcp",
+          "open-artifacts",
+        ],
+      },
     ];
     for (const entry of valid) {
       expect(isProxy(entry, HQ), JSON.stringify(entry)).toBe(true);

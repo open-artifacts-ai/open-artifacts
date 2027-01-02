@@ -24,18 +24,62 @@ function proxyOrigin(args: unknown): string | undefined {
     if (!cmdLen) continue;
     if (i > 0 && (args[i - 1] === "--home" || args[i - 1] === "--instance"))
       continue;
+    let launcherEnd = i;
+    const beforeFlags: string[] = [];
+    while (launcherEnd > 0) {
+      const prev = args[launcherEnd - 1] as string;
+      if (
+        prev === "--no-color" ||
+        prev.startsWith("--instance=") ||
+        prev.startsWith("--home=")
+      ) {
+        beforeFlags.unshift(prev);
+        launcherEnd -= 1;
+      } else if (
+        launcherEnd >= 2 &&
+        (args[launcherEnd - 2] === "--instance" ||
+          args[launcherEnd - 2] === "--home")
+      ) {
+        beforeFlags.unshift(args[launcherEnd - 2] as string, prev);
+        launcherEnd -= 2;
+      } else {
+        break;
+      }
+    }
+    const flagTokens = [...beforeFlags, ...args.slice(i + cmdLen)];
     let raw: string | undefined;
     let ok = true;
-    for (let j = i + cmdLen; j < args.length; j++) {
-      const tok = args[j] as string;
+    for (let j = 0; j < flagTokens.length; j++) {
+      const tok = flagTokens[j] as string;
       if (tok === "--no-color") continue;
-      if (tok === "--instance" && args[j + 1]) {
-        raw = args[++j];
-      } else if (tok.startsWith("--instance=") && tok.length > 11) {
-        raw = tok.slice(11);
-      } else if (tok === "--home" && args[j + 1]) {
+      if (tok === "--instance") {
+        const val = flagTokens[j + 1];
+        if (!val) {
+          ok = false;
+          break;
+        }
+        raw = val;
         j++;
-      } else if (tok.startsWith("--home=") && tok.length > 7) {
+      } else if (tok.startsWith("--instance=")) {
+        const val = tok.slice("--instance=".length);
+        if (!val) {
+          ok = false;
+          break;
+        }
+        raw = val;
+      } else if (tok === "--home") {
+        const val = flagTokens[j + 1];
+        if (!val) {
+          ok = false;
+          break;
+        }
+        j++;
+      } else if (tok.startsWith("--home=")) {
+        const val = tok.slice("--home=".length);
+        if (!val) {
+          ok = false;
+          break;
+        }
       } else {
         ok = false;
         break;

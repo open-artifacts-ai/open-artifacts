@@ -55,22 +55,48 @@ def _proxy_origin(args):
             continue
         if i > 0 and args[i - 1] in ("--home", "--instance"):
             continue
+        launcher_end = i
+        before_flags = []
+        while launcher_end > 0:
+            prev = args[launcher_end - 1]
+            if prev == "--no-color" or prev.startswith("--instance=") or prev.startswith("--home="):
+                before_flags = [prev] + before_flags
+                launcher_end -= 1
+            elif launcher_end >= 2 and args[launcher_end - 2] in ("--instance", "--home"):
+                before_flags = [args[launcher_end - 2], prev] + before_flags
+                launcher_end -= 2
+            else:
+                break
+        flag_tokens = before_flags + args[i + cmd_len:]
         raw = None
         ok = True
-        j = i + cmd_len
-        while j < len(args):
-            tok = args[j]
+        j = 0
+        while j < len(flag_tokens):
+            tok = flag_tokens[j]
             if tok == "--no-color":
                 j += 1
-            elif tok == "--instance" and j + 1 < len(args) and args[j + 1]:
-                raw = args[j + 1]
+            elif tok == "--instance":
+                if j + 1 >= len(flag_tokens) or not flag_tokens[j + 1]:
+                    ok = False
+                    break
+                raw = flag_tokens[j + 1]
                 j += 2
-            elif tok.startswith("--instance=") and len(tok) > 11:
-                raw = tok[11:]
+            elif tok.startswith("--instance="):
+                val = tok[len("--instance="):]
+                if not val:
+                    ok = False
+                    break
+                raw = val
                 j += 1
-            elif tok == "--home" and j + 1 < len(args) and args[j + 1]:
+            elif tok == "--home":
+                if j + 1 >= len(flag_tokens) or not flag_tokens[j + 1]:
+                    ok = False
+                    break
                 j += 2
-            elif tok.startswith("--home=") and len(tok) > 7:
+            elif tok.startswith("--home="):
+                if not tok[len("--home="):]:
+                    ok = False
+                    break
                 j += 1
             else:
                 ok = False
@@ -78,6 +104,10 @@ def _proxy_origin(args):
         if not ok or not raw:
             continue
         u = urlsplit(raw)
+        try:
+            u_port = u.port
+        except ValueError:
+            continue
         if (
             u.scheme in ("https", "http")
             and u.hostname
@@ -89,7 +119,7 @@ def _proxy_origin(args):
         ):
             host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
             default_port = 443 if u.scheme == "https" else 80
-            port = f":{u.port}" if u.port and u.port != default_port else ""
+            port = f":{u_port}" if u_port and u_port != default_port else ""
             return f"{u.scheme}://{host}{port}"
     return None
 
