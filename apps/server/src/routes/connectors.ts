@@ -211,12 +211,14 @@ export function mountConnectors(app: AppType) {
       result.connector.status === "needs_reconnect" &&
       isStaticOAuthConnectorPreset(result.connector.presetId) &&
       c.var.user &&
-      (await refreshBrokerConnectorTokens(
-        c.env,
-        c.var.user.id,
-        id,
-        result.connector.presetId,
-      ))
+      (
+        await refreshBrokerConnectorTokens(
+          c.env,
+          c.var.user.id,
+          id,
+          result.connector.presetId,
+        )
+      ).ok
     ) {
       result = await run(c, { op: "refresh", id });
     }

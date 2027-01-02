@@ -434,7 +434,7 @@ describe("server broker callback, broker refresh, and auto-refresh during use (#
         connectorId,
         "github",
       );
-      expect(refreshed).toBe(true);
+      expect(refreshed).toEqual({ ok: true });
       expect(refreshCount).toBe(1);
 
       const secondInvoke = await stub.invoke("github", {

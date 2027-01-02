@@ -55,9 +55,16 @@ import {
   TurnCancelledError,
   TurnTimeoutError,
 } from "./abort.js";
-import type { Approval, LibrarySendLedgerRecord } from "./assistant-agent.js";
+import type {
+  Approval,
+  DecideOutcome,
+  LibrarySendLedgerRecord,
+} from "./assistant-agent.js";
 import { assistant } from "./assistant-stub.js";
-import { refreshBrokerConnectorTokens } from "./connector-broker.js";
+import {
+  refreshBrokerConnectorTokens,
+  TRANSIENT_BROKER_REFRESH_MESSAGE,
+} from "./connector-broker.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
   answerPage,
@@ -2319,7 +2326,7 @@ export async function decideLibraryApproval(
     yes: true,
   };
   const stub = assistant(env, user.id);
-  let outcome = await stub.decideOrRefresh(decisionPayload);
+  let outcome: DecideOutcome = await stub.decideOrRefresh(decisionPayload);
   if (outcome.brokerRefresh) {
     const refreshed = await refreshBrokerConnectorTokens(
       env,
@@ -2327,10 +2334,19 @@ export async function decideLibraryApproval(
       outcome.brokerRefresh.connectorId,
       outcome.brokerRefresh.presetId,
     );
-    outcome = await stub.decideOrRefresh({
-      ...decisionPayload,
-      ...(refreshed ? {} : { brokerRefreshFailed: true }),
-    });
+    if (refreshed.ok) {
+      outcome = await stub.decideOrRefresh(decisionPayload);
+    } else if (refreshed.kind === "needs_reconnect") {
+      outcome = await stub.decideOrRefresh({
+        ...decisionPayload,
+        brokerRefreshFailed: true,
+      });
+    } else {
+      outcome = {
+        state: "failed",
+        notice: TRANSIENT_BROKER_REFRESH_MESSAGE,
+      };
+    }
   }
 
   if (input.decision === "deny") {

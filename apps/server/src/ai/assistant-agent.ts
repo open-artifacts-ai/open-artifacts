@@ -53,6 +53,10 @@ import {
   unwrapByokError,
 } from "./byok-endpoint.js";
 import {
+  BrokerRefreshRevokedError,
+  BrokerRefreshTransientError,
+} from "./connector-broker.js";
+import {
   callbackFailure,
   knownCallbackError,
   startFailure,
@@ -1563,11 +1567,21 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       c.status = "connected";
       c.statusMessage = null;
     } catch (e) {
-      const auth = e instanceof ApiError && e.code === "unauthorized";
-      c.status = auth ? "needs_reconnect" : "unreachable";
-      c.statusMessage = auth
-        ? "Reconnect this account."
-        : "Could not reach this server.";
+      if (e instanceof BrokerRefreshTransientError) {
+        c.status = "unreachable";
+        c.statusMessage = e.message;
+      } else {
+        const auth =
+          (e instanceof ApiError && e.code === "unauthorized") ||
+          e instanceof BrokerRefreshRevokedError;
+        c.status = auth ? "needs_reconnect" : "unreachable";
+        c.statusMessage = auth
+          ? "Reconnect this account."
+          : "Could not reach this server.";
+        if (e instanceof BrokerRefreshRevokedError) {
+          this.#clearConnectorGrants(c.id);
+        }
+      }
     }
     c.lastCheckedAt = now();
     return {
@@ -2478,9 +2492,16 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             },
           };
         } catch (e) {
+          if (e instanceof BrokerRefreshTransientError) {
+            return { error: e.message };
+          }
           // Save authentication changes under the same lock as the call.
-          if (e instanceof ApiError && e.code === "unauthorized") {
+          if (
+            (e instanceof ApiError && e.code === "unauthorized") ||
+            e instanceof BrokerRefreshRevokedError
+          ) {
             if (
+              !(e instanceof BrokerRefreshRevokedError) &&
               !dispatched &&
               allowBrokerRefresh &&
               isStaticOAuthConnectorPreset(current.presetId) &&
@@ -2505,6 +2526,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             current.revision = newId();
             current.status = "needs_reconnect";
             current.statusMessage = "Reconnect this account.";
+            if (e instanceof BrokerRefreshRevokedError) {
+              this.#clearConnectorGrants(current.id);
+            }
             this.#save(current);
             return {
               error: current.statusMessage,

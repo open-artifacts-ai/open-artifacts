@@ -304,6 +304,82 @@ it("registers an iPhone only with the hosted flag and all four shared APNs bindi
   expect(withTenantEnv(bindings, { ...A, vars }).APNS_KEY_P8).toBeUndefined();
 });
 
+it("wraps shared BROKER per tenant with x-oa-gate-install and invalidates cache on broker changes (#6219)", async () => {
+  const seen: Array<{
+    gateInstall: string | null;
+    cfIp: string | null;
+    body: string;
+  }> = [];
+  const makeBroker = (tag: string) =>
+    ({
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        seen.push({
+          gateInstall: req.headers.get("x-oa-gate-install"),
+          cfIp: req.headers.get("cf-connecting-ip"),
+          body: await req.text(),
+        });
+        return new Response(tag, { status: 200 });
+      },
+    }) as unknown as Fetcher;
+
+  const broker1 = makeBroker("b1");
+  const broker2 = makeBroker("b2");
+  const bindings: SharedEnv = { ...base, BROKER: broker1 };
+
+  const envA = withTenantEnv(bindings, A);
+  const envB = withTenantEnv(bindings, B);
+  expect(envA).toBe(withTenantEnv(bindings, A));
+  expect(envA.BROKER).toBeDefined();
+  expect(envB.BROKER).toBeDefined();
+  expect(envA.BROKER).not.toBe(envB.BROKER);
+
+  // Even if a request carries a spoofed gate header or cf-connecting-ip,
+  // the tenant wrapper stamps the tenant's own installId and strips cf-connecting-ip.
+  const resA = await envA.BROKER?.fetch(
+    new Request("https://auth.example/connectors/gmail/refresh", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-oa-gate-install": B.installId,
+        "cf-connecting-ip": "1.2.3.4",
+      },
+      body: '{"ok":1}',
+    }),
+  );
+  expect(await resA?.text()).toBe("b1");
+  const resB = await envB.BROKER?.fetch(
+    new Request("https://auth.example/connectors/gmail/refresh", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"ok":2}',
+    }),
+  );
+  expect(await resB?.text()).toBe("b1");
+  expect(seen).toEqual([
+    { gateInstall: A.installId, cfIp: null, body: '{"ok":1}' },
+    { gateInstall: B.installId, cfIp: null, body: '{"ok":2}' },
+  ]);
+
+  // Rotating base.BROKER invalidates the memoized tenant env.
+  bindings.BROKER = broker2;
+  const rotatedA = withTenantEnv(bindings, A);
+  expect(rotatedA).not.toBe(envA);
+  const resRotated = await rotatedA.BROKER?.fetch(
+    new Request("https://auth.example/connectors/gmail/refresh", {
+      method: "POST",
+      body: "{}",
+    }),
+  );
+  expect(await resRotated?.text()).toBe("b2");
+
+  // Withdrawing base.BROKER invalidates the memoized tenant env and removes BROKER.
+  delete bindings.BROKER;
+  const withdrawnA = withTenantEnv(bindings, A);
+  expect(withdrawnA).not.toBe(rotatedA);
+  expect(withdrawnA.BROKER).toBeUndefined();
+});
+
 it("sends a hosted mention after a test and flushes the real bundle on cold wake (#4941)", async () => {
   await populate(A);
   const e = make(A);

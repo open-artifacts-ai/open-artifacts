@@ -7,19 +7,24 @@ import type { Env } from "../env.js";
 // broker origin (test/node/broker-transport-lint.test.ts).
 //
 // Precedence, per broker:
-// 1. binding: a service binding (env.BROKER, env.DIRECTORY_BROKER), a
-//    self-hosted install on the broker's account.
-// 2. props: the invocation's capability from the platform (hosted). Dispatch
-//    and the scheduler pass ctx.props.AUTH_BROKER / DIRECTORY_BROKER, a stub
-//    whose fetch(req) forwards only the broker's install routes to its fixed
-//    origin. It is valid only during the invocation that received it, so it
-//    is kept in that invocation's async context (withBrokerProps), never in
-//    module state, storage or a Durable Object.
-// 3. https: public HTTPS to AUTH_BROKER_URL / DIRECTORY_BROKER_URL. Never on
-//    HOSTED=1: a hosted Worker reaching a Route on its own zone gets 522, so
-//    without a binding or props a hosted install fails closed
-//    (BrokerUnavailableError: OIDC stage broker_unavailable, directory
-//    TransportError broker_unavailable).
+// - Self-hosted (HOSTED !== "1"):
+//   1. binding: a service binding (env.BROKER, env.DIRECTORY_BROKER), a
+//      self-hosted install on the broker's account.
+//   2. props: the invocation's capability from the platform.
+//   3. https: public HTTPS to AUTH_BROKER_URL / DIRECTORY_BROKER_URL.
+// - Hosted (HOSTED === "1"):
+//   1. props: the invocation's capability from the platform. Dispatch and the
+//      scheduler pass ctx.props.AUTH_BROKER / DIRECTORY_BROKER, a stub whose
+//      fetch(req) forwards only the broker's install routes to its fixed origin.
+//      It is valid only during the invocation that received it, so it is kept in
+//      that invocation's async context (withBrokerProps), never in module state,
+//      storage or a Durable Object.
+//   2. binding: a per-tenant wrapped service binding (env.BROKER) for Durable
+//      Object alarms (e.g. AssistantAgent) where ctx.props do not exist (#6219).
+//   3. Never https: a hosted Worker reaching a Route on its own zone gets 522,
+//      so without props or a binding a hosted install fails closed
+//      (BrokerUnavailableError: OIDC stage broker_unavailable, directory
+//      TransportError broker_unavailable).
 
 export type BrokerName = "auth" | "directory";
 export type BrokerTransportKind = "binding" | "props" | "https";
@@ -196,6 +201,49 @@ export const sharingGate = (): BrokerGate | null =>
 export const sharingHomeUrlProp = () => invocation.getStore()?.sharingHomeUrl;
 export const sharingProof = (): unknown => invocation.getStore()?.sharingProof;
 
+/**
+ * Set on service-binding calls (by BrokerGate or tenantBrokerBinding) so the
+ * broker charges per-install rate limits instead of one shared "ip:unknown"
+ * bucket (packages/broker-core/src/core.ts rateKeyOf).
+ */
+export const GATE_INSTALL_HEADER = "x-oa-gate-install";
+
+/** Shared-Worker auth broker binding forwarded into per-tenant Env (#6219). */
+export type BrokerBinding = Pick<Env, "BROKER">;
+
+/** Reads the raw auth-broker binding for memo invalidation in multitenant/env.ts. */
+export function rawBrokerBinding(env: BrokerBinding): Fetcher | undefined {
+  return env.BROKER;
+}
+
+/**
+ * Wraps a shared Worker's `BROKER` service binding for one tenant install so
+ * every forwarded request carries `x-oa-gate-install: <installId>`. Without
+ * that header, service-binding calls lack `cf-connecting-ip` and would all
+ * collide on the broker's shared `"ip:unknown"` rate-limit bucket (#6219).
+ */
+export function tenantBrokerBinding(
+  base: BrokerBinding,
+  installId: string,
+): BrokerBinding {
+  const broker = base.BROKER;
+  if (!broker) return {};
+  return {
+    BROKER: {
+      fetch(input: RequestInfo | URL, init?: RequestInit) {
+        const req =
+          input instanceof Request && init === undefined
+            ? input
+            : new Request(input, init);
+        const headers = new Headers(req.headers);
+        headers.delete("cf-connecting-ip");
+        headers.set(GATE_INSTALL_HEADER, installId);
+        return broker.fetch(new Request(req, { headers }));
+      },
+    } as Fetcher,
+  };
+}
+
 const bindingOf = (env: Env, which: BrokerName): Fetcher | undefined =>
   which === "auth" ? env.BROKER : env.DIRECTORY_BROKER;
 
@@ -207,9 +255,16 @@ export function brokerTransportKind(
   env: Env,
   which: BrokerName,
 ): BrokerTransportKind | null {
-  if (bindingOf(env, which)) return "binding";
-  if (invocation.getStore()?.[which]) return "props";
-  return env.HOSTED === "1" ? null : "https";
+  const gate = invocation.getStore()?.[which];
+  const binding = bindingOf(env, which);
+  if (env.HOSTED === "1") {
+    if (gate) return "props";
+    if (binding) return "binding";
+    return null;
+  }
+  if (binding) return "binding";
+  if (gate) return "props";
+  return "https";
 }
 
 /** No way to reach the broker: hosted, without a binding or props. */
@@ -298,21 +353,26 @@ export async function brokerFetch(
   which: BrokerName,
   req: Request,
 ): Promise<Response> {
-  const binding = bindingOf(env, which);
-  if (binding) return binding.fetch(req);
-  const gate = invocation.getStore()?.[which];
-  if (gate) {
-    let res: Response;
-    try {
-      res = await gate.fetch(req);
-    } catch (e) {
-      if (isStaleStubError(e)) throw new BrokerGateStaleError(which);
-      throw e;
+  const kind = brokerTransportKind(env, which);
+  if (kind === "binding") {
+    const binding = bindingOf(env, which);
+    if (binding) return await binding.fetch(req);
+  }
+  if (kind === "props") {
+    const gate = invocation.getStore()?.[which];
+    if (gate) {
+      let res: Response;
+      try {
+        res = await gate.fetch(req);
+      } catch (e) {
+        if (isStaleStubError(e)) throw new BrokerGateStaleError(which);
+        throw e;
+      }
+      const refused = await gateRefusal(res);
+      if (refused === null) return res;
+      await res.body?.cancel();
+      throw new BrokerGateRefusedError(which, res.status, refused);
     }
-    const refused = await gateRefusal(res);
-    if (refused === null) return res;
-    await res.body?.cancel();
-    throw new BrokerGateRefusedError(which, res.status, refused);
   }
   if (env.HOSTED === "1") throw new BrokerUnavailableError(which);
   // Self-host only (unreachable on HOSTED=1, above): public HTTPS.
