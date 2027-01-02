@@ -1431,13 +1431,14 @@ describe("review fixes (#682)", () => {
     await inDo(id, (i) => {
       const sql = sqlOf(i);
       const actor = JSON.stringify({ kind: "user", ref: viewer.userId });
+      const baseMs = Date.now() + 60_000;
       for (let t = 0; t < 30; t++) {
         const tid = `T${t.toString().padStart(15, "0")}`;
         sql.exec(
           "insert into comment_threads (id, anchor, version, status, created_at, activity_at) values (?, '{\"kind\":\"note\"}', 1, 'open', ?, ?)",
           tid,
           "2026-01-01T00:00:00.000Z",
-          `2027-01-01T00:00:${t.toString().padStart(2, "0")}.000Z`,
+          new Date(baseMs + t * 1000).toISOString(),
         );
         sql.exec(
           `insert into comments (id, thread_id, body, author, created_at)
