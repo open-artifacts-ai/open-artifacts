@@ -73,11 +73,18 @@ import {
   unwrapByokError,
 } from "./byok-endpoint.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
+import { unavailablePresets } from "./connector-availability.js";
 import {
   refreshBrokerConnectorTokens,
   TRANSIENT_BROKER_REFRESH_MESSAGE,
 } from "./connector-broker.js";
-import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
+import {
+  CALL,
+  catalogFor as connectorCatalogFor,
+  connectorTools,
+  LIST,
+  turnMeter,
+} from "./connector-tools.js";
 import {
   createHostedAiMeter as createD1CreditsMeter,
   getModelTariff,
@@ -223,6 +230,22 @@ const LOCAL_COMMIT_TOOLS: ReadonlySet<string> = new Set([
   "create_folder",
   "rename_folder",
 ]);
+
+function connectorToolFeedback(result: ToolReply): string {
+  if (result.content !== undefined) return result.content;
+  if (result.prompt) {
+    const { kind, connectorName, connectorId, presetId } = result.prompt;
+    if (kind === "expired") {
+      return connectorId
+        ? `Connector "${connectorName}" needs reconnection (needs_reconnect). An inline "Reconnect ${connectorName}" prompt is being shown to the user below your reply—let them know they can reconnect inline and try again.`
+        : `Connector "${connectorName}" needs reconnection (needs_reconnect). An inline Connectors link is being shown to the user below your reply so they can update its credentials and try again.`;
+    }
+    return presetId
+      ? `Connector "${connectorName}" is not connected (unconnected). An inline "Connect ${connectorName}" prompt is being shown to the user below your reply—let them know they can connect it inline and try again.`
+      : `Connector "${connectorName}" is not connected (unconnected). An inline Connectors link is being shown to the user below your reply so they can connect it and try again.`;
+  }
+  return result.error ?? "Connector unavailable.";
+}
 
 function isLocalCommitTool(
   tc: AiToolCall,
@@ -1490,6 +1513,54 @@ export async function runHostedAiTurn(
           opts.signal,
         )) ?? undefined;
     }
+    const allowConnectorRecovery = Boolean(
+      agent && entryPoint !== "draft" && !opts.privateThread && !opts.toolless,
+    );
+    const [listedConnectors, blockedPresets] = allowConnectorRecovery
+      ? await Promise.all([
+          agent && typeof agent.manage === "function"
+            ? runBounded(async () => {
+                try {
+                  return await agent.manage({ op: "list" });
+                } catch {
+                  return null;
+                }
+              })
+            : Promise.resolve(null),
+          runBounded(async () => {
+            try {
+              return await unavailablePresets(env);
+            } catch {
+              return {} as Record<string, string>;
+            }
+          }),
+        ])
+      : [null, {} as Record<string, string>];
+    const needsReconnect =
+      listedConnectors?.data &&
+      "connectors" in listedConnectors.data &&
+      Array.isArray(listedConnectors.data.connectors)
+        ? listedConnectors.data.connectors
+            .filter(
+              (c) =>
+                c.status === "needs_reconnect" &&
+                c.attachedAssistants.includes(HOSTED_AI_AGENT_KEY),
+            )
+            .map(({ slug, name, presetId }) => ({ slug, name, presetId }))
+        : [];
+    const activePresets = new Set(
+      [...servers, ...needsReconnect]
+        .map((c) => c.presetId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    const unconnectedPresets = allowConnectorRecovery
+      ? connectorCatalogFor(env).filter(
+          (p) =>
+            p.available !== false &&
+            !blockedPresets[p.presetId] &&
+            !activePresets.has(p.presetId),
+        )
+      : [];
     const catalog =
       entryPoint !== "draft" &&
       !library &&
@@ -1497,10 +1568,20 @@ export async function runHostedAiTurn(
       !opts.toolless &&
       flags &&
       searchEnabled(flags)
-        ? turnCatalog(ctx, flags, servers)
+        ? turnCatalog(
+            ctx,
+            flags,
+            servers,
+            allowConnectorRecovery
+              ? { needsReconnect, unconnectedPresets }
+              : undefined,
+          )
         : null;
     const remote = connectorTools(
       catalog || opts.privateThread || opts.toolless ? [] : servers,
+      allowConnectorRecovery && !catalog
+        ? { needsReconnect, unconnectedPresets }
+        : undefined,
     );
     const notes = peer
       ? []
@@ -2096,7 +2177,7 @@ export async function runHostedAiTurn(
               if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
               if (
                 !agent ||
-                (!remote.tools.length && route?.kind !== "external") ||
+                (catalog && route?.kind !== "external") ||
                 !connectorsFlags?.[AI_CONNECTORS_FLAG]
               ) {
                 content = "Connectors are disabled.";
@@ -2161,10 +2242,27 @@ export async function runHostedAiTurn(
                       scratch?.lend(),
                     );
                   } else if (refreshed.kind === "needs_reconnect") {
-                    await agent.manage({
+                    const marked = await agent.manage({
                       op: "mark_needs_reconnect",
                       id: connectorId,
                     });
+                    const markedConnector =
+                      marked.data && "connector" in marked.data
+                        ? marked.data.connector
+                        : undefined;
+                    result = {
+                      ...result,
+                      error:
+                        markedConnector?.statusMessage ??
+                        result.error ??
+                        "Reconnect this account.",
+                      prompt: result.prompt ?? {
+                        kind: "expired",
+                        connectorName: markedConnector?.name ?? connector,
+                        connectorId,
+                        presetId: markedConnector?.presetId ?? presetId,
+                      },
+                    };
                   } else {
                     result = { error: TRANSIENT_BROKER_REFRESH_MESSAGE };
                   }
@@ -2187,10 +2285,18 @@ export async function runHostedAiTurn(
                   hitCap = true;
                   return { kind: "break" };
                 }
+                if (
+                  result.prompt?.kind === "unconnected" &&
+                  result.prompt.presetId &&
+                  blockedPresets[result.prompt.presetId]
+                ) {
+                  result = {
+                    error: blockedPresets[result.prompt.presetId],
+                  };
+                }
                 if (result.trace) trace.push(result.trace);
                 if (result.prompt) connectorPrompt = result.prompt;
-                content =
-                  result.content ?? result.error ?? "Connector unavailable.";
+                content = connectorToolFeedback(result);
                 // Discovery returns schemas. Only a tool call returns remote data.
                 if (action.name === CALL && result.content) afterRead = true;
               }

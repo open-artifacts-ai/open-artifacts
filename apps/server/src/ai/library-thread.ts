@@ -519,14 +519,17 @@ export async function readLibraryThread(
 ): Promise<LibraryThread> {
   const { env, user, exec } = who;
   requireEligible(env, user);
-  let [row, found, sent, docs, latestBefore, hasQueued] = await Promise.all([
-    db.threadRow(env, user.id),
-    db.entries(env, user.id, PAGE_SIZE + 1, who.before),
-    db.sends(env, user.id),
-    docsCreationEnabled(env, user, who.exec),
-    who.before ? db.entries(env, user.id, PAGE_SIZE) : Promise.resolve(null),
-    db.hasQueuedEntry(env, user.id),
-  ]);
+  let [row, found, sent, docs, flags, latestBefore, hasQueued] =
+    await Promise.all([
+      db.threadRow(env, user.id),
+      db.entries(env, user.id, PAGE_SIZE + 1, who.before),
+      db.sends(env, user.id),
+      docsCreationEnabled(env, user, who.exec),
+      runtimeFlags(env, user, who.exec, { allowStale: false }),
+      who.before ? db.entries(env, user.id, PAGE_SIZE) : Promise.resolve(null),
+      db.hasQueuedEntry(env, user.id),
+    ]);
+  const connectorsOn = flags[AI_CONNECTORS_FLAG] === true;
   if (row?.run_id || (row !== null && hasQueued)) {
     const changed = await recoverStaleLibraryRun(env, user.id, exec);
     if (changed) {
@@ -889,6 +892,9 @@ export async function readLibraryThread(
             : {}),
           ...(safeSearchTerm ? { searchTerm: safeSearchTerm } : {}),
           ...(connectorApproval ? { connectorApproval } : {}),
+          ...(connectorsOn && meta.connectorPrompt
+            ? { connectorPrompt: meta.connectorPrompt }
+            : {}),
           ...(meta.made
             ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
             : {}),
@@ -1824,6 +1830,9 @@ export async function runLibraryTurn(
                   sourcePrompt,
                 ),
               }
+            : {}),
+          ...(turn.connectorPrompt
+            ? { connectorPrompt: turn.connectorPrompt }
             : {}),
           ...(turn.effects.read?.length
             ? { sources: turn.effects.read.slice(0, 20) }

@@ -1,7 +1,7 @@
 // #5948: the rows of the lasting Library conversation. Every statement is
 // scoped by user_id, and every write a running turn makes is guarded by its
 // run id, so Stop and Erase leave nothing for a late turn to write into.
-import { newId } from "@oa/shared";
+import { type ConnectorPrompt, newId } from "@oa/shared";
 import type { Env } from "../env.js";
 
 /** A working run with no result after this long is settled as failed (turn budget + grace). */
@@ -99,6 +99,7 @@ export type EntryMeta = {
   searchTerm?: string;
   pictureCount?: number;
   connectorApproval?: StoredLibraryConnectorApproval;
+  connectorPrompt?: ConnectorPrompt;
   connectorResume?: StoredConnectorResume;
 };
 
