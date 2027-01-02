@@ -411,6 +411,17 @@
     padding: 0 9px;
     font-size: 12px;
   }
+  .btn.conn-recovery-btn {
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .btn.conn-recovery-btn > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .btn:disabled {
     opacity: 0.6;
   }

@@ -28,6 +28,13 @@ export function parseOAuthTokens(raw: unknown): OAuthTokens | null {
   return out;
 }
 
+export type BrokerRefreshOutcome =
+  | { ok: true }
+  | { ok: false; kind: "needs_reconnect" | "transient" };
+
+export const TRANSIENT_BROKER_REFRESH_MESSAGE =
+  "Connector authentication is temporarily unavailable. Try again in a moment.";
+
 /**
  * Refreshes a brokered static OAuth connector's access token from the Worker
  * invocation context (where ctx.props.AUTH_BROKER is available on HOSTED=1),
@@ -39,24 +46,36 @@ export async function refreshBrokerConnectorTokens(
   connectorId: string,
   presetId: StaticOAuthConnectorPreset,
   signal?: AbortSignal,
+  onOutcome?: (outcome: BrokerRefreshOutcome) => void,
 ): Promise<boolean> {
-  if (signal?.aborted) return false;
+  const report = (outcome: BrokerRefreshOutcome) => {
+    onOutcome?.(outcome);
+    return outcome.ok;
+  };
+  if (signal?.aborted) return report({ ok: false, kind: "transient" });
   const cfg = connectorOAuthConfig(env, presetId);
-  if (cfg.kind !== "broker") return false;
+  if (cfg.kind !== "broker") return report({ ok: false, kind: "transient" });
   const stub = assistant(env, userId);
-  const stored = await stub.manage({
-    op: "broker_refresh_token",
-    id: connectorId,
-  });
-  if (signal?.aborted) return false;
-  if (stored.error || !stored.data || !("token" in stored.data)) return false;
+  let stored: Awaited<ReturnType<typeof stub.manage>>;
+  try {
+    stored = await stub.manage({
+      op: "broker_refresh_token",
+      id: connectorId,
+    });
+  } catch {
+    return report({ ok: false, kind: "transient" });
+  }
+  if (signal?.aborted) return report({ ok: false, kind: "transient" });
+  if (stored.error || !stored.data || !("token" in stored.data)) {
+    return report({ ok: false, kind: "transient" });
+  }
   const refreshToken = stored.data.token?.refreshToken;
-  if (!refreshToken) return false;
+  if (!refreshToken) return report({ ok: false, kind: "needs_reconnect" });
   try {
     const req = await brokerConnectorRefreshRequest(cfg, presetId, {
       refreshToken,
     });
-    if (signal?.aborted) return false;
+    if (signal?.aborted) return report({ ok: false, kind: "transient" });
     const res = await brokerFetch(
       env,
       "auth",
@@ -65,17 +84,28 @@ export async function refreshBrokerConnectorTokens(
     let tokens: OAuthTokens | null = null;
     if (res.ok) {
       tokens = parseOAuthTokens(await res.json().catch(() => null));
+      if (!tokens || signal?.aborted) {
+        return report({ ok: false, kind: "transient" });
+      }
     } else {
       await res.body?.cancel();
+      // Only explicit 400/401 OAuth rejections indicate a revoked/expired refresh token.
+      // 408/429/5xx and network/broker transport failures are transient and must not
+      // mark the connector needs_reconnect or attach a reconnect prompt (#6217, #6219).
+      const kind =
+        res.status === 400 || res.status === 401
+          ? "needs_reconnect"
+          : "transient";
+      return report({ ok: false, kind });
     }
-    if (!tokens || signal?.aborted) return false;
     const saved = await stub.manage({
       op: "save_broker_tokens",
       id: connectorId,
       tokens,
     });
-    return !saved.error;
+    if (saved.error) return report({ ok: false, kind: "transient" });
+    return report({ ok: true });
   } catch {
-    return false;
+    return report({ ok: false, kind: "transient" });
   }
 }

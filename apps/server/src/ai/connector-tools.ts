@@ -112,8 +112,6 @@ export function connectorTools(
       ConnectorCatalogItem,
       "presetId" | "name"
     >[];
-    /** Additional known connector slugs accepted by tool input validation (#6217). */
-    recoverySlugs?: readonly string[];
   },
 ) {
   const lines = servers.map(
@@ -127,7 +125,6 @@ export function connectorTools(
       ...servers.map((s) => s.slug),
       ...needsReconnect.map((c) => c.slug),
       ...unconnectedPresets.map((p) => p.presetId),
-      ...(opts?.recoverySlugs ?? []),
     ]),
   ];
   const tools: AiToolDefinition[] = [];

@@ -139,7 +139,13 @@ describe("Library Assistant inline connector reconnect prompt (#6217)", () => {
       const reconnectBtn = await screen.findByRole("button", {
         name: "Reconnect Gmail",
       });
-      expect(reconnectBtn).toHaveClass("btn", "primary", "sm");
+      expect(reconnectBtn).toHaveClass(
+        "btn",
+        "primary",
+        "sm",
+        "conn-recovery-btn",
+      );
+      expect(reconnectBtn).toHaveAttribute("title", "Reconnect Gmail");
       expect(screen.queryByText("Open Connectors")).toBeNull();
 
       fireEvent.click(reconnectBtn);

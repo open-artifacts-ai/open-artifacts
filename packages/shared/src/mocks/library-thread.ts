@@ -277,6 +277,19 @@ export function libraryThreadMock(
           },
         },
       );
+      const q3 = ask("Sync with our custom enterprise analytics server.");
+      say(
+        "Your enterprise connector needs reconnection. Use the button below to reconnect.",
+        {
+          replyTo: q3.seq,
+          connectorPrompt: {
+            kind: "expired",
+            connectorName:
+              "Acme Enterprise Production Operations Analytics & Incident Management Connectors",
+            connectorId: "conn-long-6217",
+          },
+        },
+      );
       status = "answered";
     },
     "approval-read": () => {

@@ -73,10 +73,14 @@ import {
   unwrapByokError,
 } from "./byok-endpoint.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
-import { refreshBrokerConnectorTokens } from "./connector-broker.js";
+import { unavailablePresets } from "./connector-availability.js";
+import {
+  type BrokerRefreshOutcome,
+  refreshBrokerConnectorTokens,
+  TRANSIENT_BROKER_REFRESH_MESSAGE,
+} from "./connector-broker.js";
 import {
   CALL,
-  catalog as connectorCatalog,
   catalogFor as connectorCatalogFor,
   connectorTools,
   LIST,
@@ -1510,32 +1514,29 @@ export async function runHostedAiTurn(
           opts.signal,
         )) ?? undefined;
     }
-    const catalog =
-      entryPoint !== "draft" &&
-      !library &&
-      !opts.privateThread &&
-      !opts.toolless &&
-      flags &&
-      searchEnabled(flags)
-        ? turnCatalog(ctx, flags, servers)
-        : null;
-    const allowRemoteRecovery = Boolean(
-      agent &&
-        entryPoint !== "draft" &&
-        !catalog &&
-        !opts.privateThread &&
-        !opts.toolless,
+    const allowConnectorRecovery = Boolean(
+      agent && entryPoint !== "draft" && !opts.privateThread && !opts.toolless,
     );
-    const listedConnectors =
-      allowRemoteRecovery && agent && typeof agent.manage === "function"
-        ? await runBounded(async () => {
+    const [listedConnectors, blockedPresets] = allowConnectorRecovery
+      ? await Promise.all([
+          agent && typeof agent.manage === "function"
+            ? runBounded(async () => {
+                try {
+                  return await agent.manage({ op: "list" });
+                } catch {
+                  return null;
+                }
+              })
+            : Promise.resolve(null),
+          runBounded(async () => {
             try {
-              return await agent.manage({ op: "list" });
+              return await unavailablePresets(env);
             } catch {
-              return null;
+              return {} as Record<string, string>;
             }
-          })
-        : null;
+          }),
+        ])
+      : [null, {} as Record<string, string>];
     const needsReconnect =
       listedConnectors?.data &&
       "connectors" in listedConnectors.data &&
@@ -1553,16 +1554,34 @@ export async function runHostedAiTurn(
         .map((c) => c.presetId)
         .filter((id): id is string => Boolean(id)),
     );
+    const unconnectedPresets = allowConnectorRecovery
+      ? connectorCatalogFor(env).filter(
+          (p) =>
+            p.available !== false &&
+            !blockedPresets[p.presetId] &&
+            !activePresets.has(p.presetId),
+        )
+      : [];
+    const catalog =
+      entryPoint !== "draft" &&
+      !library &&
+      !opts.privateThread &&
+      !opts.toolless &&
+      flags &&
+      searchEnabled(flags)
+        ? turnCatalog(
+            ctx,
+            flags,
+            servers,
+            allowConnectorRecovery
+              ? { needsReconnect, unconnectedPresets }
+              : undefined,
+          )
+        : null;
     const remote = connectorTools(
       catalog || opts.privateThread || opts.toolless ? [] : servers,
-      allowRemoteRecovery
-        ? {
-            needsReconnect,
-            unconnectedPresets: connectorCatalogFor(env).filter(
-              (p) => p.available !== false && !activePresets.has(p.presetId),
-            ),
-            recoverySlugs: connectorCatalog.map((p) => p.presetId),
-          }
+      allowConnectorRecovery && !catalog
+        ? { needsReconnect, unconnectedPresets }
         : undefined,
     );
     const notes = peer
@@ -2209,23 +2228,30 @@ export async function runHostedAiTurn(
                 if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                 if (result.brokerRefresh) {
                   const { connectorId, presetId } = result.brokerRefresh;
-                  if (
-                    await refreshBrokerConnectorTokens(
-                      env,
-                      user.id,
-                      connectorId,
-                      presetId,
-                      toolSignal,
-                    )
-                  ) {
-                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                  let refreshOutcome: BrokerRefreshOutcome | undefined;
+                  const refreshed = await refreshBrokerConnectorTokens(
+                    env,
+                    user.id,
+                    connectorId,
+                    presetId,
+                    toolSignal,
+                    (outcome) => {
+                      refreshOutcome = outcome;
+                    },
+                  );
+                  if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                  if (refreshed) {
                     result = await agent.invoke(
                       connector,
                       invokeArgs(false),
                       scratch?.lend(),
                     );
+                  } else if (
+                    refreshOutcome?.ok === false &&
+                    refreshOutcome.kind === "transient"
+                  ) {
+                    result = { error: TRANSIENT_BROKER_REFRESH_MESSAGE };
                   } else {
-                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                     const marked = await agent.manage({
                       op: "mark_needs_reconnect",
                       id: connectorId,
@@ -2266,6 +2292,15 @@ export async function runHostedAiTurn(
                   finalReply = "Waiting for your decision.";
                   hitCap = true;
                   return { kind: "break" };
+                }
+                if (
+                  result.prompt?.kind === "unconnected" &&
+                  result.prompt.presetId &&
+                  blockedPresets[result.prompt.presetId]
+                ) {
+                  result = {
+                    error: blockedPresets[result.prompt.presetId],
+                  };
                 }
                 if (result.trace) trace.push(result.trace);
                 if (result.prompt) connectorPrompt = result.prompt;

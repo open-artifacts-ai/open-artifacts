@@ -5,6 +5,7 @@ import { keyId, publicFromPkcs8 } from "@oa/auth-core";
 import { passGate } from "@oa/broker-core/gate";
 import {
   AI_CONNECTORS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
   HOSTED_AI_FLAG,
   type HostedAiAskResult,
   LIBRARY_THREAD_FLAG,
@@ -18,6 +19,8 @@ import broker, { type Env as BrokerEnv } from "../../auth-broker/src/index.js";
 import { clearRegistryCache } from "../../auth-broker/src/registry.js";
 import { AssistantAgent } from "../src/ai/assistant-agent.js";
 import { assistant } from "../src/ai/assistant-stub.js";
+import { clearConnectorAvailabilityCache } from "../src/ai/connector-availability.js";
+import { TRANSIENT_BROKER_REFRESH_MESSAGE } from "../src/ai/connector-broker.js";
 import { setHostedAiTaskObserver } from "../src/ai/dispatch.js";
 import {
   runLibraryTurn,
@@ -71,6 +74,7 @@ afterEach(async () => {
   registerHostedAiMeter(null);
   setLibraryThreadTimeouts();
   clearRegistryCache();
+  clearConnectorAvailabilityCache();
   vi.restoreAllMocks();
 });
 
@@ -309,6 +313,7 @@ async function runQueuedLibraryMessage(
 }
 
 const ON = `${HOSTED_AI_FLAG}=true,${LIBRARY_THREAD_FLAG}=true,${AI_CONNECTORS_FLAG}=true`;
+const ON_TOOL_SEARCH = `${ON},${AI_TOOL_SEARCH_FLAG}=true`;
 const THREAD_OFF = `${HOSTED_AI_FLAG}=true,${LIBRARY_THREAD_FLAG}=false,${AI_CONNECTORS_FLAG}=true`;
 const CONNECTORS_OFF = `${HOSTED_AI_FLAG}=true,${LIBRARY_THREAD_FLAG}=true,${AI_CONNECTORS_FLAG}=false`;
 
@@ -357,33 +362,48 @@ describe.each([
         {
           name: "call_connector_tool",
           args: {
-            connector: "gmail",
-            tool: "search_messages",
-            args: { q: "invoice" },
+            connector: "sentry",
+            tool: "list_issues",
+            args: { q: "timeout" },
           },
         },
       ],
-      "Gmail isn't connected yet. Use the Connect Gmail button below to connect it.",
+      "Sentry isn't connected yet. Use the Connect Sentry button below to connect it.",
     ]);
     const turnEnv = envWith(AI);
 
     const thread = await runQueuedLibraryMessage(
       turnEnv,
       alice,
-      "Check my Gmail for invoices",
+      "Check Sentry for recent timeout errors",
     );
     const reply = thread.entries.find((e) => e.role === "assistant");
     expect(reply?.connectorPrompt).toEqual({
       kind: "unconnected",
-      connectorName: "Gmail",
-      presetId: "gmail",
+      connectorName: "Sentry",
+      presetId: "sentry",
     });
 
     const toolMsgs = toolMessagesFrom(inputs);
     expect(toolMsgs).toHaveLength(1);
     expect(toolMsgs[0]).toContain("unconnected");
-    expect(toolMsgs[0]).toContain("Connect Gmail");
+    expect(toolMsgs[0]).toContain("Connect Sentry");
     expect(toolMsgs[0]).not.toBe("Connector unavailable.");
+  });
+
+  it("excludes unavailable/unconfigured presets (Figma and unconfigured Gmail) from recovery tools", async () => {
+    const alice = await person();
+    const { AI, inputs } = scriptedModel([
+      "No unavailable presets advertised.",
+    ]);
+    const turnEnv = envWith(AI);
+
+    await runQueuedLibraryMessage(turnEnv, alice, "Check Figma and Gmail");
+    const firstCall = JSON.stringify(inputs[0]);
+    expect(firstCall).not.toContain('"figma"');
+    expect(firstCall).not.toContain('"gmail"');
+    // DCR presets like Sentry remain available.
+    expect(firstCall).toContain('"sentry"');
   });
 
   it("persists and returns connectorPrompt on Library thread turns when a connector is already needs_reconnect", async () => {
@@ -504,6 +524,92 @@ describe.each([
     expect(gmail?.status).toBe("needs_reconnect");
   });
 
+  it("keeps connector connected and omits connectorPrompt on transient broker refresh 503 or network error", async () => {
+    for (const failureKind of ["503", "network"] as const) {
+      const alice = await person();
+      const connId = `gmail-${newId()}`;
+      const { AI, inputs } = scriptedModel([
+        [
+          {
+            name: "call_connector_tool",
+            args: {
+              connector: "gmail",
+              tool: "search_messages",
+              args: { q: "Q1" },
+            },
+          },
+        ],
+        "Gmail authentication is temporarily unavailable. Try again shortly.",
+      ]);
+      const { env: baseBrokerEnv } = await makeBrokerEnv(envWith(AI), hosted);
+      const transientGate = {
+        fetch: async (req: Request) => {
+          if (req.url.includes("/refresh")) {
+            return new Response(JSON.stringify({ error: "not_configured" }), {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify({ configured: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      };
+      const turnEnv: Env = {
+        ...baseBrokerEnv,
+        BROKER:
+          failureKind === "503"
+            ? (transientGate as unknown as Fetcher)
+            : undefined,
+      };
+      await seedGmailConnector(turnEnv, alice.userId, {
+        id: connId,
+        status: "connected",
+        withBrokerTokens: true,
+      });
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const req = new Request(input, init);
+        if (req.url === GMAIL_URL) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        if (req.url.startsWith(BROKER_ORIGIN)) {
+          if (failureKind === "network" && req.url.includes("/refresh")) {
+            throw new TypeError("broker network down");
+          }
+          return transientGate.fetch(req);
+        }
+        return origFetch(req);
+      });
+
+      const thread =
+        failureKind === "503"
+          ? await withBrokerProps(
+              { props: { AUTH_BROKER: transientGate } },
+              () => runQueuedLibraryMessage(turnEnv, alice, "Check Gmail now"),
+            )
+          : await runQueuedLibraryMessage(turnEnv, alice, "Check Gmail now");
+
+      const reply = thread.entries.find((e) => e.role === "assistant");
+      expect(reply?.connectorPrompt).toBeUndefined();
+      const toolMsgs = toolMessagesFrom(inputs);
+      expect(toolMsgs).toHaveLength(1);
+      expect(toolMsgs[0]).toContain(TRANSIENT_BROKER_REFRESH_MESSAGE);
+      expect(toolMsgs[0]).not.toContain("needs_reconnect");
+
+      // Connector must remain connected (never falsely marked needs_reconnect).
+      const listed = await assistant(turnEnv, alice.userId).manage({
+        op: "list",
+      });
+      const gmail =
+        listed.data && "connectors" in listed.data
+          ? listed.data.connectors?.find((c) => c.id === connId)
+          : undefined;
+      expect(gmail?.status).toBe("connected");
+    }
+  });
+
   it("omits connectorPrompt and keeps transient tool error distinct on upstream 500", async () => {
     const alice = await person();
     const connId = `gmail-${newId()}`;
@@ -594,20 +700,20 @@ describe.each([
   it("surfaces connectorPrompt on page-thread turns for unconnected, already needs_reconnect, and first refresh failure", async () => {
     const alice = await person();
 
-    // 1. Unconnected
+    // 1. Unconnected (available DCR preset Sentry)
     {
       const { AI, inputs } = scriptedModel([
         [
           {
             name: "call_connector_tool",
             args: {
-              connector: "gmail",
-              tool: "search_messages",
+              connector: "sentry",
+              tool: "list_issues",
               args: { q: "contract" },
             },
           },
         ],
-        "Connect Gmail using the button below.",
+        "Connect Sentry using the button below.",
       ]);
       const turnEnv = envWith(AI);
       const pageId = await createPage(turnEnv, alice);
@@ -616,7 +722,7 @@ describe.each([
           app as never,
           `/api/v1/artifacts/${pageId}/ai/ask`,
           alice.cookie,
-          { method: "POST", body: { prompt: "Find the contract in Gmail" } },
+          { method: "POST", body: { prompt: "Find errors in Sentry" } },
           turnEnv,
         ),
       );
@@ -624,8 +730,8 @@ describe.each([
       const data = (await res.json()) as HostedAiAskResult;
       expect(data.connectorPrompt).toEqual({
         kind: "unconnected",
-        connectorName: "Gmail",
-        presetId: "gmail",
+        connectorName: "Sentry",
+        presetId: "sentry",
       });
       expect(toolMessagesFrom(inputs)[0]).toContain("unconnected");
     }
@@ -740,6 +846,154 @@ describe.each([
     }
   });
 
+  it("surfaces connectorPrompt on page-thread turns when ai.tool_search=true for unconnected, already needs_reconnect, and first refresh failure", async () => {
+    const alice = await person();
+
+    // 1. Unconnected via call_tool(source: "sentry")
+    {
+      const { AI, inputs } = scriptedModel([
+        [
+          {
+            name: "call_tool",
+            args: {
+              source: "sentry",
+              name: "list_issues",
+              args: { q: "500" },
+            },
+          },
+        ],
+        "Connect Sentry below to inspect recent errors.",
+      ]);
+      const turnEnv = envWith(AI, ON_TOOL_SEARCH);
+      const pageId = await createPage(turnEnv, alice);
+      const res = await withDoEnv(turnEnv, alice.userId, () =>
+        api(
+          app as never,
+          `/api/v1/artifacts/${pageId}/ai/ask`,
+          alice.cookie,
+          { method: "POST", body: { prompt: "Check Sentry for 500s" } },
+          turnEnv,
+        ),
+      );
+      expect(res.status, await res.clone().text()).toBe(200);
+      const data = (await res.json()) as HostedAiAskResult;
+      expect(data.connectorPrompt).toEqual({
+        kind: "unconnected",
+        connectorName: "Sentry",
+        presetId: "sentry",
+      });
+      expect(toolMessagesFrom(inputs)[0]).toContain("unconnected");
+    }
+
+    // 2. Already needs_reconnect via call_tool(source: "gmail")
+    {
+      const connId = `gmail-${newId()}`;
+      const { AI, inputs } = scriptedModel([
+        [
+          {
+            name: "call_tool",
+            args: {
+              source: "gmail",
+              name: "search_messages",
+              args: { q: "Q1" },
+            },
+          },
+        ],
+        "Reconnect Gmail below to check messages.",
+      ]);
+      const turnEnv = envWith(AI, ON_TOOL_SEARCH);
+      await seedGmailConnector(turnEnv, alice.userId, {
+        id: connId,
+        status: "needs_reconnect",
+      });
+      const pageId = await createPage(turnEnv, alice);
+      const res = await withDoEnv(turnEnv, alice.userId, () =>
+        api(
+          app as never,
+          `/api/v1/artifacts/${pageId}/ai/ask`,
+          alice.cookie,
+          { method: "POST", body: { prompt: "Check Gmail messages" } },
+          turnEnv,
+        ),
+      );
+      expect(res.status, await res.clone().text()).toBe(200);
+      const data = (await res.json()) as HostedAiAskResult;
+      expect(data.connectorPrompt).toEqual({
+        kind: "expired",
+        connectorName: "Gmail",
+        connectorId: connId,
+        presetId: "gmail",
+      });
+      expect(toolMessagesFrom(inputs)[0]).toContain("needs_reconnect");
+    }
+
+    // 3. First refresh failure mid-turn via call_tool(source: "gmail")
+    {
+      const alice2 = await person();
+      const connId = `gmail-${newId()}`;
+      const { AI, inputs } = scriptedModel([
+        [
+          {
+            name: "call_tool",
+            args: {
+              source: "gmail",
+              name: "search_messages",
+              args: { q: "Q1" },
+            },
+          },
+        ],
+        "Gmail expired. Click Reconnect Gmail below.",
+      ]);
+      const { env: turnEnv, brokerGate } = await makeBrokerEnv(
+        envWith(AI, ON_TOOL_SEARCH),
+        hosted,
+      );
+      await seedGmailConnector(turnEnv, alice2.userId, {
+        id: connId,
+        status: "connected",
+        withBrokerTokens: true,
+      });
+      const pageId = await createPage(turnEnv, alice2);
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const req = new Request(input, init);
+        if (req.url === GMAIL_URL) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        if (req.url === "https://oauth2.googleapis.com/token") {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        if (req.url.startsWith(BROKER_ORIGIN)) {
+          return brokerGate.fetch(req);
+        }
+        return origFetch(req);
+      });
+
+      const res = await withBrokerProps(
+        { props: { AUTH_BROKER: brokerGate } },
+        () =>
+          withDoEnv(turnEnv, alice2.userId, () =>
+            api(
+              app as never,
+              `/api/v1/artifacts/${pageId}/ai/ask`,
+              alice2.cookie,
+              { method: "POST", body: { prompt: "Read Q1 email" } },
+              turnEnv,
+            ),
+          ),
+      );
+      expect(res.status, await res.clone().text()).toBe(200);
+      const data = (await res.json()) as HostedAiAskResult;
+      expect(data.connectorPrompt).toEqual({
+        kind: "expired",
+        connectorName: "Gmail",
+        connectorId: connId,
+        presetId: "gmail",
+      });
+      expect(toolMessagesFrom(inputs)[0]).toContain("needs_reconnect");
+    }
+  });
+
   it("constructs connectorPrompt in loop.ts on mark_needs_reconnect even when first invoke omits prompt", async () => {
     const alice = await person();
     const connId = `gmail-${newId()}`;
@@ -756,21 +1010,34 @@ describe.each([
       ],
       "Please reconnect Gmail below.",
     ]);
-    const turnEnv = envWith(AI);
+    const { env: turnEnv, brokerGate } = await makeBrokerEnv(
+      envWith(AI),
+      hosted,
+    );
     await seedGmailConnector(turnEnv, alice.userId, {
       id: connId,
       status: "connected",
+      withBrokerTokens: true,
     });
 
     vi.spyOn(AssistantAgent.prototype, "invoke").mockResolvedValueOnce({
       error: "Reconnect this account.",
       brokerRefresh: { connectorId: connId, presetId: "gmail" },
     });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input, init);
+      if (req.url === "https://oauth2.googleapis.com/token") {
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      if (req.url.startsWith(BROKER_ORIGIN)) {
+        return brokerGate.fetch(req);
+      }
+      return origFetch(req);
+    });
 
-    const thread = await runQueuedLibraryMessage(
-      turnEnv,
-      alice,
-      "Check Gmail for Q2 plan",
+    const thread = await withBrokerProps(
+      { props: { AUTH_BROKER: brokerGate } },
+      () => runQueuedLibraryMessage(turnEnv, alice, "Check Gmail for Q2 plan"),
     );
     const reply = thread.entries.find((e) => e.role === "assistant");
     expect(reply?.connectorPrompt).toEqual({
@@ -781,6 +1048,58 @@ describe.each([
     });
     expect(toolMessagesFrom(inputs)[0]).toContain("needs_reconnect");
     expect(toolMessagesFrom(inputs)[0]).toContain("Reconnect Gmail");
+  });
+
+  it("strips persisted connectorPrompt from GET /api/v1/assistant/thread when ai.connectors is turned OFF", async () => {
+    const alice = await person();
+    const connId = `gmail-${newId()}`;
+    const { AI } = scriptedModel([
+      [
+        {
+          name: "call_connector_tool",
+          args: {
+            connector: "gmail",
+            tool: "search_messages",
+            args: { q: "invoice" },
+          },
+        },
+      ],
+      "Reconnect Gmail below.",
+    ]);
+    const onEnv = envWith(AI, ON);
+    await seedGmailConnector(onEnv, alice.userId, {
+      id: connId,
+      status: "needs_reconnect",
+    });
+
+    const threadOn = await runQueuedLibraryMessage(
+      onEnv,
+      alice,
+      "Check Gmail for invoice",
+    );
+    expect(
+      threadOn.entries.find((e) => e.role === "assistant")?.connectorPrompt,
+    ).toEqual({
+      kind: "expired",
+      connectorName: "Gmail",
+      connectorId: connId,
+      presetId: "gmail",
+    });
+
+    // Turn ai.connectors OFF and re-read the thread: connectorPrompt must be stripped completely.
+    const offEnv = envWith(AI, CONNECTORS_OFF);
+    const resOff = await api(
+      app as never,
+      R.assistantThread,
+      alice.cookie,
+      { method: "GET" },
+      offEnv,
+    );
+    expect(resOff.status, await resOff.clone().text()).toBe(200);
+    const threadOff = (await resOff.json()) as LibraryThread;
+    const replyOff = threadOff.entries.find((e) => e.role === "assistant");
+    expect(replyOff?.connectorPrompt).toBeUndefined();
+    expect(JSON.stringify(threadOff)).not.toContain(connId);
   });
 
   it("fails closed when ai.connectors flag is OFF (no connectorPrompt emitted)", async () => {

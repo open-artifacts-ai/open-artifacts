@@ -57,17 +57,40 @@ for (const [install, q] of INSTALLS) {
           const connectBtn = panel.getByRole("button", {
             name: "Connect Sentry",
           });
+          const longName =
+            "Acme Enterprise Production Operations Analytics & Incident Management Connectors";
+          const longBtn = panel.getByRole("button", {
+            name: `Reconnect ${longName}`,
+          });
           const openLink = panel.getByRole("link", {
             name: "Open Connectors",
           });
 
           await expect(reconnectBtn).toBeVisible();
           await expect(connectBtn).toBeVisible();
+          await expect(longBtn).toBeVisible();
           await expect(openLink).toBeVisible();
 
-          // Button height stays under the 36px mobile guardrail.
+          // Button height stays under the 36px mobile guardrail and 80-char names truncate inside the panel width.
           const box = await reconnectBtn.boundingBox();
           expect(box?.height).toBeLessThan(36);
+          const longBox = await longBtn.boundingBox();
+          const panelBox = await panel.boundingBox();
+          expect(longBox?.height).toBeLessThan(36);
+          expect(longBox?.width ?? 0).toBeLessThanOrEqual(
+            (panelBox?.width ?? 0) - 20,
+          );
+          const truncated = await longBtn.locator("span").evaluate((el) => ({
+            overflow: getComputedStyle(el).overflow,
+            textOverflow: getComputedStyle(el).textOverflow,
+            scrollW: el.scrollWidth,
+            clientW: el.clientWidth,
+          }));
+          expect(truncated.overflow).toBe("hidden");
+          expect(truncated.textOverflow).toBe("ellipsis");
+          if (vpName === "390") {
+            expect(truncated.scrollW).toBeGreaterThan(truncated.clientW);
+          }
 
           await maybeShot(page, `${install}-library-${vpName}-${theme}`);
         }
