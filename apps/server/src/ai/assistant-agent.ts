@@ -808,6 +808,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         thread?.artifactId,
         thread?.threadId,
         library?.expectedAgentId,
+        !thread && library ? "library" : undefined,
       );
       if (!result.ok) {
         await clearOrigin();
