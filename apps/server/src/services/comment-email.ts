@@ -9,7 +9,8 @@ import {
   callerOf,
   capOfCaller,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import {
   COMMENT_UNSUB_PATH,
@@ -190,12 +191,12 @@ export async function emailCommentRecipients(
       if (
         !access?.artifact ||
         access.artifact.comments === 0 ||
-        !can(access.level, "comments.read", accessCtx(caller, access))
+        !evalCan(access.level, "comments.read", accessCtx(caller, access))
       )
         continue;
       const invited = pref.invitedAt !== null && pref.lastSeenAt === null;
       const sharedRole = j.shared?.get(id);
-      const canReply = can(
+      const canReply = evalCan(
         access.level,
         "comments.write",
         accessCtx(caller, access),
@@ -249,7 +250,7 @@ export async function emailCommentRecipients(
         !liveCaller ||
         !liveAccess?.artifact ||
         liveAccess.artifact.comments !== 1 ||
-        !can(
+        !evalCan(
           liveAccess.level,
           "comments.read",
           accessCtx(liveCaller, liveAccess),

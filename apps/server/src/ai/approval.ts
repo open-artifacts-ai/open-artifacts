@@ -1,7 +1,7 @@
 import type { Approval } from "../ai/assistant-agent.js";
 
 import { canCtx } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import { ApiError } from "../http/errors.js";
 import { authorizePage } from "../page-reads/index.js";
 import { addReply } from "../services/comments.js";
@@ -17,7 +17,7 @@ export async function postConnectorApproval(
   const proof = await authorizePage(env, caller, artifactId, "comments.write");
   if (proof.artifact.comments !== 1)
     throw new ApiError("comments_off", "Comments are off for this page.");
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(caller, proof.artifact),

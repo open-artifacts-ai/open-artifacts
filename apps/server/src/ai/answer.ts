@@ -12,7 +12,8 @@ import {
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
-import { can, capsReads } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads } from "../auth/policy.js";
 import { billingOn } from "../billing/plan.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
@@ -106,7 +107,7 @@ export async function executeAnswer(
     if (!checked) return false;
     const { caller, proof } = checked;
     const agent = hostedAiAgentAttr(activeModel);
-    const moderator = can(
+    const moderator = evalCan(
       proof.level,
       "comments.moderate",
       canCtx(caller, proof.artifact),

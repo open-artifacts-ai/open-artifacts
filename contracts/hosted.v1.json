@@ -3298,6 +3298,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "auth.dafny_policy": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "auth.readonly_tokens": {
       "defaultEnabled": false,
       "tier": "internal"

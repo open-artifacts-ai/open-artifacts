@@ -1541,6 +1541,7 @@ export async function privateThreadContext(
   env: Env,
   user: Member,
   artifactId: string,
+  typedPrompt?: string,
 ) {
   if (!(await libraryThreadOn(env, user))) return null;
   if (!(await pageIsMineAlone(env, user.id, artifactId))) return null;
@@ -1553,6 +1554,7 @@ export async function privateThreadContext(
     ],
     /** Rechecked before every write and before the reply is posted. */
     stillPrivate: () => pageIsMineAlone(env, user.id, artifactId),
+    ...(typedPrompt !== undefined ? { typedPrompt } : {}),
   };
 }
 

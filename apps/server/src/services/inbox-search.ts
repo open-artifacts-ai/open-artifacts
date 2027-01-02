@@ -28,7 +28,8 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import {
   authorizePage,
@@ -230,7 +231,7 @@ export class RequestThreadLoader {
           short: null,
           guest: this.guest,
           capped,
-          moderator: can(
+          moderator: evalCan(
             auth.level,
             "comments.moderate",
             canCtx(this.caller, auth.artifact),

@@ -18,7 +18,8 @@ import {
 import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import { canCtx, capOfCaller, suspendedMember } from "../auth/authz.js";
-import { can, capsReads, isGuestRole, orgCan } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole, orgCan } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { docToolInput } from "../mcp/doc-input.js";
@@ -704,7 +705,7 @@ async function commentReader(ctx: HostedAiToolContext, id: string) {
   if (proof.artifact.comments !== 1) {
     throw new ApiError("comments_off", "Comments are off for this page.");
   }
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(ctx.caller, proof.artifact),
@@ -1338,7 +1339,7 @@ export async function executeHostedAiTool(
         if (proof.artifact.comments !== 1) {
           throw new ApiError("comments_off", "Comments are off for this page.");
         }
-        const moderator = can(
+        const moderator = evalCan(
           proof.level,
           "comments.moderate",
           canCtx(ctx.caller, proof.artifact),

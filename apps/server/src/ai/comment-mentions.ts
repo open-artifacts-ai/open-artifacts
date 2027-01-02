@@ -8,7 +8,8 @@ import {
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { canCtx, capOfCaller } from "../auth/authz.js";
-import { can, capsReads } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads } from "../auth/policy.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { authorizePage, mintHostedAiJobCaller } from "../page-reads/index.js";
@@ -95,7 +96,7 @@ export async function resolveRequestedMention(
     if (
       proof.sealed ||
       proof.artifact.comments !== 1 ||
-      !can(proof.level, "comments.moderate", canCtx(viewer, proof.artifact))
+      !evalCan(proof.level, "comments.moderate", canCtx(viewer, proof.artifact))
     )
       return;
   }

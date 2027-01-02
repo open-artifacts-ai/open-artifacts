@@ -11,7 +11,7 @@ import {
   capOfCaller,
   checkListSpace,
 } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
@@ -107,7 +107,7 @@ export async function followDecisions(
       !access ||
       access.sealed ||
       access.artifact.comments !== 1 ||
-      !can(access.level, "comments.read", accessCtx(caller, access))
+      !evalCan(access.level, "comments.read", accessCtx(caller, access))
     )
       throw missing();
   } else if (scope === "folder") {
@@ -214,7 +214,7 @@ export async function decisionFollowers(
     capOfCaller(caller) != null ||
     access.sealed ||
     access.artifact.comments !== 1 ||
-    !can(access.level, "comments.read", accessCtx(caller, access))
+    !evalCan(access.level, "comments.read", accessCtx(caller, access))
   )
     return [];
   const flags = await flagsFor(env, caller);

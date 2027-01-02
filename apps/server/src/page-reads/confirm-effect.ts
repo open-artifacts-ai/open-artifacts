@@ -8,11 +8,11 @@ import {
 import { isSuspended } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { currentCred } from "../auth/cred.js";
+import { evalPlanRefuses } from "../auth/dafny-policy/runtime.js";
 import { deriveKey } from "../auth/keys.js";
 import {
   type CanCtx,
   type PolicyAction,
-  planRefuses,
   SEALED_REFUSED,
   SHARING_ACTIONS,
 } from "../auth/policy.js";
@@ -672,14 +672,14 @@ function pageActionBitExpr(
   planMode: CanCtx["plan"],
   suspended: boolean,
 ): string {
-  const pOk = !planRefuses(action, {
+  const pOk = !evalPlanRefuses(action, {
     cap: null,
     personal: true,
     anonymous: false,
     plan: planMode,
     suspended,
   });
-  const sOk = !planRefuses(action, {
+  const sOk = !evalPlanRefuses(action, {
     cap: null,
     personal: false,
     anonymous: false,

@@ -16,13 +16,15 @@ import {
   sharingCaller,
 } from "../auth/authz.js";
 import {
+  evalCan,
+  evalLiftsPlanCap,
+  evalPlanRefuses,
+} from "../auth/dafny-policy/runtime.js";
+import {
   type CanCtx,
-  can,
   capsReads,
   isTeamRole,
-  liftsPlanCap,
   type PolicyAction,
-  planRefuses,
   SEALED_REFUSED,
 } from "../auth/policy.js";
 import { artifacts, spaces } from "../db/schema.js";
@@ -172,7 +174,7 @@ export const CTX_FIELD_SOURCE = {
  * so the ctx carries no cap for them either.
  */
 export function capsAllows(i: CapsInput, action: PolicyAction): boolean {
-  const lifted = liftsPlanCap(i.cap, i.suspended, action);
+  const lifted = evalLiftsPlanCap(i.cap, i.suspended, action);
   const ctx: CanCtx = {
     cap: lifted ? null : i.cap,
     personal: i.personal,
@@ -186,7 +188,7 @@ export function capsAllows(i: CapsInput, action: PolicyAction): boolean {
     plan: i.plan,
     suspended: i.suspended,
   };
-  return can(lifted ? i.sharingLevel : i.level, action, ctx);
+  return evalCan(lifted ? i.sharingLevel : i.level, action, ctx);
 }
 
 /** The TS form: `can()` over each action of the vector. */
@@ -255,7 +257,7 @@ export function capsActionSql(
   s: CapsStatic,
   r: CapsRowSql,
 ): SQL {
-  const lifted = liftsPlanCap(s.cap, s.suspended, action);
+  const lifted = evalLiftsPlanCap(s.cap, s.suspended, action);
   const cap = lifted ? null : s.cap;
   const level = lifted ? r.sharingLevel : r.level;
   const capped = cap != null;
@@ -269,8 +271,8 @@ export function capsActionSql(
   });
   /** Not refused by the plan lock, for this row's space. */
   const planOk = (): SQL => {
-    const personal = !planRefuses(action, ctx(true));
-    const shared = !planRefuses(action, ctx(false));
+    const personal = !evalPlanRefuses(action, ctx(true));
+    const shared = !evalPlanRefuses(action, ctx(false));
     if (personal === shared) return lit(personal);
     return sql`(case when ${r.personal} = 1 then ${lit(personal)} else ${lit(shared)} end)`;
   };

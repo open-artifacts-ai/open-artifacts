@@ -11,7 +11,12 @@
 // Honoured only at /mcp (never /memory/mcp), only under HOSTED=1, and only
 // with no Authorization header and no LOGIN prop (the gateway sends neither).
 import { normalizeEmail } from "@oa/auth-core";
-import { DESKTOP_APP_FLAG, MCP_PATH, stripNameControls } from "@oa/shared";
+import {
+  AUTH_DAFNY_POLICY_FLAG,
+  DESKTOP_APP_FLAG,
+  MCP_PATH,
+  stripNameControls,
+} from "@oa/shared";
 import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -21,6 +26,7 @@ import {
 } from "../auth/broker-transport.js";
 import { authConfig } from "../auth/config.js";
 import { withCred } from "../auth/cred.js";
+import { withDafnyPolicy } from "../auth/dafny-policy/runtime.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -396,27 +402,31 @@ async function serveGatewayMcpUnguarded(
   );
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
-  const res = await withCred({ kind: "gateway_grant", id: p.grantId }, () =>
-    mcpHandler(
-      env,
-      () =>
-        createServer({
-          viewerAgent: session.viewer,
+  const res = await withDafnyPolicy(
+    flags[AUTH_DAFNY_POLICY_FLAG] === true,
+    () =>
+      withCred({ kind: "gateway_grant", id: p.grantId }, () =>
+        mcpHandler(
           env,
-          user,
-          sessionEpoch,
-          agent,
-          credential,
-          exec: ctx,
-          linkKind: link.linkKind,
-          flags,
-          analyticsState,
+          () =>
+            createServer({
+              viewerAgent: session.viewer,
+              env,
+              user,
+              sessionEpoch,
+              agent,
+              credential,
+              exec: ctx,
+              linkKind: link.linkKind,
+              flags,
+              analyticsState,
+            }),
+          "/mcp",
+          flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
+        ).fetch(link.req, {
+          authInfo: { token: "", clientId: `gateway:${p.grantId}`, scopes: [] },
         }),
-      "/mcp",
-      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
-    ).fetch(link.req, {
-      authInfo: { token: "", clientId: `gateway:${p.grantId}`, scopes: [] },
-    }),
+      ),
   );
   if (res.ok && req.method === "POST")
     noteMcpConnection(env, user.id, MCP_PATH, credential, ctx, {

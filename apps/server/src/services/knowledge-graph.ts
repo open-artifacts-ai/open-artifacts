@@ -20,7 +20,8 @@ import {
   planOfMember,
   suspendedMember,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole, orgCan } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole, orgCan } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
@@ -216,7 +217,7 @@ export async function authorizeRuleScope(
     });
     if (
       write &&
-      !can(access.level, "publish", {
+      !evalCan(access.level, "publish", {
         cap,
         personal: access.personal,
         anonymous: false,

@@ -17,7 +17,8 @@ import {
   planOfMember,
   publishTarget,
 } from "../auth/authz.js";
-import { can, capsReads } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads } from "../auth/policy.js";
 import { billingOn, requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -118,7 +119,7 @@ async function threadContext(args: {
   commentId?: string;
   model?: string;
   prompt: string;
-  onOwnTrigger?: (id: string) => void;
+  onOwnTrigger?: (id: string, body: string) => void;
 }): Promise<{ lines: string[]; untrusted: boolean }> {
   const { env, user, caller, artifactId, threadId, commentId, prompt } = args;
   const proof = await authorizePage(env, caller, artifactId, "comments.read");
@@ -131,7 +132,7 @@ async function threadContext(args: {
     caller,
     capped: capsReads(capOfCaller(caller)),
     guest: false,
-    moderator: can(
+    moderator: evalCan(
       proof.level,
       "comments.moderate",
       canCtx(caller, proof.artifact),
@@ -158,7 +159,7 @@ async function threadContext(args: {
       throw new ApiError("not_found", "Comment unavailable.");
     const trigger = comments[end];
     if (trigger.typed && trigger.author.kind === "user" && trigger.author.me)
-      args.onOwnTrigger?.(trigger.id);
+      args.onOwnTrigger?.(trigger.id, trigger.body);
   } else {
     // Older queued jobs did not store their triggering comment ID.
     for (let i = comments.length - 1; i >= 0; i--) {
@@ -239,7 +240,7 @@ export async function runHostedAiAsk(args: {
     throw new ApiError("comments_off", "Comments are off for this page.");
   }
 
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(caller, artifact),
@@ -309,7 +310,7 @@ export async function runHostedAiAsk(args: {
   // #5948: only the member's own typed request, on a page only they read.
   const library =
     args.interactive === true
-      ? await privateThreadContext(env, user, artifact.id)
+      ? await privateThreadContext(env, user, artifact.id, input.prompt)
       : null;
   const turn = await runHostedAiTurn({
     env,
@@ -318,6 +319,7 @@ export async function runHostedAiAsk(args: {
     prompt: input.prompt,
     model: input.model,
     untrustedContext: context.untrusted || !!library,
+    allowBus: args.interactive === true,
     ...(library ? { privateThread: library } : {}),
     entryPoint: "doc_ask",
     exec,
@@ -553,6 +555,7 @@ export async function executeHostedAiCommentReplyJob(args: {
   }
   if (proof.artifact.comments !== 1) return false;
   let triggerId: string | undefined;
+  let triggerBody: string | undefined;
   let privateDenial = false;
   let replyText: string;
   let model: string = HOSTED_AI_DEFAULT_MODEL;
@@ -566,21 +569,24 @@ export async function executeHostedAiCommentReplyJob(args: {
       artifactId,
       threadId,
       commentId: args.commentId,
-      onOwnTrigger: (id) => {
+      onOwnTrigger: (id, body) => {
         triggerId = id;
+        triggerBody = body;
       },
       prompt,
     });
     // #5948: only when the trigger is the member's own typed comment.
-    const library = triggerId
-      ? await privateThreadContext(env, user, artifactId)
-      : null;
+    const library =
+      triggerId && triggerBody !== undefined
+        ? await privateThreadContext(env, user, artifactId, triggerBody)
+        : null;
     const turn = await runHostedAiTurn({
       env,
       user,
       caller,
       prompt,
       untrustedContext: context.untrusted || !!library,
+      allowBus: Boolean(triggerId),
       ...(library ? { privateThread: library } : {}),
       entryPoint: "comment_mention",
       postedComments,
@@ -714,7 +720,7 @@ async function postJobReply(
     return false;
   }
   if (proof.artifact.comments !== 1) return false;
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(current.caller, proof.artifact),
@@ -842,7 +848,7 @@ export async function runBusPeerTurn(
     "comments.write",
   );
   if (proof.artifact.comments !== 1) return;
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(fresh.caller, proof.artifact),

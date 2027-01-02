@@ -29,7 +29,8 @@
       "!apps/desktop/resources/runtime",
       "!apps/desktop/resources/assets",
       "!apps/desktop-rune/target",
-      "!apps/desktop-rune/shots"
+      "!apps/desktop-rune/shots",
+      "!apps/server/src/auth/dafny-policy/policy.mjs"
     ]
   },
   "overrides": [

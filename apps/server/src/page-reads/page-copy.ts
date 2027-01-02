@@ -20,7 +20,8 @@ import {
   roleRankQuery,
   suspendedMember,
 } from "../auth/authz.js";
-import { can, isGuestRole, orgCan } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { isGuestRole, orgCan } from "../auth/policy.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { refuseViewOnly, requireTeamPlan } from "../billing/plan.js";
@@ -153,7 +154,7 @@ export async function copyPage(
   if (!access) throw notFound();
   const orig = access.artifact;
   const origCtx = accessCtx(who, access);
-  if (!can(access.level, "copy", origCtx)) {
+  if (!evalCan(access.level, "copy", origCtx)) {
     throw planRefusal(who, access.level, "copy", origCtx) ?? notFound();
   }
   if (orig.nativeDesign === 1) {
@@ -165,7 +166,7 @@ export async function copyPage(
   const copyProof = await authorizePage(env, who, id, "copy");
   const wantShares = input.copyShares === true;
   if (wantShares) {
-    if (!can(access.level, "share", origCtx))
+    if (!evalCan(access.level, "share", origCtx))
       throw new ApiError(
         "forbidden",
         "Only people who can share this page can copy its shares",
@@ -481,7 +482,7 @@ export async function copyPage(
     const copiedComments =
       input.copyComments === true &&
       orig.comments === 1 &&
-      can(access.level, "comments.read", origCtx)
+      evalCan(access.level, "comments.read", origCtx)
         ? await prepareCopiedComments(
             env,
             copyProof,
@@ -726,7 +727,7 @@ async function verifySourceComments(
   return Boolean(
     live?.artifact &&
       live.artifact.comments === 1 &&
-      can(live.level, "comments.read", accessCtx(guard.caller, live)),
+      evalCan(live.level, "comments.read", accessCtx(guard.caller, live)),
   );
 }
 

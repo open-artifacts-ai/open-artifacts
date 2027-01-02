@@ -104,7 +104,7 @@ import {
   callerOf,
   capOfCaller,
 } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import {
   type Env,
   LOGICAL_NAME,
@@ -14379,7 +14379,7 @@ export class BusHub extends DurableObject<Env> {
     }
     if (
       access?.artifact.comments !== 1 ||
-      !can(access.level, "comments.read", accessCtx(caller, access))
+      !evalCan(access.level, "comments.read", accessCtx(caller, access))
     )
       return false;
     if (!row.askRoute) return true;

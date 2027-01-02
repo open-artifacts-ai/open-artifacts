@@ -27,6 +27,7 @@ const METHODS = [
   "saveBeforeAgentEdit",
   "restore",
   "matchesQuote",
+  "resolveQuote",
   "applyOps",
   "applyPublishRevision",
   "rollbackSuggestions",

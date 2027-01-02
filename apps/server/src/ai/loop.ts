@@ -22,6 +22,7 @@ import {
 } from "@oa/shared";
 import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
+import { capOfCaller } from "../auth/authz.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -52,7 +53,12 @@ import { postConnectorApproval } from "./approval.js";
 import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
 import { proposeAttachment } from "./attachment.js";
-import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
+import {
+  BUS_SELF_TOOL,
+  executeBusRead,
+  executeBusStatus,
+  isBusRead,
+} from "./bus-reads.js";
 import { requestBusRole } from "./bus-role.js";
 import {
   admitByokTurn,
@@ -115,6 +121,10 @@ import {
 import { isModel, models } from "./models.js";
 import { isMove, previewMove } from "./move-preview.js";
 import { getAssistantIdentity } from "./personalization.js";
+import {
+  extractPrivateBusTargets,
+  isPrivateBusTargetRequested,
+} from "./private-bus-auth.js";
 import { generateStep } from "./provider.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
@@ -282,11 +292,20 @@ export type HostedAiTurnOptions = {
   /** #6139: initialize afterRead taint when resuming after an approved connector read. */
   initialAfterRead?: boolean;
   /**
+   * #6205: explicitly disable member oa_bus peer tools on untrusted / non-typed
+   * triggers (defaults to true for direct callers that already verified the turn).
+   */
+  allowBus?: boolean;
+  /**
    * #5948: the private Library conversation is in this turn's context, on a
    * page only the member reads. Writes stay on that page, and only while it
    * is still theirs alone.
    */
-  privateThread?: { stillPrivate: () => Promise<boolean> };
+  privateThread?: {
+    stillPrivate: () => Promise<boolean>;
+    /** #6205: verified current typed comment/ask text for server-side bus send authz. */
+    typedPrompt?: string;
+  };
   /** A model call with no tools (summaries). */
   toolless?: boolean;
   /** True once the member pressed Stop: no further step or tool runs. */
@@ -309,15 +328,34 @@ const OFF_PAGE_FIELDS = [
   "folderId",
 ];
 
+function isPrivateBusRead(name: string): boolean {
+  return name === "list_agents" || name === "self";
+}
+
 // Describe the same write boundary we enforce below. Never mutate the shared
 // schemas, which also serve ordinary page turns in this worker.
 function privatePageTools(
   tools: AiToolDefinition[],
-  unifyMarkdown = false,
+  opts: {
+    unifyMarkdown?: boolean;
+    mentionKey?: string;
+    includeBusSelf?: boolean;
+    allowBusSend?: boolean;
+  } = {},
 ): AiToolDefinition[] {
-  return tools
+  const {
+    unifyMarkdown = false,
+    mentionKey,
+    includeBusSelf = false,
+    allowBusSend = false,
+  } = opts;
+  const kept = tools
     .filter(
-      ({ function: fn }) => isLocalRead(fn.name) || PAGE_WRITES.has(fn.name),
+      ({ function: fn }) =>
+        isLocalRead(fn.name) ||
+        fn.name === "list_agents" ||
+        (allowBusSend && fn.name === "send_message") ||
+        PAGE_WRITES.has(fn.name),
     )
     .map((tool) => {
       const fn = tool.function;
@@ -327,7 +365,10 @@ function privatePageTools(
       const properties = {
         ...(fn.parameters.properties as Record<string, unknown>),
       };
-      for (const key of OFF_PAGE_FIELDS) delete properties[key];
+      for (const key of OFF_PAGE_FIELDS) {
+        if (key === "mentions" && !publish && mentionKey) continue;
+        delete properties[key];
+      }
       properties.id = {
         type: "string",
         description: "The current private page ID.",
@@ -341,7 +382,9 @@ function privatePageTools(
                 ? "Revise this private page only. Read it first. Prefer edit_doc for Docs, or edits with expectedVersion for HTML, code or Doc updates to preserve concurrent work. Each old string must match exactly once. Read-only backup documents cannot be edited. Read again after conflicts."
                 : "Revise this private page only. Read it first. Prefer edits with expectedVersion for HTML, Markdown or code to preserve other files. Each old string must match exactly once. Read again after conflicts.") +
               (properties.files ? slideRevisionDescription : "")
-            : "Post a plain comment only on the current private page.",
+            : mentionKey
+              ? "Post a comment on the current private page, or mention the requested agent once in this thread."
+              : "Post a plain comment only on the current private page.",
           parameters: {
             ...fn.parameters,
             properties,
@@ -350,18 +393,24 @@ function privatePageTools(
         },
       };
     });
+  return includeBusSelf ? [BUS_SELF_TOOL, ...kept] : kept;
 }
-/** The only writes a turn holding the private conversation may make. */
+/** The only page writes a turn holding the private conversation may make. */
 function staysOnPage(
   name: string,
   args: Record<string, unknown>,
   artifactId: string | undefined,
+  allowMention = false,
 ) {
   return (
     PAGE_WRITES.has(name) &&
     typeof artifactId === "string" &&
     args.id === artifactId &&
-    OFF_PAGE_FIELDS.every((k) => args[k] === undefined)
+    OFF_PAGE_FIELDS.every(
+      (k) =>
+        args[k] === undefined ||
+        (k === "mentions" && name === "add_comment" && allowMention),
+    )
   );
 }
 
@@ -432,6 +481,7 @@ export function buildSystemPrompt(
   mode: "page" | "private" | "limited",
   customInstructions = "",
   assistantHandle?: string | null,
+  privateBus: "bus" | "bus_read" | "mention" | "none" = "none",
 ): string {
   const cleanHandle =
     assistantHandle && ASSISTANT_HANDLE_RE.test(assistantHandle)
@@ -450,7 +500,13 @@ export function buildSystemPrompt(
     "You cannot delete pages, change access, publish publicly, purge data or manage members. Direct the user to the relevant controls. An ordinary Ask records a choice. It cannot grant permissions or perform those actions.",
     ...(mode === "private"
       ? [
-          "With private Library history, change only this page. You cannot send messages, mention agents, create Ask cards or change settings here. Ask any needed question in your reply.",
+          privateBus === "bus"
+            ? "With private Library history, change only this page. You may reach the invoking user's own bus peer explicitly requested in this turn, but you cannot mention agents, create Ask cards or change settings here. Ask any needed question in your reply."
+            : privateBus === "bus_read"
+              ? "With private Library history, change only this page. You may check the invoking user's own bus roster if asked, but you cannot send messages, mention agents, create Ask cards or change settings here. Ask any needed question in your reply."
+              : privateBus === "mention"
+                ? "With private Library history, change only this page. You may use add_comment once with the authorized mention key for the requested agent, but you cannot send separate messages, create Ask cards or change settings here. Ask any needed question in your reply."
+                : "With private Library history, change only this page. You cannot send messages, mention agents, create Ask cards or change settings here. Ask any needed question in your reply.",
         ]
       : mode === "page"
         ? [
@@ -1360,11 +1416,12 @@ export async function runHostedAiTurn(
         ? "limited"
         : "page";
     const bus =
-      !opts.privateThread &&
+      opts.allowBus !== false &&
       !opts.toolless &&
       flags?.[HOSTED_AI_FLAG] &&
       env.ASSISTANT_AGENT &&
-      busOn(env)
+      busOn(env) &&
+      capOfCaller(caller) === null
         ? {
             attempts: 0,
             sent: 0,
@@ -1405,7 +1462,6 @@ export async function runHostedAiTurn(
     toolCtx = ctx;
     if (
       opts.triggerId &&
-      !opts.privateThread &&
       (entryPoint === "doc_ask" || entryPoint === "comment_mention")
     ) {
       ctx.mention = await raceWithSignal(
@@ -1453,6 +1509,22 @@ export async function runHostedAiTurn(
           ),
           opts.signal,
         );
+    const privateBusTargets = opts.privateThread
+      ? extractPrivateBusTargets(opts.privateThread.typedPrompt)
+      : null;
+    const allowPrivateBusSend = Boolean(
+      ctx.bus &&
+        !ctx.mention &&
+        privateBusTargets &&
+        privateBusTargets.size > 0,
+    );
+    const privateBus = ctx.mention
+      ? "mention"
+      : allowPrivateBusSend
+        ? "bus"
+        : ctx.bus
+          ? "bus_read"
+          : "none";
     const messages: AiMessage[] = [
       {
         role: "system",
@@ -1475,6 +1547,7 @@ export async function runHostedAiTurn(
               mode,
               configOn ? prefs?.customInstructions : undefined,
               customIdentity?.handle ?? null,
+              privateBus,
             ),
       },
     ];
@@ -1488,11 +1561,16 @@ export async function runHostedAiTurn(
           ...(scratch ? [readScratchTool] : []),
         ];
     const available = opts.privateThread
-      ? privatePageTools(
-          offered,
-          flags?.[DOCS_UNIFY_MARKDOWN_FLAG] === true &&
+      ? privatePageTools(offered, {
+          unifyMarkdown:
+            flags?.[DOCS_UNIFY_MARKDOWN_FLAG] === true &&
             docsAvailable(env, flags),
-        )
+          mentionKey: ctx.mention?.key,
+          includeBusSelf: Boolean(
+            ctx.bus && !ctx.mention && searchEnabled(flags),
+          ),
+          allowBusSend: allowPrivateBusSend,
+        })
       : offered;
     const tools = opts.toolless
       ? []
@@ -1909,12 +1987,41 @@ export async function runHostedAiTurn(
               opts.privateThread &&
               !isLocalRead(action.name) &&
               !(
-                staysOnPage(action.name, action.arguments, artifactId) &&
+                ((isPrivateBusRead(action.name) &&
+                  ctx.bus &&
+                  !ctx.mention &&
+                  (action.name !== "self" || searchEnabled(flags))) ||
+                  (action.name === "send_message" &&
+                    allowPrivateBusSend &&
+                    privateBusTargets !== null &&
+                    isPrivateBusTargetRequested(
+                      privateBusTargets,
+                      action.arguments.to,
+                    )) ||
+                  staysOnPage(
+                    action.name,
+                    action.arguments,
+                    artifactId,
+                    Boolean(ctx.mention),
+                  )) &&
                 (await opts.privateThread.stillPrivate())
               )
             ) {
-              content =
-                "Unavailable here: only changes to this private page are allowed.";
+              const unrequestedSend =
+                action.name === "send_message" &&
+                ctx.bus &&
+                !ctx.mention &&
+                !(
+                  allowPrivateBusSend &&
+                  privateBusTargets !== null &&
+                  isPrivateBusTargetRequested(
+                    privateBusTargets,
+                    action.arguments.to,
+                  )
+                );
+              content = unrequestedSend
+                ? "Unavailable here: on a private page, send_message is allowed only for a peer explicitly requested in the current typed message."
+                : "Unavailable here: only changes to this private page are allowed.";
             } else if (route?.kind === "reply") {
               content = route.content;
             } else if (
@@ -2271,7 +2378,10 @@ export async function runHostedAiTurn(
                 action.name,
                 await executeBusStatus(ctx, action.arguments),
               );
-            } else if (route?.kind === "local" && isBusRead(action.name)) {
+            } else if (
+              (route?.kind === "local" && isBusRead(action.name)) ||
+              (opts.privateThread && action.name === "self")
+            ) {
               content = await deliver(
                 action.name,
                 await executeBusRead(ctx, action.name, action.arguments),
@@ -2293,6 +2403,7 @@ export async function runHostedAiTurn(
         if (
           !isInstanceConfigTool(action.name) &&
           (isLocalRead(action.name) ||
+            isPrivateBusRead(action.name) ||
             (route?.kind === "local" &&
               (usesMcpRead(action.name) || isBusRead(action.name))))
         )

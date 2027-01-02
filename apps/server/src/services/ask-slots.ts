@@ -5,7 +5,8 @@ import {
   type PlaceAskInput,
 } from "@oa/shared";
 import { authorize, type Caller, canCtx, capOfCaller } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -172,7 +173,7 @@ export async function placeAskSlot(
     short: null,
     guest: caller.kind === "user" && isGuestRole(caller.user.role),
     capped: capsReads(capOfCaller(caller)),
-    moderator: can(
+    moderator: evalCan(
       home.level,
       "comments.moderate",
       canCtx(caller, home.artifact),
