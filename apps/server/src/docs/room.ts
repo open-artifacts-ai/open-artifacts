@@ -86,6 +86,12 @@ import {
   SKEW_MS,
 } from "../runtime/presence.js";
 import {
+  type FlattenedDocText,
+  flattenDocText,
+  type ResolvedDocQuote,
+  resolveDocQuoteAnchor,
+} from "./quote-anchor.js";
+import {
   type Contributor,
   type DocSaveKind,
   writeDocVersion,
@@ -895,13 +901,23 @@ function decodeDocNameHeader(rawName: string | null): string | undefined {
   }
 }
 
-type QuoteCheck = {
-  from: Uint8Array;
-  to: Uint8Array;
-  exact: string;
-  resolve: (matched: boolean) => void;
-  reject: (err: unknown) => void;
-};
+type QuoteCheck =
+  | {
+      kind: "match";
+      from: Uint8Array;
+      to: Uint8Array;
+      exact: string;
+      resolve: (matched: boolean) => void;
+      reject: (err: unknown) => void;
+    }
+  | {
+      kind: "resolve";
+      exact: string;
+      prefix: string;
+      suffix: string;
+      resolve: (resolved: ResolvedDocQuote | null) => void;
+      reject: (err: unknown) => void;
+    };
 
 export class DocRoom extends DurableObject<Env> {
   private readonly sql: SqlStorage;
@@ -3728,6 +3744,25 @@ export class DocRoom extends DurableObject<Env> {
     return n > LIMITS.viewerWritesPerMin;
   }
 
+  private takeQuoteSlot(actor?: string): boolean {
+    const quoteCap =
+      this.budgetCap < BUDGET_CAP
+        ? this.budgetCap
+        : Math.max(QUOTE_BUDGET_CAP, this.budgetCap);
+    if (
+      !this.takeTokens(`${QUOTE_BUDGET_PREFIX}${actor || "room"}`, 1, quoteCap)
+    )
+      return false;
+    return this.quoteQueue.length < MAX_PENDING_QUOTES;
+  }
+
+  private scheduleQuoteDrain(): void {
+    if (!this.quoteDraining) {
+      this.quoteDraining = true;
+      void this.serial(() => this.drainQuoteQueue()).catch(() => {});
+    }
+  }
+
   /**
    * Compare both positions on a single live snapshot before storing a comment.
    * Serialized through `this.serial` and coalesced so concurrent checks share
@@ -3740,21 +3775,37 @@ export class DocRoom extends DurableObject<Env> {
     exact: string,
     actor?: string,
   ): Promise<boolean> {
-    const quoteCap =
-      this.budgetCap < BUDGET_CAP
-        ? this.budgetCap
-        : Math.max(QUOTE_BUDGET_CAP, this.budgetCap);
-    if (
-      !this.takeTokens(`${QUOTE_BUDGET_PREFIX}${actor || "room"}`, 1, quoteCap)
-    )
-      return false;
-    if (this.quoteQueue.length >= MAX_PENDING_QUOTES) return false;
+    if (!this.takeQuoteSlot(actor)) return false;
     return new Promise<boolean>((resolve, reject) => {
-      this.quoteQueue.push({ from, to, exact, resolve, reject });
-      if (!this.quoteDraining) {
-        this.quoteDraining = true;
-        void this.serial(() => this.drainQuoteQueue()).catch(() => {});
-      }
+      this.quoteQueue.push({ kind: "match", from, to, exact, resolve, reject });
+      this.scheduleQuoteDrain();
+    });
+  }
+
+  /**
+   * Resolve a quote-only text anchor (`{ exact, prefix, suffix }`) against a
+   * single live snapshot and return canonical `Y.RelativePosition`s + context,
+   * or `null` when the quote does not exist in the live Doc (#6201).
+   * Shares the coalesced `quoteQueue`, per-actor budget, and pending queue cap
+   * with `matchesQuote`.
+   */
+  async resolveQuote(
+    exact: string,
+    prefix: string,
+    suffix: string,
+    actor?: string,
+  ): Promise<ResolvedDocQuote | null> {
+    if (!this.takeQuoteSlot(actor)) return null;
+    return new Promise<ResolvedDocQuote | null>((resolve, reject) => {
+      this.quoteQueue.push({
+        kind: "resolve",
+        exact,
+        prefix,
+        suffix,
+        resolve,
+        reject,
+      });
+      this.scheduleQuoteDrain();
     });
   }
 
@@ -3769,30 +3820,52 @@ export class DocRoom extends DurableObject<Env> {
         try {
           const fragment = docFragment(doc);
           const pm = yXmlFragmentToDoc(fragment);
+          let flattened: FlattenedDocText | undefined;
           for (const item of batch) {
-            try {
-              const a = resolvePosition(
-                pm,
-                doc,
-                fragment,
-                Y.decodeRelativePosition(item.from),
-              );
-              const b = resolvePosition(
-                pm,
-                doc,
-                fragment,
-                Y.decodeRelativePosition(item.to),
-              );
-              item.resolve(
-                a !== null &&
-                  b !== null &&
-                  a < b &&
-                  b <= pm.content.size &&
-                  b - a <= ANCHOR_LIMITS.exact * 2 &&
-                  pm.textBetween(a, b, "\n") === item.exact,
-              );
-            } catch {
-              item.resolve(false);
+            if (item.kind === "match") {
+              try {
+                const a = resolvePosition(
+                  pm,
+                  doc,
+                  fragment,
+                  Y.decodeRelativePosition(item.from),
+                );
+                const b = resolvePosition(
+                  pm,
+                  doc,
+                  fragment,
+                  Y.decodeRelativePosition(item.to),
+                );
+                item.resolve(
+                  a !== null &&
+                    b !== null &&
+                    a < b &&
+                    b <= pm.content.size &&
+                    b - a <= ANCHOR_LIMITS.exact * 2 &&
+                    pm.textBetween(a, b, "\n") === item.exact,
+                );
+              } catch {
+                item.resolve(false);
+              }
+            } else {
+              try {
+                flattened ??= flattenDocText(pm);
+                item.resolve(
+                  resolveDocQuoteAnchor(
+                    pm,
+                    doc,
+                    fragment,
+                    {
+                      exact: item.exact,
+                      prefix: item.prefix,
+                      suffix: item.suffix,
+                    },
+                    flattened,
+                  ),
+                );
+              } catch {
+                item.resolve(null);
+              }
             }
           }
         } finally {

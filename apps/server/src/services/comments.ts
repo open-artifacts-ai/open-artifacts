@@ -103,6 +103,8 @@ import {
   recheck,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
+  resolveLiveQuote,
+  resolveVersionDocQuote,
   retractAskPick,
   setThreadStatus,
   withdrawReviewedAsk,
@@ -668,6 +670,56 @@ export async function checkAnchor(
   )
     throw new ApiError("invalid_anchor", "Live quote unavailable or changed");
   const found = await verifyQuote(env, a.id, version, input);
+  let docResolved:
+    | {
+        exact: string;
+        prefix: string;
+        suffix: string;
+        yjs?: { from: string; to: string };
+      }
+    | undefined;
+  if (a.doc === 1 && !input.yjs) {
+    if (version < current) {
+      const pinned = request
+        ? await resolveVersionDocQuote(
+            env as Env,
+            request,
+            a.id,
+            version,
+            input.exact,
+            input.prefix,
+            input.suffix,
+          )
+        : null;
+      if (pinned?.status !== "found")
+        throw new ApiError(
+          "invalid_anchor",
+          "Live quote unavailable or changed",
+        );
+      docResolved = {
+        exact: pinned.exact,
+        prefix: pinned.prefix,
+        suffix: pinned.suffix,
+      };
+    } else {
+      const resolved = request
+        ? await resolveLiveQuote(
+            env as Env,
+            request,
+            a.id,
+            input.exact,
+            input.prefix,
+            input.suffix,
+          )
+        : null;
+      if (!resolved)
+        throw new ApiError(
+          "invalid_anchor",
+          "Live quote unavailable or changed",
+        );
+      docResolved = resolved;
+    }
+  }
   // An html page's own code receives the anchor in the frame: its free-text
   // block hint is never stored.
   const { block: kept, ...rest } = input;
@@ -677,6 +729,7 @@ export async function checkAnchor(
       ...(found === null && kept ? { block: kept } : {}),
       version,
       ...(found ?? {}),
+      ...(docResolved ?? {}),
     },
     version,
   };
