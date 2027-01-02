@@ -845,4 +845,87 @@ describe("auth.dafny_policy end-to-end route parity (self-hosted and hosted)", (
       await close(clientOff);
     }
   });
+
+  it("does not trigger a cold Quonfig fetch on ordinary API traffic and activates Dafny once cache is warm", async () => {
+    const tag = newId().slice(0, 8);
+    const owner = await login(`dafny-cold-${tag}@x.test`, "owner");
+    const quonfigEnv = makeEnv({
+      QUONFIG_SDK_KEY: `test-6209-cold-${tag}`,
+      FLAG_OVERRIDES: undefined,
+    });
+    const fetchFlags = vi.fn(async () =>
+      Response.json({
+        configs: [
+          {
+            key: AUTH_DAFNY_POLICY_FLAG,
+            type: "feature_flag",
+            valueType: "bool",
+            default: {
+              rules: [{ criteria: [], value: { type: "bool", value: true } }],
+            },
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchFlags);
+    try {
+      const canSpy = vi.spyOn(Policy.__default, "Can");
+      // 1. Cold cache: ordinary API traffic must NOT probe Quonfig or invoke Dafny.
+      const cold = await fetchAndWait(
+        app,
+        new Request(`http://app.localhost${R.tokens}`, {
+          headers: { cookie: owner.cookie },
+        }),
+        quonfigEnv,
+      );
+      expect(cold.status).toBe(200);
+      expect(fetchFlags).not.toHaveBeenCalled();
+      expect(canSpy).not.toHaveBeenCalled();
+
+      // 2. /me warms the Quonfig cache once.
+      const me = await fetchAndWait(
+        app,
+        new Request(`http://app.localhost${R.me}`, {
+          headers: { cookie: owner.cookie },
+        }),
+        quonfigEnv,
+      );
+      expect(me.status).toBe(200);
+      expect(fetchFlags).toHaveBeenCalledTimes(1);
+
+      // 3. Subsequent API traffic uses the warm snapshot (activates Dafny) with zero extra Quonfig fetches.
+      const pub = await fetchAndWait(
+        app,
+        new Request(`http://app.localhost${R.artifacts}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-oa-request": "1",
+            cookie: owner.cookie,
+          },
+          body: JSON.stringify({
+            title: `Warm Cache ${tag}`,
+            format: "html",
+            content: "<p>warm</p>",
+          }),
+        }),
+        quonfigEnv,
+      );
+      expect(pub.status).toBe(201);
+      const { id } = (await pub.json()) as { id: string };
+      canSpy.mockClear();
+      const warm = await fetchAndWait(
+        app,
+        new Request(`http://app.localhost${R.artifact(id)}`, {
+          headers: { cookie: owner.cookie },
+        }),
+        quonfigEnv,
+      );
+      expect(warm.status).toBe(200);
+      expect(canSpy).toHaveBeenCalled();
+      expect(fetchFlags).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -24,7 +24,11 @@ import { getCookie } from "hono/cookie";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
-import { flagUserOf, runtimeFlags } from "../flags/index.js";
+import {
+  cachedRuntimeFlags,
+  flagUserOf,
+  runtimeFlags,
+} from "../flags/index.js";
 import {
   JSON_BODY_MAX,
   PUBLISH_BODY_MAX,
@@ -382,7 +386,9 @@ export const enforcePolicy = (
       t.path !== "/*" &&
       (c.env.QUONFIG_SDK_KEY || c.env.FLAG_OVERRIDES)
     ) {
-      const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+      // Never trigger a cold Quonfig probe on ordinary API traffic (#4951, #6209):
+      // read from in-isolate/edge cache or FLAG_OVERRIDES, failing closed to TS on cold cache.
+      const flags = await cachedRuntimeFlags(c.env, flagUserOf(who), {
         only: [AUTH_DAFNY_POLICY_FLAG],
       });
       dafnyPolicy = flags[AUTH_DAFNY_POLICY_FLAG] === true;
