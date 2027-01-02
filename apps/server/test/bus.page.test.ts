@@ -300,10 +300,12 @@ describe("GET /bus: the page", () => {
     expect(body).toMatch(/s-live"><span class="dot"><\/span>Live/);
     expect(body).toMatch(/s-offline"><span class="dot"><\/span>Offline/);
     expect(body).toMatch(/s-unknown"><span class="dot"><\/span>Unknown/);
-    expect(body).toContain("Revoked Oct 30");
-    expect(body).toContain("Added </span>Oct 25");
+    expect(body).toContain(`Revoked ${dayOf("2026-10-30T12:00:00Z")}`);
+    expect(body).toContain(`Added </span>${dayOf("2026-10-25T10:00:00Z")}`);
     expect(body).toContain("Last used </span>Never");
-    expect(body).toContain("Last used </span>Nov 2 at 6:10 PM UTC");
+    expect(body).toContain(
+      `Last used </span>${lastUsedOf("2026-11-02T18:10:00Z")}`,
+    );
     // Revoked rows have no Revoke link.
     expect(body.match(/class="pill"/g)?.length).toBe(3);
     expect(body).not.toContain("Live status isn't available");
