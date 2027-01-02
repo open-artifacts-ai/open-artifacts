@@ -10,7 +10,7 @@ import { useFlag } from "../api/useFlag";
 import { AppLink } from "../library/AppLink";
 import "./connectors.css";
 
-function ConnectorRecovery({
+export function ConnectorRecovery({
   prompt,
   returnTo,
 }: {

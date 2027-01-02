@@ -101,24 +101,60 @@ export function connectorTools(
     ConnectorSummary,
     "slug" | "name" | "writePolicy" | "presetId"
   >[],
+  opts?: {
+    /** Attached connectors currently in `needs_reconnect` state (#6217). */
+    needsReconnect?: readonly Pick<
+      ConnectorSummary,
+      "slug" | "name" | "presetId"
+    >[];
+    /** Available unconnected catalog presets to hint in system instructions (#6217). */
+    unconnectedPresets?: readonly Pick<
+      ConnectorCatalogItem,
+      "presetId" | "name"
+    >[];
+    /** Additional known connector slugs accepted by tool input validation (#6217). */
+    recoverySlugs?: readonly string[];
+  },
 ) {
   const lines = servers.map(
     (s) =>
       `- ${s.slug} (${s.writePolicy}): ${catalog.find((x) => x.presetId === s.presetId)?.description ?? "Custom MCP server"}`,
   );
+  const needsReconnect = opts?.needsReconnect ?? [];
+  const unconnectedPresets = opts?.unconnectedPresets ?? [];
+  const slugs = [
+    ...new Set([
+      ...servers.map((s) => s.slug),
+      ...needsReconnect.map((c) => c.slug),
+      ...unconnectedPresets.map((p) => p.presetId),
+      ...(opts?.recoverySlugs ?? []),
+    ]),
+  ];
   const tools: AiToolDefinition[] = [];
   if (servers.length) {
     lines.unshift(
       "Connected tools: use list_connector_tools to discover a listed connector's schema before call_connector_tool. Writes may pause for approval. After a connector returns data, workspace changes except edits to the current Doc require a fresh user request.",
     );
-    const connector = { type: "string", enum: servers.map((s) => s.slug) };
+  }
+  if (needsReconnect.length) {
+    lines.push(
+      `Connectors needing reconnection (call list_connector_tools or call_connector_tool if the user asks for one so an inline Reconnect prompt is shown): ${needsReconnect.map((c) => `${c.slug} (${c.name})`).join(", ")}.`,
+    );
+  }
+  if (unconnectedPresets.length) {
+    lines.push(
+      `Unconnected connectors (call list_connector_tools if the user asks to use one so an inline Connect prompt is shown): ${unconnectedPresets.map((p) => `${p.presetId} (${p.name})`).join(", ")}.`,
+    );
+  }
+  if (slugs.length) {
+    const connector = { type: "string", enum: slugs };
     tools.push(
       {
         type: "function",
         function: {
           name: LIST,
           description:
-            "Discover enabled tools and their input schemas for a connected server.",
+            "Discover enabled tools and their input schemas for a connector.",
           parameters: {
             type: "object",
             properties: { connector },

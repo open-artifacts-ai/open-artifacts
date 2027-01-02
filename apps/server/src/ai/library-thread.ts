@@ -882,6 +882,9 @@ export async function readLibraryThread(
             : {}),
           ...(safeSearchTerm ? { searchTerm: safeSearchTerm } : {}),
           ...(connectorApproval ? { connectorApproval } : {}),
+          ...(meta.connectorPrompt
+            ? { connectorPrompt: meta.connectorPrompt }
+            : {}),
           ...(meta.made
             ? { made: meta.made as NonNullable<LibraryThreadEntry["made"]> }
             : {}),
@@ -1817,6 +1820,9 @@ export async function runLibraryTurn(
                   sourcePrompt,
                 ),
               }
+            : {}),
+          ...(turn.connectorPrompt
+            ? { connectorPrompt: turn.connectorPrompt }
             : {}),
           ...(turn.effects.read?.length
             ? { sources: turn.effects.read.slice(0, 20) }

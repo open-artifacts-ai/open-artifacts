@@ -242,6 +242,8 @@ export const LibraryAskResultSchema = z.object({
   fallbackReason: ByokFallbackReasonSchema.optional(),
   /** Canonical server model ID used for this turn (#6142). */
   model: z.string().optional(),
+  /** Inline connector recovery prompt when a connector is unconnected or expired (#6217). */
+  connectorPrompt: ConnectorPromptSchema.optional(),
 });
 export type LibraryAskResult = z.infer<typeof LibraryAskResultSchema>;
 
@@ -452,6 +454,8 @@ export const LibraryThreadEntrySchema = z.object({
   searchTerm: z.string().optional(),
   /** #6139: inline personal connector elicitation / write approval card. */
   connectorApproval: LibraryConnectorApprovalSchema.optional(),
+  /** #6217: inline personal connector Connect / Reconnect recovery prompt. */
+  connectorPrompt: ConnectorPromptSchema.optional(),
   /** The page `promote` made. */
   made: z
     .object({

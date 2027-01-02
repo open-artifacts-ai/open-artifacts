@@ -1,5 +1,6 @@
 import {
   AI_BYOK_FLAG,
+  AI_CONNECTORS_FLAG,
   AI_FRONTIER_MODELS_FLAG,
   type AiModelCreditFamily,
   type AssistantAvatar,
@@ -50,6 +51,7 @@ import {
 import { useTurnCredits, useTurnRefusal } from "../../api/personalCredits";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
+import { ConnectorRecovery } from "../../connectors/Thread";
 import { Markdown } from "../../viewer/comments/Markdown";
 import {
   onViewportResize,
@@ -396,6 +398,11 @@ export function LibraryAssistant({
   };
 
   const latest = turns.at(-1);
+  const connectorsOn = useFlag(AI_CONNECTORS_FLAG);
+  const libraryReturnTo =
+    typeof window !== "undefined"
+      ? `${window.location.pathname}${window.location.search}` || "/"
+      : "/";
   const started = turns.length > 0 || preview !== null || pending !== null;
   // A member with a private allowance keeps the prompt and sees their own
   // notice (#5579). Everyone else gets the plain limit state.
@@ -598,6 +605,12 @@ export function LibraryAssistant({
                       </a>
                     ))}
                   </div>
+                  {connectorsOn && t.connectorPrompt && (
+                    <ConnectorRecovery
+                      prompt={t.connectorPrompt}
+                      returnTo={libraryReturnTo}
+                    />
+                  )}
                 </div>
               ))}
               {!busy && !preview && !create && !failure && latest?.saveable && (
