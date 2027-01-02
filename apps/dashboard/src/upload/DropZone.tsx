@@ -27,8 +27,17 @@ import { toast } from "../layout/toast";
  */
 export const DRAG_SILENCE_MS = 1500;
 
+const ASSISTANT_PANEL_SELECTOR =
+  '[data-library-assistant-drop]:not([data-state="closed"]):not([hidden]), .oa-lib-panel:not([data-state="closed"]):not([hidden])';
+
 const overPopover = (e: DragEvent) =>
   e.target instanceof Element && !!e.target.closest("[data-upload-popover]");
+
+const overAssistant = (e: DragEvent) =>
+  e.target instanceof Element && !!e.target.closest(ASSISTANT_PANEL_SELECTOR);
+
+const hasOpenAssistant = () =>
+  document.querySelector(ASSISTANT_PANEL_SELECTOR) !== null;
 
 const UploadIcon = () => (
   <svg
@@ -167,20 +176,43 @@ export function DropZone({
     // the event is still cancelled first, or Chrome may take the drop.
     const onPopover = (e: DragEvent) =>
       popoverOpenRef.current && overPopover(e);
+    // #6221: an open modal Library Assistant panel owns file drags; never cover
+    // it with `.up-drop` or steal drops intended for the Assistant composer.
+    const onAssistant = (e: DragEvent) =>
+      overAssistant(e) || hasOpenAssistant();
+    // Capture-phase guard: if `.up-drop` was already showing and a file drag
+    // moves onto the Assistant panel (which stops propagation), clear `.up-drop`
+    // before the panel handles it.
+    const yieldToAssistant = (e: DragEvent) => {
+      if (!isExternalFileDrag(e)) return;
+      if (onAssistant(e) && depth > 0) reset();
+    };
     const enter = (e: DragEvent) => {
       if (!isExternalFileDrag(e)) return;
       e.preventDefault();
+      if (onAssistant(e)) {
+        if (depth > 0) reset();
+        return;
+      }
       if (onPopover(e)) return;
       depth++;
       show();
     };
     const leave = (e: DragEvent) => {
       if (!isExternalFileDrag(e)) return;
+      if (onAssistant(e)) {
+        if (depth > 0) reset();
+        return;
+      }
       if (--depth <= 0) reset();
     };
     const over = (e: DragEvent) => {
       if (!isExternalFileDrag(e)) return;
       e.preventDefault();
+      if (onAssistant(e)) {
+        if (depth > 0) reset();
+        return;
+      }
       if (depth > 0) arm();
       else if (!onPopover(e)) {
         // The drag is still over the page after a silence reset or a
@@ -195,6 +227,7 @@ export function DropZone({
       if (!isExternalFileDrag(e) || !e.dataTransfer) return;
       e.preventDefault();
       reset();
+      if (onAssistant(e)) return;
       if (busy.current)
         return toast({ title: "Finish the current upload first" });
       void filesFromDrop(e.dataTransfer).then(start, () => {
@@ -202,6 +235,9 @@ export function DropZone({
       });
     };
     const key = (e: KeyboardEvent) => e.key === "Escape" && reset();
+    window.addEventListener("dragenter", yieldToAssistant, true);
+    window.addEventListener("dragover", yieldToAssistant, true);
+    window.addEventListener("drop", yieldToAssistant, true);
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
     window.addEventListener("dragover", over);
@@ -210,6 +246,9 @@ export function DropZone({
     window.addEventListener("pointerdown", stale);
     window.addEventListener("mousemove", stale);
     return () => {
+      window.removeEventListener("dragenter", yieldToAssistant, true);
+      window.removeEventListener("dragover", yieldToAssistant, true);
+      window.removeEventListener("drop", yieldToAssistant, true);
       window.removeEventListener("dragenter", enter);
       window.removeEventListener("dragleave", leave);
       window.removeEventListener("dragover", over);
