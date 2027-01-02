@@ -44,10 +44,10 @@ import {
 import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
+  clearPendingTableWidths,
   DOC_TABLE_REFRESH_META,
-  DOC_TABLE_WIDTH_PENDING_EVENT,
   notifyTableWidthSaveError,
-  type PendingTableWidthDetail,
+  rollbackPendingTableWidths,
 } from "./DocTable";
 import { DocTableToolbar } from "./DocTableToolbar";
 import {
@@ -861,21 +861,10 @@ function Loaded({
     (directEditing || editable || canComment);
   const message = errorCopy(error);
   const notice = message ? null : roomNotice(snap);
-  // Roll back an optimistic table width change and show the DoR v2 notice if the
-  // room refuses or fails to save while the width edit is in flight (#6207).
-  const pendingTableWidthRef = useRef<PendingTableWidthDetail | null>(null);
+  // Roll back any un-ACKed optimistic table width edits to their last acknowledged
+  // baseline and show the DoR v2 notice if the room refuses or fails to save (#6207).
   useEffect(() => {
-    const onPending = (e: Event) => {
-      const detail = (e as CustomEvent<PendingTableWidthDetail>).detail;
-      if (detail) pendingTableWidthRef.current = detail;
-    };
-    window.addEventListener(DOC_TABLE_WIDTH_PENDING_EVENT, onPending);
-    return () =>
-      window.removeEventListener(DOC_TABLE_WIDTH_PENDING_EVENT, onPending);
-  }, []);
-  useEffect(() => {
-    const pending = pendingTableWidthRef.current;
-    if (!pending) return;
+    if (!editor || editor.isDestroyed) return;
     const failed =
       Boolean(snap.error) ||
       snap.ended === "save_failed" ||
@@ -883,28 +872,13 @@ function Loaded({
       snap.ended === "access_removed" ||
       snap.ended === "not_found";
     if (failed) {
-      pendingTableWidthRef.current = null;
-      if (editor && !editor.isDestroyed) {
-        const node = editor.state.doc.nodeAt(pending.tablePos);
-        if (
-          node?.type.name === "table" &&
-          node.attrs.width === pending.nextWidth
-        ) {
-          editor.view.dispatch(
-            editor.state.tr
-              .setNodeMarkup(pending.tablePos, undefined, {
-                ...node.attrs,
-                width: pending.previousWidth,
-              })
-              .setMeta("addToHistory", false),
-          );
-        }
+      if (rollbackPendingTableWidths(editor)) {
+        notifyTableWidthSaveError();
       }
-      notifyTableWidthSaveError();
       return;
     }
     if (!snap.pendingWrites && snap.status === "saved") {
-      pendingTableWidthRef.current = null;
+      clearPendingTableWidths(editor);
     }
   }, [editor, snap.error, snap.ended, snap.pendingWrites, snap.status]);
   // A suggested image that failed to upload (#4400 S3): nothing is in the doc.

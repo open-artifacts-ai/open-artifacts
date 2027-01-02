@@ -42,13 +42,87 @@ import { toast } from "../../layout/toast";
 
 export const DOC_TABLE_REFRESH_META = "oaDocTableRefresh$";
 export const DOC_TABLE_CLOSE_WIDTH_MENU_EVENT = "oa-doc-table-close-width-menu";
-export const DOC_TABLE_WIDTH_PENDING_EVENT = "oa-doc-table-width-pending";
 export const DOC_TABLE_WIDTH_SAVE_ERROR_MSG =
   "Couldn’t save table width. Try again.";
 const DOC_TABLE_WIDTH_ERROR_TOAST_ID = "oa-table-width-save-error";
+const DOC_TABLE_WIDTH_PENDING_META = "oaDocTableWidthPending$";
 const DOC_TABLE_DELETED_META = "oaDocTableDeleted$";
 const docTableDecoKey = new PluginKey("oaDocTableDecorations");
 const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
+
+export interface PendingTableWidthEntry {
+  /** Live ProseMirror position of the table, mapped across every transaction. */
+  pos: number;
+  /** Last server-acknowledged width before the first un-ACKed edit on this table. */
+  ackWidth: TableWidth;
+  /** Latest optimistic width written for this table. */
+  pendingWidth: TableWidth;
+  /** Ordinal index of the table in document order for bulk-replace fallback. */
+  tableIndex: number;
+}
+
+type PendingTableWidthMeta =
+  | { kind: "clear" }
+  | {
+      kind: "record";
+      pos: number;
+      previousWidth: TableWidth;
+      nextWidth: TableWidth;
+    };
+
+const docTableWidthPendingKey = new PluginKey<PendingTableWidthEntry[]>(
+  "oaDocTableWidthPending",
+);
+
+/** Read pending un-ACKed table width entries tracked by ProseMirror plugin state (#6207). */
+export function getPendingTableWidths(
+  state: EditorState,
+): readonly PendingTableWidthEntry[] {
+  return docTableWidthPendingKey.getState(state) ?? [];
+}
+
+/** Clear tracked un-ACKed table width entries once the room confirms saves (#6207). */
+export function clearPendingTableWidths(editor: Editor): void {
+  if (editor.isDestroyed) return;
+  if (getPendingTableWidths(editor.state).length === 0) return;
+  editor.view.dispatch(
+    editor.state.tr
+      .setMeta(DOC_TABLE_WIDTH_PENDING_META, { kind: "clear" })
+      .setMeta("addToHistory", false),
+  );
+}
+
+/**
+ * Roll back every un-ACKed optimistic table width edit to its last acknowledged
+ * width using live mapped positions (never throwing RangeError on shifted or
+ * deleted tables). Returns true when at least one pending edit was rolled back.
+ */
+export function rollbackPendingTableWidths(editor: Editor): boolean {
+  if (editor.isDestroyed) return false;
+  const entries = getPendingTableWidths(editor.state);
+  if (entries.length === 0) return false;
+
+  const { doc } = editor.state;
+  const tr = editor.state.tr
+    .setMeta(DOC_TABLE_WIDTH_PENDING_META, { kind: "clear" })
+    .setMeta("addToHistory", false);
+
+  let rolledBackAny = false;
+  for (const entry of entries) {
+    if (entry.pos < 0 || entry.pos >= doc.content.size) continue;
+    const node = doc.nodeAt(entry.pos);
+    if (node?.type.name !== "table") continue;
+    if (normalizeTableWidth(node.attrs.width) !== entry.pendingWidth) continue;
+    tr.setNodeMarkup(entry.pos, undefined, {
+      ...node.attrs,
+      width: entry.ackWidth,
+    });
+    rolledBackAny = true;
+  }
+
+  editor.view.dispatch(tr);
+  return rolledBackAny;
+}
 interface UndoBannerEntry {
   tableIndex: number;
   pos: number;
@@ -646,12 +720,6 @@ export function snapDraggedTableWidth(
   return `${clamped}px`;
 }
 
-export interface PendingTableWidthDetail {
-  tablePos: number;
-  previousWidth: TableWidth;
-  nextWidth: TableWidth;
-}
-
 /** Show the DoR v2 table width save-failure notice (#6207). */
 export function notifyTableWidthSaveError(): void {
   toast({
@@ -687,6 +755,7 @@ export function setTableWidth(
       return false;
     }
   }
+  if (pos < 0 || pos >= state.doc.content.size) return false;
   const tableNode = state.doc.nodeAt(pos);
   if (tableNode?.type.name !== "table") return false;
 
@@ -695,17 +764,27 @@ export function setTableWidth(
   if (previousWidth === nextWidth) return true;
 
   try {
-    const tr = state.tr.setNodeMarkup(pos, undefined, {
-      ...tableNode.attrs,
-      width: nextWidth,
-    });
+    const tr = state.tr
+      .setNodeMarkup(pos, undefined, {
+        ...tableNode.attrs,
+        width: nextWidth,
+      })
+      .setMeta(DOC_TABLE_WIDTH_PENDING_META, {
+        kind: "record",
+        pos,
+        previousWidth,
+        nextWidth,
+      } satisfies PendingTableWidthMeta);
     dispatchStructuralTableTr(editor, tr);
   } catch {
     notifyTableWidthSaveError();
     return false;
   }
 
-  const afterNode = editor.state.doc.nodeAt(pos);
+  const afterNode =
+    pos >= 0 && pos < editor.state.doc.content.size
+      ? editor.state.doc.nodeAt(pos)
+      : null;
   const applied =
     afterNode?.type.name === "table"
       ? normalizeTableWidth(afterNode.attrs.width)
@@ -715,13 +794,6 @@ export function setTableWidth(
     return false;
   }
 
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent<PendingTableWidthDetail>(DOC_TABLE_WIDTH_PENDING_EVENT, {
-        detail: { tablePos: pos, previousWidth, nextWidth },
-      }),
-    );
-  }
   return true;
 }
 
@@ -2124,6 +2196,134 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                 return false;
               }
             },
+          },
+        },
+      }),
+      // Track un-ACKed optimistic table width changes across local and remote Yjs
+      // transactions so save-failure rollback always targets each table's live mapped
+      // position (never throwing RangeError) and restores its last acknowledged width (#6207).
+      new Plugin<PendingTableWidthEntry[]>({
+        key: docTableWidthPendingKey,
+        state: {
+          init: () => [],
+          apply(tr, prev, oldState, newState) {
+            const meta = tr.getMeta(DOC_TABLE_WIDTH_PENDING_META) as
+              | PendingTableWidthMeta
+              | undefined;
+            if (meta?.kind === "clear") return [];
+
+            let next = prev;
+            if (tr.docChanged && prev.length > 0) {
+              const oldTables = collectTables(oldState.doc);
+              const newTables = collectTables(newState.doc);
+              const newIndexByPos = new Map<number, number>();
+              for (let j = 0; j < newTables.length; j++) {
+                newIndexByPos.set(newTables[j].pos, j);
+              }
+              let oldToNew: Array<number | null> | null = null;
+              const getOldToNew = () => {
+                if (!oldToNew) {
+                  oldToNew = mapOldTableIndices(
+                    oldTables,
+                    newTables,
+                    tr,
+                    newState.doc,
+                  );
+                }
+                return oldToNew;
+              };
+
+              const mapped: PendingTableWidthEntry[] = [];
+              for (const entry of prev) {
+                let targetIdx: number | undefined;
+                if (meta?.kind === "record" && entry.pos === meta.pos) {
+                  // setNodeMarkup emits a ReplaceAroundStep at meta.pos (which marks
+                  // deletedAfter=true in StepMap); keep matching this exact table so
+                  // chained un-ACKed width edits preserve the original ackWidth baseline.
+                  targetIdx = newIndexByPos.get(meta.pos);
+                }
+                if (targetIdx === undefined) {
+                  const res = tr.mapping.mapResult(entry.pos, 1);
+                  if (
+                    !res.deletedAfter &&
+                    res.pos >= 0 &&
+                    res.pos < newState.doc.content.size
+                  ) {
+                    targetIdx = newIndexByPos.get(res.pos);
+                  }
+                }
+                if (targetIdx === undefined) {
+                  const oldIdx = oldTables.findIndex(
+                    (t) => t.pos === entry.pos,
+                  );
+                  const fallbackOldIdx =
+                    oldIdx >= 0 ? oldIdx : entry.tableIndex;
+                  const fromMap =
+                    fallbackOldIdx >= 0 && fallbackOldIdx < oldTables.length
+                      ? getOldToNew()[fallbackOldIdx]
+                      : null;
+                  if (fromMap !== null && fromMap !== undefined) {
+                    targetIdx = fromMap;
+                  } else if (
+                    oldTables.length === newTables.length &&
+                    entry.tableIndex >= 0 &&
+                    entry.tableIndex < newTables.length &&
+                    normalizeTableWidth(
+                      newTables[entry.tableIndex].node.attrs.width,
+                    ) === entry.pendingWidth
+                  ) {
+                    targetIdx = entry.tableIndex;
+                  }
+                }
+                if (targetIdx === undefined) continue;
+                const live = newTables[targetIdx];
+                if (!live) continue;
+                const isRecordingHere =
+                  meta?.kind === "record" && live.pos === meta.pos;
+                if (
+                  !isRecordingHere &&
+                  normalizeTableWidth(live.node.attrs.width) === entry.ackWidth
+                ) {
+                  continue;
+                }
+                mapped.push({
+                  ...entry,
+                  pos: live.pos,
+                  tableIndex: targetIdx,
+                });
+              }
+              next = mapped;
+            }
+
+            if (meta?.kind === "record") {
+              const newTables = collectTables(newState.doc);
+              const tableIndex = newTables.findIndex((t) => t.pos === meta.pos);
+              if (tableIndex < 0) return next;
+              const existingIdx = next.findIndex((e) => e.pos === meta.pos);
+              if (existingIdx >= 0) {
+                const existing = next[existingIdx];
+                // Preserve the original last-acknowledged baseline across chained un-ACKed edits.
+                if (meta.nextWidth === existing.ackWidth) {
+                  return next.filter((_, i) => i !== existingIdx);
+                }
+                return next.map((e, i) =>
+                  i === existingIdx
+                    ? { ...e, pendingWidth: meta.nextWidth, tableIndex }
+                    : e,
+                );
+              }
+              return [
+                ...next,
+                {
+                  pos: meta.pos,
+                  ackWidth: meta.previousWidth,
+                  pendingWidth: meta.nextWidth,
+                  tableIndex,
+                },
+              ];
+            }
+
+            return next;
           },
         },
       }),

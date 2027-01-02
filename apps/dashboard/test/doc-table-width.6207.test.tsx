@@ -533,4 +533,148 @@ describe("Doc table width toolbar, left grip, keyboard resize, clamping & persis
       }),
     );
   });
+
+  it("rolls back cleanly without RangeError when a preceding paragraph is deleted via Yjs before save_failed", () => {
+    const { container, prov } = renderDoc({ initialWidth: "fit" });
+    selectFirstBodyCell(container);
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-table-action="width"]',
+    );
+    if (!trigger) throw new Error("Missing width trigger");
+    act(() => {
+      fireEvent.click(trigger);
+    });
+    const wideBtn = container.querySelector<HTMLButtonElement>(
+      '[data-table-width-option="wide"]',
+    );
+    if (!wideBtn) throw new Error("Missing Wide option");
+    act(() => {
+      fireEvent.click(wideBtn);
+    });
+
+    const stage = container.querySelector<HTMLElement>(".oa-table-stage");
+    expect(stage?.getAttribute("data-table-width")).toBe("wide");
+
+    // Delete both preceding heading and paragraph via remote Yjs transaction before save_failed,
+    // shifting the table's ProseMirror position downward so the original pos is stale/out-of-bounds.
+    act(() => {
+      prov.doc.transact(() => {
+        docFragment(prov.doc).delete(0, 2);
+      }, prov);
+    });
+
+    expect(() => {
+      act(() => {
+        prov.frame(JSON.stringify({ type: "error", code: "save_failed" }));
+      });
+    }).not.toThrow();
+
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("fit");
+    expect(yXmlFragmentToDoc(docFragment(prov.doc)).child(0).attrs.width).toBe(
+      "fit",
+    );
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: DOC_TABLE_WIDTH_SAVE_ERROR_MSG,
+        tone: "danger",
+      }),
+    );
+  });
+
+  it("is a clean no-op without RangeError when the table itself is deleted via Yjs before save_failed", () => {
+    const { container, prov } = renderDoc({ initialWidth: "fit" });
+    selectFirstBodyCell(container);
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-table-action="width"]',
+    );
+    if (!trigger) throw new Error("Missing width trigger");
+    act(() => {
+      fireEvent.click(trigger);
+    });
+    const fullBtn = container.querySelector<HTMLButtonElement>(
+      '[data-table-width-option="full"]',
+    );
+    if (!fullBtn) throw new Error("Missing Full option");
+    act(() => {
+      fireEvent.click(fullBtn);
+    });
+
+    // Delete the table via remote Yjs transaction before save_failed arrives.
+    act(() => {
+      prov.doc.transact(() => {
+        docFragment(prov.doc).delete(2, 1);
+      }, prov);
+    });
+    expect(container.querySelector(".oa-table-stage")).toBeNull();
+
+    expect(() => {
+      act(() => {
+        prov.frame(JSON.stringify({ type: "error", code: "save_failed" }));
+      });
+    }).not.toThrow();
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("rolls back chained un-ACKed width edits (Fit -> Wide -> Full) to the last acknowledged width Fit", () => {
+    const { container, prov } = renderDoc({ initialWidth: "fit" });
+    selectFirstBodyCell(container);
+
+    const pick = (opt: "fit" | "wide" | "full") => {
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-table-action="width"]',
+      );
+      if (!trigger) throw new Error("Missing width trigger");
+      act(() => {
+        fireEvent.click(trigger);
+      });
+      const btn = container.querySelector<HTMLButtonElement>(
+        `[data-table-width-option="${opt}"]`,
+      );
+      if (!btn) throw new Error(`Missing ${opt} option`);
+      act(() => {
+        fireEvent.click(btn);
+      });
+    };
+
+    // Fit -> Wide -> Full with no save ACK in between.
+    pick("wide");
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("wide");
+
+    pick("full");
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("full");
+
+    // Save fails -> must roll back to last acknowledged width ("fit"), NOT unsaved "wide".
+    act(() => {
+      prov.frame(JSON.stringify({ type: "error", code: "save_failed" }));
+    });
+
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("fit");
+    expect(yXmlFragmentToDoc(docFragment(prov.doc)).child(2).attrs.width).toBe(
+      "fit",
+    );
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: DOC_TABLE_WIDTH_SAVE_ERROR_MSG,
+        tone: "danger",
+      }),
+    );
+  });
 });
