@@ -47,7 +47,11 @@ export function AssistantPage() {
         </SettingsCard>
       )}
 
-      <div id="connectors" className="min-w-0 scroll-mt-5">
+      <div
+        id="connectors"
+        tabIndex={-1}
+        className="min-w-0 scroll-mt-5 focus:outline-none"
+      >
         {connectorsOn ? (
           <PersonalConnectorsSection embedded />
         ) : (

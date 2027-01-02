@@ -3,7 +3,11 @@
 // Opening links (Desktop app handoff when available), Capture (Email capture + Browser extension),
 // and Keyboard shortcuts.
 
-import { APP_COMMAND_PALETTE_FLAG, SETTINGS_REDESIGN_FLAG } from "@oa/shared";
+import {
+  APP_COMMAND_PALETTE_FLAG,
+  isMacPlatform,
+  SETTINGS_REDESIGN_FLAG,
+} from "@oa/shared";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { useFlag } from "../api/useFlag";
 import {
@@ -129,11 +133,15 @@ function AppearanceCard() {
   );
 }
 
-const SHORTCUTS = [
-  { label: "Open command palette", keys: ["⌘", "K"] },
-  { label: "Quick create artifact", keys: ["C"] },
-  { label: "Go to For you inbox", keys: ["G", "I"] },
-] as const;
+function getShortcuts() {
+  const mod = isMacPlatform() ? "⌘" : "Ctrl";
+  return [
+    { label: "Open command palette", keys: [mod, "K"] },
+    { label: "Go to Inbox", keys: ["G", "I"] },
+    { label: "Go to Library", keys: ["G", "L"] },
+    { label: "Copy link to selected item", keys: ["C"] },
+  ] as const;
+}
 
 function KeyboardShortcutsCard() {
   const rollout = useFlag(APP_COMMAND_PALETTE_FLAG);
@@ -142,12 +150,13 @@ function KeyboardShortcutsCard() {
 
   if (!rollout) return null;
   const toggle = () => setFailed(!setShortcutsEnabled(!enabled));
+  const shortcuts = getShortcuts();
 
   return (
     <SettingsCard
       id="oa-pref-shortcuts"
       title="Keyboard shortcuts"
-      subtitle="Core navigation keys available across the dashboard and viewer."
+      subtitle="Turn on Cmd/Ctrl+K for the command palette, G chords for navigation, and single-key actions. Esc always works."
       action={
         <Switch
           label="Keyboard shortcuts"
@@ -167,7 +176,7 @@ function KeyboardShortcutsCard() {
         </div>
       )}
       <div className="divide-y divide-[var(--oa-divider)]">
-        {SHORTCUTS.map((s) => (
+        {shortcuts.map((s) => (
           <div
             key={s.label}
             className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"

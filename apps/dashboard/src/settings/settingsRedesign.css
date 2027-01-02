@@ -451,6 +451,65 @@
   color: var(--xp-beta);
 }
 
+/* Card header with inline Save action (DoR v8 Profile / General) */
+.oa-sr-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Two-column field grid (DoR v8 Profile / General) */
+.oa-sr-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+/* Native select styled to match DoR v8 inputs */
+.oa-sr-select {
+  height: 34px;
+  width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  padding: 0 10px;
+  font-size: var(--oa-text-sm);
+  line-height: 1.3;
+  outline: none;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.oa-sr-select:focus-visible {
+  border-color: var(--oa-ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--oa-ring) 25%, transparent);
+}
+
+.oa-sr-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Large initials avatar matching DoR v8 Profile Identity card */
+.oa-sr-avatar-lg {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border: 1px solid
+    color-mix(in srgb, var(--oa-accent-fg) 22%, var(--oa-border));
+}
+
 /* Keyboard shortcut badge (Preferences) */
 .oa-sr-kbd {
   display: inline-flex;
@@ -468,6 +527,9 @@
 
 /* Responsive <=767px (390px mobile drill-down) */
 @media (max-width: 767px) {
+  .oa-sr-field-grid {
+    grid-template-columns: 1fr;
+  }
   .oa-settings-nav {
     display: none;
   }

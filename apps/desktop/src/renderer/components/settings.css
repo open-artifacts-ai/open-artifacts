@@ -61,6 +61,31 @@ body.settings-slot .dsetup {
   max-width: none;
   padding-bottom: var(--oa-space-5);
 }
+.oa-d-app-updates {
+  display: grid;
+  gap: 16px;
+}
+.oa-d-page-head {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 4px;
+}
+.oa-d-page-head h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--oa-text);
+}
+.oa-d-page-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+}
+.oa-d-section > h3 {
+  margin-top: 0;
+}
 body.settings-slot .dsetup .sections {
   column-gap: var(--oa-space-1);
   margin-top: 0;

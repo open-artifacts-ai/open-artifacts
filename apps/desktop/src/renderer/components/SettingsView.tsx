@@ -1,4 +1,4 @@
-import type { ThemePreference } from "@oa/desktop-core";
+import type { DesktopSettingsSection, ThemePreference } from "@oa/desktop-core";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChromeDesktopApi } from "../../preload/chrome-bridge.ts";
@@ -15,24 +15,64 @@ import "./settings.css";
 // The only opener is the app://desktop chrome window. Keep React state and
 // the bridge here. Older dashboards and non-workspace tabs use the standalone
 // settings frame below.
+export interface SettingsPortalOptions {
+  section?: DesktopSettingsSection;
+  onRedesign?: (redesign: boolean) => void;
+}
+
+function parseDesktopPortalResult(result: unknown): {
+  docked: boolean;
+  redesign: boolean;
+} {
+  if (result === true) return { docked: true, redesign: false };
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    "ok" in result &&
+    (result as { ok?: unknown }).ok === true
+  ) {
+    return {
+      docked: true,
+      redesign:
+        "redesign" in result &&
+        (result as { redesign?: unknown }).redesign === true,
+    };
+  }
+  return { docked: false, redesign: false };
+}
+
 export function useSettingsPortal(
   settings: ChromeDesktopApi["app"]["settings"],
   enabled: boolean,
   theme: string,
+  opts?: SettingsPortalOptions,
 ) {
   // Undefined while connecting, null if this tab needs the standalone frame.
   const [target, setTarget] = useState<HTMLElement | null>();
+  const onRedesignRef = useRef(opts?.onRedesign);
+  onRedesignRef.current = opts?.onRedesign;
+  const sectionRef = useRef(opts?.section);
+  sectionRef.current = opts?.section;
   useEffect(() => {
-    if (!enabled || !settings || location.protocol !== "app:") return;
+    if (!enabled || !settings || location.protocol !== "app:") {
+      onRedesignRef.current?.(false);
+      return;
+    }
     let active = true;
     let child: Window | null = null;
-    void settings("desktop")
-      .then((ok) => {
+    const initialSection = sectionRef.current;
+    void (
+      initialSection ? settings("desktop", initialSection) : settings("desktop")
+    )
+      .then((res) => {
         if (!active) return;
-        if (ok !== true) {
+        const { docked, redesign } = parseDesktopPortalResult(res);
+        if (!docked) {
+          onRedesignRef.current?.(false);
           setTarget(null);
           return;
         }
+        onRedesignRef.current?.(redesign);
         child = window.open("about:blank", "oa-native-settings");
         if (!child) throw new Error();
         const doc = child.document;
@@ -58,6 +98,7 @@ export function useSettingsPortal(
       .catch(() => {
         if (active) {
           child?.close();
+          onRedesignRef.current?.(false);
           setTarget(null);
           void settings("dismiss").catch(() => {});
         }
@@ -65,10 +106,26 @@ export function useSettingsPortal(
     return () => {
       active = false;
       child?.close();
+      onRedesignRef.current?.(false);
       setTarget(undefined);
       void settings("dismiss").catch(() => {});
     };
   }, [enabled, settings]);
+  // Synchronize active section and live redesign mode whenever section changes while docked.
+  useEffect(() => {
+    if (!target || !enabled || !settings || !opts?.section) return;
+    let active = true;
+    void settings("desktop", opts.section)
+      .then((res) => {
+        if (!active) return;
+        const { docked, redesign } = parseDesktopPortalResult(res);
+        if (docked) onRedesignRef.current?.(redesign);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [target, enabled, settings, opts?.section]);
   // Both, so tokens and native scrollbars agree. Re-runs on every change.
   useEffect(() => {
     if (!target) return;
@@ -104,6 +161,25 @@ function lastSection(): Section {
     const value = localStorage.getItem(storageKey);
     if (value && Object.hasOwn(sections, value)) return value as Section;
   } catch {}
+  return "apps";
+}
+
+/** #6175: Normalize any Desktop settings section into one of the 4 redesigned sidebar items. */
+export function toRedesignDesktopSection(
+  section: Section | undefined,
+  localSync: boolean,
+): DesktopSettingsSection {
+  const effective = section ?? lastSection();
+  if (effective === "folders") return localSync ? "folders" : "apps";
+  if (effective === "workspaces" || effective === "instances")
+    return "workspaces";
+  if (
+    effective === "app-updates" ||
+    effective === "startup" ||
+    effective === "update" ||
+    effective === "advanced"
+  )
+    return "app-updates";
   return "apps";
 }
 
@@ -246,8 +322,9 @@ export function SettingsView({
   ...shell
 }: SettingsProps) {
   const current = section ?? lastSection();
-  const active: Section =
-    current === "folders" && !localSync
+  const active: Section = hideSectionTabs
+    ? toRedesignDesktopSection(current, localSync)
+    : current === "folders" && !localSync
       ? "apps"
       : current === "instances" && !instancesSection
         ? "apps"
@@ -608,6 +685,96 @@ export function SettingsView({
     </>
   );
 
+  const redesignedAppUpdates = (
+    <div className="oa-d-app-updates" data-desktop-app-updates="">
+      <div className="oa-d-page-head">
+        <h1>App &amp; Updates</h1>
+        <p>
+          Startup preferences, background helper health, command-line tools, and
+          diagnostics.
+        </p>
+      </div>
+      <div className="oa-d-section">
+        <h3>Startup &amp; tray</h3>
+        <div className="sub">
+          Keep Open Artifacts ready when you click workspace links.
+        </div>
+        <div className="box">
+          <Row
+            title="Start Open Artifacts at login"
+            description="Keep local folder sync and AI connections ready."
+          >
+            {toggle("login", "Start at login")}
+          </Row>
+          <Row
+            title={
+              "Keep running in the " +
+              (shell.os === "mac" ? "menu bar" : "system tray")
+            }
+            description="Keep syncing when you close the window."
+          >
+            {toggle("tray", "Keep running")}
+          </Row>
+          <Row
+            title="Local helper status"
+            description={
+              `Version ${prefs?.version ?? "…"} · ` +
+              (prefs?.packaged
+                ? `CLI path ${prefs.bin}`
+                : `Delivers live messages and comments for agents on ${host}.`)
+            }
+          >
+            {action("Review status", onHelper)}
+            {action("Show logs", () => void perform("logs"))}
+          </Row>
+        </div>
+      </div>
+      <div className="oa-d-section">
+        <h3>Updates</h3>
+        <div className="sub">
+          Open Artifacts for {shell.os === "mac" ? "Mac" : "Windows"}
+        </div>
+        <div className="box">
+          <Row
+            title={`Version ${prefs?.version ?? "…"}`}
+            description={updateDetail ?? "Check for a newer version."}
+          >
+            {action("Check for updates", () => void perform("updates"))}
+          </Row>
+        </div>
+      </div>
+      <div className="oa-d-section">
+        <h3>Tools &amp; setup</h3>
+        <div className="sub">
+          Command-line tools and manual connection setup.
+        </div>
+        <div className="box">
+          <Row
+            title="Manual setup"
+            description="For apps that need a connection link."
+          >
+            {action("Copy link", () => void perform("link"))}
+            {action("Copy MCP config", () => void perform("copy"))}
+          </Row>
+          <Row
+            title="CLI tools"
+            description={
+              prefs?.packaged
+                ? `Install oa and oa-bus in ${prefs.bin}.`
+                : "Available in the installed desktop app"
+            }
+          >
+            {action(
+              "Install CLI tools",
+              () => void perform("install"),
+              !prefs?.packaged,
+            )}
+          </Row>
+        </div>
+      </div>
+    </div>
+  );
+
   const title = "Open Artifacts · Switch Workspace";
   if (!switching) {
     const controls = (
@@ -817,11 +984,7 @@ export function SettingsView({
         ) : active === "update" ? (
           updatesSection
         ) : active === "app-updates" ? (
-          <div className="grid gap-5" data-desktop-app-updates="">
-            <div>{startupSection}</div>
-            <div>{updatesSection}</div>
-            <div>{advancedSection}</div>
-          </div>
+          redesignedAppUpdates
         ) : (
           advancedSection
         )}

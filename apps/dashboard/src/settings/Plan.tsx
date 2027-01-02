@@ -361,7 +361,11 @@ export function Plan() {
   const showEmbeddedUsage =
     redesign && Boolean(me) && !hasFeature(me, "usage_off");
   const usageSection = showEmbeddedUsage ? (
-    <div id="usage" className="min-w-0 scroll-mt-5">
+    <div
+      id="usage"
+      tabIndex={-1}
+      className="min-w-0 scroll-mt-5 focus:outline-none"
+    >
       <Usage embedded />
     </div>
   ) : null;

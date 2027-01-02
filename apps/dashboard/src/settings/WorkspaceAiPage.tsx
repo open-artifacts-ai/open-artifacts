@@ -9,7 +9,7 @@ import {
   HOSTED_AI_FLAG,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
-import { ExternalLink, Info } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { ByokSettings } from "../ai/ByokSettings";
 import { CreditAssignments } from "../ai/CreditAssignments";
 import { useAiCredits } from "../api/ai";
@@ -130,47 +130,38 @@ export function WorkspaceAiPage({
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const canUseBus = useCanUseBus();
 
-  useDocumentTitle(hosted ? "Workspace AI" : "Integrations & AI");
+  const pageTitle = hosted
+    ? "Workspace AI"
+    : byokFlagOn
+      ? "Integrations & AI"
+      : "Integrations";
+  const pageSubtitle = hosted
+    ? "Configure bring-your-own API keys, model routing, and per-member credit allowances."
+    : byokFlagOn
+      ? "Configure bring-your-own API keys, model routing, and source integrations."
+      : "Connect your GitHub organization and repositories to this self-hosted workspace.";
+
+  useDocumentTitle(pageTitle);
 
   if (!me) return null;
 
   return (
     <div className={STACK} data-workspace-ai-page="">
-      <SettingsPageHead
-        title={hosted ? "Workspace AI" : "Integrations & AI"}
-        subtitle={
-          hosted
-            ? "Configure bring-your-own API keys, model routing, and per-member credit allowances."
-            : "Configure bring-your-own API keys, model routing, and source integrations."
-        }
-      />
+      <SettingsPageHead title={pageTitle} subtitle={pageSubtitle} />
 
-      <SettingsCard
-        id="oa-ws-ai-byok"
-        title="Workspace API key (BYOK)"
-        subtitle="Route supported workspace requests through your organization's provider key."
-        action={
-          !byokFlagOn ? (
-            <span className="oa-sr-pill muted">Off</span>
-          ) : undefined
-        }
-      >
-        {byokFlagOn ? (
+      {byokFlagOn && (
+        <SettingsCard
+          id="oa-ws-ai-byok"
+          title="Workspace API key (BYOK)"
+          subtitle="Route supported workspace requests through your organization's provider key."
+        >
           <ByokSettings
             hosted={hosted}
             role={me.user.role}
             userId={me.user.id}
           />
-        ) : (
-          <div className="oa-sr-notice" data-byok-off-state="">
-            <Info aria-hidden="true" />
-            <div>
-              Bring-your-own model provider key is not enabled on this workspace
-              yet.
-            </div>
-          </div>
-        )}
-      </SettingsCard>
+        </SettingsCard>
+      )}
 
       {hosted && hostedAiOn && (
         <WorkspaceCreditAllowances
@@ -182,7 +173,11 @@ export function WorkspaceAiPage({
       )}
 
       {!hosted && (
-        <div id="integrations" className="min-w-0 scroll-mt-5">
+        <div
+          id="integrations"
+          tabIndex={-1}
+          className="min-w-0 scroll-mt-5 focus:outline-none"
+        >
           <Integrations search={search} embedded />
         </div>
       )}

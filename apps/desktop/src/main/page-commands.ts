@@ -213,14 +213,27 @@ export async function pageCommand(
       );
       return;
     }
-    case "settings-scope":
+    case "settings-scope": {
+      const result = await wc.executeJavaScript?.(
+        `(()=>{const ok=!window.dispatchEvent(new CustomEvent("oa-settings",{cancelable:true,detail:${JSON.stringify(query)}}));return ok?{ok:true,redesign:document.documentElement.dataset.oaSettingsRedesign==="1"}:{ok:false,redesign:false};})()`,
+      );
       if (
-        !(await wc.executeJavaScript?.(
-          `!window.dispatchEvent(new CustomEvent("oa-settings",{cancelable:true,detail:${JSON.stringify(query)}}))`,
-        ))
+        !result ||
+        (typeof result === "object" &&
+          result !== null &&
+          "ok" in result &&
+          !(result as { ok?: unknown }).ok)
       )
         throw new Error();
-      return;
+      return typeof result === "object" &&
+        result !== null &&
+        "redesign" in result
+        ? {
+            ok: true as const,
+            redesign: Boolean((result as { redesign?: unknown }).redesign),
+          }
+        : undefined;
+    }
     case "sidebar":
       await wc.executeJavaScript?.(
         "document.querySelector('[data-sidebar=\"trigger\"]')?.click()",

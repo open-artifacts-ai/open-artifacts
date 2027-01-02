@@ -44,7 +44,13 @@ function methodDetail(method: SignInMethod, email: string): string {
  * Lists every method reported by GET /api/v1/me/sign-in-methods and lets the
  * caller remove any removable link when another usable sign-in method remains.
  */
-export function SignInMethodsCard({ me }: { me: Me }) {
+export function SignInMethodsCard({
+  me,
+  embedded = false,
+}: {
+  me: Me;
+  embedded?: boolean;
+}) {
   const isGuest = me.user.role === "guest";
   const isImpersonated = Boolean(me.auth?.impersonatedBy);
   const query = useSignInMethods(!isGuest && !isImpersonated);
@@ -119,132 +125,163 @@ export function SignInMethodsCard({ me }: { me: Me }) {
     });
   };
 
-  return (
+  const content = (
     <>
-      <SettingsCard
-        id="oa-profile-signin-methods"
-        title="Sign-in methods"
-        subtitle="Ways you can sign in to your account."
-      >
-        {reauth && (
-          <Notice
-            tone="warning"
-            title="Confirm it's you to continue"
-            onDismiss={() => setReauth(null)}
-            action={
-              reauth.url ? (
-                <Button asChild variant="outline" size="sm">
-                  <a href={reauth.url}>Sign in again</a>
-                </Button>
-              ) : undefined
-            }
-          >
-            {reauth.url
-              ? `Removing ${PROVIDER_LABEL[reauth.provider]} requires a fresh sign-in. Sign in again, then retry removing it.`
-              : `Removing ${PROVIDER_LABEL[reauth.provider]} requires a fresh sign-in. Sign out and sign back in, then try again.`}
-          </Notice>
-        )}
-
-        {actionError && (
-          <Notice
-            tone="danger"
-            title="Couldn't remove sign-in method"
-            onDismiss={() => setActionError(null)}
-          >
-            {actionError}
-          </Notice>
-        )}
-
-        {query.isPending ? (
-          <p role="status" className={`m-0 ${muted}`}>
-            Loading sign-in methods…
-          </p>
-        ) : query.isError && !query.data ? (
-          <Notice
-            tone="danger"
-            title="Couldn't load sign-in methods"
-            action={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void query.refetch()}
-              >
-                Retry
+      {reauth && (
+        <Notice
+          tone="warning"
+          title="Confirm it's you to continue"
+          onDismiss={() => setReauth(null)}
+          action={
+            reauth.url ? (
+              <Button asChild variant="outline" size="sm">
+                <a href={reauth.url}>Sign in again</a>
               </Button>
-            }
-          >
-            Check your connection and try again.
-          </Notice>
-        ) : methods.length === 0 ? (
+            ) : undefined
+          }
+        >
+          {reauth.url
+            ? `Removing ${PROVIDER_LABEL[reauth.provider]} requires a fresh sign-in. Sign in again, then retry removing it.`
+            : `Removing ${PROVIDER_LABEL[reauth.provider]} requires a fresh sign-in. Sign out and sign back in, then try again.`}
+        </Notice>
+      )}
+
+      {actionError && (
+        <Notice
+          tone="danger"
+          title="Couldn't remove sign-in method"
+          onDismiss={() => setActionError(null)}
+        >
+          {actionError}
+        </Notice>
+      )}
+
+      {query.isPending ? (
+        <p role="status" className={`m-0 ${muted}`}>
+          Loading sign-in methods…
+        </p>
+      ) : query.isError && !query.data ? (
+        <Notice
+          tone="danger"
+          title="Couldn't load sign-in methods"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void query.refetch()}
+            >
+              Retry
+            </Button>
+          }
+        >
+          Check your connection and try again.
+        </Notice>
+      ) : methods.length === 0 ? (
+        embedded ? null : (
           <p className={`m-0 ${muted}`}>No sign-in methods found.</p>
-        ) : (
-          <ul
-            className="m-0 grid list-none divide-y divide-border p-0"
-            aria-label="Linked sign-in methods"
-          >
-            {methods.map((method) => {
-              const label = PROVIDER_LABEL[method.provider];
-              const otherUsable = methods.filter(
-                (m) => m.provider !== method.provider && m.usable,
-              ).length;
-              const isLastUsable = method.removable && otherUsable === 0;
-              const lastNoteId = `oa-signin-last-${method.provider}`;
-              return (
-                <li
-                  key={method.provider}
-                  className="flex items-start justify-between gap-[var(--oa-space-3)] py-[var(--oa-space-3)] first:pt-0 last:pb-0 max-[420px]:flex-col max-[420px]:items-stretch"
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-[var(--oa-space-3)]">
-                    <ProviderIcon provider={method.provider} />
-                    <div className="grid min-w-0 gap-[2px]">
-                      <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
-                        <span className="text-[length:var(--oa-text-sm)] font-medium text-foreground">
-                          {label}
-                        </span>
-                        {method.current && (
-                          <Badge variant="secondary">Current session</Badge>
-                        )}
-                        {!method.usable && (
-                          <Badge variant="outline">Unavailable</Badge>
-                        )}
-                      </div>
-                      <span className={`${muted} [overflow-wrap:anywhere]`}>
-                        {methodDetail(method, me.user.email)}
+        )
+      ) : (
+        <ul
+          className="m-0 grid list-none divide-y divide-border p-0"
+          aria-label="Linked sign-in methods"
+        >
+          {methods.map((method) => {
+            const label = PROVIDER_LABEL[method.provider];
+            const otherUsable = methods.filter(
+              (m) => m.provider !== method.provider && m.usable,
+            ).length;
+            const isLastUsable = method.removable && otherUsable === 0;
+            const lastNoteId = `oa-signin-last-${method.provider}`;
+            return (
+              <li
+                key={method.provider}
+                className="flex items-start justify-between gap-[var(--oa-space-3)] py-[var(--oa-space-3)] first:pt-0 last:pb-0 max-[420px]:flex-col max-[420px]:items-stretch"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-[var(--oa-space-3)]">
+                  <ProviderIcon provider={method.provider} />
+                  <div className="grid min-w-0 gap-[2px]">
+                    <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
+                      <span className="text-[length:var(--oa-text-sm)] font-medium text-foreground">
+                        {label}
                       </span>
-                      {isLastUsable && (
-                        <span id={lastNoteId} className={muted}>
-                          Your only active sign-in method. Add another way in
-                          before removing it.
-                        </span>
+                      {method.current && (
+                        <Badge variant="secondary">Current session</Badge>
+                      )}
+                      {!method.usable && (
+                        <Badge variant="outline">Unavailable</Badge>
                       )}
                     </div>
+                    <span className={`${muted} [overflow-wrap:anywhere]`}>
+                      {methodDetail(method, me.user.email)}
+                    </span>
+                    {isLastUsable && (
+                      <span id={lastNoteId} className={muted}>
+                        Your only active sign-in method. Add another way in
+                        before removing it.
+                      </span>
+                    )}
                   </div>
-                  {method.removable && (
-                    <div className="flex flex-none items-center max-[420px]:justify-end">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isLastUsable || remove.isPending}
-                        aria-label={`Remove ${label}`}
-                        aria-describedby={isLastUsable ? lastNoteId : undefined}
-                        onClick={() => {
-                          setActionError(null);
-                          setReauth(null);
-                          setConfirming(method);
-                        }}
-                      >
-                        Remove
-                      </Button>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </SettingsCard>
+                </div>
+                {method.removable && (
+                  <div className="flex flex-none items-center max-[420px]:justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isLastUsable || remove.isPending}
+                      aria-label={`Remove ${label}`}
+                      aria-describedby={isLastUsable ? lastNoteId : undefined}
+                      onClick={() => {
+                        setActionError(null);
+                        setReauth(null);
+                        setConfirming(method);
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+
+  if (
+    embedded &&
+    !reauth &&
+    !actionError &&
+    !query.isPending &&
+    !query.isError &&
+    methods.length === 0
+  ) {
+    return null;
+  }
+
+  return (
+    <>
+      {embedded ? (
+        <div
+          id="oa-profile-signin-methods"
+          className="grid gap-2.5 border-t border-border pt-3.5"
+        >
+          <span className="text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
+            Linked sign-in methods
+          </span>
+          {content}
+        </div>
+      ) : (
+        <SettingsCard
+          id="oa-profile-signin-methods"
+          title="Sign-in methods"
+          subtitle="Ways you can sign in to your account."
+        >
+          {content}
+        </SettingsCard>
+      )}
 
       <ConfirmDialog
         open={confirming !== null}

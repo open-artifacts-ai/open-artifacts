@@ -1,5 +1,6 @@
 import type { DesktopSettingsSection } from "@oa/desktop-core";
 import {
+  AI_BYOK_FLAG,
   HOSTED_AI_FLAG,
   type Role,
   SETTINGS_DIRECTORY_FLAG,
@@ -236,19 +237,96 @@ function RedesignedSettingsShell({
   const isIndex = !desktop && (here === "/settings" || here === "");
   const mobileMode: "index" | "detail" = isIndex ? "index" : "detail";
 
-  // Scroll to hash anchor when present (e.g. #connectors, #machines, #directory, #integrations, #usage),
-  // otherwise reset content pane scroll to top on navigation.
+  // Scroll to and focus hash anchor when present (e.g. #connectors, #machines, #directory, #integrations, #usage),
+  // re-aligning as async content above the anchor settles until the user interacts.
+  // Otherwise reset content pane scroll to top on navigation.
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll syncs on route/section/hash change
   useEffect(() => {
     const targetId = hash.replace(/^#/, "");
-    if (targetId) {
-      const target = document.getElementById(targetId);
-      if (target) {
-        target.scrollIntoView?.({ block: "start" });
-        return;
-      }
+    const container = contentRef.current;
+    if (!targetId) {
+      if (container) container.scrollTop = 0;
+      return;
     }
-    if (contentRef.current) contentRef.current.scrollTop = 0;
+
+    let cancelled = false;
+    let userInteracted = false;
+    let focused = false;
+    let lastOffsetTop: number | null = null;
+    let rafId = 0;
+
+    const align = () => {
+      if (cancelled || userInteracted) return;
+      const target = document.getElementById(targetId);
+      if (!target) return;
+      const offsetTop = target.offsetTop;
+      if (lastOffsetTop !== offsetTop || !focused) {
+        lastOffsetTop = offsetTop;
+        target.scrollIntoView?.({ block: "start" });
+      }
+      if (!focused) {
+        focused = true;
+        if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+        target.focus?.({ preventScroll: true });
+      }
+    };
+
+    const scheduleAlign = () => {
+      if (cancelled || userInteracted || rafId) return;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          align();
+        });
+      } else {
+        align();
+      }
+    };
+
+    const stopOnUserInput = () => {
+      userInteracted = true;
+    };
+
+    align();
+
+    const mutationObserver =
+      container && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(scheduleAlign)
+        : null;
+    if (container && mutationObserver) {
+      mutationObserver.observe(container, { childList: true, subtree: true });
+    }
+
+    const measure = container?.querySelector(".oa-settings-measure") ?? null;
+    const resizeObserver =
+      measure && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(scheduleAlign)
+        : null;
+    if (measure && resizeObserver) {
+      resizeObserver.observe(measure);
+    }
+
+    const scrollTarget: EventTarget = container ?? window;
+    scrollTarget.addEventListener("wheel", stopOnUserInput, { passive: true });
+    scrollTarget.addEventListener("touchmove", stopOnUserInput, {
+      passive: true,
+    });
+    scrollTarget.addEventListener("pointerdown", stopOnUserInput, {
+      passive: true,
+    });
+    window.addEventListener("keydown", stopOnUserInput, { passive: true });
+
+    return () => {
+      cancelled = true;
+      if (rafId && typeof cancelAnimationFrame === "function")
+        cancelAnimationFrame(rafId);
+      mutationObserver?.disconnect();
+      resizeObserver?.disconnect();
+      scrollTarget.removeEventListener("wheel", stopOnUserInput);
+      scrollTarget.removeEventListener("touchmove", stopOnUserInput);
+      scrollTarget.removeEventListener("pointerdown", stopOnUserInput);
+      window.removeEventListener("keydown", stopOnUserInput);
+    };
   }, [here, hash, desktop, desktopSection]);
 
   return (
@@ -434,6 +512,7 @@ export function SettingsLayout({
   const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
   const connectorsOn = useFlag("ai.connectors");
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const byokOn = useFlag(AI_BYOK_FLAG);
   // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
   const invites = useReferralsOn();
   const login = useLoginSettings(
@@ -444,6 +523,7 @@ export function SettingsLayout({
     DesktopSettingsSectionContext,
   );
 
+  if (state.status === "loading") return null;
   if (role === "guest") return <Outlet />;
 
   if (redesign) {
@@ -458,6 +538,8 @@ export function SettingsLayout({
       directoryEnabled:
         directoryEnabled &&
         Boolean(directory && shownDirectoryMode(me) !== "off"),
+      byokEnabled: byokOn,
+      hostedAiEnabled: hostedAiOn,
       desktopAvailable: Boolean(bridge?.openDesktopSettings),
       localSync,
     });

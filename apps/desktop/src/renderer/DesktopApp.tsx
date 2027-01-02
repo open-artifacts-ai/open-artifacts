@@ -49,6 +49,7 @@ import {
 import {
   type Section,
   SettingsView,
+  toRedesignDesktopSection,
   useSettingsPortal,
 } from "./components/SettingsView.tsx";
 import {
@@ -706,7 +707,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     import("@oa/desktop-core").ThemePreference | undefined
   >(undefined);
   const [requestedSection, setRequestedSection] = useState<Section>();
-  const [sidebarDrivenSettings, setSidebarDrivenSettings] = useState(false);
+  const [portalRedesign, setPortalRedesign] = useState(false);
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
   const screenRef = useRef<DesktopChromeScreen>(screen);
   screenRef.current = screen;
@@ -1298,7 +1299,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               payload.section === "app-updates")
               ? payload.section
               : undefined;
-          setSidebarDrivenSettings(Boolean(payloadSection));
           setRequestedSection(
             payloadSection ??
               (manage
@@ -2228,11 +2228,15 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
   // Linux shares the Mac window styling, but uses Control for shortcuts.
   const mod = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl+";
-  const portal = useSettingsPortal(
-    bridge?.app.settings,
-    screen === "settings" || screen === "connectors",
-    theme,
+  const settingsOpen = screen === "settings" || screen === "connectors";
+  const portalSection = toRedesignDesktopSection(
+    screen === "connectors" ? "apps" : requestedSection,
+    localSyncEnabled,
   );
+  const portal = useSettingsPortal(bridge?.app.settings, settingsOpen, theme, {
+    section: portalSection,
+    onRedesign: setPortalRedesign,
+  });
   const showQuickCapture =
     quickCaptureOpen && Boolean(bridge?.capture) && !quitGuardDirtyTabs.length;
   const allowDevHttp =
@@ -2475,7 +2479,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             theme={theme}
             origin={workspaceOrigin}
             section={requestedSection}
-            hideSectionTabs={sidebarDrivenSettings && portal !== null}
+            hideSectionTabs={portalRedesign && portal !== null}
             select={setRequestedSection}
             apps={apps}
             onHelper={reviewHelper}

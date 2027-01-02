@@ -7,6 +7,7 @@ import {
   type ConnectorDocsId,
   type ConnectorId,
   type DesktopAuthIssue,
+  type DesktopSettingsSection,
   type HardenedWebPreferences,
   type InstanceRecord,
   isDesktopFocusAttempt,
@@ -3645,7 +3646,7 @@ export function createDesktopRuntime(
           ? syncStore.readCachedDoc(currentInstanceOrigin, session, artifactId)
           : null;
       },
-      settings: async (action) => {
+      settings: async (action, section) => {
         const origin = signedInOrigin();
         if (!origin) throw new Error("Sign in to open settings");
         if (
@@ -3655,7 +3656,7 @@ export function createDesktopRuntime(
           action === "members" ||
           action === "return"
         ) {
-          return openSettingsScope(action);
+          return openSettingsScope(action, section);
         }
         if (action !== "restart" && action !== "recheck")
           return opts.settings?.(action);
@@ -4056,7 +4057,8 @@ export function createDesktopRuntime(
   let creating = false;
   async function openSettingsScope(
     action: "desktop" | "dismiss" | "profile" | "members" | "return",
-  ) {
+    section?: DesktopSettingsSection,
+  ): Promise<boolean | { ok: true; redesign: boolean }> {
     const origin = signedInOrigin();
     if (!origin) return false;
     const tab = activeTab();
@@ -4073,8 +4075,19 @@ export function createDesktopRuntime(
           settingsOwner = undefined;
           opts.windowHost.settingsSlot?.(view.workspaceContents, null);
         }
-        await view.command("settings-scope", action);
-        return action !== "desktop" || settingsOwner === view;
+        const scopeDetail =
+          action === "desktop" && section ? `desktop:${section}` : action;
+        const result = await view.command("settings-scope", scopeDetail);
+        if (action === "desktop") {
+          if (settingsOwner !== view) return false;
+          const redesign =
+            typeof result === "object" &&
+            result !== null &&
+            "redesign" in result &&
+            (result as { redesign?: unknown }).redesign === true;
+          return redesign ? { ok: true, redesign: true } : true;
+        }
+        return true;
       } catch {
         if (action === "desktop") settingsOwner = undefined;
         /* A workspace running an older dashboard has no listener. */

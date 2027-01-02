@@ -802,7 +802,11 @@ export function Connections() {
         )}
         <AgentRequests />
         {(machines === "full" || machines === "revoke") && (
-          <div id="machines" className="min-w-0 scroll-mt-5">
+          <div
+            id="machines"
+            tabIndex={-1}
+            className="min-w-0 scroll-mt-5 focus:outline-none"
+          >
             <Machines revokeOnly={machines === "revoke"} embedded />
           </div>
         )}

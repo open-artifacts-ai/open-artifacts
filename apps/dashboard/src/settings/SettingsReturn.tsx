@@ -37,6 +37,12 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
   const me = state.status === "authed" ? state.me : null;
   const machines = useMachinesAccess();
   const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  useEffect(() => {
+    document.documentElement.dataset.oaSettingsRedesign = redesign ? "1" : "0";
+    return () => {
+      delete document.documentElement.dataset.oaSettingsRedesign;
+    };
+  }, [redesign]);
   const teamPage = isOrgAdmin(me)
     ? "members"
     : !redesign && (machines === "full" || machines === "revoke")
@@ -103,7 +109,10 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
     if (!bridge) return;
     function open(e: Event) {
       const action = (e as CustomEvent).detail;
-      if (action === "desktop") {
+      if (
+        typeof action === "string" &&
+        (action === "desktop" || action.startsWith("desktop:"))
+      ) {
         if (
           !bridge?.reportSettingsSlot ||
           !me ||
@@ -112,6 +121,16 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
         )
           return;
         e.preventDefault();
+        const rawSection =
+          action === "desktop" ? "apps" : action.slice("desktop:".length);
+        const syncedSection: DesktopSettingsSection =
+          rawSection === "apps" ||
+          rawSection === "folders" ||
+          rawSection === "workspaces" ||
+          rawSection === "app-updates"
+            ? rawSection
+            : "apps";
+        setDesktopSection(syncedSection);
         setDesktop(true);
         return;
       }

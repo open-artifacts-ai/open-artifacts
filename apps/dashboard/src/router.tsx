@@ -1,5 +1,6 @@
 import {
   AgentViaSchema,
+  AI_BYOK_FLAG,
   AudienceFilterSchema,
   CONTEXT_BOOTSTRAP_FLAG,
   FormatSchema,
@@ -23,6 +24,7 @@ import {
   type RouterHistory,
   redirect,
   useParams,
+  useRouterState,
   useSearch,
 } from "@tanstack/react-router";
 import { HostedAssistantSettingsCard } from "./ai/HostedAssistantSettingsCard";
@@ -45,6 +47,7 @@ import {
   normalizePageParam,
 } from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
+import { shownDirectoryMode } from "./layout/SyncBanner";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { AppLink } from "./library/AppLink";
 import { Archived } from "./library/Archived";
@@ -552,10 +555,17 @@ function HostedAssistantSettingsPage() {
 
 function AgentsSettingsRoute() {
   const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
+  const { pathname, hash } = useRouterState({
+    select: (s) => ({
+      pathname: s.location.pathname.toLowerCase().replace(/\/+$/, ""),
+      hash: s.location.hash.replace(/^#/, ""),
+    }),
+  });
   const on = useFlagState("agents.consolidated_view");
   const hostedAiOn = useFlagState(HOSTED_AI_FLAG);
   const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
   const canUseBus = useCanUseBus();
+  if (pathname !== "/settings/agents") return null;
   if (
     on === null ||
     hostedAiOn === null ||
@@ -564,18 +574,30 @@ function AgentsSettingsRoute() {
   )
     return null;
   if (redesign) {
-    if (q.ns || q.proposal) {
+    const legacyBusSection =
+      hash === "roles" || hash === "projects" || hash === "apps";
+    if (q.ns || q.proposal || legacyBusSection) {
       return (
         <BusRoute>
           {on ? (
-            <Navigate
-              to="/agents/roles"
-              search={{
-                ...(q.ns && { ns: q.ns }),
-                ...(q.proposal && { proposal: q.proposal }),
-              }}
-              replace
-            />
+            hash === "apps" ? (
+              <Navigate to="/settings/connections" replace />
+            ) : hash === "projects" ? (
+              <Navigate
+                to="/agents/projects"
+                search={{ ...(q.ns && { ns: q.ns }) }}
+                replace
+              />
+            ) : (
+              <Navigate
+                to="/agents/roles"
+                search={{
+                  ...(q.ns && { ns: q.ns }),
+                  ...(q.proposal && { proposal: q.proposal }),
+                }}
+                replace
+              />
+            )
           ) : (
             <AgentsSettings ns={q.ns} />
           )}
@@ -625,9 +647,14 @@ function MachinesRoute() {
   const access = useMachinesAccess();
   if (redesign === null || access === null) return null;
   if (redesign) {
+    const hasMachines = access === "full" || access === "revoke";
     return (
       <Gate allow={[...ADMINS, "member"]} redirects={{ guest: "/shared" }}>
-        <Navigate to="/settings/connections" hash="machines" replace />
+        <Navigate
+          to="/settings/connections"
+          hash={hasMachines ? "machines" : undefined}
+          replace
+        />
       </Gate>
     );
   }
@@ -746,16 +773,31 @@ const workspaceAi = createRoute({
     ...(str(s.github_error) && { github_error: str(s.github_error) }),
   }),
   component: function WorkspaceAiRoute() {
+    const state = useMe();
     const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+    const byokOn = useFlagState(AI_BYOK_FLAG);
+    const hostedAiOn = useFlagState(HOSTED_AI_FLAG);
     const q = useSearch({ strict: false }) as IntegrationsSearch;
-    if (redesign === null) return null;
+    if (
+      redesign === null ||
+      byokOn === null ||
+      hostedAiOn === null ||
+      state.status === "loading"
+    )
+      return null;
     if (!redesign) return <NotFound />;
+    const hosted = state.status === "authed" && state.me.instance.hosted;
+    const hasContent = !hosted || byokOn || hostedAiOn;
     return (
       <Gate
         allow={ADMINS}
         redirects={{ guest: "/shared", member: "/settings/profile" }}
       >
-        <WorkspaceAiPage search={q} />
+        {hasContent ? (
+          <WorkspaceAiPage search={q} />
+        ) : (
+          <Navigate to="/settings/general" replace />
+        )}
       </Gate>
     );
   },
@@ -843,11 +885,19 @@ function ExperimentalRoute() {
  * Under `settings.redesign`, redirects to `/settings/login#directory`.
  */
 function DirectoryRoute() {
+  const state = useMe();
   const on = useFlagState(SETTINGS_DIRECTORY_FLAG);
   const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
   const search = useSearch({ strict: false }) as Record<string, unknown>;
-  if (on === null || redesign === null) return null;
+  if (on === null || redesign === null || state.status === "loading")
+    return null;
   if (redesign) {
+    const directoryAvailable = Boolean(
+      on &&
+        state.status === "authed" &&
+        state.me.instance.directory &&
+        shownDirectoryMode(state.me) !== "off",
+    );
     return (
       <Gate
         allow={ADMINS}
@@ -855,8 +905,8 @@ function DirectoryRoute() {
       >
         <Navigate
           to="/settings/login"
-          search={search as never}
-          hash="directory"
+          search={directoryAvailable ? (search as never) : undefined}
+          hash={directoryAvailable ? "directory" : undefined}
           replace
         />
       </Gate>
@@ -895,14 +945,24 @@ const settings = createRoute({
 function UsageRoute() {
   const state = useMe();
   const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
-  if (redesign === null) return null;
+  if (redesign === null || state.status === "loading") return null;
   if (redesign) {
+    const usageOff =
+      state.status === "authed" && hasFeature(state.me, "usage_off");
+    const hasBilling =
+      state.status === "authed" && Boolean(state.me.instance.billing);
     return (
       <Gate
         allow={ADMINS}
         redirects={{ guest: "/shared", member: "/settings/profile" }}
       >
-        <Navigate to="/settings/plan" hash="usage" replace />
+        {!usageOff ? (
+          <Navigate to="/settings/plan" hash="usage" replace />
+        ) : hasBilling ? (
+          <Navigate to="/settings/plan" replace />
+        ) : (
+          <Navigate to="/settings/general" replace />
+        )}
       </Gate>
     );
   }
@@ -966,10 +1026,12 @@ const integrations = createRoute({
     ...(str(s.github_error) && { github_error: str(s.github_error) }),
   }),
   component: function IntegrationsRoute() {
+    const state = useMe();
     const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
     const q = useSearch({ strict: false }) as IntegrationsSearch;
-    if (redesign === null) return null;
+    if (redesign === null || state.status === "loading") return null;
     if (redesign) {
+      const hosted = state.status === "authed" && state.me.instance.hosted;
       return (
         <Gate
           allow={ADMINS}
@@ -977,8 +1039,8 @@ const integrations = createRoute({
         >
           <Navigate
             to="/settings/workspace-ai"
-            search={q as never}
-            hash="integrations"
+            search={hosted ? undefined : (q as never)}
+            hash={hosted ? undefined : "integrations"}
             replace
           />
         </Gate>

@@ -57,6 +57,8 @@ export interface SettingsNavContext {
   machinesAccess: "full" | "revoke" | "none" | null;
   loginAvailable: boolean;
   directoryEnabled: boolean;
+  byokEnabled: boolean;
+  hostedAiEnabled: boolean;
   desktopAvailable: boolean;
   localSync: boolean;
 }
@@ -129,6 +131,17 @@ export function buildRedesignGroups(
     const showBilling =
       Boolean(me?.instance.billing || hosted) || !hasFeature(me, "usage_off");
     const showSignIn = ctx.loginAvailable || ctx.directoryEnabled;
+    const showWorkspaceAi = !hosted || ctx.byokEnabled || ctx.hostedAiEnabled;
+    const workspaceAiLabel = hosted
+      ? "Workspace AI"
+      : ctx.byokEnabled
+        ? "Integrations & AI"
+        : "Integrations";
+    const workspaceAiSub = hosted
+      ? "BYOK, routing, credit allowances"
+      : ctx.byokEnabled
+        ? "BYOK, routing, GitHub App"
+        : "GitHub App & connected repos";
     const workspaceItems: SettingsNavItem[] = [
       {
         kind: "web",
@@ -165,16 +178,18 @@ export function buildRedesignGroups(
             },
           ]
         : []),
-      {
-        kind: "web",
-        id: "workspace-ai",
-        to: "/settings/workspace-ai",
-        label: "Workspace AI",
-        sub: hosted
-          ? "BYOK, routing, credit allowances"
-          : "BYOK, routing, GitHub App",
-        icon: "cpu",
-      },
+      ...(showWorkspaceAi
+        ? [
+            {
+              kind: "web" as const,
+              id: "workspace-ai",
+              to: "/settings/workspace-ai",
+              label: workspaceAiLabel,
+              sub: workspaceAiSub,
+              icon: "cpu" as const,
+            },
+          ]
+        : []),
       ...(showBilling
         ? [
             {
@@ -289,6 +304,7 @@ export function settingsBreadcrumbFor(
   pathname: string,
   desktop: boolean,
   desktopSection: DesktopSettingsSection,
+  opts?: { hosted?: boolean; byokEnabled?: boolean },
 ): { group: string; page: string } | null {
   if (desktop) {
     return {
@@ -297,5 +313,15 @@ export function settingsBreadcrumbFor(
     };
   }
   const normalized = pathname.toLowerCase().replace(/\/+$/, "");
+  if (normalized === "/settings/workspace-ai" && opts) {
+    return {
+      group: "Workspace",
+      page: opts.hosted
+        ? "Workspace AI"
+        : opts.byokEnabled
+          ? "Integrations & AI"
+          : "Integrations",
+    };
+  }
   return ROUTE_BREADCRUMBS[normalized] ?? null;
 }

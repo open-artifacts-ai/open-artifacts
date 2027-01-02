@@ -412,6 +412,7 @@ function ShellWithCreate({
   const desktopScope = useContext(DesktopScope);
   const { section: desktopSection } = useContext(DesktopSettingsSectionContext);
   const settingsRedesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  const byokEnabled = useFlag("ai.byok");
   const isSettingsPath = desktopScope || /^\/settings(\/|$)/i.test(path);
   const settingsRedesignShell =
     settingsRedesign && isSettingsPath && me?.user.role !== "guest";
@@ -421,7 +422,10 @@ function ShellWithCreate({
       ? MEASURE
       : "";
   const settingsCrumb = settingsRedesignShell
-    ? settingsBreadcrumbFor(path, desktopScope, desktopSection)
+    ? settingsBreadcrumbFor(path, desktopScope, desktopSection, {
+        hosted: Boolean(me?.instance.hosted),
+        byokEnabled,
+      })
     : null;
   const { openMobile, setOpenMobile } = useSidebar();
   // The sidebar and mobile trigger share one set of transfer summary requests.
@@ -641,24 +645,16 @@ function ShellWithCreate({
                   <UpdateBanner me={me} className={bannerMeasure} />
                 </>
               );
-              if (settingsRedesignShell) {
-                return (
-                  <SettingsBannersContext.Provider value={banners}>
-                    {desktopScope && <SettingsLayout desktop />}
-                    <Activity mode={desktopScope ? "hidden" : "visible"}>
-                      <Outlet />
-                    </Activity>
-                  </SettingsBannersContext.Provider>
-                );
-              }
               return (
-                <>
-                  {banners}
+                <SettingsBannersContext.Provider
+                  value={settingsRedesignShell ? banners : null}
+                >
+                  {!settingsRedesignShell && banners}
                   {desktopScope && <SettingsLayout desktop />}
                   <Activity mode={desktopScope ? "hidden" : "visible"}>
                     <Outlet />
                   </Activity>
-                </>
+                </SettingsBannersContext.Provider>
               );
             })()}
           </div>

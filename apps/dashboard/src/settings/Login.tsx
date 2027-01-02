@@ -209,7 +209,11 @@ export function Login() {
         </>
       )}
       {showEmbeddedDirectory && (
-        <div id="directory" className="min-w-0 scroll-mt-5">
+        <div
+          id="directory"
+          tabIndex={-1}
+          className="min-w-0 scroll-mt-5 focus:outline-none"
+        >
           <DirectorySection embedded />
         </div>
       )}

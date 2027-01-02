@@ -23,7 +23,8 @@ const Section = ({
 }) => (
   <div
     id={id}
-    className={`min-w-0 scroll-mt-[var(--oa-space-5)]${
+    tabIndex={-1}
+    className={`min-w-0 scroll-mt-[var(--oa-space-5)] focus:outline-none${
       first ? "" : " border-t pt-[var(--oa-space-5)]"
     }`}
   >

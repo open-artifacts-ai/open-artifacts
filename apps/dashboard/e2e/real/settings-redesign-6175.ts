@@ -73,7 +73,7 @@ test(
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.emulateMedia({ colorScheme: "light" });
 
-    // Profile (personal only, no Appearance / Support access)
+    // Profile (Identity + Email & session, no Appearance / Support access, no initial dirty state)
     await page.goto("/settings/profile");
     const nav = page.getByTestId("settings-sidebar-nav");
     await expect(nav).toBeVisible();
@@ -83,6 +83,16 @@ test(
       page.getByRole("heading", { level: 1, name: "Profile" }),
     ).toBeVisible();
     await expect(
+      page.getByRole("heading", { level: 2, name: "Identity" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Email & session" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Save changes" }),
+    ).toBeDisabled();
+    await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+    await expect(
       page.getByRole("radiogroup", { name: "Appearance" }),
     ).toHaveCount(0);
     await expect(page.getByTestId("support-access-card")).toHaveCount(0);
@@ -90,12 +100,13 @@ test(
       path: info.outputPath(`${modeTag}-desktop-light-profile.png`),
     });
 
-    // Preferences (always visible, Appearance persists across reload)
+    // Preferences (always visible, real shortcuts only, Appearance persists across reload)
     await nav.getByRole("link", { name: "Preferences" }).click();
     await expect(page).toHaveURL(/\/settings\/preferences$/);
     await expect(
       page.getByRole("heading", { level: 1, name: "Preferences" }),
     ).toBeVisible();
+    await expect(page.getByText("Quick create artifact")).toHaveCount(0);
     await page.screenshot({
       path: info.outputPath(`${modeTag}-desktop-light-preferences.png`),
     });
@@ -145,36 +156,46 @@ test(
       path: info.outputPath(`${modeTag}-desktop-light-ai-apps.png`),
     });
 
-    // General
+    // General (Workspace details card matching DoR v8)
     await nav.getByRole("link", { name: "General" }).click();
     await expect(page).toHaveURL(/\/settings\/general$/);
     await expect(
       page.getByRole("heading", { level: 1, name: "General" }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Workspace details" }),
+    ).toBeVisible();
     await expect(page.getByLabel("Workspace name")).toBeVisible();
+    await expect(page.getByLabel("Default artifact visibility")).toBeVisible();
     await page.screenshot({
       path: info.outputPath(`${modeTag}-desktop-light-general.png`),
     });
 
-    // Workspace AI
-    await nav.getByRole("link", { name: "Workspace AI" }).click();
-    await expect(page).toHaveURL(/\/settings\/workspace-ai$/);
-    await expect(
-      page.getByRole("heading", {
-        level: 1,
-        name: hosted ? "Workspace AI" : "Integrations & AI",
-      }),
-    ).toBeVisible();
-    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
-    await expect(page.locator('[data-byok-settings="loading"]')).toHaveCount(0);
-    if (!hosted) {
+    // Workspace AI (or Integrations & AI / Integrations on self-hosted)
+    const wsAiLabel = hosted
+      ? "Workspace AI"
+      : me.flags["ai.byok"]
+        ? "Integrations & AI"
+        : "Integrations";
+    if (!hosted || me.flags["ai.byok"] || me.flags["agents.hosted_ai"]) {
+      await nav.getByRole("link", { name: wsAiLabel }).click();
+      await expect(page).toHaveURL(/\/settings\/workspace-ai$/);
       await expect(
-        page.getByRole("heading", { name: "GitHub App" }),
+        page.getByRole("heading", { level: 1, name: wsAiLabel }),
       ).toBeVisible();
+      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+      await expect(page.locator('[data-byok-settings="loading"]')).toHaveCount(
+        0,
+      );
+      if (!hosted) {
+        await expect(
+          page.getByRole("heading", { name: "GitHub App" }),
+        ).toBeVisible();
+      }
+      await page.screenshot({
+        path: info.outputPath(`${modeTag}-desktop-light-workspace-ai.png`),
+      });
     }
-    await page.screenshot({
-      path: info.outputPath(`${modeTag}-desktop-light-workspace-ai.png`),
-    });
 
     // Billing & Usage
     await nav.getByRole("link", { name: "Billing & Usage" }).click();
@@ -186,20 +207,58 @@ test(
       path: info.outputPath(`${modeTag}-desktop-light-billing.png`),
     });
 
-    // Zero-breakage redirects
-    const redirects: [string, RegExp][] = [
-      ["/settings/instance", /\/settings\/general$/],
-      ["/settings/agents", /\/settings\/assistant$/],
-      ["/settings/connectors", /\/settings\/assistant#connectors$/],
-      ["/settings/machines", /\/settings\/connections#machines$/],
-      ["/settings/integrations", /\/settings\/workspace-ai#integrations$/],
-      ["/settings/directory", /\/settings\/login#directory$/],
-      ["/settings/usage", /\/settings\/plan#usage$/],
-      ["/settings/security", /\/settings\/profile$/],
+    // Zero-breakage redirects + viewport/focus verification on real hash targets
+    const hasDirectory = Boolean(
+      me.flags["settings.directory"] && me.instance.directory,
+    );
+    const hasUsage = !(me.instance.features ?? []).includes("usage_off");
+    const hasWsAi =
+      !hosted || Boolean(me.flags["ai.byok"] || me.flags["agents.hosted_ai"]);
+    const hasMachines = Boolean(me.busOn && me.canConnect);
+    const redirects: [string, RegExp, string | null][] = [
+      ["/settings/instance", /\/settings\/general$/, null],
+      ["/settings/agents", /\/settings\/assistant$/, null],
+      [
+        "/settings/connectors",
+        /\/settings\/assistant#connectors$/,
+        "connectors",
+      ],
+      [
+        "/settings/machines",
+        hasMachines
+          ? /\/settings\/connections#machines$/
+          : /\/settings\/connections$/,
+        hasMachines ? "machines" : null,
+      ],
+      [
+        "/settings/integrations",
+        !hosted
+          ? /\/settings\/workspace-ai#integrations$/
+          : hasWsAi
+            ? /\/settings\/workspace-ai$/
+            : /\/settings\/general$/,
+        hosted ? null : "integrations",
+      ],
+      [
+        "/settings/directory",
+        hasDirectory ? /\/settings\/login#directory$/ : /\/settings\/login$/,
+        hasDirectory ? "directory" : null,
+      ],
+      [
+        "/settings/usage",
+        hasUsage ? /\/settings\/plan#usage$/ : /\/settings\/(plan|general)$/,
+        hasUsage ? "usage" : null,
+      ],
+      ["/settings/security", /\/settings\/profile$/, null],
     ];
-    for (const [from, toRe] of redirects) {
+    for (const [from, toRe, targetId] of redirects) {
       await page.goto(from);
       await expect(page).toHaveURL(toRe);
+      if (targetId) {
+        const anchor = page.locator(`#${targetId}`);
+        await expect(anchor).toBeInViewport();
+        await expect(anchor).toBeFocused();
+      }
     }
 
     // Mobile 390px drill-down (index -> detail -> back to index) in light and dark

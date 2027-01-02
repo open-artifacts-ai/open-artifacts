@@ -17,7 +17,13 @@ import {
   SETTINGS_REDESIGN_FLAG,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installHarness, mount, server } from "./harness";
@@ -132,7 +138,10 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
         redesign: true,
         hosted: true,
         role: "owner",
-        flags: { [SETTINGS_DIRECTORY_FLAG]: true },
+        flags: {
+          [SETTINGS_DIRECTORY_FLAG]: true,
+          [HOSTED_AI_FLAG]: true,
+        },
       });
       mount("/settings/profile");
 
@@ -173,6 +182,48 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
       );
     });
 
+    it("hides Workspace AI in hosted sidebar and redirects /settings/workspace-ai when AI features are off", async () => {
+      stubMe({
+        redesign: true,
+        hosted: true,
+        role: "owner",
+        flags: { [AI_BYOK_FLAG]: false, [HOSTED_AI_FLAG]: false },
+      });
+      const router = mount("/settings/workspace-ai");
+
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/settings/general"),
+      );
+      const nav = await screen.findByTestId("settings-sidebar-nav");
+      const workspaceGroup = within(nav).getByRole("group", {
+        name: "Workspace",
+      });
+      expect(
+        within(workspaceGroup).queryByRole("link", { name: "Workspace AI" }),
+      ).toBeNull();
+    });
+
+    it("labels self-hosted Workspace AI as Integrations when ai.byok is off and omits BYOK card", async () => {
+      stubMe({
+        redesign: true,
+        hosted: false,
+        role: "owner",
+        flags: { [AI_BYOK_FLAG]: false, [HOSTED_AI_FLAG]: false },
+      });
+      mount("/settings/workspace-ai");
+
+      await screen.findByRole("heading", { level: 1, name: "Integrations" });
+      const nav = await screen.findByTestId("settings-sidebar-nav");
+      const workspaceGroup = within(nav).getByRole("group", {
+        name: "Workspace",
+      });
+      expect(
+        within(workspaceGroup).getByRole("link", { name: "Integrations" }),
+      ).toBeInTheDocument();
+      expect(document.getElementById("oa-ws-ai-byok")).toBeNull();
+      expect(document.getElementById("integrations")).toBeInTheDocument();
+    });
+
     it("completely hides the Workspace group for regular Members and guards Workspace routes", async () => {
       stubMe({ redesign: true, hosted: true, role: "member" });
       mount("/settings/profile");
@@ -210,7 +261,7 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
   });
 
   describe("scope separation across Account and Workspace pages (flag ON)", () => {
-    it("keeps Profile strictly personal (no Appearance, Shortcuts, or Support access)", async () => {
+    it("keeps Profile strictly personal with Identity + Email & session cards and no initial dirty state", async () => {
       stubMe({
         redesign: true,
         hosted: true,
@@ -220,9 +271,38 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
           [ADMIN_SUPPORT_ACCESS_FLAG]: true,
         },
       });
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            busOn: true,
+            canConnect: true,
+            displayName: null,
+            suggestedName: "Synthetic Owner",
+            handle: null,
+            flags: {
+              ...DEFAULT_RUNTIME_FLAGS,
+              [SETTINGS_REDESIGN_FLAG]: true,
+              [APP_COMMAND_PALETTE_FLAG]: true,
+              [ADMIN_SUPPORT_ACCESS_FLAG]: true,
+            },
+          }),
+        ),
+      );
       mount("/settings/profile");
 
       await screen.findByRole("heading", { level: 1, name: "Profile" });
+      expect(
+        screen.getByRole("heading", { level: 2, name: "Identity" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { level: 2, name: "Email & session" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Save changes" }),
+      ).toBeDisabled();
+      expect(screen.queryByText("Unsaved changes")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Upload photo" })).toBeNull();
       expect(
         screen.queryByRole("radiogroup", { name: "Appearance" }),
       ).toBeNull();
@@ -271,6 +351,10 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
       expect(
         screen.getByRole("switch", { name: "Keyboard shortcuts" }),
       ).toBeInTheDocument();
+      expect(
+        screen.getByText("Copy link to selected item"),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Quick create artifact")).toBeNull();
       expect(
         await screen.findByTestId("email-capture-address"),
       ).toHaveTextContent("save+elena@in.open-artifacts.app");
@@ -355,27 +439,35 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
 
       await screen.findByRole("heading", { level: 1, name: "General" });
       expect(
+        await screen.findByRole("heading", {
+          level: 2,
+          name: "Workspace details",
+        }),
+      ).toBeInTheDocument();
+      expect(
         await screen.findByLabelText("Workspace name"),
       ).toBeInTheDocument();
+      expect(
+        screen.getByLabelText("Default artifact visibility"),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
       expect(
         await screen.findByTestId("support-access-card"),
       ).toBeInTheDocument();
     });
 
-    it("renders Workspace AI on hosted without self-hosted Integrations card, and with Integrations on self-hosted", async () => {
+    it("renders Workspace AI on hosted with AI enabled (without Integrations card)", async () => {
       stubMe({
         redesign: true,
         hosted: true,
         role: "owner",
-        flags: { [AI_BYOK_FLAG]: false, [HOSTED_AI_FLAG]: false },
+        flags: { [AI_BYOK_FLAG]: true, [HOSTED_AI_FLAG]: true },
       });
       mount("/settings/workspace-ai");
 
       await screen.findByRole("heading", { level: 1, name: "Workspace AI" });
       expect(document.getElementById("integrations")).toBeNull();
-      expect(
-        document.querySelector("[data-byok-off-state]"),
-      ).toBeInTheDocument();
+      expect(document.getElementById("oa-ws-ai-byok")).toBeInTheDocument();
       expect(
         document.querySelector("[data-agents-pointer]"),
       ).toBeInTheDocument();
@@ -392,27 +484,181 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
       ["/settings/directory", "/settings/login", "directory"],
       ["/settings/usage", "/settings/plan", "usage"],
       ["/settings/security", "/settings/profile", ""],
-    ])("redirects %s to %s#%s", async (from, toPath, toHash) => {
-      stubMe({ redesign: true, hosted: true, role: "owner" });
-      const router = mount(from);
+    ])(
+      "redirects %s to %s#%s when target is available",
+      async (from, toPath, toHash) => {
+        stubMe({
+          redesign: true,
+          hosted: false,
+          role: "owner",
+          flags: { [SETTINGS_DIRECTORY_FLAG]: true, [AI_BYOK_FLAG]: true },
+          directory: {
+            mode: "google",
+            healthy: true,
+            unhealthySince: null,
+            banner: false,
+            tokensUnverified: false,
+            state: "ok",
+            staleAt: null,
+            bound: true,
+            heldSweeps: 0,
+          },
+        });
+        const router = mount(from);
+        await waitFor(() => {
+          expect(router.state.location.pathname).toBe(toPath);
+          if (toHash) expect(router.state.location.hash).toBe(toHash);
+        });
+      },
+    );
+
+    it("omits unavailable hashes on redirect (hosted /settings/integrations, directory off, usage_off)", async () => {
+      stubMe({
+        redesign: true,
+        hosted: true,
+        role: "owner",
+        flags: {
+          [AI_BYOK_FLAG]: true,
+          [HOSTED_AI_FLAG]: true,
+          [SETTINGS_DIRECTORY_FLAG]: false,
+        },
+        features: ["usage_off"],
+        billing: {
+          tier: "team",
+          status: "active",
+          trialEndsAt: null,
+          graceUntil: null,
+          creatorsThisMonth: 4,
+          readOnly: false,
+          hasCustomer: true,
+        },
+      });
+
+      const r1 = mount("/settings/integrations");
       await waitFor(() => {
-        expect(router.state.location.pathname).toBe(toPath);
-        if (toHash) expect(router.state.location.hash).toBe(toHash);
+        expect(r1.state.location.pathname).toBe("/settings/workspace-ai");
+        expect(r1.state.location.hash).toBe("");
+      });
+      cleanup();
+
+      const r2 = mount("/settings/directory");
+      await waitFor(() => {
+        expect(r2.state.location.pathname).toBe("/settings/login");
+        expect(r2.state.location.hash).toBe("");
+      });
+      cleanup();
+
+      const r3 = mount("/settings/usage");
+      await waitFor(() => {
+        expect(r3.state.location.pathname).toBe("/settings/plan");
+        expect(r3.state.location.hash).toBe("");
       });
     });
 
-    it("preserves ?ns= redirect from /settings/agents to /agents/roles when agents.consolidated_view is on", async () => {
+    it("preserves legacy /settings/agents#roles and #projects when agents.consolidated_view is OFF", async () => {
+      stubMe({
+        redesign: true,
+        hosted: true,
+        role: "owner",
+        flags: { "agents.consolidated_view": false },
+      });
+
+      const rolesRouter = mount("/agents/roles");
+      await waitFor(() => {
+        expect(rolesRouter.state.location.pathname).toBe("/settings/agents");
+        expect(rolesRouter.state.location.hash).toBe("roles");
+      });
+      await waitFor(() =>
+        expect(document.getElementById("roles")).toBeInTheDocument(),
+      );
+      cleanup();
+
+      const projectsRouter = mount("/agents/projects");
+      await waitFor(() => {
+        expect(projectsRouter.state.location.pathname).toBe("/settings/agents");
+        expect(projectsRouter.state.location.hash).toBe("projects");
+      });
+      await waitFor(() =>
+        expect(document.getElementById("projects")).toBeInTheDocument(),
+      );
+    });
+
+    it("maps legacy /settings/agents hashes and ?ns= cleanly when agents.consolidated_view is ON", async () => {
       stubMe({
         redesign: true,
         hosted: true,
         role: "owner",
         flags: { "agents.consolidated_view": true },
       });
-      const router = mount("/settings/agents?ns=org/repo");
+      const rNs = mount("/settings/agents?ns=org/repo");
       await waitFor(() => {
-        expect(router.state.location.pathname).toBe("/agents/roles");
-        expect(router.state.location.searchStr).toContain("ns=org%2Frepo");
+        expect(rNs.state.location.pathname).toBe("/agents/roles");
+        expect(rNs.state.location.searchStr).toContain("ns=org%2Frepo");
       });
+      cleanup();
+
+      const rProjects = mount("/settings/agents#projects");
+      await waitFor(() => {
+        expect(rProjects.state.location.pathname).toBe("/agents/projects");
+      });
+      cleanup();
+
+      const rApps = mount("/settings/agents#apps");
+      await waitFor(() => {
+        expect(rApps.state.location.pathname).toBe("/settings/connections");
+      });
+    });
+
+    it("focuses and re-aligns hash target after delayed async data renders above #directory", async () => {
+      let resolveLogin!: () => void;
+      const loginReady = new Promise<void>((r) => {
+        resolveLogin = r;
+      });
+      stubMe({
+        redesign: true,
+        hosted: true,
+        role: "owner",
+        flags: { [SETTINGS_DIRECTORY_FLAG]: true },
+        directory: {
+          mode: "google",
+          healthy: true,
+          unhealthySince: null,
+          banner: false,
+          tokensUnverified: false,
+          state: "ok",
+          staleAt: null,
+          bound: true,
+          heldSweeps: 0,
+        },
+      });
+      server.use(
+        http.get(`*${R.loginSettings}`, async () => {
+          await loginReady;
+          return HttpResponse.json({
+            methods: { google: true, email: true, access: false },
+            whoCanJoin: { mode: "invite" },
+            defaultRole: "member",
+            firstInviteSeen: true,
+          });
+        }),
+      );
+
+      mount("/settings/directory");
+      const dirEl = await waitFor(() => {
+        const el = document.getElementById("directory");
+        expect(el).toBeInTheDocument();
+        return el as HTMLElement;
+      });
+      const scrollSpy = vi.fn();
+      dirEl.scrollIntoView = scrollSpy;
+      Object.defineProperty(dirEl, "offsetTop", {
+        configurable: true,
+        get: () => (scrollSpy.mock.calls.length === 0 ? 100 : 620),
+      });
+
+      resolveLogin();
+      await waitFor(() => expect(document.activeElement).toBe(dirEl));
+      await waitFor(() => expect(scrollSpy).toHaveBeenCalled());
     });
   });
 

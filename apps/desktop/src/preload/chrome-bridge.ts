@@ -3,6 +3,7 @@ import type {
   ConnectorDocsId,
   ConnectorId,
   DesktopIpcChannel,
+  DesktopSettingsSection,
   MemoryScanDays,
   MemoryScanHarnessId,
   QuickCapturePayload,
@@ -99,7 +100,10 @@ export interface ChromeDesktopApi {
     readonly readCachedDoc?: (artifactId: string) => Promise<string | null>;
     readonly quit?: () => Promise<unknown>;
     readonly status: () => Promise<unknown>;
-    readonly settings?: (action: SettingsAction) => Promise<unknown>;
+    readonly settings?: (
+      action: SettingsAction,
+      section?: DesktopSettingsSection,
+    ) => Promise<unknown>;
     readonly checkUpdates: () => Promise<unknown>;
     readonly restartToUpdate: () => Promise<unknown>;
     readonly submitQuitDecision?: (
@@ -322,7 +326,8 @@ export function createChromeBridge(
         }) as Promise<string | null>,
       status: () => invoke("app:status", {}),
       quit: () => invoke("app:quit", {}),
-      settings: (action: SettingsAction) => invoke("app:settings", { action }),
+      settings: (action: SettingsAction, section?: DesktopSettingsSection) =>
+        invoke("app:settings", section ? { action, section } : { action }),
       checkUpdates: () => invoke("app:check-updates", {}),
       restartToUpdate: () => invoke("app:restart-to-update", {}),
       submitQuitDecision: (decision: QuitDecisionAction) =>
