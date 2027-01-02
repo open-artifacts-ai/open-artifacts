@@ -397,6 +397,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   }
   #busy = new Set<string>();
   #inFlightBusChains = new Set<string>();
+  #inFlightBusStarts = 0;
+  #inFlightBusSenderStarts = new Map<string, number>();
   #libraryRuns = new Map<string, AbortController>();
   #stepControllers = new Map<string, Set<AbortController>>();
   get #kv() {
@@ -1037,6 +1039,30 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     await this.#cancelLibraryWatchdog(runId);
   }
 
+  #reserveBusStart(senderId: string, now: number): (() => void) | null {
+    const persisted = (this.#kv.get<BusStart[]>(BUS_STARTS) ?? []).filter(
+      (s) => now - s.at < 60_000,
+    );
+    const senderInFlight = this.#inFlightBusSenderStarts.get(senderId) ?? 0;
+    if (
+      persisted.length + this.#inFlightBusStarts >= MAX_TOTAL_PEER_TURNS ||
+      persisted.filter((s) => s.sender === senderId).length + senderInFlight >=
+        MAX_PEER_TURNS
+    )
+      return null;
+    this.#inFlightBusStarts++;
+    this.#inFlightBusSenderStarts.set(senderId, senderInFlight + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#inFlightBusStarts = Math.max(0, this.#inFlightBusStarts - 1);
+      const cur = this.#inFlightBusSenderStarts.get(senderId) ?? 0;
+      if (cur <= 1) this.#inFlightBusSenderStarts.delete(senderId);
+      else this.#inFlightBusSenderStarts.set(senderId, cur - 1);
+    };
+  }
+
   async receiveBusMessage(
     userId: string,
     message: BusPeerMessage,
@@ -1072,17 +1098,19 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       (s) => now - s.at < 60_000,
     );
     if (
-      starts.length >= MAX_TOTAL_PEER_TURNS ||
-      starts.filter((s) => s.sender === message.senderId).length >=
+      starts.length + this.#inFlightBusStarts >= MAX_TOTAL_PEER_TURNS ||
+      starts.filter((s) => s.sender === message.senderId).length +
+        (this.#inFlightBusSenderStarts.get(message.senderId) ?? 0) >=
         MAX_PEER_TURNS
     )
       return "rate_limited";
 
-    const commitOrigin = (chainId: string) => {
+    const commitOrigin = (chainId: string, releaseStart: () => void) => {
       const committedAt = Date.now();
       const latestStarts = (this.#kv.get<BusStart[]>(BUS_STARTS) ?? []).filter(
         (s) => committedAt - s.at < 60_000,
       );
+      releaseStart();
       this.#kv.put(BUS_STARTS, [
         ...latestStarts,
         { sender: message.senderId, at: committedAt },
@@ -1097,24 +1125,17 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     // runs, and only the member's own unanswered send can take the reply.
     if ("library" in origin) {
       if (!(await libraryThreadOn(this.env, auth.user))) return "unavailable";
+      if (!this.#isMember(userId)) return "unavailable";
+      const postFlagNow = Date.now();
+      const freshOrigin = this.#origins(postFlagNow).find(
+        (o) => o.chainId === origin.chainId && "library" in o,
+      );
+      if (!freshOrigin) return "uncorrelated";
       if (this.#inFlightBusChains.has(origin.chainId)) return "uncorrelated";
+      const releaseStart = this.#reserveBusStart(message.senderId, postFlagNow);
+      if (!releaseStart) return "rate_limited";
       this.#inFlightBusChains.add(origin.chainId);
       try {
-        if (!this.#isMember(userId)) return "unavailable";
-        const postFlagNow = Date.now();
-        const freshOrigin = this.#origins(postFlagNow).find(
-          (o) => o.chainId === origin.chainId && "library" in o,
-        );
-        if (!freshOrigin) return "uncorrelated";
-        const freshStarts = (this.#kv.get<BusStart[]>(BUS_STARTS) ?? []).filter(
-          (s) => postFlagNow - s.at < 60_000,
-        );
-        if (
-          freshStarts.length >= MAX_TOTAL_PEER_TURNS ||
-          freshStarts.filter((s) => s.sender === message.senderId).length >=
-            MAX_PEER_TURNS
-        )
-          return "rate_limited";
         const filed = await takeReply(
           this.env,
           userId,
@@ -1128,7 +1149,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           },
         );
         if (!filed) return "uncorrelated";
-        commitOrigin(freshOrigin.chainId);
+        commitOrigin(freshOrigin.chainId, releaseStart);
         const cur = this.#readLibraryLedger();
         const existing = cur.find((r) => r.chainId === freshOrigin.chainId);
         if (existing) {
@@ -1140,11 +1161,14 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         }
         return "accepted";
       } finally {
+        releaseStart();
         this.#inFlightBusChains.delete(origin.chainId);
       }
     }
 
     if (this.#inFlightBusChains.has(origin.chainId)) return "uncorrelated";
+    const releaseStart = this.#reserveBusStart(message.senderId, now);
+    if (!releaseStart) return "rate_limited";
     this.#inFlightBusChains.add(origin.chainId);
     // Return once credit reservation succeeds, without waiting for inference.
     return new Promise<BusAdmission>((resolve) => {
@@ -1152,12 +1176,13 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       const finish = (result: BusAdmission) => {
         if (settled) return;
         settled = true;
+        releaseStart();
         this.#inFlightBusChains.delete(origin.chainId);
         resolve(result);
       };
       trackHostedAiTask(
         runBusPeerTurn(this.env, auth, message, origin, () => {
-          commitOrigin(origin.chainId);
+          commitOrigin(origin.chainId, releaseStart);
           finish("accepted");
         })
           .catch((err) => {

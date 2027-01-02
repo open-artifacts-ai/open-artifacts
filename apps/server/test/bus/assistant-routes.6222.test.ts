@@ -12,7 +12,8 @@ import { setHostedAiTaskObserver } from "../../src/ai/dispatch.js";
 import { app } from "../../src/app.js";
 import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
-import { api } from "../helpers.js";
+import * as libraryThreadDb from "../../src/services/library-thread.js";
+import { api, deferred } from "../helpers.js";
 import {
   daemon,
   e,
@@ -668,6 +669,156 @@ describe.each([
       expect(dup.receipt).toMatchObject({ state: "refused", reason: "closed" });
       expect(dup.update.state).toBe("refused");
       expect((await s.libraryThread()).entries).toHaveLength(2);
+    });
+
+    it("counts in-flight reservations toward global and per-sender rate limits under concurrent barriered replies", async () => {
+      const s = await setupScene(hosted);
+
+      // Register a second live peer ("Design") on the same daemon.
+      s.d.send({
+        ...up("up-des", "des-ref", "DesSession", "project"),
+        name_chosen: true,
+      } as ClientFrame);
+      await waitFor(s.d, "agent_ok");
+      const desId = (await s.hub.snapshot()).agents.find(
+        (x) => x.name === "DesSession",
+      )?.id;
+      if (!desId) throw new Error("missing DesSession agent");
+      expect((await s.hub.putRole("project", "Design", desId)).ok).toBe(true);
+
+      // Open one Library send to @Product and one to @Design.
+      const sendProd = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product check launch blocker",
+      });
+      expect(sendProd.status, await sendProd.clone().text()).toBe(202);
+      await waitFor(s.d, "deliver");
+
+      const sendDes = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Design check launch blocker",
+      });
+      expect(sendDes.status, await sendDes.clone().text()).toBe(202);
+      await waitFor(s.d, "deliver");
+
+      // Seed 5 recent starts so exactly 1 global slot remains (5/6).
+      const now = Date.now();
+      await runInDurableObject(s.a, (_, state) => {
+        state.storage.kv.put(
+          "bus:starts",
+          Array.from({ length: 5 }, (_, i) => ({
+            sender: `prior-peer-${i}`,
+            at: now,
+          })),
+        );
+      });
+
+      // Pause the first takeReply call at a barrier while the second peer replies concurrently.
+      const origTakeReply = libraryThreadDb.takeReply;
+      const gate = deferred<void>();
+      let takeReplyCalls = 0;
+      vi.spyOn(libraryThreadDb, "takeReply").mockImplementation(
+        async (...args) => {
+          takeReplyCalls += 1;
+          await gate.promise;
+          return origTakeReply(...args);
+        },
+      );
+
+      const prodFrameId = newId();
+      const desFrameId = newId();
+      try {
+        // Send both replies back-to-back from distinct peers so BusHub dispatches
+        // both AssistantAgent.receiveBusMessage RPCs concurrently.
+        s.d.send({
+          v: 1,
+          type: "send",
+          id: prodFrameId,
+          from_ref: "prod-ref",
+          to_name: "Assistant",
+          to_namespace: "hosted",
+          body: "Product reply competing for slot 6.",
+        } as ClientFrame);
+        s.d.send({
+          v: 1,
+          type: "send",
+          id: desFrameId,
+          from_ref: "des-ref",
+          to_name: "Assistant",
+          to_namespace: "hosted",
+          body: "Design reply competing for slot 6.",
+        } as ClientFrame);
+
+        // One peer holds slot 6 at the takeReply barrier; the other MUST fail
+        // immediately with rate_limited BEFORE the barrier is released.
+        let refusedFrameId: string | undefined;
+        let refusedUpdateSeen = false;
+        for (
+          let i = 0;
+          i < 20 && (!refusedFrameId || !refusedUpdateSeen);
+          i++
+        ) {
+          const frame = await s.d.next();
+          if (
+            frame.type === "error" &&
+            (frame.id === prodFrameId || frame.id === desFrameId)
+          ) {
+            expect(frame.code).toBe("rate_limited");
+            refusedFrameId = frame.id;
+          } else if (frame.type === "receipt_update") {
+            expect(frame).toMatchObject({
+              state: "refused",
+              reason: "inbox_full",
+            });
+            refusedUpdateSeen = true;
+          }
+        }
+        expect(refusedFrameId).toBeTruthy();
+        expect(refusedUpdateSeen).toBe(true);
+
+        // Release the takeReply barrier so the admitted peer commits to 6/6.
+        gate.resolve();
+        const winnerFrameId =
+          refusedFrameId === prodFrameId ? desFrameId : prodFrameId;
+        const winnerPeer = winnerFrameId === prodFrameId ? "Product" : "Design";
+        const refusedPeer =
+          winnerFrameId === prodFrameId ? "Design" : "Product";
+
+        const winnerReceipt = await waitForId(s.d, "receipt", winnerFrameId);
+        expect(winnerReceipt.state).toBe("pending");
+        const winnerUpdate = await waitFor(s.d, "receipt_update");
+        expect(winnerUpdate).toMatchObject({
+          msg_id: winnerReceipt.msg_id,
+          state: "delivered",
+        });
+
+        expect(takeReplyCalls).toBe(1);
+        const starts = await runInDurableObject(
+          s.a,
+          (_, state) => state.storage.kv.get<unknown[]>("bus:starts") ?? [],
+        );
+        expect(starts).toHaveLength(6);
+
+        // The rate-limited peer's origin and route remain intact; only the winner was filed.
+        const remainingOrigins = await runInDurableObject(
+          s.a,
+          (_, state) =>
+            state.storage.kv.get<{ peer: string }[]>("bus:origins") ?? [],
+        );
+        expect(remainingOrigins).toHaveLength(1);
+        expect(remainingOrigins[0]?.peer).toBe(refusedPeer);
+        const remainingRoutes = await s.storedRoutes();
+        expect(remainingRoutes).toHaveLength(1);
+        expect(remainingRoutes[0]?.name).toBe(refusedPeer);
+
+        const thread = await s.libraryThread();
+        const agentReplies = thread.entries.filter((e) => e.role === "agent");
+        expect(agentReplies).toHaveLength(1);
+        expect(agentReplies[0]).toMatchObject({
+          agent: winnerPeer,
+          body: `${winnerPeer} reply competing for slot 6.`,
+        });
+      } finally {
+        gate.resolve();
+      }
     });
   },
 );
