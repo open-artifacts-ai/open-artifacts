@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { memoryMcpUrl } from "@oa/bus-adapter-claude-code";
 import { type Doc, parseJsonc } from "@oa/bus-adapter-mcp-json";
 import { folderHomeLookup, listInstances, MAIN_INSTANCE } from "@oa/bus-daemon";
@@ -11,7 +12,7 @@ import {
 import type { Ctx } from "../context.ts";
 import { paths } from "./adapters.ts";
 import { readToml } from "./codex.ts";
-import { isMemoryProxy, isProxy } from "./machine-proxy.ts";
+import { isMemoryProxy, isProxy, proxyOwner } from "./machine-proxy.ts";
 
 type Local = Pick<Ctx, "home" | "userHome" | "env" | "cwd">;
 const add = {
@@ -92,8 +93,11 @@ export function memoryCoverage(
           ? { command: e.command[0], args: e.command.slice(1) }
           : e;
         if (e.command !== undefined) {
-          const env = record(e.environment ?? e.env);
-          if (env.OA_BUS_HOME !== undefined && env.OA_BUS_HOME !== ctx.home)
+          const owner = proxyOwner(e);
+          if (
+            owner === null ||
+            (owner !== undefined && resolve(owner) !== resolve(ctx.home))
+          )
             continue;
           pages ||= isProxy(proxy, origin);
           memory ||= isMemoryProxy(proxy, origin);

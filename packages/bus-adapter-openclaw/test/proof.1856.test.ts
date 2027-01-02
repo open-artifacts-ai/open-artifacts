@@ -301,6 +301,55 @@ describe("which tools get it", () => {
     },
   );
 
+  it("managedTargets recognizes Desktop 'mcp open-artifacts --instance' entries (#6212)", () => {
+    const home = mkdtempSync(join(tmpdir(), "oa-openclaw-6212-"));
+    const servers = {
+      primary: {
+        command: "/Users/leo/.oa-bus/runtime/desktop/node",
+        args: [
+          "/Users/leo/.oa-bus/runtime/desktop/oa-bus.mjs",
+          "mcp",
+          "open-artifacts",
+          "--instance",
+          "https://HQ.Open-Artifacts.App/",
+        ],
+      },
+      cli: {
+        command: "oa-bus",
+        args: [
+          "mcp-artifacts",
+          "--instance",
+          "https://secondary.test",
+          "--no-color",
+        ],
+      },
+    };
+    try {
+      vi.stubEnv("OA_BUS_HOME", home);
+      writeFileSync(
+        join(home, "openclaw-machine-proxy.json"),
+        JSON.stringify(
+          Object.entries(servers).map(([name, installed]) => ({
+            path: ["mcp", "servers", name],
+            installed,
+          })),
+        ),
+      );
+      const targets = managedTargets(servers);
+      expect(targets.get("primary")).toEqual({
+        origin: "https://hq.open-artifacts.app",
+        local: true,
+      });
+      expect(targets.get("cli")).toEqual({
+        origin: "https://secondary.test",
+        local: true,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("adds only the argument, never edits the model's own params", async () => {
     const s = setup();
     const run = await userRun(s);

@@ -80,6 +80,7 @@ export function claudeProofChecks(
     projectFile: join(ctx.cwd, ".mcp.json"),
     cwd: ctx.cwd,
     recorded: rec.proofs,
+    defaultBusHome: join(ctx.userHome, ".oa-bus"),
     ...(instance ? { instance } : {}),
     ...(isDefaultHome(ctx.home, ctx.userHome) ? {} : { busHome: ctx.home }),
   });

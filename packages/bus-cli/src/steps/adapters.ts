@@ -149,7 +149,12 @@ import {
   kimiHooksState,
   uninstallKimiHooks,
 } from "./kimi-hooks.ts";
-import { isProxy, machineProxyOrigin } from "./machine-proxy.ts";
+import {
+  isProxy,
+  machineProxyOrigin,
+  parseProxyArgs,
+  proxyOwnedBy,
+} from "./machine-proxy.ts";
 import {
   installOpenclaw,
   OPENCLAW_MARKER,
@@ -983,6 +988,7 @@ function pluginProxy(
     ],
   }[harness];
   const existing = files.filter(present);
+  const defaultBusHome = join(deps.home, ".oa-bus");
   const busHome = harness === "freehand" ? deps.busHome : movedHome(deps);
   const record = join(
     p.busDir,
@@ -990,7 +996,7 @@ function pluginProxy(
   );
   return {
     configured: (origin: string) =>
-      pluginProxyConfigured(existing, format, origin, busHome),
+      pluginProxyConfigured(existing, format, origin, busHome, defaultBusHome),
     install(defaultName?: string | false) {
       const origin = signedOrigin(deps);
       return origin
@@ -1002,6 +1008,7 @@ function pluginProxy(
             write: writeAtomic,
             busBin: deps.busBin,
             busHome,
+            defaultBusHome,
             origin,
           })
         : false;
@@ -1068,6 +1075,7 @@ export const agyEntryIo = (
       mkdirSync(p.busDir, { recursive: true, mode: 0o700 });
       writeAtomic(p.agyPages, data, 0o600);
     },
+    defaultBusHome: join(deps.home, ".oa-bus"),
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
       : {}),
@@ -1109,6 +1117,7 @@ export const t3AgyEntryIo = (
         rootDir: p.busDir,
       });
     },
+    defaultBusHome: join(deps.home, ".oa-bus"),
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
       : {}),
@@ -2746,6 +2755,7 @@ export function inspectT3AgyConfigs(
   const server = deps.busBin === undefined ? undefined : agyServer(deps.busBin);
   const hookHome = agyHookHome(deps);
   const moved = movedHome(deps);
+  const defaultBusHome = join(deps.home, ".oa-bus");
   const configs: string[] = [];
   const problems: T3AgyConfigProblem[] = [];
 
@@ -2812,10 +2822,10 @@ export function inspectT3AgyConfigs(
       if (!isObj(e) || e.disabled === true) continue;
       if (!Array.isArray(e.args)) continue;
       const args = e.args as unknown[];
-      const proxyIdx = Math.max(
-        args.lastIndexOf("mcp-artifacts"),
-        args.lastIndexOf("mcp-proxy"),
-      );
+      const parsed = parseProxyArgs(args, "artifacts");
+      const proxyIdx = parsed
+        ? parsed.launcherEnd
+        : args.lastIndexOf("mcp-proxy");
       if (proxyIdx < 0) continue;
       const missingBin = t3EntryMissingExecutable(e, proxyIdx, deps.which);
       if (missingBin !== undefined) {
@@ -2833,7 +2843,7 @@ export function inspectT3AgyConfigs(
           isObj(e) &&
           isProxy(e, t.origin) &&
           e.disabled !== true &&
-          (isObj(e.env) ? e.env.OA_BUS_HOME : undefined) === moved,
+          proxyOwnedBy(e, moved, defaultBusHome),
       );
       if (!hasProxy) {
         problems.push({ file, problem: "missing-proxy", origin: t.origin });
@@ -2866,6 +2876,7 @@ export function isAntigravityWired(
   const p = paths(deps as AdapterDeps);
   const hookHome = agyHookHome(deps);
   const moved = movedHome(deps);
+  const defaultBusHome = join(deps.home, ".oa-bus");
   const targets = enrolledProxyTargets(p.busDir);
   const hasHomeProxy = (map: Doc) =>
     targets.some((t) =>
@@ -2873,7 +2884,7 @@ export function isAntigravityWired(
         (e) =>
           isObj(e) &&
           isProxy(e, t.origin) &&
-          (isObj(e.env) ? e.env.OA_BUS_HOME : undefined) === moved,
+          proxyOwnedBy(e, moved, defaultBusHome),
       ),
     );
 

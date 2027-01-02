@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Deps } from "../deps.ts";
+import { isProxyArgs } from "./machine-proxy.ts";
 import {
   claudeSettingsFile,
   clearOutputStyleIfOurs,
@@ -196,9 +197,8 @@ export async function mcpNamespace(
     .split(/\s+/);
   if (
     /^[ \t]*Command:[ \t]*\S+/m.test(r.stdout) &&
-    args?.at(-3) === "mcp-artifacts" &&
-    args.at(-2) === "--instance" &&
-    args.at(-1) === origin
+    args !== undefined &&
+    isProxyArgs(args, origin)
   )
     return { name: DEFAULT_MCP_SERVER };
   return { why: "none" };

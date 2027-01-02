@@ -76,6 +76,41 @@ class ProofServers(unittest.TestCase):
                 servers["custom"]["command"] = "changed"
                 self.assertEqual(proof_mod.proof_servers(), {"second": (origins["second"], True)})
 
+    def test_receipts_recognize_desktop_mcp_open_artifacts_args(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            servers = {
+                "desktop": {
+                    "command": "/Users/leo/.oa-bus/runtime/desktop/node",
+                    "args": [
+                        "/Users/leo/.oa-bus/runtime/desktop/oa-bus.mjs",
+                        "mcp",
+                        "open-artifacts",
+                        "--instance",
+                        "https://HQ.Open-Artifacts.App/",
+                    ],
+                },
+                "cli": {
+                    "command": "oa-bus",
+                    "args": ["mcp-artifacts", "--instance", ORIGIN, "--no-color"],
+                },
+            }
+            rows = [{"file": str(home / "config.yaml"), "path": ["mcp_servers", name], "installed": entry}
+                    for name, entry in servers.items()]
+            (home / "hermes-machine-proxy.json").write_text(json.dumps(rows))
+            modules = {
+                "hermes_cli.config": SimpleNamespace(load_config=lambda: {"mcp_servers": servers}),
+                "hermes_constants": SimpleNamespace(get_hermes_home=lambda: home),
+            }
+            with patch.dict("sys.modules", modules), patch.dict(os.environ, OA_BUS_HOME=directory):
+                self.assertEqual(
+                    proof_mod.proof_servers(),
+                    {
+                        "desktop": ("https://hq.open-artifacts.app", True),
+                        "cli": (ORIGIN, True),
+                    },
+                )
+
 
 class FakeDaemon:
     """A daemon on a real unix socket that answers hello, and link_proof as scripted."""

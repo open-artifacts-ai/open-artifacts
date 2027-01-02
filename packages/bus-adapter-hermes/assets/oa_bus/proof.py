@@ -43,6 +43,57 @@ _MARK = "_oa_proof_wrapper"
 _CFG = "_oa_proof_cfg"
 
 
+def _proxy_origin(args):
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return None
+    for i in range(len(args) - 1, -1, -1):
+        if args[i] == "mcp-artifacts":
+            cmd_len = 1
+        elif args[i] == "mcp" and i + 1 < len(args) and args[i + 1] == "open-artifacts":
+            cmd_len = 2
+        else:
+            continue
+        if i > 0 and args[i - 1] in ("--home", "--instance"):
+            continue
+        raw = None
+        ok = True
+        j = i + cmd_len
+        while j < len(args):
+            tok = args[j]
+            if tok == "--no-color":
+                j += 1
+            elif tok == "--instance" and j + 1 < len(args) and args[j + 1]:
+                raw = args[j + 1]
+                j += 2
+            elif tok.startswith("--instance=") and len(tok) > 11:
+                raw = tok[11:]
+                j += 1
+            elif tok == "--home" and j + 1 < len(args) and args[j + 1]:
+                j += 2
+            elif tok.startswith("--home=") and len(tok) > 7:
+                j += 1
+            else:
+                ok = False
+                break
+        if not ok or not raw:
+            continue
+        u = urlsplit(raw)
+        if (
+            u.scheme in ("https", "http")
+            and u.hostname
+            and u.username is None
+            and u.password is None
+            and u.path in ("", "/")
+            and not u.query
+            and not u.fragment
+        ):
+            host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+            default_port = 443 if u.scheme == "https" else 80
+            port = f":{u.port}" if u.port and u.port != default_port else ""
+            return f"{u.scheme}://{host}{port}"
+    return None
+
+
 def proof_servers(home=None):
     """Map exact server keys to (origin, managed stdio) for this Hermes profile."""
     try:
@@ -75,10 +126,9 @@ def proof_servers(home=None):
             entry = servers.get(path[1])
             if not isinstance(entry, dict) or entry != row["installed"]:
                 continue
-            args = entry.get("args")
-            if (isinstance(args, list) and args[-3:-1] == ["mcp-artifacts", "--instance"]
-                    and isinstance(args[-1], str) and args[-1]):
-                result[path[1]] = (args[-1], True)
+            origin = _proxy_origin(entry.get("args"))
+            if origin:
+                result[path[1]] = (origin, True)
         return result
     except (ImportError, KeyError, TypeError, IndexError, OSError, ValueError):
         return {}

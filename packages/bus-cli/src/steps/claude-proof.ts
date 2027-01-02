@@ -12,7 +12,12 @@ import {
 } from "@oa/bus-adapter-mcp-json";
 import { canonicalAddress, MAIN_INSTANCE } from "@oa/bus-daemon";
 import { splitWindowsCommandLine } from "@oa/bus-ipc";
-import { isProxy, proxyCommand } from "./machine-proxy.ts";
+import {
+  isProxy,
+  proxyCommand,
+  proxyOwnedBy,
+  proxyOwner,
+} from "./machine-proxy.ts";
 import { windowsCommand } from "./windows-command.ts";
 
 /**
@@ -649,6 +654,8 @@ export function proofReport(
     recorded?: ProofRecord[];
     /** This bus's home when it is not the default one. */
     busHome?: string;
+    /** The default `<userHome>/.oa-bus` path, so Desktop's explicit default-home pin matches. */
+    defaultBusHome?: string;
     /** An added instance: entries are found by its address and need its own helper form. */
     instance?: InstanceTarget;
   } = {},
@@ -670,12 +677,14 @@ export function proofReport(
   if (doc) {
     for (const f of allEntries(doc)) {
       if (!isProxy(f.entry, origin)) continue;
-      const owner = isRecord(f.entry.env) ? f.entry.env.OA_BUS_HOME : undefined;
+      const owner = proxyOwner(f.entry);
       report.entries.push({
         name: f.name,
         scope: f.scope,
         project: f.project,
-        state: owner === opts.busHome ? "proxy" : "other-bus",
+        state: proxyOwnedBy(f.entry, opts.busHome, opts.defaultBusHome)
+          ? "proxy"
+          : "other-bus",
         owner: typeof owner === "string" ? owner : undefined,
       });
       if (f.scope === "local" && f.project === opts.cwd) localNames.add(f.name);
