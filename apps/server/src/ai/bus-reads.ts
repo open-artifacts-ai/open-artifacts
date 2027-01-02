@@ -1,4 +1,4 @@
-import { AgentStatusSchema } from "@oa/bus-protocol";
+import { AgentStatusSchema, BUS_TOOL_DEFS } from "@oa/bus-protocol";
 import {
   AI_TOOL_SEARCH_FLAG,
   HOSTED_AI_FLAG,
@@ -14,6 +14,21 @@ import {
   type HostedAiToolOutcome,
   wrapUntrustedContent,
 } from "./tools.js";
+import type { AiToolDefinition } from "./workers-ai.js";
+
+const BUS_SELF_DESCRIPTION =
+  "Read your actual Assistant bus address, role and outbound scope.";
+const busSelfDef = BUS_TOOL_DEFS.find((t) => t.name === "self");
+if (!busSelfDef) throw new Error("Missing bus self definition");
+
+export const BUS_SELF_TOOL: AiToolDefinition = {
+  type: "function",
+  function: {
+    name: busSelfDef.name,
+    description: BUS_SELF_DESCRIPTION,
+    parameters: busSelfDef.inputSchema,
+  },
+};
 
 export function isBusRead(name: string) {
   return name === "self" || name === "list_agents";
@@ -48,7 +63,7 @@ export function busToolDefinition(
     t.name === "set_status"
       ? "Report your own status on the member's bus roster for up to 15 minutes. Keep labels brief and free of private details. No notification or role change."
       : t.name === "self"
-        ? "Read your actual Assistant bus address, role and outbound scope."
+        ? BUS_SELF_DESCRIPTION
         : "List live peers, their self-reported status and roles in scope. Set all to include away agents. Only live peers can receive a new message.";
   return [{ ...t, summary: description, description }];
 }
