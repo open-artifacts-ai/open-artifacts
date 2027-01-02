@@ -336,6 +336,22 @@ import {
 // #1296, bus/roles.ts). org_id stays on every row, always
 // OWNER_ORG_ID (Product: a constant for now).
 
+/**
+ * Open reply route from Hosted Assistant to a peer agent (#6222).
+ * `dest` identifies the exact destination surface (`"library:<userId>"` or
+ * `"page:<artifactId>:<threadId>"`) so overlapping sends from the same thread
+ * correlate safely while distinct destinations remain isolated.
+ */
+type AssistantRoute = {
+  agentId: string;
+  namespace: string;
+  name: string;
+  chainId: string;
+  at: number;
+  hop: number;
+  dest?: string;
+};
+
 /** The one org id every hub row carries. */
 export const OWNER_ORG_ID = "owner";
 
@@ -5116,6 +5132,9 @@ export class BusHub extends DurableObject<Env> {
   /** #3132: a gate the queued follow work (re-keys, unfollows) waits on; null in production. */
   #followGate: Promise<void> | null = null;
 
+  /** #6222: serialize assistant-bound replies per (sender.id, sender.namespace) so concurrent replies never race on the same route. */
+  #assistantReplyLocks = new Map<string, Promise<void>>();
+
   /** Tests only, like setTestClock: holds queued follow work until `gate` settles. */
   static setTestFollowGate(hub: BusHub, gate: Promise<void> | null): void {
     unwrapHub(hub).#followGate = gate;
@@ -5577,6 +5596,7 @@ export class BusHub extends DurableObject<Env> {
     artifactId?: string,
     threadId?: string,
     expectedAgentId?: string,
+    originKind?: "library",
   ) {
     const parsed = BusSend.safeParse(input);
     if (!parsed.success || !isId(chainId))
@@ -5643,18 +5663,29 @@ export class BusHub extends DurableObject<Env> {
       const routes = this.#assistantRoutes(now).filter(
         (r) => !replaced.has(r.chainId),
       );
-      routes.push({
-        agentId: target.id,
-        namespace: target.namespace,
-        name: target.name,
-        chainId,
-        at: now,
-        hop: 1,
-      });
-      this.ctx.storage.kv.put(
-        "assistant:routes",
-        routes.slice(-MAX_BUS_ROUTES),
-      );
+      const dest =
+        artifactId && threadId && isId(artifactId) && isId(threadId)
+          ? `page:${artifactId}:${threadId}`
+          : originKind === "library"
+            ? `library:${userId}`
+            : undefined;
+      if (dest) {
+        routes.push({
+          agentId: target.id,
+          namespace: target.namespace,
+          name: target.name,
+          chainId,
+          at: now,
+          hop: 1,
+          dest,
+        });
+        this.ctx.storage.kv.put(
+          "assistant:routes",
+          routes.slice(-MAX_BUS_ROUTES),
+        );
+      } else if (replaced.size > 0) {
+        this.ctx.storage.kv.put("assistant:routes", routes);
+      }
     }
     await this.#commitArm();
     return result.ok ? { ...result, replaced: [...replaced] } : result;
@@ -5881,18 +5912,9 @@ export class BusHub extends DurableObject<Env> {
     return out;
   }
 
-  #assistantRoutes(now: number) {
+  #assistantRoutes(now: number): AssistantRoute[] {
     return (
-      this.ctx.storage.kv.get<
-        {
-          agentId: string;
-          namespace: string;
-          name: string;
-          chainId: string;
-          at: number;
-          hop: number;
-        }[]
-      >("assistant:routes") ?? []
+      this.ctx.storage.kv.get<AssistantRoute[]>("assistant:routes") ?? []
     ).filter((r) => now - r.at < BUS_ROUTE_TTL);
   }
 
@@ -12307,37 +12329,72 @@ export class BusHub extends DurableObject<Env> {
     if (this.#sendKeys !== null) this.#sendKeys++;
     this.#arm(now + 60000);
     this.#arm(now + SEND_KEY_RETAIN_MS + 1);
-    // The wire has no trusted reply-to message field. Consume only an exact
-    // session + namespace match, never guess between overlapping requests.
-    const routes = this.#assistantRoutes(now);
-    const matches = routes.filter(
-      (r) => r.agentId === sender.id && r.namespace === sender.namespace,
-    );
-    const route =
-      matches.length === 1 && matches[0].name === sender.name
-        ? matches[0]
-        : undefined;
-    if (matches.length && !BUS_ACK.test(f.body.trim()))
-      this.ctx.storage.kv.put(
-        "assistant:routes",
-        routes.filter((r) => !matches.includes(r)),
-      );
+    // The wire has no trusted reply-to message field. Serialize per-peer
+    // replies so back-to-back replies against overlapping sends never race on
+    // the same route. Correlate an exact session + namespace match when either
+    // a single open route exists or every overlapping open route targets the
+    // exact same destination (e.g., multiple messages from the same Library
+    // thread or same page thread). Never guess across distinct destinations or
+    // wipe routes before delivery succeeds (#6222).
+    const peerKey = `${sender.id}\0${sender.namespace}`;
+    const prev = this.#assistantReplyLocks.get(peerKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    this.#assistantReplyLocks.set(peerKey, tail);
+    await prev;
     let admission: BusAdmission;
+    let at: number;
     try {
-      admission = await ns
-        .get(ns.idFromName(`assistant:${userId}`))
-        .receiveBusMessage(userId, {
-          from: sender.name,
-          senderId: sender.id,
-          namespace: sender.namespace,
-          text: f.body,
-          chainId: route?.chainId ?? msgId,
-          hop: (route?.hop ?? 0) + 1,
-        });
-    } catch {
-      admission = "unavailable";
+      const routes = this.#assistantRoutes(this.#now());
+      const matches = routes.filter(
+        (r) => r.agentId === sender.id && r.namespace === sender.namespace,
+      );
+      let route: AssistantRoute | undefined;
+      if (matches.length === 1) {
+        if (matches[0].name === sender.name) route = matches[0];
+      } else if (matches.length > 1) {
+        const firstDest = matches[0].dest;
+        if (
+          typeof firstDest === "string" &&
+          firstDest.length > 0 &&
+          matches.every((r) => r.dest === firstDest)
+        ) {
+          const latest = matches.reduce((best, r) =>
+            r.at >= best.at ? r : best,
+          );
+          if (latest.name === sender.name) route = latest;
+        }
+      }
+      try {
+        admission = await ns
+          .get(ns.idFromName(`assistant:${userId}`))
+          .receiveBusMessage(userId, {
+            from: sender.name,
+            senderId: sender.id,
+            namespace: sender.namespace,
+            text: f.body,
+            chainId: route?.chainId ?? msgId,
+            hop: (route?.hop ?? 0) + 1,
+          });
+      } catch {
+        admission = "unavailable";
+      }
+      at = this.#now();
+      if (admission === "accepted" && route && !BUS_ACK.test(f.body.trim())) {
+        this.ctx.storage.kv.put(
+          "assistant:routes",
+          this.#assistantRoutes(at).filter((r) => r.chainId !== route.chainId),
+        );
+      }
+    } finally {
+      release();
+      if (this.#assistantReplyLocks.get(peerKey) === tail) {
+        this.#assistantReplyLocks.delete(peerKey);
+      }
     }
-    const at = this.#now();
     const delivered = admission === "accepted";
     const state = delivered ? "delivered" : "refused";
     const reason = delivered
