@@ -2172,9 +2172,10 @@ export async function bootElectronDesktop(
         ensureWorkspaceReady: document.ensureReady,
         command: async (action, query) => {
           if (action === "find") return find.open(wc);
-          await pageCommand(wc, dialog, valid, action, query);
+          const result = await pageCommand(wc, dialog, valid, action, query);
           if (action === "in" || action === "out" || action === "reset")
             find.resize();
+          return result;
         },
         navigateInPage: wc.executeJavaScript
           ? async (targetUrl) => {

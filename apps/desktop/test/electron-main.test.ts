@@ -965,6 +965,57 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
+  it("forwards settings-scope redesign state and section through the real Electron pageCommand adapter (#6175)", async () => {
+    const mock = makeMockElectron();
+    const View = mock.electron.WebContentsView;
+    let dashboardRedesign = true;
+    const executedScripts: string[] = [];
+    mock.electron.WebContentsView = class extends View {
+      constructor(opts: ConstructorParameters<typeof View>[0]) {
+        super(opts);
+        this.webContents.loadURL = vi.fn(async (url: string) => {
+          this.webContents.mainFrame.url = url;
+          this.webContents.mainFrame.origin = new URL(url).origin;
+        });
+        this.webContents.executeJavaScript = vi.fn(async (script: string) => {
+          executedScripts.push(script);
+          if (script.includes("oa-settings")) {
+            return { ok: true, redesign: dashboardRedesign };
+          }
+          return true;
+        });
+      }
+    };
+    const booted = await bootWithLogin(mock, process.platform);
+    const sender = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/", isMainFrame: true },
+    };
+    try {
+      await mock.ipcHandlers.get("auth:start-sign-in")?.(sender, {
+        instanceOrigin: "https://team.example",
+      });
+
+      const redesignRes = await mock.ipcHandlers.get("app:settings")?.(sender, {
+        action: "desktop",
+        section: "app-updates",
+      });
+      expect(redesignRes).toEqual({ ok: true, redesign: true });
+      expect(
+        executedScripts.some((s) => s.includes('"desktop:app-updates"')),
+      ).toBe(true);
+
+      dashboardRedesign = false;
+      const legacyRes = await mock.ipcHandlers.get("app:settings")?.(sender, {
+        action: "desktop",
+        section: "apps",
+      });
+      expect(legacyRes).toBe(true);
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
+
   it.each([{ hosted: true }, { hosted: false }])(
     "reports one-click setup only to a hosted signed-in workspace ($hosted)",
     async ({ hosted }) => {

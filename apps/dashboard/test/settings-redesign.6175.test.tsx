@@ -555,12 +555,15 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
       });
     });
 
-    it("preserves legacy /settings/agents#roles and #projects when agents.consolidated_view is OFF", async () => {
+    it("preserves legacy /settings/agents#roles and #projects when agents.consolidated_view is OFF without leaking legacy Assistant card", async () => {
       stubMe({
         redesign: true,
         hosted: true,
         role: "owner",
-        flags: { "agents.consolidated_view": false },
+        flags: {
+          "agents.consolidated_view": false,
+          [HOSTED_AI_FLAG]: true,
+        },
       });
 
       const rolesRouter = mount("/agents/roles");
@@ -571,6 +574,9 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
       await waitFor(() =>
         expect(document.getElementById("roles")).toBeInTheDocument(),
       );
+      expect(document.getElementById("apps")).toBeInTheDocument();
+      expect(document.getElementById("projects")).toBeInTheDocument();
+      expect(document.getElementById("assistant")).toBeNull();
       cleanup();
 
       const projectsRouter = mount("/agents/projects");
@@ -581,6 +587,7 @@ describe("Settings Redesign (#6175, settings.redesign)", () => {
       await waitFor(() =>
         expect(document.getElementById("projects")).toBeInTheDocument(),
       );
+      expect(document.getElementById("assistant")).toBeNull();
     });
 
     it("maps legacy /settings/agents hashes and ?ns= cleanly when agents.consolidated_view is ON", async () => {

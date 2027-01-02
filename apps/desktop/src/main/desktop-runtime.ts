@@ -131,7 +131,7 @@ export interface ContentBounds {
 export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   workspaceContents?: WorkspaceContents;
   openPresenter?(url: string): Promise<void>;
-  command?(action: string, query?: string): Promise<void>;
+  command?(action: string, query?: string): Promise<unknown>;
   setHistoryState?(back: boolean, forward: boolean): void;
   cancelSwipe?(): void;
   notifyWorkspace?(

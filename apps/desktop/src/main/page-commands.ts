@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import type { ElectronModuleLike } from "./electron-main.ts";
 
+export interface SettingsScopeResult {
+  readonly ok: true;
+  readonly redesign: boolean;
+}
+
 type Contents = InstanceType<
   ElectronModuleLike["WebContentsView"]
 >["webContents"];
