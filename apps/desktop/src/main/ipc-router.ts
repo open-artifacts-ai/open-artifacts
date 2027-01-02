@@ -7,6 +7,7 @@ import {
   type DesktopAuthStatus,
   type DesktopIpcChannel,
   type DesktopLoadError,
+  type DesktopSettingsSection,
   DuplicateInstanceOriginError,
   InstanceNotFoundError,
   IpcValidationError,
@@ -62,6 +63,7 @@ export type SettingsAction =
   | "read"
   | "login"
   | "logs"
+  | "diagnostics"
   | "install"
   | "restart"
   | "recheck"
@@ -127,7 +129,10 @@ export interface DesktopIpcHandlers {
     cachedDocs?(): unknown;
     readCachedDoc?(artifactId: string): unknown;
     status(): unknown;
-    settings?(action: SettingsAction): Promise<unknown>;
+    settings?(
+      action: SettingsAction,
+      section?: DesktopSettingsSection,
+    ): Promise<unknown>;
     quit(): Promise<unknown>;
     checkUpdates(): Promise<unknown>;
     restartToUpdate(): Promise<unknown>;
@@ -458,11 +463,14 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.app.workspace?.(validated as WorkspaceAction);
       case "app:drop":
         return opts.app.drop?.((validated as { paths: string[] }).paths);
-      case "app:settings":
+      case "app:settings": {
         if (!opts.app.settings) throw new Error("Settings unavailable");
-        return opts.app.settings(
-          (validated as { action: SettingsAction }).action,
-        );
+        const { action, section } = validated as {
+          action: SettingsAction;
+          section?: DesktopSettingsSection;
+        };
+        return opts.app.settings(action, section);
+      }
       case "app:status":
         return opts.app.status();
       case "app:check-updates":

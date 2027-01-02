@@ -49,6 +49,7 @@ import {
 import {
   type Section,
   SettingsView,
+  toRedesignDesktopSection,
   useSettingsPortal,
 } from "./components/SettingsView.tsx";
 import {
@@ -706,6 +707,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     import("@oa/desktop-core").ThemePreference | undefined
   >(undefined);
   const [requestedSection, setRequestedSection] = useState<Section>();
+  const [portalRedesign, setPortalRedesign] = useState(false);
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
   const screenRef = useRef<DesktopChromeScreen>(screen);
   screenRef.current = screen;
@@ -1289,12 +1291,21 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           const manage =
             payload.screen === "folder" &&
             !("folderId" in payload && payload.folderId);
+          const payloadSection =
+            "section" in payload &&
+            (payload.section === "apps" ||
+              payload.section === "folders" ||
+              payload.section === "workspaces" ||
+              payload.section === "app-updates")
+              ? payload.section
+              : undefined;
           setRequestedSection(
-            manage
-              ? "folders"
-              : payload.screen === "connectors"
-                ? "apps"
-                : undefined,
+            payloadSection ??
+              (manage
+                ? "folders"
+                : payload.screen === "connectors"
+                  ? "apps"
+                  : undefined),
           );
           setScreen(manage ? "settings" : payload.screen);
         }
@@ -1838,6 +1849,48 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     [bridge, refreshState],
   );
 
+  const handlePauseMultiFolder = useCallback(
+    async (instanceId: string, folderId: string) => {
+      if (!bridge?.instances) return;
+      setFolderError("");
+      try {
+        const res = (await bridge.instances.pauseFolder(
+          instanceId,
+          folderId,
+        )) as { ok?: boolean; error?: string } | undefined;
+        if (res?.ok === false) {
+          setFolderError(res.error ?? "Could not pause sync.");
+          return;
+        }
+        await refreshState();
+      } catch {
+        setFolderError("Could not pause sync. Try again.");
+      }
+    },
+    [bridge, refreshState],
+  );
+
+  const handleResumeMultiFolder = useCallback(
+    async (instanceId: string, folderId: string) => {
+      if (!bridge?.instances) return;
+      setFolderError("");
+      try {
+        const res = (await bridge.instances.resumeFolder(
+          instanceId,
+          folderId,
+        )) as { ok?: boolean; error?: string } | undefined;
+        if (res?.ok === false) {
+          setFolderError(res.error ?? "Could not resume sync.");
+          return;
+        }
+        await refreshState();
+      } catch {
+        setFolderError("Could not resume sync. Try again.");
+      }
+    },
+    [bridge, refreshState],
+  );
+
   const handleSaveConnectorGrants = useCallback(
     async (connectorId: ConnectorDocsId, instanceIds: string[]) => {
       if (!bridge?.instances) return;
@@ -2217,11 +2270,15 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
   // Linux shares the Mac window styling, but uses Control for shortcuts.
   const mod = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl+";
-  const portal = useSettingsPortal(
-    bridge?.app.settings,
-    screen === "settings" || screen === "connectors",
-    theme,
+  const settingsOpen = screen === "settings" || screen === "connectors";
+  const portalSection = toRedesignDesktopSection(
+    screen === "connectors" ? "apps" : requestedSection,
+    localSyncEnabled,
   );
+  const portal = useSettingsPortal(bridge?.app.settings, settingsOpen, theme, {
+    section: portalSection,
+    onRedesign: setPortalRedesign,
+  });
   const showQuickCapture =
     quickCaptureOpen && Boolean(bridge?.capture) && !quitGuardDirtyTabs.length;
   const allowDevHttp =
@@ -2384,6 +2441,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const shell = (
     <DesktopShell
       dockedSettings={portal !== null}
+      settingsRedesigned={portalRedesign && portal !== null}
       overlayOpen={
         !!importState ||
         dialogOpen ||
@@ -2464,6 +2522,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             theme={theme}
             origin={workspaceOrigin}
             section={requestedSection}
+            hideSectionTabs={portalRedesign && portal !== null}
+            helperState={busState}
             select={setRequestedSection}
             apps={apps}
             onHelper={reviewHelper}
@@ -2489,6 +2549,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                   activeInstanceId={activeInstanceId}
                   notice={instanceNotice}
                   error={instanceError}
+                  redesigned={portalRedesign && portal !== null}
                   onSwitch={(id) => void handleSwitchInstance(id)}
                   onReconnect={handleReconnectInstance}
                   onManage={(id) => {
@@ -2517,6 +2578,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             }}
             onRetryMultiFolder={(instId, fldId) =>
               void handleRetryMultiFolder(instId, fldId)
+            }
+            onPauseMultiFolder={(instId, fldId) =>
+              void handlePauseMultiFolder(instId, fldId)
+            }
+            onResumeMultiFolder={(instId, fldId) =>
+              void handleResumeMultiFolder(instId, fldId)
             }
             connectorAccessSection={connectorAccessSection}
             contextBootstrapEnabled={contextBootstrapEnabled}

@@ -483,6 +483,7 @@ function schemaForChannel(
           "read",
           "login",
           "logs",
+          "diagnostics",
           "install",
           "restart",
           "recheck",
@@ -496,6 +497,9 @@ function schemaForChannel(
           "theme-light",
           "theme-dark",
         ]),
+        section: z
+          .enum(["apps", "folders", "workspaces", "app-updates"])
+          .optional(),
       });
     case "folders:thumbnail":
       return FolderIdPayload.extend({

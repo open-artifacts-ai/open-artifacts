@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import type { ElectronModuleLike } from "./electron-main.ts";
 
+export interface SettingsScopeResult {
+  readonly ok: true;
+  readonly redesign: boolean;
+}
+
 type Contents = InstanceType<
   ElectronModuleLike["WebContentsView"]
 >["webContents"];
@@ -163,7 +168,7 @@ export async function pageCommand(
   valid: () => boolean,
   action: string,
   query?: string,
-) {
+): Promise<SettingsScopeResult | undefined> {
   if (!valid()) return;
   switch (action) {
     case "export": {
@@ -213,14 +218,27 @@ export async function pageCommand(
       );
       return;
     }
-    case "settings-scope":
+    case "settings-scope": {
+      const result = await wc.executeJavaScript?.(
+        `(()=>{const ok=!window.dispatchEvent(new CustomEvent("oa-settings",{cancelable:true,detail:${JSON.stringify(query)}}));return ok?{ok:true,redesign:document.documentElement.dataset.oaSettingsRedesign==="1"}:{ok:false,redesign:false};})()`,
+      );
       if (
-        !(await wc.executeJavaScript?.(
-          `!window.dispatchEvent(new CustomEvent("oa-settings",{cancelable:true,detail:${JSON.stringify(query)}}))`,
-        ))
+        !result ||
+        (typeof result === "object" &&
+          result !== null &&
+          "ok" in result &&
+          !(result as { ok?: unknown }).ok)
       )
         throw new Error();
-      return;
+      return typeof result === "object" &&
+        result !== null &&
+        "redesign" in result
+        ? {
+            ok: true as const,
+            redesign: Boolean((result as { redesign?: unknown }).redesign),
+          }
+        : undefined;
+    }
     case "sidebar":
       await wc.executeJavaScript?.(
         "document.querySelector('[data-sidebar=\"trigger\"]')?.click()",

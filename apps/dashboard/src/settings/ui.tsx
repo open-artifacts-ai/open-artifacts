@@ -1,6 +1,7 @@
 // Shared shadcn layout for the settings cards (Design: cards pad 20px,
 // 16px at <= 600px; 12px from header to body; 16px between cards).
 
+import { SETTINGS_REDESIGN_FLAG } from "@oa/shared";
 import {
   Card,
   CardContent,
@@ -10,6 +11,7 @@ import {
 } from "@oa/ui/shadcn";
 import type { ReactNode } from "react";
 import { READ_ONLY_NOTICE } from "../api/errorCopy";
+import { useFlag } from "../api/useFlag";
 import { useFrozen } from "../auth/permissions";
 import { toast } from "../layout/toast";
 
@@ -231,5 +233,27 @@ export function ReadOnlyNote() {
     <p role="status" className={`m-0 ${muted}`}>
       {READ_ONLY_NOTICE}
     </p>
+  );
+}
+
+/**
+ * #6175: Page heading (`<h1>` + subtitle) shown at the top of every settings
+ * page when `settings.redesign` is ON (DoR v8 `.page-head`). Renders nothing
+ * when `settings.redesign` is OFF so existing pages stay unchanged.
+ */
+export function SettingsPageHead({
+  title,
+  subtitle,
+}: {
+  title: string;
+  subtitle: string;
+}) {
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  if (!redesign) return null;
+  return (
+    <header className="oa-settings-page-head">
+      <h1>{title}</h1>
+      <p>{subtitle}</p>
+    </header>
   );
 }

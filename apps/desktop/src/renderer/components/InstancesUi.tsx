@@ -52,6 +52,18 @@ export function instanceMarkTone(index: number): string {
   return mod === 0 ? "m0" : mod === 1 ? "m1" : mod === 2 ? "m2" : "m3";
 }
 
+export function workspaceMonogram(label: string): string {
+  const words = label
+    .trim()
+    .split(/[\s._-]+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0]?.[0] ?? ""}${words[1]?.[0] ?? ""}`.toUpperCase();
+  }
+  const single = words[0] ?? label.trim();
+  return single.slice(0, 2).toUpperCase() || "OA";
+}
+
 export function instanceStatusText(status: InstanceUiStatus): string {
   if (status === "connected") return "Connected";
   if (status === "paused") return "Offline";
@@ -294,6 +306,8 @@ export interface InstancesSettingsSectionProps {
   activeInstanceId: string | null;
   notice?: string;
   error?: string;
+  /** #6175: Render v9 Workspaces page heading + Saved instances card with header Add workspace button. */
+  redesigned?: boolean;
   onSwitch: (instanceId: string) => void;
   onReconnect: (instanceId: string) => void;
   onManage: (instanceId: string) => void;
@@ -301,18 +315,135 @@ export interface InstancesSettingsSectionProps {
 }
 
 /**
- * Settings -> Instances section matching DoR rJwehZ6LbdAZFoKF.
+ * Settings -> Instances section matching DoR rJwehZ6LbdAZFoKF (and DoR v9 Workspaces when redesigned).
  */
 export function InstancesSettingsSection({
   instances,
   activeInstanceId,
   notice,
   error,
+  redesigned = false,
   onSwitch,
   onReconnect,
   onManage,
   onAdd,
 }: InstancesSettingsSectionProps) {
+  const rows =
+    instances.length === 0 ? (
+      <div className="oa-inst-row">
+        <div className="oa-inst-row-meta">
+          <div className="oa-inst-row-title">
+            <strong>
+              {redesigned ? "No workspaces saved" : "No instances connected"}
+            </strong>
+          </div>
+          <span className="oa-inst-host">
+            Add an Open Artifacts address to get started.
+          </span>
+        </div>
+      </div>
+    ) : (
+      instances.map((inst, index) => {
+        const isCurrent = inst.instanceId === activeInstanceId;
+        return (
+          <div key={inst.instanceId} className="oa-inst-row">
+            {redesigned ? (
+              <span
+                className={`oa-d-ws-tile${isCurrent ? " current" : ""}`}
+                aria-hidden="true"
+              >
+                {workspaceMonogram(inst.label)}
+              </span>
+            ) : (
+              <InstanceMark label={inst.label} index={index} />
+            )}
+            <div className="oa-inst-row-meta">
+              <div className="oa-inst-row-title">
+                <span className="oa-d-row-title">
+                  <strong>{inst.label}</strong>
+                  {isCurrent &&
+                    (redesigned ? (
+                      <span className="oa-d-pill accent">Current</span>
+                    ) : (
+                      " · Current"
+                    ))}
+                </span>
+              </div>
+              <span className={`oa-inst-host${redesigned ? " oa-d-mono" : ""}`}>
+                {inst.host}
+              </span>
+              {(!redesigned || inst.status !== "connected") && (
+                <InstanceStatusLabel status={inst.status} />
+              )}
+            </div>
+            <div className="oa-inst-row-actions">
+              {inst.status !== "connected" ? (
+                <button
+                  type="button"
+                  className="oa-inst-btn"
+                  onClick={() => onReconnect(inst.instanceId)}
+                >
+                  {inst.status === "paused" ? "Reconnect" : "Sign in"}
+                </button>
+              ) : !isCurrent ? (
+                <button
+                  type="button"
+                  className="oa-inst-btn"
+                  onClick={() => onSwitch(inst.instanceId)}
+                >
+                  Switch
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={
+                  redesigned && isCurrent ? "oa-d-btn-ghost" : "oa-inst-btn"
+                }
+                onClick={() => onManage(inst.instanceId)}
+              >
+                Manage
+              </button>
+            </div>
+          </div>
+        );
+      })
+    );
+
+  if (redesigned) {
+    return (
+      <div className="oa-d-stack" data-desktop-workspaces="">
+        <div className="oa-d-page-head">
+          <h1>Workspaces</h1>
+          <p>Saved workspace instances connected to this Desktop app.</p>
+        </div>
+        {notice && (
+          <div role="status" className="oa-inst-note">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div role="alert" className="oa-inst-alert">
+            {error}
+          </div>
+        )}
+        <section className="oa-d-card" aria-label="Saved instances">
+          <div className="oa-d-card-head">
+            <div className="oa-d-card-head-text">
+              <h2>Saved instances</h2>
+              <p>
+                Switch between hosted and self-hosted workspaces at any time.
+              </p>
+            </div>
+            <button type="button" className="oa-d-btn-primary" onClick={onAdd}>
+              Add workspace
+            </button>
+          </div>
+          <div className="oa-inst-box">{rows}</div>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div>
       <h3>Instances</h3>
@@ -329,63 +460,7 @@ export function InstancesSettingsSection({
           {error}
         </div>
       )}
-      <div className="oa-inst-box">
-        {instances.length === 0 ? (
-          <div className="oa-inst-row">
-            <div className="oa-inst-row-meta">
-              <div className="oa-inst-row-title">
-                <strong>No instances connected</strong>
-              </div>
-              <span className="oa-inst-host">
-                Add an Open Artifacts address to get started.
-              </span>
-            </div>
-          </div>
-        ) : (
-          instances.map((inst, index) => {
-            const isCurrent = inst.instanceId === activeInstanceId;
-            return (
-              <div key={inst.instanceId} className="oa-inst-row">
-                <InstanceMark label={inst.label} index={index} />
-                <div className="oa-inst-row-meta">
-                  <div className="oa-inst-row-title">
-                    <strong>{inst.label}</strong>
-                    {isCurrent ? " · Current" : ""}
-                  </div>
-                  <span className="oa-inst-host">{inst.host}</span>
-                  <InstanceStatusLabel status={inst.status} />
-                </div>
-                <div className="oa-inst-row-actions">
-                  {inst.status !== "connected" ? (
-                    <button
-                      type="button"
-                      className="oa-inst-btn"
-                      onClick={() => onReconnect(inst.instanceId)}
-                    >
-                      {inst.status === "paused" ? "Reconnect" : "Sign in"}
-                    </button>
-                  ) : !isCurrent ? (
-                    <button
-                      type="button"
-                      className="oa-inst-btn"
-                      onClick={() => onSwitch(inst.instanceId)}
-                    >
-                      Switch
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="oa-inst-btn"
-                    onClick={() => onManage(inst.instanceId)}
-                  >
-                    Manage
-                  </button>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
+      <div className="oa-inst-box">{rows}</div>
       <button type="button" className="oa-inst-btn primary" onClick={onAdd}>
         Add instance
       </button>

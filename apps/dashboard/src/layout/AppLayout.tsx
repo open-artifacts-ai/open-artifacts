@@ -1,4 +1,9 @@
-import { AUTH, type Me, SIGN_IN_PAGE } from "@oa/shared";
+import {
+  AUTH,
+  type Me,
+  SETTINGS_REDESIGN_FLAG,
+  SIGN_IN_PAGE,
+} from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -59,7 +64,7 @@ import { hasFeature } from "../api/contract";
 import { useDesktopDownloadClick } from "../api/onboardingEvents";
 import { useOnboardingWizard } from "../api/onboardingWizard";
 import { qk } from "../api/queries";
-import { useKnownViewer } from "../api/useFlag";
+import { useFlag, useKnownViewer } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
 import { canPublishTo, useHosted } from "../auth/permissions";
 import { useRedirect } from "../auth/redirect";
@@ -99,8 +104,14 @@ import { NotPublic } from "../pages/NotPublic";
 import { PaletteHost } from "../palette/CommandPalette";
 import { usePaletteCreateHost } from "../palette/usePaletteCreateHost";
 import { useDeparted } from "../settings/departed";
+import { settingsBreadcrumbFor } from "../settings/redesignNav";
 import { SettingsLayout } from "../settings/SettingsLayout";
-import { DesktopScope, SettingsReturn } from "../settings/SettingsReturn";
+import {
+  DesktopScope,
+  DesktopSettingsSectionContext,
+  SettingsBannersContext,
+  SettingsReturn,
+} from "../settings/SettingsReturn";
 import { MEASURE } from "../settings/ui";
 import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
@@ -399,8 +410,23 @@ function ShellWithCreate({
   suppressDisplayNamePrompt?: boolean;
 }) {
   const desktopScope = useContext(DesktopScope);
-  const bannerMeasure =
-    desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
+  const { section: desktopSection } = useContext(DesktopSettingsSectionContext);
+  const settingsRedesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  const byokEnabled = useFlag("ai.byok");
+  const isSettingsPath = desktopScope || /^\/settings(\/|$)/i.test(path);
+  const settingsRedesignShell =
+    settingsRedesign && isSettingsPath && me?.user.role !== "guest";
+  const bannerMeasure = settingsRedesignShell
+    ? ""
+    : isSettingsPath
+      ? MEASURE
+      : "";
+  const settingsCrumb = settingsRedesignShell
+    ? settingsBreadcrumbFor(path, desktopScope, desktopSection, {
+        hosted: Boolean(me?.instance.hosted),
+        byokEnabled,
+      })
+    : null;
   const { openMobile, setOpenMobile } = useSidebar();
   // The sidebar and mobile trigger share one set of transfer summary requests.
   const hasDeparted = useDeparted(me).people.length > 0;
@@ -570,7 +596,12 @@ function ShellWithCreate({
               setSelectionSlot={sticky.setSelectionSlot}
             />
           )}
-          <TopBar me={me} sticky={sticky} />
+          <TopBar
+            me={me}
+            sticky={sticky}
+            settingsRedesignShell={settingsRedesignShell}
+            settingsCrumb={settingsCrumb}
+          />
         </header>
         {sticky.enabled && (
           <StickySubbarSlot
@@ -584,31 +615,48 @@ function ShellWithCreate({
         <main
           id="oa-main"
           data-shell-main=""
+          data-settings-redesign={settingsRedesignShell ? "true" : undefined}
           onClickCapture={desktopDownloadClick}
           tabIndex={-1}
           className="min-w-0 flex-1 outline-none md:relative md:min-h-0 md:overflow-auto md:rounded-b-[calc(var(--oa-radius-lg)-1px)] md:[scrollbar-gutter:stable]"
         >
           <QuotaBanner />
-          <div className="oa-page">
-            {/* In the page's content column: the settings measure there.
-            The Directory page's own status header replaces the sync banner. */}
-            {!/^\/settings\/directory\/?$/i.test(path) && (
-              <SyncBanner me={me} className={bannerMeasure} />
-            )}
-            <PlanBanner me={me} className={bannerMeasure} />
-            <GuestSharesBanner me={me} className={bannerMeasure} />
-            <CpuBanner
-              role={me?.user.role}
-              plan={me?.instance.plan}
-              usageOff={hasFeature(me, "usage_off")}
-              className={bannerMeasure}
-            />
-            {/* Last: notices that block work come first; one update banner only. */}
-            <UpdateBanner me={me} className={bannerMeasure} />
-            {desktopScope && <SettingsLayout desktop />}
-            <Activity mode={desktopScope ? "hidden" : "visible"}>
-              <Outlet />
-            </Activity>
+          <div
+            className="oa-page"
+            data-settings-redesign={settingsRedesignShell ? "true" : undefined}
+          >
+            {(() => {
+              const banners = (
+                <>
+                  {/* In the page's content column: the settings measure there.
+                  The Directory page's own status header replaces the sync banner. */}
+                  {!/^\/settings\/directory\/?$/i.test(path) && (
+                    <SyncBanner me={me} className={bannerMeasure} />
+                  )}
+                  <PlanBanner me={me} className={bannerMeasure} />
+                  <GuestSharesBanner me={me} className={bannerMeasure} />
+                  <CpuBanner
+                    role={me?.user.role}
+                    plan={me?.instance.plan}
+                    usageOff={hasFeature(me, "usage_off")}
+                    className={bannerMeasure}
+                  />
+                  {/* Last: notices that block work come first; one update banner only. */}
+                  <UpdateBanner me={me} className={bannerMeasure} />
+                </>
+              );
+              return (
+                <SettingsBannersContext.Provider
+                  value={settingsRedesignShell ? banners : null}
+                >
+                  {!settingsRedesignShell && banners}
+                  {desktopScope && <SettingsLayout desktop />}
+                  <Activity mode={desktopScope ? "hidden" : "visible"}>
+                    <Outlet />
+                  </Activity>
+                </SettingsBannersContext.Provider>
+              );
+            })()}
           </div>
         </main>
       </div>
@@ -1003,6 +1051,8 @@ function Sidebar({
   const { bridge: desktop, sync: localSync } = useDesktopWorkspace();
   const { isMobile, setOpenMobile } = useSidebar();
   const knownViewer = useKnownViewer();
+  const settingsRedesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  const isAdmin = role === "owner" || role === "admin";
   const memoryPending = useMemoryPendingCount(knownViewer && !guest);
   const { activeFolderId, activeFolder, ancestorIds } =
     useActiveFolderPath(path);
@@ -1209,14 +1259,16 @@ function Sidebar({
                     />
                     <Link
                       to={
-                        sync || hasDeparted
-                          ? "/settings/members"
-                          : "/settings/profile"
+                        settingsRedesign && isMobile
+                          ? "/settings"
+                          : isAdmin && (sync || hasDeparted)
+                            ? "/settings/members"
+                            : "/settings/profile"
                       }
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"
-                      attention={sync ?? hasDeparted}
+                      attention={isAdmin ? (sync ?? hasDeparted) : undefined}
                     />
                   </SidebarMenu>
                 </SidebarGroupContent>
@@ -1230,7 +1282,12 @@ function Sidebar({
         <SidebarFooter className="in-data-[mobile=true]:px-4 in-data-[mobile=true]:pb-3">
           <UpdateChip
             update={update}
-            onSettings={(e) => go(e, "/settings/instance")}
+            onSettings={(e) =>
+              go(
+                e,
+                settingsRedesign ? "/settings/general" : "/settings/instance",
+              )
+            }
           />
         </SidebarFooter>
       )}
@@ -1241,15 +1298,33 @@ function Sidebar({
 function TopBar({
   me,
   sticky,
+  settingsRedesignShell,
+  settingsCrumb,
 }: {
   me: Me | null;
   sticky: ReturnType<typeof useStickyTopBarShell>;
+  settingsRedesignShell: boolean;
+  settingsCrumb: { group: string; page: string } | null;
 }) {
   const signOut = useSignOut();
   if (!me) return null;
   return (
     <>
-      {sticky.enabled ? (
+      {settingsRedesignShell ? (
+        <div className="oa-settings-crumb" data-testid="settings-breadcrumb">
+          {settingsCrumb ? (
+            <>
+              <span>Settings</span>
+              <span aria-hidden="true">/</span>
+              <span>{settingsCrumb.group}</span>
+              <span aria-hidden="true">/</span>
+              <strong>{settingsCrumb.page}</strong>
+            </>
+          ) : (
+            <strong>Settings</strong>
+          )}
+        </div>
+      ) : sticky.enabled ? (
         // #4812: stays mounted, so the box keeps its text and scope.
         <div
           className="oa-sticky-search"
@@ -1273,6 +1348,11 @@ function TopBar({
           alignItems: "center",
         }}
       >
+        {settingsRedesignShell && (
+          <div className="hidden md:block">
+            <SearchBox />
+          </div>
+        )}
         <OpenInApp />
         <ForYouBell />
         <DropdownMenu>

@@ -217,7 +217,7 @@ export interface ElectronModuleLike {
   };
 
   clipboard?: {
-    writeText(text: string): void;
+    writeText(text: string): void | Promise<void>;
     readText?(): string;
     readImage?(): { isEmpty(): boolean; toDataURL(): string };
   };
@@ -2171,10 +2171,14 @@ export async function bootElectronDesktop(
         notifyWorkspace: document.notify,
         ensureWorkspaceReady: document.ensureReady,
         command: async (action, query) => {
-          if (action === "find") return find.open(wc);
-          await pageCommand(wc, dialog, valid, action, query);
+          if (action === "find") {
+            find.open(wc);
+            return undefined;
+          }
+          const result = await pageCommand(wc, dialog, valid, action, query);
           if (action === "in" || action === "out" || action === "reset")
             find.resize();
+          return result;
         },
         navigateInPage: wc.executeJavaScript
           ? async (targetUrl) => {

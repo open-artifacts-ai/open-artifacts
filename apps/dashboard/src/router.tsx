@@ -1,5 +1,6 @@
 import {
   AgentViaSchema,
+  AI_BYOK_FLAG,
   AudienceFilterSchema,
   CONTEXT_BOOTSTRAP_FLAG,
   FormatSchema,
@@ -11,6 +12,7 @@ import {
   OwnerIdsSchema,
   type Role,
   SETTINGS_DIRECTORY_FLAG,
+  SETTINGS_REDESIGN_FLAG,
   SearchQuerySchema,
   SignInViaSchema,
 } from "@oa/shared";
@@ -22,6 +24,7 @@ import {
   type RouterHistory,
   redirect,
   useParams,
+  useRouterState,
   useSearch,
 } from "@tanstack/react-router";
 import { HostedAssistantSettingsCard } from "./ai/HostedAssistantSettingsCard";
@@ -36,7 +39,6 @@ import { Machines } from "./bus/Machines";
 import { Connectors } from "./connectors/Connectors";
 import { FolderView } from "./folders/FolderView";
 import { MemoryOnboarding } from "./folders/MemoryOnboarding";
-import { Preferences } from "./handoff/Handoff";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { trackInboxVisits } from "./inbox/inboxHistory";
 import {
@@ -45,6 +47,7 @@ import {
   normalizePageParam,
 } from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
+import { shownDirectoryMode } from "./layout/SyncBanner";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { AppLink } from "./library/AppLink";
 import { Archived } from "./library/Archived";
@@ -61,6 +64,7 @@ import { RenderError } from "./pages/RenderError";
 import { SignIn } from "./pages/SignIn";
 import { useNoAgentsPage } from "./settings/AgentSetupCard";
 import { Connections } from "./settings/Agents";
+import { AssistantPage } from "./settings/AssistantPage";
 import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
 import { AgentsSettings } from "./settings/agents/AgentsSettings";
 import { Directory } from "./settings/Directory";
@@ -71,9 +75,11 @@ import { Login } from "./settings/Login";
 import { Members } from "./settings/Members";
 import { Notifications } from "./settings/Notifications";
 import { Plan } from "./settings/Plan";
+import { PreferencesPage } from "./settings/PreferencesPage";
 import { Profile } from "./settings/Profile";
 import { Gate, SettingsLayout } from "./settings/SettingsLayout";
 import { Usage } from "./settings/Usage";
+import { WorkspaceAiPage } from "./settings/WorkspaceAiPage";
 import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
 import { PresenterConsole } from "./viewer/PresenterConsole";
@@ -549,10 +555,64 @@ function HostedAssistantSettingsPage() {
 
 function AgentsSettingsRoute() {
   const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
+  const { pathname, hash } = useRouterState({
+    select: (s) => ({
+      pathname: s.location.pathname.toLowerCase().replace(/\/+$/, ""),
+      hash: s.location.hash.replace(/^#/, ""),
+    }),
+  });
   const on = useFlagState("agents.consolidated_view");
   const hostedAiOn = useFlagState(HOSTED_AI_FLAG);
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
   const canUseBus = useCanUseBus();
-  if (on === null || hostedAiOn === null || canUseBus === null) return null;
+  if (pathname !== "/settings/agents") return null;
+  if (
+    on === null ||
+    hostedAiOn === null ||
+    redesign === null ||
+    canUseBus === null
+  )
+    return null;
+  if (redesign) {
+    const legacyBusSection =
+      hash === "roles" || hash === "projects" || hash === "apps";
+    if (q.ns || q.proposal || legacyBusSection) {
+      return (
+        <BusRoute>
+          {on ? (
+            hash === "apps" ? (
+              <Navigate to="/settings/connections" replace />
+            ) : hash === "projects" ? (
+              <Navigate
+                to="/agents/projects"
+                search={{ ...(q.ns && { ns: q.ns }) }}
+                replace
+              />
+            ) : (
+              <Navigate
+                to="/agents/roles"
+                search={{
+                  ...(q.ns && { ns: q.ns }),
+                  ...(q.proposal && { proposal: q.proposal }),
+                }}
+                replace
+              />
+            )
+          ) : (
+            <AgentsSettings ns={q.ns} />
+          )}
+        </BusRoute>
+      );
+    }
+    return (
+      <Gate
+        allow={["owner", "admin", "member"]}
+        redirects={{ guest: "/shared" }}
+      >
+        <Navigate to="/settings/assistant" replace />
+      </Gate>
+    );
+  }
   if (hostedAiOn && !q.ns && !q.proposal && (on || !canUseBus)) {
     return (
       <Gate
@@ -583,14 +643,165 @@ function AgentsSettingsRoute() {
 
 /** Settings › Machines: full, revoke-only for a capped member with a machine left (#1447), else Not found. */
 function MachinesRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
   const access = useMachinesAccess();
-  if (access === null) return null;
+  if (redesign === null || access === null) return null;
+  if (redesign) {
+    const hasMachines = access === "full" || access === "revoke";
+    return (
+      <Gate allow={[...ADMINS, "member"]} redirects={{ guest: "/shared" }}>
+        <Navigate
+          to="/settings/connections"
+          hash={hasMachines ? "machines" : undefined}
+          replace
+        />
+      </Gate>
+    );
+  }
   return access === "none" ? (
     <NotFound />
   ) : (
     <Machines revokeOnly={access === "revoke"} />
   );
 }
+
+/** #6175: Settings index (`/settings`): mobile drill-down index when redesigned, desktop redirects to Profile. */
+function SettingsIndexRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  if (redesign === null) return null;
+  const isMobile =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 767px)").matches;
+  if (redesign && isMobile) {
+    return (
+      <Gate allow={[...ADMINS, "member"]} redirects={{ guest: "/shared" }}>
+        {null}
+      </Gate>
+    );
+  }
+  return (
+    <Gate allow={[...ADMINS, "member"]} redirects={{ guest: "/shared" }}>
+      <Navigate to="/settings/profile" replace />
+    </Gate>
+  );
+}
+
+/** #6175: Account > My Assistant (`/settings/assistant`), fail closed when `settings.redesign` is off. */
+function AssistantRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  if (redesign === null) return null;
+  if (!redesign) return <NotFound />;
+  return (
+    <Gate allow={[...ADMINS, "member"]} redirects={{ guest: "/shared" }}>
+      <AssistantPage />
+    </Gate>
+  );
+}
+
+/** #6175: Workspace > General (`/settings/general`), fail closed when `settings.redesign` is off. */
+function GeneralRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  if (redesign === null) return null;
+  if (!redesign) return <NotFound />;
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/profile" }}
+    >
+      <Instance />
+    </Gate>
+  );
+}
+
+/** #6175: Legacy `/settings/instance` -> `/settings/general` when `settings.redesign` is on. */
+function InstanceRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  if (redesign === null) return null;
+  if (redesign) {
+    return (
+      <Gate
+        allow={ADMINS}
+        redirects={{ guest: "/shared", member: "/settings/profile" }}
+      >
+        <Navigate to="/settings/general" replace />
+      </Gate>
+    );
+  }
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/connections" }}
+    >
+      <Instance />
+    </Gate>
+  );
+}
+
+/** #6175: Legacy `/settings/connectors` -> `/settings/assistant#connectors` (preserving OAuth params) when `settings.redesign` is on. */
+function ConnectorsRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  const search = useSearch({ strict: false }) as Record<string, unknown>;
+  if (redesign === null) return null;
+  if (redesign) {
+    return (
+      <Gate allow={[...ADMINS, "member"]} redirects={{ guest: "/shared" }}>
+        <Navigate
+          to="/settings/assistant"
+          search={search as never}
+          hash="connectors"
+          replace
+        />
+      </Gate>
+    );
+  }
+  return (
+    <Gate allow={[...ADMINS, "member"]} redirects={{ guest: "/shared" }}>
+      <Connectors />
+    </Gate>
+  );
+}
+
+/** #6175: Workspace > Workspace AI (`/settings/workspace-ai`), Owner & Admin only, fail closed when off. */
+const workspaceAi = createRoute({
+  getParentRoute: () => settings,
+  path: "/settings/workspace-ai",
+  validateSearch: (s: Record<string, unknown>): IntegrationsSearch => ({
+    ...(str(s.github) && { github: str(s.github) }),
+    ...(str(s.app_id) && { app_id: str(s.app_id) }),
+    ...(str(s.slug) && { slug: str(s.slug) }),
+    ...(str(s.github_error) && { github_error: str(s.github_error) }),
+  }),
+  component: function WorkspaceAiRoute() {
+    const state = useMe();
+    const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+    const byokOn = useFlagState(AI_BYOK_FLAG);
+    const hostedAiOn = useFlagState(HOSTED_AI_FLAG);
+    const q = useSearch({ strict: false }) as IntegrationsSearch;
+    if (
+      redesign === null ||
+      byokOn === null ||
+      hostedAiOn === null ||
+      state.status === "loading"
+    )
+      return null;
+    if (!redesign) return <NotFound />;
+    const hosted = state.status === "authed" && state.me.instance.hosted;
+    const hasContent = !hosted || byokOn || hostedAiOn;
+    return (
+      <Gate
+        allow={ADMINS}
+        redirects={{ guest: "/shared", member: "/settings/profile" }}
+      >
+        {hasContent ? (
+          <WorkspaceAiPage search={q} />
+        ) : (
+          <Navigate to="/settings/general" replace />
+        )}
+      </Gate>
+    );
+  },
+});
 
 const ADMINS: Role[] = ["owner", "admin"];
 /** Guests go to /shared; a member is sent to the page they may see. */
@@ -609,13 +820,40 @@ const gated = (
       </Gate>
     ),
   });
+
+/** Admin-only workspace settings route: flag-off sends members to /settings/connections; flag-on sends members to /settings/profile. */
+const gatedAdmin = (path: string, C: () => React.ReactNode) =>
+  createRoute({
+    getParentRoute: () => settings,
+    path,
+    component: function AdminSettingsRoute() {
+      const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+      if (redesign === null) return null;
+      return (
+        <Gate
+          allow={ADMINS}
+          redirects={{
+            guest: "/shared",
+            member: redesign ? "/settings/profile" : "/settings/connections",
+          }}
+        >
+          <C />
+        </Gate>
+      );
+    },
+  });
 /** Revoke-only with nothing to revoke: no Connections page, so Profile, the first tab. */
 function ConnectionsRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
   const none = useNoAgentsPage();
+  const machines = useMachinesAccess();
+  if (redesign === null) return null;
+  const blocked =
+    none && (!redesign || (machines !== "full" && machines !== "revoke"));
   const to = "/settings/profile";
   return (
     <Gate
-      allow={none ? [] : [...ADMINS, "member"]}
+      allow={blocked ? [] : [...ADMINS, "member"]}
       redirects={{ guest: "/shared", member: to, owner: to, admin: to }}
     >
       <Connections />
@@ -626,10 +864,15 @@ function ConnectionsRoute() {
  * #4308: Settings > Experimental. Owners and admins only, as Instance.
  */
 function ExperimentalRoute() {
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  if (redesign === null) return null;
   return (
     <Gate
       allow={ADMINS}
-      redirects={{ guest: "/shared", member: "/settings/connections" }}
+      redirects={{
+        guest: "/shared",
+        member: redesign ? "/settings/profile" : "/settings/connections",
+      }}
     >
       <ExperimentalSettings />
     </Gate>
@@ -639,10 +882,36 @@ function ExperimentalRoute() {
  * Settings > Directory: hidden behind `settings.directory` (Refs #4838).
  * While off, redirect cleanly to `/settings/profile` (guests go to `/shared`)
  * without mounting Directory or calling `/api/v1/directory`.
+ * Under `settings.redesign`, redirects to `/settings/login#directory`.
  */
 function DirectoryRoute() {
+  const state = useMe();
   const on = useFlagState(SETTINGS_DIRECTORY_FLAG);
-  if (on === null) return null;
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  const search = useSearch({ strict: false }) as Record<string, unknown>;
+  if (on === null || redesign === null || state.status === "loading")
+    return null;
+  if (redesign) {
+    const directoryAvailable = Boolean(
+      on &&
+        state.status === "authed" &&
+        state.me.instance.directory &&
+        shownDirectoryMode(state.me) !== "off",
+    );
+    return (
+      <Gate
+        allow={ADMINS}
+        redirects={{ guest: "/shared", member: "/settings/profile" }}
+      >
+        <Navigate
+          to="/settings/login"
+          search={directoryAvailable ? (search as never) : undefined}
+          hash={directoryAvailable ? "directory" : undefined}
+          replace
+        />
+      </Gate>
+    );
+  }
   if (!on) {
     return (
       <Gate
@@ -675,6 +944,28 @@ const settings = createRoute({
 /** Hosted with `usage_off`: the Usage page is 404 server side, so it goes to Profile. */
 function UsageRoute() {
   const state = useMe();
+  const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
+  if (redesign === null || state.status === "loading") return null;
+  if (redesign) {
+    const usageOff =
+      state.status === "authed" && hasFeature(state.me, "usage_off");
+    const hasBilling =
+      state.status === "authed" && Boolean(state.me.instance.billing);
+    return (
+      <Gate
+        allow={ADMINS}
+        redirects={{ guest: "/shared", member: "/settings/profile" }}
+      >
+        {!usageOff ? (
+          <Navigate to="/settings/plan" hash="usage" replace />
+        ) : hasBilling ? (
+          <Navigate to="/settings/plan" replace />
+        ) : (
+          <Navigate to="/settings/general" replace />
+        )}
+      </Gate>
+    );
+  }
   const off = state.status === "authed" && hasFeature(state.me, "usage_off");
   return (
     <Gate
@@ -735,7 +1026,26 @@ const integrations = createRoute({
     ...(str(s.github_error) && { github_error: str(s.github_error) }),
   }),
   component: function IntegrationsRoute() {
+    const state = useMe();
+    const redesign = useFlagState(SETTINGS_REDESIGN_FLAG);
     const q = useSearch({ strict: false }) as IntegrationsSearch;
+    if (redesign === null || state.status === "loading") return null;
+    if (redesign) {
+      const hosted = state.status === "authed" && state.me.instance.hosted;
+      return (
+        <Gate
+          allow={ADMINS}
+          redirects={{ guest: "/shared", member: "/settings/profile" }}
+        >
+          <Navigate
+            to="/settings/workspace-ai"
+            search={hosted ? undefined : (q as never)}
+            hash={hosted ? undefined : "integrations"}
+            replace
+          />
+        </Gate>
+      );
+    }
     return (
       <Gate
         allow={ADMINS}
@@ -788,9 +1098,19 @@ const routeTree = root.addChildren([
   memoryReview,
   entityTimeline,
   settings.addChildren([
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings",
+      component: SettingsIndexRoute,
+    }),
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
-    gated("/settings/preferences", [...ADMINS, "member"], "/", Preferences),
+    gated("/settings/preferences", [...ADMINS, "member"], "/", PreferencesPage),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/assistant",
+      component: AssistantRoute,
+    }),
     // #2864: no passkey UI, so Security is gone; old links land on Profile.
     createRoute({
       getParentRoute: () => settings,
@@ -799,8 +1119,8 @@ const routeTree = root.addChildren([
         throw redirect({ to: "/settings/profile", replace: true } as never);
       },
     }),
-    gated("/settings/members", ADMINS, "/settings/connections", Members),
-    gated("/settings/login", ADMINS, "/settings/connections", Login),
+    gatedAdmin("/settings/members", Members),
+    gatedAdmin("/settings/login", Login),
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/spaces",
@@ -830,8 +1150,22 @@ const routeTree = root.addChildren([
       }),
       component: AgentsSettingsRoute,
     }),
-    gated("/settings/connectors", [...ADMINS, "member"], "/", Connectors),
-    gated("/settings/instance", ADMINS, "/settings/connections", Instance),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/connectors",
+      component: ConnectorsRoute,
+    }),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/general",
+      component: GeneralRoute,
+    }),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/instance",
+      component: InstanceRoute,
+    }),
+    workspaceAi,
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/experimental",
@@ -839,7 +1173,7 @@ const routeTree = root.addChildren([
     }),
     integrations,
     // Owners and admins, also while the plan locks the instance.
-    gated("/settings/plan", ADMINS, "/settings/connections", Plan),
+    gatedAdmin("/settings/plan", Plan),
     auditLog,
     usage,
     createRoute({

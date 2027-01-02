@@ -222,8 +222,15 @@ function UpdatesCard({
   );
 }
 
-export function Machines({ revokeOnly = false }: { revokeOnly?: boolean }) {
-  useDocumentTitle("Machines");
+export function Machines({
+  revokeOnly = false,
+  embedded = false,
+}: {
+  revokeOnly?: boolean;
+  /** #6175: embedded inline inside Settings > AI Apps & Access (#machines). */
+  embedded?: boolean;
+}) {
+  useDocumentTitle(embedded ? null : "Machines");
   const q = useBusMachines();
   // GET bus/agents is 404 without canConnect: revoke-only never asks.
   const agents = useBusAgents(!revokeOnly);

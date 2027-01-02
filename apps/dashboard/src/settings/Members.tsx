@@ -65,7 +65,14 @@ import { INVITE } from "./loginCopy";
 import { restrictionReason } from "./restriction";
 import { ThawBanner } from "./ThawBanner";
 import { TransferDialog } from "./Transfer";
-import { errorText, muted, ReadOnlyNote, SettingsCard, STACK } from "./ui";
+import {
+  errorText,
+  muted,
+  ReadOnlyNote,
+  SettingsCard,
+  SettingsPageHead,
+  STACK,
+} from "./ui";
 
 type Assignable = "admin" | "member";
 /** Roles available for an invite or ordinary role change. */
@@ -677,6 +684,10 @@ export function Members() {
   }, [departed.retrying, departed.failed, nobodyLeft]);
   return (
     <div className={STACK}>
+      <SettingsPageHead
+        title="Members"
+        subtitle="Manage active teammates, pending invitations, and ownership transfers for departed accounts."
+      />
       <ReadOnlyNote />
       <ThawBanner me={state.status === "authed" ? state.me : null} />
       {(departed.people.length > 0 || departed.failed) && (

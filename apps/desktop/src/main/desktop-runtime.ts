@@ -7,6 +7,7 @@ import {
   type ConnectorDocsId,
   type ConnectorId,
   type DesktopAuthIssue,
+  type DesktopSettingsSection,
   type HardenedWebPreferences,
   type InstanceRecord,
   isDesktopFocusAttempt,
@@ -71,6 +72,7 @@ import {
   newDocument,
   startDesktopFeed,
 } from "./desktop-feed.ts";
+import type { SettingsDiagnosticsContext } from "./desktop-settings.ts";
 import {
   createMultiInstanceCoordinator,
   type InstanceRegistryStore,
@@ -95,6 +97,7 @@ import {
   parseDesktopWebSessionCookie,
 } from "./oauth-loopback.ts";
 import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
+import type { SettingsScopeResult } from "./page-commands.ts";
 import { listQuickCaptureFolders, saveQuickCapture } from "./quick-capture.ts";
 import {
   createTabManager,
@@ -130,7 +133,10 @@ export interface ContentBounds {
 export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   workspaceContents?: WorkspaceContents;
   openPresenter?(url: string): Promise<void>;
-  command?(action: string, query?: string): Promise<void>;
+  command?(
+    action: string,
+    query?: string,
+  ): Promise<SettingsScopeResult | undefined>;
   setHistoryState?(back: boolean, forward: boolean): void;
   cancelSwipe?(): void;
   notifyWorkspace?(
@@ -236,7 +242,10 @@ export interface DesktopRuntimeOptions {
   notification?(
     test: boolean,
   ): "unknown" | "unavailable" | "failed" | "requested";
-  settings?: (action: Exclude<SettingsAction, "restart">) => Promise<unknown>;
+  settings?: (
+    action: Exclude<SettingsAction, "restart">,
+    context?: SettingsDiagnosticsContext,
+  ) => Promise<unknown>;
   readAgentCount?: (origin: string) => Promise<number>;
   readLiveAgents?: (origin: string) => Promise<LiveAgentsSnapshot>;
   allowedInstanceOrigins: readonly string[];
@@ -2890,7 +2899,7 @@ export function createDesktopRuntime(
         workspaceFolder(folder, folderSnapshots.get(folder.id)),
       ),
     }),
-    showPanel: (screen, folderId) => {
+    showPanel: (screen, folderId, section) => {
       if (screen === "onboarding" && signedIn && wizardOnboarding) {
         wizardResumeStep4 = true;
       }
@@ -2909,7 +2918,7 @@ export function createDesktopRuntime(
                 : {}),
               contextBootstrapEnabled: isContextBootstrapEnabled(),
             }
-          : { screen, folderId },
+          : { screen, folderId, ...(section ? { section } : {}) },
       );
     },
     openTab: openWorkspaceTab,
@@ -3645,7 +3654,7 @@ export function createDesktopRuntime(
           ? syncStore.readCachedDoc(currentInstanceOrigin, session, artifactId)
           : null;
       },
-      settings: async (action) => {
+      settings: async (action, section) => {
         const origin = signedInOrigin();
         if (!origin) throw new Error("Sign in to open settings");
         if (
@@ -3655,7 +3664,14 @@ export function createDesktopRuntime(
           action === "members" ||
           action === "return"
         ) {
-          return openSettingsScope(action);
+          return openSettingsScope(action, section);
+        }
+        if (action === "diagnostics") {
+          return opts.settings?.("diagnostics", {
+            origin,
+            offline,
+            helperState: opts.busSupervisor?.getStatus().state,
+          });
         }
         if (action !== "restart" && action !== "recheck")
           return opts.settings?.(action);
@@ -4056,7 +4072,8 @@ export function createDesktopRuntime(
   let creating = false;
   async function openSettingsScope(
     action: "desktop" | "dismiss" | "profile" | "members" | "return",
-  ) {
+    section?: DesktopSettingsSection,
+  ): Promise<boolean | { ok: true; redesign: boolean }> {
     const origin = signedInOrigin();
     if (!origin) return false;
     const tab = activeTab();
@@ -4073,8 +4090,17 @@ export function createDesktopRuntime(
           settingsOwner = undefined;
           opts.windowHost.settingsSlot?.(view.workspaceContents, null);
         }
-        await view.command("settings-scope", action);
-        return action !== "desktop" || settingsOwner === view;
+        const scopeDetail =
+          action === "desktop" && section ? `desktop:${section}` : action;
+        const result = await view.command("settings-scope", scopeDetail);
+        if (action === "desktop") {
+          if (settingsOwner !== view) return false;
+          const redesign = Boolean(
+            result && typeof result === "object" && result.redesign === true,
+          );
+          return redesign ? { ok: true, redesign: true } : true;
+        }
+        return true;
       } catch {
         if (action === "desktop") settingsOwner = undefined;
         /* A workspace running an older dashboard has no listener. */

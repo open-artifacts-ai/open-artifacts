@@ -24,6 +24,13 @@ export interface SettingsSlot {
 /** The dashboard Appearance choice, reported so Desktop chrome can follow it. */
 export type ThemePreference = "system" | "light" | "dark";
 
+/** #6175: 4 Desktop sections in the redesigned Settings sidebar. */
+export type DesktopSettingsSection =
+  | "apps"
+  | "folders"
+  | "workspaces"
+  | "app-updates";
+
 export interface WorkspaceBridge {
   /** Current per-computer Desktop Appearance preference, when exposed by Desktop. */
   readonly themePreference?: ThemePreference;
@@ -37,7 +44,7 @@ export interface WorkspaceBridge {
     "requested" | "failed" | "blocked" | "unavailable"
   >;
   openPresenter?(url: string): Promise<void>;
-  openDesktopSettings?(): Promise<void>;
+  openDesktopSettings?(section?: DesktopSettingsSection): Promise<void>;
   openAgentsPanel(): Promise<void>;
   /** #6109: opens the native Desktop Screen 4 ConnectorSetup + background memory view. */
   openOnboardingConnect?(): Promise<void>;

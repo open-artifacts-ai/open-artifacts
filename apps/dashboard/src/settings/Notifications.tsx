@@ -3,23 +3,34 @@ import {
   COMMENT_EMAIL_HELP_NO_SENDER,
   COMMENT_EMAIL_LABEL,
   type Me,
+  SETTINGS_REDESIGN_FLAG,
 } from "@oa/shared";
 import { useUpdateMe } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { ForYouPrefs } from "./ForYouPrefs";
 import { Switch } from "./spaces/Switch";
-import { muted, SettingsCard } from "./ui";
+import { muted, SettingsCard, SettingsPageHead, STACK } from "./ui";
 
 /** Settings › Notifications: the comment email switch (#1467). */
 export function Notifications() {
   useDocumentTitle("Notifications");
   const state = useMe();
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
   if (state.status !== "authed") return null;
   // #2512: For you's settings when the server has it (Me.inbox); today's email switch stays as it is.
   return (
-    <div className="grid max-w-[620px] min-w-0 gap-[var(--oa-space-4)]">
+    <div
+      className={
+        redesign ? STACK : "grid max-w-[620px] min-w-0 gap-[var(--oa-space-4)]"
+      }
+    >
+      <SettingsPageHead
+        title="Notifications"
+        subtitle="Everything always lands in your Inbox. These settings decide what interrupts you."
+      />
       {state.me.inbox && <ForYouPrefs />}
       <CommentEmail me={state.me} />
     </div>

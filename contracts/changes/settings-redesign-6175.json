@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Shared flags tests, server flags and snapshot tests verify settings.redesign defaults false and fails closed. Dashboard unit tests and hosted + self-hosted Playwright E2E specs cover both flag-off fail-closed behavior and flag-on grouped sidebar, role isolation, scope separation, redirects, delayed hash focus, and Desktop 4-item portal sync.",
+  "changes": ["add runtimeFlags settings.redesign"]
+}

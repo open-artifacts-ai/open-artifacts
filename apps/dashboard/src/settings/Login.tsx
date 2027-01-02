@@ -1,7 +1,12 @@
 // #2520, Settings > Login (owners and admins): how people log in, who can get
 // in (invites, and the domain join), and what members and guests are. Design's
 // screens A and B. The data is PROVISIONAL (api/loginSettings.ts).
-import type { Me, SignInMethodProvider } from "@oa/shared";
+import {
+  type Me,
+  SETTINGS_DIRECTORY_FLAG,
+  SETTINGS_REDESIGN_FLAG,
+  type SignInMethodProvider,
+} from "@oa/shared";
 import { Badge, Button, Input, Label } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
@@ -15,15 +20,18 @@ import {
   useLoginSettings,
   useSetLoginSettings,
 } from "../api/loginSettings";
+import { useFlag } from "../api/useFlag";
 import { useSingleFlight } from "../api/useSingleFlight";
 import { PROVIDER_LABEL, ProviderGlyph } from "../auth/ProviderIcon";
 import { useMe } from "../auth/useMe";
 import { sameOriginUrl } from "../auth/webauthn";
 import { LoadError } from "../layout/LoadError";
 import { Notice } from "../layout/Notice";
+import { shownDirectoryMode } from "../layout/SyncBanner";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { DirectorySection } from "./Directory";
 import { joinBody, useDomainJoin } from "./domainJoin";
 import {
   AUTH_DOMAINS_DOC,
@@ -36,7 +44,7 @@ import {
   seatPrice,
 } from "./loginCopy";
 import { Switch } from "./spaces/Switch";
-import { errorText, muted, SettingsCard, STACK } from "./ui";
+import { errorText, muted, SettingsCard, SettingsPageHead, STACK } from "./ui";
 
 const TONE = {
   ok: "border-transparent bg-[var(--oa-success-soft)] text-[var(--oa-success)]",
@@ -146,13 +154,19 @@ export const loginView = (
 });
 
 export function Login() {
-  useDocumentTitle("Login");
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
+  useDocumentTitle(redesign ? "Sign-in & Directory" : "Login");
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const q = useLoginSettings(!!me);
   const providers = useAuthProviders(!!me);
   if (!me) return null;
-  if (q.isError)
+  const showEmbeddedDirectory =
+    redesign &&
+    directoryEnabled &&
+    Boolean(me.instance.directory && shownDirectoryMode(me) !== "off");
+  if (q.isError && !showEmbeddedDirectory)
     return (
       <LoadError
         title="Couldn't load login settings."
@@ -161,23 +175,48 @@ export function Login() {
         busy={q.isFetching}
       />
     );
-  if (!q.data || !providers.data) return null;
+  if ((!q.data || !providers.data) && !showEmbeddedDirectory) return null;
   const s = q.data;
-  const providerIds = providers.data.providers.map((p) => p.id);
-  const v = loginView(s, me, providerIds);
+  const providerIds = providers.data?.providers.map((p) => p.id) ?? [];
+  const v = s ? loginView(s, me, providerIds) : null;
   // A capped owner acts as an admin, as on Members.
   const owner = me.user.role === "owner" && me.auth?.cap == null;
   return (
     <div className={STACK}>
-      <Methods
-        s={s}
-        v={v}
-        owner={owner}
-        providerIds={providerIds}
-        instance={me.instance.name}
+      <SettingsPageHead
+        title="Sign-in & Directory"
+        subtitle="Configure sign-in methods, domain join rules, default roles, and directory sync."
       />
-      {v.scope !== "solo" && <Who s={s} v={v} owner={owner} />}
-      {v.scope !== "solo" && <Roles />}
+      {q.isError && (
+        <LoadError
+          title="Couldn't load login settings."
+          error={q.error}
+          onRetry={() => void q.refetch()}
+          busy={q.isFetching}
+        />
+      )}
+      {s && v && (
+        <>
+          <Methods
+            s={s}
+            v={v}
+            owner={owner}
+            providerIds={providerIds}
+            instance={me.instance.name}
+          />
+          {v.scope !== "solo" && <Who s={s} v={v} owner={owner} />}
+          {v.scope !== "solo" && <Roles />}
+        </>
+      )}
+      {showEmbeddedDirectory && (
+        <div
+          id="directory"
+          tabIndex={-1}
+          className="min-w-0 scroll-mt-5 focus:outline-none"
+        >
+          <DirectorySection embedded />
+        </div>
+      )}
     </div>
   );
 }

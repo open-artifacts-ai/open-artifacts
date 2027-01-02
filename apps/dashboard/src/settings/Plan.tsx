@@ -13,6 +13,7 @@ import {
   HOSTED_AI_FLAG,
   type PlanView,
   R,
+  SETTINGS_REDESIGN_FLAG,
 } from "@oa/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -20,6 +21,7 @@ import { AlertCircle } from "lucide-react";
 import { useEffect } from "react";
 import { AiCreditsCard } from "../ai/AiCreditsCard";
 import { ApiClientError, api } from "../api/client";
+import { hasFeature } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { qk } from "../api/queries";
 import { useReferralsOn } from "../api/referrals";
@@ -35,7 +37,8 @@ import { InvitesSection } from "./Invites";
 import { type Column, PlanCompare, TIER_CREDITS_LABEL } from "./PlanCompare";
 import { PricedPlan } from "./PricedPlan";
 import { boughtOffer, rateUnverified } from "./pricing";
-import { muted, SettingsCard, STACK } from "./ui";
+import { Usage } from "./Usage";
+import { muted, SettingsCard, SettingsPageHead, STACK } from "./ui";
 import "./plan-invites.css";
 
 /** The public docs page on leaving hosted (#2108). */
@@ -262,7 +265,7 @@ function LeavingFooter({
 }
 
 /** Self-hosted view: clean summary card with zero hosted billing controls (#6077). */
-function SelfHostedPlan() {
+function SelfHostedPlan({ redesign = false }: { redesign?: boolean }) {
   return (
     <div className={STACK} data-testid="selfhosted-plan-view">
       <SettingsCard
@@ -284,7 +287,10 @@ function SelfHostedPlan() {
           <dt>Plan</dt>
           <dd>Self-hosted (Free)</dd>
           <dt>AI credits</dt>
-          <dd>Connect your own model provider key in Integrations</dd>
+          <dd>
+            Connect your own model provider key in{" "}
+            {redesign ? "Integrations & AI" : "Integrations"}
+          </dd>
           <dt>Invites</dt>
           <dd>Invite teammates directly from Members with no seat limits</dd>
         </dl>
@@ -298,7 +304,14 @@ function SelfHostedPlan() {
             Self-hosting docs ↗
             <span className="sr-only"> (opens in new tab)</span>
           </a>
-          <AppLink className="oa-plan-btn" href="/settings/integrations">
+          <AppLink
+            className="oa-plan-btn"
+            href={
+              redesign
+                ? "/settings/workspace-ai#integrations"
+                : "/settings/integrations"
+            }
+          >
             Manage integrations
           </AppLink>
         </div>
@@ -311,7 +324,14 @@ export function Plan() {
   const invites = useReferralsOn();
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const priced = useFlag(GRANDFATHERED_PRICING_FLAG);
-  useDocumentTitle(invites ? "Plan & Invites" : "Plan and billing");
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  useDocumentTitle(
+    redesign
+      ? "Billing & Usage"
+      : invites
+        ? "Plan & Invites"
+        : "Plan and billing",
+  );
   const state = useMe();
   const redirect = useRedirect();
   const client = useQueryClient();
@@ -338,12 +358,40 @@ export function Plan() {
 
   const me = state.status === "authed" ? state.me : null;
   const billing = me?.instance.billing;
+  const showEmbeddedUsage =
+    redesign && Boolean(me) && !hasFeature(me, "usage_off");
+  const usageSection = showEmbeddedUsage ? (
+    <div
+      id="usage"
+      tabIndex={-1}
+      className="min-w-0 scroll-mt-5 focus:outline-none"
+    >
+      <Usage embedded />
+    </div>
+  ) : null;
+
   if (!billing) {
     const hosted = state.status === "authed" && state.me.instance.hosted;
-    if (!hosted) return <SelfHostedPlan />;
+    if (!hosted) {
+      return (
+        <div className={STACK}>
+          <SettingsPageHead
+            title="Billing & Usage"
+            subtitle="Usage meters for this self-hosted instance. Billing is not enabled on self-hosted installs."
+          />
+          {usageSection}
+          <SelfHostedPlan redesign={redesign} />
+        </div>
+      );
+    }
     return (
       <div className={STACK}>
+        <SettingsPageHead
+          title="Billing & Usage"
+          subtitle="Manage your workspace plan, AI credit pool, usage meters, and referral invites."
+        />
         {hostedAiOn && <AiCreditsCard />}
+        {usageSection}
         {invites && <InvitesSection noBilling />}
         <p className={muted}>
           Paid plans open soon. We&apos;ll email you before anything changes.
@@ -405,24 +453,35 @@ export function Plan() {
   // #5702: verified rates, current offers and quote-bound Checkout.
   if (priced && me)
     return (
-      <PricedPlan
-        me={me}
-        billing={billing}
-        name={ended ? "Trial ended" : NAME[billing.tier]}
-        column={column}
-        status={{ label: pill.label, tone: pill.tone, note }}
-        operatorPlan={operatorPlan}
-        returning={returning}
-        busy={busy}
-        onPortal={() => go.mutate("portal")}
-        hostedAi={hostedAiOn}
-        invites={invites}
-        leave={leave}
-      />
+      <div className={STACK}>
+        <SettingsPageHead
+          title="Billing & Usage"
+          subtitle="Manage your workspace plan, AI credit pool, usage meters, and referral invites."
+        />
+        <PricedPlan
+          me={me}
+          billing={billing}
+          name={ended ? "Trial ended" : NAME[billing.tier]}
+          column={column}
+          status={{ label: pill.label, tone: pill.tone, note }}
+          operatorPlan={operatorPlan}
+          returning={returning}
+          busy={busy}
+          onPortal={() => go.mutate("portal")}
+          hostedAi={hostedAiOn}
+          invites={invites}
+          leave={leave}
+        />
+        {usageSection}
+      </div>
     );
 
   return (
     <div className={STACK}>
+      <SettingsPageHead
+        title="Billing & Usage"
+        subtitle="Manage your workspace plan, AI credit pool, usage meters, and referral invites."
+      />
       <SettingsCard
         id="plan-card"
         title="Current plan"
@@ -586,6 +645,7 @@ export function Plan() {
         }
       />
       {invites && <InvitesSection noBilling={false} />}
+      {usageSection}
       {leave}
     </div>
   );

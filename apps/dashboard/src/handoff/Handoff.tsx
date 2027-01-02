@@ -522,6 +522,86 @@ function Preference({
 }
 
 /**
+ * #6175: Opening links card embedded inside redesigned Settings > Preferences.
+ * Reuses the exact `usePreference` storage, cross-tab sync, and rollback logic.
+ */
+export function OpeningLinksSection() {
+  const available = usePreferencesAvailable();
+  const me = useMe();
+  const pref = usePreference();
+  if (!available) return null;
+  const hosted = me.status === "authed" && Boolean(me.me.instance.hosted);
+  return (
+    <div className="oa-handoff setting" data-opening-links-section="">
+      <button
+        type="button"
+        className="pref-card"
+        role="switch"
+        aria-checked={pref.enabled}
+        onClick={() => pref.save(!pref.enabled)}
+      >
+        <span>
+          <strong>Always open links in Desktop app</strong>
+          <small>
+            Only in this browser for {location.host}. Stored locally so other
+            browsers and devices stay independent.
+          </small>
+        </span>
+        <i className="switch" aria-hidden="true" />
+      </button>
+
+      {pref.savedNotice && (
+        <div className="pref-saved" role="status" aria-live="polite">
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3.5 8.5l3 3 6-7" />
+          </svg>
+          <span>{pref.savedNotice}</span>
+        </div>
+      )}
+
+      {pref.failed && (
+        <div className="error" role="alert">
+          <HandoffIcon name="ic-info" />
+          <span>
+            Couldn’t save this preference. Check browser storage and try again.
+          </span>
+        </div>
+      )}
+
+      <div className="pref-detail-box">
+        <div className="pref-detail-head">
+          <span className="pref-detail-title">Matched link types</span>
+          <span className="selfhost-chip">
+            {hosted ? "Hosted workspace" : "Self-hosted custom origin"}
+          </span>
+        </div>
+        <div>
+          Artifacts (<code>/a/:id</code> and <code>/@handle/:slug</code>),
+          folders (<code>/f/:id</code>), threads, and Inbox links. You can
+          always choose Stay in browser if Desktop is unavailable.
+        </div>
+        {!hosted && (
+          <div className="pref-selfhost-note">
+            Custom self-hosted origin verified before handoff:{" "}
+            <code>{location.origin}</code>.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
  * Settings -> Preferences (Design of Record RJyAniBj5HwMUCpE v4, #6092).
  */
 export function Preferences() {

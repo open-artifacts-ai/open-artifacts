@@ -101,6 +101,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "folders.bulk_mcp_move": false,
       "asks.decision_subscriptions": false,
       "settings.directory": false,
+      "settings.redesign": false,
       "agents.hosted_ai": false,
       "ai.connectors": false,
       "ai.local_stdio_connectors": false,

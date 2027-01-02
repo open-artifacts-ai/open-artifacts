@@ -1,4 +1,8 @@
-import { type Settings, SettingsSchema } from "@oa/shared";
+import {
+  SETTINGS_REDESIGN_FLAG,
+  type Settings,
+  SettingsSchema,
+} from "@oa/shared";
 import {
   Button,
   Card,
@@ -11,10 +15,12 @@ import {
 } from "@oa/ui/shadcn";
 import { useState } from "react";
 import { useSettings, useUpdateSettings } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
 import { instanceUpdate, isSelfHostAdmin } from "../layout/update";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { SupportAccessCard } from "./SupportAccessCard";
 import { Switch } from "./spaces/Switch";
 import {
   CARD,
@@ -22,6 +28,7 @@ import {
   INSET,
   muted,
   ReadOnlyNote,
+  SettingsPageHead,
   STACK,
   WriteLock,
 } from "./ui";
@@ -40,7 +47,8 @@ const HELP = {
 };
 
 export function Instance() {
-  useDocumentTitle("Instance");
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  useDocumentTitle(redesign ? "General" : "Instance");
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const latest = instanceUpdate(me);
@@ -50,6 +58,10 @@ export function Instance() {
   const problems = me?.instance.signIn?.problems ?? [];
   return (
     <div className={STACK}>
+      <SettingsPageHead
+        title="General"
+        subtitle="Workspace identity, default sharing policies, and instance administration."
+      />
       <ReadOnlyNote />
       {problems.length > 0 && (
         <Notice tone="warning" title="Login needs attention.">
@@ -60,15 +72,26 @@ export function Instance() {
           </ul>
         </Notice>
       )}
-      {isSelfHostAdmin(me) && <VersionCard update={latest} />}
+      {!redesign && isSelfHostAdmin(me) && <VersionCard update={latest} />}
       <InstanceSettings
         owner={me?.user.role === "owner" && me.auth?.cap == null}
+        redesign={redesign}
       />
+      {redesign && isSelfHostAdmin(me) && <VersionCard update={latest} />}
+      {redesign && me && !isSelfHostAdmin(me) && (
+        <SupportAccessCard key={`support-${me.user.id}`} me={me} />
+      )}
     </div>
   );
 }
 
-function InstanceSettings({ owner }: { owner: boolean }) {
+function InstanceSettings({
+  owner,
+  redesign = false,
+}: {
+  owner: boolean;
+  redesign?: boolean;
+}) {
   const settings = useSettings();
   const update = useUpdateSettings();
   // Only edited fields live here; everything else reads through from the server.
@@ -124,6 +147,125 @@ function InstanceSettings({ owner }: { owner: boolean }) {
       },
     });
   };
+  if (redesign) {
+    return (
+      <Card className={CARD} data-workspace-details-card="">
+        <form
+          data-reload-guard={dirty ? "draft" : undefined}
+          className="contents"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (dirty && valid) save();
+          }}
+        >
+          <CardContent className={`grid min-w-0 gap-4 ${INSET}`}>
+            <WriteLock>
+              <div className="oa-sr-card-head">
+                <div className="grid gap-0.5">
+                  <h2 className="m-0 text-[length:var(--oa-text-sm)] font-semibold text-foreground">
+                    Workspace details
+                  </h2>
+                  <p className="m-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
+                    Shown in the workspace switcher, invite emails, and shared
+                    links.
+                  </p>
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="text-[length:var(--oa-text-sm)]"
+                  disabled={!dirty || !valid || saving}
+                >
+                  Save
+                </Button>
+              </div>
+              {settings.isError && (
+                <Notice tone="warning" title="Couldn't refresh settings.">
+                  Showing the last loaded values. Your edits are kept.
+                </Notice>
+              )}
+              <div className="oa-sr-field-grid">
+                <div className="grid min-w-0 content-start gap-1.5">
+                  <Label htmlFor="oa-inst-name" className={LABEL}>
+                    Workspace name
+                  </Label>
+                  <Input
+                    id="oa-inst-name"
+                    value={name}
+                    maxLength={NAME_MAX}
+                    disabled={saving}
+                    aria-describedby={nameOk ? undefined : "oa-inst-name-err"}
+                    placeholder="e.g. Northwind Eng"
+                    aria-invalid={!nameOk || undefined}
+                    className="h-[34px] text-[length:var(--oa-text-sm)]"
+                    onChange={(e) =>
+                      setDraft({ ...draft, name: e.target.value })
+                    }
+                  />
+                  {!nameOk && (
+                    <p className={errorText} id="oa-inst-name-err" role="alert">
+                      Name must be 1 to {NAME_MAX} characters.
+                    </p>
+                  )}
+                </div>
+                <div className="grid min-w-0 content-start gap-1.5">
+                  <Label htmlFor="oa-inst-vis" className={LABEL}>
+                    Default artifact visibility
+                  </Label>
+                  <select
+                    id="oa-inst-vis"
+                    className="oa-sr-select"
+                    disabled={saving}
+                    value={visibility}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        defaultVisibility: e.target
+                          .value as Settings["defaultVisibility"],
+                      })
+                    }
+                  >
+                    {visibilityOptions(server.name || "this instance").map(
+                      (o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                  <p className={muted}>{HELP[visibility]}</p>
+                </div>
+              </div>
+              {canEditOutsideSharing && (
+                <div className="flex items-center justify-between gap-4 border-t border-border pt-3.5">
+                  <div className="grid gap-0.5">
+                    <Label htmlFor="oa-inst-outside" className={LABEL}>
+                      Allow outside sharing links
+                    </Label>
+                    <p id="oa-inst-outside-help" className={muted}>
+                      Members can share pages with people who aren&apos;t on
+                      your team. Turning this off immediately removes access for
+                      guests who joined through a shared page.
+                    </p>
+                  </div>
+                  <Switch
+                    id="oa-inst-outside"
+                    label="Allow outside sharing links"
+                    describedBy="oa-inst-outside-help"
+                    checked={draft.outsideSharing ?? outsideSharing}
+                    disabled={saving}
+                    onChange={(outsideSharing) =>
+                      setDraft({ ...draft, outsideSharing })
+                    }
+                  />
+                </div>
+              )}
+            </WriteLock>
+          </CardContent>
+        </form>
+      </Card>
+    );
+  }
   return (
     <Card className={CARD}>
       <form
@@ -146,7 +288,7 @@ function InstanceSettings({ owner }: { owner: boolean }) {
             <div className={FIELD}>
               <div className={HINT}>
                 <Label htmlFor="oa-inst-name" className={LABEL}>
-                  Instance name
+                  {redesign ? "Workspace name" : "Instance name"}
                 </Label>
                 <p className={muted}>
                   Shown in the sidebar, page titles, and on the login page.

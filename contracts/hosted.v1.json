@@ -3450,6 +3450,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "settings.redesign": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "sharing.cross_instance": {
       "defaultEnabled": false,
       "tier": "internal"

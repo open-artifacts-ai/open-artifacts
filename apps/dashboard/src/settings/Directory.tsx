@@ -1155,11 +1155,16 @@ export function Directory() {
   }, [directoryEnabled, off, navigate]);
   if (state.status !== "authed" || directoryEnabled !== true || off)
     return null;
-  return <DirectoryPage />;
+  return <DirectorySection />;
 }
 
-function DirectoryPage() {
-  useDocumentTitle("Directory");
+export function DirectorySection({
+  embedded = false,
+}: {
+  /** #6175: embedded inline inside Settings > Sign-in & Directory (#directory). */
+  embedded?: boolean;
+} = {}) {
+  useDocumentTitle(embedded ? null : "Directory");
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   // The server's rule (directory.manage, directory.disconnect): the owner, uncapped.
@@ -1215,7 +1220,12 @@ function DirectoryPage() {
   }, [syncing, data, qc]);
 
   const clearQuery = () =>
-    void navigate({ to: PAGE as string, search: {}, replace: true });
+    void navigate({
+      to: (embedded ? "/settings/login" : PAGE) as string,
+      search: {},
+      hash: embedded ? "directory" : undefined,
+      replace: true,
+    });
 
   if ([status.error, restricted.error, ...failed].some(isReauth))
     return <Reauth />;

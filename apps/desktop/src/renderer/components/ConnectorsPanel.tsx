@@ -65,37 +65,73 @@ export function ConnectorsPanel({
           </div>
         }
       />
-      {remote.length > 0 && (
-        <>
-          <h4>Web apps</h4>
-          <div className="box">
-            {remote.map(
-              ({ id, displayName }) =>
-                id !== "gemini" && (
-                  <div key={id} className="chunk">
-                    <span className="logo">
-                      <ConnectorMark id={id} theme={props.theme} size={20} />
-                    </span>
-                    <div className="grow">
-                      <strong>{displayName}</strong>
-                      <div className="sub">
-                        Add a connection from {displayName} Settings.
+      {remote.length > 0 &&
+        (props.redesigned ? (
+          <section className="oa-d-card" aria-label="Web apps">
+            <div className="oa-d-card-head">
+              <div className="oa-d-card-head-text">
+                <h2>Web apps</h2>
+                <p>Connect browser-based AI apps with your workspace link.</p>
+              </div>
+            </div>
+            <div className="box">
+              {remote.map(
+                ({ id, displayName }) =>
+                  id !== "gemini" && (
+                    <div key={id} className="chunk">
+                      <span className="logo">
+                        <ConnectorMark id={id} theme={props.theme} size={20} />
+                      </span>
+                      <div className="grow">
+                        <strong>{displayName}</strong>
+                        <div className="sub">
+                          Add a connection from {displayName} Settings.
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={!onCopy || !mcpUrl}
+                        onClick={() => void copy(id)}
+                      >
+                        Copy connection link
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={!onCopy || !mcpUrl}
-                      onClick={() => void copy(id)}
-                    >
-                      Copy connection link
-                    </button>
-                  </div>
-                ),
-            )}
-          </div>
-        </>
-      )}
+                  ),
+              )}
+            </div>
+          </section>
+        ) : (
+          <>
+            <h4>Web apps</h4>
+            <div className="box">
+              {remote.map(
+                ({ id, displayName }) =>
+                  id !== "gemini" && (
+                    <div key={id} className="chunk">
+                      <span className="logo">
+                        <ConnectorMark id={id} theme={props.theme} size={20} />
+                      </span>
+                      <div className="grow">
+                        <strong>{displayName}</strong>
+                        <div className="sub">
+                          Add a connection from {displayName} Settings.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={!onCopy || !mcpUrl}
+                        onClick={() => void copy(id)}
+                      >
+                        Copy connection link
+                      </button>
+                    </div>
+                  ),
+              )}
+            </div>
+          </>
+        ))}
       {notice && <p role="status">{notice}</p>}
     </div>
   );

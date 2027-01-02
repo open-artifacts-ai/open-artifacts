@@ -143,6 +143,7 @@ export {
   verifyContainedPath,
 } from "./runtime-spawn.ts";
 export type {
+  DesktopSettingsSection,
   DesktopSidebarState,
   SettingsSlot,
   ThemePreference,

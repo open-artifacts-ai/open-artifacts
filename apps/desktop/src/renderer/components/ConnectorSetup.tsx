@@ -30,6 +30,7 @@ export interface SwitchProps {
   selectedFolderPath?: string | null;
   localSyncEnabled?: boolean;
   onPickFolder?: () => void;
+  redesigned?: boolean;
 }
 
 export const WORKSPACE_ERROR_RE =
@@ -135,10 +136,12 @@ function AppIdentity({
   app,
   theme,
   note,
+  badge,
 }: {
   app: Pick<LocalApp, "id" | "displayName">;
   theme: DesktopTheme;
   note?: ReactNode;
+  badge?: ReactNode;
 }) {
   return (
     <>
@@ -146,8 +149,11 @@ function AppIdentity({
         <ConnectorMark id={app.id} theme={theme} />
       </div>
       <div className="oa-grow">
-        <div className="oa-app-title">{app.displayName}</div>
-        <div className="oa-app-note">{note}</div>
+        <div className="oa-app-title">
+          <span>{app.displayName}</span>
+          {badge}
+        </div>
+        {note && <div className="oa-app-note">{note}</div>}
       </div>
     </>
   );
@@ -296,6 +302,7 @@ function ConnectorRow({
   host,
   theme,
   os,
+  redesigned,
   onConnect,
   onDisconnect,
   onRestartApp,
@@ -359,49 +366,127 @@ function ConnectorRow({
       return "Turn on to verify this workspace with the local MCP test";
     return null;
   }
+  const noteText = note();
+  const redesignedBadge = busy ? (
+    <span id={stateId} role="status" className="oa-d-pill accent">
+      Setting up
+    </span>
+  ) : connected ? (
+    <span id={stateId} role="status" className="oa-d-pill ok">
+      Connected
+    </span>
+  ) : reopen ? (
+    <span id={stateId} role="status" className="oa-d-pill accent">
+      Reopen to finish
+    </span>
+  ) : issue ? (
+    <span id={stateId} role="status" className="oa-d-pill bad">
+      Needs attention
+    </span>
+  ) : (
+    <span id={stateId} role="status" className="oa-d-pill muted">
+      Not connected
+    </span>
+  );
+  const redesignedNote =
+    item.configPath || noteText ? (
+      <>
+        {item.configPath && (
+          <div className="oa-d-mono">{displayConfigPath(item.configPath)}</div>
+        )}
+        {noteText && <div>{noteText}</div>}
+      </>
+    ) : null;
   return (
     <div className="oa-row-wrap" data-setup-row={id} tabIndex={-1}>
       <div className="oa-connector">
-        <AppIdentity app={item} theme={theme} note={note()} />
-        <div className="oa-app-actions">
-          <span
-            id={stateId}
-            role="status"
-            className={`oa-state-txt${connected ? " ok" : busy ? " busy" : ""}`}
-          >
-            {busy ? (
-              <>
-                <span className="oa-spinner" />
-                Setting up
-              </>
-            ) : connected ? (
-              "Connected"
-            ) : reopen ? (
-              "Setting up"
-            ) : (
-              "Off"
-            )}
-          </span>
-          <button
-            type="button"
-            className="oa-switch"
-            role="switch"
-            aria-label={`Toggle ${name}`}
-            aria-checked={on}
-            aria-describedby={stateId}
-            aria-busy={busy}
-            data-busy={busy}
-            disabled={
-              busy ||
-              status === "confirm" ||
-              status === "restorefail" ||
-              (on && !onDisconnect)
-            }
-            onClick={toggle}
-          >
-            <span className="oa-switch-thumb" aria-hidden="true" />
-          </button>
-        </div>
+        {redesigned ? (
+          <>
+            <AppIdentity
+              app={item}
+              theme={theme}
+              badge={redesignedBadge}
+              note={redesignedNote}
+            />
+            <div className="oa-app-actions">
+              {on ? (
+                <button
+                  type="button"
+                  className="oa-btn sm oa-d-btn-ghost"
+                  aria-label={`Disconnect ${name}`}
+                  aria-describedby={stateId}
+                  aria-busy={busy}
+                  disabled={
+                    busy ||
+                    status === "confirm" ||
+                    status === "restorefail" ||
+                    !onDisconnect
+                  }
+                  onClick={toggle}
+                >
+                  Disconnect
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="oa-btn sm oa-d-btn-primary"
+                  aria-label={`Connect ${name}`}
+                  aria-describedby={stateId}
+                  aria-busy={busy}
+                  disabled={
+                    busy || status === "confirm" || status === "restorefail"
+                  }
+                  onClick={toggle}
+                >
+                  Connect
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <AppIdentity app={item} theme={theme} note={noteText} />
+            <div className="oa-app-actions">
+              <span
+                id={stateId}
+                role="status"
+                className={`oa-state-txt${connected ? " ok" : busy ? " busy" : ""}`}
+              >
+                {busy ? (
+                  <>
+                    <span className="oa-spinner" />
+                    Setting up
+                  </>
+                ) : connected ? (
+                  "Connected"
+                ) : reopen ? (
+                  "Setting up"
+                ) : (
+                  "Off"
+                )}
+              </span>
+              <button
+                type="button"
+                className="oa-switch"
+                role="switch"
+                aria-label={`Toggle ${name}`}
+                aria-checked={on}
+                aria-describedby={stateId}
+                aria-busy={busy}
+                data-busy={busy}
+                disabled={
+                  busy ||
+                  status === "confirm" ||
+                  status === "restorefail" ||
+                  (on && !onDisconnect)
+                }
+                onClick={toggle}
+              >
+                <span className="oa-switch-thumb" aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
       {reopen && (
         <div className="oa-row-bar ok">
@@ -669,6 +754,7 @@ export function ConnectorSetup({
     onPickFolder,
     localSyncEnabled,
     onRedetect,
+    redesigned,
   } = props;
   const loading = checkingApps && !scanned && !found.length;
   const zero = !!emptyFooter && !loading && !found.length && !scanFailed;
@@ -686,7 +772,7 @@ export function ConnectorSetup({
       aria-disabled={checkingApps}
       onClick={recheckApps}
     >
-      Re-check
+      {redesigned ? "Rescan" : "Re-check"}
     </button>
   );
   const errorCounts = new Map<string, number>();
@@ -711,6 +797,86 @@ export function ConnectorSetup({
   const sharedError = [...errorCounts.entries()].find(
     ([, count]) => count >= 2,
   )?.[0];
+  const appListContent = (
+    <div className="oa-onboard-box">
+      {groups.length > 0 && scanError}
+      {groups.length ? (
+        redesigned ? (
+          groups
+            .flatMap(({ apps }) => apps)
+            .map((app) => {
+              const item = itemFor(app);
+              return item ? (
+                <ConnectorRow
+                  key={item.id}
+                  item={item}
+                  host={host}
+                  sharedError={sharedError}
+                  {...props}
+                />
+              ) : (
+                <GuidedRow
+                  key={app.id}
+                  app={app}
+                  found
+                  host={host}
+                  {...props}
+                  onRedetect={recheckApps}
+                />
+              );
+            })
+        ) : (
+          groups.map(({ label, apps }, index) => (
+            <fieldset className="oa-app-group" aria-label={label} key={label}>
+              <div className="oa-onboard-box-h">
+                <span>{label}</span>
+                {index === 0 && recheck}
+              </div>
+              {apps.map((app) => {
+                const item = itemFor(app);
+                return item ? (
+                  <ConnectorRow
+                    key={item.id}
+                    item={item}
+                    host={host}
+                    sharedError={sharedError}
+                    {...props}
+                  />
+                ) : (
+                  <GuidedRow
+                    key={app.id}
+                    app={app}
+                    found
+                    host={host}
+                    {...props}
+                    onRedetect={recheckApps}
+                  />
+                );
+              })}
+            </fieldset>
+          ))
+        )
+      ) : (
+        <>
+          {!redesigned && (
+            <div className="oa-onboard-box-h">
+              <span>AI apps</span>
+              {!loading && recheck}
+            </div>
+          )}
+          {loading ? (
+            <div role="status" aria-label="Checking apps">
+              <i className="loading" />
+              <i className="loading" />
+              <i className="loading" />
+            </div>
+          ) : (
+            (scanError ?? empty)
+          )}
+        </>
+      )}
+    </div>
+  );
   return (
     <div className="oa-setup oa-onboard-body" ref={root}>
       {zero ? (
@@ -727,6 +893,40 @@ export function ConnectorSetup({
           </p>
           {recheck}
         </div>
+      ) : redesigned ? (
+        <>
+          {sharedError && (
+            <div className="oa-row-bar bad" role="alert">
+              <span>{sharedError}</span>
+              <div className="oa-app-actions">
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={onRedetect}
+                >
+                  Rescan
+                </button>
+              </div>
+            </div>
+          )}
+          <section
+            className="oa-d-card"
+            aria-label="Local harnesses detected"
+            data-desktop-harnesses=""
+          >
+            <div className="oa-d-card-head">
+              <div className="oa-d-card-head-text">
+                <h2>Local harnesses detected</h2>
+                <p>
+                  Changes update local harness config files cleanly without
+                  restarting Open Artifacts.
+                </p>
+              </div>
+              {!loading && recheck}
+            </div>
+            {appListContent}
+          </section>
+        </>
       ) : (
         <>
           <div className="oa-onboard-head">
@@ -762,60 +962,7 @@ export function ConnectorSetup({
               </div>
             </div>
           )}
-          <div className="oa-onboard-box">
-            {groups.length > 0 && scanError}
-            {groups.length ? (
-              groups.map(({ label, apps }, index) => (
-                <fieldset
-                  className="oa-app-group"
-                  aria-label={label}
-                  key={label}
-                >
-                  <div className="oa-onboard-box-h">
-                    <span>{label}</span>
-                    {index === 0 && recheck}
-                  </div>
-                  {apps.map((app) => {
-                    const item = itemFor(app);
-                    return item ? (
-                      <ConnectorRow
-                        key={item.id}
-                        item={item}
-                        host={host}
-                        sharedError={sharedError}
-                        {...props}
-                      />
-                    ) : (
-                      <GuidedRow
-                        key={app.id}
-                        app={app}
-                        found
-                        host={host}
-                        {...props}
-                        onRedetect={recheckApps}
-                      />
-                    );
-                  })}
-                </fieldset>
-              ))
-            ) : (
-              <>
-                <div className="oa-onboard-box-h">
-                  <span>AI apps</span>
-                  {!loading && recheck}
-                </div>
-                {loading ? (
-                  <div role="status" aria-label="Checking apps">
-                    <i className="loading" />
-                    <i className="loading" />
-                    <i className="loading" />
-                  </div>
-                ) : (
-                  (scanError ?? empty)
-                )}
-              </>
-            )}
-          </div>
+          {appListContent}
         </>
       )}
       {!loading && missing.length > 0 && (

@@ -1,4 +1,7 @@
-import type { DesktopSidebarState } from "@oa/desktop-core";
+import type {
+  DesktopSettingsSection,
+  DesktopSidebarState,
+} from "@oa/desktop-core";
 import type { FolderSyncSnapshot } from "@oa/local-sync";
 import { z } from "zod";
 import type {
@@ -90,7 +93,12 @@ const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("notification-test") }),
   z.strictObject({ action: z.literal("agents") }),
   z.strictObject({ action: z.literal("onboarding-connect") }),
-  z.strictObject({ action: z.literal("settings") }),
+  z.strictObject({
+    action: z.literal("settings"),
+    section: z
+      .enum(["apps", "folders", "workspaces", "app-updates"])
+      .optional(),
+  }),
   z.strictObject({
     action: z.literal("settings-slot"),
     rect: z
@@ -144,6 +152,7 @@ export function registerWorkspaceIpc(opts: {
   showPanel(
     screen: "connectors" | "folder" | "settings" | "onboarding",
     folderId?: string,
+    section?: DesktopSettingsSection,
   ): void;
   addFolder(path: string): Promise<unknown>;
   openTab(url: string, title?: string): void;
@@ -196,7 +205,7 @@ export function registerWorkspaceIpc(opts: {
       case "theme":
         return opts.setTheme?.(event.sender, data.preference);
       case "settings":
-        return opts.showPanel("settings");
+        return opts.showPanel("settings", undefined, data.section);
       case "agents":
         return opts.showPanel("connectors");
       case "onboarding-connect":
