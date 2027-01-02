@@ -319,6 +319,114 @@ describe("quote-anchor pure ProseMirror/Yjs resolution (#6201)", () => {
       ydoc.destroy();
     }
   });
+
+  it("locates contextual matches past 512 repeated occurrences and rejects unresolved truncated scans", () => {
+    const repeated = `${"foo ".repeat(512)}unique foo here`;
+    const { pm, ydoc, frag } = makeDocPair(repeated);
+    try {
+      // Exact contextual match past occurrence #512 resolves to the real tail match.
+      const matched = must(
+        findDocQuote(pm, {
+          exact: "foo",
+          prefix: "unique ",
+          suffix: " here",
+        }),
+        "tail contextual match",
+      );
+      expect(matched.from).toBeGreaterThan(512 * 4);
+      expect(matched.prefix).toBe("unique ");
+      expect(matched.suffix).toBe(" here");
+
+      // Also verify Yjs relative position stamping points to occurrence #513.
+      const resolved = must(
+        resolveDocQuoteAnchor(pm, ydoc, frag, {
+          exact: "foo",
+          prefix: "unique ",
+          suffix: " here",
+        }),
+        "resolved tail match",
+      );
+      const a = must(
+        resolvePosition(
+          pm,
+          ydoc,
+          frag,
+          Y.decodeRelativePosition(fromBase64(resolved.yjs.from)),
+        ),
+        "tail from pos",
+      );
+      expect(a).toBe(matched.from);
+
+      // Prefix-only and suffix-only contextual lookups past #512 also resolve.
+      const byPrefix = must(
+        findDocQuote(pm, { exact: "foo", prefix: "unique " }),
+        "tail prefix match",
+      );
+      expect(byPrefix.from).toBe(matched.from);
+      const bySuffix = must(
+        findDocQuote(pm, { exact: "foo", suffix: " here" }),
+        "tail suffix match",
+      );
+      expect(bySuffix.from).toBe(matched.from);
+
+      // Cross-block Markdown `\n\n` context past #512 resolves via Pass 2 contextual lookup.
+      const crossBlockMd = `${"foo ".repeat(512)}\n\nunique\n\nfoo\n\nhere`;
+      const crossPm = markdownToDoc(crossBlockMd).doc;
+      const crossMatch = must(
+        findDocQuote(crossPm, {
+          exact: "foo",
+          prefix: "unique\n\n",
+          suffix: "\n\nhere",
+        }),
+        "cross-block tail match",
+      );
+      expect(crossMatch.from).toBeGreaterThan(512 * 4);
+
+      // Unresolved context over >512 candidates refuses rather than silently stamping #1.
+      expect(
+        findDocQuote(pm, {
+          exact: "foo",
+          prefix: "nonexistent ",
+          suffix: " missing",
+        }),
+      ).toBeNull();
+    } finally {
+      ydoc.destroy();
+    }
+  });
+
+  it("rejects split/lone UTF-16 surrogate quotes and regenerates malformed prefix/suffix context", () => {
+    const { pm, ydoc, frag } = makeDocPair("🚀target🎉");
+    const hasLoneSurrogate = (s: string) =>
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+        s,
+      );
+    try {
+      // Half-emoji `exact` quotes (lone low or high surrogates) must be rejected.
+      expect(findDocQuote(pm, { exact: "\ude80target" })).toBeNull();
+      expect(findDocQuote(pm, { exact: "target\ud83c" })).toBeNull();
+      expect(
+        resolveDocQuoteAnchor(pm, ydoc, frag, { exact: "\ude80target" }),
+      ).toBeNull();
+
+      // Valid `exact` with malformed lone-surrogate `prefix`/`suffix` must regenerate clean context.
+      const clean = must(
+        resolveDocQuoteAnchor(pm, ydoc, frag, {
+          exact: "target",
+          prefix: "\ude80",
+          suffix: "\ud83c",
+        }),
+        "regenerated surrogate context",
+      );
+      expect(clean.exact).toBe("target");
+      expect(clean.prefix).toBe("🚀");
+      expect(clean.suffix).toBe("🎉");
+      expect(hasLoneSurrogate(clean.prefix)).toBe(false);
+      expect(hasLoneSurrogate(clean.suffix)).toBe(false);
+    } finally {
+      ydoc.destroy();
+    }
+  });
 });
 
 describe("DocRoom.resolveQuote coalescing and rate guard (#6201)", () => {

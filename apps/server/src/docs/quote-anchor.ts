@@ -34,14 +34,41 @@ export interface FlattenedDocText {
   posAtText: (i: number) => number | undefined;
 }
 
-/** Moves an offset off the middle of a UTF-16 surrogate pair toward `dir`. */
-function snap(text: string, i: number, dir: 1 | -1): number {
-  if (i <= 0 || i >= text.length) return i;
+/** True when `i` sits in the middle of a UTF-16 surrogate pair in `text`. */
+function splitsSurrogate(text: string, i: number): boolean {
+  if (i <= 0 || i >= text.length) return false;
   const low = text.charCodeAt(i);
   const high = text.charCodeAt(i - 1);
-  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff
-    ? i + dir
-    : i;
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
+}
+
+/** True when `s` contains any unpaired high or low UTF-16 surrogate code unit. */
+function hasLoneSurrogate(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 >= s.length) return true;
+      const next = s.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Moves an offset off the middle of a UTF-16 surrogate pair toward `dir`. */
+function snap(text: string, i: number, dir: 1 | -1): number {
+  return splitsSurrogate(text, i) ? i + dir : i;
+}
+
+function tail16(s: string): string {
+  return s.slice(snap(s, Math.max(0, s.length - 16), 1));
+}
+
+function head16(s: string): string {
+  return s.slice(0, snap(s, Math.min(s.length, 16), -1));
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -130,11 +157,16 @@ function canonicalContext(
   const beforeExact =
     prefix.length > 0 &&
     prefix.length <= ANCHOR_LIMITS.context &&
+    !hasLoneSurrogate(prefix) &&
     matchStart >= prefix.length &&
+    !splitsSurrogate(text, matchStart - prefix.length) &&
     text.slice(matchStart - prefix.length, matchStart) === prefix;
   const afterExact =
     suffix.length > 0 &&
     suffix.length <= ANCHOR_LIMITS.context &&
+    !hasLoneSurrogate(suffix) &&
+    matchEnd + suffix.length <= text.length &&
+    !splitsSurrogate(text, matchEnd + suffix.length) &&
     text.slice(matchEnd, matchEnd + suffix.length) === suffix;
 
   const resolvedPrefix = beforeExact
@@ -157,6 +189,11 @@ function canonicalContext(
  * `findQuoteRange` scoring (Pass 1: exact substring; Pass 2: whitespace-
  * normalized fallback for cross-paragraph `\n\n` or CRLF quotes) and
  * returning canonical `exact`, `prefix`, and `suffix` context.
+ *
+ * Rejects malformed lone-surrogate `exact` quotes, never splits UTF-16
+ * surrogate boundaries, uses bounded direct contextual searches before falling
+ * back to bare `exact` scans, and refuses unresolved truncated scans rather
+ * than silently stamping an unrelated earlier occurrence.
  */
 export function findDocQuote(
   doc: PMNode,
@@ -164,54 +201,61 @@ export function findDocQuote(
   flattened?: FlattenedDocText,
 ): DocQuoteMatch | null {
   const exact = quote.exact;
-  if (!exact || exact.length > ANCHOR_LIMITS.exact || !exact.trim()) {
+  if (
+    !exact ||
+    exact.length > ANCHOR_LIMITS.exact ||
+    !exact.trim() ||
+    hasLoneSurrogate(exact)
+  ) {
     return null;
   }
-  const prefix = quote.prefix ?? "";
-  const suffix = quote.suffix ?? "";
+  const rawPrefix = quote.prefix ?? "";
+  const rawSuffix = quote.suffix ?? "";
+  const prefix = hasLoneSurrogate(rawPrefix) ? "" : rawPrefix;
+  const suffix = hasLoneSurrogate(rawSuffix) ? "" : rawSuffix;
   const { text, posAtText } = flattened ?? flattenDocText(doc);
   if (!text) return null;
 
   // Pass 1: exact substring match (parity with dashboard `findQuoteRange`,
-  // plus a lower-weight normalized context tie-breaker for Markdown `\n\n`
-  // prefixes/suffixes).
+  // plus direct contextual needle searches and a lower-weight normalized
+  // context tie-breaker for Markdown `\n\n` prefixes/suffixes).
   {
     const normPrefix = prefix.replace(/\s+/g, " ").trim();
     const normSuffix = suffix.replace(/\s+/g, " ").trim();
+    const prefixTail = prefix ? tail16(prefix) : "";
+    const suffixHead = suffix ? head16(suffix) : "";
     const maxScore = (prefix ? 4 : 0) + (suffix ? 4 : 0);
-    let best: {
+
+    type ExactCandidate = {
       idx: number;
       end: number;
       from: number;
       to: number;
       score: number;
-    } | null = null;
-    let searchFrom = 0;
-    let matches = 0;
-    while (
-      searchFrom <= text.length - exact.length &&
-      matches++ < MAX_QUOTE_CANDIDATES
-    ) {
-      const idx = text.indexOf(exact, searchFrom);
-      if (idx === -1) break;
-      searchFrom = idx + 1;
+    };
+    const state: { best: ExactCandidate | null } = { best: null };
+
+    const consider = (idx: number): boolean => {
       const end = idx + exact.length;
+      if (splitsSurrogate(text, idx) || splitsSurrogate(text, end)) {
+        return false;
+      }
       const from = posAtText(idx);
       const lastPos = posAtText(end - 1);
-      if (from === undefined || lastPos === undefined) continue;
+      if (from === undefined || lastPos === undefined) return false;
       const to = lastPos + 1;
       if (
         from >= to ||
         to > doc.content.size ||
         to - from > ANCHOR_LIMITS.exact * 2
       ) {
-        continue;
+        return false;
       }
       let score = 0;
       if (prefix) {
         const before = text.slice(Math.max(0, idx - prefix.length), idx);
         if (before === prefix) score += 4;
-        else if (before.endsWith(prefix.slice(-16))) score += 2;
+        else if (prefixTail && before.endsWith(prefixTail)) score += 2;
         else if (normPrefix) {
           const wide = text
             .slice(Math.max(0, idx - prefix.length * 2 - 16), idx)
@@ -223,7 +267,7 @@ export function findDocQuote(
       if (suffix) {
         const after = text.slice(end, end + suffix.length);
         if (after === suffix) score += 4;
-        else if (after.startsWith(suffix.slice(0, 16))) score += 2;
+        else if (suffixHead && after.startsWith(suffixHead)) score += 2;
         else if (normSuffix) {
           const wide = text
             .slice(end, end + suffix.length * 2 + 16)
@@ -232,17 +276,53 @@ export function findDocQuote(
           if (wide.startsWith(normSuffix)) score += 1;
         }
       }
-      if (best === null || score > best.score) {
-        if (doc.textBetween(from, to, "\n") !== exact) continue;
-        best = { idx, end, from, to, score };
-        if (score === maxScore) break;
+      if (state.best === null || score > state.best.score) {
+        if (doc.textBetween(from, to, "\n") !== exact) return false;
+        state.best = { idx, end, from, to, score };
       }
+      return state.best !== null && state.best.score === maxScore;
+    };
+
+    const scanNeedle = (needle: string, quoteOffset: number): boolean => {
+      if (!needle || needle.length > text.length) return false;
+      let searchFrom = 0;
+      let matches = 0;
+      while (
+        searchFrom <= text.length - needle.length &&
+        matches < MAX_QUOTE_CANDIDATES
+      ) {
+        const hit = text.indexOf(needle, searchFrom);
+        if (hit === -1) return false;
+        matches++;
+        searchFrom = hit + 1;
+        if (consider(hit + quoteOffset)) return false;
+      }
+      return (
+        matches >= MAX_QUOTE_CANDIDATES && text.indexOf(needle, searchFrom) >= 0
+      );
+    };
+
+    // Direct contextual lookups locate exact matches past MAX_QUOTE_CANDIDATES
+    // repeated bare `exact` occurrences in O(1) bounded work.
+    if (prefix && suffix) {
+      scanNeedle(prefix + exact + suffix, prefix.length);
     }
-    if (best !== null) {
-      const ctx = canonicalContext(text, best.idx, best.end, prefix, suffix);
+    if ((state.best === null || state.best.score < maxScore) && prefix) {
+      scanNeedle(prefix + exact, prefix.length);
+    }
+    if ((state.best === null || state.best.score < maxScore) && suffix) {
+      scanNeedle(exact + suffix, 0);
+    }
+    let truncated = false;
+    if (state.best === null || state.best.score < maxScore) {
+      truncated = scanNeedle(exact, 0);
+    }
+    if (state.best !== null && (!truncated || state.best.score === maxScore)) {
+      const hit = state.best;
+      const ctx = canonicalContext(text, hit.idx, hit.end, prefix, suffix);
       return {
-        from: best.from,
-        to: best.to,
+        from: hit.from,
+        to: hit.to,
         exact,
         prefix: ctx.prefix,
         suffix: ctx.suffix,
@@ -260,39 +340,39 @@ export function findDocQuote(
 
   const normPrefix = prefix.replace(/\s+/g, " ").trim();
   const normSuffix = suffix.replace(/\s+/g, " ").trim();
+  const normPrefixTail = normPrefix ? tail16(normPrefix) : "";
+  const normSuffixHead = normSuffix ? head16(normSuffix) : "";
   const maxScore = (normPrefix ? 2 : 0) + (normSuffix ? 2 : 0);
 
-  let best: {
+  type NormCandidate = {
     origStart: number;
     origEnd: number;
     from: number;
     to: number;
     canonicalExact: string;
     score: number;
-  } | null = null;
-  let searchFrom = 0;
-  let matches = 0;
-  while (
-    searchFrom <= norm.length - normQuote.length &&
-    matches++ < MAX_QUOTE_CANDIDATES
-  ) {
-    const idx = norm.indexOf(normQuote, searchFrom);
-    if (idx === -1) break;
-    searchFrom = idx + 1;
+  };
+  const state: { best: NormCandidate | null } = { best: null };
+
+  const considerNorm = (idx: number): boolean => {
     const end = idx + normQuote.length;
     const origStart = origIndex[idx];
     const origLast = origIndex[end - 1];
-    if (origStart === undefined || origLast === undefined) continue;
+    if (origStart === undefined || origLast === undefined) return false;
+    const origEnd = origLast + 1;
+    if (splitsSurrogate(text, origStart) || splitsSurrogate(text, origEnd)) {
+      return false;
+    }
     const from = posAtText(origStart);
     const lastPos = posAtText(origLast);
-    if (from === undefined || lastPos === undefined) continue;
+    if (from === undefined || lastPos === undefined) return false;
     const to = lastPos + 1;
     if (
       from >= to ||
       to > doc.content.size ||
       to - from > ANCHOR_LIMITS.exact * 2
     ) {
-      continue;
+      return false;
     }
     let score = 0;
     if (normPrefix) {
@@ -300,41 +380,98 @@ export function findDocQuote(
         .slice(Math.max(0, idx - normPrefix.length - 1), idx)
         .trimEnd();
       if (before.endsWith(normPrefix)) score += 2;
-      else if (before.endsWith(normPrefix.slice(-16))) score += 1;
+      else if (normPrefixTail && before.endsWith(normPrefixTail)) score += 1;
     }
     if (normSuffix) {
       const after = norm.slice(end, end + normSuffix.length + 1).trimStart();
       if (after.startsWith(normSuffix)) score += 2;
-      else if (after.startsWith(normSuffix.slice(0, 16))) score += 1;
+      else if (normSuffixHead && after.startsWith(normSuffixHead)) score += 1;
     }
-    if (best === null || score > best.score) {
+    if (state.best === null || score > state.best.score) {
       const canonicalExact = doc.textBetween(from, to, "\n");
-      if (!canonicalExact || canonicalExact.length > ANCHOR_LIMITS.exact) {
-        continue;
+      if (
+        !canonicalExact ||
+        canonicalExact.length > ANCHOR_LIMITS.exact ||
+        hasLoneSurrogate(canonicalExact)
+      ) {
+        return false;
       }
-      best = {
+      state.best = {
         origStart,
-        origEnd: origLast + 1,
+        origEnd,
         from,
         to,
         canonicalExact,
         score,
       };
-      if (score === maxScore) break;
+    }
+    return state.best !== null && state.best.score === maxScore;
+  };
+
+  const scanNormNeedle = (needle: string, quoteOffset: number): boolean => {
+    if (!needle || needle.length > norm.length) return false;
+    let searchFrom = 0;
+    let matches = 0;
+    while (
+      searchFrom <= norm.length - needle.length &&
+      matches < MAX_QUOTE_CANDIDATES
+    ) {
+      const hit = norm.indexOf(needle, searchFrom);
+      if (hit === -1) return false;
+      matches++;
+      searchFrom = hit + 1;
+      if (considerNorm(hit + quoteOffset)) return false;
+    }
+    return (
+      matches >= MAX_QUOTE_CANDIDATES && norm.indexOf(needle, searchFrom) >= 0
+    );
+  };
+
+  // Direct contextual normalized lookups (both spaced and adjacent joins).
+  if (normPrefix && normSuffix) {
+    for (const preSep of [" ", ""]) {
+      for (const sufSep of [" ", ""]) {
+        if (state.best !== null && state.best.score === maxScore) break;
+        scanNormNeedle(
+          normPrefix + preSep + normQuote + sufSep + normSuffix,
+          normPrefix.length + preSep.length,
+        );
+      }
     }
   }
-  if (best === null) return null;
+  if ((state.best === null || state.best.score < maxScore) && normPrefix) {
+    for (const preSep of [" ", ""]) {
+      if (state.best !== null && state.best.score === maxScore) break;
+      scanNormNeedle(
+        normPrefix + preSep + normQuote,
+        normPrefix.length + preSep.length,
+      );
+    }
+  }
+  if ((state.best === null || state.best.score < maxScore) && normSuffix) {
+    for (const sufSep of [" ", ""]) {
+      if (state.best !== null && state.best.score === maxScore) break;
+      scanNormNeedle(normQuote + sufSep + normSuffix, 0);
+    }
+  }
+  let truncated = false;
+  if (state.best === null || state.best.score < maxScore) {
+    truncated = scanNormNeedle(normQuote, 0);
+  }
+  if (state.best === null || (truncated && state.best.score < maxScore))
+    return null;
+  const hit = state.best;
   const ctx = canonicalContext(
     text,
-    best.origStart,
-    best.origEnd,
+    hit.origStart,
+    hit.origEnd,
     prefix,
     suffix,
   );
   return {
-    from: best.from,
-    to: best.to,
-    exact: best.canonicalExact,
+    from: hit.from,
+    to: hit.to,
+    exact: hit.canonicalExact,
     prefix: ctx.prefix,
     suffix: ctx.suffix,
   };
