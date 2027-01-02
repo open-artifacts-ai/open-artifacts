@@ -1,18 +1,15 @@
 import {
   AI_BYOK_FLAG,
   AI_FRONTIER_MODELS_FLAG,
-  type AiModelCreditFamily,
   type ByokFallbackReason,
   HOSTED_AI_AGENT_HANDLE,
-  hostedAiModelIdOf,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useState } from "react";
 import {
-  getHostedAiModelOption,
   isCreditsExhaustedError,
   isSelfHostedAiLimitError,
-  useAssistantDefaultModel,
+  useComposerModelSelection,
   useHostedAiAsk,
 } from "../api/ai";
 import { useEffectiveAssistantIdentity } from "../api/assistantIdentity";
@@ -61,11 +58,13 @@ export function BlankDocAssistantPrompt({
   const byok =
     byokFlagOn && visible && hosted ? (byokAvail?.byok ?? null) : null;
   const creditsQ = useTurnCredits(me, canManageBilling, visible && !byok);
-  const defaultModel = useAssistantDefaultModel(
-    visible && hosted && frontierOn && !byok,
-  );
-  const [overrideModel, setOverrideModel] =
-    useState<AiModelCreditFamily | null>(null);
+  const modelSelection = useComposerModelSelection({
+    active: visible,
+    hosted,
+    isPaidPlan,
+    frontierOn,
+    byok: Boolean(byok),
+  });
   const ask = useHostedAiAsk(artifactId);
   const identity = useEffectiveAssistantIdentity(visible);
 
@@ -80,15 +79,7 @@ export function BlankDocAssistantPrompt({
   if (!visible && !ask.isPending && !exhausted) return null;
 
   const atHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
-  const candidateModel =
-    frontierOn && hosted && !byok
-      ? (overrideModel ?? defaultModel.family)
-      : "deepseek";
-  const modelKey: AiModelCreditFamily =
-    !frontierOn ||
-    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
-      ? "deepseek"
-      : candidateModel;
+  const modelKey = modelSelection.selectedFamily;
   const creditBlocked = !byok && creditsQ.blocked;
   const knownExhausted =
     hosted &&
@@ -107,15 +98,13 @@ export function BlankDocAssistantPrompt({
     setExhausted(false);
     setByokFallbackNotice(null);
     try {
+      const sendModel = modelSelection.resolveSendModel();
       const result = await ask.mutateAsync({
         prompt: trimmed,
         anchor: { kind: "note" },
-        ...(overrideModel !== null && frontierOn && hosted && !byok
-          ? { model: hostedAiModelIdOf(modelKey) }
-          : {}),
+        ...(sendModel ? { model: sendModel } : {}),
       });
       setPrompt("");
-      setOverrideModel(null);
       if (result.payer === "oa_fallback" && hosted) {
         setByokFallbackNotice({ reason: result.fallbackReason });
       } else {
@@ -163,7 +152,7 @@ export function BlankDocAssistantPrompt({
           ) : hosted ? (
             <HostedAiModelPicker
               model={modelKey}
-              onChange={setOverrideModel}
+              onChange={modelSelection.setModel}
               isPaidPlan={isPaidPlan}
               canManageBilling={canManageBilling}
               turnCredits={creditsQ}
