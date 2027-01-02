@@ -1,4 +1,8 @@
-import type { TableAlign } from "@oa/doc-schema";
+import {
+  parseTableWidthPx,
+  type TableAlign,
+  type TableWidthPreset,
+} from "@oa/doc-schema";
 import {
   Popover,
   PopoverAnchor,
@@ -11,20 +15,61 @@ import type { Editor } from "@tiptap/core";
 import { isInTable } from "@tiptap/pm/tables";
 import { useEditorState } from "@tiptap/react";
 import { Table2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   type ActiveTableInfo,
   addTableColumnRight,
   addTableRowBelow,
+  DOC_TABLE_CLOSE_WIDTH_MENU_EVENT,
   deleteCurrentTable,
   deleteTableColumn,
   deleteTableRow,
+  formatTableWidthLabel,
   getActiveTableInfo,
   insertTable,
   setTableColumnAlign,
+  setTableWidth,
   toggleTableHeaderRow,
 } from "./DocTable";
+
+function TableWidthSvg() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M1 3v10M15 3v10M3.5 8h9M6 5.5 3.5 8 6 10.5M10 5.5 12.5 8 10 10.5" />
+    </svg>
+  );
+}
+
+function ChevDownSvg() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
 
 function AlignLeftSvg() {
   return (
@@ -146,8 +191,19 @@ const ALIGN_OPTIONS: {
   { value: "right", title: "Align right", Icon: AlignRightSvg },
 ];
 
+const WIDTH_PRESET_ITEMS: {
+  value: TableWidthPreset;
+  label: string;
+  desc: string;
+  barPx: number;
+}[] = [
+  { value: "fit", label: "Fit", desc: "Match text column", barPx: 12 },
+  { value: "wide", label: "Wide", desc: "Extend into margins", barPx: 19 },
+  { value: "full", label: "Full", desc: "Fill document pane", barPx: 26 },
+];
+
 /**
- * Compact floating table action bar anchored above the active table stage (#6117).
+ * Compact floating table action bar anchored above the active table stage (#6117, #6207).
  * Portaled into `.oa-table-stage` so it aligns flush with the table without scroll drift
  * and stays completely absent in read-only or suggesting modes.
  */
@@ -167,6 +223,7 @@ export function DocTableToolbar({
       return (
         a.stageEl === b.stageEl &&
         a.tablePos === b.tablePos &&
+        a.width === b.width &&
         a.align === b.align &&
         a.rowIndex === b.rowIndex &&
         a.colIndex === b.colIndex &&
@@ -179,10 +236,61 @@ export function DocTableToolbar({
     },
   });
 
+  const [menuTablePos, setMenuTablePos] = useState<number | null>(null);
+  const widthBtnRef = useRef<HTMLButtonElement>(null);
+  const widthMenuRef = useRef<HTMLDivElement>(null);
+
   const touchSelRef = useRef<{
     doc: Editor["state"]["doc"];
     selection: Editor["state"]["selection"];
   } | null>(null);
+
+  const activeTablePos = info?.tablePos ?? null;
+  const widthMenuOpen =
+    directEditing && activeTablePos !== null && menuTablePos === activeTablePos;
+  const closeWidthMenu = useCallback(() => setMenuTablePos(null), []);
+
+  useEffect(() => {
+    window.addEventListener(DOC_TABLE_CLOSE_WIDTH_MENU_EVENT, closeWidthMenu);
+    return () =>
+      window.removeEventListener(
+        DOC_TABLE_CLOSE_WIDTH_MENU_EVENT,
+        closeWidthMenu,
+      );
+  }, [closeWidthMenu]);
+
+  // Dismiss menu on pointerdown outside trigger & menu.
+  useEffect(() => {
+    if (!widthMenuOpen) return;
+    const onOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof globalThis.Node)) return;
+      if (
+        widthMenuRef.current?.contains(target) ||
+        widthBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setMenuTablePos(null);
+    };
+    document.addEventListener("pointerdown", onOutsidePointerDown);
+    return () =>
+      document.removeEventListener("pointerdown", onOutsidePointerDown);
+  }, [widthMenuOpen]);
+
+  // Focus active radio item when opening the width menu (DoR v2).
+  useEffect(() => {
+    if (!widthMenuOpen) return;
+    const menu = widthMenuRef.current;
+    if (!menu) return;
+    const checked = menu.querySelector<HTMLButtonElement>(
+      'button[role="menuitemradio"][aria-checked="true"]',
+    );
+    const first = menu.querySelector<HTMLButtonElement>(
+      'button[role="menuitemradio"]',
+    );
+    (checked ?? first)?.focus({ preventScroll: true });
+  }, [widthMenuOpen]);
 
   if (!directEditing || !info?.stageEl.isConnected) return null;
 
@@ -223,137 +331,276 @@ export function DocTableToolbar({
     action();
   };
 
+  const widthLabel = formatTableWidthLabel(info.width);
+  const isCustomWidth = parseTableWidthPx(info.width) !== null;
+
+  const applyPreset = (preset: TableWidthPreset) => {
+    runTableAction(() =>
+      setTableWidth(editor, preset, { tablePos: info.tablePos }),
+    );
+    setMenuTablePos(null);
+    widthBtnRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleWidthTriggerKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+  ) => {
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z") {
+        e.preventDefault();
+        if (e.shiftKey) editor.commands.redo();
+        else editor.commands.undo();
+        return;
+      }
+      if (k === "y") {
+        e.preventDefault();
+        editor.commands.redo();
+        return;
+      }
+    }
+    if (e.key === "ArrowDown" && !widthMenuOpen) {
+      e.preventDefault();
+      setMenuTablePos(info.tablePos);
+    }
+  };
+
+  const handleWidthMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const menu = widthMenuRef.current;
+    if (!menu) return;
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      setMenuTablePos(null);
+      widthBtnRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const items = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]'),
+    );
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus({ preventScroll: true });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus({ preventScroll: true });
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(idx + 1) % items.length]?.focus({ preventScroll: true });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length]?.focus({
+        preventScroll: true,
+      });
+    }
+  };
+
   return createPortal(
-    <div
-      className="oa-table-toolbar visible"
-      role="toolbar"
-      aria-label="Table actions"
-      data-doc-table-toolbar=""
-      contentEditable={false}
-    >
-      <div className="oa-tt-scroll" data-table-toolbar-scroll="">
-        <fieldset className="oa-tt-group" aria-label="Column alignment">
-          <span className="oa-tt-label">Align</span>
-          {ALIGN_OPTIONS.map(({ value, title, Icon }) => (
+    <>
+      <div
+        className="oa-table-toolbar visible"
+        role="toolbar"
+        aria-label="Table actions"
+        data-doc-table-toolbar=""
+        contentEditable={false}
+      >
+        <button
+          ref={widthBtnRef}
+          type="button"
+          className="oa-tt-btn oa-tt-width"
+          data-table-action="width"
+          aria-haspopup="menu"
+          aria-expanded={widthMenuOpen}
+          aria-label={`Table width, ${widthLabel}`}
+          title="Table width"
+          onPointerDown={handlePointerDown}
+          onMouseDown={preventMouseFocusLoss}
+          onKeyDown={handleWidthTriggerKeyDown}
+          onClick={() =>
+            setMenuTablePos((prev) =>
+              prev === info.tablePos ? null : info.tablePos,
+            )
+          }
+        >
+          <TableWidthSvg />
+          <span>{widthLabel}</span>
+          <ChevDownSvg />
+        </button>
+
+        <div className="oa-tt-sep" aria-hidden="true" />
+
+        <div className="oa-tt-scroll" data-table-toolbar-scroll="">
+          <fieldset className="oa-tt-group" aria-label="Column alignment">
+            <span className="oa-tt-label">Align</span>
+            {ALIGN_OPTIONS.map(({ value, title, Icon }) => (
+              <button
+                key={value}
+                type="button"
+                className="oa-tt-btn"
+                data-align={value}
+                data-table-action={`align-${value}`}
+                aria-pressed={info.align === value}
+                aria-label={title}
+                title={title}
+                onPointerDown={handlePointerDown}
+                onMouseDown={preventMouseFocusLoss}
+                onClick={() =>
+                  runTableAction(() => setTableColumnAlign(editor, value))
+                }
+              >
+                <Icon />
+              </button>
+            ))}
+          </fieldset>
+
+          <div className="oa-tt-sep" aria-hidden="true" />
+
+          <fieldset className="oa-tt-group" aria-label="Row actions">
+            <span className="oa-tt-label">Row</span>
             <button
-              key={value}
               type="button"
               className="oa-tt-btn"
-              data-align={value}
-              data-table-action={`align-${value}`}
-              aria-pressed={info.align === value}
-              aria-label={title}
-              title={title}
+              data-table-action="add-row"
+              title="Insert row below"
+              aria-label="Insert row below"
               onPointerDown={handlePointerDown}
               onMouseDown={preventMouseFocusLoss}
-              onClick={() =>
-                runTableAction(() => setTableColumnAlign(editor, value))
-              }
+              onClick={() => runTableAction(() => addTableRowBelow(editor))}
             >
-              <Icon />
+              <RowPlusSvg />
+              <span>Below</span>
             </button>
-          ))}
-        </fieldset>
+            <button
+              type="button"
+              className="oa-tt-btn danger"
+              data-table-action="del-row"
+              disabled={!info.canDeleteRow}
+              title="Delete row"
+              aria-label="Delete row"
+              onPointerDown={handlePointerDown}
+              onMouseDown={preventMouseFocusLoss}
+              onClick={() => runTableAction(() => deleteTableRow(editor))}
+            >
+              Delete
+            </button>
+          </fieldset>
 
-        <div className="oa-tt-sep" aria-hidden="true" />
+          <div className="oa-tt-sep" aria-hidden="true" />
 
-        <fieldset className="oa-tt-group" aria-label="Row actions">
-          <span className="oa-tt-label">Row</span>
+          <fieldset className="oa-tt-group" aria-label="Column actions">
+            <span className="oa-tt-label">Col</span>
+            <button
+              type="button"
+              className="oa-tt-btn"
+              data-table-action="add-col"
+              title="Insert column right"
+              aria-label="Insert column right"
+              onPointerDown={handlePointerDown}
+              onMouseDown={preventMouseFocusLoss}
+              onClick={() => runTableAction(() => addTableColumnRight(editor))}
+            >
+              <ColPlusSvg />
+              <span>Right</span>
+            </button>
+            <button
+              type="button"
+              className="oa-tt-btn danger"
+              data-table-action="del-col"
+              disabled={!info.canDeleteCol}
+              title="Delete column"
+              aria-label="Delete column"
+              onPointerDown={handlePointerDown}
+              onMouseDown={preventMouseFocusLoss}
+              onClick={() => runTableAction(() => deleteTableColumn(editor))}
+            >
+              Delete
+            </button>
+          </fieldset>
+
+          <div className="oa-tt-sep" aria-hidden="true" />
+
           <button
             type="button"
             className="oa-tt-btn"
-            data-table-action="add-row"
-            title="Insert row below"
-            aria-label="Insert row below"
+            data-table-action="toggle-header"
+            aria-pressed={info.hasHeaderRow}
+            title="Toggle header row"
+            aria-label="Toggle header row"
             onPointerDown={handlePointerDown}
             onMouseDown={preventMouseFocusLoss}
-            onClick={() => runTableAction(() => addTableRowBelow(editor))}
+            onClick={() => runTableAction(() => toggleTableHeaderRow(editor))}
           >
-            <RowPlusSvg />
-            <span>Below</span>
+            <HeaderRowSvg />
+            <span>Header</span>
           </button>
+        </div>
+
+        <div className="oa-tt-pin" data-table-toolbar-pin="">
+          <div className="oa-tt-sep" aria-hidden="true" />
+
           <button
             type="button"
             className="oa-tt-btn danger"
-            data-table-action="del-row"
-            disabled={!info.canDeleteRow}
-            title="Delete row"
-            aria-label="Delete row"
+            data-table-action="del-table"
+            title="Delete table"
+            aria-label="Delete table"
             onPointerDown={handlePointerDown}
             onMouseDown={preventMouseFocusLoss}
-            onClick={() => runTableAction(() => deleteTableRow(editor))}
+            onClick={() => runTableAction(() => deleteCurrentTable(editor))}
           >
-            Delete
+            <TrashSvg />
           </button>
-        </fieldset>
-
-        <div className="oa-tt-sep" aria-hidden="true" />
-
-        <fieldset className="oa-tt-group" aria-label="Column actions">
-          <span className="oa-tt-label">Col</span>
-          <button
-            type="button"
-            className="oa-tt-btn"
-            data-table-action="add-col"
-            title="Insert column right"
-            aria-label="Insert column right"
-            onPointerDown={handlePointerDown}
-            onMouseDown={preventMouseFocusLoss}
-            onClick={() => runTableAction(() => addTableColumnRight(editor))}
-          >
-            <ColPlusSvg />
-            <span>Right</span>
-          </button>
-          <button
-            type="button"
-            className="oa-tt-btn danger"
-            data-table-action="del-col"
-            disabled={!info.canDeleteCol}
-            title="Delete column"
-            aria-label="Delete column"
-            onPointerDown={handlePointerDown}
-            onMouseDown={preventMouseFocusLoss}
-            onClick={() => runTableAction(() => deleteTableColumn(editor))}
-          >
-            Delete
-          </button>
-        </fieldset>
-
-        <div className="oa-tt-sep" aria-hidden="true" />
-
-        <button
-          type="button"
-          className="oa-tt-btn"
-          data-table-action="toggle-header"
-          aria-pressed={info.hasHeaderRow}
-          title="Toggle header row"
-          aria-label="Toggle header row"
-          onPointerDown={handlePointerDown}
-          onMouseDown={preventMouseFocusLoss}
-          onClick={() => runTableAction(() => toggleTableHeaderRow(editor))}
-        >
-          <HeaderRowSvg />
-          <span>Header</span>
-        </button>
+        </div>
       </div>
 
-      <div className="oa-tt-pin" data-table-toolbar-pin="">
-        <div className="oa-tt-sep" aria-hidden="true" />
-
-        <button
-          type="button"
-          className="oa-tt-btn danger"
-          data-table-action="del-table"
-          title="Delete table"
-          aria-label="Delete table"
-          onPointerDown={handlePointerDown}
-          onMouseDown={preventMouseFocusLoss}
-          onClick={() => runTableAction(() => deleteCurrentTable(editor))}
+      {widthMenuOpen && (
+        <div
+          ref={widthMenuRef}
+          className="oa-table-width-menu"
+          role="menu"
+          aria-label="Table width"
+          data-table-width-menu=""
+          contentEditable={false}
+          onKeyDown={handleWidthMenuKeyDown}
         >
-          <TrashSvg />
-        </button>
-      </div>
-    </div>,
+          {WIDTH_PRESET_ITEMS.map(({ value, label, desc, barPx }) => {
+            const checked = info.width === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                role="menuitemradio"
+                aria-checked={checked}
+                tabIndex={-1}
+                data-table-width-option={value}
+                onPointerDown={handlePointerDown}
+                onMouseDown={preventMouseFocusLoss}
+                onClick={() => applyPreset(value)}
+              >
+                <i
+                  aria-hidden="true"
+                  style={{ "--bar": `${barPx}px` } as CSSProperties}
+                />
+                <span>
+                  {label}
+                  <small>{desc}</small>
+                </span>
+                <em aria-hidden="true">{checked ? "✓" : ""}</em>
+              </button>
+            );
+          })}
+          {isCustomWidth && (
+            <div
+              className="oa-table-width-custom-note"
+              data-table-width-custom-note=""
+            >
+              Custom · {widthLabel}
+            </div>
+          )}
+        </div>
+      )}
+    </>,
     info.stageEl,
   );
 }

@@ -43,7 +43,12 @@ import {
 } from "./DocLoadingSkeleton";
 import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
-import { DOC_TABLE_REFRESH_META } from "./DocTable";
+import {
+  DOC_TABLE_REFRESH_META,
+  DOC_TABLE_WIDTH_PENDING_EVENT,
+  notifyTableWidthSaveError,
+  type PendingTableWidthDetail,
+} from "./DocTable";
 import { DocTableToolbar } from "./DocTableToolbar";
 import {
   collabExtensions,
@@ -856,6 +861,52 @@ function Loaded({
     (directEditing || editable || canComment);
   const message = errorCopy(error);
   const notice = message ? null : roomNotice(snap);
+  // Roll back an optimistic table width change and show the DoR v2 notice if the
+  // room refuses or fails to save while the width edit is in flight (#6207).
+  const pendingTableWidthRef = useRef<PendingTableWidthDetail | null>(null);
+  useEffect(() => {
+    const onPending = (e: Event) => {
+      const detail = (e as CustomEvent<PendingTableWidthDetail>).detail;
+      if (detail) pendingTableWidthRef.current = detail;
+    };
+    window.addEventListener(DOC_TABLE_WIDTH_PENDING_EVENT, onPending);
+    return () =>
+      window.removeEventListener(DOC_TABLE_WIDTH_PENDING_EVENT, onPending);
+  }, []);
+  useEffect(() => {
+    const pending = pendingTableWidthRef.current;
+    if (!pending) return;
+    const failed =
+      Boolean(snap.error) ||
+      snap.ended === "save_failed" ||
+      snap.ended === "bad_frame" ||
+      snap.ended === "access_removed" ||
+      snap.ended === "not_found";
+    if (failed) {
+      pendingTableWidthRef.current = null;
+      if (editor && !editor.isDestroyed) {
+        const node = editor.state.doc.nodeAt(pending.tablePos);
+        if (
+          node?.type.name === "table" &&
+          node.attrs.width === pending.nextWidth
+        ) {
+          editor.view.dispatch(
+            editor.state.tr
+              .setNodeMarkup(pending.tablePos, undefined, {
+                ...node.attrs,
+                width: pending.previousWidth,
+              })
+              .setMeta("addToHistory", false),
+          );
+        }
+      }
+      notifyTableWidthSaveError();
+      return;
+    }
+    if (!snap.pendingWrites && snap.status === "saved") {
+      pendingTableWidthRef.current = null;
+    }
+  }, [editor, snap.error, snap.ended, snap.pendingWrites, snap.status]);
   // A suggested image that failed to upload (#4400 S3): nothing is in the doc.
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   useEffect(() => {

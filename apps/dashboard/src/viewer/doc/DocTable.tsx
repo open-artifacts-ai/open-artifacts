@@ -1,4 +1,13 @@
-import { isAllowedTableAlign, type TableAlign } from "@oa/doc-schema";
+import {
+  isAllowedTableAlign,
+  isAllowedTableWidth,
+  MAX_TABLE_WIDTH_PX,
+  MIN_TABLE_WIDTH_PX,
+  normalizeTableWidth,
+  parseTableWidthPx,
+  type TableAlign,
+  type TableWidth,
+} from "@oa/doc-schema";
 import { type Editor, Extension, Node } from "@tiptap/core";
 import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import type { Node as PMNode } from "@tiptap/pm/model";
@@ -29,8 +38,14 @@ import {
   type NodeView,
 } from "@tiptap/pm/view";
 import type { MutableRefObject } from "react";
+import { toast } from "../../layout/toast";
 
 export const DOC_TABLE_REFRESH_META = "oaDocTableRefresh$";
+export const DOC_TABLE_CLOSE_WIDTH_MENU_EVENT = "oa-doc-table-close-width-menu";
+export const DOC_TABLE_WIDTH_PENDING_EVENT = "oa-doc-table-width-pending";
+export const DOC_TABLE_WIDTH_SAVE_ERROR_MSG =
+  "Couldn’t save table width. Try again.";
+const DOC_TABLE_WIDTH_ERROR_TOAST_ID = "oa-table-width-save-error";
 const DOC_TABLE_DELETED_META = "oaDocTableDeleted$";
 const docTableDecoKey = new PluginKey("oaDocTableDecorations");
 const docTableViewerGuardKey = new PluginKey("oaDocTableViewerGuard");
@@ -536,6 +551,8 @@ export interface ActiveTableInfo {
   stageEl: HTMLElement;
   /** Table node position in the ProseMirror document. */
   tablePos: number;
+  /** Persisted table width preset or custom pixel value (#6207). */
+  width: TableWidth;
   /** Current column alignment (defaults to "left" when unset). */
   align: TableAlign;
   /** Active row index (0-based). */
@@ -552,6 +569,160 @@ export interface ActiveTableInfo {
   canDeleteRow: boolean;
   /** Whether Column Delete is permitted (keeps at least 1 column). */
   canDeleteCol: boolean;
+}
+
+/** Format a persisted table width (`"fit" | "wide" | "full" | "864px"`) for UI labels (#6207). */
+export function formatTableWidthLabel(width: TableWidth): string {
+  if (width === "fit") return "Fit";
+  if (width === "wide") return "Wide";
+  if (width === "full") return "Full";
+  const px = parseTableWidthPx(width);
+  return px !== null ? `${px} px` : "Fit";
+}
+
+export interface TableLayoutMetrics {
+  fit: number;
+  full: number;
+  width: number;
+  showGrip: boolean;
+}
+
+/**
+ * Compute rendered table width and left-grip visibility matching DoR v2 (#6207):
+ * - `fit` matches the prose column.
+ * - `full` uses the document pane minus 64px (32px per side for handles/clearance),
+ *   or collapses to `fit` when `paneWidth < 768` or the table is nested inside a container.
+ * - `wide` uses half the extra room between `fit` and `full`.
+ * - Custom pixel widths clamp cleanly to `[fit, full]` without overwriting the saved value.
+ */
+export function computeTableLayout(opts: {
+  fit: number;
+  paneWidth: number;
+  savedWidth: TableWidth;
+  previewWidth?: number | null;
+  nested?: boolean;
+}): TableLayoutMetrics {
+  const fit = Math.max(0, Math.round(opts.fit));
+  const paneWidth = Math.max(0, Math.round(opts.paneWidth));
+  if (fit <= 0) {
+    return { fit: 0, full: 0, width: 0, showGrip: false };
+  }
+  const full =
+    opts.nested || paneWidth < 768 ? fit : Math.max(fit, paneWidth - 64);
+  let raw: number;
+  if (opts.previewWidth != null && Number.isFinite(opts.previewWidth)) {
+    raw = opts.previewWidth;
+  } else if (opts.savedWidth === "fit") {
+    raw = fit;
+  } else if (opts.savedWidth === "wide") {
+    raw = Math.round((fit + full) / 2);
+  } else if (opts.savedWidth === "full") {
+    raw = full;
+  } else {
+    const px = parseTableWidthPx(opts.savedWidth);
+    raw = px ?? fit;
+  }
+  const width = Math.min(full, Math.max(fit, Math.round(raw)));
+  return {
+    fit,
+    full,
+    width,
+    showGrip: !opts.nested && full > fit,
+  };
+}
+
+/** Snap a dragged or keyboard-adjusted pixel width to `"fit"`, `"full"`, or a whole-pixel custom width (#6207). */
+export function snapDraggedTableWidth(
+  px: number,
+  min: number,
+  max: number,
+): TableWidth {
+  if (Number.isNaN(px) || px <= min) return "fit";
+  if (px >= max) return "full";
+  const clamped = Math.min(
+    MAX_TABLE_WIDTH_PX,
+    Math.max(MIN_TABLE_WIDTH_PX, Math.round(px)),
+  );
+  return `${clamped}px`;
+}
+
+export interface PendingTableWidthDetail {
+  tablePos: number;
+  previousWidth: TableWidth;
+  nextWidth: TableWidth;
+}
+
+/** Show the DoR v2 table width save-failure notice (#6207). */
+export function notifyTableWidthSaveError(): void {
+  toast({
+    id: DOC_TABLE_WIDTH_ERROR_TOAST_ID,
+    title: DOC_TABLE_WIDTH_SAVE_ERROR_MSG,
+    tone: "danger",
+  });
+}
+
+/**
+ * Persist a table's `width` attribute as one atomic undoable transaction without
+ * disturbing the active cell, selection, or scroll position (#6207).
+ */
+export function setTableWidth(
+  editor: Editor,
+  width: TableWidth,
+  opts?: {
+    tablePos?: number;
+    directEditingRef?: MutableRefObject<boolean> | null;
+  },
+): boolean {
+  if (!isTableDirectEditing(editor, opts?.directEditingRef)) {
+    notifyTableWidthSaveError();
+    return false;
+  }
+  const { state } = editor;
+  let pos = opts?.tablePos;
+  if (pos === undefined) {
+    if (!isInTable(state)) return false;
+    try {
+      pos = selectedRect(state).tableStart - 1;
+    } catch {
+      return false;
+    }
+  }
+  const tableNode = state.doc.nodeAt(pos);
+  if (tableNode?.type.name !== "table") return false;
+
+  const previousWidth = normalizeTableWidth(tableNode.attrs.width);
+  const nextWidth = normalizeTableWidth(width);
+  if (previousWidth === nextWidth) return true;
+
+  try {
+    const tr = state.tr.setNodeMarkup(pos, undefined, {
+      ...tableNode.attrs,
+      width: nextWidth,
+    });
+    dispatchStructuralTableTr(editor, tr);
+  } catch {
+    notifyTableWidthSaveError();
+    return false;
+  }
+
+  const afterNode = editor.state.doc.nodeAt(pos);
+  const applied =
+    afterNode?.type.name === "table"
+      ? normalizeTableWidth(afterNode.attrs.width)
+      : null;
+  if (applied !== nextWidth) {
+    notifyTableWidthSaveError();
+    return false;
+  }
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<PendingTableWidthDetail>(DOC_TABLE_WIDTH_PENDING_EVENT, {
+        detail: { tablePos: pos, previousWidth, nextWidth },
+      }),
+    );
+  }
+  return true;
 }
 
 export function isTableDirectEditing(
@@ -622,9 +793,12 @@ export function getActiveTableInfo(
   const canDeleteRow = canDeleteSelectedRows(rect);
   const canDeleteCol = canDeleteSelectedCols(rect);
 
+  const width = normalizeTableWidth(rect.table.attrs.width);
+
   return {
     stageEl,
     tablePos,
+    width,
     align,
     rowIndex,
     colIndex,
@@ -1144,23 +1318,44 @@ const tableCellSchemaAttrs = () => ({
   },
 });
 
-/** Native ProseMirror NodeView for `table` rendering the DoR stage/shell/wrap/scroll-fade/edge-handles. */
+/** Native ProseMirror NodeView for `table` rendering the DoR stage/shell/wrap/scroll-fade/edge-handles + left resize grip (#6207). */
 class DocTableNodeView implements NodeView {
   dom: HTMLDivElement;
   contentDOM: HTMLTableSectionElement;
   private shell: HTMLDivElement;
   private wrap: HTMLDivElement;
+  private gripEl: HTMLDivElement | null = null;
+  private sizeTipEl: HTMLSpanElement | null = null;
   private addColBtn: HTMLButtonElement | null = null;
   private addRowBtn: HTMLButtonElement | null = null;
   private hintEl: HTMLDivElement | null = null;
   private ro: ResizeObserver | null = null;
+  private layoutRo: ResizeObserver | null = null;
+  private observedScrollEl: HTMLElement | null = null;
+  private observedProseEl: HTMLElement | null = null;
+  private mountRaf: number | null = null;
   private editor: Editor;
   private getPos: () => number | undefined;
   private directEditingRef: MutableRefObject<boolean> | null;
   private node: PMNode;
+  private drag: {
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    previewWidth: number;
+    paneWidth: number;
+    min: number;
+    max: number;
+  } | null = null;
+  private destroyed = false;
   private onWrapScroll: () => void;
   private onWindowResize: () => void;
   private onTx: () => void;
+  private onDocPointerMove: (e: PointerEvent) => void;
+  private onDocPointerUp: (e: PointerEvent) => void;
+  private onDocPointerCancel: (e: PointerEvent) => void;
+  private onDocKeyDown: (e: KeyboardEvent) => void;
+  private onWindowBlur: () => void;
 
   constructor(
     node: PMNode,
@@ -1204,8 +1399,29 @@ class DocTableNodeView implements NodeView {
     this.contentDOM = tbody;
 
     this.onWrapScroll = () => this.updateScrollFade();
-    this.onWindowResize = () => this.updateScrollFade();
+    this.onWindowResize = () => this.layout();
     this.onTx = () => this.syncModeAndSelection();
+    this.onDocPointerMove = (e: PointerEvent) => this.handleDragMove(e);
+    this.onDocPointerUp = (e: PointerEvent) => {
+      if (this.drag && e.pointerId === this.drag.pointerId) {
+        this.finishDrag(true);
+      }
+    };
+    this.onDocPointerCancel = (e: PointerEvent) => {
+      if (this.drag && e.pointerId === this.drag.pointerId) {
+        this.finishDrag(false);
+      }
+    };
+    this.onDocKeyDown = (e: KeyboardEvent) => {
+      if (!this.drag) return;
+      if (e.key === "Escape") {
+        this.finishDrag(false);
+      }
+      e.preventDefault();
+    };
+    this.onWindowBlur = () => {
+      if (this.drag) this.finishDrag(false);
+    };
 
     wrap.addEventListener("scroll", this.onWrapScroll, { passive: true });
     window.addEventListener("resize", this.onWindowResize);
@@ -1213,12 +1429,255 @@ class DocTableNodeView implements NodeView {
       this.ro = new ResizeObserver(() => this.updateScrollFade());
       this.ro.observe(wrap);
       this.ro.observe(table);
+      this.layoutRo = new ResizeObserver(() => {
+        if (this.drag) {
+          const pane = this.findScrollPane();
+          if (pane && pane.clientWidth !== this.drag.paneWidth) {
+            this.finishDrag(false);
+          }
+        }
+        this.layout();
+      });
     }
     editor.on("transaction", this.onTx);
 
+    this.attachLayoutObservers();
     this.syncWidthClass();
     this.syncModeAndSelection();
+    this.layout();
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!this.destroyed) this.layout();
+      });
+    }
+    if (typeof requestAnimationFrame !== "undefined") {
+      this.mountRaf = requestAnimationFrame(() => {
+        this.mountRaf = null;
+        if (this.destroyed) return;
+        this.attachLayoutObservers();
+        this.layout();
+      });
+    }
+  }
+
+  private findProseEl(): HTMLElement | null {
+    const fromDom = this.dom.closest<HTMLElement>(".oa-doc-prose");
+    if (fromDom) return fromDom;
+    if (
+      !this.editor.isDestroyed &&
+      this.editor.view?.dom instanceof HTMLElement
+    ) {
+      return this.editor.view.dom;
+    }
+    return null;
+  }
+
+  private findScrollPane(): HTMLElement | null {
+    const fromDom = this.dom.closest<HTMLElement>(".oa-doc-scroll");
+    if (fromDom) return fromDom;
+    const prose = this.findProseEl();
+    return prose?.closest<HTMLElement>(".oa-doc-scroll") ?? null;
+  }
+
+  private isNestedTable(): boolean {
+    const parent = this.dom.parentElement;
+    if (!parent) return false;
+    return !parent.classList.contains("ProseMirror");
+  }
+
+  private attachLayoutObservers() {
+    if (!this.layoutRo) return;
+    const scrollEl = this.findScrollPane();
+    const proseEl = this.findProseEl();
+    if (scrollEl && scrollEl !== this.observedScrollEl) {
+      if (this.observedScrollEl) this.layoutRo.unobserve(this.observedScrollEl);
+      this.layoutRo.observe(scrollEl);
+      this.observedScrollEl = scrollEl;
+    }
+    if (proseEl && proseEl !== this.observedProseEl) {
+      if (this.observedProseEl) this.layoutRo.unobserve(this.observedProseEl);
+      this.layoutRo.observe(proseEl);
+      this.observedProseEl = proseEl;
+    }
+  }
+
+  private getSavedWidth(): TableWidth {
+    return normalizeTableWidth(this.node.attrs.width);
+  }
+
+  private measureLayout(): TableLayoutMetrics {
+    const nested = this.isNestedTable();
+    const proseEl = this.findProseEl();
+    const scrollEl = this.findScrollPane();
+    const fit = nested
+      ? (this.dom.parentElement?.clientWidth ?? 0)
+      : (proseEl?.clientWidth ?? this.dom.parentElement?.clientWidth ?? 0);
+    const paneWidth = scrollEl?.clientWidth ?? fit;
+    return computeTableLayout({
+      fit,
+      paneWidth,
+      savedWidth: this.getSavedWidth(),
+      previewWidth: this.drag?.previewWidth ?? null,
+      nested,
+    });
+  }
+
+  private layout() {
+    this.attachLayoutObservers();
+    const savedWidth = this.getSavedWidth();
+    this.dom.setAttribute("data-table-width", savedWidth);
+
+    const metrics = this.measureLayout();
+    if (metrics.fit > 0) {
+      this.dom.style.setProperty("--table-w", `${metrics.width}px`);
+    } else {
+      this.dom.style.removeProperty("--table-w");
+    }
+
+    if (this.gripEl) {
+      this.gripEl.hidden = !metrics.showGrip;
+      this.gripEl.setAttribute("aria-valuemin", String(metrics.fit));
+      this.gripEl.setAttribute("aria-valuemax", String(metrics.full));
+      this.gripEl.setAttribute("aria-valuenow", String(metrics.width));
+      this.gripEl.setAttribute("aria-valuetext", `${metrics.width} pixels`);
+      if (this.sizeTipEl) {
+        this.sizeTipEl.textContent = `${metrics.width} px`;
+      }
+    }
     this.updateScrollFade();
+  }
+
+  private commitWidthPx(px: number) {
+    const metrics = this.measureLayout();
+    if (metrics.fit <= 0) return;
+    const nextWidth = snapDraggedTableWidth(px, metrics.fit, metrics.full);
+    const pos = this.getPos();
+    if (pos === undefined) return;
+    setTableWidth(this.editor, nextWidth, {
+      tablePos: pos,
+      directEditingRef: this.directEditingRef,
+    });
+    this.layout();
+    this.gripEl?.focus({ preventScroll: true });
+  }
+
+  private startDrag(e: PointerEvent) {
+    if (!this.gripEl || this.drag || e.button !== 0 || !e.isPrimary) return;
+    if (!isTableDirectEditing(this.editor, this.directEditingRef)) return;
+    const metrics = this.measureLayout();
+    if (!metrics.showGrip) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    window.dispatchEvent(new Event(DOC_TABLE_CLOSE_WIDTH_MENU_EVENT));
+    this.gripEl.focus({ preventScroll: true });
+
+    const pane = this.findScrollPane();
+    this.drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startWidth: metrics.width,
+      previewWidth: metrics.width,
+      paneWidth: pane?.clientWidth ?? metrics.full + 64,
+      min: metrics.fit,
+      max: metrics.full,
+    };
+    try {
+      this.gripEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic pointer events in unit tests may not have an active pointer id.
+    }
+    this.gripEl.classList.add("drag");
+    document.body.classList.add("oa-table-resizing");
+    document.addEventListener("pointermove", this.onDocPointerMove);
+    document.addEventListener("pointerup", this.onDocPointerUp);
+    document.addEventListener("pointercancel", this.onDocPointerCancel);
+    document.addEventListener("keydown", this.onDocKeyDown, true);
+    window.addEventListener("blur", this.onWindowBlur);
+  }
+
+  private handleDragMove(e: PointerEvent) {
+    if (!this.drag || e.pointerId !== this.drag.pointerId) return;
+    const delta = 2 * (this.drag.startX - e.clientX);
+    this.drag.previewWidth = Math.max(
+      this.drag.min,
+      Math.min(this.drag.max, Math.round(this.drag.startWidth + delta)),
+    );
+    this.layout();
+  }
+
+  private finishDrag(commit: boolean) {
+    if (!this.drag) return;
+    const d = this.drag;
+    this.drag = null;
+
+    document.removeEventListener("pointermove", this.onDocPointerMove);
+    document.removeEventListener("pointerup", this.onDocPointerUp);
+    document.removeEventListener("pointercancel", this.onDocPointerCancel);
+    document.removeEventListener("keydown", this.onDocKeyDown, true);
+    window.removeEventListener("blur", this.onWindowBlur);
+
+    this.gripEl?.classList.remove("drag");
+    document.body.classList.remove("oa-table-resizing");
+    if (this.gripEl) {
+      try {
+        if (this.gripEl.hasPointerCapture(d.pointerId)) {
+          this.gripEl.releasePointerCapture(d.pointerId);
+        }
+      } catch {
+        // Ignore if capture was already released.
+      }
+    }
+
+    if (commit && d.previewWidth !== d.startWidth) {
+      this.commitWidthPx(d.previewWidth);
+    } else {
+      this.layout();
+    }
+  }
+
+  private handleGripKeyDown(e: KeyboardEvent) {
+    if (this.drag) {
+      if (e.key === "Escape") this.finishDrag(false);
+      e.preventDefault();
+      return;
+    }
+    if (!isTableDirectEditing(this.editor, this.directEditingRef)) return;
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          this.editor.commands.redo();
+        } else {
+          this.editor.commands.undo();
+        }
+        this.gripEl?.focus({ preventScroll: true });
+        return;
+      }
+      if (k === "y") {
+        e.preventDefault();
+        this.editor.commands.redo();
+        this.gripEl?.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const metrics = this.measureLayout();
+    if (!metrics.showGrip) return;
+    const step = e.shiftKey ? 1 : 8;
+    const sizes: Record<string, number> = {
+      ArrowLeft: metrics.width + step,
+      ArrowRight: metrics.width - step,
+      ArrowUp: metrics.width + step,
+      ArrowDown: metrics.width - step,
+      Home: 0,
+      End: Number.POSITIVE_INFINITY,
+    };
+    if (Object.hasOwn(sizes, e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.commitWidthPx(sizes[e.key]);
+    }
   }
 
   private getColCount(): number {
@@ -1241,6 +1700,34 @@ class DocTableNodeView implements NodeView {
     this.dom.classList.toggle("read-only", !editable);
 
     if (editable) {
+      if (!this.gripEl) {
+        const grip = document.createElement("div");
+        grip.className = "oa-table-grip";
+        grip.contentEditable = "false";
+        grip.setAttribute("role", "slider");
+        grip.tabIndex = 0;
+        grip.setAttribute("aria-label", "Table width");
+        grip.setAttribute("aria-orientation", "horizontal");
+        grip.title = "Drag to resize table";
+        grip.setAttribute("data-table-resize-grip", "");
+
+        const tip = document.createElement("span");
+        tip.className = "oa-table-size-tip";
+        tip.setAttribute("aria-hidden", "true");
+        grip.appendChild(tip);
+
+        grip.addEventListener("pointerdown", (e) => this.startDrag(e));
+        grip.addEventListener("lostpointercapture", (e) => {
+          if (this.drag && e.pointerId === this.drag.pointerId) {
+            this.finishDrag(false);
+          }
+        });
+        grip.addEventListener("keydown", (e) => this.handleGripKeyDown(e));
+
+        this.gripEl = grip;
+        this.sizeTipEl = tip;
+        this.shell.appendChild(grip);
+      }
       if (!this.addColBtn) {
         const colBtn = document.createElement("button");
         colBtn.type = "button";
@@ -1313,6 +1800,12 @@ class DocTableNodeView implements NodeView {
         this.dom.appendChild(hint);
       }
     } else {
+      if (this.drag) this.finishDrag(false);
+      if (this.gripEl) {
+        this.gripEl.remove();
+        this.gripEl = null;
+        this.sizeTipEl = null;
+      }
       if (this.addColBtn) {
         this.addColBtn.remove();
         this.addColBtn = null;
@@ -1340,6 +1833,7 @@ class DocTableNodeView implements NodeView {
       }
     }
     this.shell.classList.toggle("has-selection", hasSelection);
+    this.layout();
   }
 
   private updateScrollFade() {
@@ -1353,7 +1847,6 @@ class DocTableNodeView implements NodeView {
     this.node = node;
     this.syncWidthClass();
     this.syncModeAndSelection();
-    this.updateScrollFade();
     return true;
   }
 
@@ -1361,6 +1854,7 @@ class DocTableNodeView implements NodeView {
     const target = event.target;
     if (!(target instanceof globalThis.Node)) return false;
     if (
+      this.gripEl?.contains(target) ||
       this.addColBtn?.contains(target) ||
       this.addRowBtn?.contains(target) ||
       this.hintEl?.contains(target)
@@ -1368,7 +1862,10 @@ class DocTableNodeView implements NodeView {
       return true;
     }
     const targetEl = target instanceof Element ? target : target.parentElement;
-    if (targetEl?.closest(".oa-table-toolbar")) {
+    if (
+      targetEl?.closest(".oa-table-toolbar") ||
+      targetEl?.closest(".oa-table-width-menu")
+    ) {
       return true;
     }
     return false;
@@ -1382,9 +1879,16 @@ class DocTableNodeView implements NodeView {
   }
 
   destroy() {
+    this.destroyed = true;
+    if (this.drag) this.finishDrag(false);
+    if (this.mountRaf !== null && typeof cancelAnimationFrame !== "undefined") {
+      cancelAnimationFrame(this.mountRaf);
+      this.mountRaf = null;
+    }
     this.wrap.removeEventListener("scroll", this.onWrapScroll);
     window.removeEventListener("resize", this.onWindowResize);
     this.ro?.disconnect();
+    this.layoutRo?.disconnect();
     this.editor.off("transaction", this.onTx);
   }
 }
@@ -1460,10 +1964,29 @@ export const DocTable = Node.create<DocTableOptions>({
   addOptions() {
     return { directEditingRef: null };
   },
+  addAttributes() {
+    return {
+      width: {
+        default: "fit" as TableWidth,
+        parseHTML: (el: HTMLElement) => {
+          const raw = el.getAttribute("data-width") ?? el.getAttribute("width");
+          return isAllowedTableWidth(raw) ? raw : "fit";
+        },
+        renderHTML: (attrs: Record<string, unknown>) => {
+          const w = normalizeTableWidth(attrs.width);
+          return w !== "fit" ? { "data-width": w } : {};
+        },
+      },
+    };
+  },
   extendNodeSchema: (ext) =>
     ext.name === "table" ? { tableRole: "table" } : {},
   parseHTML: () => [{ tag: "table" }],
-  renderHTML: () => ["table", { class: "oa-doc-table" }, ["tbody", 0]],
+  renderHTML: ({ HTMLAttributes }) => [
+    "table",
+    { class: "oa-doc-table", ...HTMLAttributes },
+    ["tbody", 0],
+  ],
   addNodeView() {
     const directEditingRef = this.options.directEditingRef ?? null;
     return ({ node, editor, getPos }) =>

@@ -2,12 +2,19 @@
 // DocRoom Yjs sync, and saved version HTML/Markdown snapshots.
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { docFragment, docToMarkdown, yXmlFragmentToDoc } from "@oa/doc-schema";
+import {
+  docFragment,
+  docFromJSON,
+  docToMarkdown,
+  markdownToDoc,
+  yXmlFragmentToDoc,
+} from "@oa/doc-schema";
 import { type Member, newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
+import { docToHtml } from "../../src/docs/render.js";
 import type { DocRoom } from "../../src/docs/room.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { getUser } from "../../src/services/users.js";
@@ -183,5 +190,41 @@ describe("Docs full GFM + tables over publish_artifact, edit_doc, and DocRoom (#
     expect(html).toContain("<h4>Endpoint Matrix</h4>");
     expect(html).toContain('data-alert="warning"');
     expect(html).toContain('data-footnote-def="1"');
+  });
+
+  it("renders persisted table width presets and custom pixel widths cleanly in static doc HTML (#6207)", () => {
+    const { json } = markdownToDoc(CUSTOMER_GFM_DOC);
+    const withWidth = (width: unknown) => ({
+      ...json,
+      content: (json.content ?? []).map((n) =>
+        n.type === "table" ? { ...n, attrs: { width } } : n,
+      ),
+    });
+
+    const fitHtml = docToHtml(docFromJSON(withWidth("fit")).toJSON(), "Fit");
+    expect(fitHtml).toContain('<div class="oa-table-wrap"><table><thead>');
+
+    const wideHtml = docToHtml(docFromJSON(withWidth("wide")).toJSON(), "Wide");
+    expect(wideHtml).toContain(
+      '<div class="oa-table-wrap" data-width="wide"><table><thead>',
+    );
+
+    const fullHtml = docToHtml(docFromJSON(withWidth("full")).toJSON(), "Full");
+    expect(fullHtml).toContain(
+      '<div class="oa-table-wrap" data-width="full"><table><thead>',
+    );
+
+    const customHtml = docToHtml(
+      docFromJSON(withWidth("920px")).toJSON(),
+      "Custom",
+    );
+    expect(customHtml).toContain(
+      '<div class="oa-table-wrap" data-width="920px" style="--oa-table-w:920px"><table><thead>',
+    );
+
+    // Unknown / untrusted raw JSON value falls back safely to Fit.
+    const unknownHtml = docToHtml(withWidth('999px" onclick="x()'), "Unknown");
+    expect(unknownHtml).toContain('<div class="oa-table-wrap"><table><thead>');
+    expect(unknownHtml).not.toContain("onclick");
   });
 });
