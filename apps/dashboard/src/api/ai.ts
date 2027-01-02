@@ -507,6 +507,15 @@ export function useComposerModelSelection({
     [isAllowed],
   );
 
+  const resolveAllowedModelId = useCallback(
+    (modelId: HostedAiModel | undefined): HostedAiModel | undefined => {
+      if (!modelId) return undefined;
+      const family = hostedAiModelFamilyOf(modelId);
+      return isAllowed(family) ? hostedAiModelIdOf(family) : undefined;
+    },
+    [isAllowed],
+  );
+
   return {
     selectedFamily,
     overrideModel,
@@ -514,6 +523,7 @@ export function useComposerModelSelection({
     setModel,
     reset,
     resolveSendModel,
+    resolveAllowedModelId,
     sendModel: resolveSendModel(overrideModel),
     defaultModel,
   };

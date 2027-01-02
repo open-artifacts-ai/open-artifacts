@@ -960,13 +960,16 @@ function LibraryThreadAssistantInner({
       !resolvedTargets?.length &&
       !(fromComposer && targetingPeer);
     const sentOverride = modelSelection.overrideRef.current;
-    const sendModel =
-      extra?.model ??
-      (!opts.isRetry && targetsAssistant
-        ? modelSelection.resolveSendModel(sentOverride)
-        : undefined);
+    const { model: requestedModel, ...extraWithoutModel } = extra ?? {};
+    const sendModel = targetsAssistant
+      ? requestedModel !== undefined
+        ? modelSelection.resolveAllowedModelId(requestedModel)
+        : !opts.isRetry
+          ? modelSelection.resolveSendModel(sentOverride)
+          : undefined
+      : undefined;
     const storedExtra: Partial<LibraryThreadSend> = {
-      ...extra,
+      ...extraWithoutModel,
       ...(sendModel ? { model: sendModel } : {}),
       context,
       ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
@@ -1031,7 +1034,7 @@ function LibraryThreadAssistantInner({
       }
       const sent = await sendThreadMessage(
         {
-          ...extra,
+          ...extraWithoutModel,
           prompt,
           ...(sendModel ? { model: sendModel } : {}),
           ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),

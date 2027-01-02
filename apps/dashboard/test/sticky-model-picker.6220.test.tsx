@@ -685,6 +685,236 @@ describe("Sticky composer model picker (#6220)", () => {
       });
       expect(sentBodies[4]).not.toHaveProperty("model");
     });
+
+    it("strips and revalidates stored model on Retry when ai.frontier_models turns off, plan downgrades, or BYOK turns on", async () => {
+      const sentBodies: Array<Record<string, unknown>> = [];
+      const postResolvers: Array<(status?: number) => void> = [];
+
+      server.use(
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(makeCreditsView()),
+        ),
+        http.get(`*${R.assistantModel}`, () =>
+          HttpResponse.json({
+            model: HOSTED_AI_DEFAULT_MODEL,
+            updatedAt: null,
+          }),
+        ),
+        http.get(`*${R.aiLibrary}`, () =>
+          HttpResponse.json({
+            available: true,
+            docs: true,
+            slides: true,
+            defaultModel: HOSTED_AI_DEFAULT_MODEL,
+          }),
+        ),
+        http.get(`*${R.assistantThread}`, () =>
+          HttpResponse.json({
+            status: "idle",
+            entries: [],
+            hasEarlier: false,
+            summarized: false,
+            draft: null,
+            steps: [],
+            pending: [],
+            unread: false,
+            empty: true,
+          }),
+        ),
+        http.post(`*${R.assistantThreadMessages}`, async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          const idx = sentBodies.length;
+          sentBodies.push(body);
+          const status = await new Promise<number>((resolve) => {
+            postResolvers[idx] = (s = 202) => resolve(s);
+          });
+          if (status >= 400) {
+            return HttpResponse.json(
+              { error: { code: "internal", message: "Send failed" } },
+              { status },
+            );
+          }
+          return HttpResponse.json(
+            { id: `retry_ok_${idx}`, status: "delivered" },
+            { status: 202 },
+          );
+        }),
+      );
+
+      const userId = "user_6220_retry_revalidate";
+      const mePaid = mockMe({
+        id: userId,
+        hosted: true,
+        tier: "team",
+        frontierFlag: true,
+        byokFlag: true,
+        threadFlag: true,
+      });
+
+      await renderWithApp(
+        <LibraryThreadAssistant
+          open
+          hidden={false}
+          onOpenChange={vi.fn()}
+          destination={{ label: "Library", readOnly: false }}
+          docs
+          slides
+        />,
+        mePaid,
+      );
+
+      const pickerBtn = await screen.findByRole("button", {
+        name: /choose model/i,
+      });
+      const input = screen.getByLabelText("Message @Assistant");
+
+      // 1. Pick Sonnet 5.5, send -> fails 500 after user touches composer so Retry row appears.
+      fireEvent.click(pickerBtn);
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "Retry after flag off" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(1));
+      expect(sentBodies[0]).toMatchObject({
+        prompt: "Retry after flag off",
+        model: "claude-sonnet-5-5",
+      });
+
+      // Disable ai.frontier_models while request is in flight, then fail POST #1 -> Retry row appears.
+      act(() => {
+        lastClient.setQueryData(
+          qk.me,
+          mockMe({
+            id: userId,
+            hosted: true,
+            tier: "team",
+            frontierFlag: false,
+            byokFlag: true,
+            threadFlag: true,
+          }),
+        );
+      });
+      await waitFor(() =>
+        expect(pickerBtn.textContent).toContain("DeepSeek v4.1 Flash"),
+      );
+      postResolvers[0](500);
+
+      const retryBtn = await screen.findByRole("button", { name: "Retry" });
+      fireEvent.click(retryBtn);
+      await waitFor(() => expect(sentBodies).toHaveLength(2));
+      expect(sentBodies[1]).toMatchObject({
+        prompt: "Retry after flag off",
+      });
+      expect(sentBodies[1]).not.toHaveProperty("model");
+      postResolvers[1](202);
+
+      // 2. Re-enable flag, pick Sonnet 5.5, fail while downgrading plan to free -> Retry must omit model.
+      act(() => {
+        lastClient.setQueryData(qk.me, { ...mePaid });
+      });
+      fireEvent.click(pickerBtn);
+      await waitFor(() =>
+        expect(
+          (
+            screen.getByRole("menuitemradio", {
+              name: /Sonnet 5\.5/i,
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false),
+      );
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "Retry after downgrade" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(3));
+      expect(sentBodies[2]).toMatchObject({
+        prompt: "Retry after downgrade",
+        model: "claude-sonnet-5-5",
+      });
+
+      act(() => {
+        lastClient.setQueryData(
+          qk.me,
+          mockMe({
+            id: userId,
+            hosted: true,
+            tier: "free",
+            frontierFlag: true,
+            byokFlag: true,
+            threadFlag: true,
+          }),
+        );
+      });
+      await waitFor(() =>
+        expect(pickerBtn.textContent).toContain("DeepSeek v4.1 Flash"),
+      );
+      postResolvers[2](500);
+
+      const retryBtn2 = await screen.findByRole("button", { name: "Retry" });
+      fireEvent.click(retryBtn2);
+      await waitFor(() => expect(sentBodies).toHaveLength(4));
+      expect(sentBodies[3]).toMatchObject({
+        prompt: "Retry after downgrade",
+      });
+      expect(sentBodies[3]).not.toHaveProperty("model");
+      postResolvers[3](202);
+
+      // 3. Restore paid plan, pick Sonnet 5.5, fail while enabling BYOK -> Retry must omit model.
+      act(() => {
+        lastClient.setQueryData(qk.me, { ...mePaid });
+      });
+      fireEvent.click(pickerBtn);
+      await waitFor(() =>
+        expect(
+          (
+            screen.getByRole("menuitemradio", {
+              name: /Sonnet 5\.5/i,
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false),
+      );
+      fireEvent.click(
+        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
+      );
+      fireEvent.change(input, { target: { value: "Retry after BYOK" } });
+      fireEvent.click(screen.getByRole("button", { name: /send/i }));
+      await waitFor(() => expect(sentBodies).toHaveLength(5));
+      expect(sentBodies[4]).toMatchObject({
+        prompt: "Retry after BYOK",
+        model: "claude-sonnet-5-5",
+      });
+
+      act(() => {
+        lastClient.setQueryData(
+          [...libraryAssistantQk, "availability", userId],
+          {
+            available: true,
+            docs: true,
+            slides: true,
+            defaultModel: HOSTED_AI_DEFAULT_MODEL,
+            byok: {
+              provider: "anthropic",
+              model: "claude-sonnet-5-6",
+            },
+          },
+        );
+      });
+      await waitFor(() =>
+        expect(document.querySelector("[data-byok-composer-cue]")).toBeTruthy(),
+      );
+      postResolvers[4](500);
+
+      const retryBtn3 = await screen.findByRole("button", { name: "Retry" });
+      fireEvent.click(retryBtn3);
+      await waitFor(() => expect(sentBodies).toHaveLength(6));
+      expect(sentBodies[5]).toMatchObject({
+        prompt: "Retry after BYOK",
+      });
+      expect(sentBodies[5]).not.toHaveProperty("model");
+      postResolvers[5](202);
+    });
   });
 
   describe("Self-hosted mode (HOSTED=0)", () => {
