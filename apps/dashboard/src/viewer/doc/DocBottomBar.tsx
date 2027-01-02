@@ -2,7 +2,6 @@ import { isAllowedExternalImageUrl } from "@oa/doc-schema";
 import {
   AI_BYOK_FLAG,
   AI_FRONTIER_MODELS_FLAG,
-  type AiModelCreditFamily,
   ANCHOR_LIMITS,
   type AnchorInput,
   type ArtifactAgent,
@@ -13,7 +12,6 @@ import {
   DOCS_IMAGES_FLAG,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_FLAG,
-  hostedAiModelIdOf,
 } from "@oa/shared";
 import {
   Button,
@@ -78,13 +76,12 @@ import {
 } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import {
-  getHostedAiModelOption,
   isCreditsExhaustedError,
   isHostedAiAgent,
   isSelfHostedAiLimitError,
   modelWeightOf,
   parseCreditsExhaustedError,
-  useAssistantDefaultModel,
+  useComposerModelSelection,
   useHostedAiAsk,
 } from "../../api/ai";
 import { byokComposerCueText, byokFallbackNoticeText } from "../../api/byok";
@@ -680,11 +677,13 @@ export function AskAgentComposer({
   const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
   const byokAvail = useLibraryAvailability(byokFlagOn && isHostedTarget);
   const byok = byokFlagOn && isHostedTarget ? (byokAvail?.byok ?? null) : null;
-  const defaultModel = useAssistantDefaultModel(
-    isHostedTarget && isHostedInstance && !byok && frontierOn,
-  );
-  const [overrideModel, setOverrideModel] =
-    useState<AiModelCreditFamily | null>(null);
+  const modelSelection = useComposerModelSelection({
+    active: isHostedTarget,
+    hosted: isHostedInstance,
+    isPaidPlan,
+    frontierOn,
+    byok: Boolean(byok),
+  });
   const assistantCreditsQ = useTurnCredits(
     me,
     canManageAiBilling,
@@ -693,15 +692,7 @@ export function AskAgentComposer({
   const turnRefused = useTurnRefusal(assistantCreditsQ, hostedAsk, prompt);
   const creditBlocked = isHostedTarget && !byok && assistantCreditsQ.blocked;
   const isAskPending = createThread.isPending || hostedAsk.isPending;
-  const candidateModel =
-    frontierOn && isHostedInstance && !byok
-      ? (overrideModel ?? defaultModel.family)
-      : "deepseek";
-  const effectiveModel: AiModelCreditFamily =
-    !frontierOn ||
-    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
-      ? "deepseek"
-      : candidateModel;
+  const effectiveModel = modelSelection.selectedFamily;
   const effectiveWeight = modelWeightOf(
     effectiveModel,
     assistantCreditsQ.data?.modelCreditWeights,
@@ -756,18 +747,16 @@ export function AskAgentComposer({
       const ctrl = new AbortController();
       askAbortRef.current = ctrl;
       try {
+        const sendModel = modelSelection.resolveSendModel();
         const result = await hostedAsk.mutateAsync({
           prompt: trimmedPrompt,
           anchor,
-          ...(overrideModel !== null && frontierOn && isHostedInstance && !byok
-            ? { model: hostedAiModelIdOf(effectiveModel) }
-            : {}),
+          ...(sendModel ? { model: sendModel } : {}),
           signal: ctrl.signal,
         });
         if (ctrl.signal.aborted || askAbortRef.current !== ctrl) return;
         askAbortRef.current = null;
         setPrompt("");
-        setOverrideModel(null);
         if (result.payer === "oa_fallback" && isHostedInstance) {
           setByokFallbackNotice({ reason: result.fallbackReason });
         } else {
@@ -1117,7 +1106,7 @@ export function AskAgentComposer({
           ) : isHostedInstance ? (
             <HostedAiModelPicker
               model={effectiveModel}
-              onChange={setOverrideModel}
+              onChange={modelSelection.setModel}
               isPaidPlan={isPaidPlan}
               canManageBilling={canManageAiBilling}
               turnCredits={assistantCreditsQ}

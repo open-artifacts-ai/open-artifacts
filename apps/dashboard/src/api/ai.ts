@@ -23,6 +23,7 @@ import {
   type HostedAiModel,
   type HostedAiStatusPhase,
   hostedAiModelFamilyOf,
+  hostedAiModelIdOf,
   type LibraryAvailability,
   R,
 } from "@oa/shared";
@@ -32,7 +33,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isEmbed } from "../embed";
 import {
   type AssistantModelSyncState,
@@ -398,11 +399,11 @@ export function useAssistantDefaultModel(active = true) {
   const libAvail = useLibraryAvailabilityQuery(
     eligible && !query.data && !query.isError,
   );
+  const loadedModel: HostedAiModel | null =
+    query.data?.model ?? libAvail.query.data?.defaultModel ?? null;
   const rawModel: HostedAiModel = !frontierOn
     ? HOSTED_AI_DEFAULT_MODEL
-    : (query.data?.model ??
-      libAvail.query.data?.defaultModel ??
-      HOSTED_AI_DEFAULT_MODEL);
+    : (loadedModel ?? HOSTED_AI_DEFAULT_MODEL);
   const rawFamily = hostedAiModelFamilyOf(rawModel);
   const clamped =
     !frontierOn || (!isPaidPlan && getHostedAiModelOption(rawFamily).paidOnly);
@@ -410,11 +411,121 @@ export function useAssistantDefaultModel(active = true) {
   const model: HostedAiModel = clamped ? HOSTED_AI_DEFAULT_MODEL : rawModel;
   return {
     model,
+    loadedModel,
     family,
     frontierOn,
     isPaidPlan,
     eligible,
     query,
+  };
+}
+
+/**
+ * Sticky composer model selection shared across Assistant composers (#6220).
+ * Keeps an explicit user pick across turns until the user changes it, the
+ * composer resets, the saved default changes in Settings, or availability/
+ * plan/flag/BYOK rules disallow the picked model.
+ */
+export function useComposerModelSelection({
+  active,
+  hosted,
+  isPaidPlan,
+  frontierOn,
+  byok,
+}: {
+  active: boolean;
+  hosted: boolean;
+  isPaidPlan: boolean;
+  frontierOn: boolean;
+  byok: boolean;
+}) {
+  const defaultModel = useAssistantDefaultModel(
+    active && hosted && !byok && frontierOn,
+  );
+  const [overrideModel, setOverrideModel] =
+    useState<AiModelCreditFamily | null>(null);
+  const overrideRef = useRef<AiModelCreditFamily | null>(null);
+
+  const setModel = useCallback((next: AiModelCreditFamily | null) => {
+    overrideRef.current = next;
+    setOverrideModel(next);
+  }, []);
+
+  const reset = useCallback(() => {
+    setModel(null);
+  }, [setModel]);
+
+  const isAllowed = useCallback(
+    (family: AiModelCreditFamily | null): family is AiModelCreditFamily =>
+      family !== null &&
+      frontierOn &&
+      hosted &&
+      !byok &&
+      (isPaidPlan || !getHostedAiModelOption(family).paidOnly),
+    [frontierOn, hosted, byok, isPaidPlan],
+  );
+
+  // When the user changes their saved default model in Settings (after initial
+  // hydration), drop any prior composer override so the new default applies.
+  const loadedDefaultModel = defaultModel.loadedModel;
+  const prevLoadedDefaultRef = useRef<HostedAiModel | null>(loadedDefaultModel);
+  useEffect(() => {
+    const prev = prevLoadedDefaultRef.current;
+    if (loadedDefaultModel !== null) {
+      prevLoadedDefaultRef.current = loadedDefaultModel;
+      if (prev !== null && prev !== loadedDefaultModel) {
+        setModel(null);
+      }
+    }
+  }, [loadedDefaultModel, setModel]);
+
+  // Clear override if availability, plan, flag, or BYOK rules disallow it.
+  useEffect(() => {
+    if (overrideModel !== null && !isAllowed(overrideModel)) {
+      setModel(null);
+    }
+  }, [overrideModel, isAllowed, setModel]);
+
+  const effectiveOverride: AiModelCreditFamily | null = isAllowed(overrideModel)
+    ? overrideModel
+    : null;
+  const candidateModel: AiModelCreditFamily =
+    frontierOn && hosted && !byok
+      ? (effectiveOverride ?? defaultModel.family)
+      : "deepseek";
+  const selectedFamily: AiModelCreditFamily =
+    !frontierOn ||
+    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
+      ? "deepseek"
+      : candidateModel;
+
+  const resolveSendModel = useCallback(
+    (
+      override: AiModelCreditFamily | null = overrideRef.current,
+    ): HostedAiModel | undefined =>
+      isAllowed(override) ? hostedAiModelIdOf(override) : undefined,
+    [isAllowed],
+  );
+
+  const resolveAllowedModelId = useCallback(
+    (modelId: HostedAiModel | undefined): HostedAiModel | undefined => {
+      if (!modelId) return undefined;
+      const family = hostedAiModelFamilyOf(modelId);
+      return isAllowed(family) ? hostedAiModelIdOf(family) : undefined;
+    },
+    [isAllowed],
+  );
+
+  return {
+    selectedFamily,
+    overrideModel,
+    overrideRef,
+    setModel,
+    reset,
+    resolveSendModel,
+    resolveAllowedModelId,
+    sendModel: resolveSendModel(overrideModel),
+    defaultModel,
   };
 }
 
