@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Server (policy.dafny-parity.test.ts, dafny-policy-flag.6209.test.ts, flags.test.ts, flags.evaluator.test.ts) and shared (flags.test.ts) cover auth.dafny_policy flag-off/flag-on routing, 303,127-case exhaustive Dafny ESM parity, and dual-run mismatch logging with fail-closed behavior.",
+  "changes": ["add runtimeFlags auth.dafny_policy"]
+}

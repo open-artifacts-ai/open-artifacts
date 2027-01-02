@@ -19,7 +19,8 @@ import {
   interactiveSession,
   requireUser,
 } from "../auth/authz.js";
-import { can, capsOf } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsOf } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
 import { streamKeys } from "../db/schema.js";
 import { cappedJson } from "../http/body.js";
@@ -188,7 +189,7 @@ export function mountStreams(app: AppType): void {
     if (
       who.kind !== "user" ||
       who.cap ||
-      !can(level, "publish", accessCtx(who, access))
+      !evalCan(level, "publish", accessCtx(who, access))
     ) {
       throw new ApiError("forbidden", "Stream actions require editor access");
     }

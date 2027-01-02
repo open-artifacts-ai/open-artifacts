@@ -17,7 +17,7 @@ import {
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { accessCtx, accessLevel, callerOf } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
@@ -265,7 +265,7 @@ export async function viewerAgents(
   if (
     !access ||
     access.artifact.comments !== 1 ||
-    !can(access.level, "comments.read", accessCtx(caller, access))
+    !evalCan(access.level, "comments.read", accessCtx(caller, access))
   )
     return null;
   const view = await busView(env, viewerId, { away: true, roles: true });
@@ -460,7 +460,7 @@ export async function agentRoster(
     if (
       !access ||
       access.artifact.comments !== 1 ||
-      !can(access.level, "comments.read", accessCtx(caller, access))
+      !evalCan(access.level, "comments.read", accessCtx(caller, access))
     )
       continue;
     // The menu shows the bus: each session's own state, and no address the
@@ -929,7 +929,7 @@ export async function askerAgents(
   }
   if (
     access.artifact.comments !== 1 ||
-    !can(access.level, "comments.read", accessCtx(caller, access))
+    !evalCan(access.level, "comments.read", accessCtx(caller, access))
   )
     return [];
   if (!canConnect(user)) return [];

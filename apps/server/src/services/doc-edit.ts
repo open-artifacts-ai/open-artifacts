@@ -28,11 +28,10 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import {
-  can,
-  canSuggestAsCommenter,
-  capsReads,
-  isGuestRole,
-} from "../auth/policy.js";
+  evalCan,
+  evalCanSuggestAsCommenter,
+} from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import { isViewOnly, planError } from "../billing/plan.js";
 import type { Contributor } from "../docs/versions.js";
 import type { Env } from "../env.js";
@@ -210,11 +209,11 @@ export async function authorizeDocEdit(
 ): Promise<Access> {
   const access = await authorize(env, who, id, "view");
   const ctx = accessCtx(who, access);
-  const canEdit = can(access.level, "publish", ctx);
-  const isExplicitCommenter = canSuggestAsCommenter(
+  const canEdit = evalCan(access.level, "publish", ctx);
+  const isExplicitCommenter = evalCanSuggestAsCommenter(
     user,
     ctx,
-    can(access.level, "comments.write", ctx),
+    evalCan(access.level, "comments.write", ctx),
   );
 
   if (suggestMode) {
@@ -342,7 +341,7 @@ export async function editDoc(
       short: null,
       guest: isGuestRole(user.role),
       capped: capsReads(capOfCaller(who)),
-      moderator: can(access.level, "comments.moderate", ctx),
+      moderator: evalCan(access.level, "comments.moderate", ctx),
     };
     const createdThreads: { threadId: string; commentId: string }[] = [];
     try {

@@ -18,7 +18,7 @@ import {
   callerOf,
   listFilterSql,
 } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import { getDb } from "../db/client.js";
 import { artifacts } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -116,7 +116,7 @@ async function agentNameOn(
       ok =
         access !== null &&
         access.artifact.comments === 1 &&
-        can(access.level, "comments.read", accessCtx(caller, access));
+        evalCan(access.level, "comments.read", accessCtx(caller, access));
       checked.set(row.artifactId, ok);
     }
     if (ok) return row.name ?? "";
@@ -148,7 +148,7 @@ async function muteTarget(
     if (
       !access ||
       access.artifact.comments !== 1 ||
-      !can(access.level, "comments.read", accessCtx(caller, access))
+      !evalCan(access.level, "comments.read", accessCtx(caller, access))
     )
       throw new ApiError("not_found", "Not found");
     const { ownThreadAgentIdentity } = await import("./comments.js");

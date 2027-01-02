@@ -11,7 +11,8 @@ import {
   callerOf,
   capOfCaller,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import { notSealedPageSql } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
@@ -138,7 +139,7 @@ export async function writeInboxItems(
         const caller = callers[i];
         if (!access?.artifact || !caller) return;
         okView.add(`${id}|${artifactId}`);
-        if (can(access.level, "comments.read", accessCtx(caller, access)))
+        if (evalCan(access.level, "comments.read", accessCtx(caller, access)))
           okComments.add(`${id}|${artifactId}`);
       });
     }
@@ -280,7 +281,11 @@ export async function deliverSharedMentions(
       if (
         exists ||
         !access ||
-        !can(access.level, "comments.read", accessCtx(userCaller, access)) ||
+        !evalCan(
+          access.level,
+          "comments.read",
+          accessCtx(userCaller, access),
+        ) ||
         !(await personMentionAllowed(env, c.author, artifactId))
       )
         continue;
@@ -431,7 +436,7 @@ export async function recordCommentItems(
             return (
               !!access?.artifact &&
               !!c2 &&
-              can(access.level, "comments.read", accessCtx(c2, access))
+              evalCan(access.level, "comments.read", accessCtx(c2, access))
             );
           })
           .map((u) => u.id),

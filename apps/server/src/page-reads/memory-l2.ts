@@ -23,7 +23,8 @@ import {
   capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole, isTeamRole } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole, isTeamRole } from "../auth/policy.js";
 import {
   decodeVersionFormat,
   type PhysicalFormat,
@@ -1794,7 +1795,7 @@ export async function memoryRead(
     short: null,
     guest: isGuestRole(who.user.role),
     capped: capsReads(capOfCaller(who)),
-    moderator: can(
+    moderator: evalCan(
       proof.level,
       "comments.moderate",
       canCtx(who, proof.artifact),

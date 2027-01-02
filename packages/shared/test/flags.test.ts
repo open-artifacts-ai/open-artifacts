@@ -27,6 +27,7 @@ describe("runtime flag registry (#3947)", () => {
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "auth.scoped_pats",
+      "auth.dafny_policy",
       "artifacts.streams",
       "artifacts.slug_urls",
       "artifacts.esigning",
@@ -136,6 +137,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.frontier_models",
     "onboarding.wizard_v1",
     "admin.support_access",
+    "auth.dafny_policy",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {
@@ -335,6 +337,7 @@ describe("Early Access catalog (#4308)", () => {
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "auth.scoped_pats",
+      "auth.dafny_policy",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
     ] as const)

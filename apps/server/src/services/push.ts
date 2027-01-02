@@ -30,7 +30,8 @@ import {
   capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { SystemRow } from "../db/system-asks.js";
 import { orgName } from "../email/templates.js";
@@ -801,7 +802,7 @@ async function stillWanted(
       if (meetsLevel(lvl.level, "editor")) editable.add(id);
       if (
         lvl.artifact.comments === 1 &&
-        can(lvl.level, "comments.read", accessCtx(caller, lvl))
+        evalCan(lvl.level, "comments.read", accessCtx(caller, lvl))
       )
         commentsReadable.add(id);
     }

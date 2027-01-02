@@ -41,19 +41,21 @@ import {
   sealedSql,
 } from "../page-reads/index.js";
 import {
+  evalCan,
+  evalDecide,
+  evalEditorsOnlyRefusal,
+  evalLiftsPlanCap,
+  evalPlanRefuses,
+  evalSealedRefuses,
+} from "./dafny-policy/runtime.js";
+import {
   type CanCtx,
-  can,
   capsOf,
   capsReads,
   dataWritersOf,
-  decide,
-  editorsOnlyRefusal,
   isTeamRole,
-  liftsPlanCap,
   orgCan,
   type PolicyAction,
-  planRefuses,
-  sealedRefuses,
   TEAM_ROLES,
 } from "./policy.js";
 
@@ -467,7 +469,7 @@ export function rowLevel(
   opts: { allowDeleted?: boolean } = {},
 ): AccessLevel | null {
   const user = c.kind === "user" ? c.user : null;
-  return decide({
+  return evalDecide({
     caller: user ? { id: user.id, orgRole: user.role } : null,
     cap: capOfCaller(c),
     artifact: {
@@ -569,18 +571,20 @@ export function refuseSealedVisibility(
     );
 }
 
-/** The levels that may read an artifact's share list (GET R.shares). */
-const SHARE_LEVELS = (["owner", "manager", "editor", "viewer"] as const).filter(
-  (l) => can(l, "share", { cap: null, personal: true }),
-);
+const ALL_ACCESS_LEVELS = ["owner", "manager", "editor", "viewer"] as const;
 
 /**
  * Whether `user`'s roles let them read the share list, over levelSql's joins.
  * Under no cap: a cap reads every level as viewer, and a restricted member
  * still owns their personal artifacts (Me.notices.guestShares).
  */
-export const readsSharesSql = (user: Member): SQL =>
-  inArray(levelSql({ kind: "user", user }), SHARE_LEVELS);
+export const readsSharesSql = (user: Member): SQL => {
+  const levels = ALL_ACCESS_LEVELS.filter((l) =>
+    evalCan(l, "share", { cap: null, personal: true }),
+  );
+  if (levels.length === 0) return sql`1 = 0`;
+  return inArray(levelSql({ kind: "user", user }), levels);
+};
 
 /**
  * A viewer's first-thumbnail right (can "thumbnail.write" with
@@ -680,8 +684,8 @@ export function planRefusal(
   ctx: CanCtx,
   plan?: EffectivePlan | null,
 ): ApiError | null {
-  if (!level || !planRefuses(action, ctx)) return null;
-  if (!can(level, action, { ...ctx, plan: null })) return null;
+  if (!level || !evalPlanRefuses(action, ctx)) return null;
+  if (!evalCan(level, action, { ...ctx, plan: null })) return null;
   const p = c.kind === "user" ? planOfMember(c.user) : (plan ?? null);
   return p?.lock ? planError(p.lock) : null;
 }
@@ -697,7 +701,7 @@ export function dataWriteRefusal(
   ctx: CanCtx,
   a: Pick<ArtifactRow, "capabilities">,
 ): ApiError | null {
-  if (!editorsOnlyRefusal(level, ctx)) return null;
+  if (!evalEditorsOnlyRefusal(level, ctx)) return null;
   if (!capsOf(a.capabilities).db)
     return new ApiError(
       "capability_denied",
@@ -712,7 +716,7 @@ export function dataWriteRefusal(
  */
 export const sharingCaller = (c: Caller, action: PolicyAction): Caller =>
   c.kind === "user" &&
-  liftsPlanCap(c.cap ?? null, suspendedMember(c.user), action)
+  evalLiftsPlanCap(c.cap ?? null, suspendedMember(c.user), action)
     ? { ...c, cap: null }
     : c;
 
@@ -781,10 +785,10 @@ export function assertAction(
   extra?: { firstThumbnail?: boolean },
 ): void {
   const ctx = actionCtx(c, r, extra);
-  if (!can(r.level, action, ctx)) {
+  if (!evalCan(r.level, action, ctx)) {
     // A sealed folder's refusal names its reason: the caller already holds
     // access to the page (rule 11).
-    if (sealedRefuses(r.level, action, ctx))
+    if (evalSealedRefuses(r.level, action, ctx))
       throw new ApiError(
         "sealed_folder",
         "This page is in a sealed folder and cannot be shared, moved or copied out",

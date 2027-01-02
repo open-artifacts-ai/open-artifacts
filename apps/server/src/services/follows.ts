@@ -31,7 +31,7 @@ import {
   callerOf,
   capOfCaller,
 } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -758,7 +758,7 @@ async function fanOut(
       if (capOfCaller(caller) != null) continue;
       if (
         access.artifact.comments !== 1 ||
-        !can(access.level, "comments.read", accessCtx(caller, access))
+        !evalCan(access.level, "comments.read", accessCtx(caller, access))
       )
         continue;
     }

@@ -24,7 +24,7 @@ import {
   planOfMember,
   suspendedMember,
 } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { isViewOnly, planError, refuseViewOnly } from "../billing/plan.js";
@@ -107,7 +107,7 @@ export async function authorizeSlidesEdit(
 ): Promise<PageProof<"view">> {
   if (!(await isSlidesManualEditEnabled(env, who, ctx))) throw notFound();
   const proof = await authorizePage(env, who, artifactId, "view");
-  if (!can(proof.level, "publish", accessCtx(who, proof))) {
+  if (!evalCan(proof.level, "publish", accessCtx(who, proof))) {
     const memberLock = planOfMember(user)?.lock ?? null;
     const lock =
       who.kind === "user" &&

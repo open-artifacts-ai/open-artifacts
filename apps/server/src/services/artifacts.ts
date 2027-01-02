@@ -64,10 +64,10 @@ import {
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import type { FolderAccess } from "../auth/folders.js";
 import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import {
-  can,
   canConfigureStreams,
   capsReads,
   dataWritersOf,
@@ -825,7 +825,7 @@ function mayReadComments(
   spaceRank: number,
   commenterPath = shareRole === "commenter",
 ): boolean {
-  return can(level, "comments.read", {
+  return evalCan(level, "comments.read", {
     personal: false,
     cap: capOfCaller(caller),
     shareRole,
@@ -847,7 +847,7 @@ function mayWriteComments(
   spaceRank: number,
   commenterPath = shareRole === "commenter",
 ): boolean {
-  return can(level, "comments.write", {
+  return evalCan(level, "comments.write", {
     personal: false,
     cap: capOfCaller(caller),
     shareRole,
@@ -1597,7 +1597,7 @@ export async function putThumbnail(
   // The artifact's real space (canCtx alone says personal): a shared-space
   // artifact under a plan lock is read-only, its thumbnail included.
   const ctx = accessCtx(who, r);
-  const editor = can(r.level, "publish", ctx);
+  const editor = evalCan(r.level, "publish", ctx);
   let firstThumbnail = editor;
   // A viewer's first thumbnail needs a grant: the merged word is non-null
   // when the page's own share row or a row on a live folder above it names
@@ -1609,7 +1609,7 @@ export async function putThumbnail(
       r.shareRole !== null,
     );
   if (
-    !can(r.level, "thumbnail.write", {
+    !evalCan(r.level, "thumbnail.write", {
       ...ctx,
       firstThumbnail,
     })
@@ -1783,7 +1783,7 @@ export async function patch(
     p.comments !== undefined;
   if (
     sharing &&
-    !can(level, "visibility", canCtx(sharingCaller(who, "visibility"), a))
+    !evalCan(level, "visibility", canCtx(sharingCaller(who, "visibility"), a))
   )
     throw new ApiError("bad_request", "only the owner can change sharing");
   // #3998: stream hubs are scoped to artifact.ownerId, so only the artifact's

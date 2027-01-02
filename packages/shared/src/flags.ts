@@ -24,6 +24,7 @@ import { z } from "zod";
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `auth.scoped_pats`: fine-grained scoped personal access tokens (#5782). Off, creating tokens with scopes, busRecipient, or expiresAt 404s and Settings > Connections > Tokens renders the existing UI (fail closed).
+ * `auth.dafny_policy`: Z3-verified Dafny 4.11 ESM kernel for `auth/policy.ts` (`decide`, `can`, `planRefuses`, `liftsPlanCap`, `canSuggestAsCommenter`) with dual-run mismatch logging and fail-closed guard (#6209). Off, the existing pure TypeScript `policy.ts` path runs unchanged.
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
@@ -259,6 +260,8 @@ export const CAPTURE_EMAIL_FLAG = "capture.email" as const;
 export const CAPTURE_URL_FLAG = "capture.url" as const;
 /** Runtime flag key for fine-grained scoped personal access tokens (#5782). */
 export const SCOPED_PATS_FLAG = "auth.scoped_pats" as const;
+/** Runtime flag key for the Z3-verified Dafny 4.11 ESM auth policy kernel (#6209). */
+export const AUTH_DAFNY_POLICY_FLAG = "auth.dafny_policy" as const;
 /** Runtime flag key for zero-bot meeting transcript capture (#5723). */
 export const CAPTURE_MEETINGS_FLAG = "capture.meetings" as const;
 /** Runtime flag key for Chrome extension offers in Save from URL, Settings, + New, and Cmd+K (#6011). */
@@ -282,6 +285,7 @@ export const RUNTIME_FLAGS = [
   "agents.consolidated_view",
   "auth.readonly_tokens",
   SCOPED_PATS_FLAG,
+  AUTH_DAFNY_POLICY_FLAG,
   "artifacts.streams",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
@@ -368,6 +372,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   [SCOPED_PATS_FLAG]: false,
+  [AUTH_DAFNY_POLICY_FLAG]: false,
   "artifacts.streams": false,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
@@ -442,6 +447,7 @@ export const RuntimeFlagsSchema = z.object({
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   [SCOPED_PATS_FLAG]: z.boolean().default(false),
+  [AUTH_DAFNY_POLICY_FLAG]: z.boolean().default(false),
   "artifacts.streams": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
@@ -592,6 +598,7 @@ export const RUNTIME_FLAG_CATALOG: {
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
   [SCOPED_PATS_FLAG]: { tier: "internal" },
+  [AUTH_DAFNY_POLICY_FLAG]: { tier: "internal" },
   "artifacts.streams": {
     tier: "beta",
     title: "Live streams",
