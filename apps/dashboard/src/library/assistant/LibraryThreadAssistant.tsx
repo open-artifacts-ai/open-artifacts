@@ -2,14 +2,12 @@ import {
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
   AI_FRONTIER_MODELS_FLAG,
-  type AiModelCreditFamily,
   type ArtifactAgent,
   collectLibraryMultiWordCandidates,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_ASK_PROMPT_MAX,
-  hostedAiModelIdOf,
   LIBRARY_PICTURES_MAX,
   type LibraryApprovalDecision,
   type LibraryAudience,
@@ -58,12 +56,7 @@ import {
 } from "react";
 import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
-import {
-  aiQk,
-  getHostedAiModelOption,
-  modelWeightOf,
-  useAssistantDefaultModel,
-} from "../../api/ai";
+import { aiQk, modelWeightOf, useComposerModelSelection } from "../../api/ai";
 import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
 import { byokComposerCueText } from "../../api/byok";
 import { ApiClientError } from "../../api/client";
@@ -415,28 +408,15 @@ function LibraryThreadAssistantInner({
   const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
   const avail = useLibraryAvailability();
   const byok = byokFlagOn ? (avail?.byok ?? null) : null;
-  const defaultModel = useAssistantDefaultModel(
-    open && hosted && !byok && frontierOn,
-  );
-  const [overrideModel, setOverrideModel] =
-    useState<AiModelCreditFamily | null>(null);
-  const overrideModelRef = useRef<AiModelCreditFamily | null>(null);
-  const setComposerOverrideModel = useCallback(
-    (next: AiModelCreditFamily | null) => {
-      overrideModelRef.current = next;
-      setOverrideModel(next);
-    },
-    [],
-  );
-  const candidateModel =
-    frontierOn && hosted && !byok
-      ? (overrideModel ?? defaultModel.family)
-      : "deepseek";
-  const selectedModelFamily: AiModelCreditFamily =
-    !frontierOn ||
-    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
-      ? "deepseek"
-      : candidateModel;
+  const modelSelection = useComposerModelSelection({
+    active: open,
+    hosted,
+    isPaidPlan,
+    frontierOn,
+    byok: Boolean(byok),
+  });
+  const selectedModelFamily = modelSelection.selectedFamily;
+  const resetComposerModel = modelSelection.reset;
   const identity = useEffectiveAssistantIdentity();
   const displayHandle = identity?.displayHandle ?? HOSTED_AI_AGENT_HANDLE;
   const ownerFirst = (me?.user.name ?? "").trim().split(/\s+/)[0] || "you";
@@ -741,7 +721,7 @@ function LibraryThreadAssistantInner({
     selRef.current = { start: 0, end: 0 };
     setDismissedMentions([]);
     setActiveMentionOpt(0);
-    setComposerOverrideModel(null);
+    resetComposerModel();
     setReplyScopes(new Map());
     setExcludedRecipients(new Set());
     setDismissedFolder(null);
@@ -762,7 +742,7 @@ function LibraryThreadAssistantInner({
     setStalledEntryId(null);
     setHandledStallIds(new Set());
     setFallbackStalled(false);
-  }, [clearPics, setComposerOverrideModel]);
+  }, [clearPics, resetComposerModel]);
 
   /** Track a best-effort server stop + refresh so Retry / new sends wait for it first. */
   const runTrackedAutoStop = useCallback(
@@ -987,25 +967,17 @@ function LibraryThreadAssistantInner({
       !resolvedTo &&
       !resolvedTargets?.length &&
       !(fromComposer && targetingPeer);
-    const outgoingOverride =
-      !opts.isRetry && extra?.model === undefined && targetsAssistant
-        ? overrideModelRef.current
-        : null;
-    const effectiveOverrideFamily: AiModelCreditFamily | null =
-      outgoingOverride !== null &&
-      frontierOn &&
-      hosted &&
-      !byok &&
-      (isPaidPlan || !getHostedAiModelOption(outgoingOverride).paidOnly)
-        ? outgoingOverride
-        : null;
-    const sendModel =
-      extra?.model ??
-      (effectiveOverrideFamily !== null
-        ? hostedAiModelIdOf(effectiveOverrideFamily)
-        : undefined);
+    const sentOverride = modelSelection.overrideRef.current;
+    const { model: requestedModel, ...extraWithoutModel } = extra ?? {};
+    const sendModel = targetsAssistant
+      ? requestedModel !== undefined
+        ? modelSelection.resolveAllowedModelId(requestedModel)
+        : !opts.isRetry
+          ? modelSelection.resolveSendModel(sentOverride)
+          : undefined
+      : undefined;
     const storedExtra: Partial<LibraryThreadSend> = {
-      ...extra,
+      ...extraWithoutModel,
       ...(sendModel ? { model: sendModel } : {}),
       context,
       ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
@@ -1032,9 +1004,6 @@ function LibraryThreadAssistantInner({
         baseMaxSeq,
       },
     ]);
-    if (outgoingOverride !== null) {
-      setComposerOverrideModel(null);
-    }
     if (fromComposer) {
       starterDraftRef.current = null;
       setQ("");
@@ -1073,7 +1042,7 @@ function LibraryThreadAssistantInner({
       }
       const sent = await sendThreadMessage(
         {
-          ...extra,
+          ...extraWithoutModel,
           prompt,
           ...(sendModel ? { model: sendModel } : {}),
           ...(pictureRefs?.length ? { pictures: pictureRefs } : {}),
@@ -1231,12 +1200,9 @@ function LibraryThreadAssistantInner({
         composerRef.current.replyScopeCount === 0 &&
         composerRef.current.excludedCount === 0 &&
         composerRef.current.picCount === 0 &&
-        overrideModelRef.current === null;
+        modelSelection.overrideRef.current === sentOverride;
       if (untouched) {
         setQ(rawDraft);
-        if (outgoingOverride !== null) {
-          setComposerOverrideModel(outgoingOverride);
-        }
         setReplyScopes(prevReplyScopes);
         setExcludedRecipients(prevExcluded);
         if (attachedItems.length > 0) pics.restore(attachedItems);
@@ -3816,7 +3782,7 @@ function LibraryThreadAssistantInner({
                 ) : hosted ? (
                   <HostedAiModelPicker
                     model={selectedModelFamily}
-                    onChange={setComposerOverrideModel}
+                    onChange={modelSelection.setModel}
                     isPaidPlan={isPaidPlan}
                     canManageBilling={canManageBilling}
                     turnCredits={credits}

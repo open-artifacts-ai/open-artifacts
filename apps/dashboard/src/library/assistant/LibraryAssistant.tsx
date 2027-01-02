@@ -2,11 +2,9 @@ import {
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
   AI_FRONTIER_MODELS_FLAG,
-  type AiModelCreditFamily,
   type AssistantAvatar,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_ASK_PROMPT_MAX,
-  hostedAiModelIdOf,
   type LibraryAudience,
   type LibraryDraftFormat,
   viewerPath,
@@ -39,7 +37,7 @@ import {
   HostedAiModelPicker,
 } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
-import { getHostedAiModelOption, useAssistantDefaultModel } from "../../api/ai";
+import { useComposerModelSelection } from "../../api/ai";
 import { useEffectiveAssistantIdentity } from "../../api/assistantIdentity";
 import { byokComposerCueText, byokFallbackNoticeText } from "../../api/byok";
 import {
@@ -281,27 +279,16 @@ export function LibraryAssistant({
   const credits = useTurnCredits(me, canManageBilling, open && !byok);
   const frontierOn = useFlag(AI_FRONTIER_MODELS_FLAG);
   const isPaidPlan = tier === "solo" || tier === "team" || tier === "business";
-  const defaultModel = useAssistantDefaultModel(
-    open && hosted && !byok && frontierOn,
-  );
-  const [overrideModel, setOverrideModel] =
-    useState<AiModelCreditFamily | null>(null);
-  const candidateModel =
-    frontierOn && hosted && !byok
-      ? (overrideModel ?? defaultModel.family)
-      : "deepseek";
-  const selectedModelFamily: AiModelCreditFamily =
-    !frontierOn ||
-    (!isPaidPlan && getHostedAiModelOption(candidateModel).paidOnly)
-      ? "deepseek"
-      : candidateModel;
-  const sendModel =
-    overrideModel !== null && frontierOn && hosted && !byok
-      ? hostedAiModelIdOf(selectedModelFamily)
-      : undefined;
+  const modelSelection = useComposerModelSelection({
+    active: open,
+    hosted,
+    isPaidPlan,
+    frontierOn,
+    byok: Boolean(byok),
+  });
+  const selectedModelFamily = modelSelection.selectedFamily;
   const submitTurn = async (text: string, format?: LibraryDraftFormat) => {
-    const ok = await chat.send(text, format, sendModel);
-    if (ok) setOverrideModel(null);
+    await chat.send(text, format, modelSelection.resolveSendModel());
   };
   const fallbackUsed = hosted && lastTurnPayer?.payer === "oa_fallback";
   const refused = useTurnRefusal(
@@ -920,7 +907,7 @@ export function LibraryAssistant({
                   ) : hosted ? (
                     <HostedAiModelPicker
                       model={selectedModelFamily}
-                      onChange={setOverrideModel}
+                      onChange={modelSelection.setModel}
                       isPaidPlan={isPaidPlan}
                       canManageBilling={canManageBilling}
                       turnCredits={credits}

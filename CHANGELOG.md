@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.710.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.709.0...v0.710.0) (2027-01-02)
+
+
+### Features
+
+* **docs:** adjustable Doc table width beyond prose margins ([#6207](https://github.com/open-artifacts-ai/open-artifacts/issues/6207)) ([#6216](https://github.com/open-artifacts-ai/open-artifacts/issues/6216)) ([e30f2f4](https://github.com/open-artifacts-ai/open-artifacts/commit/e30f2f4952390d96c30a953a8f2487766de35950))
+
 ## [0.709.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.3...v0.709.0) (2027-01-02)
 
 

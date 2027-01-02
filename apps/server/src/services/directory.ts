@@ -1,6 +1,9 @@
 import { inDomains } from "@oa/auth-core";
 import type { DirectoryMode, Member } from "@oa/shared";
-import { brokerTransportKind } from "../auth/broker-transport.js";
+import {
+  brokerTransportKind,
+  withoutBrokerProps,
+} from "../auth/broker-transport.js";
 import { authConfig } from "../auth/config.js";
 import { scopedPlan } from "../billing/features.js";
 import { billingActive, directoryPlanError } from "../billing/plan.js";
@@ -164,6 +167,8 @@ export async function feedSync(env: Env): Promise<FeedOutcome> {
   const mode = syncModeFor(env);
   if (!ns || !client || mode === "off") return "off";
   if (client.kind !== "broker") return "self";
+  if (withoutBrokerProps(() => brokerTransportKind(env, "directory")) !== null)
+    return "self";
   const kind = brokerTransportKind(env, "directory");
   // Hosted without the capability: nothing can feed the DO from here (its
   // alarm fails the lane as transport_no_feed after NO_FEED_MS).

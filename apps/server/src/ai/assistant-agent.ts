@@ -53,6 +53,10 @@ import {
   unwrapByokError,
 } from "./byok-endpoint.js";
 import {
+  BrokerRefreshRevokedError,
+  BrokerRefreshTransientError,
+} from "./connector-broker.js";
+import {
   callbackFailure,
   knownCallbackError,
   startFailure,
@@ -134,7 +138,8 @@ export type ConnectorAction =
   | { op: "mark_needs_reconnect"; id: string }
   | { op: "patch"; id: string; input: ConnectorPatch }
   | { op: "attach"; id: string; key: string; enabled: boolean }
-  | { op: "refresh" | "delete"; id: string };
+  | { op: "refresh"; id: string; allowBrokerRefresh?: boolean }
+  | { op: "delete"; id: string };
 
 type Stored = Remote &
   Omit<ConnectorSummary, "tools" | "readToolCount" | "writeToolCount"> & {
@@ -1393,7 +1398,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
               return { deleted: true, id: c.id };
             }
             case "refresh":
-              return this.#refresh(c);
+              return this.#refresh(c, a.allowBrokerRefresh === true);
             case "attach": {
               const keys = new Set(c.attachedAssistants);
               if (a.enabled) keys.add(a.key);
@@ -1552,29 +1557,67 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       return { connector: this.#save(c) };
     });
   }
-  async #refresh(c: Stored) {
+  async #refresh(c: Stored, allowBrokerRefresh = false) {
     // Refresh can replace the tool catalog or reconnect a different account.
-    // Even a failed refresh invalidates every outstanding call and proposal.
-    c.revision = newId();
+    // Deferring broker refresh or encountering a transient broker failure must
+    // not prematurely persist needs_reconnect or wipe connector grants (#6219).
     try {
       if (c.authType === "oauth" && c.status === "pending_oauth")
         throw new ApiError("unauthorized", "Authorization required.");
       c.tools = (await this.#remote.request(c)).tools;
+      c.revision = newId();
       c.status = "connected";
       c.statusMessage = null;
+      c.lastCheckedAt = now();
+      return {
+        ok: true,
+        connector: this.#save(c),
+      };
     } catch (e) {
-      const auth = e instanceof ApiError && e.code === "unauthorized";
+      if (e instanceof BrokerRefreshTransientError) {
+        return {
+          ok: false,
+          connector: summary(c),
+          error: e.message,
+        };
+      }
+      if (
+        !(e instanceof BrokerRefreshRevokedError) &&
+        allowBrokerRefresh &&
+        e instanceof ApiError &&
+        e.code === "unauthorized" &&
+        isStaticOAuthConnectorPreset(c.presetId) &&
+        connectorOAuthConfig(this.env, c.presetId).kind === "broker" &&
+        (await this.#remote.readBrokerRefreshToken(c))
+      ) {
+        return {
+          ok: false,
+          connector: summary(c),
+          error: "Reconnect this account.",
+          brokerRefresh: {
+            connectorId: c.id,
+            presetId: c.presetId,
+          },
+        };
+      }
+      c.revision = newId();
+      const auth =
+        (e instanceof ApiError && e.code === "unauthorized") ||
+        e instanceof BrokerRefreshRevokedError;
       c.status = auth ? "needs_reconnect" : "unreachable";
       c.statusMessage = auth
         ? "Reconnect this account."
         : "Could not reach this server.";
+      if (e instanceof BrokerRefreshRevokedError) {
+        this.#clearConnectorGrants(c.id);
+      }
+      c.lastCheckedAt = now();
+      return {
+        ok: false,
+        connector: this.#save(c),
+        ...(c.statusMessage ? { error: c.statusMessage } : {}),
+      };
     }
-    c.lastCheckedAt = now();
-    return {
-      ok: c.status === "connected",
-      connector: this.#save(c),
-      ...(c.statusMessage ? { error: c.statusMessage } : {}),
-    };
   }
   /**
    * A connector that never finished authorizing holds no account, no tools and
@@ -2478,9 +2521,16 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             },
           };
         } catch (e) {
+          if (e instanceof BrokerRefreshTransientError) {
+            return { error: e.message };
+          }
           // Save authentication changes under the same lock as the call.
-          if (e instanceof ApiError && e.code === "unauthorized") {
+          if (
+            (e instanceof ApiError && e.code === "unauthorized") ||
+            e instanceof BrokerRefreshRevokedError
+          ) {
             if (
+              !(e instanceof BrokerRefreshRevokedError) &&
               !dispatched &&
               allowBrokerRefresh &&
               isStaticOAuthConnectorPreset(current.presetId) &&
@@ -2505,6 +2555,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             current.revision = newId();
             current.status = "needs_reconnect";
             current.statusMessage = "Reconnect this account.";
+            if (e instanceof BrokerRefreshRevokedError) {
+              this.#clearConnectorGrants(current.id);
+            }
             this.#save(current);
             return {
               error: current.statusMessage,

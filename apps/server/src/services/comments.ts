@@ -51,7 +51,10 @@ import {
 import * as Y from "yjs";
 import type { Approval } from "../ai/assistant-agent.js";
 import { assistant } from "../ai/assistant-stub.js";
-import { refreshBrokerConnectorTokens } from "../ai/connector-broker.js";
+import {
+  refreshBrokerConnectorTokens,
+  TRANSIENT_BROKER_REFRESH_MESSAGE,
+} from "../ai/connector-broker.js";
 import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   hostedAiAgentAttr,
@@ -5424,11 +5427,18 @@ export async function answerAsk(
           first.brokerRefresh.connectorId,
           first.brokerRefresh.presetId,
         );
-        const second = await stub.decideOrRefresh({
-          ...decision,
-          ...(refreshed ? {} : { brokerRefreshFailed: true }),
-        });
-        return { notice: second.notice, approval: second.approval };
+        if (refreshed.ok) {
+          const second = await stub.decideOrRefresh(decision);
+          return { notice: second.notice, approval: second.approval };
+        }
+        if (refreshed.kind === "needs_reconnect") {
+          const second = await stub.decideOrRefresh({
+            ...decision,
+            brokerRefreshFailed: true,
+          });
+          return { notice: second.notice, approval: second.approval };
+        }
+        return { notice: TRANSIENT_BROKER_REFRESH_MESSAGE };
       })().catch((): { notice: string; approval?: Approval } => ({
         notice:
           "Could not confirm the write. Check the connector before retrying.",

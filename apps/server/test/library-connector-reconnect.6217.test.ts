@@ -524,6 +524,84 @@ describe.each([
     expect(gmail?.status).toBe("needs_reconnect");
   });
 
+  it("keeps connector connected and omits connectorPrompt when Google token endpoint returns 503 temporarily_unavailable through real auth-broker", async () => {
+    for (const directBinding of [true, false]) {
+      const alice = await person();
+      const connId = `gmail-${newId()}`;
+      const { AI, inputs } = scriptedModel([
+        [
+          {
+            name: "call_connector_tool",
+            args: {
+              connector: "gmail",
+              tool: "search_messages",
+              args: { q: "Q1" },
+            },
+          },
+        ],
+        "Google auth is temporarily unavailable. Please try again shortly.",
+      ]);
+      const { env: baseBrokerEnv, brokerGate } = await makeBrokerEnv(
+        envWith(AI),
+        hosted,
+      );
+      const turnEnv: Env = {
+        ...baseBrokerEnv,
+        BROKER: directBinding ? baseBrokerEnv.BROKER : undefined,
+      };
+      await seedGmailConnector(turnEnv, alice.userId, {
+        id: connId,
+        status: "connected",
+        withBrokerTokens: true,
+      });
+
+      let googleTokenCalls = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const req = new Request(input, init);
+        if (req.url === GMAIL_URL) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        if (req.url === "https://oauth2.googleapis.com/token") {
+          googleTokenCalls += 1;
+          return Response.json(
+            {
+              error: "temporarily_unavailable",
+              error_description: "Upstream OAuth outage",
+            },
+            { status: 503 },
+          );
+        }
+        if (req.url.startsWith(BROKER_ORIGIN)) {
+          return brokerGate.fetch(req);
+        }
+        return origFetch(req);
+      });
+
+      const thread = await withBrokerProps(
+        { props: { AUTH_BROKER: brokerGate } },
+        () =>
+          runQueuedLibraryMessage(turnEnv, alice, "Check Gmail during outage"),
+      );
+
+      expect(googleTokenCalls).toBeGreaterThanOrEqual(1);
+      const reply = thread.entries.find((e) => e.role === "assistant");
+      expect(reply?.connectorPrompt).toBeUndefined();
+      const toolMsgs = toolMessagesFrom(inputs);
+      expect(toolMsgs).toHaveLength(1);
+      expect(toolMsgs[0]).toContain(TRANSIENT_BROKER_REFRESH_MESSAGE);
+      expect(toolMsgs[0]).not.toContain("needs_reconnect");
+
+      const listed = await assistant(turnEnv, alice.userId).manage({
+        op: "list",
+      });
+      const gmail =
+        listed.data && "connectors" in listed.data
+          ? listed.data.connectors?.find((c) => c.id === connId)
+          : undefined;
+      expect(gmail?.status).toBe("connected");
+    }
+  });
+
   it("keeps connector connected and omits connectorPrompt on transient broker refresh 503 or network error", async () => {
     for (const failureKind of ["503", "network"] as const) {
       const alice = await person();

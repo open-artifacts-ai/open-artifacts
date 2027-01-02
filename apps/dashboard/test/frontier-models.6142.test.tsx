@@ -1083,11 +1083,11 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       });
       await screen.findByText("Hosted · Sonnet 5.5");
 
-      // Per-turn override resets back to saved default (GPT Terra) after send, and next turn omits `model`.
+      // Selected model stays sticky across turns (#6220) and next turn also sends `model`.
       await waitFor(() =>
         expect(
           screen.getByRole("button", { name: /choose model/i }).textContent,
-        ).toContain("GPT Terra"),
+        ).toContain("Sonnet 5.5"),
       );
       fireEvent.change(screen.getByLabelText("Prompt"), {
         target: { value: "Follow up on action items" },
@@ -1097,8 +1097,11 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       await waitFor(() => expect(sentBodies).toHaveLength(2));
       expect(sentBodies[1]).toMatchObject({
         prompt: "Follow up on action items",
+        model: "claude-sonnet-5-5",
       });
-      expect(sentBodies[1]).not.toHaveProperty("model");
+      expect(
+        screen.getByRole("button", { name: /choose model/i }).textContent,
+      ).toContain("Sonnet 5.5");
     });
 
     it("wires per-turn model picker and reply attribution badge in LibraryThreadAssistant", async () => {
@@ -1198,19 +1201,22 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         model: "gpt-6.1-terra",
       });
 
-      // Override resets back to saved default (Luna) after send, and next send omits `model`.
-      await waitFor(() => expect(pickerBtn.textContent).toContain("Luna"));
+      // Selected model stays sticky after send (#6220), and next send also sends `model`.
+      await waitFor(() => expect(pickerBtn.textContent).toContain("GPT Terra"));
       fireEvent.change(screen.getByLabelText("Message @Assistant"), {
         target: { value: "Check open blockers" },
       });
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
 
       await waitFor(() => expect(sentBodies).toHaveLength(2));
-      expect(sentBodies[1]).toMatchObject({ prompt: "Check open blockers" });
-      expect(sentBodies[1]).not.toHaveProperty("model");
+      expect(sentBodies[1]).toMatchObject({
+        prompt: "Check open blockers",
+        model: "gpt-6.1-terra",
+      });
+      expect(pickerBtn.textContent).toContain("GPT Terra");
     });
 
-    it("consumes override synchronously in LibraryThreadAssistant across rapid double-submit, mid-flight pick, failure restore/retry, and Redraft", async () => {
+    it("keeps sticky model selection across rapid double-submit, mid-flight pick, failure restore/retry, and Redraft in LibraryThreadAssistant", async () => {
       const sentBodies: Array<Record<string, unknown>> = [];
       const postResolvers: Array<(status?: number) => void> = [];
       const acceptedEntries: Array<{
@@ -1337,10 +1343,10 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
 
       await waitFor(() => expect(sentBodies).toHaveLength(1));
-      // Picker cleared synchronously on send start back to saved default (Luna).
-      expect(pickerBtn.textContent).toContain("Luna");
+      // Picker stays on Sonnet 5.5 across turns (#6220).
+      expect(pickerBtn.textContent).toContain("Sonnet 5.5");
 
-      // Submit Turn 2 BEFORE Turn 1 resolves -> MUST omit model (no double-charge Sonnet).
+      // Submit Turn 2 BEFORE Turn 1 resolves -> stays on Sonnet 5.5.
       fireEvent.change(input, { target: { value: "Second rapid turn" } });
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() => expect(sentBodies).toHaveLength(2));
@@ -1349,18 +1355,17 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         prompt: "First rapid turn",
         model: "claude-sonnet-5-5",
       });
-      expect(sentBodies[1]).toMatchObject({ prompt: "Second rapid turn" });
-      expect(sentBodies[1]).not.toHaveProperty("model");
+      expect(sentBodies[1]).toMatchObject({
+        prompt: "Second rapid turn",
+        model: "claude-sonnet-5-5",
+      });
+      expect(pickerBtn.textContent).toContain("Sonnet 5.5");
 
       // Resolve Turn 1 & Turn 2.
       postResolvers[0](202);
       postResolvers[1](202);
 
       // 2. Pick Terra for next draft while a Sonnet send is in flight -> first resolution MUST NOT erase Terra.
-      fireEvent.click(pickerBtn);
-      fireEvent.click(
-        screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
-      );
       fireEvent.change(input, { target: { value: "Wait for Sonnet" } });
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() => expect(sentBodies).toHaveLength(3));
@@ -1377,7 +1382,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       expect(pickerBtn.textContent).toContain("GPT Terra");
       postResolvers[2](202);
 
-      // Terra remains selected after POST #3 resolves; sending Turn 4 uses Terra.
+      // Terra remains selected after POST #3 resolves; sending Turn 4 uses Terra and keeps Terra selected.
       await waitFor(() => expect(pickerBtn.textContent).toContain("GPT Terra"));
       fireEvent.change(input, { target: { value: "Follow-up on Terra" } });
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
@@ -1386,7 +1391,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         prompt: "Follow-up on Terra",
         model: "gpt-6.1-terra",
       });
-      expect(pickerBtn.textContent).toContain("Luna");
+      expect(pickerBtn.textContent).toContain("GPT Terra");
       postResolvers[3](202);
 
       // 3a. Send failure while composer is untouched restores prompt AND Sonnet override.
@@ -1441,7 +1446,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       expect(pickerBtn.textContent).toContain("GPT Terra");
       postResolvers[7](202);
 
-      // 4. Redraft consumes current override (GPT Terra) synchronously and resets picker back to saved default (Luna).
+      // 4. Redraft uses active sticky selection (GPT Terra) and keeps it selected for subsequent turns (#6220).
       const formatSelect = screen.getByLabelText("Format") as HTMLSelectElement;
       await waitFor(() => expect(formatSelect.disabled).toBe(false));
       fireEvent.change(formatSelect, {
@@ -1455,15 +1460,17 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         format: "slides",
         model: "gpt-6.1-terra",
       });
-      expect(pickerBtn.textContent).toContain("Luna");
+      expect(pickerBtn.textContent).toContain("GPT Terra");
       postResolvers[8](202);
 
-      // Subsequent normal composer send omits `model`.
+      // Subsequent normal composer send stays on GPT Terra.
       fireEvent.change(input, { target: { value: "After redraft" } });
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() => expect(sentBodies).toHaveLength(10));
-      expect(sentBodies[9]).toMatchObject({ prompt: "After redraft" });
-      expect(sentBodies[9]).not.toHaveProperty("model");
+      expect(sentBodies[9]).toMatchObject({
+        prompt: "After redraft",
+        model: "gpt-6.1-terra",
+      });
       postResolvers[9](202);
     });
 
@@ -1650,7 +1657,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         expect(pickers[0].textContent).toContain("GPT Terra"),
       );
 
-      // Select Sonnet 5.5 in DocBottomBar and submit -> sends explicit override, then resets back to GPT Terra.
+      // Select Sonnet 5.5 in DocBottomBar and submit -> sends explicit model and stays sticky (#6220).
       fireEvent.click(pickers[0]);
       fireEvent.click(
         screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
@@ -1665,17 +1672,20 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         model: "claude-sonnet-5-5",
       });
       await waitFor(() =>
-        expect(pickers[0].textContent).toContain("GPT Terra"),
+        expect(pickers[0].textContent).toContain("Sonnet 5.5"),
       );
 
-      // Second send in DocBottomBar without re-selecting omits `model` so the server uses saved default.
+      // Second send in DocBottomBar keeps Sonnet 5.5 selected and sends `model: "claude-sonnet-5-5"`.
       fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
         target: { value: "Check conclusion" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(askBodies).toHaveLength(2));
-      expect(askBodies[1]).toMatchObject({ prompt: "Check conclusion" });
-      expect(askBodies[1]).not.toHaveProperty("model");
+      expect(askBodies[1]).toMatchObject({
+        prompt: "Check conclusion",
+        model: "claude-sonnet-5-5",
+      });
+      expect(pickers[0].textContent).toContain("Sonnet 5.5");
 
       // Submit BlankDocAssistantPrompt without picking -> omits `model` so the server uses saved default.
       fireEvent.change(
@@ -1689,7 +1699,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
       });
       expect(askBodies[2]).not.toHaveProperty("model");
 
-      // Override BlankDocAssistantPrompt to Sonnet 5.5 -> sends explicit model and resets back to GPT Terra.
+      // Override BlankDocAssistantPrompt to Sonnet 5.5 -> sends explicit model and stays sticky (#6220).
       fireEvent.click(pickers[1]);
       fireEvent.click(
         screen.getByRole("menuitemradio", { name: /Sonnet 5\.5/i }),
@@ -1705,7 +1715,7 @@ describe("Hosted Assistant frontier models UI (#6142)", () => {
         model: "claude-sonnet-5-5",
       });
       await waitFor(() =>
-        expect(pickers[1].textContent).toContain("GPT Terra"),
+        expect(pickers[1].textContent).toContain("Sonnet 5.5"),
       );
     });
 

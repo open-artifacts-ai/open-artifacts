@@ -75,7 +75,6 @@ import {
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { unavailablePresets } from "./connector-availability.js";
 import {
-  type BrokerRefreshOutcome,
   refreshBrokerConnectorTokens,
   TRANSIENT_BROKER_REFRESH_MESSAGE,
 } from "./connector-broker.js";
@@ -2228,30 +2227,21 @@ export async function runHostedAiTurn(
                 if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                 if (result.brokerRefresh) {
                   const { connectorId, presetId } = result.brokerRefresh;
-                  let refreshOutcome: BrokerRefreshOutcome | undefined;
                   const refreshed = await refreshBrokerConnectorTokens(
                     env,
                     user.id,
                     connectorId,
                     presetId,
                     toolSignal,
-                    (outcome) => {
-                      refreshOutcome = outcome;
-                    },
                   );
                   if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
-                  if (refreshed) {
+                  if (refreshed.ok) {
                     result = await agent.invoke(
                       connector,
                       invokeArgs(false),
                       scratch?.lend(),
                     );
-                  } else if (
-                    refreshOutcome?.ok === false &&
-                    refreshOutcome.kind === "transient"
-                  ) {
-                    result = { error: TRANSIENT_BROKER_REFRESH_MESSAGE };
-                  } else {
+                  } else if (refreshed.kind === "needs_reconnect") {
                     const marked = await agent.manage({
                       op: "mark_needs_reconnect",
                       id: connectorId,
@@ -2273,6 +2263,8 @@ export async function runHostedAiTurn(
                         presetId: markedConnector?.presetId ?? presetId,
                       },
                     };
+                  } else {
+                    result = { error: TRANSIENT_BROKER_REFRESH_MESSAGE };
                   }
                 }
                 if (toolSignal?.aborted) throw abortErrorOf(toolSignal);

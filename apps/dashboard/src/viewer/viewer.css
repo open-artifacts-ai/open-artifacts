@@ -865,6 +865,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  container-type: inline-size;
 }
 /*
  * The editing column mirrors how a Markdown artifact renders (packages/render/
@@ -1256,13 +1258,15 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   text-decoration: underline;
 }
 
-/* Editable Table Surface (#6117 DoR) */
+/* Editable Table Surface (#6117, #6207 DoR v2) */
 .oa-table-stage {
   position: relative;
   margin: 18px 0 24px;
   padding-top: 44px;
   min-width: 0;
-  max-width: 100%;
+  width: var(--table-w, 100%);
+  margin-inline: calc((100% - var(--table-w, 100%)) / 2);
+  max-width: none;
 }
 .oa-table-stage.read-only {
   padding-top: 0;
@@ -1271,6 +1275,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   position: absolute;
   top: 0;
   left: 0;
+  width: max-content;
   max-width: 100%;
   box-sizing: border-box;
   display: inline-flex;
@@ -1393,6 +1398,95 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   width: 13px;
   height: 13px;
   flex: none;
+}
+.oa-tt-btn.oa-tt-width {
+  min-width: 78px;
+  color: var(--oa-accent-fg);
+  font-weight: 600;
+}
+.oa-tt-btn.oa-tt-width:hover:not(:disabled) {
+  color: var(--oa-accent-fg);
+}
+.oa-tt-btn.oa-tt-width[aria-expanded="true"] {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.oa-table-width-menu {
+  position: absolute;
+  top: 39px;
+  left: 0;
+  z-index: 40;
+  width: min(228px, 100%);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  box-shadow: var(--oa-shadow-float);
+  border-radius: 10px;
+  padding: 4px;
+  box-sizing: border-box;
+}
+.oa-table-width-menu button {
+  border: 0;
+  background: transparent;
+  color: var(--oa-text);
+  display: flex;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  border-radius: 6px;
+  gap: 12px;
+  padding: 8px;
+  cursor: pointer;
+  font-family: var(--oa-font-sans);
+  font-size: 13px;
+  font-weight: 550;
+}
+.oa-table-width-menu small {
+  display: block;
+  color: var(--oa-text-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  margin-top: 3px;
+}
+.oa-table-width-menu button[aria-checked="true"] {
+  color: var(--oa-accent-fg);
+  background: var(--oa-accent-soft);
+}
+.oa-table-width-menu button:hover,
+.oa-table-width-menu button:focus-visible {
+  background: var(--oa-sunken);
+  outline: 1px solid var(--oa-focus);
+}
+.oa-table-width-menu button[aria-checked="true"]:hover,
+.oa-table-width-menu button[aria-checked="true"]:focus-visible {
+  background: var(--oa-accent-soft);
+}
+.oa-table-width-menu i {
+  display: block;
+  width: 28px;
+  height: 20px;
+  position: relative;
+  border-block: 1px solid var(--oa-border);
+  flex: none;
+}
+.oa-table-width-menu i::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: var(--bar);
+  height: 9px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+.oa-table-width-menu em {
+  margin-left: auto;
+  font-style: normal;
+}
+.oa-table-width-custom-note {
+  font-size: 12px;
+  padding: 8px;
+  color: var(--oa-text-2);
 }
 @media (pointer: coarse) {
   .oa-tt-pin .oa-tt-btn::after {
@@ -1597,6 +1691,73 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   gap: 4px;
 }
 
+/* Left-edge drag & keyboard resize grip (#6207 DoR v2) */
+.oa-table-grip {
+  position: absolute;
+  left: -28px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 60px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+  border-radius: 8px;
+  z-index: 6;
+}
+.oa-table-grip::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 11px;
+  width: 5px;
+  height: 38px;
+  border-radius: 5px;
+  background: var(--oa-text-muted);
+  opacity: 0.8;
+}
+.oa-table-grip:hover::before,
+.oa-table-grip:focus-visible::before,
+.oa-table-grip.drag::before {
+  background: var(--oa-accent-fg);
+  opacity: 1;
+}
+.oa-table-grip:focus-visible {
+  outline: 2px solid var(--oa-focus);
+}
+.oa-table-grip[hidden] {
+  display: none;
+}
+.oa-table-size-tip {
+  display: none;
+  pointer-events: none;
+  position: absolute;
+  left: 18px;
+  top: -20px;
+  white-space: nowrap;
+  padding: 4px 8px;
+  background: var(--oa-text);
+  color: var(--oa-surface);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.oa-table-grip:hover .oa-table-size-tip,
+.oa-table-grip:focus-visible .oa-table-size-tip,
+.oa-table-grip.drag .oa-table-size-tip {
+  display: block;
+}
+body.oa-table-resizing {
+  cursor: ew-resize;
+  user-select: none;
+}
+body.oa-table-resizing .oa-table-wrap {
+  pointer-events: none;
+}
+
 /* Keyboard navigation hint below editable tables (#6117 DoR) */
 .oa-table-hint {
   margin-top: 30px;
@@ -1616,6 +1777,25 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   border: 1px solid var(--oa-doc-code-border, var(--oa-border));
   background: var(--oa-doc-code-bg, var(--oa-surface-2));
   color: var(--oa-doc-ink-body, var(--oa-text-2));
+}
+@container (max-width: 767px) {
+  .oa-edge-add.add-col {
+    display: none;
+  }
+  .oa-table-hint {
+    display: none;
+  }
+  .oa-table-stage:not(.read-only) {
+    padding-top: 55px;
+    margin-bottom: 42px;
+  }
+  .oa-tt-btn {
+    height: 40px;
+    min-width: 40px;
+  }
+  .oa-table-width-menu {
+    top: 51px;
+  }
 }
 
 /* Deleted table recovery banner (#6117 DoR) */
@@ -2572,6 +2752,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-doc-img-tb-wrap,
   .oa-doc-img-handle,
   .oa-table-toolbar,
+  .oa-table-width-menu,
+  .oa-table-grip,
   .oa-edge-add,
   .oa-table-hint,
   .oa-deleted-banner,
@@ -2580,6 +2762,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     display: none !important;
   }
   .oa-table-stage {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin-inline: 0 !important;
     padding-top: 0 !important;
     padding-bottom: 0 !important;
   }
@@ -3416,6 +3601,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     overflow: visible;
     height: auto;
     max-height: none;
+    container-type: normal;
   }
   body:has(.oa-viewer)
     :is(.oa-vlayer[inert], .oa-bare > :not(.oa-vstack, .oa-viewer)),

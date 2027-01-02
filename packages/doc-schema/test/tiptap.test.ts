@@ -88,6 +88,7 @@ const tiptapSchema = getSchema([
     group: "block",
     content: "tableRow+",
     isolating: true,
+    addAttributes: () => ({ width: { default: "fit" } }),
     extendNodeSchema: (ext) =>
       ext.name === "table" ? { tableRole: "table" } : {},
   }),

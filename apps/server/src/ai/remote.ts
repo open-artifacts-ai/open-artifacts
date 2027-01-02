@@ -4,7 +4,6 @@ import {
   isInputRequiredResult,
 } from "@modelcontextprotocol/client";
 import {
-  brokerConnectorRefreshRequest,
   CONNECTOR_OAUTH_SPECS,
   connectorBrokerPaths,
   isStaticOAuthConnectorPreset,
@@ -24,14 +23,19 @@ import type {
 } from "agents/mcp/client";
 import { DurableObjectOAuthClientProvider } from "agents/mcp/do-oauth-client-provider";
 import { CompactEncrypt, compactDecrypt, jwtVerify, SignJWT } from "jose";
-import { brokerFetch, brokerTransportKind } from "../auth/broker-transport.js";
+import { brokerTransportKind } from "../auth/broker-transport.js";
 import {
   type ConnectorOAuthConfig,
   connectorOAuthConfig,
 } from "../auth/config.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { parseOAuthTokens } from "./connector-broker.js";
+import {
+  type BrokerRefreshResult,
+  BrokerRefreshRevokedError,
+  BrokerRefreshTransientError,
+  exchangeBrokerConnectorTokens,
+} from "./connector-broker.js";
 import { isReservedHeader } from "./connector-headers.js";
 import { connectorUrl, guardedFetch } from "./ssrf.js";
 
@@ -1183,27 +1187,26 @@ export class RemoteClient {
     c: Remote,
     presetId: StaticOAuthConnectorPreset,
     cfg: Extract<ConnectorOAuthConfig, { kind: "broker" }>,
-  ): Promise<boolean> {
-    if (brokerTransportKind(this.env, "auth") === null) return false;
+  ): Promise<BrokerRefreshResult | "no_transport"> {
+    if (brokerTransportKind(this.env, "auth") === null) return "no_transport";
     const refreshToken = await this.readBrokerRefreshToken(c);
-    if (!refreshToken) return false;
-    try {
-      const req = await brokerConnectorRefreshRequest(cfg, presetId, {
-        refreshToken,
-      });
-      const res = await brokerFetch(this.env, "auth", req);
-      let tokens: OAuthTokens | null = null;
-      if (res.ok) {
-        tokens = parseOAuthTokens(await res.json().catch(() => null));
-      } else {
-        await res.body?.cancel();
-      }
-      if (!tokens) return false;
-      await this.saveBrokerTokens(c, tokens, true);
-      return true;
-    } catch {
-      return false;
+    if (!refreshToken) {
+      return {
+        ok: false,
+        kind: "needs_reconnect",
+        reason: "missing_refresh_token",
+      };
     }
+    const exchanged = await exchangeBrokerConnectorTokens(
+      this.env,
+      cfg,
+      c.id,
+      presetId,
+      refreshToken,
+    );
+    if (!exchanged.ok) return exchanged;
+    await this.saveBrokerTokens(c, exchanged.tokens, true);
+    return { ok: true };
   }
 
   async finish(c: Remote, nonce: string, code?: string, iss?: string) {
@@ -1306,13 +1309,18 @@ export class RemoteClient {
 
     // Proactively refresh an expiring brokered token when this context can
     // reach the broker directly.
+    let proactiveRefresh: BrokerRefreshResult | "no_transport" | null = null;
     if (isBroker && brokerPreset && cfg.kind === "broker") {
       const stored = await this.oauth(c, cfg).tokens();
       if (
         stored?.expires_at !== undefined &&
         stored.expires_at <= Date.now() + EXPIRY_SKEW_MS
       ) {
-        await this.tryDirectBrokerRefresh(c, brokerPreset, cfg);
+        proactiveRefresh = await this.tryDirectBrokerRefresh(
+          c,
+          brokerPreset,
+          cfg,
+        );
       }
     }
 
@@ -1534,18 +1542,35 @@ export class RemoteClient {
     try {
       return await runOnce(onBeforeCall);
     } catch (e) {
-      // Auto-refresh expired brokered GitHub/Slack token once on 401/403 before
-      // failing over to needs_reconnect, never retrying an already-dispatched write.
+      // Auto-refresh expired brokered token once on 401/403 before failing
+      // over to needs_reconnect, never retrying an already-dispatched write.
       if (
         !dispatched &&
         isBroker &&
         brokerPreset &&
         cfg.kind === "broker" &&
         e instanceof ApiError &&
-        e.code === "unauthorized" &&
-        (await this.tryDirectBrokerRefresh(c, brokerPreset, cfg))
+        e.code === "unauthorized"
       ) {
-        return await runOnce(onBeforeCall);
+        const refreshed =
+          proactiveRefresh &&
+          proactiveRefresh !== "no_transport" &&
+          !proactiveRefresh.ok
+            ? proactiveRefresh
+            : await this.tryDirectBrokerRefresh(c, brokerPreset, cfg);
+        if (refreshed !== "no_transport") {
+          if (refreshed.ok) return await runOnce(onBeforeCall);
+          if (refreshed.kind === "transient") {
+            throw new BrokerRefreshTransientError(
+              refreshed.reason,
+              refreshed.status,
+            );
+          }
+          throw new BrokerRefreshRevokedError(
+            refreshed.reason,
+            refreshed.status,
+          );
+        }
       }
       throw e;
     }
