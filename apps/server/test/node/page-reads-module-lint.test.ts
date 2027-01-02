@@ -318,6 +318,8 @@ const API = [
   "readContinuationUpdates",
   "matchesLiveQuote",
   "readDocState",
+  "resolveLiveQuote",
+  "resolveVersionDocQuote",
   "readLiveDocText",
   "readHeldAskStates",
   "readHeldInboxRows",
