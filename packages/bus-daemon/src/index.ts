@@ -48,6 +48,7 @@ import {
   stripTerminalControls,
   unconfirmedText,
   unmappedFolderText,
+  validatedInstanceOrigin,
 } from "@oa/bus-ipc";
 import {
   AGY_STARTING_LABEL,
@@ -2765,16 +2766,20 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     target_origin?: string;
   };
   type ProofIssueEntry = { issue: ProofIssue } & UnboundDetail;
-  const cleanUnboundDetail = (detail?: UnboundDetail): UnboundDetail => ({
-    ...(detail?.active_instance
-      ? { active_instance: detail.active_instance }
-      : {}),
-    ...(detail?.active_origin ? { active_origin: detail.active_origin } : {}),
-    ...(detail?.target_instance
-      ? { target_instance: detail.target_instance }
-      : {}),
-    ...(detail?.target_origin ? { target_origin: detail.target_origin } : {}),
-  });
+  const cleanUnboundDetail = (detail?: UnboundDetail): UnboundDetail => {
+    const activeOrigin = validatedInstanceOrigin(detail?.active_origin);
+    const targetOrigin = validatedInstanceOrigin(detail?.target_origin);
+    return {
+      ...(detail?.active_instance
+        ? { active_instance: detail.active_instance }
+        : {}),
+      ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+      ...(detail?.target_instance
+        ? { target_instance: detail.target_instance }
+        : {}),
+      ...(targetOrigin ? { target_origin: targetOrigin } : {}),
+    };
+  };
   const formatInstanceRef = (
     name?: string,
     origin?: string,
@@ -6164,7 +6169,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         linked: (ref, hash, expectedOrigin, instance) => {
           const lane = laneOfRef(ref);
           const rec = agents.byRef(ref);
-          const activeOrigin = lane ? instanceOrigin(lane.cfg.hub) : undefined;
+          const activeOrigin = lane
+            ? validatedInstanceOrigin(instanceOrigin(lane.cfg.hub))
+            : undefined;
+          const safeExpectedOrigin = validatedInstanceOrigin(expectedOrigin);
           if (instance !== undefined) {
             const wantLane = lanes.get(instance);
             if (!wantLane) {
@@ -6172,14 +6180,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ...(lane ? { active_instance: lane.name } : {}),
                 ...(activeOrigin ? { active_origin: activeOrigin } : {}),
                 target_instance: instance,
-                ...(expectedOrigin ? { target_origin: expectedOrigin } : {}),
+                ...(safeExpectedOrigin
+                  ? { target_origin: safeExpectedOrigin }
+                  : {}),
               };
               noteUnbound("not_added", rec?.pid, detail);
               return { bound: false, reason: "not_added", ...detail };
             }
             if (wantLane.revoked) {
-              const targetOrigin =
-                expectedOrigin ?? instanceOrigin(wantLane.cfg.hub);
+              const targetOrigin = validatedInstanceOrigin(
+                instanceOrigin(wantLane.cfg.hub),
+              );
               const detail: UnboundDetail = {
                 ...(lane ? { active_instance: lane.name } : {}),
                 ...(activeOrigin ? { active_origin: activeOrigin } : {}),
@@ -6193,9 +6204,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           if (!rec?.live || !lane) return false;
           if (instance !== undefined && lane.name !== instance) {
             const wantLane = lanes.get(instance);
-            const targetOrigin =
-              expectedOrigin ??
-              (wantLane ? instanceOrigin(wantLane.cfg.hub) : undefined);
+            const targetOrigin = wantLane
+              ? validatedInstanceOrigin(instanceOrigin(wantLane.cfg.hub))
+              : safeExpectedOrigin;
             const detail: UnboundDetail = {
               active_instance: lane.name,
               ...(activeOrigin ? { active_origin: activeOrigin } : {}),
@@ -6207,20 +6218,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           }
           // #3995: when the caller specifies the target origin it will send the
           // proof to, refuse to bind unless the agent's lane hub origin matches.
-          if (expectedOrigin !== undefined && activeOrigin !== expectedOrigin) {
-            const matchedLane = lanes
-              .all()
-              .find((l) => instanceOrigin(l.cfg.hub) === expectedOrigin);
+          // Compare against raw `expectedOrigin` so malformed/non-canonical
+          // origins stay strictly refused, while only validated origins are
+          // recorded or returned (#6213).
+          if (
+            expectedOrigin !== undefined &&
+            instanceOrigin(lane.cfg.hub) !== expectedOrigin
+          ) {
+            const matchedLane = safeExpectedOrigin
+              ? lanes
+                  .all()
+                  .find((l) => instanceOrigin(l.cfg.hub) === safeExpectedOrigin)
+              : undefined;
             const targetInstance =
-              matchedLane?.name ??
-              (instance !== undefined && instance !== lane.name
-                ? instance
-                : undefined);
+              matchedLane && matchedLane.name !== lane.name
+                ? matchedLane.name
+                : instance !== undefined && instance !== lane.name
+                  ? instance
+                  : undefined;
             const detail: UnboundDetail = {
               active_instance: lane.name,
               ...(activeOrigin ? { active_origin: activeOrigin } : {}),
               ...(targetInstance ? { target_instance: targetInstance } : {}),
-              target_origin: expectedOrigin,
+              ...(safeExpectedOrigin
+                ? { target_origin: safeExpectedOrigin }
+                : {}),
             };
             noteUnbound("wrong_instance", rec.pid, detail);
             return { bound: false, reason: "wrong_instance", ...detail };

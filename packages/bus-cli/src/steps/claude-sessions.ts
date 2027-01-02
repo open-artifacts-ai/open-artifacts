@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StatusReply } from "@oa/bus-ipc";
+import { type StatusReply, validatedInstanceOrigin } from "@oa/bus-ipc";
 import { BUS_ROUTES } from "@oa/bus-protocol";
 import { type Ctx, tilde } from "../context.ts";
 import { ago } from "../copy.ts";
@@ -95,7 +95,7 @@ type InstanceDetail = {
 
 function formatInstance(name?: string, origin?: string): string | undefined {
   const n = name ? safeText(name, 64) : undefined;
-  const o = origin ? safeText(origin, 200) : undefined;
+  const o = validatedInstanceOrigin(origin);
   if (n && o) return `${n} (${o})`;
   return n ?? o;
 }
@@ -105,7 +105,13 @@ function instanceMismatchNote(
   detail: InstanceDetail,
 ): string | undefined {
   const active = formatInstance(detail.active_instance, detail.active_origin);
-  const target = formatInstance(detail.target_instance, detail.target_origin);
+  const distinctTargetName =
+    detail.target_instance &&
+    (cause !== "wrong_instance" ||
+      detail.target_instance !== detail.active_instance)
+      ? detail.target_instance
+      : undefined;
+  const target = formatInstance(distinctTargetName, detail.target_origin);
   if (cause === "wrong_instance") {
     if (active && target)
       return `wrong_instance: this session is on ${active}, but the link proof targeted ${target}`;
@@ -135,16 +141,19 @@ function instanceMismatchFix(
   cause: string,
   detail: InstanceDetail,
 ): string | undefined {
-  const targetName = detail.target_instance
-    ? safeText(detail.target_instance, 64)
-    : undefined;
-  const targetOrigin = detail.target_origin
-    ? safeText(detail.target_origin, 200)
-    : undefined;
+  const targetName =
+    detail.target_instance &&
+    (cause !== "wrong_instance" ||
+      detail.target_instance !== detail.active_instance)
+      ? safeText(detail.target_instance, 64)
+      : undefined;
+  const targetOrigin = validatedInstanceOrigin(detail.target_origin);
   if (cause === "wrong_instance") {
-    return targetName
-      ? `Fix: run \`${ctx.busCmd} use ${targetName}\` in this folder, switch to a workspace folder bound to ${targetName}, or target this session's active instance instead`
-      : `Fix: run \`${ctx.busCmd} use <instance>\` in this folder, or switch to a workspace folder bound to the target instance`;
+    if (targetName)
+      return `Fix: run \`${ctx.busCmd} use ${targetName}\` in this folder, switch to a workspace folder bound to ${targetName}, or target this session's active instance instead`;
+    if (targetOrigin)
+      return `Fix: enroll ${targetOrigin} with \`${ctx.busCmd} add ${targetOrigin}\` (or \`${ctx.busCmd} setup\`), then run \`${ctx.busCmd} use <instance>\` in this folder or switch workspace folder`;
+    return `Fix: run \`${ctx.busCmd} use <instance>\` in this folder, or switch to a workspace folder bound to the target instance`;
   }
   if (cause === "not_added") {
     return `Fix: run \`${ctx.busCmd} add ${targetOrigin ?? "<url>"}\` to enroll the target instance on this machine, then retry`;

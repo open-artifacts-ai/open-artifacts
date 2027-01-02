@@ -26,6 +26,7 @@ import {
   LINK_PROOF_HEADER,
   splitWindowsCommandLine,
   systemTool,
+  validatedInstanceOrigin,
   winBasename,
   winProcessInfoAsync,
 } from "@oa/bus-ipc";
@@ -1064,26 +1065,36 @@ function linkRefusalResult(
     typeof toolName === "string" && toolName
       ? `Write tool \`${toolName}\` refused`
       : "Write refused";
-  const active = formatEndpoint(refusal.activeInstance, refusal.activeOrigin);
-  const target = formatEndpoint(refusal.targetInstance, refusal.targetOrigin);
+  const distinctTargetInstance =
+    refusal.targetInstance &&
+    (refusal.reason !== "wrong_instance" ||
+      refusal.targetInstance !== refusal.activeInstance)
+      ? refusal.targetInstance
+      : undefined;
+  const activeOrigin = validatedInstanceOrigin(refusal.activeOrigin);
+  const targetOrigin = validatedInstanceOrigin(refusal.targetOrigin);
+  const active = formatEndpoint(refusal.activeInstance, activeOrigin);
+  const target = formatEndpoint(distinctTargetInstance, targetOrigin);
   let text: string;
   if (refusal.reason === "wrong_instance") {
     const activeLabel = active ?? "a different instance";
     const targetLabel = target ?? "another instance";
-    const fix = refusal.targetInstance
-      ? `Run \`oa-bus use ${refusal.targetInstance}\` in this folder, switch to a workspace folder bound to \`${refusal.targetInstance}\`, or use the MCP server for \`${refusal.activeInstance ?? "this session's instance"}\`.`
-      : `Run \`oa-bus use <instance>\` in this folder (or enroll \`${refusal.targetOrigin ?? "the target instance"}\` with \`oa-bus add <url>\`), or switch to a workspace folder bound to the target instance.`;
+    const fix = distinctTargetInstance
+      ? `Run \`oa-bus use ${distinctTargetInstance}\` in this folder, switch to a workspace folder bound to \`${distinctTargetInstance}\`, or use the MCP server for \`${refusal.activeInstance ?? "this session's instance"}\`.`
+      : targetOrigin
+        ? `Enroll ${targetOrigin} with \`oa-bus add ${targetOrigin}\` (or \`oa-bus setup\`), then run \`oa-bus use <instance>\` in this folder or switch to a workspace folder bound to that instance.`
+        : `Run \`oa-bus use <instance>\` in this folder (or enroll the target instance with \`oa-bus setup\`), or switch to a workspace folder bound to the target instance.`;
     text = `wrong_instance: ${toolLabel} because this session's active oa-bus instance is ${activeLabel}, not ${targetLabel}. Nothing was written. ${fix}`;
   } else if (refusal.reason === "not_added") {
     const targetLabel = target ?? "the target instance";
-    const addArg = refusal.targetOrigin ?? "<url>";
-    const useHint = refusal.targetInstance
-      ? ` and \`oa-bus use ${refusal.targetInstance}\` in this folder`
+    const addArg = targetOrigin ?? "<url>";
+    const useHint = distinctTargetInstance
+      ? ` and \`oa-bus use ${distinctTargetInstance}\` in this folder`
       : "";
     text = `not_added: ${toolLabel} because target instance ${targetLabel} is not added to oa-bus on this machine${active ? ` (this session's active instance is ${active})` : ""}. Nothing was written. Run \`oa-bus add ${addArg}\` to enroll it${useHint}, or switch to a configured instance.`;
   } else {
     const targetLabel = target ?? "the target instance";
-    const addArg = refusal.targetOrigin ?? "<url>";
+    const addArg = targetOrigin ?? "<url>";
     text = `revoked: ${toolLabel} because this machine's access to ${targetLabel} was revoked${active ? ` (this session's active instance is ${active})` : ""}. Nothing was written. Re-enroll it with \`oa-bus add ${addArg}\` (or \`oa-bus install\`), then retry.`;
   }
   return {
@@ -1094,11 +1105,11 @@ function linkRefusalResult(
       ...(refusal.activeInstance
         ? { active_instance: refusal.activeInstance }
         : {}),
-      ...(refusal.activeOrigin ? { active_origin: refusal.activeOrigin } : {}),
-      ...(refusal.targetInstance
-        ? { target_instance: refusal.targetInstance }
+      ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+      ...(distinctTargetInstance
+        ? { target_instance: distinctTargetInstance }
         : {}),
-      ...(refusal.targetOrigin ? { target_origin: refusal.targetOrigin } : {}),
+      ...(targetOrigin ? { target_origin: targetOrigin } : {}),
     },
   };
 }
@@ -1376,16 +1387,32 @@ export class ArtifactsMcpProxy {
         // Any answer but a bind is a refusal, even one that lands late.
         this.refuse(session.key, seen);
         if (r.type === "link_proofed" && isLinkRefusalReason(r.reason)) {
+          // Only fall back to this.deps.instanceName when talking to an older
+          // daemon that omitted active_instance, and never fall back to "main"
+          // on wrong_instance (the session may already be on main targeting an
+          // unenrolled origin).
+          const fallbackTargetInstance =
+            r.active_instance === undefined &&
+            (r.reason !== "wrong_instance" || this.deps.instanceName !== "main")
+              ? this.deps.instanceName
+              : undefined;
+          const candidateTarget = r.target_instance ?? fallbackTargetInstance;
+          const targetInstance =
+            r.reason === "wrong_instance" &&
+            candidateTarget !== undefined &&
+            candidateTarget === r.active_instance
+              ? undefined
+              : candidateTarget;
+          const activeOrigin = validatedInstanceOrigin(r.active_origin);
+          const targetOrigin =
+            validatedInstanceOrigin(r.target_origin) ??
+            validatedInstanceOrigin(this.url.origin);
           const refusal: LinkRefusal = {
             reason: r.reason,
             ...(r.active_instance ? { activeInstance: r.active_instance } : {}),
-            ...(r.active_origin ? { activeOrigin: r.active_origin } : {}),
-            ...(r.target_instance
-              ? { targetInstance: r.target_instance }
-              : this.deps.instanceName
-                ? { targetInstance: this.deps.instanceName }
-                : {}),
-            targetOrigin: r.target_origin ?? this.url.origin,
+            ...(activeOrigin ? { activeOrigin } : {}),
+            ...(targetInstance ? { targetInstance } : {}),
+            ...(targetOrigin ? { targetOrigin } : {}),
           };
           return { kind, refusal };
         }

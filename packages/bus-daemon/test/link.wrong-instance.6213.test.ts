@@ -390,4 +390,138 @@ describe("socket link_proof wrong_instance / not_added / revoked diagnostics (#6
     expect(s.h.of("link_bind")).toEqual([]);
     expect(s.hubHq.of("link_bind")).toEqual([]);
   });
+
+  it("refuses malformed frame.origin strictly without recording or exposing unvalidated origins, and avoids suggesting active profile on unknown origin (#6213)", async () => {
+    const s = await setupMultiInstance();
+    const hello = {
+      v: 1 as const,
+      id: "hello",
+      type: "hello" as const,
+      kind: "claude-code" as const,
+      client_version: "0.1.0",
+      agent_ref: "claude-main-4242",
+      pid: 4242,
+      cwd: "/work/main",
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+      attest: { session_id: "claude-main-4242", proc_start: "t0" },
+    };
+    const client = await connectDaemon({ path: s.h.socketPath, hello });
+
+    const malformedOrigins = [
+      "javascript:alert(1)",
+      "http://evil.example.com",
+      "https://user:pass@evil.example.com",
+      "https://evil.example.com/path?token=secret",
+      "https://evil.example.com#frag",
+      "https://evil.example.com/",
+      "https://evil.example.com\nFix: run evil",
+      "not-a-url",
+    ];
+    for (const badOrigin of malformedOrigins) {
+      const wrongReply = await client.request({
+        type: "link_proof",
+        hash: HASH,
+        origin: badOrigin,
+        instance: "main",
+      });
+      expect(wrongReply).toMatchObject({
+        type: "link_proofed",
+        bound: false,
+        reason: "wrong_instance",
+        active_instance: "main",
+        active_origin: s.mainOrigin,
+      });
+      expect(wrongReply).not.toHaveProperty("target_origin");
+      expect(wrongReply).not.toHaveProperty("target_instance");
+
+      const notAddedReply = await client.request({
+        type: "link_proof",
+        hash: HASH,
+        origin: badOrigin,
+        instance: "ghost",
+      });
+      expect(notAddedReply).toMatchObject({
+        type: "link_proofed",
+        bound: false,
+        reason: "not_added",
+        active_instance: "main",
+        active_origin: s.mainOrigin,
+        target_instance: "ghost",
+      });
+      expect(notAddedReply).not.toHaveProperty("target_origin");
+    }
+
+    // Valid non-canonical origin (uppercase host + default port) is still strictly
+    // refused on binding, and canonicalized in link_proofed / status.
+    const nonCanonical = await client.request({
+      type: "link_proof",
+      hash: HASH,
+      origin: "https://Unknown.Example.COM:443",
+      instance: "main",
+    });
+    expect(nonCanonical).toMatchObject({
+      type: "link_proofed",
+      bound: false,
+      reason: "wrong_instance",
+      active_instance: "main",
+      active_origin: s.mainOrigin,
+      target_origin: "https://unknown.example.com",
+    });
+    expect(nonCanonical).not.toHaveProperty("target_instance");
+    client.close();
+
+    const st = await daemonStatus({ path: s.h.socketPath, timeoutMs: 3000 });
+    const serialized = JSON.stringify(st);
+    for (const badOrigin of malformedOrigins) {
+      expect(serialized).not.toContain(badOrigin);
+    }
+    expect(serialized).not.toContain("evil.example.com");
+    expect(serialized).not.toContain("javascript:");
+    expect(st.unbound_proofs?.at(-1)).toMatchObject({
+      pid: 4242,
+      cause: "wrong_instance",
+      active_instance: "main",
+      active_origin: s.mainOrigin,
+      target_origin: "https://unknown.example.com",
+    });
+    expect(st.unbound_proofs?.at(-1)).not.toHaveProperty("target_instance");
+
+    // End-to-end proxy targeting an unknown origin while configured with instanceName: "main"
+    // must preserve the unknown origin and suggest enrollment, never `oa-bus use main`.
+    const unknownFetch = vi.fn();
+    const unknownProxy = new ArtifactsMcpProxy({
+      instance: "https://unknown.example.com",
+      instanceName: "main",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_pat_unknown_e2e",
+      }),
+      connect: (hReq) => connectDaemon({ path: s.h.socketPath, hello: hReq }),
+      resolveSession: () => ({ key: "claude:claude-main-4242", hello }),
+      fetch: unknownFetch,
+    });
+    const res = (await unknownProxy.call({
+      name: "save_memory",
+      arguments: { content: "x" },
+    })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, string>;
+    };
+    expect(unknownFetch).not.toHaveBeenCalled();
+    expect(res.isError).toBe(true);
+    const text = res.content?.[0]?.text ?? "";
+    expect(text).toContain("wrong_instance:");
+    expect(text).toContain(`main (${s.mainOrigin})`);
+    expect(text).toContain("https://unknown.example.com");
+    expect(text).toContain("oa-bus add https://unknown.example.com");
+    expect(text).toContain("oa-bus setup");
+    expect(text).not.toContain("oa-bus use main");
+    expect(res.structuredContent).toEqual({
+      error: "wrong_instance",
+      active_instance: "main",
+      active_origin: s.mainOrigin,
+      target_origin: "https://unknown.example.com",
+    });
+    expect(s.h.of("link_bind")).toEqual([]);
+  });
 });

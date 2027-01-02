@@ -895,6 +895,40 @@ export const StatusReply = z.object({
 });
 export type StatusReply = z.infer<typeof StatusReply>;
 
+const LOOPBACK_ORIGINS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * #6213: validates and canonicalizes an Open Artifacts instance origin before
+ * recording or exposing it in `link_proofed`, `status`, `doctor`, or MCP error
+ * responses. Accepts only `https://host[:port]` or loopback
+ * `http://(localhost|127.0.0.1|[::1])[:port]` with no credentials, path,
+ * trailing slash, query, fragment, whitespace, or control characters.
+ */
+export function validatedInstanceOrigin(
+  raw: string | undefined,
+): string | undefined {
+  if (raw === undefined || raw.length === 0 || raw.length > 256)
+    return undefined;
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw.charCodeAt(i);
+    if (c <= 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029)
+      return undefined;
+  }
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  const local = u.protocol === "http:" && LOOPBACK_ORIGINS.has(u.hostname);
+  if (u.protocol !== "https:" && !local) return undefined;
+  if (u.username || u.password) return undefined;
+  if (u.pathname !== "/" || raw.endsWith("/") || u.search || u.hash)
+    return undefined;
+  if (u.origin === "null" || u.origin.length > 256) return undefined;
+  return u.origin;
+}
+
 /** The reply to `link_proof` (either form): whether a live record took the hash. */
 export const LinkProofed = z.object({
   ...base,

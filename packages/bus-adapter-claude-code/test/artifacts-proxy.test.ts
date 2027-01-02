@@ -2040,6 +2040,104 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(retryCalls).toBe(1);
     expect(retryRes.isError).toBe(true);
     expect(retryRes.structuredContent?.error).toBe("wrong_instance");
+
+    // Unknown target origin while already on `main` (including instanceName: "main"
+    // or older daemon omitting active_instance): preserve unnamed target origin and
+    // suggest enrolling it instead of suggesting `oa-bus use main`.
+    for (const daemonReply of [
+      {
+        v: 1,
+        id: "1",
+        type: "link_proofed",
+        bound: false,
+        reason: "wrong_instance",
+        active_instance: "main",
+        active_origin: "https://artifacts.leourbina.com",
+        target_origin: "https://unknown.example.com",
+      },
+      {
+        v: 1,
+        id: "1",
+        type: "link_proofed",
+        bound: false,
+        reason: "wrong_instance",
+      },
+    ]) {
+      const unknownFetch = vi.fn();
+      const unknownProxy = new ArtifactsMcpProxy({
+        instance: "https://unknown.example.com",
+        instanceName: "main",
+        tokens: new SingleFlightTokenStore({
+          getToken: () => "oa_pat_unknown_origin",
+        }),
+        connect: fakeDaemonClient({
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+          onRequest: async () => daemonReply,
+        }),
+        resolveSession: () => session,
+        fetch: unknownFetch,
+      });
+      const unknownRes = (await unknownProxy.call({
+        name: "save_memory",
+      })) as {
+        isError?: boolean;
+        content?: Array<{ type: string; text: string }>;
+        structuredContent?: Record<string, string>;
+      };
+      expect(unknownFetch).not.toHaveBeenCalled();
+      expect(unknownRes.isError).toBe(true);
+      const text = unknownRes.content?.[0]?.text ?? "";
+      expect(text).toContain("wrong_instance:");
+      expect(text).toContain("https://unknown.example.com");
+      expect(text).toContain("oa-bus add https://unknown.example.com");
+      expect(text).toContain("oa-bus setup");
+      expect(text).not.toContain("oa-bus use main");
+      expect(unknownRes.structuredContent).not.toHaveProperty(
+        "target_instance",
+      );
+      expect(unknownRes.structuredContent?.target_origin).toBe(
+        "https://unknown.example.com",
+      );
+    }
+
+    // Malformed origins in daemon reply are dropped rather than echoed into MCP errors.
+    const badOriginProxy = new ArtifactsMcpProxy({
+      instance: "https://hq.open-artifacts.app",
+      instanceName: "hq",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_pat_bad_origin",
+      }),
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: async () => ({
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: false,
+          reason: "wrong_instance",
+          active_instance: "main",
+          active_origin: "javascript:alert(1)",
+          target_origin: "https://evil.example.com/path?leak=1",
+        }),
+      }),
+      resolveSession: () => session,
+      fetch: vi.fn(),
+    });
+    const badOriginRes = (await badOriginProxy.call({
+      name: "publish_artifact",
+    })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, string>;
+    };
+    expect(badOriginRes.isError).toBe(true);
+    const badText = badOriginRes.content?.[0]?.text ?? "";
+    expect(badText).not.toContain("javascript:");
+    expect(badText).not.toContain("evil.example.com");
+    expect(badOriginRes.structuredContent).not.toHaveProperty("active_origin");
+    expect(badOriginRes.structuredContent?.target_origin).toBe(
+      "https://hq.open-artifacts.app",
+    );
   });
 });
 
