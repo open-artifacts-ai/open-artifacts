@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.708.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.1...v0.708.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **test:** remove hardcoded 2026/2027-01-01 wall-clock dates ([#6204](https://github.com/open-artifacts-ai/open-artifacts/issues/6204)) ([#6206](https://github.com/open-artifacts-ai/open-artifacts/issues/6206)) ([ebfc65c](https://github.com/open-artifacts-ai/open-artifacts/commit/ebfc65c9a0f1f5bbe0a0ba2fb9f6ab083f51d14a))
+
 ## [0.708.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.708.0...v0.708.1) (2026-12-31)
 
 
