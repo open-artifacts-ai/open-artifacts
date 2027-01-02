@@ -1,9 +1,16 @@
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChromeDesktopApi } from "../../src/preload/chrome-bridge.ts";
 import { ConnectorsPanel } from "../../src/renderer/components/ConnectorsPanel.tsx";
 import {
   InstancesSettingsSection,
+  type InstanceUiFolder,
   type InstanceUiSummary,
 } from "../../src/renderer/components/InstancesUi.tsx";
 import {
@@ -42,6 +49,22 @@ function mockBridge(): ChromeDesktopApi {
       pause: vi.fn().mockResolvedValue(undefined),
       resume: vi.fn().mockResolvedValue(undefined),
       locate: vi.fn().mockResolvedValue(undefined),
+    },
+    instances: {
+      list: vi.fn(),
+      add: vi.fn(),
+      switch: vi.fn(),
+      openWindow: vi.fn(),
+      signOut: vi.fn(),
+      remove: vi.fn(),
+      getConnectorGrants: vi.fn(),
+      setConnectorGrants: vi.fn(),
+      listFolders: vi.fn(),
+      pickAndAddFolder: vi.fn(),
+      removeFolder: vi.fn(),
+      pauseFolder: vi.fn().mockResolvedValue({ ok: true }),
+      resumeFolder: vi.fn().mockResolvedValue({ ok: true }),
+      retryFolder: vi.fn().mockResolvedValue({ ok: true }),
     },
   } as unknown as ChromeDesktopApi;
 }
@@ -91,6 +114,8 @@ const SAMPLE_CONNECTORS: readonly ConnectorItemState[] = [
     displayName: "Claude Code",
     configPath: "/Users/leo/.claude.json",
     detected: true,
+    configured: true,
+    localVerified: true,
     status: "connected",
   },
   {
@@ -105,7 +130,48 @@ const SAMPLE_CONNECTORS: readonly ConnectorItemState[] = [
     displayName: "Codex CLI",
     configPath: "/Users/leo/.codex/config.toml",
     detected: true,
+    configured: true,
+    localVerified: true,
     status: "connected",
+  },
+];
+
+const SAMPLE_MULTI_FOLDERS: readonly InstanceUiFolder[] = [
+  {
+    folderId: "mf-1",
+    instanceId: "inst-hq",
+    instanceOrigin: "https://hq.open-artifacts.app",
+    instanceHost: "hq.open-artifacts.app",
+    remoteFolderId: "rf-1",
+    rootPath: "/Users/leo/Documents/Design Specs",
+    displayName: "Design Specs",
+    paused: false,
+    status: "synced",
+    pendingCount: 0,
+  },
+  {
+    folderId: "mf-2",
+    instanceId: "inst-self",
+    instanceOrigin: "https://artifacts.leourbina.com",
+    instanceHost: "artifacts.leourbina.com",
+    remoteFolderId: "rf-2",
+    rootPath: "/Users/leo/Desktop/Runbooks",
+    displayName: "Runbooks",
+    paused: true,
+    status: "paused",
+    pendingCount: 0,
+  },
+  {
+    folderId: "mf-3",
+    instanceId: "inst-hq",
+    instanceOrigin: "https://hq.open-artifacts.app",
+    instanceHost: "hq.open-artifacts.app",
+    remoteFolderId: "rf-3",
+    rootPath: "/Users/leo/Desktop/Broken",
+    displayName: "Broken",
+    paused: false,
+    status: "error",
+    pendingCount: 1,
   },
 ];
 
@@ -115,7 +181,13 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     localStorage.clear();
   });
 
-  it("renders App & Updates cards, live helper health status, no duplicate Appearance picker, and hides inner tabs when hideSectionTabs is true", async () => {
+  it("renders App & Updates cards, live helper health status, working Copy diagnostics, no duplicate Appearance picker, and hides inner tabs when hideSectionTabs is true", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
     const { rerender } = render(
       <SettingsView
         os="mac"
@@ -159,6 +231,9 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
       "running",
     );
     expect(
+      screen.getByRole("button", { name: "Copy diagnostics" }),
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole("button", { name: "Review status" }),
     ).toBeInTheDocument();
     expect(
@@ -179,6 +254,15 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     expect(
       (await screen.findAllByText(/Version 1\.9\.4/)).length,
     ).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = writeText.mock.calls[0]?.[0] as string;
+    expect(copied).toContain("Open Artifacts Desktop 1.9.4");
+    expect(copied).toContain("Helper status: Healthy (running)");
+    expect(copied).toContain("/usr/local/bin");
+    expect(copied).toContain("hq.open-artifacts.app");
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
 
     // Unavailable helper status must explicitly render Unknown, never fake Healthy.
     rerender(
@@ -244,8 +328,8 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     );
   });
 
-  it("renders redesigned Workspaces card with Add workspace in header for multi-instance and preserves legacy Instances markup when redesigned is false", () => {
-    const { rerender } = render(
+  it("renders redesigned Workspaces card with neutral tiles + Add workspace in header for multi-instance and preserves legacy Instances markup when redesigned is false", () => {
+    const { container, rerender } = render(
       <InstancesSettingsSection
         instances={SAMPLE_INSTANCES}
         activeInstanceId="inst-hq"
@@ -263,9 +347,11 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     expect(
       screen.getByRole("heading", { level: 2, name: "Saved instances" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Add workspace" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add workspace" })).toHaveClass(
+      "oa-d-btn-primary",
+    );
+    expect(container.querySelectorAll(".oa-d-ws-tile")).toHaveLength(3);
+    expect(container.querySelectorAll(".oa-d-ws-tile.current")).toHaveLength(1);
     expect(screen.getByText("Current")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Switch" })).toBeInTheDocument();
     expect(
@@ -290,19 +376,14 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     expect(
       screen.getByRole("button", { name: "Add instance" }),
     ).toBeInTheDocument();
+    expect(container.querySelectorAll(".oa-d-ws-tile")).toHaveLength(0);
   });
 
-  it("renders redesigned Synced Folders Active sync pairs card with header Add folder and preserves legacy layout when hideSectionTabs is false", () => {
-    const folders = [
-      {
-        id: "folder-1",
-        name: "Engineering Notes",
-        localPath: "/Users/leo/Documents/Engineering Notes",
-        status: "synced" as const,
-        syncedCount: 42,
-        skippedFiles: [],
-      },
-    ];
+  it("renders redesigned Synced Folders Active sync pairs for multi-instance with destination folder + working Pause/Resume/Retry and preserves legacy layout when off", async () => {
+    const onPauseMultiFolder = vi.fn().mockResolvedValue(undefined);
+    const onResumeMultiFolder = vi.fn().mockResolvedValue(undefined);
+    const onRetryMultiFolder = vi.fn();
+
     const { rerender } = render(
       <SettingsView
         os="mac"
@@ -315,7 +396,11 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
         apps={<div>Apps content</div>}
         onHelper={vi.fn()}
         localSync
-        folders={folders}
+        folders={[]}
+        multiFolders={SAMPLE_MULTI_FOLDERS}
+        onPauseMultiFolder={onPauseMultiFolder}
+        onResumeMultiFolder={onResumeMultiFolder}
+        onRetryMultiFolder={onRetryMultiFolder}
         onRefresh={vi.fn().mockResolvedValue(undefined)}
         onPickFolder={vi.fn()}
         bridge={mockBridge()}
@@ -335,13 +420,30 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     expect(
       screen.getByRole("heading", { level: 2, name: "Active sync pairs" }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add folder" })).toHaveClass(
+      "oa-d-btn-primary",
+    );
     expect(
-      screen.getByRole("button", { name: "Add folder" }),
+      screen.getByText(/hq\.open-artifacts\.app\/Design Specs/),
     ).toBeInTheDocument();
-    expect(screen.getByText("Engineering Notes")).toBeInTheDocument();
-    expect(screen.getByText("Synced")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Details" })).toBeInTheDocument();
+    expect(
+      screen.getByText(/artifacts\.leourbina\.com\/Runbooks/),
+    ).toBeInTheDocument();
+
+    const pauseButtons = screen.getAllByRole("button", { name: "Pause" });
+    expect(pauseButtons).toHaveLength(2);
+    if (pauseButtons[0]) fireEvent.click(pauseButtons[0]);
+    await waitFor(() =>
+      expect(onPauseMultiFolder).toHaveBeenCalledWith("inst-hq", "mf-1"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await waitFor(() =>
+      expect(onResumeMultiFolder).toHaveBeenCalledWith("inst-self", "mf-2"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryMultiFolder).toHaveBeenCalledWith("inst-hq", "mf-3");
 
     rerender(
       <SettingsView
@@ -355,7 +457,8 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
         apps={<div>Apps content</div>}
         onHelper={vi.fn()}
         localSync
-        folders={folders}
+        folders={[]}
+        multiFolders={SAMPLE_MULTI_FOLDERS}
         onRefresh={vi.fn().mockResolvedValue(undefined)}
         onPickFolder={vi.fn()}
         bridge={mockBridge()}
@@ -376,7 +479,9 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders redesigned Desktop AI Apps with Local harnesses detected + Rescan + Memory import card and keeps legacy Connect your AI apps when off", () => {
+  it("renders redesigned Desktop AI Apps with flat Local harnesses detected rows (configPath + status pill + Connect/Disconnect) and preserves legacy grouped switches when off", () => {
+    const onConnect = vi.fn();
+    const onDisconnect = vi.fn();
     const redesignedApps = (
       <ConnectorsPanel
         connectors={SAMPLE_CONNECTORS}
@@ -384,7 +489,8 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
         theme="light"
         os="mac"
         redesigned
-        onConnect={vi.fn()}
+        onConnect={onConnect}
+        onDisconnect={onDisconnect}
         onRedetect={vi.fn()}
       />
     );
@@ -427,6 +533,21 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rescan" })).toBeInTheDocument();
     expect(screen.queryByText("Connect your AI apps")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByText("~/.claude.json")).toBeInTheDocument();
+    expect(screen.getByText("~/.cursor/mcp.json")).toBeInTheDocument();
+    expect(screen.getByText("~/.codex/config.toml")).toBeInTheDocument();
+    expect(screen.getAllByText("Connected")).toHaveLength(2);
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Cursor" }));
+    expect(onConnect).toHaveBeenCalledWith("cursor");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Disconnect Claude Code" }),
+    );
+    expect(onDisconnect).toHaveBeenCalledWith("claude-code");
+
     expect(
       screen.getByRole("heading", { level: 2, name: "Memory import" }),
     ).toBeInTheDocument();
@@ -441,7 +562,8 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
         theme="light"
         os="mac"
         redesigned={false}
-        onConnect={vi.fn()}
+        onConnect={onConnect}
+        onDisconnect={onDisconnect}
         onRedetect={vi.fn()}
       />
     );
@@ -476,6 +598,7 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     expect(
       screen.getByRole("button", { name: "Re-check" }),
     ).toBeInTheDocument();
+    expect(screen.getAllByRole("switch")).toHaveLength(3);
   });
 
   it("renders Workspaces section cleanly and keeps legacy 6-tab bar when hideSectionTabs is false", () => {

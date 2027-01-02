@@ -168,7 +168,7 @@ export async function pageCommand(
   valid: () => boolean,
   action: string,
   query?: string,
-) {
+): Promise<SettingsScopeResult | undefined> {
   if (!valid()) return;
   switch (action) {
     case "export": {

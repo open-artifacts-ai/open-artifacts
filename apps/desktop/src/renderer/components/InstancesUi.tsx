@@ -52,6 +52,18 @@ export function instanceMarkTone(index: number): string {
   return mod === 0 ? "m0" : mod === 1 ? "m1" : mod === 2 ? "m2" : "m3";
 }
 
+export function workspaceMonogram(label: string): string {
+  const words = label
+    .trim()
+    .split(/[\s._-]+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0]?.[0] ?? ""}${words[1]?.[0] ?? ""}`.toUpperCase();
+  }
+  const single = words[0] ?? label.trim();
+  return single.slice(0, 2).toUpperCase() || "OA";
+}
+
 export function instanceStatusText(status: InstanceUiStatus): string {
   if (status === "connected") return "Connected";
   if (status === "paused") return "Offline";
@@ -335,7 +347,16 @@ export function InstancesSettingsSection({
         const isCurrent = inst.instanceId === activeInstanceId;
         return (
           <div key={inst.instanceId} className="oa-inst-row">
-            <InstanceMark label={inst.label} index={index} />
+            {redesigned ? (
+              <span
+                className={`oa-d-ws-tile${isCurrent ? " current" : ""}`}
+                aria-hidden="true"
+              >
+                {workspaceMonogram(inst.label)}
+              </span>
+            ) : (
+              <InstanceMark label={inst.label} index={index} />
+            )}
             <div className="oa-inst-row-meta">
               <div className="oa-inst-row-title">
                 <span className="oa-d-row-title">
@@ -375,7 +396,9 @@ export function InstancesSettingsSection({
               ) : null}
               <button
                 type="button"
-                className="oa-inst-btn"
+                className={
+                  redesigned && isCurrent ? "oa-d-btn-ghost" : "oa-inst-btn"
+                }
                 onClick={() => onManage(inst.instanceId)}
               >
                 Manage
@@ -411,11 +434,7 @@ export function InstancesSettingsSection({
                 Switch between hosted and self-hosted workspaces at any time.
               </p>
             </div>
-            <button
-              type="button"
-              className="oa-inst-btn primary"
-              onClick={onAdd}
-            >
+            <button type="button" className="oa-d-btn-primary" onClick={onAdd}>
               Add workspace
             </button>
           </div>

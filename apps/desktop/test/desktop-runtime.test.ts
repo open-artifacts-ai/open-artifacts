@@ -2626,6 +2626,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
           commands.push({ action, query });
           if (rejectSettingsScope && action === "settings-scope")
             throw new Error("no listener");
+          return undefined;
         },
         onWillNavigate: () => {},
         onWillRedirect: () => {},

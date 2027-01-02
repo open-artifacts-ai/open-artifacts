@@ -1849,6 +1849,48 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     [bridge, refreshState],
   );
 
+  const handlePauseMultiFolder = useCallback(
+    async (instanceId: string, folderId: string) => {
+      if (!bridge?.instances) return;
+      setFolderError("");
+      try {
+        const res = (await bridge.instances.pauseFolder(
+          instanceId,
+          folderId,
+        )) as { ok?: boolean; error?: string } | undefined;
+        if (res?.ok === false) {
+          setFolderError(res.error ?? "Could not pause sync.");
+          return;
+        }
+        await refreshState();
+      } catch {
+        setFolderError("Could not pause sync. Try again.");
+      }
+    },
+    [bridge, refreshState],
+  );
+
+  const handleResumeMultiFolder = useCallback(
+    async (instanceId: string, folderId: string) => {
+      if (!bridge?.instances) return;
+      setFolderError("");
+      try {
+        const res = (await bridge.instances.resumeFolder(
+          instanceId,
+          folderId,
+        )) as { ok?: boolean; error?: string } | undefined;
+        if (res?.ok === false) {
+          setFolderError(res.error ?? "Could not resume sync.");
+          return;
+        }
+        await refreshState();
+      } catch {
+        setFolderError("Could not resume sync. Try again.");
+      }
+    },
+    [bridge, refreshState],
+  );
+
   const handleSaveConnectorGrants = useCallback(
     async (connectorId: ConnectorDocsId, instanceIds: string[]) => {
       if (!bridge?.instances) return;
@@ -2536,6 +2578,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             }}
             onRetryMultiFolder={(instId, fldId) =>
               void handleRetryMultiFolder(instId, fldId)
+            }
+            onPauseMultiFolder={(instId, fldId) =>
+              void handlePauseMultiFolder(instId, fldId)
+            }
+            onResumeMultiFolder={(instId, fldId) =>
+              void handleResumeMultiFolder(instId, fldId)
             }
             connectorAccessSection={connectorAccessSection}
             contextBootstrapEnabled={contextBootstrapEnabled}

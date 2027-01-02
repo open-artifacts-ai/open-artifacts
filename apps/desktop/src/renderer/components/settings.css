@@ -96,6 +96,7 @@ body.settings-slot .dsetup {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 .oa-d-card-head-text {
@@ -175,6 +176,10 @@ body.settings-slot .dsetup {
   padding: 11px 0;
   min-height: 0;
   background: transparent;
+  flex-wrap: wrap;
+}
+.oa-setup .oa-d-card .oa-grow {
+  min-width: 180px;
 }
 .oa-setup
   .oa-d-card
@@ -243,6 +248,77 @@ body.settings-slot .dsetup {
 .oa-d-mono {
   font-family: var(--oa-font-mono, ui-monospace, SFMono-Regular, monospace);
   font-size: 12px;
+}
+.oa-d-ws-tile {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  user-select: none;
+  background: var(--oa-surface-2, var(--oa-chrome));
+  color: var(--oa-text);
+  border: 1px solid var(--oa-border);
+}
+.oa-d-ws-tile.current {
+  background: var(--oa-text);
+  color: var(--oa-surface);
+  border-color: var(--oa-text);
+}
+.dsetup button.oa-d-btn-primary,
+.oa-setup button.oa-d-btn-primary {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--oa-text);
+  border-radius: var(--oa-radius-md, 6px);
+  background: var(--oa-text);
+  color: var(--oa-surface);
+  font: 500 12px / 1 var(--oa-font-sans);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dsetup button.oa-d-btn-primary:hover:not(:disabled),
+.oa-setup button.oa-d-btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.dsetup button.oa-d-btn-primary:disabled,
+.oa-setup button.oa-d-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.dsetup button.oa-d-btn-ghost,
+.oa-setup button.oa-d-btn-ghost {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--oa-radius-md, 6px);
+  background: transparent;
+  color: var(--oa-text-2);
+  font: 500 12px / 1 var(--oa-font-sans);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dsetup button.oa-d-btn-ghost:hover:not(:disabled),
+.oa-setup button.oa-d-btn-ghost:hover:not(:disabled) {
+  background: var(--oa-surface-2, var(--oa-chrome));
+  color: var(--oa-text);
+}
+.dsetup button.oa-d-btn-ghost:disabled,
+.oa-setup button.oa-d-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .oa-d-section > h3 {
   margin-top: 0;

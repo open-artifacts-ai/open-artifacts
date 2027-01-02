@@ -8,7 +8,7 @@ import {
   formatSavedWorkspaceInput,
   resolveWorkspaceAddress,
 } from "../workspace-address.ts";
-import type { InstanceUiFolder } from "./InstancesUi.tsx";
+import { type InstanceUiFolder, workspaceMonogram } from "./InstancesUi.tsx";
 import { SoloShell, type SoloShellProps } from "./SoloShell.tsx";
 import "./settings.css";
 
@@ -284,6 +284,14 @@ export interface SettingsProps
   folderError?: string;
   onPickMultiFolder?: () => void;
   onRetryMultiFolder?: (instanceId: string, folderId: string) => void;
+  onPauseMultiFolder?: (
+    instanceId: string,
+    folderId: string,
+  ) => void | Promise<void>;
+  onResumeMultiFolder?: (
+    instanceId: string,
+    folderId: string,
+  ) => void | Promise<void>;
   connectorAccessSection?: React.ReactNode;
   contextBootstrapEnabled?: boolean;
   onImportMemories?: () => void;
@@ -319,6 +327,8 @@ export function SettingsView({
   folderError,
   onPickMultiFolder,
   onRetryMultiFolder,
+  onPauseMultiFolder,
+  onResumeMultiFolder,
   connectorAccessSection,
   contextBootstrapEnabled = false,
   onImportMemories,
@@ -350,6 +360,7 @@ export function SettingsView({
   const appearanceTouched = useRef(false);
   const appearanceSaving = useRef(false);
   const [note, setNote] = useState("");
+  const [diagCopied, setDiagCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const host = new URL(origin).host;
   const resolved = resolveWorkspaceAddress(address, hostedBaseDomain);
@@ -522,6 +533,62 @@ export function SettingsView({
       setNote("Could not update the folder. Try again.");
     } finally {
       setBusy(false);
+    }
+  }
+  async function toggleMultiFolder(folder: InstanceUiFolder) {
+    if (!folder.instanceId) return;
+    setBusy(true);
+    setNote("");
+    try {
+      if (folder.paused) {
+        if (onResumeMultiFolder) {
+          await onResumeMultiFolder(folder.instanceId, folder.folderId);
+        } else if (bridge.instances?.resumeFolder) {
+          const res = await bridge.instances.resumeFolder(
+            folder.instanceId,
+            folder.folderId,
+          );
+          if (res && typeof res === "object" && "ok" in res && !res.ok)
+            throw new Error();
+          await onRefresh();
+        }
+      } else if (onPauseMultiFolder) {
+        await onPauseMultiFolder(folder.instanceId, folder.folderId);
+      } else if (bridge.instances?.pauseFolder) {
+        const res = await bridge.instances.pauseFolder(
+          folder.instanceId,
+          folder.folderId,
+        );
+        if (res && typeof res === "object" && "ok" in res && !res.ok)
+          throw new Error();
+        await onRefresh();
+      }
+    } catch {
+      setNote("Could not update the folder. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function copyDiagnostics() {
+    setNote("");
+    const diagnostics = [
+      `App: Open Artifacts Desktop ${prefs?.version ?? "unknown"}`,
+      `Platform: ${prefs?.system ?? (shell.os === "mac" ? "macOS" : "Windows")}`,
+      `Helper status: ${helperBadge.label} (${helperState ?? "unknown"})`,
+      `CLI path: ${prefs?.packaged ? prefs.bin : "not installed (unpackaged)"}`,
+      `Workspace: ${host}${offline ? " (offline)" : ""}`,
+    ].join("\n");
+    try {
+      const clip =
+        portal?.ownerDocument.defaultView?.navigator?.clipboard ??
+        navigator.clipboard;
+      if (!clip?.writeText) throw new Error();
+      await clip.writeText(diagnostics);
+      setDiagCopied(true);
+      setNote("Diagnostics copied to clipboard.");
+    } catch {
+      setDiagCopied(false);
+      setNote("Could not copy diagnostics. Check clipboard access.");
     }
   }
   const useMultiFolders = Boolean(multiFolders);
@@ -752,6 +819,9 @@ export function SettingsView({
               </div>
             </div>
             <div className="actions">
+              {action(diagCopied ? "Copied" : "Copy diagnostics", () => {
+                void copyDiagnostics();
+              })}
               {action("Review status", onHelper)}
               {action("Show logs", () => void perform("logs"))}
             </div>
@@ -842,7 +912,7 @@ export function SettingsView({
           </div>
           <button
             type="button"
-            className="oa-inst-btn primary"
+            className="oa-d-btn-primary"
             disabled={busy}
             onClick={useMultiFolders ? onPickMultiFolder : onPickFolder}
           >
@@ -866,6 +936,12 @@ export function SettingsView({
                     : folder.paused || folder.status === "pending"
                       ? "warn"
                       : "ok";
+                const canToggle = Boolean(
+                  folder.instanceId &&
+                    (folder.paused
+                      ? onResumeMultiFolder || bridge.instances?.resumeFolder
+                      : onPauseMultiFolder || bridge.instances?.pauseFolder),
+                );
                 return (
                   <div
                     key={`${folder.instanceOrigin}:${folder.folderId}`}
@@ -881,10 +957,20 @@ export function SettingsView({
                       </strong>
                       <div className="sub oa-d-mono">
                         {displayConfigPath(folder.rootPath)} →{" "}
-                        {folder.instanceHost}
+                        {folder.instanceHost}/{folder.displayName}
                       </div>
                     </div>
                     <div className="actions">
+                      {canToggle && (
+                        <button
+                          type="button"
+                          className={folder.paused ? "btn" : "oa-d-btn-ghost"}
+                          disabled={busy}
+                          onClick={() => void toggleMultiFolder(folder)}
+                        >
+                          {folder.paused ? "Resume" : "Pause"}
+                        </button>
+                      )}
                       {folder.status === "error" &&
                         folder.instanceId &&
                         onRetryMultiFolder && (
@@ -1050,7 +1136,7 @@ export function SettingsView({
                 </div>
                 <button
                   type="button"
-                  className="oa-inst-btn primary"
+                  className="oa-d-btn-primary"
                   onClick={onSwitch}
                 >
                   Add workspace
@@ -1058,6 +1144,13 @@ export function SettingsView({
               </div>
               <div className="box">
                 <div className="chunk">
+                  <span className="oa-d-ws-tile current" aria-hidden="true">
+                    {workspaceMonogram(
+                      host === "hq.open-artifacts.app"
+                        ? "Open Artifacts HQ"
+                        : host,
+                    )}
+                  </span>
                   <div className="grow">
                     <strong className="oa-d-row-title">
                       {host === "hq.open-artifacts.app"

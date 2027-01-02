@@ -96,6 +96,7 @@ import {
   parseDesktopWebSessionCookie,
 } from "./oauth-loopback.ts";
 import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
+import type { SettingsScopeResult } from "./page-commands.ts";
 import { listQuickCaptureFolders, saveQuickCapture } from "./quick-capture.ts";
 import {
   createTabManager,
@@ -131,7 +132,10 @@ export interface ContentBounds {
 export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   workspaceContents?: WorkspaceContents;
   openPresenter?(url: string): Promise<void>;
-  command?(action: string, query?: string): Promise<unknown>;
+  command?(
+    action: string,
+    query?: string,
+  ): Promise<SettingsScopeResult | undefined>;
   setHistoryState?(back: boolean, forward: boolean): void;
   cancelSwipe?(): void;
   notifyWorkspace?(
@@ -4080,11 +4084,9 @@ export function createDesktopRuntime(
         const result = await view.command("settings-scope", scopeDetail);
         if (action === "desktop") {
           if (settingsOwner !== view) return false;
-          const redesign =
-            typeof result === "object" &&
-            result !== null &&
-            "redesign" in result &&
-            (result as { redesign?: unknown }).redesign === true;
+          const redesign = Boolean(
+            result && typeof result === "object" && result.redesign === true,
+          );
           return redesign ? { ok: true, redesign: true } : true;
         }
         return true;

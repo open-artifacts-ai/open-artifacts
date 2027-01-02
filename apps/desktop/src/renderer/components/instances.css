@@ -558,6 +558,27 @@
   }
 }
 
+/* Redesigned Settings Workspaces card (#6175): keep actions trailing inline at
+   760px desktop slot width and wrap cleanly only on narrow mobile viewports. */
+.oa-d-card .oa-inst-row {
+  padding: 12px 0;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.oa-d-card .oa-inst-row-actions {
+  width: auto;
+  margin-left: 0;
+  flex: none;
+  flex-wrap: nowrap;
+}
+@media (max-width: 520px) {
+  .oa-d-card .oa-inst-row-actions {
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 560px) {
   .oa-titlebar .oa-tb-left {
     gap: 4px;
