@@ -2399,6 +2399,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const shell = (
     <DesktopShell
       dockedSettings={portal !== null}
+      settingsRedesigned={portalRedesign && portal !== null}
       overlayOpen={
         !!importState ||
         dialogOpen ||
@@ -2480,6 +2481,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             origin={workspaceOrigin}
             section={requestedSection}
             hideSectionTabs={portalRedesign && portal !== null}
+            helperState={busState}
             select={setRequestedSection}
             apps={apps}
             onHelper={reviewHelper}
@@ -2505,6 +2507,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                   activeInstanceId={activeInstanceId}
                   notice={instanceNotice}
                   error={instanceError}
+                  redesigned={portalRedesign && portal !== null}
                   onSwitch={(id) => void handleSwitchInstance(id)}
                   onReconnect={handleReconnectInstance}
                   onManage={(id) => {

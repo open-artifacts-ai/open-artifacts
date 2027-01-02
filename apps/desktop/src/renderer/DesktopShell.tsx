@@ -69,6 +69,7 @@ export interface DesktopShellProps {
   nativeChrome?: NativeChrome;
   screen: DesktopChromeScreen;
   dockedSettings?: boolean;
+  settingsRedesigned?: boolean;
   settingsView?: (
     apps: React.ReactNode,
     reviewHelper: () => void,
@@ -210,6 +211,7 @@ export function DesktopShell({
   nativeChrome = null,
   screen,
   dockedSettings,
+  settingsRedesigned = false,
   settingsView,
   onAdvanced,
   onOpenAgents,
@@ -665,6 +667,7 @@ export function DesktopShell({
       selectedFolderPath={selectedFolderPath}
       onPickFolder={onPickFolder}
       mcpUrl={mcpUrl}
+      redesigned={settingsRedesigned}
     />
   );
   const showLaunchOffline = activeTab === homeTab && homeUnreachable;

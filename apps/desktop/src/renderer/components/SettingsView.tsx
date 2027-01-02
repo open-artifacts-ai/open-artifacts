@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChromeDesktopApi } from "../../preload/chrome-bridge.ts";
 import { displayConfigPath } from "../connector-outcomes.ts";
-import type { SyncedFolderState } from "../types.ts";
+import type { BusState, SyncedFolderState } from "../types.ts";
 import {
   formatSavedWorkspaceInput,
   resolveWorkspaceAddress,
@@ -260,6 +260,8 @@ export interface SettingsProps
   section?: Section;
   /** #6175: hide the inner horizontal Desktop tab strip when the redesigned dashboard sidebar owns Desktop section navigation. */
   hideSectionTabs?: boolean;
+  /** Live local helper / bus status surfaced inside Startup & tray in the redesigned App & Updates view. */
+  helperState?: BusState;
   select: (section: Section) => void;
   apps: React.ReactNode;
   onHelper: () => void;
@@ -293,6 +295,7 @@ export function SettingsView({
   origin,
   section,
   hideSectionTabs = false,
+  helperState,
   select,
   apps,
   onHelper,
@@ -685,6 +688,19 @@ export function SettingsView({
     </>
   );
 
+  const helperBadge: { label: string; tone: "ok" | "warn" | "bad" | "muted" } =
+    helperState === "running"
+      ? { label: "Healthy", tone: "ok" }
+      : helperState === "starting" || helperState === "restarting"
+        ? { label: "Starting", tone: "warn" }
+        : helperState === "offline"
+          ? { label: "Offline", tone: "warn" }
+          : helperState === "stopped"
+            ? { label: "Stopped", tone: "warn" }
+            : helperState === "error"
+              ? { label: "Needs attention", tone: "bad" }
+              : { label: "Unknown", tone: "muted" };
+
   const redesignedAppUpdates = (
     <div className="oa-d-app-updates" data-desktop-app-updates="">
       <div className="oa-d-page-head">
@@ -694,10 +710,12 @@ export function SettingsView({
           diagnostics.
         </p>
       </div>
-      <div className="oa-d-section">
-        <h3>Startup &amp; tray</h3>
-        <div className="sub">
-          Keep Open Artifacts ready when you click workspace links.
+      <section className="oa-d-card" aria-label="Startup & tray">
+        <div className="oa-d-card-head">
+          <div className="oa-d-card-head-text">
+            <h2>Startup &amp; tray</h2>
+            <p>Keep Open Artifacts ready when you click workspace links.</p>
+          </div>
         </div>
         <div className="box">
           <Row
@@ -715,38 +733,49 @@ export function SettingsView({
           >
             {toggle("tray", "Keep running")}
           </Row>
-          <Row
-            title="Local helper status"
-            description={
-              `Version ${prefs?.version ?? "…"} · ` +
-              (prefs?.packaged
-                ? `CLI path ${prefs.bin}`
-                : `Delivers live messages and comments for agents on ${host}.`)
-            }
-          >
-            {action("Review status", onHelper)}
-            {action("Show logs", () => void perform("logs"))}
-          </Row>
+          <div className="chunk" data-desktop-helper-row="">
+            <div className="grow">
+              <strong className="oa-d-row-title">
+                Local helper status
+                <span
+                  className={`oa-d-pill ${helperBadge.tone}`}
+                  data-desktop-helper-status={helperState ?? "unknown"}
+                >
+                  {helperBadge.label}
+                </span>
+              </strong>
+              <div className="sub">
+                Version {prefs?.version ?? "…"} ·{" "}
+                {prefs?.packaged
+                  ? `CLI tool path ${prefs.bin}`
+                  : `Delivers live messages and comments for agents on ${host}.`}
+              </div>
+            </div>
+            <div className="actions">
+              {action("Review status", onHelper)}
+              {action("Show logs", () => void perform("logs"))}
+            </div>
+          </div>
         </div>
-      </div>
-      <div className="oa-d-section">
-        <h3>Updates</h3>
-        <div className="sub">
-          Open Artifacts for {shell.os === "mac" ? "Mac" : "Windows"}
+      </section>
+      <section className="oa-d-card" aria-label="Updates">
+        <div className="oa-d-card-head">
+          <div className="oa-d-card-head-text">
+            <h2>Updates</h2>
+            <p>
+              {updateDetail ??
+                `Version ${prefs?.version ?? "…"} · Open Artifacts for ${shell.os === "mac" ? "Mac" : "Windows"}`}
+            </p>
+          </div>
+          {action("Check for updates", () => void perform("updates"))}
         </div>
-        <div className="box">
-          <Row
-            title={`Version ${prefs?.version ?? "…"}`}
-            description={updateDetail ?? "Check for a newer version."}
-          >
-            {action("Check for updates", () => void perform("updates"))}
-          </Row>
-        </div>
-      </div>
-      <div className="oa-d-section">
-        <h3>Tools &amp; setup</h3>
-        <div className="sub">
-          Command-line tools and manual connection setup.
+      </section>
+      <section className="oa-d-card" aria-label="Tools & setup">
+        <div className="oa-d-card-head">
+          <div className="oa-d-card-head-text">
+            <h2>Tools &amp; setup</h2>
+            <p>Command-line tools and manual connection setup.</p>
+          </div>
         </div>
         <div className="box">
           <Row
@@ -771,7 +800,207 @@ export function SettingsView({
             )}
           </Row>
         </div>
+      </section>
+    </div>
+  );
+
+  const folderTile = (
+    <span className="oa-d-icon-tile" aria-hidden="true">
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M3 6a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z" />
+      </svg>
+    </span>
+  );
+
+  const redesignedFolders = (
+    <div className="oa-d-stack" data-desktop-synced-folders="">
+      <div className="oa-d-page-head">
+        <h1>Synced Folders</h1>
+        <p>
+          Mirror local directories into workspace folders so local edits appear
+          automatically.
+        </p>
       </div>
+      {folderError && (
+        <div role="alert" className="oa-inst-alert">
+          {folderError}
+        </div>
+      )}
+      <section className="oa-d-card" aria-label="Active sync pairs">
+        <div className="oa-d-card-head">
+          <div className="oa-d-card-head-text">
+            <h2>Active sync pairs</h2>
+            <p>Two-way sync runs quietly through the desktop helper.</p>
+          </div>
+          <button
+            type="button"
+            className="oa-inst-btn primary"
+            disabled={busy}
+            onClick={useMultiFolders ? onPickMultiFolder : onPickFolder}
+          >
+            Add folder
+          </button>
+        </div>
+        <div className="box">
+          {useMultiFolders && multiFolders ? (
+            multiFolders.length ? (
+              multiFolders.map((folder) => {
+                const statusLabel = folder.paused
+                  ? "Paused"
+                  : folder.status === "error"
+                    ? "Error"
+                    : folder.status === "pending"
+                      ? "Pending"
+                      : "Synced";
+                const pillTone =
+                  folder.status === "error"
+                    ? "bad"
+                    : folder.paused || folder.status === "pending"
+                      ? "warn"
+                      : "ok";
+                return (
+                  <div
+                    key={`${folder.instanceOrigin}:${folder.folderId}`}
+                    className="chunk"
+                  >
+                    {folderTile}
+                    <div className="grow">
+                      <strong className="oa-d-row-title">
+                        {folder.displayName}
+                        <span className={`oa-d-pill ${pillTone}`}>
+                          {statusLabel}
+                        </span>
+                      </strong>
+                      <div className="sub oa-d-mono">
+                        {displayConfigPath(folder.rootPath)} →{" "}
+                        {folder.instanceHost}
+                      </div>
+                    </div>
+                    <div className="actions">
+                      {folder.status === "error" &&
+                        folder.instanceId &&
+                        onRetryMultiFolder && (
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busy}
+                            onClick={() =>
+                              onRetryMultiFolder(
+                                folder.instanceId as string,
+                                folder.folderId,
+                              )
+                            }
+                          >
+                            Retry
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <Row
+                title="No synced folders"
+                description="Choose a folder to keep its files up to date here."
+              >
+                {action("Choose folder", onPickMultiFolder ?? onPickFolder)}
+              </Row>
+            )
+          ) : folders.length ? (
+            folders.map((folder) => {
+              const moved =
+                folder.errorMessage === "Folder unavailable on this computer";
+              const paused = folder.status === "paused";
+              const disconnected = !!folder.serverUnreachable || offline;
+              const status = moved
+                ? "Folder moved"
+                : paused
+                  ? "Paused"
+                  : disconnected
+                    ? "Offline"
+                    : folder.status[0]?.toUpperCase() + folder.status.slice(1);
+              const pillTone =
+                moved || folder.status === "error"
+                  ? "bad"
+                  : paused || disconnected
+                    ? "warn"
+                    : "ok";
+              const run = moved
+                ? bridge.folders.locate
+                : paused
+                  ? bridge.folders.resume
+                  : bridge.folders.pause;
+              const open = expanded === folder.id;
+              return (
+                <Fragment key={folder.id}>
+                  <div className="chunk">
+                    {folderTile}
+                    <div className="grow">
+                      <strong className="oa-d-row-title">
+                        {folder.name}
+                        <span className={`oa-d-pill ${pillTone}`}>
+                          {status}
+                        </span>
+                      </strong>
+                      <div className="sub oa-d-mono">
+                        {displayConfigPath(folder.localPath)} → {host}/
+                        {folder.name}
+                      </div>
+                    </div>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={!run || busy || folder.syncOff}
+                        onClick={() => run && void changeFolder(folder.id, run)}
+                      >
+                        {moved ? "Locate folder" : paused ? "Resume" : "Pause"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        aria-expanded={open}
+                        onClick={() =>
+                          setExpanded(open ? undefined : folder.id)
+                        }
+                      >
+                        Details
+                      </button>
+                    </div>
+                  </div>
+                  {open && (
+                    <div className="confirmBar">
+                      <strong>{folder.name}</strong>
+                      <p className="sub">
+                        {status === "Synced"
+                          ? "All changes saved."
+                          : status === "Offline"
+                            ? "Sync resumes when you reconnect."
+                            : "You can still read saved copies."}
+                      </p>
+                    </div>
+                  )}
+                </Fragment>
+              );
+            })
+          ) : (
+            <Row
+              title="No synced folders"
+              description="Choose a folder to keep its files up to date here."
+            >
+              {action("Choose folder", onPickFolder)}
+            </Row>
+          )}
+        </div>
+      </section>
     </div>
   );
 
@@ -805,93 +1034,236 @@ export function SettingsView({
         instancesSection ? (
           instancesSection
         ) : active === "workspaces" ? (
-          <>
-            <h3>Workspaces</h3>
-            <div className="sub">
-              Saved workspace instances connected to this Desktop app.
+          <div className="oa-d-stack" data-desktop-workspaces="">
+            <div className="oa-d-page-head">
+              <h1>Workspaces</h1>
+              <p>Saved workspace instances connected to this Desktop app.</p>
             </div>
-            <div className="box">
-              <Row
-                title={host}
-                description={
-                  offline ? "Current workspace · Offline" : "Current workspace"
-                }
-              >
-                {action("Switch workspace", onSwitch)}
-                {action("Sign out", onSignOut)}
-              </Row>
-            </div>
-          </>
-        ) : active === "apps" ? (
-          <>
-            {connectorAccessSection}
-            {apps}
-            {contextBootstrapEnabled && onImportMemories && (
-              <div className="box" data-memory-bootstrap-settings-entry="">
-                <Row
-                  title="Import memories from conversations"
-                  description="Scan local AI sessions on this computer and review excerpts before sending."
+            <section className="oa-d-card" aria-label="Saved instances">
+              <div className="oa-d-card-head">
+                <div className="oa-d-card-head-text">
+                  <h2>Saved instances</h2>
+                  <p>
+                    Switch between hosted and self-hosted workspaces at any
+                    time.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="oa-inst-btn primary"
+                  onClick={onSwitch}
                 >
-                  {action("Import memories", onImportMemories)}
-                </Row>
+                  Add workspace
+                </button>
               </div>
-            )}
-          </>
-        ) : active === "folders" ? (
-          <>
-            <div className="s-head">
-              <div className="grow">
-                <h3>Synced folders</h3>
-                <div className="sub">
-                  {useMultiFolders
-                    ? "Each local folder syncs to one destination."
-                    : `Files on this computer that you keep in ${host}.`}
+              <div className="box">
+                <div className="chunk">
+                  <div className="grow">
+                    <strong className="oa-d-row-title">
+                      {host === "hq.open-artifacts.app"
+                        ? "Open Artifacts HQ"
+                        : host}
+                      <span className="oa-d-pill accent">Current</span>
+                    </strong>
+                    <div className="sub oa-d-mono">
+                      {offline ? `${host} · Offline` : host}
+                    </div>
+                  </div>
+                  <div className="actions">
+                    {action("Switch workspace", onSwitch)}
+                    {action("Sign out", onSignOut)}
+                  </div>
                 </div>
               </div>
-              {useMultiFolders
-                ? (multiFolders?.length ?? 0) > 0 && sync
-                : folders.length > 0 && sync}
-            </div>
-            {folderError && (
-              <div role="alert" className="oa-inst-alert">
-                {folderError}
+            </section>
+          </div>
+        ) : active === "apps" ? (
+          hideSectionTabs ? (
+            <div className="oa-d-stack" data-desktop-ai-apps="">
+              <div className="oa-d-page-head">
+                <h1>Desktop AI Apps</h1>
+                <p>
+                  Detected local coding harnesses on this computer. Connect MCP
+                  and memory in one click.
+                </p>
               </div>
-            )}
-            <div className="box">
-              {useMultiFolders && multiFolders ? (
-                multiFolders.length ? (
-                  multiFolders.map((folder) => {
-                    const statusLabel = folder.paused
-                      ? "Paused"
-                      : folder.status === "error"
-                        ? "Error"
-                        : folder.status === "pending"
-                          ? "Pending"
-                          : "Synced";
+              {apps}
+              {connectorAccessSection && (
+                <section className="oa-d-card" aria-label="Instance access">
+                  {connectorAccessSection}
+                </section>
+              )}
+              {contextBootstrapEnabled && onImportMemories && (
+                <section
+                  className="oa-d-card"
+                  data-memory-bootstrap-settings-entry=""
+                  aria-label="Memory import"
+                >
+                  <div className="oa-d-card-head">
+                    <div className="oa-d-card-head-text">
+                      <h2>Memory import</h2>
+                      <p>
+                        Scan local AI sessions on this computer and review
+                        excerpts before sending.
+                      </p>
+                    </div>
+                    {action("Import memories", onImportMemories)}
+                  </div>
+                </section>
+              )}
+            </div>
+          ) : (
+            <>
+              {connectorAccessSection}
+              {apps}
+              {contextBootstrapEnabled && onImportMemories && (
+                <div className="box" data-memory-bootstrap-settings-entry="">
+                  <Row
+                    title="Import memories from conversations"
+                    description="Scan local AI sessions on this computer and review excerpts before sending."
+                  >
+                    {action("Import memories", onImportMemories)}
+                  </Row>
+                </div>
+              )}
+            </>
+          )
+        ) : active === "folders" ? (
+          hideSectionTabs ? (
+            redesignedFolders
+          ) : (
+            <>
+              <div className="s-head">
+                <div className="grow">
+                  <h3>Synced folders</h3>
+                  <div className="sub">
+                    {useMultiFolders
+                      ? "Each local folder syncs to one destination."
+                      : `Files on this computer that you keep in ${host}.`}
+                  </div>
+                </div>
+                {useMultiFolders
+                  ? (multiFolders?.length ?? 0) > 0 && sync
+                  : folders.length > 0 && sync}
+              </div>
+              {folderError && (
+                <div role="alert" className="oa-inst-alert">
+                  {folderError}
+                </div>
+              )}
+              <div className="box">
+                {useMultiFolders && multiFolders ? (
+                  multiFolders.length ? (
+                    multiFolders.map((folder) => {
+                      const statusLabel = folder.paused
+                        ? "Paused"
+                        : folder.status === "error"
+                          ? "Error"
+                          : folder.status === "pending"
+                            ? "Pending"
+                            : "Synced";
+                      return (
+                        <Row
+                          key={`${folder.instanceOrigin}:${folder.folderId}`}
+                          title={displayConfigPath(folder.rootPath)}
+                          description={`${folder.instanceHost} / ${folder.displayName} · ${statusLabel}`}
+                        >
+                          {folder.status === "error" &&
+                            folder.instanceId &&
+                            onRetryMultiFolder && (
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={busy}
+                                onClick={() =>
+                                  onRetryMultiFolder(
+                                    folder.instanceId as string,
+                                    folder.folderId,
+                                  )
+                                }
+                              >
+                                Retry
+                              </button>
+                            )}
+                        </Row>
+                      );
+                    })
+                  ) : (
+                    <Row
+                      title="No synced folders"
+                      description="Choose a folder to keep its files up to date here."
+                    >
+                      {action(
+                        "Choose folder",
+                        onPickMultiFolder ?? onPickFolder,
+                      )}
+                    </Row>
+                  )
+                ) : folders.length ? (
+                  folders.map((folder) => {
+                    const moved =
+                      folder.errorMessage ===
+                      "Folder unavailable on this computer";
+                    const paused = folder.status === "paused";
+                    const disconnected = !!folder.serverUnreachable || offline;
+                    const status = moved
+                      ? "Folder moved"
+                      : paused
+                        ? "Paused"
+                        : disconnected
+                          ? "Offline"
+                          : folder.status[0]?.toUpperCase() +
+                            folder.status.slice(1);
+                    const run = moved
+                      ? bridge.folders.locate
+                      : paused
+                        ? bridge.folders.resume
+                        : bridge.folders.pause;
+                    const open = expanded === folder.id;
                     return (
-                      <Row
-                        key={`${folder.instanceOrigin}:${folder.folderId}`}
-                        title={displayConfigPath(folder.rootPath)}
-                        description={`${folder.instanceHost} / ${folder.displayName} · ${statusLabel}`}
-                      >
-                        {folder.status === "error" &&
-                          folder.instanceId &&
-                          onRetryMultiFolder && (
+                      <Fragment key={folder.id}>
+                        <Row
+                          title={folder.name}
+                          description={`${status} · ${displayConfigPath(folder.localPath)}`}
+                        >
+                          <button
+                            type="button"
+                            className="btn"
+                            aria-expanded={open}
+                            onClick={() =>
+                              setExpanded(open ? undefined : folder.id)
+                            }
+                          >
+                            Details
+                          </button>
+                        </Row>
+                        {open && (
+                          <div className="confirmBar">
+                            <strong>{folder.name}</strong>
+                            <p className="sub">
+                              {status === "Synced"
+                                ? "All changes saved."
+                                : status === "Offline"
+                                  ? "Sync resumes when you reconnect."
+                                  : "You can still read saved copies."}
+                            </p>
                             <button
                               type="button"
-                              className="btn"
-                              disabled={busy}
+                              className="link"
+                              disabled={!run || busy || folder.syncOff}
                               onClick={() =>
-                                onRetryMultiFolder(
-                                  folder.instanceId as string,
-                                  folder.folderId,
-                                )
+                                run && void changeFolder(folder.id, run)
                               }
                             >
-                              Retry
+                              {moved
+                                ? "Locate folder"
+                                : paused
+                                  ? "Resume sync"
+                                  : "Pause sync"}
                             </button>
-                          )}
-                      </Row>
+                          </div>
+                        )}
+                      </Fragment>
                     );
                   })
                 ) : (
@@ -899,86 +1271,12 @@ export function SettingsView({
                     title="No synced folders"
                     description="Choose a folder to keep its files up to date here."
                   >
-                    {action("Choose folder", onPickMultiFolder ?? onPickFolder)}
+                    {action("Choose folder", onPickFolder)}
                   </Row>
-                )
-              ) : folders.length ? (
-                folders.map((folder) => {
-                  const moved =
-                    folder.errorMessage ===
-                    "Folder unavailable on this computer";
-                  const paused = folder.status === "paused";
-                  const disconnected = !!folder.serverUnreachable || offline;
-                  const status = moved
-                    ? "Folder moved"
-                    : paused
-                      ? "Paused"
-                      : disconnected
-                        ? "Offline"
-                        : folder.status[0]?.toUpperCase() +
-                          folder.status.slice(1);
-                  const run = moved
-                    ? bridge.folders.locate
-                    : paused
-                      ? bridge.folders.resume
-                      : bridge.folders.pause;
-                  const open = expanded === folder.id;
-                  return (
-                    <Fragment key={folder.id}>
-                      <Row
-                        title={folder.name}
-                        description={`${status} · ${displayConfigPath(folder.localPath)}`}
-                      >
-                        <button
-                          type="button"
-                          className="btn"
-                          aria-expanded={open}
-                          onClick={() =>
-                            setExpanded(open ? undefined : folder.id)
-                          }
-                        >
-                          Details
-                        </button>
-                      </Row>
-                      {open && (
-                        <div className="confirmBar">
-                          <strong>{folder.name}</strong>
-                          <p className="sub">
-                            {status === "Synced"
-                              ? "All changes saved."
-                              : status === "Offline"
-                                ? "Sync resumes when you reconnect."
-                                : "You can still read saved copies."}
-                          </p>
-                          <button
-                            type="button"
-                            className="link"
-                            disabled={!run || busy || folder.syncOff}
-                            onClick={() =>
-                              run && void changeFolder(folder.id, run)
-                            }
-                          >
-                            {moved
-                              ? "Locate folder"
-                              : paused
-                                ? "Resume sync"
-                                : "Pause sync"}
-                          </button>
-                        </div>
-                      )}
-                    </Fragment>
-                  );
-                })
-              ) : (
-                <Row
-                  title="No synced folders"
-                  description="Choose a folder to keep its files up to date here."
-                >
-                  {action("Choose folder", onPickFolder)}
-                </Row>
-              )}
-            </div>
-          </>
+                )}
+              </div>
+            </>
+          )
         ) : active === "startup" ? (
           startupSection
         ) : active === "update" ? (
