@@ -162,6 +162,9 @@ describe("bus page templates", () => {
     expect(lastUsedOf("2026-11-03T23:59:00Z", now)).toBe(
       "Nov 3 at 11:59 PM UTC",
     );
+    expect(lastUsedOf("2025-11-02T18:10:00Z", now)).toBe(
+      "Nov 2, 2025 at 6:10 PM UTC",
+    );
     expect(lastUsedOf(null, now)).toBe("Never");
     expect(dayOf("2026-10-21T23:59:00Z", now)).toBe("Oct 21");
     expect(dayOf("2025-10-21T12:00:00Z", now)).toBe("Oct 21, 2025");
@@ -300,12 +303,10 @@ describe("GET /bus: the page", () => {
     expect(body).toMatch(/s-live"><span class="dot"><\/span>Live/);
     expect(body).toMatch(/s-offline"><span class="dot"><\/span>Offline/);
     expect(body).toMatch(/s-unknown"><span class="dot"><\/span>Unknown/);
-    expect(body).toContain(`Revoked ${dayOf("2026-10-30T12:00:00Z")}`);
-    expect(body).toContain(`Added </span>${dayOf("2026-10-25T10:00:00Z")}`);
+    expect(body).toContain("Revoked Oct 30, 2026");
+    expect(body).toContain("Added </span>Oct 25, 2026");
     expect(body).toContain("Last used </span>Never");
-    expect(body).toContain(
-      `Last used </span>${lastUsedOf("2026-11-02T18:10:00Z")}`,
-    );
+    expect(body).toContain("Last used </span>Nov 2, 2026 at 6:10 PM UTC");
     // Revoked rows have no Revoke link.
     expect(body.match(/class="pill"/g)?.length).toBe(3);
     expect(body).not.toContain("Live status isn't available");
