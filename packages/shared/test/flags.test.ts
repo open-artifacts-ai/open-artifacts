@@ -59,6 +59,7 @@ describe("runtime flag registry (#3947)", () => {
       "folders.bulk_mcp_move",
       "asks.decision_subscriptions",
       "settings.directory",
+      "settings.redesign",
       "agents.hosted_ai",
       "ai.connectors",
       "ai.local_stdio_connectors",
@@ -136,6 +137,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.frontier_models",
     "onboarding.wizard_v1",
     "admin.support_access",
+    "settings.redesign",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {

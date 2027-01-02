@@ -1,3 +1,5 @@
+import type { DesktopSettingsSection } from "@oa/desktop-core";
+import { SETTINGS_REDESIGN_FLAG } from "@oa/shared";
 import { useRouter } from "@tanstack/react-router";
 import {
   createContext,
@@ -7,13 +9,20 @@ import {
   useRef,
   useState,
 } from "react";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { isOrgAdmin } from "./spaces/access";
 
 export const DesktopScope = createContext(false);
+export const DesktopSettingsSectionContext = createContext<{
+  section: DesktopSettingsSection;
+  setSection: (section: DesktopSettingsSection) => void;
+}>({ section: "apps", setSection: () => {} });
 export const ReturnToWorkspace = createContext(() => {});
+export const SettingsBannersContext = createContext<ReactNode>(null);
+
 const settings = (path: string) => /^\/settings(?:\/|$)/i.test(path);
 
 // Keep the entry point across scope and section changes. The router owns
@@ -21,13 +30,16 @@ const settings = (path: string) => /^\/settings(?:\/|$)/i.test(path);
 export function SettingsReturn({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [desktop, setDesktop] = useState(false);
+  const [desktopSection, setDesktopSection] =
+    useState<DesktopSettingsSection>("apps");
   const { bridge } = useDesktopWorkspace();
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const machines = useMachinesAccess();
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
   const teamPage = isOrgAdmin(me)
     ? "members"
-    : machines === "full" || machines === "revoke"
+    : !redesign && (machines === "full" || machines === "revoke")
       ? "machines"
       : "profile";
   const previous = useRef<
@@ -120,7 +132,13 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
   }, [bridge, router, back, teamPage, me]);
   return (
     <ReturnToWorkspace.Provider value={back}>
-      <DesktopScope.Provider value={desktop}>{children}</DesktopScope.Provider>
+      <DesktopSettingsSectionContext.Provider
+        value={{ section: desktopSection, setSection: setDesktopSection }}
+      >
+        <DesktopScope.Provider value={desktop}>
+          {children}
+        </DesktopScope.Provider>
+      </DesktopSettingsSectionContext.Provider>
     </ReturnToWorkspace.Provider>
   );
 }

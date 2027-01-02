@@ -223,6 +223,8 @@ export const BULK_MCP_MOVE_FLAG = "folders.bulk_mcp_move" as const;
 
 /** Settings > Directory UI and Google Workspace directory surfaces (Refs #4838). */
 export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
+/** Grouped left vertical Settings sidebar and strict Account/Workspace/Desktop scope IA (#6175, DoR widakdCKUc6oJrxy v8). */
+export const SETTINGS_REDESIGN_FLAG = "settings.redesign" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -314,6 +316,7 @@ export const RUNTIME_FLAGS = [
   BULK_MCP_MOVE_FLAG,
   "asks.decision_subscriptions",
   SETTINGS_DIRECTORY_FLAG,
+  SETTINGS_REDESIGN_FLAG,
   HOSTED_AI_FLAG,
   AI_CONNECTORS_FLAG,
   AI_LOCAL_STDIO_CONNECTORS_FLAG,
@@ -400,6 +403,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [BULK_MCP_MOVE_FLAG]: false,
   "asks.decision_subscriptions": false,
   [SETTINGS_DIRECTORY_FLAG]: false,
+  [SETTINGS_REDESIGN_FLAG]: false,
   [HOSTED_AI_FLAG]: false,
   [AI_CONNECTORS_FLAG]: false,
   [AI_LOCAL_STDIO_CONNECTORS_FLAG]: false,
@@ -474,6 +478,7 @@ export const RuntimeFlagsSchema = z.object({
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
   "asks.decision_subscriptions": z.boolean().default(false),
   [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
+  [SETTINGS_REDESIGN_FLAG]: z.boolean().default(false),
   [HOSTED_AI_FLAG]: z.boolean().default(false),
   [AI_CONNECTORS_FLAG]: z.boolean().default(false),
   [AI_LOCAL_STDIO_CONNECTORS_FLAG]: z.boolean().default(false),
@@ -641,6 +646,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
   "asks.decision_subscriptions": { tier: "internal" },
   [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
+  [SETTINGS_REDESIGN_FLAG]: { tier: "internal" },
   [HOSTED_AI_FLAG]: { tier: "internal" },
   [AI_CONNECTORS_FLAG]: { tier: "internal" },
   [AI_LOCAL_STDIO_CONNECTORS_FLAG]: { tier: "internal" },

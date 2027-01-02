@@ -18,6 +18,7 @@ import {
   formatAuditSentence,
   formatAuditUtc,
   R,
+  SETTINGS_REDESIGN_FLAG,
 } from "@oa/shared";
 import {
   Badge,
@@ -65,13 +66,14 @@ import {
   useMembers,
   useSpaces,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { personName } from "../layout/person";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { businessContactHref } from "./businessContact";
-import { MEASURE, muted, SettingsCard } from "./ui";
+import { MEASURE, muted, SettingsCard, SettingsPageHead } from "./ui";
 
 export type AuditRangePreset = "today" | "7d" | "30d" | "400d" | "custom";
 
@@ -898,7 +900,8 @@ function AuditLogUpsell({
 // ---------------------------------------------------------------- main page
 
 export function AuditLog() {
-  useDocumentTitle("Audit log");
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  useDocumentTitle(redesign ? "Security & Audit" : "Audit log");
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const navigate = useNavigate();
@@ -1366,6 +1369,10 @@ export function AuditLog() {
 
   return (
     <div className="grid min-w-0 gap-[var(--oa-space-4)]">
+      <SettingsPageHead
+        title="Security & Audit"
+        subtitle="Review workspace security events, role changes, sharing updates, and access grants."
+      />
       {/* Team 30-day window banner (only when server sends X-OA-Audit-Window-Days) */}
       {windowDays !== null ? (
         <div

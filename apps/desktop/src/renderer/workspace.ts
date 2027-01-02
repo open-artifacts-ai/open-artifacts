@@ -101,7 +101,8 @@ export function install(
     openPresenter: (url) => request("presenter", { url }),
     reportSettingsSlot: (rect) => request("settings-slot", { rect }),
     reportThemePreference: (preference) => request("theme", { preference }),
-    openDesktopSettings: () => request("settings"),
+    openDesktopSettings: (section) =>
+      request("settings", section ? { section } : undefined),
     openAgentsPanel: () => request("agents"),
     openOnboardingConnect: () => request("onboarding-connect"),
     openSyncedFolders: (folderId) => request("folders", { folderId }),

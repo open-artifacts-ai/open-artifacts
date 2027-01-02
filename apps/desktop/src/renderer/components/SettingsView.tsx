@@ -97,7 +97,7 @@ const sections = {
   update: "Updates",
   advanced: "Advanced",
 };
-export type Section = keyof typeof sections;
+export type Section = keyof typeof sections | "workspaces" | "app-updates";
 const storageKey = "oa.desktop.section";
 function lastSection(): Section {
   try {
@@ -182,6 +182,8 @@ export interface SettingsProps
   origin: string;
   offline: boolean;
   section?: Section;
+  /** #6175: hide the inner horizontal Desktop tab strip when the redesigned dashboard sidebar owns Desktop section navigation. */
+  hideSectionTabs?: boolean;
   select: (section: Section) => void;
   apps: React.ReactNode;
   onHelper: () => void;
@@ -214,6 +216,7 @@ export function SettingsView({
   portal,
   origin,
   section,
+  hideSectionTabs = false,
   select,
   apps,
   onHelper,
@@ -243,14 +246,14 @@ export function SettingsView({
   ...shell
 }: SettingsProps) {
   const current = section ?? lastSection();
-  const active =
+  const active: Section =
     current === "folders" && !localSync
       ? "apps"
       : current === "instances" && !instancesSection
         ? "apps"
         : current;
   useEffect(() => {
-    if (!switching)
+    if (!switching && Object.hasOwn(sections, active))
       try {
         localStorage.setItem(storageKey, active);
       } catch {}
@@ -446,32 +449,212 @@ export function SettingsView({
     useMultiFolders ? "Choose folder" : "Sync a folder",
     useMultiFolders && onPickMultiFolder ? onPickMultiFolder : onPickFolder,
   );
+  const startupSection = (
+    <>
+      <h3>Startup &amp; tray</h3>
+      <div className="sub">These settings apply to this computer.</div>
+      <div className="box">
+        <div className="chunk appearance-row">
+          <div className="grow">
+            <strong>Appearance</strong>
+            <div className="sub">
+              {appearance === "system"
+                ? "Follows your system."
+                : "Overrides your system."}{" "}
+              Only on this computer.
+            </div>
+          </div>
+          <div
+            className="nativePick"
+            role="radiogroup"
+            aria-label="Appearance"
+            aria-busy={appearanceBusy || undefined}
+            ref={appearanceGroup}
+            onKeyDown={(event) => {
+              const index = THEME_CHOICES.indexOf(appearance);
+              let next: ThemePreference;
+              switch (event.key) {
+                case "Home":
+                  next = "system";
+                  break;
+                case "End":
+                  next = "dark";
+                  break;
+                case "ArrowUp":
+                case "ArrowLeft":
+                  next =
+                    THEME_CHOICES[
+                      (index + THEME_CHOICES.length - 1) % THEME_CHOICES.length
+                    ];
+                  break;
+                case "ArrowDown":
+                case "ArrowRight":
+                  next = THEME_CHOICES[(index + 1) % THEME_CHOICES.length];
+                  break;
+                default:
+                  return;
+              }
+              event.preventDefault();
+              void chooseAppearance(next);
+            }}
+          >
+            {THEME_CHOICES.map((choice) => (
+              // biome-ignore lint/a11y/useSemanticElements: #4657 Desktop P43 segmented picker uses roving focus buttons matching DoR ptkRGfquFipTixGP.
+              <button
+                type="button"
+                key={choice}
+                role="radio"
+                aria-checked={appearance === choice}
+                tabIndex={appearance === choice ? 0 : -1}
+                onClick={() => void chooseAppearance(choice)}
+              >
+                <AppearanceIcon choice={choice} />
+                {THEME_LABELS[choice]}
+              </button>
+            ))}
+          </div>
+          {appearanceFailed && (
+            <div role="alert" className="warnA">
+              Couldn’t save appearance. Your last choice is still active.
+              <button
+                type="button"
+                disabled={appearanceBusy}
+                onClick={() => void chooseAppearance(appearanceFailed)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+        </div>
+        <Row
+          title="Start Open Artifacts at login"
+          description="Keep local folder sync and AI connections ready."
+        >
+          {toggle("login", "Start at login")}
+        </Row>
+        <Row
+          title={
+            "Keep running in the " +
+            (shell.os === "mac" ? "menu bar" : "system tray")
+          }
+          description="Keep syncing when you close the window."
+        >
+          {toggle("tray", "Keep running")}
+        </Row>
+      </div>
+    </>
+  );
+
+  const updatesSection = (
+    <>
+      <h3>Updates</h3>
+      <div className="sub">
+        Open Artifacts for {shell.os === "mac" ? "Mac" : "Windows"}
+      </div>
+      <div className="box">
+        <Row
+          title={`Version ${prefs?.version ?? "…"}`}
+          description={updateDetail ?? "Check for a newer version."}
+        >
+          {action("Check for updates", () => void perform("updates"))}
+        </Row>
+      </div>
+    </>
+  );
+
+  const advancedSection = (
+    <>
+      <h3>Advanced</h3>
+      <div className="sub">Local connections and troubleshooting.</div>
+      <div className="box">
+        <Row
+          title="Desktop helper"
+          description={`Delivers live messages and comments for agents on ${host}.`}
+        >
+          {action("Review status", onHelper)}
+        </Row>
+        <Row
+          title="Workspace"
+          description={host + (offline ? " · Offline" : "")}
+        >
+          {action("Switch workspace", onSwitch)}
+          {action("Sign out", onSignOut)}
+        </Row>
+        <Row title="Diagnostics" description="Check activity on this computer.">
+          {action("Show logs", () => void perform("logs"))}
+        </Row>
+        <Row
+          title="Manual setup"
+          description="For apps that need a connection link."
+        >
+          {action("Copy link", () => void perform("link"))}
+          {action("Copy MCP config", () => void perform("copy"))}
+        </Row>
+        <Row
+          title="CLI tools"
+          description={
+            prefs?.packaged
+              ? `Install oa and oa-bus in ${prefs.bin}.`
+              : "Available in the installed desktop app"
+          }
+        >
+          {action(
+            "Install CLI tools",
+            () => void perform("install"),
+            !prefs?.packaged,
+          )}
+        </Row>
+      </div>
+    </>
+  );
+
   const title = "Open Artifacts · Switch Workspace";
   if (!switching) {
     const controls = (
       <div className="dsetup">
-        <nav className="sections" aria-label="Desktop sections">
-          {Object.entries(sections).map(
-            ([id, label]) =>
-              (localSync || id !== "folders") &&
-              (instancesSection || id !== "instances") && (
-                <button
-                  type="button"
-                  key={id}
-                  ref={id === active ? revealSection : undefined}
-                  aria-pressed={id === active}
-                  onClick={() => {
-                    select(id as Section);
-                    setNote("");
-                  }}
-                >
-                  {label}
-                </button>
-              ),
-          )}
-        </nav>
-        {active === "instances" && instancesSection ? (
+        {!hideSectionTabs && (
+          <nav className="sections" aria-label="Desktop sections">
+            {Object.entries(sections).map(
+              ([id, label]) =>
+                (localSync || id !== "folders") &&
+                (instancesSection || id !== "instances") && (
+                  <button
+                    type="button"
+                    key={id}
+                    ref={id === active ? revealSection : undefined}
+                    aria-pressed={id === active}
+                    onClick={() => {
+                      select(id as Section);
+                      setNote("");
+                    }}
+                  >
+                    {label}
+                  </button>
+                ),
+            )}
+          </nav>
+        )}
+        {(active === "instances" || active === "workspaces") &&
+        instancesSection ? (
           instancesSection
+        ) : active === "workspaces" ? (
+          <>
+            <h3>Workspaces</h3>
+            <div className="sub">
+              Saved workspace instances connected to this Desktop app.
+            </div>
+            <div className="box">
+              <Row
+                title={host}
+                description={
+                  offline ? "Current workspace · Offline" : "Current workspace"
+                }
+              >
+                {action("Switch workspace", onSwitch)}
+                {action("Sign out", onSignOut)}
+              </Row>
+            </div>
+          </>
         ) : active === "apps" ? (
           <>
             {connectorAccessSection}
@@ -630,163 +813,17 @@ export function SettingsView({
             </div>
           </>
         ) : active === "startup" ? (
-          <>
-            <h3>Startup &amp; tray</h3>
-            <div className="sub">These settings apply to this computer.</div>
-            <div className="box">
-              <div className="chunk appearance-row">
-                <div className="grow">
-                  <strong>Appearance</strong>
-                  <div className="sub">
-                    {appearance === "system"
-                      ? "Follows your system."
-                      : "Overrides your system."}{" "}
-                    Only on this computer.
-                  </div>
-                </div>
-                <div
-                  className="nativePick"
-                  role="radiogroup"
-                  aria-label="Appearance"
-                  aria-busy={appearanceBusy || undefined}
-                  ref={appearanceGroup}
-                  onKeyDown={(event) => {
-                    const index = THEME_CHOICES.indexOf(appearance);
-                    let next: ThemePreference;
-                    switch (event.key) {
-                      case "Home":
-                        next = "system";
-                        break;
-                      case "End":
-                        next = "dark";
-                        break;
-                      case "ArrowUp":
-                      case "ArrowLeft":
-                        next =
-                          THEME_CHOICES[
-                            (index + THEME_CHOICES.length - 1) %
-                              THEME_CHOICES.length
-                          ];
-                        break;
-                      case "ArrowDown":
-                      case "ArrowRight":
-                        next =
-                          THEME_CHOICES[(index + 1) % THEME_CHOICES.length];
-                        break;
-                      default:
-                        return;
-                    }
-                    event.preventDefault();
-                    void chooseAppearance(next);
-                  }}
-                >
-                  {THEME_CHOICES.map((choice) => (
-                    // biome-ignore lint/a11y/useSemanticElements: #4657 Desktop P43 segmented picker uses roving focus buttons matching DoR ptkRGfquFipTixGP.
-                    <button
-                      type="button"
-                      key={choice}
-                      role="radio"
-                      aria-checked={appearance === choice}
-                      tabIndex={appearance === choice ? 0 : -1}
-                      onClick={() => void chooseAppearance(choice)}
-                    >
-                      <AppearanceIcon choice={choice} />
-                      {THEME_LABELS[choice]}
-                    </button>
-                  ))}
-                </div>
-                {appearanceFailed && (
-                  <div role="alert" className="warnA">
-                    Couldn’t save appearance. Your last choice is still active.
-                    <button
-                      type="button"
-                      disabled={appearanceBusy}
-                      onClick={() => void chooseAppearance(appearanceFailed)}
-                    >
-                      Retry
-                    </button>
-                  </div>
-                )}
-              </div>
-              <Row
-                title="Start Open Artifacts at login"
-                description="Keep local folder sync and AI connections ready."
-              >
-                {toggle("login", "Start at login")}
-              </Row>
-              <Row
-                title={
-                  "Keep running in the " +
-                  (shell.os === "mac" ? "menu bar" : "system tray")
-                }
-                description="Keep syncing when you close the window."
-              >
-                {toggle("tray", "Keep running")}
-              </Row>
-            </div>
-          </>
+          startupSection
         ) : active === "update" ? (
-          <>
-            <h3>Updates</h3>
-            <div className="sub">
-              Open Artifacts for {shell.os === "mac" ? "Mac" : "Windows"}
-            </div>
-            <div className="box">
-              <Row
-                title={`Version ${prefs?.version ?? "…"}`}
-                description={updateDetail ?? "Check for a newer version."}
-              >
-                {action("Check for updates", () => void perform("updates"))}
-              </Row>
-            </div>
-          </>
+          updatesSection
+        ) : active === "app-updates" ? (
+          <div className="grid gap-5" data-desktop-app-updates="">
+            <div>{startupSection}</div>
+            <div>{updatesSection}</div>
+            <div>{advancedSection}</div>
+          </div>
         ) : (
-          <>
-            <h3>Advanced</h3>
-            <div className="sub">Local connections and troubleshooting.</div>
-            <div className="box">
-              <Row
-                title="Desktop helper"
-                description={`Delivers live messages and comments for agents on ${host}.`}
-              >
-                {action("Review status", onHelper)}
-              </Row>
-              <Row
-                title="Workspace"
-                description={host + (offline ? " · Offline" : "")}
-              >
-                {action("Switch workspace", onSwitch)}
-                {action("Sign out", onSignOut)}
-              </Row>
-              <Row
-                title="Diagnostics"
-                description="Check activity on this computer."
-              >
-                {action("Show logs", () => void perform("logs"))}
-              </Row>
-              <Row
-                title="Manual setup"
-                description="For apps that need a connection link."
-              >
-                {action("Copy link", () => void perform("link"))}
-                {action("Copy MCP config", () => void perform("copy"))}
-              </Row>
-              <Row
-                title="CLI tools"
-                description={
-                  prefs?.packaged
-                    ? `Install oa and oa-bus in ${prefs.bin}.`
-                    : "Available in the installed desktop app"
-                }
-              >
-                {action(
-                  "Install CLI tools",
-                  () => void perform("install"),
-                  !prefs?.packaged,
-                )}
-              </Row>
-            </div>
-          </>
+          advancedSection
         )}
         {note && <p role="status">{note}</p>}
       </div>

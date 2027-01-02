@@ -1191,8 +1191,15 @@ function ConnectedReposCard({
 }
 
 /** Settings > Integrations (self-hosted owner/admin). */
-export function Integrations({ search = {} }: { search?: IntegrationsSearch }) {
-  useDocumentTitle("Integrations");
+export function Integrations({
+  search = {},
+  embedded = false,
+}: {
+  search?: IntegrationsSearch;
+  /** #6175: embedded inline inside Settings > Workspace AI (#integrations). */
+  embedded?: boolean;
+}) {
+  useDocumentTitle(embedded ? null : "Integrations");
   const state = useMe();
   const navigate = useNavigate();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
@@ -1213,8 +1220,11 @@ export function Integrations({ search = {} }: { search?: IntegrationsSearch }) {
   const dismissBanner = () => {
     setDismissedBanner(true);
     void navigate({
-      to: "/settings/integrations" as string,
+      to: (embedded
+        ? "/settings/workspace-ai"
+        : "/settings/integrations") as string,
       search: {} as never,
+      hash: embedded ? "integrations" : undefined,
       replace: true,
     });
   };
@@ -1238,11 +1248,13 @@ export function Integrations({ search = {} }: { search?: IntegrationsSearch }) {
   return (
     <div className={STACK}>
       <ReadOnlyNote />
-      <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
-        Connect a read-only GitHub App so agents can follow pull requests and
-        releases on the bus and read connected repositories when members allow
-        them.
-      </p>
+      {!embedded && (
+        <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
+          Connect a read-only GitHub App so agents can follow pull requests and
+          releases on the bus and read connected repositories when members allow
+          them.
+        </p>
+      )}
 
       {connectedBanner && (
         <Notice

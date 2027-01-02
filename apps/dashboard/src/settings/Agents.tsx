@@ -2,6 +2,7 @@ import {
   MCP_UNIFIED_MEMORY_FLAG,
   R,
   SCOPED_PATS_FLAG,
+  SETTINGS_REDESIGN_FLAG,
   STREAM_NAME_RE,
   STREAMS_FLAG,
   type TokenCreated,
@@ -32,6 +33,8 @@ import {
 import { useFlag } from "../api/useFlag";
 import { useFrozen } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
+import { useMachinesAccess } from "../bus/access";
+import { Machines } from "../bus/Machines";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -61,6 +64,7 @@ import {
   muted,
   ReadOnlyNote,
   SettingsCard,
+  SettingsPageHead,
   STACK,
   WriteLock,
 } from "./ui";
@@ -755,13 +759,15 @@ export const CONNECTIONS_INTRO =
 export const CONNECTIONS_INTRO_UNIFIED =
   "Connect an agent, and manage which apps can act as you in this workspace.";
 
-/** Settings › AI Apps & Tokens (#6106, formerly Connections): setup, connected apps, tokens. */
+/** Settings › AI Apps & Tokens (#6106, formerly Connections; AI Apps & Access under #6175): setup, connected apps, machines, tokens. */
 export function Connections() {
-  useDocumentTitle("AI Apps & Tokens");
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  useDocumentTitle(redesign ? "AI Apps & Access" : "AI Apps & Tokens");
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
   const canConnect = useCanSetUpAgent();
   const unifiedMemory = useFlag(MCP_UNIFIED_MEMORY_FLAG);
+  const machines = useMachinesAccess();
   const fromMemory = useRouterState({
     select: (state) => state.location.hash === MEMORY_MCP_ANCHOR,
   });
@@ -772,6 +778,37 @@ export function Connections() {
     if (toggle.getAttribute("aria-checked") !== "true") toggle.click();
     toggle.focus({ preventScroll: true });
     toggle.closest("section")?.scrollIntoView?.({ block: "start" });
+  }
+  if (redesign) {
+    return (
+      <div className={STACK} data-ai-apps-access-page="">
+        <SettingsPageHead
+          title="AI Apps & Access"
+          subtitle="Control which AI apps can access your artifacts and memory, manage connected machines, and issue API tokens."
+        />
+        <ReadOnlyNote />
+        {canConnect && !unifiedMemory && <MemoryHint onSetup={showMemory} />}
+        {unifiedMemory ? <OAuthClients /> : <LegacyOAuthClients />}
+        <AgentSetupCard />
+        {canConnect && mcpUrl && (
+          <SettingsCard id="oa-mcp-h" title="MCP server">
+            <McpSetup
+              mcpUrl={mcpUrl}
+              mode="choose"
+              startOnMemory={fromMemory}
+              memoryToggleRef={memoryToggle}
+            />
+          </SettingsCard>
+        )}
+        <AgentRequests />
+        {(machines === "full" || machines === "revoke") && (
+          <div id="machines" className="min-w-0 scroll-mt-5">
+            <Machines revokeOnly={machines === "revoke"} embedded />
+          </div>
+        )}
+        <TokensAndStreams />
+      </div>
+    );
   }
   return (
     <div className={STACK}>

@@ -14,6 +14,7 @@ import {
   MEMORY_ALWAYS_ON_LIMIT_PRESETS,
   type MemoryAlwaysOnLimitView,
   RUNTIME_FLAG_CATALOG,
+  SETTINGS_REDESIGN_FLAG,
   SLIDES_MANUAL_EDIT_FLAG,
 } from "@oa/shared";
 import { Button, Card, CardContent, Skeleton } from "@oa/ui/shadcn";
@@ -33,12 +34,13 @@ import {
   useEarlyAccess,
   useEarlyAccessPatch,
 } from "../api/earlyAccess";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
 import { SUPPORT_EMAIL } from "../layout/PlanBanner";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { Switch } from "./spaces/Switch";
-import { CARD, GAP, INSET, STACK } from "./ui";
+import { CARD, GAP, INSET, SettingsPageHead, STACK } from "./ui";
 import "./experimental.css";
 
 const ICON = { strokeWidth: 1.8, "aria-hidden": true } as const;
@@ -69,6 +71,7 @@ type TurnedOff = { key: string; message: string; restore: string[] };
 
 export function ExperimentalSettings() {
   useDocumentTitle("Experimental");
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   // A parent the list doesn't carry: GA (on in /me) or paused (off).
@@ -180,21 +183,27 @@ export function ExperimentalSettings() {
   );
 
   return (
-    <>
-      <div className="xp-intro">
-        <p>
-          Try experimental features early for everyone in your workspace.
-          Features here may change.
-        </p>
-        {features.length > 0 && (
-          <span className="xp-active-count">
-            <span className="xp-active-dot" />
-            <span>
-              {active} of {features.length} active
+    <div className={STACK}>
+      <SettingsPageHead
+        title="Experimental"
+        subtitle="Try early workspace capabilities before general rollout. Changes apply to all members."
+      />
+      {!redesign && (
+        <div className="xp-intro">
+          <p>
+            Try experimental features early for everyone in your workspace.
+            Features here may change.
+          </p>
+          {features.length > 0 && (
+            <span className="xp-active-count">
+              <span className="xp-active-dot" />
+              <span>
+                {active} of {features.length} active
+              </span>
             </span>
-          </span>
-        )}
-      </div>
+          )}
+        </div>
+      )}
       <div className={STACK}>
         <XpCard labelledBy="xp-auto-title">
           <div className="xp-auto-row">
@@ -298,7 +307,7 @@ export function ExperimentalSettings() {
           </XpCard>
         )}
       </div>
-    </>
+    </div>
   );
 }
 

@@ -706,6 +706,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     import("@oa/desktop-core").ThemePreference | undefined
   >(undefined);
   const [requestedSection, setRequestedSection] = useState<Section>();
+  const [sidebarDrivenSettings, setSidebarDrivenSettings] = useState(false);
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
   const screenRef = useRef<DesktopChromeScreen>(screen);
   screenRef.current = screen;
@@ -1289,12 +1290,22 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           const manage =
             payload.screen === "folder" &&
             !("folderId" in payload && payload.folderId);
+          const payloadSection =
+            "section" in payload &&
+            (payload.section === "apps" ||
+              payload.section === "folders" ||
+              payload.section === "workspaces" ||
+              payload.section === "app-updates")
+              ? payload.section
+              : undefined;
+          setSidebarDrivenSettings(Boolean(payloadSection));
           setRequestedSection(
-            manage
-              ? "folders"
-              : payload.screen === "connectors"
-                ? "apps"
-                : undefined,
+            payloadSection ??
+              (manage
+                ? "folders"
+                : payload.screen === "connectors"
+                  ? "apps"
+                  : undefined),
           );
           setScreen(manage ? "settings" : payload.screen);
         }
@@ -2464,6 +2475,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             theme={theme}
             origin={workspaceOrigin}
             section={requestedSection}
+            hideSectionTabs={sidebarDrivenSettings && portal !== null}
             select={setRequestedSection}
             apps={apps}
             onHelper={reviewHelper}

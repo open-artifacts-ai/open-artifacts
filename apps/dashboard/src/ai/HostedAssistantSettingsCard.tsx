@@ -7,6 +7,7 @@ import {
   LIBRARY_THREAD_FLAG,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
+import { Info } from "lucide-react";
 import { useState } from "react";
 import {
   getHostedAiModelOption,
@@ -44,7 +45,12 @@ import "./hostedAi.css";
  * Self-hosted installs also display their unmetered Built-in AI info here so admins
  * can always reach it cleanly without needing a Plan & Billing tab.
  */
-export function HostedAssistantSettingsCard() {
+export function HostedAssistantSettingsCard({
+  redesigned = false,
+}: {
+  /** #6175: Settings > My Assistant omits Workspace BYOK admin controls and duplicate connector strip. */
+  redesigned?: boolean;
+} = {}) {
   const connectorsOn = useFlag("ai.connectors");
   const assistantOn = useFlag("agents.hosted_ai");
   const searchOn = useFlag("ai.tool_search");
@@ -185,7 +191,34 @@ export function HostedAssistantSettingsCard() {
 
   const middleSections = (
     <>
-      <ByokSettings hosted={hosted} role={me.user.role} userId={me.user.id} />
+      {redesigned ? (
+        byokActive ? (
+          <div className="oa-sr-notice" data-byok-readonly-notice="">
+            <Info aria-hidden="true" />
+            <div>
+              <strong>Workspace BYOK is active.</strong> Your organization
+              supplies its own {byokProviderLabel || "provider"} API key for
+              supported models.
+              {byokFallbackOn
+                ? " Fallback routing draws from workspace credits if the provider rate limits requests."
+                : ""}
+              {isAdmin && (
+                <>
+                  {" "}
+                  <AppLink
+                    href="/settings/workspace-ai"
+                    className="font-medium text-[var(--oa-accent-fg)] hover:underline"
+                  >
+                    Manage in Workspace AI →
+                  </AppLink>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null
+      ) : (
+        <ByokSettings hosted={hosted} role={me.user.role} userId={me.user.id} />
+      )}
 
       {needCredits && personal.enabled && (
         <PersonalCredits balance={personal.balance} />
@@ -378,22 +411,23 @@ export function HostedAssistantSettingsCard() {
         <AssistantGithubReads key={me.user.id} owner={me.user.id} />
       ) : null}
 
-      {connectorsOn && me.user.role !== "guest" ? (
-        <AssistantConnectors />
-      ) : (
-        <div className="oa-ai-conn-strip" data-hosted-ai-connectors="">
-          <div className="oa-ai-conn-head">
-            <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
-              Connectors
-            </span>
-            <span className="oa-ai-model-tag">Coming soon</span>
+      {!redesigned &&
+        (connectorsOn && me.user.role !== "guest" ? (
+          <AssistantConnectors />
+        ) : (
+          <div className="oa-ai-conn-strip" data-hosted-ai-connectors="">
+            <div className="oa-ai-conn-head">
+              <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+                Connectors
+              </span>
+              <span className="oa-ai-model-tag">Coming soon</span>
+            </div>
+            <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+              Outbound app connectors (such as issue trackers and repositories)
+              will appear here soon.
+            </p>
           </div>
-          <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-            Outbound app connectors (such as issue trackers and repositories)
-            will appear here soon.
-          </p>
-        </div>
-      )}
+        ))}
 
       <div className="oa-ai-inst-field">
         <label htmlFor="oa-assistant-instructions">

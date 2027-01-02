@@ -2890,7 +2890,7 @@ export function createDesktopRuntime(
         workspaceFolder(folder, folderSnapshots.get(folder.id)),
       ),
     }),
-    showPanel: (screen, folderId) => {
+    showPanel: (screen, folderId, section) => {
       if (screen === "onboarding" && signedIn && wizardOnboarding) {
         wizardResumeStep4 = true;
       }
@@ -2909,7 +2909,7 @@ export function createDesktopRuntime(
                 : {}),
               contextBootstrapEnabled: isContextBootstrapEnabled(),
             }
-          : { screen, folderId },
+          : { screen, folderId, ...(section ? { section } : {}) },
       );
     },
     openTab: openWorkspaceTab,

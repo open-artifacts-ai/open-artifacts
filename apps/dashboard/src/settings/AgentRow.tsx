@@ -14,6 +14,7 @@ import {
   shortAppDisplayName,
 } from "@oa/shared";
 import { avatarHue } from "@oa/ui";
+import { agentMarkUrl, DESKTOP_MARKS } from "@oa/ui/agent-marks";
 import { useToggleOAuthClientGithubReads } from "../api/queries";
 import { useFrozen } from "../auth/permissions";
 import { AppMark } from "../bus/AgentApp";
@@ -58,6 +59,8 @@ export function grantProduct(clientName: string): string | undefined {
   if (/freehand/.test(n)) return "FreeHand";
   if (/t3\s*code|\bt3code\b/.test(n)) return "T3 Code";
   if (/^orca(?:$|[\s_-])|\borca[-_]?ide\b/.test(n)) return "Orca";
+  if (/windsurf/.test(n)) return "Windsurf";
+  if (/vs\s*code|vscode|visual studio code/.test(n)) return "VS Code";
   return undefined;
 }
 
@@ -250,6 +253,43 @@ function Face({ row }: { row: ConnectedAppRow }) {
           <path d="M12 3 4 20h3.2l1.6-3.6h6.4L16.8 20H20L12 3Z" />
           <path d="M10.2 13.2 12 9.1l1.8 4.1" />
         </svg>
+      </span>
+    );
+  }
+  if (row.product && row.product in DESKTOP_MARKS) {
+    const mark = DESKTOP_MARKS[row.product as keyof typeof DESKTOP_MARKS];
+    const url = agentMarkUrl(mark);
+    return (
+      <span
+        aria-hidden="true"
+        data-face=""
+        className={`grid size-8 flex-none place-items-center rounded-[6px] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] text-foreground transition-opacity duration-150 ${dim}`}
+      >
+        {mark.mono ? (
+          <span
+            data-app-mark=""
+            role="img"
+            aria-label={row.product}
+            className="inline-block size-[18px] flex-none bg-current"
+            style={{
+              maskImage: `url("${url}")`,
+              WebkitMaskImage: `url("${url}")`,
+              maskSize: "contain",
+              WebkitMaskSize: "contain",
+              maskRepeat: "no-repeat",
+              WebkitMaskRepeat: "no-repeat",
+              maskPosition: "center",
+              WebkitMaskPosition: "center",
+            }}
+          />
+        ) : (
+          <img
+            data-app-mark=""
+            src={url}
+            alt={row.product}
+            className="inline-block size-[18px] flex-none"
+          />
+        )}
       </span>
     );
   }

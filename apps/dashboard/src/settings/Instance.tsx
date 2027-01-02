@@ -1,4 +1,8 @@
-import { type Settings, SettingsSchema } from "@oa/shared";
+import {
+  SETTINGS_REDESIGN_FLAG,
+  type Settings,
+  SettingsSchema,
+} from "@oa/shared";
 import {
   Button,
   Card,
@@ -11,10 +15,12 @@ import {
 } from "@oa/ui/shadcn";
 import { useState } from "react";
 import { useSettings, useUpdateSettings } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
 import { instanceUpdate, isSelfHostAdmin } from "../layout/update";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { SupportAccessCard } from "./SupportAccessCard";
 import { Switch } from "./spaces/Switch";
 import {
   CARD,
@@ -22,6 +28,7 @@ import {
   INSET,
   muted,
   ReadOnlyNote,
+  SettingsPageHead,
   STACK,
   WriteLock,
 } from "./ui";
@@ -40,7 +47,8 @@ const HELP = {
 };
 
 export function Instance() {
-  useDocumentTitle("Instance");
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  useDocumentTitle(redesign ? "General" : "Instance");
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const latest = instanceUpdate(me);
@@ -50,6 +58,10 @@ export function Instance() {
   const problems = me?.instance.signIn?.problems ?? [];
   return (
     <div className={STACK}>
+      <SettingsPageHead
+        title="General"
+        subtitle="Workspace identity, default sharing policies, and instance administration."
+      />
       <ReadOnlyNote />
       {problems.length > 0 && (
         <Notice tone="warning" title="Login needs attention.">
@@ -60,15 +72,26 @@ export function Instance() {
           </ul>
         </Notice>
       )}
-      {isSelfHostAdmin(me) && <VersionCard update={latest} />}
+      {!redesign && isSelfHostAdmin(me) && <VersionCard update={latest} />}
       <InstanceSettings
         owner={me?.user.role === "owner" && me.auth?.cap == null}
+        redesign={redesign}
       />
+      {redesign && isSelfHostAdmin(me) && <VersionCard update={latest} />}
+      {redesign && me && !isSelfHostAdmin(me) && (
+        <SupportAccessCard key={`support-${me.user.id}`} me={me} />
+      )}
     </div>
   );
 }
 
-function InstanceSettings({ owner }: { owner: boolean }) {
+function InstanceSettings({
+  owner,
+  redesign = false,
+}: {
+  owner: boolean;
+  redesign?: boolean;
+}) {
   const settings = useSettings();
   const update = useUpdateSettings();
   // Only edited fields live here; everything else reads through from the server.
@@ -146,7 +169,7 @@ function InstanceSettings({ owner }: { owner: boolean }) {
             <div className={FIELD}>
               <div className={HINT}>
                 <Label htmlFor="oa-inst-name" className={LABEL}>
-                  Instance name
+                  {redesign ? "Workspace name" : "Instance name"}
                 </Label>
                 <p className={muted}>
                   Shown in the sidebar, page titles, and on the login page.

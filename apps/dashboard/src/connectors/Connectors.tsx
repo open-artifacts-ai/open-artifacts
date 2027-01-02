@@ -403,11 +403,16 @@ function PresetCard({
 
 export function Connectors() {
   const on = useFlagState("ai.connectors");
-  return on === null ? null : on ? <PersonalConnectors /> : <NotFound />;
+  return on === null ? null : on ? <PersonalConnectorsSection /> : <NotFound />;
 }
 
-function PersonalConnectors() {
-  useDocumentTitle("Connectors");
+export function PersonalConnectorsSection({
+  embedded = false,
+}: {
+  /** #6175: embedded inline inside Settings > My Assistant (#connectors). */
+  embedded?: boolean;
+} = {}) {
+  useDocumentTitle(embedded ? null : "Connectors");
   const instanceConfigOn = useFlag("mcp.instance_config");
   const q = useConnectors();
   const oauth = useConnectorOAuth();
@@ -420,6 +425,7 @@ function PersonalConnectors() {
     select: (state) => state.location.searchStr,
   });
   const handled = useRef(false);
+  const targetRoute = embedded ? "/settings/assistant" : "/settings/connectors";
 
   useEffect(() => {
     const params = new URLSearchParams(search);
@@ -428,10 +434,10 @@ function PersonalConnectors() {
       setHandoffToken(incomingHandoff);
       params.delete("handoff");
       void navigate({
-        to: "/settings/connectors",
+        to: targetRoute,
         replace: true,
         search: Object.fromEntries(params),
-        hash: true,
+        hash: embedded ? "connectors" : true,
       });
       return;
     }
@@ -456,12 +462,12 @@ function PersonalConnectors() {
     params.delete("connected");
     params.delete("oauth_error");
     void navigate({
-      to: "/settings/connectors",
+      to: targetRoute,
       replace: true,
       search: Object.fromEntries(params),
-      hash: true,
+      hash: embedded ? "connectors" : true,
     });
-  }, [instanceConfigOn, navigate, search]);
+  }, [embedded, instanceConfigOn, navigate, search, targetRoute]);
 
   const connectors = q.data?.connectors ?? [];
   const catalog = q.data?.catalog ?? [];
@@ -494,10 +500,19 @@ function PersonalConnectors() {
   };
 
   return (
-    <div className="connectors mx-auto max-w-[740px]">
+    <div
+      className={
+        embedded ? "connectors min-w-0" : "connectors mx-auto max-w-[740px]"
+      }
+    >
       <SettingsCard
-        id="connectors"
-        title="Connectors"
+        id={embedded ? "oa-personal-connectors-h" : "connectors"}
+        title={embedded ? "Personal Connectors" : "Connectors"}
+        subtitle={
+          embedded
+            ? "Apps only your assistant can read when you ask. Never shared with teammates."
+            : undefined
+        }
         action={
           <button
             type="button"

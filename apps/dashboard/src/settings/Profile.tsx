@@ -1,4 +1,9 @@
-import { type Me, PersonHandleSchema, suggestedHandle } from "@oa/shared";
+import {
+  type Me,
+  PersonHandleSchema,
+  SETTINGS_REDESIGN_FLAG,
+  suggestedHandle,
+} from "@oa/shared";
 import {
   Button,
   Card,
@@ -9,6 +14,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useState } from "react";
 import { useUpdateMe } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useSingleFlight } from "../api/useSingleFlight";
 import {
   NAME_MAX,
@@ -18,6 +24,7 @@ import {
   TOO_LONG,
 } from "../auth/displayName";
 import { HandleField, useHandleField } from "../auth/HandleField";
+import { useSignOut } from "../auth/signOut";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -27,12 +34,52 @@ import { GetStartedRow } from "./GetStartedRow";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { SignInMethodsCard } from "./SignInMethods";
 import { SupportAccessCard } from "./SupportAccessCard";
-import { CARD, INSET, STACK } from "./ui";
+import { CARD, INSET, SettingsCard, SettingsPageHead, STACK } from "./ui";
 
 export function Profile() {
   useDocumentTitle("Profile");
   const state = useMe();
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
+  const signOut = useSignOut();
   if (state.status !== "authed") return null;
+  if (redesign) {
+    return (
+      <div className={STACK}>
+        <SettingsPageHead
+          title="Profile"
+          subtitle="Manage your personal identity and sign-in email for this workspace."
+        />
+        <ProfileForm key={state.me.user.id} me={state.me} />
+        <SharingSettings me={state.me} />
+        <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />
+        <SettingsCard
+          id="oa-profile-session"
+          title="Session"
+          subtitle="Your current browser session on this device."
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="grid gap-0.5">
+              <span className="text-[length:var(--oa-text-sm)] font-medium">
+                Sign out
+              </span>
+              <span className="text-[length:var(--oa-text-xs)] text-muted-foreground">
+                End this session on the current browser.
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="border-[color-mix(in_srgb,var(--oa-danger)_40%,var(--oa-border))] text-[var(--oa-danger)] hover:bg-[var(--oa-danger-soft)] hover:text-[var(--oa-danger)]"
+              onClick={signOut}
+            >
+              Sign out
+            </Button>
+          </div>
+        </SettingsCard>
+      </div>
+    );
+  }
   return (
     <div className={`${STACK} max-w-[560px]`}>
       <ProfileForm key={state.me.user.id} me={state.me} />

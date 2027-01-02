@@ -382,8 +382,13 @@ function alerts(metrics: Metric[]) {
     });
 }
 
-export function Usage() {
-  useDocumentTitle("Usage");
+export function Usage({
+  embedded = false,
+}: {
+  /** #6175: embedded inline inside Settings > Billing & Usage (#usage). */
+  embedded?: boolean;
+} = {}) {
+  useDocumentTitle(embedded ? null : "Usage");
   const me = useMe();
   const hosted = me.status === "authed" && Boolean(me.me.instance.hosted);
   const q = useUsage();

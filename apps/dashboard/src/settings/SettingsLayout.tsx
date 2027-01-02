@@ -1,7 +1,32 @@
-import { HOSTED_AI_FLAG, type Role, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
+import type { DesktopSettingsSection } from "@oa/desktop-core";
+import {
+  HOSTED_AI_FLAG,
+  type Role,
+  SETTINGS_DIRECTORY_FLAG,
+  SETTINGS_REDESIGN_FLAG,
+} from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
-import { FlaskConical } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import {
+  Bell,
+  Building2,
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  CreditCard,
+  Download,
+  FlaskConical,
+  Folder,
+  KeyRound,
+  Laptop,
+  Layers,
+  Plug,
+  Shield,
+  SlidersHorizontal,
+  Sparkles,
+  User,
+  Users,
+} from "lucide-react";
+import { type ReactNode, useContext, useEffect, useRef } from "react";
 import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
 import { useReferralsOn } from "../api/referrals";
@@ -17,8 +42,18 @@ import { AppLink } from "../library/AppLink";
 import { useNoAgentsPage } from "./AgentSetupCard";
 import { DesktopSlot } from "./DesktopSlot";
 import { useDeparted } from "./departed";
+import {
+  buildRedesignGroups,
+  type SettingsNavGroup,
+  type SettingsNavIcon,
+} from "./redesignNav";
+import {
+  DesktopSettingsSectionContext,
+  SettingsBannersContext,
+} from "./SettingsReturn";
 import { MEASURE } from "./ui";
 import "./experimental.css";
+import "./settingsRedesign.css";
 
 /** Route links styled as shadcn's line tabs: the hairline is an inset
     shadow and the underline sits on it, so a wrapping second row clips
@@ -142,6 +177,236 @@ function revealSection(tab: HTMLAnchorElement | null) {
     bar.scrollLeft += left;
 }
 
+const NAV_ICON_PROPS = { strokeWidth: 1.8, "aria-hidden": true } as const;
+
+function NavIcon({ icon }: { icon: SettingsNavIcon }) {
+  switch (icon) {
+    case "user":
+      return <User {...NAV_ICON_PROPS} />;
+    case "sliders":
+      return <SlidersHorizontal {...NAV_ICON_PROPS} />;
+    case "bell":
+      return <Bell {...NAV_ICON_PROPS} />;
+    case "sparkles":
+      return <Sparkles {...NAV_ICON_PROPS} />;
+    case "plug":
+      return <Plug {...NAV_ICON_PROPS} />;
+    case "building":
+      return <Building2 {...NAV_ICON_PROPS} />;
+    case "users":
+      return <Users {...NAV_ICON_PROPS} />;
+    case "key":
+      return <KeyRound {...NAV_ICON_PROPS} />;
+    case "cpu":
+      return <Cpu {...NAV_ICON_PROPS} />;
+    case "card":
+      return <CreditCard {...NAV_ICON_PROPS} />;
+    case "shield":
+      return <Shield {...NAV_ICON_PROPS} />;
+    case "flask":
+      return <FlaskConical {...NAV_ICON_PROPS} data-icon="flask-conical" />;
+    case "laptop":
+      return <Laptop {...NAV_ICON_PROPS} />;
+    case "folder":
+      return <Folder {...NAV_ICON_PROPS} />;
+    case "layers":
+      return <Layers {...NAV_ICON_PROPS} />;
+    case "download":
+      return <Download {...NAV_ICON_PROPS} />;
+  }
+}
+
+function RedesignedSettingsShell({
+  desktop,
+  here,
+  groups,
+  desktopSection,
+  onSelectDesktop,
+}: {
+  desktop: boolean;
+  here: string;
+  groups: SettingsNavGroup[];
+  desktopSection: DesktopSettingsSection;
+  onSelectDesktop: (section: DesktopSettingsSection) => void;
+}) {
+  const navigate = useNavigate();
+  const hash = useRouterState({ select: (s) => s.location.hash });
+  const banners = useContext(SettingsBannersContext);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const isIndex = !desktop && (here === "/settings" || here === "");
+  const mobileMode: "index" | "detail" = isIndex ? "index" : "detail";
+
+  // Scroll to hash anchor when present (e.g. #connectors, #machines, #directory, #integrations, #usage),
+  // otherwise reset content pane scroll to top on navigation.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll syncs on route/section/hash change
+  useEffect(() => {
+    const targetId = hash.replace(/^#/, "");
+    if (targetId) {
+      const target = document.getElementById(targetId);
+      if (target) {
+        target.scrollIntoView?.({ block: "start" });
+        return;
+      }
+    }
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [here, hash, desktop, desktopSection]);
+
+  return (
+    <div
+      className="oa-settings-shell"
+      data-settings-redesign-shell=""
+      data-mobile={mobileMode}
+    >
+      {/* Grouped Left Vertical Sidebar (Desktop >=768px) */}
+      <nav
+        className="oa-settings-nav"
+        aria-label="Settings navigation"
+        data-testid="settings-sidebar-nav"
+      >
+        {groups.map((group) => (
+          // biome-ignore lint/a11y/useSemanticElements: sidebar navigation group inside <nav>, not a form fieldset
+          <div
+            key={group.id}
+            className="oa-s-group"
+            role="group"
+            aria-label={group.label}
+            data-settings-group={group.id}
+          >
+            <div className="oa-s-group-label">{group.label}</div>
+            {group.items.map((item) => {
+              if (item.kind === "desktop") {
+                const active = desktop && desktopSection === item.section;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="oa-s-nav-item"
+                    aria-current={active ? "page" : undefined}
+                    data-settings-nav-item={item.id}
+                    onClick={() => onSelectDesktop(item.section)}
+                  >
+                    <NavIcon icon={item.icon} />
+                    <span className="oa-s-label">{item.label}</span>
+                  </button>
+                );
+              }
+              const active = !desktop && here === item.to;
+              return (
+                <AppLink
+                  key={item.id}
+                  href={item.to}
+                  className={`oa-s-nav-item${item.labs ? " is-labs" : ""}`}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={
+                    item.dot ? `${item.label}${ATTENTION}` : undefined
+                  }
+                  data-settings-nav-item={item.id}
+                >
+                  <NavIcon icon={item.icon} />
+                  <span className="oa-s-label">{item.label}</span>
+                  {item.dot && (
+                    <span
+                      className={`oa-s-dot ${item.dot}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                </AppLink>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      {/* Mobile Index Drill-Down View (<=767px when at /settings) */}
+      <nav
+        className="oa-mobile-index"
+        aria-label="Settings sections"
+        data-testid="settings-mobile-index"
+      >
+        <h1 className="oa-m-index-title">Settings</h1>
+        {groups.map((group) => (
+          <div
+            key={group.id}
+            className="oa-m-group"
+            data-settings-mobile-group={group.id}
+          >
+            <div className="oa-m-group-label">{group.label}</div>
+            <div className="oa-m-list-card">
+              {group.items.map((item) => {
+                if (item.kind === "desktop") {
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="oa-m-row"
+                      onClick={() => onSelectDesktop(item.section)}
+                    >
+                      <span className="oa-m-ic">
+                        <NavIcon icon={item.icon} />
+                      </span>
+                      <span className="oa-m-row-text">
+                        {item.label}
+                        <span className="oa-m-row-sub">{item.sub}</span>
+                      </span>
+                      <span className="oa-m-chev" aria-hidden="true">
+                        <ChevronRight strokeWidth={2} />
+                      </span>
+                    </button>
+                  );
+                }
+                return (
+                  <AppLink
+                    key={item.id}
+                    href={item.to}
+                    className={`oa-m-row${item.labs ? " is-labs" : ""}`}
+                    aria-label={
+                      item.dot ? `${item.label}${ATTENTION}` : undefined
+                    }
+                  >
+                    <span className="oa-m-ic">
+                      <NavIcon icon={item.icon} />
+                    </span>
+                    <span className="oa-m-row-text">
+                      {item.label}
+                      <span className="oa-m-row-sub">{item.sub}</span>
+                    </span>
+                    {item.dot && (
+                      <span
+                        className={`oa-s-dot ${item.dot}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="oa-m-chev" aria-hidden="true">
+                      <ChevronRight strokeWidth={2} />
+                    </span>
+                  </AppLink>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* Detail Content Area */}
+      <div className="oa-settings-content-scroll" ref={contentRef}>
+        <div className="oa-settings-measure">
+          <button
+            type="button"
+            className="oa-mobile-back"
+            data-testid="settings-mobile-back"
+            onClick={() => void navigate({ to: "/settings" as string })}
+          >
+            <ChevronLeft strokeWidth={2} aria-hidden="true" />
+            Settings
+          </button>
+          {banners}
+          {desktop ? <DesktopSlot /> : <Outlet />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsLayout({
   desktop = false,
 }: {
@@ -166,6 +431,7 @@ export function SettingsLayout({
   const agentsConsolidated = useFlag("agents.consolidated_view");
   const preferences = usePreferencesAvailable();
   const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
+  const redesign = useFlag(SETTINGS_REDESIGN_FLAG);
   const connectorsOn = useFlag("ai.connectors");
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
@@ -173,7 +439,46 @@ export function SettingsLayout({
   const login = useLoginSettings(
     role === "owner" || role === "admin",
   ).isSuccess;
-  const { bridge } = useDesktopWorkspace();
+  const { bridge, sync: localSync } = useDesktopWorkspace();
+  const { section: desktopSection, setSection: setDesktopSection } = useContext(
+    DesktopSettingsSectionContext,
+  );
+
+  if (role === "guest") return <Outlet />;
+
+  if (redesign) {
+    const groups = buildRedesignGroups({
+      role,
+      me,
+      hasDeparted: departed.length > 0,
+      syncTone: sync,
+      noAgents,
+      machinesAccess: machines,
+      loginAvailable: login,
+      directoryEnabled:
+        directoryEnabled &&
+        Boolean(directory && shownDirectoryMode(me) !== "off"),
+      desktopAvailable: Boolean(bridge?.openDesktopSettings),
+      localSync,
+    });
+    return (
+      <RedesignedSettingsShell
+        desktop={desktop}
+        here={here}
+        groups={groups}
+        desktopSection={desktopSection}
+        onSelectDesktop={(section) => {
+          setDesktopSection(section);
+          void bridge
+            ?.openDesktopSettings?.(section)
+            .catch(() =>
+              toast({ title: "Desktop action failed", tone: "danger" }),
+            );
+        }}
+      />
+    );
+  }
+
   const visible = TABS.filter(
     (t) =>
       role &&
@@ -203,7 +508,6 @@ export function SettingsLayout({
     ].includes(path);
   const account = personal(here);
   const workspace = visible.find((t) => !personal(t.to));
-  if (role === "guest") return <Outlet />;
   return (
     <div className={MEASURE}>
       <div
