@@ -483,6 +483,7 @@ function schemaForChannel(
           "read",
           "login",
           "logs",
+          "diagnostics",
           "install",
           "restart",
           "recheck",

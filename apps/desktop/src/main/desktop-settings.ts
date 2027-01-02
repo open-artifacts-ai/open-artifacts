@@ -80,6 +80,30 @@ export function installTools(
   }
 }
 
+export interface SettingsDiagnosticsContext {
+  readonly origin: string;
+  readonly offline: boolean;
+  readonly helperState?: string;
+}
+
+function helperStatusLabel(state?: string): string {
+  switch (state) {
+    case "running":
+      return "Healthy";
+    case "starting":
+    case "restarting":
+      return "Starting";
+    case "offline":
+      return "Offline";
+    case "stopped":
+      return "Stopped";
+    case "error":
+      return "Needs attention";
+    default:
+      return "Unknown";
+  }
+}
+
 export function desktopSettings(
   e: ElectronModuleLike,
   platform: NodeJS.Platform,
@@ -92,12 +116,15 @@ export function desktopSettings(
     set(next: ThemePreference): void;
   },
 ) {
-  const { app, shell } = e;
+  const { app, clipboard, shell } = e;
   const win = platform === "win32";
   const bin =
     platform === "darwin" ? "/usr/local/bin" : join(home, ".local", "bin");
   const supported = app.isPackaged && (win || platform === "darwin");
-  return async (action: Exclude<SettingsAction, "restart">) => {
+  return async (
+    action: Exclude<SettingsAction, "restart">,
+    context?: SettingsDiagnosticsContext,
+  ) => {
     try {
       if (action === "login" && supported) {
         app.setLoginItemSettings?.({
@@ -128,22 +155,41 @@ export function desktopSettings(
               : "system";
         theme.set(next);
       }
+      const version = desktopVersion(app);
+      const system =
+        (win ? "Windows" : platform === "darwin" ? "macOS" : "Linux") +
+        " " +
+        process.arch;
+      const displayBin =
+        platform === "darwin"
+          ? bin
+          : win
+            ? "%USERPROFILE%\\.local\\bin"
+            : "~/.local/bin";
+      const packaged = !!app.isPackaged;
+      if (action === "diagnostics") {
+        if (!clipboard?.writeText) throw new Error("Clipboard unavailable");
+        const host =
+          (context?.origin ? URL.parse(context.origin)?.host : null) ??
+          "unknown";
+        const helperRaw = context?.helperState ?? "unknown";
+        const diagnostics = [
+          `App: Open Artifacts Desktop ${version || "unknown"}`,
+          `Platform: ${system}`,
+          `Helper status: ${helperStatusLabel(context?.helperState)} (${helperRaw})`,
+          `CLI path: ${packaged ? displayBin : "not installed (unpackaged)"}`,
+          `Workspace: ${host}${context?.offline ? " (offline)" : ""}`,
+        ].join("\n");
+        clipboard.writeText(diagnostics);
+      }
       return {
-        version: desktopVersion(app),
-        system:
-          (win ? "Windows" : platform === "darwin" ? "macOS" : "Linux") +
-          " " +
-          process.arch,
+        version,
+        system,
         tray: tray?.(action === "tray"),
         login: supported ? app.getLoginItemSettings?.().openAtLogin : null,
         themePreference: theme?.get() ?? "system",
-        bin:
-          platform === "darwin"
-            ? bin
-            : win
-              ? "%USERPROFILE%\\.local\\bin"
-              : "~/.local/bin",
-        packaged: !!app.isPackaged,
+        bin: displayBin,
+        packaged,
       };
     } catch {
       throw new Error("Unable to complete desktop settings action");

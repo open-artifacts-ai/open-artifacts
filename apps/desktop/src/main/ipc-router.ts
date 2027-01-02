@@ -63,6 +63,7 @@ export type SettingsAction =
   | "read"
   | "login"
   | "logs"
+  | "diagnostics"
   | "install"
   | "restart"
   | "recheck"

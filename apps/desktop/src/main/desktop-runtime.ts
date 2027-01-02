@@ -72,6 +72,7 @@ import {
   newDocument,
   startDesktopFeed,
 } from "./desktop-feed.ts";
+import type { SettingsDiagnosticsContext } from "./desktop-settings.ts";
 import {
   createMultiInstanceCoordinator,
   type InstanceRegistryStore,
@@ -241,7 +242,10 @@ export interface DesktopRuntimeOptions {
   notification?(
     test: boolean,
   ): "unknown" | "unavailable" | "failed" | "requested";
-  settings?: (action: Exclude<SettingsAction, "restart">) => Promise<unknown>;
+  settings?: (
+    action: Exclude<SettingsAction, "restart">,
+    context?: SettingsDiagnosticsContext,
+  ) => Promise<unknown>;
   readAgentCount?: (origin: string) => Promise<number>;
   readLiveAgents?: (origin: string) => Promise<LiveAgentsSnapshot>;
   allowedInstanceOrigins: readonly string[];
@@ -3661,6 +3665,13 @@ export function createDesktopRuntime(
           action === "return"
         ) {
           return openSettingsScope(action, section);
+        }
+        if (action === "diagnostics") {
+          return opts.settings?.("diagnostics", {
+            origin,
+            offline,
+            helperState: opts.busSupervisor?.getStatus().state,
+          });
         }
         if (action !== "restart" && action !== "recheck")
           return opts.settings?.(action);

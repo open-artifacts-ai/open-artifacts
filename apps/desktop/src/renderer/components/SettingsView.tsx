@@ -570,25 +570,33 @@ export function SettingsView({
     }
   }
   async function copyDiagnostics() {
+    setBusy(true);
     setNote("");
-    const diagnostics = [
-      `App: Open Artifacts Desktop ${prefs?.version ?? "unknown"}`,
-      `Platform: ${prefs?.system ?? (shell.os === "mac" ? "macOS" : "Windows")}`,
-      `Helper status: ${helperBadge.label} (${helperState ?? "unknown"})`,
-      `CLI path: ${prefs?.packaged ? prefs.bin : "not installed (unpackaged)"}`,
-      `Workspace: ${host}${offline ? " (offline)" : ""}`,
-    ].join("\n");
     try {
-      const clip =
-        portal?.ownerDocument.defaultView?.navigator?.clipboard ??
-        navigator.clipboard;
-      if (!clip?.writeText) throw new Error();
-      await clip.writeText(diagnostics);
+      if (settings) {
+        const next = await settings("diagnostics");
+        if (next) setPrefs(next as Preferences);
+      } else {
+        const diagnostics = [
+          `App: Open Artifacts Desktop ${prefs?.version ?? "unknown"}`,
+          `Platform: ${prefs?.system ?? (shell.os === "mac" ? "macOS" : "Windows")}`,
+          `Helper status: ${helperBadge.label} (${helperState ?? "unknown"})`,
+          `CLI path: ${prefs?.packaged ? prefs.bin : "not installed (unpackaged)"}`,
+          `Workspace: ${host}${offline ? " (offline)" : ""}`,
+        ].join("\n");
+        const clip =
+          portal?.ownerDocument.defaultView?.navigator?.clipboard ??
+          navigator.clipboard;
+        if (!clip?.writeText) throw new Error();
+        await clip.writeText(diagnostics);
+      }
       setDiagCopied(true);
       setNote("Diagnostics copied to clipboard.");
     } catch {
       setDiagCopied(false);
-      setNote("Could not copy diagnostics. Check clipboard access.");
+      setNote("Could not copy diagnostics. Try again.");
+    } finally {
+      setBusy(false);
     }
   }
   const useMultiFolders = Boolean(multiFolders);

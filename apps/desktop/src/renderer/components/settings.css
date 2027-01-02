@@ -96,13 +96,18 @@ body.settings-slot .dsetup {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 12px;
 }
 .oa-d-card-head-text {
   display: grid;
   gap: 2px;
   min-width: 0;
+  flex: 1;
+}
+.oa-d-card-head > button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .oa-d-card-head h2 {
   margin: 0;

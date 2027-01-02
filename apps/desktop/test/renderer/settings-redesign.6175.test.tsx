@@ -181,12 +181,17 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
     localStorage.clear();
   });
 
-  it("renders App & Updates cards, live helper health status, working Copy diagnostics, no duplicate Appearance picker, and hides inner tabs when hideSectionTabs is true", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
+  it("renders App & Updates cards, live helper health status, main-process Copy diagnostics under a denied renderer clipboard, no duplicate Appearance picker, and hides inner tabs when hideSectionTabs is true", async () => {
+    const deniedWrite = vi
+      .fn()
+      .mockRejectedValue(
+        new DOMException("Write permission denied", "NotAllowedError"),
+      );
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
-      value: { writeText },
+      value: { writeText: deniedWrite },
     });
+    const bridge = mockBridge();
 
     const { rerender } = render(
       <SettingsView
@@ -204,7 +209,7 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
         folders={[]}
         onRefresh={vi.fn().mockResolvedValue(undefined)}
         onPickFolder={vi.fn()}
-        bridge={mockBridge()}
+        bridge={bridge}
         switching={false}
         waiting={false}
         onSwitch={vi.fn()}
@@ -255,14 +260,30 @@ describe("Desktop SettingsView #6175 4-item consolidation", () => {
       (await screen.findAllByText(/Version 1\.9\.4/)).length,
     ).toBeGreaterThanOrEqual(1);
 
+    // Must route through scoped main-process settings("diagnostics") IPC, never hitting denied renderer clipboard.
     fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    const copied = writeText.mock.calls[0]?.[0] as string;
-    expect(copied).toContain("Open Artifacts Desktop 1.9.4");
-    expect(copied).toContain("Helper status: Healthy (running)");
-    expect(copied).toContain("/usr/local/bin");
-    expect(copied).toContain("hq.open-artifacts.app");
+    await waitFor(() =>
+      expect(bridge.app.settings).toHaveBeenCalledWith("diagnostics"),
+    );
+    expect(deniedWrite).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Diagnostics copied to clipboard."),
+    ).toBeInTheDocument();
+
+    // Error from main-process diagnostics IPC must surface cleanly and reset Copied state.
+    if (bridge.app.settings) {
+      vi.mocked(bridge.app.settings).mockRejectedValueOnce(
+        new Error("Clipboard unavailable"),
+      );
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+    expect(
+      await screen.findByText("Could not copy diagnostics. Try again."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Copy diagnostics" }),
+    ).toBeInTheDocument();
 
     // Unavailable helper status must explicitly render Unknown, never fake Healthy.
     rerender(
