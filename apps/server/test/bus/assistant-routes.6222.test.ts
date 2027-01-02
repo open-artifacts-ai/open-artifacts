@@ -490,5 +490,184 @@ describe.each([
       expect(legacyAmbiguous.update.state).toBe("refused");
       expect(await s.storedRoutes()).toHaveLength(2);
     });
+
+    it("serializes two concurrent back-to-back replies against 2 overlapping Library sends so both deliver", async () => {
+      const s = await setupScene(hosted);
+
+      const send1 = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product first concurrent question",
+      });
+      expect(send1.status, await send1.clone().text()).toBe(202);
+      await waitFor(s.d, "deliver");
+
+      const send2 = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product second concurrent question",
+      });
+      expect(send2.status, await send2.clone().text()).toBe(202);
+      await waitFor(s.d, "deliver");
+
+      expect(await s.storedRoutes()).toHaveLength(2);
+
+      // Send both replies back-to-back on the socket without awaiting between them.
+      const id1 = newId();
+      const id2 = newId();
+      s.d.send({
+        v: 1,
+        type: "send",
+        id: id1,
+        from_ref: "prod-ref",
+        to_name: "Assistant",
+        to_namespace: "hosted",
+        body: "Concurrent reply one.",
+      } as ClientFrame);
+      s.d.send({
+        v: 1,
+        type: "send",
+        id: id2,
+        from_ref: "prod-ref",
+        to_name: "Assistant",
+        to_namespace: "hosted",
+        body: "Concurrent reply two.",
+      } as ClientFrame);
+
+      const receipts = new Map<string, { msg_id: string; state: string }>();
+      const updates = new Map<string, string>();
+      for (let i = 0; i < 20 && (receipts.size < 2 || updates.size < 2); i++) {
+        const frame = await s.d.next();
+        if (
+          frame.type === "receipt" &&
+          (frame.id === id1 || frame.id === id2)
+        ) {
+          receipts.set(frame.id, { msg_id: frame.msg_id, state: frame.state });
+        } else if (frame.type === "receipt_update") {
+          updates.set(frame.msg_id, frame.state);
+        }
+      }
+      expect(receipts.size).toBe(2);
+      const r1 = receipts.get(id1);
+      const r2 = receipts.get(id2);
+      expect(r1?.state).toBe("pending");
+      expect(r2?.state).toBe("pending");
+      expect(r1?.msg_id).not.toBe(r2?.msg_id);
+      expect(updates.get(r1?.msg_id ?? "")).toBe("delivered");
+      expect(updates.get(r2?.msg_id ?? "")).toBe("delivered");
+
+      const thread = await s.libraryThread();
+      expect(thread.pending).toEqual([]);
+      const agentBodies = thread.entries
+        .filter((e) => e.role === "agent")
+        .map((e) => e.body)
+        .sort();
+      expect(agentBodies).toEqual([
+        "Concurrent reply one.",
+        "Concurrent reply two.",
+      ]);
+      expect(await s.storedRoutes()).toHaveLength(0);
+      expect(
+        await runInDurableObject(
+          s.a,
+          (_, state) => state.storage.kv.get<unknown[]>("bus:origins") ?? [],
+        ),
+      ).toHaveLength(0);
+
+      // A 3rd unsolicited reply is still refused.
+      const r3 = await s.sendReply("Third concurrent unsolicited reply.");
+      expect(r3.receipt).toMatchObject({ state: "refused", reason: "closed" });
+      expect(r3.update.state).toBe("refused");
+    });
+
+    it("preserves BUS_ORIGINS and assistant:routes when libraryThreadOn is temporarily off, succeeds on retry, and blocks duplicate delivery", async () => {
+      const s = await setupScene(hosted);
+
+      const sent = await s.call(R.assistantThreadMessages, "POST", {
+        prompt: "@Product confirm after brief Library toggle",
+      });
+      expect(sent.status, await sent.clone().text()).toBe(202);
+      await waitFor(s.d, "deliver");
+
+      // Temporarily disable ai.library_thread on AssistantAgent -> real receiveBusMessage returns "unavailable".
+      await runInDurableObject(s.a, (i) =>
+        configure(i, {
+          FLAG_OVERRIDES:
+            "agents.hosted_ai=true,ai.connectors=false,ai.library_thread=false",
+        }),
+      );
+
+      const refused = await s.sendReply("Confirmed while Library was off.");
+      expect(refused.receipt).toMatchObject({
+        state: "refused",
+        reason: "closed",
+      });
+      expect(refused.update.state).toBe("refused");
+
+      // Both BusHub routes AND AssistantAgent BUS_ORIGINS must remain intact, with no BUS_STARTS slot burned.
+      expect(await s.storedRoutes()).toHaveLength(1);
+      expect(
+        await runInDurableObject(
+          s.a,
+          (_, state) => state.storage.kv.get<unknown[]>("bus:origins") ?? [],
+        ),
+      ).toHaveLength(1);
+      expect(
+        await runInDurableObject(
+          s.a,
+          (_, state) => state.storage.kv.get<unknown[]>("bus:starts") ?? [],
+        ),
+      ).toHaveLength(0);
+
+      // Re-enable ai.library_thread and retry -> accepted and filed cleanly.
+      await runInDurableObject(s.a, (i) =>
+        configure(i, { FLAG_OVERRIDES: FLAGS }),
+      );
+      const retryFrame: ClientFrame = {
+        v: 1,
+        type: "send",
+        id: newId(),
+        from_ref: "prod-ref",
+        to_name: "Assistant",
+        to_namespace: "hosted",
+        body: "Confirmed after Library restored.",
+      };
+      s.d.send(retryFrame);
+      const acceptedReceipt = await waitForId(s.d, "receipt", retryFrame.id);
+      const acceptedUpdate = await waitFor(s.d, "receipt_update");
+      expect(acceptedReceipt.state).toBe("pending");
+      expect(acceptedUpdate).toMatchObject({
+        msg_id: acceptedReceipt.msg_id,
+        state: "delivered",
+      });
+
+      const afterRetry = await s.libraryThread();
+      expect(afterRetry.entries).toHaveLength(2);
+      expect(afterRetry.entries.at(-1)).toMatchObject({
+        role: "agent",
+        agent: "Product",
+        body: "Confirmed after Library restored.",
+      });
+      expect(afterRetry.pending).toEqual([]);
+      expect(await s.storedRoutes()).toHaveLength(0);
+      expect(
+        await runInDurableObject(
+          s.a,
+          (_, state) => state.storage.kv.get<unknown[]>("bus:origins") ?? [],
+        ),
+      ).toHaveLength(0);
+
+      // Strict duplicate-delivery protection: replaying the exact accepted frame
+      // returns the same msg_id without duplicating the Library entry, and a
+      // brand-new follow-up reply is refused.
+      s.d.send(retryFrame);
+      const dedupedReceipt = await waitForId(s.d, "receipt", retryFrame.id);
+      const dedupedUpdate = await waitFor(s.d, "receipt_update");
+      expect(dedupedReceipt.msg_id).toBe(acceptedReceipt.msg_id);
+      expect(dedupedUpdate).toMatchObject({
+        msg_id: acceptedReceipt.msg_id,
+        state: "delivered",
+      });
+      const dup = await s.sendReply("Duplicate follow-up.");
+      expect(dup.receipt).toMatchObject({ state: "refused", reason: "closed" });
+      expect(dup.update.state).toBe("refused");
+      expect((await s.libraryThread()).entries).toHaveLength(2);
+    });
   },
 );

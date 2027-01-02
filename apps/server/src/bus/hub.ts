@@ -5132,6 +5132,9 @@ export class BusHub extends DurableObject<Env> {
   /** #3132: a gate the queued follow work (re-keys, unfollows) waits on; null in production. */
   #followGate: Promise<void> | null = null;
 
+  /** #6222: serialize assistant-bound replies per (sender.id, sender.namespace) so concurrent replies never race on the same route. */
+  #assistantReplyLocks = new Map<string, Promise<void>>();
+
   /** Tests only, like setTestClock: holds queued follow work until `gate` settles. */
   static setTestFollowGate(hub: BusHub, gate: Promise<void> | null): void {
     unwrapHub(hub).#followGate = gate;
@@ -12326,55 +12329,73 @@ export class BusHub extends DurableObject<Env> {
     if (this.#sendKeys !== null) this.#sendKeys++;
     this.#arm(now + 60000);
     this.#arm(now + SEND_KEY_RETAIN_MS + 1);
-    // The wire has no trusted reply-to message field. Correlate an exact
-    // session + namespace match when either a single open route exists or
-    // every overlapping open route targets the exact same destination (e.g.,
-    // multiple messages from the same Library thread or same page thread).
-    // Never guess across distinct destinations or wipe routes before delivery
-    // succeeds (#6222).
-    const routes = this.#assistantRoutes(now);
-    const matches = routes.filter(
-      (r) => r.agentId === sender.id && r.namespace === sender.namespace,
-    );
-    let route: AssistantRoute | undefined;
-    if (matches.length === 1) {
-      if (matches[0].name === sender.name) route = matches[0];
-    } else if (matches.length > 1) {
-      const firstDest = matches[0].dest;
-      if (
-        typeof firstDest === "string" &&
-        firstDest.length > 0 &&
-        matches.every((r) => r.dest === firstDest)
-      ) {
-        const latest = matches.reduce((best, r) =>
-          r.at >= best.at ? r : best,
+    // The wire has no trusted reply-to message field. Serialize per-peer
+    // replies so back-to-back replies against overlapping sends never race on
+    // the same route. Correlate an exact session + namespace match when either
+    // a single open route exists or every overlapping open route targets the
+    // exact same destination (e.g., multiple messages from the same Library
+    // thread or same page thread). Never guess across distinct destinations or
+    // wipe routes before delivery succeeds (#6222).
+    const peerKey = `${sender.id}\0${sender.namespace}`;
+    const prev = this.#assistantReplyLocks.get(peerKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    this.#assistantReplyLocks.set(peerKey, tail);
+    await prev;
+    let admission: BusAdmission;
+    let at: number;
+    try {
+      const routes = this.#assistantRoutes(this.#now());
+      const matches = routes.filter(
+        (r) => r.agentId === sender.id && r.namespace === sender.namespace,
+      );
+      let route: AssistantRoute | undefined;
+      if (matches.length === 1) {
+        if (matches[0].name === sender.name) route = matches[0];
+      } else if (matches.length > 1) {
+        const firstDest = matches[0].dest;
+        if (
+          typeof firstDest === "string" &&
+          firstDest.length > 0 &&
+          matches.every((r) => r.dest === firstDest)
+        ) {
+          const latest = matches.reduce((best, r) =>
+            r.at >= best.at ? r : best,
+          );
+          if (latest.name === sender.name) route = latest;
+        }
+      }
+      try {
+        admission = await ns
+          .get(ns.idFromName(`assistant:${userId}`))
+          .receiveBusMessage(userId, {
+            from: sender.name,
+            senderId: sender.id,
+            namespace: sender.namespace,
+            text: f.body,
+            chainId: route?.chainId ?? msgId,
+            hop: (route?.hop ?? 0) + 1,
+          });
+      } catch {
+        admission = "unavailable";
+      }
+      at = this.#now();
+      if (admission === "accepted" && route && !BUS_ACK.test(f.body.trim())) {
+        this.ctx.storage.kv.put(
+          "assistant:routes",
+          this.#assistantRoutes(at).filter((r) => r.chainId !== route.chainId),
         );
-        if (latest.name === sender.name) route = latest;
+      }
+    } finally {
+      release();
+      if (this.#assistantReplyLocks.get(peerKey) === tail) {
+        this.#assistantReplyLocks.delete(peerKey);
       }
     }
-    let admission: BusAdmission;
-    try {
-      admission = await ns
-        .get(ns.idFromName(`assistant:${userId}`))
-        .receiveBusMessage(userId, {
-          from: sender.name,
-          senderId: sender.id,
-          namespace: sender.namespace,
-          text: f.body,
-          chainId: route?.chainId ?? msgId,
-          hop: (route?.hop ?? 0) + 1,
-        });
-    } catch {
-      admission = "unavailable";
-    }
-    const at = this.#now();
     const delivered = admission === "accepted";
-    if (delivered && route && !BUS_ACK.test(f.body.trim())) {
-      this.ctx.storage.kv.put(
-        "assistant:routes",
-        this.#assistantRoutes(at).filter((r) => r.chainId !== route.chainId),
-      );
-    }
     const state = delivered ? "delivered" : "refused";
     const reason = delivered
       ? null
