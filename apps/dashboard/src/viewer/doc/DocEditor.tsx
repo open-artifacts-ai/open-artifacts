@@ -43,7 +43,12 @@ import {
 } from "./DocLoadingSkeleton";
 import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
-import { DOC_TABLE_REFRESH_META } from "./DocTable";
+import {
+  clearPendingTableWidths,
+  DOC_TABLE_REFRESH_META,
+  notifyTableWidthSaveError,
+  rollbackPendingTableWidths,
+} from "./DocTable";
 import { DocTableToolbar } from "./DocTableToolbar";
 import {
   collabExtensions,
@@ -856,6 +861,26 @@ function Loaded({
     (directEditing || editable || canComment);
   const message = errorCopy(error);
   const notice = message ? null : roomNotice(snap);
+  // Roll back any un-ACKed optimistic table width edits to their last acknowledged
+  // baseline and show the DoR v2 notice if the room refuses or fails to save (#6207).
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const failed =
+      Boolean(snap.error) ||
+      snap.ended === "save_failed" ||
+      snap.ended === "bad_frame" ||
+      snap.ended === "access_removed" ||
+      snap.ended === "not_found";
+    if (failed) {
+      if (rollbackPendingTableWidths(editor)) {
+        notifyTableWidthSaveError();
+      }
+      return;
+    }
+    if (!snap.pendingWrites && snap.status === "saved") {
+      clearPendingTableWidths(editor);
+    }
+  }, [editor, snap.error, snap.ended, snap.pendingWrites, snap.status]);
   // A suggested image that failed to upload (#4400 S3): nothing is in the doc.
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   useEffect(() => {

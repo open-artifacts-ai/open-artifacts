@@ -91,6 +91,9 @@ const nodes: Record<string, NodeSpec> = {
     group: "block",
     tableRole: "table",
     isolating: true,
+    attrs: {
+      width: { default: "fit", validate: validateTableWidth },
+    },
   },
   tableRow: {
     content: "(tableCell | tableHeader)+",
@@ -266,6 +269,44 @@ function validateAlertType(value: unknown): void {
 /** Supported GFM table column alignments (#6117). */
 export const TABLE_ALIGNS = ["left", "center", "right"] as const;
 export type TableAlign = (typeof TABLE_ALIGNS)[number];
+
+/** Supported Doc table width presets and custom pixel bounds (#6207). */
+export const TABLE_WIDTH_PRESETS = ["fit", "wide", "full"] as const;
+export type TableWidthPreset = (typeof TABLE_WIDTH_PRESETS)[number];
+export type TableWidth = TableWidthPreset | `${number}px`;
+export const MIN_TABLE_WIDTH_PX = 80;
+export const MAX_TABLE_WIDTH_PX = 4000;
+
+const TABLE_WIDTH_PX_RE = /^([1-9]\d{1,3})px$/;
+
+/** Parse a validated custom table pixel width like `"864px"` into `864`, else null. */
+export function parseTableWidthPx(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const m = TABLE_WIDTH_PX_RE.exec(value);
+  if (!m) return null;
+  const px = Number(m[1]);
+  return px >= MIN_TABLE_WIDTH_PX && px <= MAX_TABLE_WIDTH_PX ? px : null;
+}
+
+/** Whether a table `width` attribute is a valid preset or custom pixel width (#6207). */
+export function isAllowedTableWidth(value: unknown): value is TableWidth {
+  return (
+    (typeof value === "string" &&
+      (TABLE_WIDTH_PRESETS as readonly string[]).includes(value)) ||
+    parseTableWidthPx(value) !== null
+  );
+}
+
+/** Normalize an unknown/untrusted table width value, falling back to `"fit"` (#6207). */
+export function normalizeTableWidth(value: unknown): TableWidth {
+  return isAllowedTableWidth(value) ? value : "fit";
+}
+
+function validateTableWidth(value: unknown): void {
+  if (!isAllowedTableWidth(value)) {
+    throw new RangeError(`Invalid table width ${String(value)}`);
+  }
+}
 
 /** Whether a table cell `textAlign` attribute is null or a supported GFM alignment. */
 export function isAllowedTableAlign(

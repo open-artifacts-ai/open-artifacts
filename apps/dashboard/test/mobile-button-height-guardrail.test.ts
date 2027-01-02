@@ -678,6 +678,14 @@ const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
     reason:
       "Transparent borderless underline tab inside reserved 45px mobile sheet tab strip",
   },
+  {
+    file: "apps/dashboard/src/viewer/viewer.css",
+    selector: ".oa-tt-btn",
+    property: "height",
+    category: "transparent-hit-wrapper",
+    reason:
+      "Borderless transparent 40px mobile table-toolbar touch target per approved DoR v2 79xEDrYw5jp9mR3Y (Design proof 7CfNiHo7RBigj3aa, #6207)",
+  },
 
   // Structural bars, resize handles, and non-button artwork
   {
