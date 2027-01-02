@@ -217,7 +217,7 @@ export interface ElectronModuleLike {
   };
 
   clipboard?: {
-    writeText(text: string): void;
+    writeText(text: string): void | Promise<void>;
     readText?(): string;
     readImage?(): { isEmpty(): boolean; toDataURL(): string };
   };

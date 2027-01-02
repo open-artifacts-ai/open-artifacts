@@ -1049,6 +1049,16 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           action: "diagnostics",
         }),
       ).rejects.toThrow("Unable to complete desktop settings action");
+
+      // Async clipboard write rejections must be awaited and propagated cleanly.
+      writeText.mockRejectedValueOnce(
+        new Error("Async clipboard write failed"),
+      );
+      await expect(
+        mock.ipcHandlers.get("app:settings")?.(sender, {
+          action: "diagnostics",
+        }),
+      ).rejects.toThrow("Unable to complete desktop settings action");
     } finally {
       booted?.runtime.stop();
     }

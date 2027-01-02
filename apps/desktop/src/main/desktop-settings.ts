@@ -180,7 +180,7 @@ export function desktopSettings(
           `CLI path: ${packaged ? displayBin : "not installed (unpackaged)"}`,
           `Workspace: ${host}${context?.offline ? " (offline)" : ""}`,
         ].join("\n");
-        clipboard.writeText(diagnostics);
+        await clipboard.writeText(diagnostics);
       }
       return {
         version,
