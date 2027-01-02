@@ -50,7 +50,6 @@ import {
 } from "./dafny-policy/runtime.js";
 import {
   type CanCtx,
-  can,
   capsOf,
   capsReads,
   dataWritersOf,
@@ -574,7 +573,7 @@ export function refuseSealedVisibility(
 
 /** The levels that may read an artifact's share list (GET R.shares). */
 const SHARE_LEVELS = (["owner", "manager", "editor", "viewer"] as const).filter(
-  (l) => can(l, "share", { cap: null, personal: true }),
+  (l) => evalCan(l, "share", { cap: null, personal: true }),
 );
 
 /**

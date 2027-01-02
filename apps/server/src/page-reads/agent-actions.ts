@@ -17,7 +17,8 @@ import {
   accessLevel,
   callerOf,
 } from "../auth/authz.js";
-import { can, capsOf } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsOf } from "../auth/policy.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -403,7 +404,7 @@ export async function canReplayAgentAction(
   if (
     !access ||
     access.sealed ||
-    !can(access.level, "publish", accessCtx(who, access))
+    !evalCan(access.level, "publish", accessCtx(who, access))
   )
     return false;
   const a = access.artifact;

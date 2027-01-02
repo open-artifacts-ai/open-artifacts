@@ -35,6 +35,14 @@ export interface DafnyPolicyEngine {
   canSuggestAsCommenter: typeof dafnyCanSuggestAsCommenter;
 }
 
+const TS_ENGINE: DafnyPolicyEngine = {
+  decide: tsDecide,
+  can: tsCan,
+  planRefuses: tsPlanRefuses,
+  liftsPlanCap: tsLiftsPlanCap,
+  canSuggestAsCommenter: tsCanSuggestAsCommenter,
+};
+
 const dafnyPolicyScope = new AsyncLocalStorage<boolean>();
 
 /**
@@ -53,7 +61,7 @@ export function isDafnyPolicyEnabled(): boolean {
 
 function logMismatch(
   fn: DafnyPolicyFnName,
-  tsResult: AccessLevel | boolean | null,
+  tsResult: AccessLevel | boolean | null | "error",
   dafnyResult: AccessLevel | boolean | null | "error",
   action?: PolicyAction,
 ): void {
@@ -71,26 +79,38 @@ function logMismatch(
  * - Flag off (`useDafny === false`): pure TypeScript `policy.ts` path only,
  *   zero Dafny work and zero mismatch logging.
  * - Flag on (`useDafny === true`): evaluates via Dafny ESM and shadow-checks
- *   against `policy.ts`. On any discrepancy or runtime error, emits a
- *   privacy-safe `auth_dafny_policy_mismatch` log (no PII, IDs, or content)
- *   and fails closed (`null` for `decide`, `false` for `can`/`liftsPlanCap`/
+ *   against `policy.ts` with both sides guarded by `try`/`catch`. On any
+ *   discrepancy or runtime error from either evaluator, emits a privacy-safe
+ *   `auth_dafny_policy_mismatch` log (no PII, IDs, or content) and fails
+ *   closed (`null` for `decide`, `false` for `can`/`liftsPlanCap`/
  *   `canSuggestAsCommenter`, `true` for `planRefuses`).
  */
-export function createPolicyEvaluator(engine: DafnyPolicyEngine) {
+export function createPolicyEvaluator(
+  engine: DafnyPolicyEngine,
+  tsEngine: DafnyPolicyEngine = TS_ENGINE,
+) {
   function decide(
     i: DecisionInput,
     useDafny = isDafnyPolicyEnabled(),
   ): AccessLevel | null {
-    const tsResult = tsDecide(i);
-    if (!useDafny) return tsResult;
-    let dafnyResult: AccessLevel | null;
+    if (!useDafny) return tsEngine.decide(i);
+    let tsResult: AccessLevel | null | "error";
+    try {
+      tsResult = tsEngine.decide(i);
+    } catch {
+      tsResult = "error";
+    }
+    let dafnyResult: AccessLevel | null | "error";
     try {
       dafnyResult = engine.decide(i);
     } catch {
-      logMismatch("decide", tsResult, "error");
-      return null;
+      dafnyResult = "error";
     }
-    if (dafnyResult !== tsResult) {
+    if (
+      tsResult === "error" ||
+      dafnyResult === "error" ||
+      dafnyResult !== tsResult
+    ) {
       logMismatch("decide", tsResult, dafnyResult);
       return null;
     }
@@ -103,16 +123,24 @@ export function createPolicyEvaluator(engine: DafnyPolicyEngine) {
     ctx: CanCtx,
     useDafny = isDafnyPolicyEnabled(),
   ): boolean {
-    const tsResult = tsCan(level, action, ctx);
-    if (!useDafny) return tsResult;
-    let dafnyResult: boolean;
+    if (!useDafny) return tsEngine.can(level, action, ctx);
+    let tsResult: boolean | "error";
+    try {
+      tsResult = tsEngine.can(level, action, ctx);
+    } catch {
+      tsResult = "error";
+    }
+    let dafnyResult: boolean | "error";
     try {
       dafnyResult = engine.can(level, action, ctx);
     } catch {
-      logMismatch("can", tsResult, "error", action);
-      return false;
+      dafnyResult = "error";
     }
-    if (dafnyResult !== tsResult) {
+    if (
+      tsResult === "error" ||
+      dafnyResult === "error" ||
+      dafnyResult !== tsResult
+    ) {
       logMismatch("can", tsResult, dafnyResult, action);
       return false;
     }
@@ -124,16 +152,24 @@ export function createPolicyEvaluator(engine: DafnyPolicyEngine) {
     ctx: CanCtx,
     useDafny = isDafnyPolicyEnabled(),
   ): boolean {
-    const tsResult = tsPlanRefuses(action, ctx);
-    if (!useDafny) return tsResult;
-    let dafnyResult: boolean;
+    if (!useDafny) return tsEngine.planRefuses(action, ctx);
+    let tsResult: boolean | "error";
+    try {
+      tsResult = tsEngine.planRefuses(action, ctx);
+    } catch {
+      tsResult = "error";
+    }
+    let dafnyResult: boolean | "error";
     try {
       dafnyResult = engine.planRefuses(action, ctx);
     } catch {
-      logMismatch("planRefuses", tsResult, "error", action);
-      return true;
+      dafnyResult = "error";
     }
-    if (dafnyResult !== tsResult) {
+    if (
+      tsResult === "error" ||
+      dafnyResult === "error" ||
+      dafnyResult !== tsResult
+    ) {
       logMismatch("planRefuses", tsResult, dafnyResult, action);
       return true;
     }
@@ -146,16 +182,24 @@ export function createPolicyEvaluator(engine: DafnyPolicyEngine) {
     action: PolicyAction,
     useDafny = isDafnyPolicyEnabled(),
   ): boolean {
-    const tsResult = tsLiftsPlanCap(cap, suspended, action);
-    if (!useDafny) return tsResult;
-    let dafnyResult: boolean;
+    if (!useDafny) return tsEngine.liftsPlanCap(cap, suspended, action);
+    let tsResult: boolean | "error";
+    try {
+      tsResult = tsEngine.liftsPlanCap(cap, suspended, action);
+    } catch {
+      tsResult = "error";
+    }
+    let dafnyResult: boolean | "error";
     try {
       dafnyResult = engine.liftsPlanCap(cap, suspended, action);
     } catch {
-      logMismatch("liftsPlanCap", tsResult, "error", action);
-      return false;
+      dafnyResult = "error";
     }
-    if (dafnyResult !== tsResult) {
+    if (
+      tsResult === "error" ||
+      dafnyResult === "error" ||
+      dafnyResult !== tsResult
+    ) {
       logMismatch("liftsPlanCap", tsResult, dafnyResult, action);
       return false;
     }
@@ -168,16 +212,25 @@ export function createPolicyEvaluator(engine: DafnyPolicyEngine) {
     canCommentWrite: boolean,
     useDafny = isDafnyPolicyEnabled(),
   ): boolean {
-    const tsResult = tsCanSuggestAsCommenter(user, ctx, canCommentWrite);
-    if (!useDafny) return tsResult;
-    let dafnyResult: boolean;
+    if (!useDafny)
+      return tsEngine.canSuggestAsCommenter(user, ctx, canCommentWrite);
+    let tsResult: boolean | "error";
+    try {
+      tsResult = tsEngine.canSuggestAsCommenter(user, ctx, canCommentWrite);
+    } catch {
+      tsResult = "error";
+    }
+    let dafnyResult: boolean | "error";
     try {
       dafnyResult = engine.canSuggestAsCommenter(user, ctx, canCommentWrite);
     } catch {
-      logMismatch("canSuggestAsCommenter", tsResult, "error");
-      return false;
+      dafnyResult = "error";
     }
-    if (dafnyResult !== tsResult) {
+    if (
+      tsResult === "error" ||
+      dafnyResult === "error" ||
+      dafnyResult !== tsResult
+    ) {
       logMismatch("canSuggestAsCommenter", tsResult, dafnyResult);
       return false;
     }

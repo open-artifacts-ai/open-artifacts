@@ -27,7 +27,8 @@ import {
   meetsLevel,
   roleRankQuery,
 } from "../auth/authz.js";
-import { can, isGuestRole } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { insertSystemAsks } from "../db/system-asks.js";
 import type { Env } from "../env.js";
@@ -119,7 +120,7 @@ export async function receiverCanOpen(
   } else c = caller;
   const access = await accessLevel(env, c, artifactId);
   if (!access?.artifact || access.artifact.comments !== 1) return false;
-  return can(access.level, "comments.read", accessCtx(c, access));
+  return evalCan(access.level, "comments.read", accessCtx(c, access));
 }
 
 /**

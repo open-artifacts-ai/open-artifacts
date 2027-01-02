@@ -9,6 +9,7 @@ import {
   dafnyLiftsPlanCap,
   dafnyPlanRefuses,
 } from "../../src/auth/dafny-policy/adapter.js";
+import Policy from "../../src/auth/dafny-policy/policy.mjs";
 import {
   createPolicyEvaluator,
   type DafnyPolicyEngine,
@@ -17,10 +18,12 @@ import {
   isDafnyPolicyEnabled,
   withDafnyPolicy,
 } from "../../src/auth/dafny-policy/runtime.js";
+import { createPat } from "../../src/auth/pat.js";
 import type { CanCtx, DecisionInput } from "../../src/auth/policy.js";
 import type { Env } from "../../src/env.js";
 import { resetFlagsMemoryCache } from "../../src/flags/index.js";
 import { fetchAndWait, login } from "../helpers.js";
+import { close, connect, tool } from "../mcp-helpers.js";
 
 const app = createApp();
 
@@ -324,6 +327,101 @@ describe("auth.dafny_policy runtime scope and dual-run guard (#6209)", () => {
     ]);
   });
 
+  it("fails closed and emits privacy-safe logs when the TS baseline evaluator throws under flag-on", () => {
+    const logged: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: unknown) => {
+      logged.push(String(msg));
+    });
+
+    const dafnyEngine: DafnyPolicyEngine = {
+      decide: dafnyDecide,
+      can: dafnyCan,
+      planRefuses: dafnyPlanRefuses,
+      liftsPlanCap: dafnyLiftsPlanCap,
+      canSuggestAsCommenter: dafnyCanSuggestAsCommenter,
+    };
+    const throwingTsEngine: DafnyPolicyEngine = {
+      decide: () => {
+        throw new Error("ts decide boom for alice@secret-corp.example");
+      },
+      can: () => {
+        throw new Error("ts can boom for alice@secret-corp.example");
+      },
+      planRefuses: () => {
+        throw new Error("ts planRefuses boom");
+      },
+      liftsPlanCap: () => {
+        throw new Error("ts liftsPlanCap boom");
+      },
+      canSuggestAsCommenter: () => {
+        throw new Error("ts canSuggestAsCommenter boom");
+      },
+    };
+    const ev = createPolicyEvaluator(dafnyEngine, throwingTsEngine);
+
+    withDafnyPolicy(true, () => {
+      expect(ev.decide(sampleOwnerInput)).toBeNull();
+      expect(ev.can("owner", "publish", sampleCanCtx)).toBe(false);
+      expect(ev.planRefuses("view", { ...sampleCanCtx, plan: null })).toBe(
+        true,
+      );
+      expect(ev.liftsPlanCap("plan", false, "share")).toBe(false);
+      expect(
+        ev.canSuggestAsCommenter(
+          { role: "member" },
+          {
+            cap: null,
+            plan: null,
+            shareRole: "commenter",
+            commenterPath: true,
+          },
+          true,
+        ),
+      ).toBe(false);
+    });
+
+    expect(logged.map((line) => JSON.parse(line))).toEqual([
+      {
+        evt: "auth_dafny_policy_mismatch",
+        fn: "decide",
+        tsResult: "error",
+        dafnyResult: "owner",
+      },
+      {
+        evt: "auth_dafny_policy_mismatch",
+        fn: "can",
+        action: "publish",
+        tsResult: "error",
+        dafnyResult: true,
+      },
+      {
+        evt: "auth_dafny_policy_mismatch",
+        fn: "planRefuses",
+        action: "view",
+        tsResult: "error",
+        dafnyResult: false,
+      },
+      {
+        evt: "auth_dafny_policy_mismatch",
+        fn: "liftsPlanCap",
+        action: "share",
+        tsResult: "error",
+        dafnyResult: true,
+      },
+      {
+        evt: "auth_dafny_policy_mismatch",
+        fn: "canSuggestAsCommenter",
+        tsResult: "error",
+        dafnyResult: true,
+      },
+    ]);
+
+    const joined = logged.join("\n");
+    expect(joined).not.toContain("alice");
+    expect(joined).not.toContain("secret-corp");
+    expect(joined).not.toContain("boom");
+  });
+
   it("default exported evalDecide/evalCan agree with TS under both flag states", () => {
     expect(evalDecide(sampleOwnerInput, false)).toBe("owner");
     expect(evalDecide(sampleOwnerInput, true)).toBe("owner");
@@ -481,4 +579,199 @@ describe("auth.dafny_policy end-to-end route parity (self-hosted and hosted)", (
       expect(mismatchCalls).toEqual([]);
     },
   );
+
+  it("enforces fail-closed forced disagreement across live REST and MCP paths", async () => {
+    const logged: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: unknown) => {
+      logged.push(String(msg));
+    });
+
+    const tag = newId().slice(0, 8);
+    const owner = await login(`dafny-e2e-owner-${tag}@x.test`, "owner");
+    const viewer = await login(`dafny-e2e-viewer-${tag}@x.test`, "member");
+    const envOff = makeEnv({
+      FLAG_OVERRIDES: `${AUTH_DAFNY_POLICY_FLAG}=false`,
+    });
+    const envOn = makeEnv({
+      FLAG_OVERRIDES: `${AUTH_DAFNY_POLICY_FLAG}=true`,
+    });
+
+    // Publish an artifact without db capability (so artifact_data_set exercises data.seed in mcp/tools/data.ts).
+    const pub = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.artifacts}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-request": "1",
+          cookie: owner.cookie,
+        },
+        body: JSON.stringify({
+          title: `Forced Disagreement ${tag}`,
+          format: "html",
+          content: "<p>hello</p>",
+        }),
+      }),
+      envOn,
+    );
+    expect(pub.status).toBe(201);
+    const { id } = (await pub.json()) as { id: string };
+
+    // Share with viewer (viewer role).
+    const shareRes = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.shares(id)}`, {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-request": "1",
+          cookie: owner.cookie,
+        },
+        body: JSON.stringify({
+          email: `dafny-e2e-viewer-${tag}@x.test`,
+          role: "viewer",
+        }),
+      }),
+      envOn,
+    );
+    expect(shareRes.status).toBe(200);
+
+    // 1. Live REST forced disagreement (Dafny says false while TS says true): fails closed 404.
+    const denySpy = vi.spyOn(Policy.__default, "Can").mockReturnValue(false);
+    const restDenied = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.artifact(id)}`, {
+        headers: { "x-oa-request": "1", cookie: owner.cookie },
+      }),
+      envOn,
+    );
+    expect(restDenied.status).toBe(404);
+    expect(
+      logged.some((line) =>
+        line.includes('"evt":"auth_dafny_policy_mismatch"'),
+      ),
+    ).toBe(true);
+    expect(logged.join("\n")).not.toContain(`dafny-e2e-owner-${tag}`);
+    expect(logged.join("\n")).not.toContain(id);
+
+    // Flag OFF with the same spy: Dafny is never invoked and REST succeeds.
+    denySpy.mockClear();
+    logged.length = 0;
+    const restOffOk = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.artifact(id)}`, {
+        headers: { "x-oa-request": "1", cookie: owner.cookie },
+      }),
+      envOff,
+    );
+    expect(restOffOk.status).toBe(200);
+    expect(denySpy).not.toHaveBeenCalled();
+    expect(logged).toEqual([]);
+    denySpy.mockRestore();
+
+    // 2. Live REST forced disagreement (Dafny wrongly says true while TS says false): still fails closed 404.
+    const allowSpy = vi.spyOn(Policy.__default, "Can").mockReturnValue(true);
+    const restViewerPatch = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.artifact(id)}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-request": "1",
+          cookie: viewer.cookie,
+        },
+        body: JSON.stringify({ title: "Escalated" }),
+      }),
+      envOn,
+    );
+    expect(restViewerPatch.status).toBe(404);
+    expect(
+      logged.some((line) =>
+        line.includes('"evt":"auth_dafny_policy_mismatch"'),
+      ),
+    ).toBe(true);
+    allowSpy.mockRestore();
+
+    // 3. Live MCP forced disagreement (PAT /mcp -> withDafnyPolicy -> enforceMcpTool & mcp/tools/data.ts evalCan).
+    const pat = await createPat(envOn, owner.userId, `dafny-mcp-${tag}`);
+    const clientOn = await connect(pat.token, { env: envOn });
+    try {
+      // Baseline ON without spy: get_artifact and artifact_data_set (data.seed path) succeed.
+      logged.length = 0;
+      const getOk = await tool(clientOn, "get_artifact", { id });
+      expect(getOk.isError).not.toBe(true);
+      const seedOk = await tool(clientOn, "artifact_data_set", {
+        id,
+        collection: "items",
+        docId: "k1",
+        data: { ok: true },
+      });
+      expect(seedOk.isError).not.toBe(true);
+      expect(
+        logged.filter((l) => l.includes("auth_dafny_policy_mismatch")),
+      ).toEqual([]);
+
+      // Forced disagreement on MCP: fails closed (isError: true) + privacy-safe mismatch log.
+      const mcpDenySpy = vi
+        .spyOn(Policy.__default, "Can")
+        .mockReturnValue(false);
+      logged.length = 0;
+      const getDenied = await tool(clientOn, "get_artifact", { id });
+      expect(getDenied.isError).toBe(true);
+      const seedDenied = await tool(clientOn, "artifact_data_set", {
+        id,
+        collection: "items",
+        docId: "k2",
+        data: { ok: false },
+      });
+      expect(seedDenied.isError).toBe(true);
+      expect(
+        logged.some((l) => l.includes('"evt":"auth_dafny_policy_mismatch"')),
+      ).toBe(true);
+      expect(logged.join("\n")).not.toContain(`dafny-e2e-owner-${tag}`);
+      expect(logged.join("\n")).not.toContain(id);
+      mcpDenySpy.mockRestore();
+
+      // Targeted disagreement specifically on ActDataSeed (mcp/tools/data.ts evalCan path).
+      const origCan = Policy.__default.Can.bind(Policy.__default);
+      const seedTag = Policy.PolicyAction.create_ActDataSeed().$tag;
+      const seedOnlySpy = vi
+        .spyOn(Policy.__default, "Can")
+        .mockImplementation((level, action, ctx) =>
+          action.$tag === seedTag ? false : origCan(level, action, ctx),
+        );
+      logged.length = 0;
+      const seedTargetedDenied = await tool(clientOn, "artifact_data_set", {
+        id,
+        collection: "items",
+        docId: "k3",
+        data: { ok: false },
+      });
+      expect(seedTargetedDenied.isError).toBe(true);
+      expect(
+        logged.some(
+          (l) =>
+            l.includes('"evt":"auth_dafny_policy_mismatch"') &&
+            l.includes('"action":"data.seed"'),
+        ),
+      ).toBe(true);
+      seedOnlySpy.mockRestore();
+    } finally {
+      await close(clientOn);
+    }
+
+    // MCP with flag OFF and deny spy: Dafny is never invoked and get_artifact succeeds.
+    const clientOff = await connect(pat.token, { env: envOff });
+    const mcpOffSpy = vi.spyOn(Policy.__default, "Can").mockReturnValue(false);
+    try {
+      logged.length = 0;
+      const getOffOk = await tool(clientOff, "get_artifact", { id });
+      expect(getOffOk.isError).not.toBe(true);
+      expect(mcpOffSpy).not.toHaveBeenCalled();
+      expect(logged).toEqual([]);
+    } finally {
+      mcpOffSpy.mockRestore();
+      await close(clientOff);
+    }
+  });
 });

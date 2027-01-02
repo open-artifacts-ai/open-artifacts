@@ -9,7 +9,7 @@ import {
 } from "@oa/shared";
 import { isHostedAiAgentKey } from "../ai/identity.js";
 import { accessCtx, accessLevel, callerOf } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { logInfo } from "../log.js";
@@ -66,7 +66,7 @@ export async function notifyDecisionRecipients(
     !access ||
     access.sealed ||
     access.artifact.comments !== 1 ||
-    !can(access.level, "comments.read", accessCtx(caller, access))
+    !evalCan(access.level, "comments.read", accessCtx(caller, access))
   )
     return;
 

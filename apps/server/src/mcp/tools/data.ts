@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { authorize, canCtx } from "../../auth/authz.js";
-import { can, dataWriteCreates, isGuestRole } from "../../auth/policy.js";
+import { evalCan } from "../../auth/dafny-policy/runtime.js";
+import { dataWriteCreates, isGuestRole } from "../../auth/policy.js";
 import { activeFreeCaps, requireFreeData } from "../../billing/caps.js";
 import { recordDataCreator } from "../../billing/creators.js";
 import { ApiError } from "../../http/errors.js";
@@ -63,7 +64,7 @@ async function storeOf(
   const { level, artifact: a } = await authorize(t.env, t.caller, id, action);
   if (
     !capsOf(a.capabilities).db &&
-    !can(level, "data.seed", canCtx(t.caller, a))
+    !evalCan(level, "data.seed", canCtx(t.caller, a))
   )
     throw new ApiError(
       "capability_denied",

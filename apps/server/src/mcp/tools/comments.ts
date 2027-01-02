@@ -6,7 +6,8 @@ import {
   newId,
 } from "@oa/shared";
 import { canCtx, capOfCaller } from "../../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../../auth/policy.js";
+import { evalCan } from "../../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole } from "../../auth/policy.js";
 import { ApiError } from "../../http/errors.js";
 import { authorizePage, recheck } from "../../page-reads/index.js";
 import { placeAskSlot, removeAskSlot } from "../../services/ask-slots.js";
@@ -255,7 +256,7 @@ export async function openComments<
     short: null,
     guest: isGuestRole(t.user.role),
     capped: capsReads(capOfCaller(caller)),
-    moderator: can(level, "comments.moderate", canCtx(caller, artifact)),
+    moderator: evalCan(level, "comments.moderate", canCtx(caller, artifact)),
     caller,
   };
   const who: CommentWho = {

@@ -35,8 +35,8 @@ import {
   roleRankQuery,
   suspendedMember,
 } from "../auth/authz.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
 import {
-  can,
   canConfigureStreams,
   dataWritersOf,
   isGuestRole,
@@ -886,7 +886,7 @@ export async function publishNative(
             input.dataWriters !== undefined ||
             input.allowAnonymousWrites !== undefined ||
             input.comments !== undefined;
-          if (sharing && !can(level, "visibility", canCtx(who, a)))
+          if (sharing && !evalCan(level, "visibility", canCtx(who, a)))
             throw new ApiError(
               "bad_request",
               "only the owner can change sharing",
@@ -939,7 +939,7 @@ export async function publishNative(
         input.dataWriters !== undefined ||
         input.allowAnonymousWrites !== undefined ||
         input.comments !== undefined;
-      if (sharing && !can(level, "visibility", canCtx(who, a)))
+      if (sharing && !evalCan(level, "visibility", canCtx(who, a)))
         throw new ApiError("bad_request", "only the owner can change sharing");
       // #3998: stream hubs are scoped to artifact.ownerId, so only the artifact's
       // owner (never a shared-space manager) may set or modify capabilities.streams.

@@ -49,12 +49,8 @@ import {
   interactiveSession,
   meetsLevel,
 } from "../auth/authz.js";
-import {
-  can,
-  capsReads,
-  isGuestRole,
-  type PolicyAction,
-} from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads, isGuestRole, type PolicyAction } from "../auth/policy.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
@@ -565,7 +561,7 @@ export function mountComments(app: AppType): void {
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
     if (viewer.guest && viewer.userId)
-      viewer.readOnly = !can(level, "comments.write", accessCtx(cw, proof));
+      viewer.readOnly = !evalCan(level, "comments.write", accessCtx(cw, proof));
     const v = { ...viewer, owner: level === "owner" };
     // A reply or decision can outlive the 500-thread page window. Verify
     // its actual thread, with the same access checks as a full read.
@@ -1502,7 +1498,7 @@ export function mountComments(app: AppType): void {
       isGuestRole(user.role) ||
       // The full ctx: the merged grant and inherited comment access, never
       // the bare canCtx (which reads as "no Viewer grant" and fails open).
-      !can(level, "comments.write", accessCtx(cw, proof))
+      !evalCan(level, "comments.write", accessCtx(cw, proof))
     )
       return c.json([]);
     return c.json(
@@ -1717,11 +1713,11 @@ const modOf = (
   who: ReturnType<typeof caller>,
   level: AccessLevel,
   artifact: ArtifactRow,
-): boolean => can(level, "comments.moderate", canCtx(who, artifact));
+): boolean => evalCan(level, "comments.moderate", canCtx(who, artifact));
 
 /** Whether the caller's level may share the artifact. */
 const shareOf = (who: ReturnType<typeof caller>, access: Access): boolean =>
-  can(access.level, "share", accessCtx(who, access));
+  evalCan(access.level, "share", accessCtx(who, access));
 
 /** The per-IP rate key of a signed-out write; the same refusal as identity() without one. */
 function guestRate(c: Context<AppEnv>): string {

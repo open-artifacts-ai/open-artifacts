@@ -17,7 +17,8 @@ import {
   planOfMember,
   publishTarget,
 } from "../auth/authz.js";
-import { can, capsReads } from "../auth/policy.js";
+import { evalCan } from "../auth/dafny-policy/runtime.js";
+import { capsReads } from "../auth/policy.js";
 import { billingOn, requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -131,7 +132,7 @@ async function threadContext(args: {
     caller,
     capped: capsReads(capOfCaller(caller)),
     guest: false,
-    moderator: can(
+    moderator: evalCan(
       proof.level,
       "comments.moderate",
       canCtx(caller, proof.artifact),
@@ -239,7 +240,7 @@ export async function runHostedAiAsk(args: {
     throw new ApiError("comments_off", "Comments are off for this page.");
   }
 
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(caller, artifact),
@@ -714,7 +715,7 @@ async function postJobReply(
     return false;
   }
   if (proof.artifact.comments !== 1) return false;
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(current.caller, proof.artifact),
@@ -842,7 +843,7 @@ export async function runBusPeerTurn(
     "comments.write",
   );
   if (proof.artifact.comments !== 1) return;
-  const moderator = can(
+  const moderator = evalCan(
     proof.level,
     "comments.moderate",
     canCtx(fresh.caller, proof.artifact),
