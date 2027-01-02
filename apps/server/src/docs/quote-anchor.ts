@@ -184,6 +184,16 @@ function canonicalContext(
   return { prefix: resolvedPrefix, suffix: resolvedSuffix };
 }
 
+function matchesWsBoundary(
+  text: string,
+  boundaryIdx: number,
+  wantsNewline: boolean,
+): boolean {
+  if (boundaryIdx < 0 || boundaryIdx >= text.length) return false;
+  const ch = text.charAt(boundaryIdx);
+  return wantsNewline ? ch === "\n" : /\s/.test(ch);
+}
+
 /**
  * Locate `{ exact, prefix, suffix }` in a ProseMirror Doc, matching client
  * `findQuoteRange` scoring (Pass 1: exact substring; Pass 2: whitespace-
@@ -191,9 +201,9 @@ function canonicalContext(
  * returning canonical `exact`, `prefix`, and `suffix` context.
  *
  * Rejects malformed lone-surrogate `exact` quotes, never splits UTF-16
- * surrogate boundaries, uses bounded direct contextual searches before falling
- * back to bare `exact` scans, and refuses unresolved truncated scans rather
- * than silently stamping an unrelated earlier occurrence.
+ * surrogate boundaries, preserves whitespace-only context constraints, uses
+ * bounded direct contextual searches before bare scans, and refuses unresolved
+ * truncated scans rather than silently stamping an unrelated earlier match.
  */
 export function findDocQuote(
   doc: PMNode,
@@ -211,26 +221,38 @@ export function findDocQuote(
   }
   const rawPrefix = quote.prefix ?? "";
   const rawSuffix = quote.suffix ?? "";
+  const hasPrefix = rawPrefix.length > 0;
+  const hasSuffix = rawSuffix.length > 0;
   const prefix = hasLoneSurrogate(rawPrefix) ? "" : rawPrefix;
   const suffix = hasLoneSurrogate(rawSuffix) ? "" : rawSuffix;
+  const normPrefix = prefix.replace(/\s+/g, " ").trim();
+  const normSuffix = suffix.replace(/\s+/g, " ").trim();
+  const wsOnlyPrefix = prefix.length > 0 && normPrefix === "";
+  const wsOnlySuffix = suffix.length > 0 && normSuffix === "";
+  const prefixWantsNewline = wsOnlyPrefix && prefix.includes("\n");
+  const suffixWantsNewline = wsOnlySuffix && suffix.includes("\n");
+  const prefixCollapse = wsOnlyPrefix ? (prefixWantsNewline ? "\n" : " ") : "";
+  const suffixCollapse = wsOnlySuffix ? (suffixWantsNewline ? "\n" : " ") : "";
+
   const { text, posAtText } = flattened ?? flattenDocText(doc);
   if (!text) return null;
 
   // Pass 1: exact substring match (parity with dashboard `findQuoteRange`,
-  // plus direct contextual needle searches and a lower-weight normalized
-  // context tie-breaker for Markdown `\n\n` prefixes/suffixes).
+  // plus direct contextual needle searches — including collapsed separator
+  // lookups for whitespace-only `\n\n` / space contexts — and a lower-weight
+  // normalized context tie-breaker for Markdown `\n\n` prefixes/suffixes).
   {
-    const normPrefix = prefix.replace(/\s+/g, " ").trim();
-    const normSuffix = suffix.replace(/\s+/g, " ").trim();
-    const prefixTail = prefix ? tail16(prefix) : "";
-    const suffixHead = suffix ? head16(suffix) : "";
-    const maxScore = (prefix ? 4 : 0) + (suffix ? 4 : 0);
+    const prefixTail = prefix && !wsOnlyPrefix ? tail16(prefix) : "";
+    const suffixHead = suffix && !wsOnlySuffix ? head16(suffix) : "";
+    const maxScore = (hasPrefix ? 4 : 0) + (hasSuffix ? 4 : 0);
 
     type ExactCandidate = {
       idx: number;
       end: number;
       from: number;
       to: number;
+      preScore: number;
+      sufScore: number;
       score: number;
     };
     const state: { best: ExactCandidate | null } = { best: null };
@@ -251,34 +273,46 @@ export function findDocQuote(
       ) {
         return false;
       }
-      let score = 0;
+      let preScore = 0;
       if (prefix) {
         const before = text.slice(Math.max(0, idx - prefix.length), idx);
-        if (before === prefix) score += 4;
-        else if (prefixTail && before.endsWith(prefixTail)) score += 2;
-        else if (normPrefix) {
+        if (before === prefix) preScore = 4;
+        else if (wsOnlyPrefix) {
+          if (matchesWsBoundary(text, idx - 1, prefixWantsNewline)) {
+            preScore = 3;
+          }
+        } else if (prefixTail && before.endsWith(prefixTail)) {
+          preScore = 2;
+        } else if (normPrefix) {
           const wide = text
             .slice(Math.max(0, idx - prefix.length * 2 - 16), idx)
             .replace(/\s+/g, " ")
             .trimEnd();
-          if (wide.endsWith(normPrefix)) score += 1;
+          if (wide.endsWith(normPrefix)) preScore = 1;
         }
       }
+      let sufScore = 0;
       if (suffix) {
         const after = text.slice(end, end + suffix.length);
-        if (after === suffix) score += 4;
-        else if (suffixHead && after.startsWith(suffixHead)) score += 2;
-        else if (normSuffix) {
+        if (after === suffix) sufScore = 4;
+        else if (wsOnlySuffix) {
+          if (matchesWsBoundary(text, end, suffixWantsNewline)) {
+            sufScore = 3;
+          }
+        } else if (suffixHead && after.startsWith(suffixHead)) {
+          sufScore = 2;
+        } else if (normSuffix) {
           const wide = text
             .slice(end, end + suffix.length * 2 + 16)
             .replace(/\s+/g, " ")
             .trimStart();
-          if (wide.startsWith(normSuffix)) score += 1;
+          if (wide.startsWith(normSuffix)) sufScore = 1;
         }
       }
+      const score = preScore + sufScore;
       if (state.best === null || score > state.best.score) {
         if (doc.textBetween(from, to, "\n") !== exact) return false;
-        state.best = { idx, end, from, to, score };
+        state.best = { idx, end, from, to, preScore, sufScore, score };
       }
       return state.best !== null && state.best.score === maxScore;
     };
@@ -304,20 +338,54 @@ export function findDocQuote(
 
     // Direct contextual lookups locate exact matches past MAX_QUOTE_CANDIDATES
     // repeated bare `exact` occurrences in O(1) bounded work.
+    let literalTruncated = false;
     if (prefix && suffix) {
-      scanNeedle(prefix + exact + suffix, prefix.length);
+      literalTruncated ||= scanNeedle(prefix + exact + suffix, prefix.length);
     }
     if ((state.best === null || state.best.score < maxScore) && prefix) {
-      scanNeedle(prefix + exact, prefix.length);
+      literalTruncated ||= scanNeedle(prefix + exact, prefix.length);
     }
     if ((state.best === null || state.best.score < maxScore) && suffix) {
-      scanNeedle(exact + suffix, 0);
+      literalTruncated ||= scanNeedle(exact + suffix, 0);
     }
+
+    // Collapsed-separator direct lookups for whitespace-only contexts (e.g.
+    // Markdown `\n\n` matching ProseMirror `\n`, or spaces matching `" "`).
+    if (
+      (wsOnlyPrefix || wsOnlySuffix) &&
+      (state.best === null || state.best.score < maxScore)
+    ) {
+      const pNeedle = wsOnlyPrefix ? prefixCollapse : prefix;
+      const sNeedle = wsOnlySuffix ? suffixCollapse : suffix;
+      if (pNeedle && sNeedle) {
+        scanNeedle(pNeedle + exact + sNeedle, pNeedle.length);
+      }
+      if ((state.best === null || state.best.score < maxScore) && pNeedle) {
+        scanNeedle(pNeedle + exact, pNeedle.length);
+      }
+      if ((state.best === null || state.best.score < maxScore) && sNeedle) {
+        scanNeedle(exact + sNeedle, 0);
+      }
+    }
+
+    const strongCollapsedMatch =
+      (wsOnlyPrefix || wsOnlySuffix) &&
+      !literalTruncated &&
+      state.best !== null &&
+      (!hasPrefix || state.best.preScore >= 3) &&
+      (!hasSuffix || state.best.sufScore >= 3);
+
     let truncated = false;
-    if (state.best === null || state.best.score < maxScore) {
+    if (
+      !strongCollapsedMatch &&
+      (state.best === null || state.best.score < maxScore)
+    ) {
       truncated = scanNeedle(exact, 0);
     }
-    if (state.best !== null && (!truncated || state.best.score === maxScore)) {
+    if (
+      state.best !== null &&
+      (!truncated || strongCollapsedMatch || state.best.score === maxScore)
+    ) {
       const hit = state.best;
       const ctx = canonicalContext(text, hit.idx, hit.end, prefix, suffix);
       return {
@@ -332,17 +400,17 @@ export function findDocQuote(
 
   // Pass 2: whitespace-normalized fallback (handles Markdown `\n\n` across
   // paragraphs, `\r\n`, and collapsed/trimmed whitespace) while returning the
-  // doc's canonical `doc.textBetween(from, to, "\n")` as `exact`.
+  // doc's canonical `doc.textBetween(from, to, "\n")` as `exact`. Non-empty
+  // contexts (including whitespace-only or malformed ones) always remain part
+  // of `maxScore` so a truncated scan can never silently pick occurrence #1.
   const normQuote = exact.replace(/\s+/g, " ").trim();
   if (!normQuote) return null;
   const { norm, origIndex } = buildNormalizedView(text);
   if (!norm || normQuote.length > norm.length) return null;
 
-  const normPrefix = prefix.replace(/\s+/g, " ").trim();
-  const normSuffix = suffix.replace(/\s+/g, " ").trim();
   const normPrefixTail = normPrefix ? tail16(normPrefix) : "";
   const normSuffixHead = normSuffix ? head16(normSuffix) : "";
-  const maxScore = (normPrefix ? 2 : 0) + (normSuffix ? 2 : 0);
+  const maxScore = (hasPrefix ? 2 : 0) + (hasSuffix ? 2 : 0);
 
   type NormCandidate = {
     origStart: number;
@@ -375,14 +443,22 @@ export function findDocQuote(
       return false;
     }
     let score = 0;
-    if (normPrefix) {
+    if (wsOnlyPrefix) {
+      if (matchesWsBoundary(text, origStart - 1, prefixWantsNewline)) {
+        score += 2;
+      }
+    } else if (normPrefix) {
       const before = norm
         .slice(Math.max(0, idx - normPrefix.length - 1), idx)
         .trimEnd();
       if (before.endsWith(normPrefix)) score += 2;
       else if (normPrefixTail && before.endsWith(normPrefixTail)) score += 1;
     }
-    if (normSuffix) {
+    if (wsOnlySuffix) {
+      if (matchesWsBoundary(text, origEnd, suffixWantsNewline)) {
+        score += 2;
+      }
+    } else if (normSuffix) {
       const after = norm.slice(end, end + normSuffix.length + 1).trimStart();
       if (after.startsWith(normSuffix)) score += 2;
       else if (normSuffixHead && after.startsWith(normSuffixHead)) score += 1;
@@ -427,31 +503,43 @@ export function findDocQuote(
     );
   };
 
-  // Direct contextual normalized lookups (both spaced and adjacent joins).
-  if (normPrefix && normSuffix) {
-    for (const preSep of [" ", ""]) {
-      for (const sufSep of [" ", ""]) {
+  // Direct contextual normalized lookups (including space-separator tokens
+  // for whitespace-only prefix/suffix contexts).
+  const preTokens = wsOnlyPrefix
+    ? [" "]
+    : normPrefix
+      ? [`${normPrefix} `, normPrefix]
+      : [];
+  const sufTokens = wsOnlySuffix
+    ? [" "]
+    : normSuffix
+      ? [` ${normSuffix}`, normSuffix]
+      : [];
+
+  if (preTokens.length > 0 && sufTokens.length > 0) {
+    for (const pre of preTokens) {
+      for (const suf of sufTokens) {
         if (state.best !== null && state.best.score === maxScore) break;
-        scanNormNeedle(
-          normPrefix + preSep + normQuote + sufSep + normSuffix,
-          normPrefix.length + preSep.length,
-        );
+        scanNormNeedle(pre + normQuote + suf, pre.length);
       }
     }
   }
-  if ((state.best === null || state.best.score < maxScore) && normPrefix) {
-    for (const preSep of [" ", ""]) {
+  if (
+    (state.best === null || state.best.score < maxScore) &&
+    preTokens.length > 0
+  ) {
+    for (const pre of preTokens) {
       if (state.best !== null && state.best.score === maxScore) break;
-      scanNormNeedle(
-        normPrefix + preSep + normQuote,
-        normPrefix.length + preSep.length,
-      );
+      scanNormNeedle(pre + normQuote, pre.length);
     }
   }
-  if ((state.best === null || state.best.score < maxScore) && normSuffix) {
-    for (const sufSep of [" ", ""]) {
+  if (
+    (state.best === null || state.best.score < maxScore) &&
+    sufTokens.length > 0
+  ) {
+    for (const suf of sufTokens) {
       if (state.best !== null && state.best.score === maxScore) break;
-      scanNormNeedle(normQuote + sufSep + normSuffix, 0);
+      scanNormNeedle(normQuote + suf, 0);
     }
   }
   let truncated = false;

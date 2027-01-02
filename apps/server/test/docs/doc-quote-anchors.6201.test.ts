@@ -395,6 +395,95 @@ describe("quote-anchor pure ProseMirror/Yjs resolution (#6201)", () => {
     }
   });
 
+  it("preserves whitespace-only prefix/suffix constraints across truncated scans (Codex R2)", () => {
+    // Repro 1: `"xfoo ".repeat(512) + "\n\nfoo"` with whitespace-only prefix `"\n\n"`.
+    const prePair = makeDocPair(`${"xfoo ".repeat(512)}\n\nfoo`);
+    try {
+      const resolved = must(
+        resolveDocQuoteAnchor(prePair.pm, prePair.ydoc, prePair.frag, {
+          exact: "foo",
+          prefix: "\n\n",
+          suffix: "",
+        }),
+        "whitespace-only prefix tail match",
+      );
+      const a = must(
+        resolvePosition(
+          prePair.pm,
+          prePair.ydoc,
+          prePair.frag,
+          Y.decodeRelativePosition(fromBase64(resolved.yjs.from)),
+        ),
+        "tail from",
+      );
+      const b = must(
+        resolvePosition(
+          prePair.pm,
+          prePair.ydoc,
+          prePair.frag,
+          Y.decodeRelativePosition(fromBase64(resolved.yjs.to)),
+        ),
+        "tail to",
+      );
+      expect(a).toBeGreaterThan(512 * 5);
+      expect(b - a).toBe(3);
+      expect(prePair.pm.textBetween(a, b, "\n")).toBe("foo");
+      expect(resolved.prefix.endsWith("\n")).toBe(true);
+    } finally {
+      prePair.ydoc.destroy();
+    }
+
+    // Repro 2: `"fooX ".repeat(512) + "foo\n\nend"` with whitespace-only suffix `"\n\n"`.
+    const sufPair = makeDocPair(`${"fooX ".repeat(512)}foo\n\nend`);
+    try {
+      const resolved = must(
+        resolveDocQuoteAnchor(sufPair.pm, sufPair.ydoc, sufPair.frag, {
+          exact: "foo",
+          prefix: "",
+          suffix: "\n\n",
+        }),
+        "whitespace-only suffix tail match",
+      );
+      const a = must(
+        resolvePosition(
+          sufPair.pm,
+          sufPair.ydoc,
+          sufPair.frag,
+          Y.decodeRelativePosition(fromBase64(resolved.yjs.from)),
+        ),
+        "suffix tail from",
+      );
+      const b = must(
+        resolvePosition(
+          sufPair.pm,
+          sufPair.ydoc,
+          sufPair.frag,
+          Y.decodeRelativePosition(fromBase64(resolved.yjs.to)),
+        ),
+        "suffix tail to",
+      );
+      expect(a).toBeGreaterThan(512 * 5);
+      expect(sufPair.pm.textBetween(a, b, "\n")).toBe("foo");
+      expect(resolved.suffix.startsWith("\n")).toBe(true);
+    } finally {
+      sufPair.ydoc.destroy();
+    }
+
+    // Unresolved whitespace-only prefix/suffix on >512 repeats rejects rather than stamping #1.
+    const noBreakPre = markdownToDoc("xfoo ".repeat(513)).doc;
+    expect(
+      findDocQuote(noBreakPre, { exact: "foo", prefix: "\n\n" }),
+    ).toBeNull();
+    const noBreakSuf = markdownToDoc("fooX ".repeat(513)).doc;
+    expect(
+      findDocQuote(noBreakSuf, { exact: "foo", suffix: "\n\n" }),
+    ).toBeNull();
+    // Malformed lone-surrogate context over >512 repeats also rejects rather than stamping #1.
+    expect(
+      findDocQuote(noBreakPre, { exact: "foo", prefix: "\ude80" }),
+    ).toBeNull();
+  });
+
   it("rejects split/lone UTF-16 surrogate quotes and regenerates malformed prefix/suffix context", () => {
     const { pm, ydoc, frag } = makeDocPair("🚀target🎉");
     const hasLoneSurrogate = (s: string) =>
