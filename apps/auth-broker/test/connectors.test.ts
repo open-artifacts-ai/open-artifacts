@@ -619,6 +619,73 @@ describe.each([
       expires_in: 3599,
       scope: spec.scopes,
     });
+
+    // #6219: Upstream network failure, 429, 5xx, and non-revocation errors must
+    // stay retryable (503 / 429 upstream_unavailable), never 400 invalid_grant.
+    const sendRefresh = async () => {
+      const r = await brokerConnectorRefreshRequest(
+        { url: BROKER, installId: "inst-a", signingKey: KEY_A },
+        preset,
+        { refreshToken: "rt-old" },
+      );
+      return broker.fetch(r as never, baseEnv());
+    };
+
+    tokenHandler = () => {
+      throw new TypeError("network down");
+    };
+    const netRes = await sendRefresh();
+    expect(netRes.status).toBe(503);
+    expect(await netRes.json()).toEqual({ error: "upstream_unavailable" });
+
+    tokenHandler = () =>
+      Response.json({ error: "rate_limit_exceeded" }, { status: 429 });
+    const rlRes = await sendRefresh();
+    expect(rlRes.status).toBe(429);
+    expect(await rlRes.json()).toEqual({ error: "upstream_unavailable" });
+
+    tokenHandler = () => new Response("Service Unavailable", { status: 503 });
+    const s503Res = await sendRefresh();
+    expect(s503Res.status).toBe(503);
+    expect(await s503Res.json()).toEqual({ error: "upstream_unavailable" });
+
+    tokenHandler = () =>
+      Response.json({ error: "temporarily_unavailable" }, { status: 400 });
+    const nonRevoke400 = await sendRefresh();
+    expect(nonRevoke400.status).toBe(503);
+    expect(await nonRevoke400.json()).toEqual({
+      error: "upstream_unavailable",
+    });
+
+    tokenHandler = () =>
+      new Response("<html>Bad Request</html>", { status: 400 });
+    const html400 = await sendRefresh();
+    expect(html400.status).toBe(503);
+    expect(await html400.json()).toEqual({ error: "upstream_unavailable" });
+
+    tokenHandler = () => Response.json({ ok: true });
+    const noTokRes = await sendRefresh();
+    expect(noTokRes.status).toBe(502);
+    expect(await noTokRes.json()).toEqual({ error: "upstream_unavailable" });
+
+    // Explicit provider revocation codes on 400 / 401 map to 400 invalid_grant.
+    for (const code of [
+      "invalid_grant",
+      "invalid_token",
+      "unauthorized_client",
+      "access_denied",
+      "invalid_rapt",
+    ] as const) {
+      tokenHandler = () => Response.json({ error: code }, { status: 400 });
+      const revRes = await sendRefresh();
+      expect(revRes.status, code).toBe(400);
+      expect(await revRes.json()).toEqual({ error: "invalid_grant" });
+    }
+    tokenHandler = () =>
+      Response.json({ error: "invalid_grant" }, { status: 401 });
+    const rev401 = await sendRefresh();
+    expect(rev401.status).toBe(400);
+    expect(await rev401.json()).toEqual({ error: "invalid_grant" });
   });
 });
 

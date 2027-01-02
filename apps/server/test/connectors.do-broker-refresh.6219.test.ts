@@ -337,7 +337,7 @@ async function connectorStatus(e: Env, connectorId: string) {
 
 function stubGmailUpstream(opts: {
   getValidToken: () => string;
-  onRefreshToken?: (refreshToken: string) => Response;
+  onRefreshToken?: (refreshToken: string) => Response | Promise<Response>;
 }) {
   const spec = CONNECTOR_OAUTH_SPECS.gmail;
   vi.stubGlobal(
@@ -664,7 +664,8 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
       status: 429,
     });
 
-    // (d) Network error thrown by broker fetch.
+    // (d) Network error thrown by broker fetch, plus generic 400 exchange_failed
+    // (older broker during rolling deploy) and 401 unauthorized (install auth error).
     const envNetErr: Env = {
       ...noBrokerEnv,
       BROKER: {
@@ -686,6 +687,52 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
       ok: false,
       kind: "transient",
       reason: "network_error",
+    });
+
+    const envOldBroker400: Env = {
+      ...noBrokerEnv,
+      BROKER: {
+        fetch: async () =>
+          Response.json({ error: "exchange_failed" }, { status: 400 }),
+      } as unknown as Fetcher,
+    };
+    expect(
+      await withoutBrokerProps(() =>
+        refreshBrokerConnectorTokens(
+          envOldBroker400,
+          alice.userId,
+          connectorId,
+          "gmail",
+        ),
+      ),
+    ).toEqual({
+      ok: false,
+      kind: "transient",
+      reason: "exchange_failed",
+      status: 400,
+    });
+
+    const envBroker401: Env = {
+      ...noBrokerEnv,
+      BROKER: {
+        fetch: async () =>
+          Response.json({ error: "unauthorized" }, { status: 401 }),
+      } as unknown as Fetcher,
+    };
+    expect(
+      await withoutBrokerProps(() =>
+        refreshBrokerConnectorTokens(
+          envBroker401,
+          alice.userId,
+          connectorId,
+          "gmail",
+        ),
+      ),
+    ).toEqual({
+      ok: false,
+      kind: "transient",
+      reason: "broker_unauthorized",
+      status: 401,
     });
 
     // (e) Direct DO refresh path with env.BROKER returning 503 must ALSO preserve connected status & grants.
@@ -755,11 +802,80 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
     expect(joinedLogs).not.toContain("google-access-v1");
   });
 
-  it("still marks needs_reconnect and clears grants on genuine invalid_grant (400 and 401)", async () => {
-    for (const [status, errorBody, expectedReason] of [
-      [400, { error: "invalid_grant" }, "revoked"],
-      [401, { error: "unauthorized" }, "unauthorized"],
+  it("preserves provider network errors, 429, and 503 as transient end-to-end through real auth-broker without disconnecting or clearing grants", async () => {
+    const { brokerEnv, hostedEnv, brokerGate } = await makeBrokerFixture();
+    let validToken = "google-access-v1";
+    let providerMode: "network" | "429" | "503" = "network";
+
+    stubGmailUpstream({
+      getValidToken: () => validToken,
+      onRefreshToken: () => {
+        if (providerMode === "network") {
+          throw new TypeError("provider connection reset");
+        }
+        if (providerMode === "429") {
+          return Response.json({ error: "rate_limit" }, { status: 429 });
+        }
+        return new Response("upstream 503", { status: 503 });
+      },
+    });
+
+    const connectorId = await connectGmailWithAlwaysGrant(
+      hostedEnv,
+      brokerEnv,
+      brokerGate,
+      hostedEnv,
+    );
+    validToken = "google-access-v2";
+
+    for (const [mode, expected] of [
+      [
+        "network",
+        { ok: false, kind: "transient", reason: "upstream_5xx", status: 503 },
+      ],
+      [
+        "429",
+        { ok: false, kind: "transient", reason: "rate_limited", status: 429 },
+      ],
+      [
+        "503",
+        { ok: false, kind: "transient", reason: "upstream_5xx", status: 503 },
+      ],
     ] as const) {
+      providerMode = mode;
+      expect(
+        await withoutBrokerProps(() =>
+          refreshBrokerConnectorTokens(
+            hostedEnv,
+            alice.userId,
+            connectorId,
+            "gmail",
+          ),
+        ),
+      ).toEqual(expected);
+
+      // Direct DO invoke through real auth-broker also keeps status connected and grant intact.
+      const reply = await withoutBrokerProps(() =>
+        assistant(hostedEnv, alice.userId).invoke("gmail", {
+          tool: "list_messages",
+          args: {},
+          afterRead: false,
+          allowBrokerRefresh: true,
+        }),
+      );
+      expect(reply.error).toBe(TRANSIENT_BROKER_REFRESH_MESSAGE);
+      expect(reply.prompt).toBeUndefined();
+      expect((await connectorStatus(hostedEnv, connectorId))?.status).toBe(
+        "connected",
+      );
+      expect(await readGrant(hostedEnv, connectorId)).toMatchObject({
+        scope: "always",
+      });
+    }
+  });
+
+  it("still marks needs_reconnect and clears grants on genuine invalid_grant (400 and 401)", async () => {
+    for (const status of [400, 401] as const) {
       const { brokerEnv, hostedEnv, brokerGate } = await makeBrokerFixture();
       let validToken = "google-access-v1";
       stubGmailUpstream({ getValidToken: () => validToken });
@@ -780,7 +896,8 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
       const revokedEnv: Env = {
         ...noBrokerDoEnv,
         BROKER: {
-          fetch: async () => Response.json(errorBody, { status }),
+          fetch: async () =>
+            Response.json({ error: "invalid_grant" }, { status }),
         } as unknown as Fetcher,
         AI: scriptedAi([
           [
@@ -804,7 +921,7 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
       expect(directCheck).toEqual({
         ok: false,
         kind: "needs_reconnect",
-        reason: expectedReason,
+        reason: "revoked",
         status,
       });
 
@@ -837,7 +954,7 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
     }
   });
 
-  it("also marks needs_reconnect and clears grants when direct DO refresh receives 400 exchange_failed from real auth-broker", async () => {
+  it("also marks needs_reconnect and clears grants when direct DO refresh receives 400 invalid_grant from real auth-broker", async () => {
     const { brokerEnv, hostedEnv, brokerGate } = await makeBrokerFixture();
     let validToken = "google-access-v1";
     stubGmailUpstream({
@@ -871,6 +988,86 @@ describe("HOSTED=1 DO-alarm broker token refresh (#6219)", () => {
       "needs_reconnect",
     );
     expect(await readGrant(hostedEnv, connectorId)).toBeUndefined();
+  });
+
+  it("POST /api/v1/ai/connectors/:id/refresh preserves connected status and grants on transient broker failure, and marks needs_reconnect on invalid_grant", async () => {
+    for (const doHasBroker of [false, true] as const) {
+      const { brokerEnv, hostedEnv, brokerGate } = await makeBrokerFixture();
+      let validToken = "google-access-v1";
+      let refreshMode: "503" | "invalid_grant" = "503";
+
+      stubGmailUpstream({
+        getValidToken: () => validToken,
+        onRefreshToken: () =>
+          refreshMode === "503"
+            ? new Response("temporarily down", { status: 503 })
+            : Response.json({ error: "invalid_grant" }, { status: 400 }),
+      });
+
+      const doEnv: Env = doHasBroker
+        ? hostedEnv
+        : { ...hostedEnv, BROKER: undefined };
+      const routeEnv: Env = doHasBroker
+        ? hostedEnv
+        : { ...hostedEnv, BROKER: undefined };
+      const connectorId = await connectGmailWithAlwaysGrant(
+        hostedEnv,
+        brokerEnv,
+        brokerGate,
+        doEnv,
+      );
+      validToken = "google-access-v2";
+
+      // 1. Transient provider 503 -> manual refresh returns retryable error without marking needs_reconnect or wiping grants.
+      refreshMode = "503";
+      const transientRes = await req(
+        R.aiConnectorRefresh(connectorId),
+        "POST",
+        {},
+        routeEnv,
+        { AUTH_BROKER: brokerGate },
+      );
+      expect(transientRes.status).toBe(200);
+      const transientBody = (await transientRes.json()) as {
+        ok: boolean;
+        connector?: { status: string };
+        error?: string;
+        brokerRefresh?: unknown;
+      };
+      expect(transientBody.ok).toBe(false);
+      expect(transientBody.error).toBe(TRANSIENT_BROKER_REFRESH_MESSAGE);
+      expect(transientBody.connector?.status).toBe("connected");
+      expect(transientBody.brokerRefresh).toBeUndefined();
+      expect((await connectorStatus(hostedEnv, connectorId))?.status).toBe(
+        "connected",
+      );
+      expect(await readGrant(hostedEnv, connectorId)).toMatchObject({
+        scope: "always",
+      });
+
+      // 2. Genuine invalid_grant -> manual refresh marks needs_reconnect and clears grants.
+      refreshMode = "invalid_grant";
+      const revokedRes = await req(
+        R.aiConnectorRefresh(connectorId),
+        "POST",
+        {},
+        routeEnv,
+        { AUTH_BROKER: brokerGate },
+      );
+      expect(revokedRes.status).toBe(200);
+      const revokedBody = (await revokedRes.json()) as {
+        ok: boolean;
+        connector?: { status: string };
+        error?: string;
+      };
+      expect(revokedBody.ok).toBe(false);
+      expect(revokedBody.error).toBe("Reconnect this account.");
+      expect(revokedBody.connector?.status).toBe("needs_reconnect");
+      expect((await connectorStatus(hostedEnv, connectorId))?.status).toBe(
+        "needs_reconnect",
+      );
+      expect(await readGrant(hostedEnv, connectorId)).toBeUndefined();
+    }
   });
 
   it("verifies brokerFetch uses props before binding on HOSTED=1 even when both are present", async () => {

@@ -23,6 +23,7 @@ import {
 import {
   parseOAuthTokens,
   refreshBrokerConnectorTokens,
+  TRANSIENT_BROKER_REFRESH_MESSAGE,
 } from "../ai/connector-broker.js";
 import {
   callLocalStdioConnectorTool,
@@ -203,24 +204,57 @@ export function mountConnectors(app: AppType) {
   });
   app.post("/api/v1/ai/connectors/:id/refresh", async (c) => {
     const id = c.req.param("id");
-    let result = await run(c, { op: "refresh", id });
-    if (
+    let result = await run(c, { op: "refresh", id, allowBrokerRefresh: true });
+    const brokerRefresh =
       result &&
-      "connector" in result &&
-      result.connector &&
-      result.connector.status === "needs_reconnect" &&
-      isStaticOAuthConnectorPreset(result.connector.presetId) &&
-      c.var.user &&
-      (
-        await refreshBrokerConnectorTokens(
-          c.env,
-          c.var.user.id,
+      "brokerRefresh" in result &&
+      result.brokerRefresh &&
+      typeof result.brokerRefresh === "object" &&
+      "connectorId" in result.brokerRefresh &&
+      "presetId" in result.brokerRefresh &&
+      typeof result.brokerRefresh.connectorId === "string" &&
+      typeof result.brokerRefresh.presetId === "string" &&
+      isStaticOAuthConnectorPreset(result.brokerRefresh.presetId)
+        ? {
+            connectorId: result.brokerRefresh.connectorId,
+            presetId: result.brokerRefresh.presetId,
+          }
+        : null;
+    if (brokerRefresh && c.var.user) {
+      const { connectorId, presetId } = brokerRefresh;
+      const refreshed = await refreshBrokerConnectorTokens(
+        c.env,
+        c.var.user.id,
+        connectorId,
+        presetId,
+      );
+      if (refreshed.ok) {
+        result = await run(c, {
+          op: "refresh",
           id,
-          result.connector.presetId,
-        )
-      ).ok
-    ) {
-      result = await run(c, { op: "refresh", id });
+          allowBrokerRefresh: false,
+        });
+      } else if (refreshed.kind === "needs_reconnect") {
+        const marked = await run(c, {
+          op: "mark_needs_reconnect",
+          id: connectorId,
+        });
+        return c.json({
+          ok: false,
+          ...(marked && "connector" in marked
+            ? { connector: marked.connector }
+            : {}),
+          error: "Reconnect this account.",
+        });
+      } else {
+        return c.json({
+          ok: false,
+          ...(result && "connector" in result
+            ? { connector: result.connector }
+            : {}),
+          error: TRANSIENT_BROKER_REFRESH_MESSAGE,
+        });
+      }
     }
     return c.json(result);
   });

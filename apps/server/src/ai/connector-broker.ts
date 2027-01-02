@@ -23,9 +23,7 @@ export const TRANSIENT_BROKER_REFRESH_MESSAGE =
 
 export type BrokerRefreshNeedsReconnectReason =
   | "missing_refresh_token"
-  | "revoked"
-  | "exchange_failed"
-  | "unauthorized";
+  | "revoked";
 
 export type BrokerRefreshTransientReason =
   | "aborted"
@@ -36,6 +34,8 @@ export type BrokerRefreshTransientReason =
   | "gate_stale"
   | "gate_refused"
   | "stale_assertion"
+  | "exchange_failed"
+  | "broker_unauthorized"
   | "rate_limited"
   | "upstream_5xx"
   | "unexpected_status"
@@ -165,6 +165,17 @@ export async function exchangeBrokerConnectorTokens(
       error?: unknown;
     } | null;
     const errCode = typeof body?.error === "string" ? body.error : undefined;
+    if (
+      (res.status === 400 || res.status === 401) &&
+      errCode === "invalid_grant"
+    ) {
+      return fail({
+        ok: false,
+        kind: "needs_reconnect",
+        reason: "revoked",
+        status: res.status,
+      });
+    }
     if (res.status === 401 && errCode === "stale") {
       return fail({
         ok: false,
@@ -173,19 +184,19 @@ export async function exchangeBrokerConnectorTokens(
         status: res.status,
       });
     }
-    if (res.status === 400 || res.status === 401) {
-      const reason: BrokerRefreshNeedsReconnectReason =
-        errCode === "invalid_grant"
-          ? "revoked"
-          : errCode === "exchange_failed"
-            ? "exchange_failed"
-            : res.status === 401
-              ? "unauthorized"
-              : "revoked";
+    if (res.status === 400 && errCode === "exchange_failed") {
       return fail({
         ok: false,
-        kind: "needs_reconnect",
-        reason,
+        kind: "transient",
+        reason: "exchange_failed",
+        status: res.status,
+      });
+    }
+    if (res.status === 401) {
+      return fail({
+        ok: false,
+        kind: "transient",
+        reason: "broker_unauthorized",
         status: res.status,
       });
     }
