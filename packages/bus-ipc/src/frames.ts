@@ -834,6 +834,11 @@ export const StatusReply = z.object({
         state: z.string(),
         /** Why an `unlinked` session is: the helper never called, or its proof expired or was refused. */
         cause: z.string().optional(),
+        /** #6213: session's active bus lane/origin vs requested target instance/origin when known. */
+        active_instance: z.string().max(64).optional(),
+        active_origin: z.string().max(256).optional(),
+        target_instance: z.string().max(64).optional(),
+        target_origin: z.string().max(256).optional(),
         /** #3593: the session's process. Never a proof, a hash or a header. */
         pid: z.number().optional(),
         /** #3593: when the session last took a proof (ms since epoch). */
@@ -849,6 +854,11 @@ export const StatusReply = z.object({
         cause: z.string(),
         /** #3593: the process whose proof attempt failed. */
         pid: z.number().optional(),
+        /** #6213: session's active bus lane/origin vs requested target instance/origin when known. */
+        active_instance: z.string().max(64).optional(),
+        active_origin: z.string().max(256).optional(),
+        target_instance: z.string().max(64).optional(),
+        target_origin: z.string().max(256).optional(),
       }),
     )
     .optional(),
@@ -892,6 +902,14 @@ export const LinkProofed = z.object({
   bound: z.boolean(),
   /** #3289 / #3290: why `bound` is false (e.g. `no_process_start`, `process_mismatch`, `wrong_instance`, `not_added`, `revoked`). Absent from older daemons. */
   reason: z.string().max(64).optional(),
+  /** #6213: session's active bus lane name, when refused due to instance mismatch/not_added/revoked. */
+  active_instance: z.string().max(64).optional(),
+  /** #6213: session's active bus lane hub origin, when refused due to instance mismatch/not_added/revoked. */
+  active_origin: z.string().max(256).optional(),
+  /** #6213: requested target instance name, when known. */
+  target_instance: z.string().max(64).optional(),
+  /** #6213: requested target instance origin, when known. */
+  target_origin: z.string().max(256).optional(),
 });
 
 /** The reply to `set_waiting` (#3363): whether a live agent's waiting state was forwarded. */

@@ -1073,50 +1073,64 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
           proof: new Headers(init?.headers).get(LINK_PROOF_HEADER),
         }),
     });
-    const call = async () => {
-      const pending = proxy.call({ name: "create_upload" });
+    const call = async (name = "create_upload") => {
+      const pending = proxy.call({ name });
       await vi.advanceTimersByTimeAsync(120);
-      return ((await pending) as { proof: string | null }).proof;
+      return await pending;
     };
+    const callProof = async (name = "create_upload") =>
+      ((await call(name)) as { proof: string | null }).proof;
     const s1 = Buffer.alloc(32, 1).toString("base64url");
 
     // A session that never bound sends nothing on a failed bind.
     mode = "hang";
-    expect(await call()).toBeNull();
+    expect(await callProof()).toBeNull();
 
     // Confirmed bind, then the daemon stalls: the same proof still goes out.
     mode = "bind";
-    expect(await call()).toBe(s1);
+    expect(await callProof()).toBe(s1);
     for (const m of ["hang", "down"] as const) {
       mode = m;
-      expect(await call()).toBe(s1);
+      expect(await callProof()).toBe(s1);
     }
 
     // Another session on the same proxy never borrows s-1's proof.
     current = { key: "claude:s-2", hello: hello("s-2") };
     mode = "hang";
-    expect(await call()).toBeNull();
+    expect(await callProof()).toBeNull();
 
     // Any answer that does not bind (bare or with a reason, an error frame, or
     // a hello the daemon no longer attests) forgets it until a new bind.
     current = { key: "claude:s-1", hello: hello("s-1") };
-    for (const refusal of [
-      "unbound",
-      "revoked",
-      "error",
-      "unattested",
-    ] as const) {
+    for (const refusal of ["unbound", "error", "unattested"] as const) {
       mode = "bind";
-      expect(await call()).toBe(s1);
+      expect(await callProof()).toBe(s1);
       mode = refusal;
-      expect(await call()).toBeNull();
+      expect(await callProof()).toBeNull();
       mode = "hang";
-      expect(await call()).toBeNull();
+      expect(await callProof()).toBeNull();
     }
+    // #6213: `revoked` refuses write calls directly with an MCP error AND forgets
+    // the confirmed proof (while read-only tools still forward with no proof).
     mode = "bind";
-    expect(await call()).toBe(s1);
+    expect(await callProof()).toBe(s1);
+    mode = "revoked";
+    expect(await call("create_upload")).toMatchObject({
+      isError: true,
+      structuredContent: { error: "revoked" },
+    });
     mode = "hang";
-    expect(await call()).toBe(s1);
+    expect(await callProof()).toBeNull();
+    mode = "bind";
+    expect(await callProof()).toBe(s1);
+    mode = "revoked";
+    expect(await callProof("list_artifacts")).toBeNull();
+    mode = "hang";
+    expect(await callProof()).toBeNull();
+    mode = "bind";
+    expect(await callProof()).toBe(s1);
+    mode = "hang";
+    expect(await callProof()).toBe(s1);
   });
 
   it.each([
@@ -1797,6 +1811,235 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(webSession?.hello?.caps).toEqual(
       expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
     );
+  });
+
+  it("returns actionable MCP errors on write calls refused for wrong_instance, not_added, or revoked while letting read-only tools pass through (#6213)", async () => {
+    const session = {
+      key: "claude:sess-6213",
+      hello: {
+        v: 1 as const,
+        id: "hello",
+        type: "hello" as const,
+        kind: "claude-code" as const,
+        client_version: "0.1.0",
+        agent_ref: "sess-6213",
+        pid: 700,
+        cwd: "/tmp/work",
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        attest: { session_id: "sess-6213" },
+      },
+    };
+    const cases = [
+      {
+        reason: "wrong_instance" as const,
+        reply: {
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: false,
+          reason: "wrong_instance",
+          active_instance: "main",
+          active_origin: "https://artifacts.leourbina.com",
+          target_instance: "hq",
+          target_origin: "https://hq.open-artifacts.app",
+        },
+        tool: "save_memory",
+        expectedSnippets: [
+          "wrong_instance:",
+          "save_memory",
+          "main (https://artifacts.leourbina.com)",
+          "hq (https://hq.open-artifacts.app)",
+          "oa-bus use hq",
+          "Nothing was written",
+        ],
+      },
+      {
+        reason: "not_added" as const,
+        reply: {
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: false,
+          reason: "not_added",
+          active_instance: "main",
+          active_origin: "https://artifacts.leourbina.com",
+          target_instance: "hq",
+          target_origin: "https://hq.open-artifacts.app",
+        },
+        tool: "publish_artifact",
+        expectedSnippets: [
+          "not_added:",
+          "publish_artifact",
+          "hq (https://hq.open-artifacts.app)",
+          "main (https://artifacts.leourbina.com)",
+          "oa-bus add https://hq.open-artifacts.app",
+          "Nothing was written",
+        ],
+      },
+      {
+        reason: "revoked" as const,
+        reply: {
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: false,
+          reason: "revoked",
+          active_instance: "main",
+          active_origin: "https://artifacts.leourbina.com",
+          target_instance: "hq",
+          target_origin: "https://hq.open-artifacts.app",
+        },
+        tool: "add_comment",
+        expectedSnippets: [
+          "revoked:",
+          "add_comment",
+          "hq (https://hq.open-artifacts.app)",
+          "oa-bus add https://hq.open-artifacts.app",
+          "Nothing was written",
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      const forwarded: Array<{
+        tool: string;
+        proof: string | null;
+        kind: string | null;
+      }> = [];
+      const proxy = new ArtifactsMcpProxy({
+        instance: "https://hq.open-artifacts.app",
+        instanceName: "hq",
+        tokens: new SingleFlightTokenStore({
+          getToken: () => "oa_pat_memory_token",
+        }),
+        connect: fakeDaemonClient({
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+          onRequest: async () => c.reply,
+        }),
+        resolveSession: () => session,
+        fetch: async (_input, init) => {
+          const body = JSON.parse(String(init?.body)) as {
+            params?: { name?: string };
+          };
+          const h = new Headers(init?.headers);
+          forwarded.push({
+            tool: body.params?.name ?? "",
+            proof: h.get(LINK_PROOF_HEADER),
+            kind: h.get(LINK_KIND_HEADER),
+          });
+          return jsonRpcResponse({ ok: true });
+        },
+      });
+
+      const writeRes = (await proxy.call({ name: c.tool })) as {
+        isError?: boolean;
+        content?: Array<{ type: string; text: string }>;
+        structuredContent?: Record<string, string>;
+      };
+      expect(writeRes.isError).toBe(true);
+      for (const snippet of c.expectedSnippets) {
+        expect(writeRes.content?.[0]?.text).toContain(snippet);
+      }
+      expect(writeRes.structuredContent).toEqual({
+        error: c.reason,
+        active_instance: "main",
+        active_origin: "https://artifacts.leourbina.com",
+        target_instance: "hq",
+        target_origin: "https://hq.open-artifacts.app",
+      });
+      // Write must never be silently forwarded unlinked.
+      expect(forwarded).toEqual([]);
+
+      // Read-only tools (both /mcp and /memory/mcp) still pass through without a proof.
+      for (const readTool of [
+        "list_artifacts",
+        "memory_search",
+        "load_memory",
+      ]) {
+        expect(await proxy.call({ name: readTool })).toEqual({ ok: true });
+      }
+      expect(forwarded).toEqual([
+        { tool: "list_artifacts", proof: null, kind: "claude-code" },
+        { tool: "memory_search", proof: null, kind: "claude-code" },
+        { tool: "load_memory", proof: null, kind: "claude-code" },
+      ]);
+    }
+
+    // Older daemon that only returns `{ bound: false, reason: "wrong_instance" }`
+    // without active/target fields still yields an actionable error using the proxy's URL.
+    const oldDaemonFetch = vi.fn();
+    const oldDaemonProxy = new ArtifactsMcpProxy({
+      instance: "https://hq.open-artifacts.app",
+      instanceName: "hq",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_machine_11111111111111111111111111111111",
+      }),
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: async () => ({
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: false,
+          reason: "wrong_instance",
+        }),
+      }),
+      resolveSession: () => session,
+      fetch: oldDaemonFetch,
+    });
+    const oldRes = (await oldDaemonProxy.call({
+      name: "publish_artifact",
+    })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, string>;
+    };
+    expect(oldRes.isError).toBe(true);
+    expect(oldRes.content?.[0]?.text).toContain("wrong_instance:");
+    expect(oldRes.content?.[0]?.text).toContain(
+      "hq (https://hq.open-artifacts.app)",
+    );
+    expect(oldRes.content?.[0]?.text).toContain("oa-bus use hq");
+    expect(oldDaemonFetch).not.toHaveBeenCalled();
+
+    // 401 refresh retry path also blocks writes when retryLink returns wrong_instance.
+    let retryCalls = 0;
+    const retryProxy = new ArtifactsMcpProxy({
+      instance: "https://hq.open-artifacts.app",
+      instanceName: "hq",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => undefined,
+        refreshToken: async () => "oa_machine_refreshed",
+      }),
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: async () => ({
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: false,
+          reason: "wrong_instance",
+          active_instance: "main",
+          target_instance: "hq",
+          target_origin: "https://hq.open-artifacts.app",
+        }),
+      }),
+      resolveSession: () => session,
+      fetch: async () => {
+        retryCalls += 1;
+        return new Response("Unauthorized", { status: 401 });
+      },
+    });
+    const retryRes = (await retryProxy.call({
+      name: "publish_artifact",
+    })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, string>;
+    };
+    expect(retryCalls).toBe(1);
+    expect(retryRes.isError).toBe(true);
+    expect(retryRes.structuredContent?.error).toBe("wrong_instance");
   });
 });
 

@@ -424,7 +424,14 @@ export function daemonStatus(opts: {
   });
 }
 
-export type LinkProofReply = { bound: boolean; reason?: string };
+export type LinkProofReply = {
+  bound: boolean;
+  reason?: string;
+  active_instance?: string;
+  active_origin?: string;
+  target_instance?: string;
+  target_origin?: string;
+};
 
 /**
  * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822, #3289, #3290).

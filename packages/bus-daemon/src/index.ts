@@ -2715,10 +2715,27 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   /** A proof for an unknown or revoked instance is dropped and never stashed. */
   const dropProof = (want: string, rec: AgentRecord) => {
+    const activeLane = laneOfRef(rec.ref);
+    const activeName = homedOf(rec) ?? activeLane?.name;
+    const activeOrigin = activeLane
+      ? instanceOrigin(activeLane.cfg.hub)
+      : undefined;
+    const peer = lanes.get(want);
+    const targetOrigin = peer ? instanceOrigin(peer.cfg.hub) : undefined;
+    const cause: "not_added" | "revoked" | "wrong_instance" = !peer
+      ? "not_added"
+      : peer.revoked
+        ? "revoked"
+        : "wrong_instance";
     log(
-      `dropped a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+      `dropped a proof for the instance ${want}: session ${rec.ref} is homed on ${activeName ?? "no instance"}`,
     );
-    noteUnbound("wrong_instance", rec.pid);
+    noteUnbound(cause, rec.pid, {
+      ...(activeName ? { active_instance: activeName } : {}),
+      ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+      target_instance: want,
+      ...(targetOrigin ? { target_origin: targetOrigin } : {}),
+    });
   };
   /** The hashes a replacing record keeps: only those of a record homed on the same instance. */
   const carryLinks = (
@@ -2728,9 +2745,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     from.find((r) => r?.linkHashes !== undefined && r.instance === instance)
       ?.linkHashes;
   /**
-   * #2688: why a pid's proof did not link its session, and the last few
-   * `mcp-proof` calls that bound nothing. Causes and times only: never a proof,
-   * a hash or a header.
+   * #2688 / #6213: why a pid's proof did not link its session, and the last few
+   * `mcp-proof` / socket `link_proof` calls that bound nothing. Causes, lane
+   * names, origins, and times only: never a proof, a hash or a header.
    */
   type ProofIssue =
     | "proof_timed_out"
@@ -2738,23 +2755,53 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     | "proof_unmapped"
     | "no_process_start"
     | "process_mismatch"
-    | "wrong_instance";
-  const proofIssues = new Map<number, ProofIssue>();
+    | "wrong_instance"
+    | "not_added"
+    | "revoked";
+  type UnboundDetail = {
+    active_instance?: string;
+    active_origin?: string;
+    target_instance?: string;
+    target_origin?: string;
+  };
+  type ProofIssueEntry = { issue: ProofIssue } & UnboundDetail;
+  const cleanUnboundDetail = (detail?: UnboundDetail): UnboundDetail => ({
+    ...(detail?.active_instance
+      ? { active_instance: detail.active_instance }
+      : {}),
+    ...(detail?.active_origin ? { active_origin: detail.active_origin } : {}),
+    ...(detail?.target_instance
+      ? { target_instance: detail.target_instance }
+      : {}),
+    ...(detail?.target_origin ? { target_origin: detail.target_origin } : {}),
+  });
+  const formatInstanceRef = (
+    name?: string,
+    origin?: string,
+  ): string | undefined =>
+    name && origin ? `${name} (${origin})` : (name ?? origin);
+  const proofIssues = new Map<number, ProofIssueEntry>();
   const statusProofCause = (
     issue: ProofIssue | undefined,
   ):
     | "proof_timed_out"
     | "proof_refused"
     | "proof_unmapped"
+    | "wrong_instance"
+    | "not_added"
+    | "revoked"
     | "no_helper_call" =>
     issue === undefined
       ? "no_helper_call"
       : issue === "proof_timed_out" ||
           issue === "proof_unmapped" ||
-          issue === "proof_refused"
+          issue === "proof_refused" ||
+          issue === "wrong_instance" ||
+          issue === "not_added" ||
+          issue === "revoked"
         ? issue
         : "proof_refused";
-  const unboundProofs: {
+  const unboundProofs: ({
     at: number;
     /** #3593: which process asked. A pid, never a proof or a hash. */
     pid?: number;
@@ -2763,28 +2810,34 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       | "process_mismatch"
       | "no_process_start"
       | "wrong_instance"
+      | "not_added"
+      | "revoked"
       | "unmapped_folder";
-  }[] = [];
+  } & UnboundDetail)[] = [];
   const noteUnbound = (
     cause: (typeof unboundProofs)[number]["cause"],
     pid?: number,
+    detail?: UnboundDetail,
   ) => {
+    const cleaned = cleanUnboundDetail(detail);
     unboundProofs.push({
       at: Date.now(),
       cause,
       ...(pid === undefined ? {} : { pid }),
+      ...cleaned,
     });
     while (unboundProofs.length > UNBOUND_PROOFS_MAX) unboundProofs.shift();
     if (pid !== undefined) {
       proofIssues.delete(pid);
-      proofIssues.set(
-        pid,
-        cause === "no_live_record"
-          ? "proof_timed_out"
-          : cause === "unmapped_folder"
-            ? "proof_unmapped"
-            : cause,
-      );
+      proofIssues.set(pid, {
+        issue:
+          cause === "no_live_record"
+            ? "proof_timed_out"
+            : cause === "unmapped_folder"
+              ? "proof_unmapped"
+              : cause,
+        ...cleaned,
+      });
       while (proofIssues.size > PENDING_PROOF_MAX) {
         const oldest = proofIssues.keys().next().value;
         if (oldest === undefined) break;
@@ -5015,11 +5068,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // unknown or revoked instance can never link even after adoption (#3290).
       const wantLane = lanes.get(want);
       if (!wantLane) {
-        noteUnbound("wrong_instance", req.pid);
+        noteUnbound("not_added", req.pid, { target_instance: want });
         return { bound: false, reason: "not_added" as const };
       }
       if (wantLane.revoked) {
-        noteUnbound("wrong_instance", req.pid);
+        noteUnbound("revoked", req.pid, {
+          target_instance: want,
+          target_origin: instanceOrigin(wantLane.cfg.hub),
+        });
         return { bound: false, reason: "revoked" as const };
       }
       // Hold it for the record that may appear (same pid and start time only).
@@ -5206,6 +5262,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               : young
                 ? ("starting" as const)
                 : ("unlinked" as const);
+            const pi = a.pid !== undefined ? proofIssues.get(a.pid) : undefined;
             return {
               name: stripTerminalControls(a.busName),
               cwd: stripTerminalControls(a.cwd),
@@ -5216,7 +5273,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               ...(a.linkedAt === undefined ? {} : { linked_at: a.linkedAt }),
               ...(state === "unlinked"
                 ? {
-                    cause: statusProofCause(proofIssues.get(a.pid)),
+                    cause: statusProofCause(pi?.issue),
+                    ...(pi?.active_instance
+                      ? { active_instance: pi.active_instance }
+                      : {}),
+                    ...(pi?.active_origin
+                      ? { active_origin: pi.active_origin }
+                      : {}),
+                    ...(pi?.target_instance
+                      ? { target_instance: pi.target_instance }
+                      : {}),
+                    ...(pi?.target_origin
+                      ? { target_origin: pi.target_origin }
+                      : {}),
                   }
                 : {}),
             };
@@ -6093,28 +6162,73 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           return BRIEF_RULES;
         },
         linked: (ref, hash, expectedOrigin, instance) => {
-          if (instance !== undefined) {
-            const wantLane = lanes.get(instance);
-            if (!wantLane) return { bound: false, reason: "not_added" };
-            if (wantLane.revoked) return { bound: false, reason: "revoked" };
-          }
           const lane = laneOfRef(ref);
           const rec = agents.byRef(ref);
+          const activeOrigin = lane ? instanceOrigin(lane.cfg.hub) : undefined;
+          if (instance !== undefined) {
+            const wantLane = lanes.get(instance);
+            if (!wantLane) {
+              const detail: UnboundDetail = {
+                ...(lane ? { active_instance: lane.name } : {}),
+                ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+                target_instance: instance,
+                ...(expectedOrigin ? { target_origin: expectedOrigin } : {}),
+              };
+              noteUnbound("not_added", rec?.pid, detail);
+              return { bound: false, reason: "not_added", ...detail };
+            }
+            if (wantLane.revoked) {
+              const targetOrigin =
+                expectedOrigin ?? instanceOrigin(wantLane.cfg.hub);
+              const detail: UnboundDetail = {
+                ...(lane ? { active_instance: lane.name } : {}),
+                ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+                target_instance: instance,
+                ...(targetOrigin ? { target_origin: targetOrigin } : {}),
+              };
+              noteUnbound("revoked", rec?.pid, detail);
+              return { bound: false, reason: "revoked", ...detail };
+            }
+          }
           if (!rec?.live || !lane) return false;
           if (instance !== undefined && lane.name !== instance) {
-            return { bound: false, reason: "wrong_instance" };
+            const wantLane = lanes.get(instance);
+            const targetOrigin =
+              expectedOrigin ??
+              (wantLane ? instanceOrigin(wantLane.cfg.hub) : undefined);
+            const detail: UnboundDetail = {
+              active_instance: lane.name,
+              ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+              target_instance: instance,
+              ...(targetOrigin ? { target_origin: targetOrigin } : {}),
+            };
+            noteUnbound("wrong_instance", rec.pid, detail);
+            return { bound: false, reason: "wrong_instance", ...detail };
           }
           // #3995: when the caller specifies the target origin it will send the
           // proof to, refuse to bind unless the agent's lane hub origin matches.
-          if (
-            expectedOrigin !== undefined &&
-            instanceOrigin(lane.cfg.hub) !== expectedOrigin
-          ) {
-            return { bound: false, reason: "wrong_instance" };
+          if (expectedOrigin !== undefined && activeOrigin !== expectedOrigin) {
+            const matchedLane = lanes
+              .all()
+              .find((l) => instanceOrigin(l.cfg.hub) === expectedOrigin);
+            const targetInstance =
+              matchedLane?.name ??
+              (instance !== undefined && instance !== lane.name
+                ? instance
+                : undefined);
+            const detail: UnboundDetail = {
+              active_instance: lane.name,
+              ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+              ...(targetInstance ? { target_instance: targetInstance } : {}),
+              target_origin: expectedOrigin,
+            };
+            noteUnbound("wrong_instance", rec.pid, detail);
+            return { bound: false, reason: "wrong_instance", ...detail };
           }
           // The adapter then adds the argument to its calls: only for a hub
           // whose /mcp strips it (an older one fails a strict tool schema).
           if (!lane.link || !lane.linkArg) return false;
+          if (rec.pid !== undefined) proofIssues.delete(rec.pid);
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
           rec.linkedAt = Date.now();
           persistLinks();
@@ -6158,8 +6272,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             !overduePids.has(rec.pid)
           )
             return undefined;
-          const issue =
+          const issueEntry =
             rec.pid !== undefined ? proofIssues.get(rec.pid) : undefined;
+          const issue = issueEntry?.issue;
           if (issue === "no_process_start")
             return {
               reason:
@@ -6172,12 +6287,49 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 "process_not_matched (this Claude process did not match the bus session)",
               action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code, or restart this session if it stays unlinked`,
             };
-          if (issue === "wrong_instance")
+          if (issue === "wrong_instance") {
+            const active = formatInstanceRef(
+              issueEntry?.active_instance,
+              issueEntry?.active_origin,
+            );
+            const target = formatInstanceRef(
+              issueEntry?.target_instance,
+              issueEntry?.target_origin,
+            );
             return {
               reason:
-                "wrong_instance (the link proof was for another instance than this folder's)",
-              action: `check \`${BUS_CMD} use\` in this folder, then ask your person to run /mcp -> Reconnect in Claude Code`,
+                active && target
+                  ? `wrong_instance (this session is on ${active}, but the link proof targeted ${target})`
+                  : "wrong_instance (the link proof was for another instance than this folder's)",
+              action: issueEntry?.target_instance
+                ? `run \`${BUS_CMD} use ${issueEntry.target_instance}\` in this folder, then ask your person to run /mcp -> Reconnect in Claude Code`
+                : `check \`${BUS_CMD} use\` in this folder, then ask your person to run /mcp -> Reconnect in Claude Code`,
             };
+          }
+          if (issue === "not_added") {
+            const target = formatInstanceRef(
+              issueEntry?.target_instance,
+              issueEntry?.target_origin,
+            );
+            return {
+              reason: target
+                ? `not_added (the target instance ${target} is not added to oa-bus on this machine)`
+                : "not_added (the target instance is not added to oa-bus on this machine)",
+              action: `run \`${BUS_CMD} add ${issueEntry?.target_origin ?? "<url>"}\` to add the instance, then retry`,
+            };
+          }
+          if (issue === "revoked") {
+            const target = formatInstanceRef(
+              issueEntry?.target_instance,
+              issueEntry?.target_origin,
+            );
+            return {
+              reason: target
+                ? `revoked (this machine's access to ${target} was revoked)`
+                : "revoked (this machine's access to the target instance was revoked)",
+              action: `re-enroll the instance with \`${BUS_CMD} add ${issueEntry?.target_origin ?? "<url>"}\` (or \`${BUS_CMD} install\`), then retry`,
+            };
+          }
           if (issue === "proof_timed_out")
             return {
               reason: "link proof timed out before this session was registered",

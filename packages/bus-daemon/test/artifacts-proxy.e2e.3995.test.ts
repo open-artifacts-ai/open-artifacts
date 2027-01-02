@@ -528,6 +528,9 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
 
     // 3. Multi-instance wrong-origin: proxy targeting a DIFFERENT origin must NEVER
     //    bind on the daemon's lane or transmit X-OA-Agent-Proof-Token!
+    //    #6213: writes fail fast with an actionable wrong_instance MCP error instead
+    //    of silently forwarding an unlinked write, while read-only calls still pass
+    //    through without a proof header.
     const bindsBeforeOrigin = h.of("link_bind").length;
     const wrongOriginProxy = new ArtifactsMcpProxy({
       instance: "https://other-instance.example.com",
@@ -546,15 +549,42 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
         }),
       fetch: mcpFetch,
     });
-    await wrongOriginProxy.call({
+    const wrongOriginWrite = (await wrongOriginProxy.call({
       name: "publish_artifact",
-      arguments: { label: "wrong-origin" },
+      arguments: { label: "wrong-origin-write" },
+      _meta: { "antigravity.google/conversation_id": "conv-parent" },
+    })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, string>;
+    };
+    expect(h.of("link_bind").length).toBe(bindsBeforeOrigin);
+    expect(wrongOriginWrite.isError).toBe(true);
+    expect(wrongOriginWrite.content?.[0]?.text).toContain("wrong_instance");
+    expect(wrongOriginWrite.content?.[0]?.text).toContain("main");
+    expect(wrongOriginWrite.content?.[0]?.text).toContain(
+      "https://other-instance.example.com",
+    );
+    expect(wrongOriginWrite.structuredContent).toMatchObject({
+      error: "wrong_instance",
+      active_instance: "main",
+      target_origin: "https://other-instance.example.com",
+    });
+    expect(
+      mcpCalls.find((c) => c.label === "wrong-origin-write"),
+    ).toBeUndefined();
+
+    await wrongOriginProxy.call({
+      name: "list_artifacts",
+      arguments: { label: "wrong-origin-read" },
       _meta: { "antigravity.google/conversation_id": "conv-parent" },
     });
     expect(h.of("link_bind").length).toBe(bindsBeforeOrigin);
-    const wrongOriginCall = mcpCalls.find((c) => c.label === "wrong-origin");
-    expect(wrongOriginCall?.proof).toBeNull();
-    expect(wrongOriginCall?.kind).toBe("antigravity");
+    const wrongOriginRead = mcpCalls.find(
+      (c) => c.label === "wrong-origin-read",
+    );
+    expect(wrongOriginRead?.proof).toBeNull();
+    expect(wrongOriginRead?.kind).toBe("antigravity");
 
     // 4. Revocation: immediately throws MachineRevokedError and never dials daemon
     revoked = true;

@@ -46,6 +46,10 @@ const CAUSE: Record<string, string> = {
   proof_refused: "the process its helper named did not match this session",
   proof_unmapped:
     "its folder is not tied to an instance yet; the proof is held and binds once you run `oa-bus use`",
+  wrong_instance:
+    "the link proof targeted a different instance than this session's active bus lane",
+  not_added: "the target instance is not added to oa-bus on this machine",
+  revoked: "this machine's access to the target instance was revoked",
 };
 
 /** Calls that linked nothing: the daemon's own ring, then the helper's own log. */
@@ -63,6 +67,8 @@ const UNBOUND: Record<string, string> = {
     "the session's folder is not tied to an instance yet, so the proof is held until it is",
   wrong_instance:
     "the proof was for another instance than the session's, so it was dropped",
+  not_added: "the target instance is not added to oa-bus on this machine",
+  revoked: "this machine's access to the target instance was revoked",
   daemon_unreachable: "the daemon did not answer in time, or is not running",
   invalid_t3code_thread:
     "T3CODE_THREAD_ID is set in the environment but is not a valid T3 Code thread id",
@@ -73,6 +79,81 @@ const UNBOUND: Record<string, string> = {
   link_unsupported:
     "the running daemon does not support hello-based link proofs (update oa-bus)",
 };
+
+const INSTANCE_REFUSAL_CAUSES = new Set([
+  "wrong_instance",
+  "not_added",
+  "revoked",
+]);
+
+type InstanceDetail = {
+  active_instance?: string;
+  active_origin?: string;
+  target_instance?: string;
+  target_origin?: string;
+};
+
+function formatInstance(name?: string, origin?: string): string | undefined {
+  const n = name ? safeText(name, 64) : undefined;
+  const o = origin ? safeText(origin, 200) : undefined;
+  if (n && o) return `${n} (${o})`;
+  return n ?? o;
+}
+
+function instanceMismatchNote(
+  cause: string,
+  detail: InstanceDetail,
+): string | undefined {
+  const active = formatInstance(detail.active_instance, detail.active_origin);
+  const target = formatInstance(detail.target_instance, detail.target_origin);
+  if (cause === "wrong_instance") {
+    if (active && target)
+      return `wrong_instance: this session is on ${active}, but the link proof targeted ${target}`;
+    if (target)
+      return `wrong_instance: the link proof targeted ${target}, which is a different instance than this session's`;
+    return `wrong_instance: ${CAUSE.wrong_instance}`;
+  }
+  if (cause === "not_added") {
+    if (target && active)
+      return `not_added: target instance ${target} is not added to oa-bus on this machine (this session is on ${active})`;
+    if (target)
+      return `not_added: target instance ${target} is not added to oa-bus on this machine`;
+    return `not_added: ${CAUSE.not_added}`;
+  }
+  if (cause === "revoked") {
+    if (target && active)
+      return `revoked: this machine's access to ${target} was revoked (this session is on ${active})`;
+    if (target)
+      return `revoked: this machine's access to ${target} was revoked`;
+    return `revoked: ${CAUSE.revoked}`;
+  }
+  return undefined;
+}
+
+function instanceMismatchFix(
+  ctx: Ctx,
+  cause: string,
+  detail: InstanceDetail,
+): string | undefined {
+  const targetName = detail.target_instance
+    ? safeText(detail.target_instance, 64)
+    : undefined;
+  const targetOrigin = detail.target_origin
+    ? safeText(detail.target_origin, 200)
+    : undefined;
+  if (cause === "wrong_instance") {
+    return targetName
+      ? `Fix: run \`${ctx.busCmd} use ${targetName}\` in this folder, switch to a workspace folder bound to ${targetName}, or target this session's active instance instead`
+      : `Fix: run \`${ctx.busCmd} use <instance>\` in this folder, or switch to a workspace folder bound to the target instance`;
+  }
+  if (cause === "not_added") {
+    return `Fix: run \`${ctx.busCmd} add ${targetOrigin ?? "<url>"}\` to enroll the target instance on this machine, then retry`;
+  }
+  if (cause === "revoked") {
+    return `Fix: re-enroll the target instance with \`${ctx.busCmd} add ${targetOrigin ?? "<url>"}\` (or \`${ctx.busCmd} install\`), then retry`;
+  }
+  return undefined;
+}
 
 /** The helper's logged failures in the last day: reason to count and latest time. */
 export function helperFailures(
@@ -177,36 +258,67 @@ export function sessionChecks(
     // proof attempt for the session's own process that failed AFTER the last
     // binding means the connection Claude is holding carries none, and every
     // write says "this connection sent no link proof" until it reconnects.
+    const postLinkUnbound = (s: (typeof judged)[number]) =>
+      s.state === "linked" && s.pid !== undefined
+        ? (st.unbound_proofs ?? []).filter(
+            (u) =>
+              u.pid === s.pid &&
+              u.at >= (s.linked_at ?? 0) &&
+              ctx.now() - u.at < DAY_MS,
+          )
+        : [];
     const staleProof = (s: (typeof judged)[number]) =>
-      s.state === "linked" &&
-      s.pid !== undefined &&
-      (st.unbound_proofs ?? []).some(
-        (u) =>
-          u.pid === s.pid &&
-          u.at >= (s.linked_at ?? 0) &&
-          ctx.now() - u.at < DAY_MS,
+      postLinkUnbound(s).some((u) => !INSTANCE_REFUSAL_CAUSES.has(u.cause));
+    const instanceRefusalAfterLink = (s: (typeof judged)[number]) => {
+      if (staleProof(s)) return undefined;
+      const hits = postLinkUnbound(s).filter((u) =>
+        INSTANCE_REFUSAL_CAUSES.has(u.cause),
       );
+      return hits.at(-1);
+    };
     const bad = judged.filter((s) => s.state === "unlinked" || staleProof(s));
-    for (const s of bad)
-      out.push(
-        staleProof(s)
-          ? {
-              level: "fail",
-              head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} is linked on the bus but its open connection carries no proof.`,
-              notes: [
-                "Its posts and asks aren't tied to it, and its answers won't reach it, until that connection is replaced.",
-                "Fix: in Claude Code run /mcp and Reconnect (or restart the session). A restart of the bus daemon does not replace it.",
-              ],
-            }
-          : {
-              level: "fail",
-              head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} is not linked.`,
-              notes: [
-                `What it posts can't be tied to it. Likely cause: ${s.cause === undefined ? CAUSE.no_helper_call : (CAUSE[s.cause] ?? `the daemon reports ${safeText(s.cause, 60)}`)}.`,
-                `Fix: restart the session; if it stays unlinked, start the bus in that folder, or update the daemon (${ctx.busCmd} install)`,
-              ],
-            },
-      );
+    for (const s of bad) {
+      if (staleProof(s)) {
+        out.push({
+          level: "fail",
+          head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} is linked on the bus but its open connection carries no proof.`,
+          notes: [
+            "Its posts and asks aren't tied to it, and its answers won't reach it, until that connection is replaced.",
+            "Fix: in Claude Code run /mcp and Reconnect (or restart the session). A restart of the bus daemon does not replace it.",
+          ],
+        });
+      } else {
+        const mismatchNote = s.cause
+          ? instanceMismatchNote(s.cause, s)
+          : undefined;
+        const mismatchFix = s.cause
+          ? instanceMismatchFix(ctx, s.cause, s)
+          : undefined;
+        out.push({
+          level: "fail",
+          head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} is not linked.`,
+          notes: [
+            `What it posts can't be tied to it. Likely cause: ${mismatchNote ?? (s.cause === undefined ? CAUSE.no_helper_call : (CAUSE[s.cause] ?? `the daemon reports ${safeText(s.cause, 60)}`))}.`,
+            mismatchFix ??
+              `Fix: restart the session; if it stays unlinked, start the bus in that folder, or update the daemon (${ctx.busCmd} install)`,
+          ],
+        });
+      }
+    }
+    for (const s of judged) {
+      const refusal = instanceRefusalAfterLink(s);
+      if (!refusal) continue;
+      const note =
+        instanceMismatchNote(refusal.cause, refusal) ??
+        UNBOUND[refusal.cause] ??
+        `the daemon reports ${safeText(refusal.cause, 60)}`;
+      const fix = instanceMismatchFix(ctx, refusal.cause, refusal);
+      out.push({
+        level: "warn",
+        head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} had a link proof refused (${safeText(refusal.cause, 60)}).`,
+        notes: [note, ...(fix ? [fix] : [])],
+      });
+    }
     if (bad.length > 0)
       out.push({
         level: "info",
@@ -231,10 +343,12 @@ export function sessionChecks(
   }
   const recent: string[] = [];
   for (const u of st?.unbound_proofs ?? [])
-    if (ctx.now() - u.at < DAY_MS)
+    if (ctx.now() - u.at < DAY_MS) {
+      const mismatchNote = instanceMismatchNote(u.cause, u);
       recent.push(
-        `${when(new Date(u.at).toISOString())}: ${UNBOUND[u.cause] ?? `the daemon reports ${safeText(u.cause, 60)}`}`,
+        `${when(new Date(u.at).toISOString())}: ${mismatchNote ?? UNBOUND[u.cause] ?? `the daemon reports ${safeText(u.cause, 60)}`}`,
       );
+    }
   for (const [reason, v] of helperFailures(ctx))
     recent.push(
       `${when(v.at)}: ${UNBOUND[reason] ?? `the helper reports ${safeText(reason, 60)}`}${v.n > 1 ? ` (${v.n} times)` : ""}`,
