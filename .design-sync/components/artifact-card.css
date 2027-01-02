@@ -1,0 +1,28 @@
+.oa-kit-artifact-card {
+  width: 252px;
+  overflow: hidden;
+  border: 1px solid var(--oa-divider);
+  border-radius: var(--oa-radius-lg);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+}
+.oa-kit-artifact-card-preview {
+  display: grid;
+  min-height: 128px;
+  place-items: center;
+  background: var(--oa-surface-2);
+  color: var(--oa-text-muted);
+  font-size: var(--oa-text-sm);
+}
+.oa-kit-artifact-card-body {
+  padding: var(--oa-space-4);
+}
+.oa-kit-artifact-card-body strong {
+  font-size: var(--oa-text-md);
+}
+.oa-kit-artifact-card-body p {
+  margin: 4px 0 0;
+  color: var(--oa-text-2);
+  font-size: var(--oa-text-sm);
+}
