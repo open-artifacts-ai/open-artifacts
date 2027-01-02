@@ -285,9 +285,28 @@ export async function proveBundledProxies(entry: string) {
               }
             : {}),
         });
-        expect(reply.result?.content, logs.join("\n")).toEqual([
-          { type: "text", text: sessionLane === proxyLane ? ref : "unlinked" },
-        ]);
+        if (sessionLane !== proxyLane && name === "publish_artifact") {
+          expect(reply.result?.isError, logs.join("\n")).toBe(true);
+          expect(reply.result?.content?.[0]?.text, logs.join("\n")).toContain(
+            "wrong_instance:",
+          );
+          expect(reply.result?.content?.[0]?.text, logs.join("\n")).toContain(
+            sessionLane,
+          );
+          expect(reply.result?.content?.[0]?.text, logs.join("\n")).toContain(
+            proxyLane,
+          );
+          expect(reply.result?.content?.[0]?.text, logs.join("\n")).toContain(
+            `oa-bus use ${proxyLane}`,
+          );
+        } else {
+          expect(reply.result?.content, logs.join("\n")).toEqual([
+            {
+              type: "text",
+              text: sessionLane === proxyLane ? ref : "unlinked",
+            },
+          ]);
+        }
       }
       child.stdin.end();
     };
@@ -301,7 +320,10 @@ export async function proveBundledProxies(entry: string) {
     const beforeCrossOrigin = requests.length;
     await run("claude", "main-session-on-second", "second", "main");
     const crossOrigin = requests.slice(beforeCrossOrigin).filter((r) => r.name);
-    expect(crossOrigin).toHaveLength(2);
+    // #6213: cross-instance write (`publish_artifact`) is refused locally with
+    // wrong_instance and never forwarded; read (`list_comments`) still passes unlinked.
+    expect(crossOrigin).toHaveLength(1);
+    expect(crossOrigin[0]?.name).toBe("list_comments");
     for (const request of crossOrigin) {
       expect(request.expectedToken).toBe(secondToken);
       expect(request.hasProof).toBe(false);
@@ -330,7 +352,8 @@ export async function proveBundledProxies(entry: string) {
     );
     expect((await once(rejected, "exit"))[0]).toBe(1);
     expect(thirdRequests).toBe(0);
-    expect(requests).toHaveLength(18);
+    // 5 same-lane runs × 3 requests (initialize + 2 tools) + 1 cross-origin run × 2 requests (initialize + read; write refused locally #6213).
+    expect(requests).toHaveLength(17);
     expect([...mainBindings.values()]).not.toContain("second-session");
     expect([...secondBindings.values()]).toContain("second-session");
     expect(await uninstall({ purge: false }, ctx)).toBe(0);

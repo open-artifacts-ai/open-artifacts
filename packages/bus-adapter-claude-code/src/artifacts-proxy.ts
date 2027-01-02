@@ -26,6 +26,7 @@ import {
   LINK_PROOF_HEADER,
   splitWindowsCommandLine,
   systemTool,
+  validatedInstanceOrigin,
   winBasename,
   winProcessInfoAsync,
 } from "@oa/bus-ipc";
@@ -1019,10 +1020,99 @@ export type ArtifactsProxyDeps = {
   linkMs?: number;
 };
 
+type LinkRefusalReason = "wrong_instance" | "not_added" | "revoked";
+
+type LinkRefusal = {
+  reason: LinkRefusalReason;
+  activeInstance?: string;
+  activeOrigin?: string;
+  targetInstance?: string;
+  targetOrigin?: string;
+};
+
 type LinkOutcome = {
   proof?: string;
   kind?: string;
+  refusal?: LinkRefusal;
 };
+
+function isLinkRefusalReason(reason: unknown): reason is LinkRefusalReason {
+  return (
+    reason === "wrong_instance" ||
+    reason === "not_added" ||
+    reason === "revoked"
+  );
+}
+
+function isReadOnlyMcpTool(name: unknown): boolean {
+  return typeof name === "string" && AGY_READ_TOOLS.has(name);
+}
+
+function formatEndpoint(name?: string, origin?: string): string | undefined {
+  if (name && origin) return `${name} (${origin})`;
+  return name ?? origin;
+}
+
+function linkRefusalResult(
+  refusal: LinkRefusal,
+  toolName: unknown,
+): {
+  isError: true;
+  content: [{ type: "text"; text: string }];
+  structuredContent: Record<string, string>;
+} {
+  const toolLabel =
+    typeof toolName === "string" && toolName
+      ? `Write tool \`${toolName}\` refused`
+      : "Write refused";
+  const distinctTargetInstance =
+    refusal.targetInstance &&
+    (refusal.reason !== "wrong_instance" ||
+      refusal.targetInstance !== refusal.activeInstance)
+      ? refusal.targetInstance
+      : undefined;
+  const activeOrigin = validatedInstanceOrigin(refusal.activeOrigin);
+  const targetOrigin = validatedInstanceOrigin(refusal.targetOrigin);
+  const active = formatEndpoint(refusal.activeInstance, activeOrigin);
+  const target = formatEndpoint(distinctTargetInstance, targetOrigin);
+  let text: string;
+  if (refusal.reason === "wrong_instance") {
+    const activeLabel = active ?? "a different instance";
+    const targetLabel = target ?? "another instance";
+    const fix = distinctTargetInstance
+      ? `Run \`oa-bus use ${distinctTargetInstance}\` in this folder, switch to a workspace folder bound to \`${distinctTargetInstance}\`, or use the MCP server for \`${refusal.activeInstance ?? "this session's instance"}\`.`
+      : targetOrigin
+        ? `Enroll ${targetOrigin} with \`oa-bus add ${targetOrigin}\` (or \`oa-bus setup\`), then run \`oa-bus use <instance>\` in this folder or switch to a workspace folder bound to that instance.`
+        : `Run \`oa-bus use <instance>\` in this folder (or enroll the target instance with \`oa-bus setup\`), or switch to a workspace folder bound to the target instance.`;
+    text = `wrong_instance: ${toolLabel} because this session's active oa-bus instance is ${activeLabel}, not ${targetLabel}. Nothing was written. ${fix}`;
+  } else if (refusal.reason === "not_added") {
+    const targetLabel = target ?? "the target instance";
+    const addArg = targetOrigin ?? "<url>";
+    const useHint = distinctTargetInstance
+      ? ` and \`oa-bus use ${distinctTargetInstance}\` in this folder`
+      : "";
+    text = `not_added: ${toolLabel} because target instance ${targetLabel} is not added to oa-bus on this machine${active ? ` (this session's active instance is ${active})` : ""}. Nothing was written. Run \`oa-bus add ${addArg}\` to enroll it${useHint}, or switch to a configured instance.`;
+  } else {
+    const targetLabel = target ?? "the target instance";
+    const addArg = targetOrigin ?? "<url>";
+    text = `revoked: ${toolLabel} because this machine's access to ${targetLabel} was revoked${active ? ` (this session's active instance is ${active})` : ""}. Nothing was written. Re-enroll it with \`oa-bus add ${addArg}\` (or \`oa-bus install\`), then retry.`;
+  }
+  return {
+    isError: true,
+    content: [{ type: "text", text }],
+    structuredContent: {
+      error: refusal.reason,
+      ...(refusal.activeInstance
+        ? { active_instance: refusal.activeInstance }
+        : {}),
+      ...(activeOrigin ? { active_origin: activeOrigin } : {}),
+      ...(distinctTargetInstance
+        ? { target_instance: distinctTargetInstance }
+        : {}),
+      ...(targetOrigin ? { target_origin: targetOrigin } : {}),
+    },
+  };
+}
 
 /** #4443: what one link attempt learned, even when it ran past its budget. */
 type LinkSeen = { key?: string; refused?: boolean };
@@ -1147,6 +1237,9 @@ export class ArtifactsMcpProxy {
     const firstToken = this.deps.tokens.get();
     // Never dial the daemon or bind/send a proof when no valid machine token is available.
     const link = firstToken ? await this.link(params?._meta) : undefined;
+    if (link?.refusal && !isReadOnlyMcpTool(params.name)) {
+      return linkRefusalResult(link.refusal, params.name);
+    }
     return this.rpc("tools/call", params, signal, link, { token: firstToken });
   }
 
@@ -1293,6 +1386,36 @@ export class ArtifactsMcpProxy {
         }
         // Any answer but a bind is a refusal, even one that lands late.
         this.refuse(session.key, seen);
+        if (r.type === "link_proofed" && isLinkRefusalReason(r.reason)) {
+          // Only fall back to this.deps.instanceName when talking to an older
+          // daemon that omitted active_instance, and never fall back to "main"
+          // on wrong_instance (the session may already be on main targeting an
+          // unenrolled origin).
+          const fallbackTargetInstance =
+            r.active_instance === undefined &&
+            (r.reason !== "wrong_instance" || this.deps.instanceName !== "main")
+              ? this.deps.instanceName
+              : undefined;
+          const candidateTarget = r.target_instance ?? fallbackTargetInstance;
+          const targetInstance =
+            r.reason === "wrong_instance" &&
+            candidateTarget !== undefined &&
+            candidateTarget === r.active_instance
+              ? undefined
+              : candidateTarget;
+          const activeOrigin = validatedInstanceOrigin(r.active_origin);
+          const targetOrigin =
+            validatedInstanceOrigin(r.target_origin) ??
+            validatedInstanceOrigin(this.url.origin);
+          const refusal: LinkRefusal = {
+            reason: r.reason,
+            ...(r.active_instance ? { activeInstance: r.active_instance } : {}),
+            ...(activeOrigin ? { activeOrigin } : {}),
+            ...(targetInstance ? { targetInstance } : {}),
+            ...(targetOrigin ? { targetOrigin } : {}),
+          };
+          return { kind, refusal };
+        }
         return { kind };
       } finally {
         clearTimeout(timer);
@@ -1325,6 +1448,16 @@ export class ArtifactsMcpProxy {
                 (params as { _meta?: unknown } | undefined)?._meta,
               )
             : link;
+        if (
+          method === "tools/call" &&
+          retryLink?.refusal &&
+          !isReadOnlyMcpTool((params as { name?: unknown } | undefined)?.name)
+        ) {
+          return linkRefusalResult(
+            retryLink.refusal,
+            (params as { name?: unknown } | undefined)?.name,
+          );
+        }
         const retry = await this.send(
           method,
           params,

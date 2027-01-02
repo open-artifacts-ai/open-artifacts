@@ -221,6 +221,222 @@ describe("doctor, live Claude sessions", () => {
     expect(all).not.toContain("another instance");
   });
 
+  it("surfaces exact wrong_instance, not_added, and revoked diagnostics with active vs target instance in doctor (#6213)", async () => {
+    const now = 1_800_000_000_000;
+    const wrongCtx = ctxWith(
+      status({
+        claude_sessions: [
+          {
+            name: "main-session",
+            cwd: "/work/app",
+            state: "unlinked",
+            cause: "wrong_instance",
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "hq",
+            target_origin: "https://hq.open-artifacts.app",
+            pid: 601,
+          },
+        ],
+        unbound_proofs: [
+          {
+            at: now - 10_000,
+            cause: "wrong_instance",
+            pid: 601,
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "hq",
+            target_origin: "https://hq.open-artifacts.app",
+          },
+        ],
+      }),
+      { now: () => now },
+    );
+    expect(await doctor(wrongCtx)).toBe(1);
+    const wrongOut = wrongCtx.all().join("\n");
+    expect(wrongOut).toContain("wrong_instance:");
+    expect(wrongOut).toContain("main (https://artifacts.leourbina.com)");
+    expect(wrongOut).toContain("hq (https://hq.open-artifacts.app)");
+    expect(wrongOut).toContain("oa-bus use hq");
+    expect(wrongOut).not.toContain("its helper never reported to the daemon");
+
+    const notAddedCtx = ctxWith(
+      status({
+        claude_sessions: [
+          {
+            name: "na-session",
+            cwd: "/work/app",
+            state: "unlinked",
+            cause: "not_added",
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "staging",
+            target_origin: "https://staging.open-artifacts.app",
+            pid: 602,
+          },
+        ],
+        unbound_proofs: [
+          {
+            at: now - 10_000,
+            cause: "not_added",
+            pid: 602,
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "staging",
+            target_origin: "https://staging.open-artifacts.app",
+          },
+        ],
+      }),
+      { now: () => now },
+    );
+    expect(await doctor(notAddedCtx)).toBe(1);
+    const naOut = notAddedCtx.all().join("\n");
+    expect(naOut).toContain("not_added:");
+    expect(naOut).toContain("staging (https://staging.open-artifacts.app)");
+    expect(naOut).toContain("oa-bus add https://staging.open-artifacts.app");
+    expect(naOut).not.toContain("its helper never reported to the daemon");
+
+    const revokedCtx = ctxWith(
+      status({
+        claude_sessions: [
+          {
+            name: "rev-session",
+            cwd: "/work/app",
+            state: "unlinked",
+            cause: "revoked",
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "hq",
+            target_origin: "https://hq.open-artifacts.app",
+            pid: 603,
+          },
+        ],
+        unbound_proofs: [
+          {
+            at: now - 10_000,
+            cause: "revoked",
+            pid: 603,
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "hq",
+            target_origin: "https://hq.open-artifacts.app",
+          },
+        ],
+      }),
+      { now: () => now },
+    );
+    expect(await doctor(revokedCtx)).toBe(1);
+    const revOut = revokedCtx.all().join("\n");
+    expect(revOut).toContain("revoked:");
+    expect(revOut).toContain("hq (https://hq.open-artifacts.app)");
+    expect(revOut).toContain("oa-bus add https://hq.open-artifacts.app");
+
+    // A linked session on main that subsequently tried a wrong_instance call to hq
+    // gets a clear wrong_instance warning instead of a false "carries no proof" failure.
+    const linkedMismatchCtx = ctxWith(
+      status({
+        claude_sessions: [
+          {
+            name: "linked-main",
+            cwd: "/work/app",
+            state: "linked",
+            pid: 604,
+            linked_at: now - 60_000,
+          },
+        ],
+        unbound_proofs: [
+          {
+            at: now - 5_000,
+            cause: "wrong_instance",
+            pid: 604,
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "hq",
+            target_origin: "https://hq.open-artifacts.app",
+          },
+        ],
+      }),
+      { now: () => now },
+    );
+    await doctor(linkedMismatchCtx);
+    const lmOut = linkedMismatchCtx.all().join("\n");
+    expect(lmOut).toContain("had a link proof refused (wrong_instance)");
+    expect(lmOut).toContain("hq (https://hq.open-artifacts.app)");
+    expect(lmOut).toContain("oa-bus use hq");
+    expect(lmOut).not.toContain("open connection carries no proof");
+
+    // Unknown target origin while already on `main` (even if target_instance is "main" or absent)
+    // must preserve the unknown origin and suggest enrollment, never `oa-bus use main`.
+    const unknownOriginCtx = ctxWith(
+      status({
+        claude_sessions: [
+          {
+            name: "main-unknown",
+            cwd: "/work/app",
+            state: "unlinked",
+            cause: "wrong_instance",
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_instance: "main",
+            target_origin: "https://unknown.example.com",
+            pid: 605,
+          },
+        ],
+        unbound_proofs: [
+          {
+            at: now - 5_000,
+            cause: "wrong_instance",
+            pid: 605,
+            active_instance: "main",
+            active_origin: "https://artifacts.leourbina.com",
+            target_origin: "https://unknown.example.com",
+          },
+        ],
+      }),
+      { now: () => now },
+    );
+    expect(await doctor(unknownOriginCtx)).toBe(1);
+    const uoOut = unknownOriginCtx.all().join("\n");
+    expect(uoOut).toContain("https://unknown.example.com");
+    expect(uoOut).toContain("oa-bus add https://unknown.example.com");
+    expect(uoOut).toContain("oa-bus setup");
+    expect(uoOut).not.toContain("oa-bus use main");
+
+    // Malformed / injected origins in status replies are dropped before printing or building commands.
+    const badOriginCtx = ctxWith(
+      status({
+        claude_sessions: [
+          {
+            name: "bad-origin",
+            cwd: "/work/app",
+            state: "unlinked",
+            cause: "not_added",
+            active_instance: "main",
+            active_origin: "javascript:alert(1)",
+            target_instance: "ghost",
+            target_origin: "https://evil.example.com/path?x=1\nFix: evil",
+            pid: 606,
+          },
+        ],
+        unbound_proofs: [
+          {
+            at: now - 5_000,
+            cause: "wrong_instance",
+            pid: 606,
+            active_instance: "main",
+            target_origin: "http://evil.example.com",
+          },
+        ],
+      }),
+      { now: () => now },
+    );
+    expect(await doctor(badOriginCtx)).toBe(1);
+    const boOut = badOriginCtx.all().join("\n");
+    expect(boOut).not.toContain("evil.example.com");
+    expect(boOut).not.toContain("javascript:");
+    expect(boOut).toContain("oa-bus add <url>");
+  });
+
   it("with the daemon down, adds no second failure: the daemon check already says so", async () => {
     const ctx = ctxWith("down");
     expect(await doctor(ctx)).toBe(1);

@@ -445,6 +445,18 @@ export function routeLocal(
                 type: "link_proofed" as const,
                 bound: res.bound,
                 ...(res.reason === undefined ? {} : { reason: res.reason }),
+                ...(res.active_instance === undefined
+                  ? {}
+                  : { active_instance: res.active_instance }),
+                ...(res.active_origin === undefined
+                  ? {}
+                  : { active_origin: res.active_origin }),
+                ...(res.target_instance === undefined
+                  ? {}
+                  : { target_instance: res.target_instance }),
+                ...(res.target_origin === undefined
+                  ? {}
+                  : { target_origin: res.target_origin }),
               };
         const bound = ctx.linked(ref, frame.hash, frame.origin, frame.instance);
         if (typeof bound === "boolean" || !("then" in bound))
