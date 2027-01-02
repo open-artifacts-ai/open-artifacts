@@ -6,6 +6,7 @@ import {
   AI_LOCAL_STDIO_CONNECTORS_FLAG,
   AnswerBodySchema,
   AUTH,
+  AUTH_DAFNY_POLICY_FLAG,
   CAPTURE_CHROME_EXTENSION_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_MEETINGS_FLAG,
@@ -54,6 +55,7 @@ import {
   suspendedMember,
   withAccessCache,
 } from "./authz.js";
+import { withDafnyPolicy } from "./dafny-policy/runtime.js";
 import { patRouteAllowed } from "./pat-scopes.js";
 import { isGuestRole, orgCan } from "./policy.js";
 import {
@@ -353,6 +355,7 @@ export const enforcePolicy = (
     // exposed to signed-out or token callers (#4143, #4232).
     const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
     const flagChecked = reqFlags.length > 0;
+    let dafnyPolicy = false;
     if (flagChecked) {
       const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
         allowStale:
@@ -369,11 +372,20 @@ export const enforcePolicy = (
           !reqFlags.includes(AI_BYOK_FLAG) &&
           !reqFlags.includes(HOSTED_AI_FLAG) &&
           !reqFlags.includes(ADMIN_SUPPORT_ACCESS_FLAG),
-        only: reqFlags,
+        only: [...reqFlags, AUTH_DAFNY_POLICY_FLAG],
       });
+      dafnyPolicy = flags[AUTH_DAFNY_POLICY_FLAG] === true;
       for (const flagKey of reqFlags) {
         if (flags[flagKey] !== true) throw notFound();
       }
+    } else if (
+      t.path !== "/*" &&
+      (c.env.QUONFIG_SDK_KEY || c.env.FLAG_OVERRIDES)
+    ) {
+      const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+        only: [AUTH_DAFNY_POLICY_FLAG],
+      });
+      dafnyPolicy = flags[AUTH_DAFNY_POLICY_FLAG] === true;
     }
     const githubGrant = t.path === R.aiGithubReads;
     const assistantPdf = t.path === "/api/v1/ai/pdf/:id";
@@ -429,156 +441,160 @@ export const enforcePolicy = (
     // no-op once the user load above seeded it). The SPA and its assets
     // never read it.
     if (t.path !== "/*") await planNow(c.env);
-    await withAccessCache(async () => {
-      try {
-        await enforce(
-          p,
-          who,
-          c.env,
-          () => paramAt(c, t.index, "id"),
-          t.method !== "GET" && t.method !== "HEAD",
-          execCtx(c),
-          undefined,
-          flagChecked,
-        );
-      } catch (e) {
-        // #1218: retrying an owner v1 always-on discard (`dont_save`) after
-        // the first discard already trashed the draft must complete
-        // idempotently (HTTP 200) instead of 404 when the D1 proposal row
-        // already shows `discarded` for this exact commentId, owner, and optionId.
-        const canRetryDiscardedV1 =
-          e instanceof ApiError &&
-          e.code === "not_found" &&
-          route ===
-            "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer" &&
-          who.kind === "user" &&
-          interactiveSession(c);
-        if (!canRetryDiscardedV1) throw e;
-        const candId = paramAt(c, t.index, "id");
-        const candThread = paramAt(c, t.index, "threadId");
-        const candComment = paramAt(c, t.index, "commentId");
-        if (!isId(candId) || !isId(candThread) || !isId(candComment)) throw e;
-        const buf = await readCappedAhead(c, JSON_BODY_MAX);
-        if (!buf) throw e;
-        let parsedJson: unknown;
+    await withDafnyPolicy(dafnyPolicy, () =>
+      withAccessCache(async () => {
         try {
-          parsedJson = JSON.parse(utf8Decoder.decode(buf));
-        } catch {
-          throw e;
-        }
-        const parsedBody = AnswerBodySchema.safeParse(parsedJson);
-        if (
-          !parsedBody.success ||
-          typeof parsedBody.data.optionId !== "string" ||
-          parsedBody.data.ownWords !== undefined ||
-          parsedBody.data.addToAnswer
-        ) {
-          throw e;
-        }
-        const proposal = await findMemoryAlwaysOnProposalByCard(
-          c.env,
-          candId,
-          candThread,
-          candComment,
-        );
-        if (
-          !isDiscardedV1ProposalOption(
-            proposal,
-            who.user.id,
-            parsedBody.data.optionId,
-          )
-        ) {
-          throw e;
-        }
-        const deletedAccess = await authorize(
-          c.env,
-          who,
-          candId,
-          "comments.write",
-          { allowDeleted: true, prefetch: true },
-        ).catch(() => null);
-        if (
-          !deletedAccess ||
-          !deletedAccess.sealed ||
-          deletedAccess.artifact.deletedAt == null
-        ) {
-          throw e;
-        }
-      }
-      // #1218: no token route writes a memory item. A person in the dashboard
-      // (interactive session) keeps every session write: new versions,
-      // comments, data, storage, ask-slots, doc ops, thumbnails, delete,
-      // undelete and restore version (open question 5).
-      const key = `${t.method} ${t.path}`;
-      const entry = Object.hasOwn(MEMORY_GUARD_ROUTES, key)
-        ? MEMORY_GUARD_ROUTES[key]
-        : undefined;
-      if (
-        t.method !== "GET" &&
-        t.method !== "HEAD" &&
-        entry &&
-        "targets" in entry &&
-        !interactiveSession(c)
-      ) {
-        const params = Object.fromEntries(
-          entry.targets
-            .filter((x) => x.startsWith("param."))
-            .map((x) => [x.slice(6), paramAt(c, t.index, x.slice(6))]),
-        );
-        // One bounded read with the handlers' own cap, shared with them
-        // (readCapped answers from it); over the cap or not JSON: no body
-        // targets, and the handler gives its own 413 or 400.
-        let body: Record<string, unknown> | null = null;
-        const needsBody =
-          entry.targets.some((x) => x.startsWith("body.")) ||
-          Boolean(entry.folderPaths?.some((x) => x.startsWith("body."))) ||
-          Boolean(entry.spaceField?.startsWith("body.")) ||
-          Boolean(entry.thread?.slot?.startsWith("body."));
-        if (needsBody) {
-          const cap =
-            key === "POST /api/v1/artifacts" ? PUBLISH_BODY_MAX : JSON_BODY_MAX;
-          const buf = await readCappedAhead(c, cap);
-          if (buf) {
-            try {
-              const j: unknown = JSON.parse(utf8Decoder.decode(buf));
-              body =
-                j && typeof j === "object"
-                  ? (j as Record<string, unknown>)
-                  : null;
-            } catch {
-              // Not JSON: the handler answers its own 400.
-            }
+          await enforce(
+            p,
+            who,
+            c.env,
+            () => paramAt(c, t.index, "id"),
+            t.method !== "GET" && t.method !== "HEAD",
+            execCtx(c),
+            undefined,
+            flagChecked,
+          );
+        } catch (e) {
+          // #1218: retrying an owner v1 always-on discard (`dont_save`) after
+          // the first discard already trashed the draft must complete
+          // idempotently (HTTP 200) instead of 404 when the D1 proposal row
+          // already shows `discarded` for this exact commentId, owner, and optionId.
+          const canRetryDiscardedV1 =
+            e instanceof ApiError &&
+            e.code === "not_found" &&
+            route ===
+              "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer" &&
+            who.kind === "user" &&
+            interactiveSession(c);
+          if (!canRetryDiscardedV1) throw e;
+          const candId = paramAt(c, t.index, "id");
+          const candThread = paramAt(c, t.index, "threadId");
+          const candComment = paramAt(c, t.index, "commentId");
+          if (!isId(candId) || !isId(candThread) || !isId(candComment)) throw e;
+          const buf = await readCappedAhead(c, JSON_BODY_MAX);
+          if (!buf) throw e;
+          let parsedJson: unknown;
+          try {
+            parsedJson = JSON.parse(utf8Decoder.decode(buf));
+          } catch {
+            throw e;
+          }
+          const parsedBody = AnswerBodySchema.safeParse(parsedJson);
+          if (
+            !parsedBody.success ||
+            typeof parsedBody.data.optionId !== "string" ||
+            parsedBody.data.ownWords !== undefined ||
+            parsedBody.data.addToAnswer
+          ) {
+            throw e;
+          }
+          const proposal = await findMemoryAlwaysOnProposalByCard(
+            c.env,
+            candId,
+            candThread,
+            candComment,
+          );
+          if (
+            !isDiscardedV1ProposalOption(
+              proposal,
+              who.user.id,
+              parsedBody.data.optionId,
+            )
+          ) {
+            throw e;
+          }
+          const deletedAccess = await authorize(
+            c.env,
+            who,
+            candId,
+            "comments.write",
+            { allowDeleted: true, prefetch: true },
+          ).catch(() => null);
+          if (
+            !deletedAccess ||
+            !deletedAccess.sealed ||
+            deletedAccess.artifact.deletedAt == null
+          ) {
+            throw e;
           }
         }
-        const ids = memoryTargets("route", key, { params, body });
-        const folderPath =
-          entry.folderPaths && body
-            ? {
-                paths: entry.folderPaths
-                  .map((f) =>
-                    f.startsWith("body.") ? body[f.slice(5)] : undefined,
-                  )
-                  .filter(
-                    (v): v is string =>
-                      typeof v === "string" && v.trim() !== "",
-                  ),
-                spaceId:
-                  entry.spaceField?.startsWith("body.") &&
-                  typeof body[entry.spaceField.slice(5)] === "string"
-                    ? (body[entry.spaceField.slice(5)] as string)
-                    : undefined,
-              }
-            : undefined;
-        if (ids.length || folderPath?.paths.length)
-          await refuseMemoryWrite(
-            c.env,
-            c.var.user?.id ?? null,
-            ids,
-            folderPath,
+        // #1218: no token route writes a memory item. A person in the dashboard
+        // (interactive session) keeps every session write: new versions,
+        // comments, data, storage, ask-slots, doc ops, thumbnails, delete,
+        // undelete and restore version (open question 5).
+        const key = `${t.method} ${t.path}`;
+        const entry = Object.hasOwn(MEMORY_GUARD_ROUTES, key)
+          ? MEMORY_GUARD_ROUTES[key]
+          : undefined;
+        if (
+          t.method !== "GET" &&
+          t.method !== "HEAD" &&
+          entry &&
+          "targets" in entry &&
+          !interactiveSession(c)
+        ) {
+          const params = Object.fromEntries(
+            entry.targets
+              .filter((x) => x.startsWith("param."))
+              .map((x) => [x.slice(6), paramAt(c, t.index, x.slice(6))]),
           );
-      }
-      await next();
-    });
+          // One bounded read with the handlers' own cap, shared with them
+          // (readCapped answers from it); over the cap or not JSON: no body
+          // targets, and the handler gives its own 413 or 400.
+          let body: Record<string, unknown> | null = null;
+          const needsBody =
+            entry.targets.some((x) => x.startsWith("body.")) ||
+            Boolean(entry.folderPaths?.some((x) => x.startsWith("body."))) ||
+            Boolean(entry.spaceField?.startsWith("body.")) ||
+            Boolean(entry.thread?.slot?.startsWith("body."));
+          if (needsBody) {
+            const cap =
+              key === "POST /api/v1/artifacts"
+                ? PUBLISH_BODY_MAX
+                : JSON_BODY_MAX;
+            const buf = await readCappedAhead(c, cap);
+            if (buf) {
+              try {
+                const j: unknown = JSON.parse(utf8Decoder.decode(buf));
+                body =
+                  j && typeof j === "object"
+                    ? (j as Record<string, unknown>)
+                    : null;
+              } catch {
+                // Not JSON: the handler answers its own 400.
+              }
+            }
+          }
+          const ids = memoryTargets("route", key, { params, body });
+          const folderPath =
+            entry.folderPaths && body
+              ? {
+                  paths: entry.folderPaths
+                    .map((f) =>
+                      f.startsWith("body.") ? body[f.slice(5)] : undefined,
+                    )
+                    .filter(
+                      (v): v is string =>
+                        typeof v === "string" && v.trim() !== "",
+                    ),
+                  spaceId:
+                    entry.spaceField?.startsWith("body.") &&
+                    typeof body[entry.spaceField.slice(5)] === "string"
+                      ? (body[entry.spaceField.slice(5)] as string)
+                      : undefined,
+                }
+              : undefined;
+          if (ids.length || folderPath?.paths.length)
+            await refuseMemoryWrite(
+              c.env,
+              c.var.user?.id ?? null,
+              ids,
+              folderPath,
+            );
+        }
+        await next();
+      }),
+    );
   });
 
 /**

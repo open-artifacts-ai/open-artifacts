@@ -839,6 +839,7 @@ describe("ci.yml", () => {
         "migrations-additive",
         "pack-bus",
         "hosted-contract-gate",
+        "dafny-policy",
       ]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job.if).toBe("${{ always() }}");
@@ -861,10 +862,47 @@ describe("ci.yml", () => {
       // The contract gate blocks through `test` once it enforces.
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.GATE).toBe("${{ needs.hosted-contract-gate.result }}");
+      // #6209: Dafny Z3 verification and policy.mjs drift check gate through `test`.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.DAFNY).toBe("${{ needs.dafny-policy.result }}");
       expect(gate.run).toMatch(
-        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \] && \[ "\$GATE" = success \]$/m,
+        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \] && \[ "\$GATE" = success \] && \[ "\$DAFNY" = success \]$/m,
       );
       expect(JSON.stringify(job)).not.toContain("secrets.");
+    });
+    it("dafny-policy pins path filter, sha256sum, Z3 verify, and deterministic policy.mjs drift check (#6209)", () => {
+      const job = w.jobs["dafny-policy"];
+      expect(job).toBeDefined();
+      const jobSteps = steps("dafny-policy");
+      const [checkout] = jobSteps;
+      expect(String(checkout.uses)).toMatch(/^actions\/checkout@/);
+      expect(checkout.with["fetch-depth"]).toBe(0);
+      expect(checkout.with["persist-credentials"]).toBe(false);
+
+      const changed = jobSteps.find((s) => s.id === "changed");
+      expect(changed).toBeDefined();
+      expect(changed.run).toContain("apps/server/src/auth/dafny-policy/");
+      expect(changed.run).toContain("apps/server/src/auth/policy\\.ts");
+      expect(changed.run).toContain(
+        "apps/server/scripts/gen-dafny-policy\\.mjs",
+      );
+
+      const install = jobSteps.find((s) => s.name?.includes("Dafny 4.11.0"));
+      expect(install).toBeDefined();
+      expect(install.env.DAFNY_VERSION).toBe("4.11.0");
+      expect(install.env.DAFNY_SHA256).toMatch(/^[a-f0-9]{64}$/);
+      expect(install.run).toContain("sha256sum -c -");
+
+      const verify = jobSteps.find((s) => s.name?.includes("PolicyLaws.dfy"));
+      expect(verify).toBeDefined();
+      expect(verify.run).toContain("PolicyLaws.dfy");
+
+      const regen = jobSteps.find((s) => s.name?.includes("policy.mjs"));
+      expect(regen).toBeDefined();
+      expect(regen.run).toContain("gen-dafny-policy.mjs");
+      expect(regen.run).toContain(
+        "git diff --exit-code apps/server/src/auth/dafny-policy/policy.mjs",
+      );
     });
     it("pack-bus pins the path filter, npm pack, bundle resolve check, empty-folder install, and --version (#2999)", () => {
       const job = w.jobs["pack-bus"];

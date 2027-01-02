@@ -8,6 +8,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   ApprovedFromSchema,
   AUTH,
+  AUTH_DAFNY_POLICY_FLAG,
   connectedAppBucketKey,
   DESKTOP_APP_FLAG,
   MCP_PATH,
@@ -34,6 +35,7 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { withCred } from "../auth/cred.js";
+import { withDafnyPolicy } from "../auth/dafny-policy/runtime.js";
 import { orgCan } from "../auth/policy.js";
 import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
@@ -307,46 +309,50 @@ async function apiFetch(
     const analyticsReq = mcpTrackingOn(env, flags) ? capped.clone() : undefined;
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
-    const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
-      mcpHandler(
-        env,
-        () => {
-          server =
-            endpoint === MEMORY_MCP_PATH
-              ? createMemoryServer({
-                  env,
-                  user,
-                  caller: mintMcpCaller(user),
-                  agent,
-                  credential: oauthCred,
-                  exec: ctx,
-                  clientVersion: true,
-                  linkKind: link.linkKind,
-                  flags,
-                  alwaysOn,
-                  analyticsState,
-                })
-              : createServer({
-                  viewerAgent: session.viewer,
-                  env,
-                  user,
-                  sessionEpoch: row.sessionEpoch,
-                  agent,
-                  credential: oauthCred,
-                  exec: ctx,
-                  clientVersion: true,
-                  linkKind: link.linkKind,
-                  flags,
-                  analyticsState,
-                  ...(props?.scope !== undefined
-                    ? { oauthScopes: props.scope }
-                    : {}),
-                });
-          return server;
-        },
-        endpoint,
-        flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
-      )(capped, env, ctx),
+    const res = await withDafnyPolicy(
+      flags[AUTH_DAFNY_POLICY_FLAG] === true,
+      () =>
+        withCred({ kind: "oauth_grant", id: grantId }, () =>
+          mcpHandler(
+            env,
+            () => {
+              server =
+                endpoint === MEMORY_MCP_PATH
+                  ? createMemoryServer({
+                      env,
+                      user,
+                      caller: mintMcpCaller(user),
+                      agent,
+                      credential: oauthCred,
+                      exec: ctx,
+                      clientVersion: true,
+                      linkKind: link.linkKind,
+                      flags,
+                      alwaysOn,
+                      analyticsState,
+                    })
+                  : createServer({
+                      viewerAgent: session.viewer,
+                      env,
+                      user,
+                      sessionEpoch: row.sessionEpoch,
+                      agent,
+                      credential: oauthCred,
+                      exec: ctx,
+                      clientVersion: true,
+                      linkKind: link.linkKind,
+                      flags,
+                      analyticsState,
+                      ...(props?.scope !== undefined
+                        ? { oauthScopes: props.scope }
+                        : {}),
+                    });
+              return server;
+            },
+            endpoint,
+            flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
+          )(capped, env, ctx),
+        ),
     );
     if (analyticsReq && (res.status === 400 || res.status === 403)) {
       await trackPreDispatchMcpRejection(analyticsReq, res.status, {

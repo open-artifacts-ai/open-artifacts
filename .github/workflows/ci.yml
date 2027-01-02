@@ -262,25 +262,28 @@ jobs:
         migrations-additive,
         pack-bus,
         hosted-contract-gate,
+        dafny-policy,
       ]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every shard passed, no shipped migration changed, migrations are additive, the bus packs, and the contract gate ran
+      - name: Every shard passed, no shipped migration changed, migrations are additive, the bus packs, the contract gate ran, and Dafny policy verified
         env:
           SHARDS: ${{ needs.test-shard.result }}
           FROZEN: ${{ needs.released-migrations-frozen.result }}
           ADDITIVE: ${{ needs.migrations-additive.result }}
           PACKED: ${{ needs.pack-bus.result }}
           GATE: ${{ needs.hosted-contract-gate.result }}
+          DAFNY: ${{ needs.dafny-policy.result }}
         run: |
           echo "test-shard: $SHARDS"
           echo "released-migrations-frozen: $FROZEN"
           echo "migrations-additive: $ADDITIVE"
           echo "pack-bus: $PACKED"
           echo "hosted-contract-gate: $GATE"
-          [ "$SHARDS" = success ] && [ "$FROZEN" = success ] && [ "$ADDITIVE" = success ] && [ "$PACKED" = success ] && [ "$GATE" = success ]
+          echo "dafny-policy: $DAFNY"
+          [ "$SHARDS" = success ] && [ "$FROZEN" = success ] && [ "$ADDITIVE" = success ] && [ "$PACKED" = success ] && [ "$GATE" = success ] && [ "$DAFNY" = success ]
   # #2568: every other job runs .nvmrc ("22", the newest 22.x), so the lowest
   # Node the bus allows is never exercised. This runs the updater's tests on
   # the floor of @sigstore/verify's range (SIGSTORE_NODE_RANGE, 22.22.2;
@@ -687,6 +690,72 @@ jobs:
             gate="$RUNNER_TEMP/hosted-contract-gate.ts"
           fi
           node --experimental-strip-types --no-warnings "$gate"
+  # #6209: Z3 verification of PolicyLaws.dfy and deterministic policy.mjs drift
+  # check. Path-filtered inside the job so unrelated PRs skip downloading Dafny
+  # while still reporting cleanly to the required `test` gate.
+  dafny-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        name: Does this PR touch the Dafny policy kernel or policy.ts?
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          run=true
+          if [ "$EVENT" != workflow_dispatch ] && [ -n "${BASE_SHA:-}" ] \
+            && files="$(git diff --name-only "$BASE_SHA"...HEAD)" \
+            && ! grep -qE '^(apps/server/src/auth/dafny-policy/|apps/server/src/auth/policy\.ts$|apps/server/scripts/gen-dafny-policy\.mjs$|\.github/workflows/ci\.yml$)' <<< "$files"; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = false ]; then
+            echo "no dafny-policy change: skipping Dafny 4.11 Z3 verification"
+          fi
+      - id: dafny-cache
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/oa-dafny-4.11.0
+          key: dafny-4.11.0-linux-x64-a46a9ff7cdd720f7
+      - name: Install pinned Dafny 4.11.0 (sha256 verified)
+        if: ${{ steps.changed.outputs.run == 'true' && steps.dafny-cache.outputs.cache-hit != 'true' }}
+        env:
+          DAFNY_VERSION: 4.11.0
+          DAFNY_SHA256: a46a9ff7cdd720f7955854c78e95df13f4cfe6b80691b05f8654fe19e8267179
+        run: |
+          set -euo pipefail
+          zip="dafny-${DAFNY_VERSION}-x64-ubuntu-22.04.zip"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$zip" \
+            "https://github.com/dafny-lang/dafny/releases/download/v${DAFNY_VERSION}/$zip"
+          echo "$DAFNY_SHA256  $RUNNER_TEMP/$zip" | sha256sum -c -
+          rm -rf "$HOME/.cache/oa-dafny-${DAFNY_VERSION}"
+          mkdir -p "$HOME/.cache/oa-dafny-${DAFNY_VERSION}"
+          unzip -q "$RUNNER_TEMP/$zip" -d "$HOME/.cache/oa-dafny-${DAFNY_VERSION}"
+          "$HOME/.cache/oa-dafny-${DAFNY_VERSION}/dafny/dafny" --version
+      - name: Verify PolicyLaws.dfy with Z3
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        run: |
+          set -euo pipefail
+          "$HOME/.cache/oa-dafny-4.11.0/dafny/dafny" verify \
+            apps/server/src/auth/dafny-policy/PolicyLaws.dfy \
+            --verify-included-files
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        with:
+          node-version-file: .nvmrc
+      - name: Regenerate policy.mjs and check zero drift
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        run: |
+          set -euo pipefail
+          DAFNY_BIN="$HOME/.cache/oa-dafny-4.11.0/dafny/dafny" \
+            node apps/server/scripts/gen-dafny-policy.mjs
+          git diff --exit-code apps/server/src/auth/dafny-policy/policy.mjs
   # #3711: a migration may remove or rename a column or table only when neither
   # this code nor the newest release names it (the two-release pattern), so no
   # person has to approve it. Always runs; it is part of the required check.

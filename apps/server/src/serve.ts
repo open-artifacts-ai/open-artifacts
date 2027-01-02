@@ -1,5 +1,6 @@
 import { LINK_KIND_HEADER } from "@oa/bus-protocol";
 import {
+  AUTH_DAFNY_POLICY_FLAG,
   DESKTOP_APP_FLAG,
   MCP_PATH,
   MEMORY_MCP_PATH,
@@ -9,6 +10,7 @@ import { app } from "./app.js";
 import { canConnect } from "./auth/agents.js";
 import { withBrokerProps } from "./auth/broker-transport.js";
 import { withCred } from "./auth/cred.js";
+import { withDafnyPolicy } from "./auth/dafny-policy/runtime.js";
 import { verifyPat } from "./auth/pat.js";
 import { withPlanScope } from "./billing/features.js";
 import { touchMachine, verifyMachineToken } from "./bus/machine-auth.js";
@@ -230,53 +232,57 @@ async function mcpWithPatUnguarded(
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   // Audit rows from these tools name the PAT (by id, never its text).
   let server: ReturnType<typeof createServer> | undefined;
-  const res = await withCred({ kind: "pat", id: pat.tokenId }, () =>
-    mcpHandler(
-      env,
-      () => {
-        server =
-          endpoint === MEMORY_MCP_PATH
-            ? createMemoryServer({
-                env,
-                user,
-                caller: mintMcpCaller(user),
-                agent,
-                credential: patCred,
-                exec: ctx,
-                tokenScope: pat.scope,
-                tokenScopes: pat.scopes,
-                linkKind: link.linkKind,
-                flags,
-                alwaysOn,
-                analyticsState,
-              })
-            : createServer({
-                viewerAgent: session.viewer,
-                env,
-                user,
-                sessionEpoch,
-                agent,
-                credential: patCred,
-                exec: ctx,
-                tokenScope: pat.scope,
-                tokenScopes: pat.scopes,
-                linkKind: link.linkKind,
-                flags,
-                analyticsState,
-              });
-        return server;
-      },
-      endpoint,
-      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
-    ).fetch(link.req, {
-      // token is deliberately empty: tools never need it, and the SDK must not
-      // be able to log or echo the PAT. clientId names the token row instead.
-      authInfo: {
-        token: "",
-        clientId: `pat:${pat.tokenId}`,
-        scopes: pat.scopes !== null ? [...pat.scopes] : [pat.scope],
-      },
-    }),
+  const res = await withDafnyPolicy(
+    flags[AUTH_DAFNY_POLICY_FLAG] === true,
+    () =>
+      withCred({ kind: "pat", id: pat.tokenId }, () =>
+        mcpHandler(
+          env,
+          () => {
+            server =
+              endpoint === MEMORY_MCP_PATH
+                ? createMemoryServer({
+                    env,
+                    user,
+                    caller: mintMcpCaller(user),
+                    agent,
+                    credential: patCred,
+                    exec: ctx,
+                    tokenScope: pat.scope,
+                    tokenScopes: pat.scopes,
+                    linkKind: link.linkKind,
+                    flags,
+                    alwaysOn,
+                    analyticsState,
+                  })
+                : createServer({
+                    viewerAgent: session.viewer,
+                    env,
+                    user,
+                    sessionEpoch,
+                    agent,
+                    credential: patCred,
+                    exec: ctx,
+                    tokenScope: pat.scope,
+                    tokenScopes: pat.scopes,
+                    linkKind: link.linkKind,
+                    flags,
+                    analyticsState,
+                  });
+            return server;
+          },
+          endpoint,
+          flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
+        ).fetch(link.req, {
+          // token is deliberately empty: tools never need it, and the SDK must not
+          // be able to log or echo the PAT. clientId names the token row instead.
+          authInfo: {
+            token: "",
+            clientId: `pat:${pat.tokenId}`,
+            scopes: pat.scopes !== null ? [...pat.scopes] : [pat.scope],
+          },
+        }),
+      ),
   );
   if (res.ok && req.method === "POST")
     noteMcpConnection(env, user.id, endpoint, patCred, ctx, {
@@ -369,30 +375,42 @@ async function mcpWithMachineUnguarded(
   const session = await mcpSession(link, env, flags, user, agent, authzAt);
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
-  const res = await withCred({ kind: "machine", id: machine.id }, () =>
-    mcpHandler(
-      env,
-      () =>
-        createServer({
-          viewerAgent: session.viewer,
+  const res = await withDafnyPolicy(
+    flags[AUTH_DAFNY_POLICY_FLAG] === true,
+    () =>
+      withCred({ kind: "machine", id: machine.id }, () =>
+        mcpHandler(
           env,
-          user,
-          sessionEpoch,
-          agent,
-          desktopProof: flags[DESKTOP_APP_FLAG]
-            ? desktopProofKey(link.req, machine.id, link.identity?.identityId)
-            : undefined,
-          credential: machineCred,
-          exec: ctx,
-          linkKind: link.linkKind,
-          flags,
-          analyticsState,
+          () =>
+            createServer({
+              viewerAgent: session.viewer,
+              env,
+              user,
+              sessionEpoch,
+              agent,
+              desktopProof: flags[DESKTOP_APP_FLAG]
+                ? desktopProofKey(
+                    link.req,
+                    machine.id,
+                    link.identity?.identityId,
+                  )
+                : undefined,
+              credential: machineCred,
+              exec: ctx,
+              linkKind: link.linkKind,
+              flags,
+              analyticsState,
+            }),
+          "/mcp",
+          flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
+        ).fetch(link.req, {
+          authInfo: {
+            token: "",
+            clientId: `machine:${machine.id}`,
+            scopes: [],
+          },
         }),
-      "/mcp",
-      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
-    ).fetch(link.req, {
-      authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
-    }),
+      ),
   );
   if (analyticsReq && (res.status === 400 || res.status === 403)) {
     await trackPreDispatchMcpRejection(analyticsReq, res.status, {

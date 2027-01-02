@@ -41,8 +41,10 @@ import {
   planRefusal,
 } from "../auth/authz.js";
 import {
-  can,
-  canSuggestAsCommenter,
+  evalCan,
+  evalCanSuggestAsCommenter,
+} from "../auth/dafny-policy/runtime.js";
+import {
   capsOf,
   dataWriteCreates,
   isGuestRole,
@@ -295,7 +297,7 @@ async function gate(
   // Each gate kind is one policy action; checked after the anonymous 401s
   // below so their messages keep their order.
   const ctx = accessCtx(who, r, plan);
-  const allowed = () => can(r.level, GATE_ACTION[kind], ctx);
+  const allowed = () => evalCan(r.level, GATE_ACTION[kind], ctx);
   /**
    * A refused write: plan_required / plan_read_only when only the plan lock
    * stopped it, data_editors_only when "editors" caused it, else 404.
@@ -682,7 +684,7 @@ export function mountRuntime(app: AppType): void {
     }
     const canReadComments =
       r.artifact.comments === 1 &&
-      can(r.level, "comments.read", accessCtx(who, r));
+      evalCan(r.level, "comments.read", accessCtx(who, r));
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
     // Build the internal identity only after access and socket gates. Embed
@@ -714,7 +716,7 @@ export function mountRuntime(app: AppType): void {
       !isOutsideUser(c.env, who.user) &&
       !r.sealed &&
       capsOf(r.artifact.capabilities).agent &&
-      can(r.level, "publish", accessCtx(who, r))
+      evalCan(r.level, "publish", accessCtx(who, r))
     )
       presence[EVENTS_AGENT_HEADER] = "1";
     if (
@@ -846,14 +848,14 @@ export function mountRuntime(app: AppType): void {
     const isImpersonated = c.var.impersonation !== null;
     let role: DocRole = "read";
     if (!isImpersonated && who.kind === "user") {
-      if (can(r.level, "publish", ctx)) {
+      if (evalCan(r.level, "publish", ctx)) {
         role = "edit";
       } else if (
         r.artifact.comments === 1 &&
-        canSuggestAsCommenter(
+        evalCanSuggestAsCommenter(
           who.user,
           ctx,
-          can(r.level, "comments.write", ctx),
+          evalCan(r.level, "comments.write", ctx),
         )
       ) {
         role = "suggest";

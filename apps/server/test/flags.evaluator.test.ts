@@ -68,6 +68,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
       "auth.scoped_pats": false,
+      "auth.dafny_policy": false,
       "artifacts.streams": false,
       "asks.system": false,
       "artifacts.slug_urls": false,

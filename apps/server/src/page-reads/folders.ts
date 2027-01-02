@@ -21,7 +21,8 @@ import {
   roleRankSql,
   sharingCaller,
 } from "../auth/authz.js";
-import { decide, isGuestRole, orgCan } from "../auth/policy.js";
+import { evalDecide } from "../auth/dafny-policy/runtime.js";
+import { isGuestRole, orgCan } from "../auth/policy.js";
 import { isSealedKind } from "../auth/sealed.js";
 import {
   artifacts,
@@ -155,7 +156,7 @@ export function openLevel(
 ): AccessLevel | null {
   const shared = inp.kind === "shared";
   const spaceRole: SpaceRole | null = RANK_ROLE[inp.spaceRank] ?? null;
-  const level = decide({
+  const level = evalDecide({
     caller: { id: user.id, orgRole: user.role },
     cap: capOfCaller(c),
     // A folder is private: nothing but the owner, a role or a row opens it.
