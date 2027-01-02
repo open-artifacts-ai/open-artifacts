@@ -138,6 +138,36 @@ describe("transport precedence", () => {
       expect(net).toHaveBeenCalledTimes(2);
     });
 
+    it(`${which}: HOSTED=1 prefers props over binding on HTTP requests, falls back to binding in DO alarms, and never uses HTTPS (#6219)`, async () => {
+      const calls: string[] = [];
+      const net = vi.spyOn(globalThis, "fetch");
+      const hostedBound = {
+        HOSTED: "1",
+        [urlKey]: "https://broker.example",
+        [bindingKey]: fetcher("binding", calls),
+      } as unknown as Env;
+      const props = { [propKey]: fetcher("props", calls) };
+      // HTTP request with both props and binding: props (BrokerGate) wins on HOSTED=1.
+      await withBrokerProps({ props }, async () => {
+        expect(brokerTransportKind(hostedBound, which)).toBe("props");
+        await brokerFetch(hostedBound, which, req("/http"));
+        // Inside a DO alarm (no props): falls back to the per-tenant binding.
+        await withoutBrokerProps(async () => {
+          expect(brokerTransportKind(hostedBound, which)).toBe("binding");
+          await brokerFetch(hostedBound, which, req("/alarm"));
+        });
+      });
+      // Outside withBrokerProps entirely: binding is used, never HTTPS.
+      expect(brokerTransportKind(hostedBound, which)).toBe("binding");
+      await brokerFetch(hostedBound, which, req("/direct-do"));
+      expect(calls).toEqual([
+        "props /http",
+        "binding /alarm",
+        "binding /direct-do",
+      ]);
+      expect(net).not.toHaveBeenCalled();
+    });
+
     it(`${which}: HOSTED=1 without a binding or props fails closed, no HTTPS`, async () => {
       const net = vi.spyOn(globalThis, "fetch");
       const hosted = {

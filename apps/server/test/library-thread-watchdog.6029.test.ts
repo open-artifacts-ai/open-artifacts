@@ -1128,7 +1128,7 @@ describe.each([
       // (a) Abort during deferred brokerRefresh must NOT invoke retry agent.invoke()!
       const who = await person();
       const refreshStarted = deferred<void>();
-      const refreshGate = deferred<boolean>();
+      const refreshGate = deferred<connectorBroker.BrokerRefreshResult>();
       let invokeCalls = 0;
       const connectorAgent = {
         idFromName: (name: string) => name,
@@ -1200,7 +1200,7 @@ describe.each([
       controller.abort(new Error("stopped"));
       await turnPromise;
       // Resolve the deferred brokerRefresh AFTER abort: retry invoke must NOT run!
-      refreshGate.resolve(true);
+      refreshGate.resolve({ ok: true });
       await Promise.resolve();
       await Promise.resolve();
       expect(invokeCalls).toBe(1);

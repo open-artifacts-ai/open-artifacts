@@ -51,6 +51,7 @@ import { isAccessName } from "./access-target.js";
 import { endTurn, type TurnAdmission } from "./admission.js";
 import { postConnectorApproval } from "./approval.js";
 import { proposeAskChange } from "./ask-change.js";
+import type { ToolReply } from "./assistant-agent.js";
 import { assistant } from "./assistant-stub.js";
 import { proposeAttachment } from "./attachment.js";
 import {
@@ -72,7 +73,10 @@ import {
   unwrapByokError,
 } from "./byok-endpoint.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
-import { refreshBrokerConnectorTokens } from "./connector-broker.js";
+import {
+  refreshBrokerConnectorTokens,
+  TRANSIENT_BROKER_REFRESH_MESSAGE,
+} from "./connector-broker.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
   createHostedAiMeter as createD1CreditsMeter,
@@ -2134,7 +2138,7 @@ export async function runHostedAiTurn(
                             : undefined,
                       }
                     : undefined;
-                let result = await agent.invoke(
+                let result: ToolReply = await agent.invoke(
                   connector,
                   invokeArgs(true),
                   scratch?.lend(),
@@ -2142,27 +2146,27 @@ export async function runHostedAiTurn(
                 if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
                 if (result.brokerRefresh) {
                   const { connectorId, presetId } = result.brokerRefresh;
-                  if (
-                    await refreshBrokerConnectorTokens(
-                      env,
-                      user.id,
-                      connectorId,
-                      presetId,
-                      toolSignal,
-                    )
-                  ) {
-                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                  const refreshed = await refreshBrokerConnectorTokens(
+                    env,
+                    user.id,
+                    connectorId,
+                    presetId,
+                    toolSignal,
+                  );
+                  if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                  if (refreshed.ok) {
                     result = await agent.invoke(
                       connector,
                       invokeArgs(false),
                       scratch?.lend(),
                     );
-                  } else {
-                    if (toolSignal?.aborted) throw abortErrorOf(toolSignal);
+                  } else if (refreshed.kind === "needs_reconnect") {
                     await agent.manage({
                       op: "mark_needs_reconnect",
                       id: connectorId,
                     });
+                  } else {
+                    result = { error: TRANSIENT_BROKER_REFRESH_MESSAGE };
                   }
                 }
                 if (toolSignal?.aborted) throw abortErrorOf(toolSignal);

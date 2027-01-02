@@ -1,4 +1,9 @@
 import { normalizeHost } from "@oa/shared";
+import {
+  type BrokerBinding,
+  rawBrokerBinding,
+  tenantBrokerBinding,
+} from "../auth/broker-transport.js";
 import { isolateRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { INSTALL_SCOPE } from "../install-cache.js";
@@ -67,12 +72,16 @@ export type SharedEnv = Pick<
   | "BUS_HUB"
   | "STREAM_HUB"
 > &
+  BrokerBinding &
   PageStores & {
     WORKSPACE_DB: DurableObjectNamespace<WorkspaceDbDO>;
     TENANT_CONFIG: Fetcher;
   };
 
-const memo = new WeakMap<SharedEnv, Map<string, { key: string; env: Env }>>();
+const memo = new WeakMap<
+  SharedEnv,
+  Map<string, { key: string; env: Env; broker: Fetcher | undefined }>
+>();
 const MAX_WORKSPACES = 64;
 
 export function withTenantEnv(
@@ -114,9 +123,11 @@ export function withTenantEnv(
   }
   const prior = cache.get(installId);
   cache.delete(installId);
+  const broker = rawBrokerBinding(base);
   // Detect a rotated or withdrawn binding without serializing it into the key.
   if (
     prior?.key === key &&
+    prior.broker === broker &&
     prior.env.AI_GATEWAY_ID === (vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID) &&
     apnsBindings.every((name) => prior.env[name] === base[name])
   ) {
@@ -139,6 +150,7 @@ export function withTenantEnv(
     GOOGLE_MCP_CLIENT_ID: undefined,
     GOOGLE_MCP_CLIENT_SECRET: undefined,
     ASSETS: base.ASSETS,
+    ...tenantBrokerBinding(base, installId),
     AI: base.AI,
     ...((vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID)
       ? { AI_GATEWAY_ID: vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID }
@@ -170,7 +182,7 @@ export function withTenantEnv(
     };
   }
   isolateRetries(env.DB);
-  cache.set(installId, { key, env });
+  cache.set(installId, { key, env, broker });
   if (cache.size > MAX_WORKSPACES)
     cache.delete(cache.keys().next().value as string);
   return env;

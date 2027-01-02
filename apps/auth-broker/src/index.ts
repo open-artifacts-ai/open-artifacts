@@ -1219,6 +1219,68 @@ type ConnectorRefreshBody = {
   ts: number;
 };
 
+const OAUTH_REVOKED_ERRORS: ReadonlySet<string> = new Set([
+  "invalid_grant",
+  "invalid_token",
+  "access_denied",
+  "invalid_rapt",
+]);
+
+const SLACK_REVOKED_ERRORS: ReadonlySet<string> = new Set([
+  "invalid_refresh_token",
+  "token_revoked",
+  "account_inactive",
+]);
+
+/**
+ * Safely reads a bounded JSON error code from an upstream OAuth token response
+ * (cancelling oversized bodies) so only explicit provider revocation errors
+ * map to `invalid_grant`. Never returns raw body text or tokens.
+ */
+async function readBoundedOAuthError(res: Response): Promise<string | null> {
+  const declared = res.headers.get("content-length");
+  if (declared !== null && !(Number(declared) <= MAX_BODY)) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (!res.body) return null;
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  try {
+    const parsed = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(all),
+    ) as { error?: unknown } | null;
+    if (typeof parsed?.error === "string") {
+      const code = parsed.error.trim().toLowerCase();
+      return code || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 async function connectorRefresh(
   req: Request,
   env: Env,
@@ -1287,19 +1349,53 @@ async function connectorRefresh(
     }),
     redirect: "manual",
   }).catch(() => null);
-  if (!res?.ok) {
-    await res?.body?.cancel();
-    return (
-      log(`connector_${preset}_refresh`, "exchange_failed"),
-      json({ error: "exchange_failed" }, 400)
-    );
+  if (!res) {
+    log(`connector_${preset}_refresh`, "upstream_network_error");
+    return json({ error: "upstream_unavailable" }, 503);
   }
-  const tokens = sanitizeOAuthTokens(await res.json().catch(() => null));
-  if (!tokens)
-    return (
-      log(`connector_${preset}_refresh`, "no_access_token"),
-      json({ error: "exchange_failed" }, 400)
-    );
+  if (res.status === 429) {
+    await res.body?.cancel();
+    log(`connector_${preset}_refresh`, "upstream_rate_limited");
+    return json({ error: "upstream_unavailable" }, 429);
+  }
+  if (res.status >= 500) {
+    await res.body?.cancel();
+    log(`connector_${preset}_refresh`, "upstream_5xx");
+    return json({ error: "upstream_unavailable" }, 503);
+  }
+  if (res.status === 400 || res.status === 401) {
+    const errCode = await readBoundedOAuthError(res);
+    if (errCode && OAUTH_REVOKED_ERRORS.has(errCode)) {
+      log(`connector_${preset}_refresh`, "invalid_grant");
+      return json({ error: "invalid_grant" }, 400);
+    }
+    log(`connector_${preset}_refresh`, "upstream_error");
+    return json({ error: "upstream_unavailable" }, 503);
+  }
+  if (!res.ok) {
+    await res.body?.cancel();
+    log(`connector_${preset}_refresh`, "upstream_error");
+    return json({ error: "upstream_unavailable" }, 503);
+  }
+  const raw = (await res.json().catch(() => null)) as {
+    ok?: unknown;
+    error?: unknown;
+  } | null;
+  const tokens = sanitizeOAuthTokens(raw);
+  if (!tokens) {
+    const errCode =
+      typeof raw?.error === "string" ? raw.error.trim().toLowerCase() : "";
+    if (
+      errCode &&
+      (OAUTH_REVOKED_ERRORS.has(errCode) ||
+        (raw?.ok === false && SLACK_REVOKED_ERRORS.has(errCode)))
+    ) {
+      log(`connector_${preset}_refresh`, "invalid_grant");
+      return json({ error: "invalid_grant" }, 400);
+    }
+    log(`connector_${preset}_refresh`, "no_access_token");
+    return json({ error: "upstream_unavailable" }, 502);
+  }
   log(`connector_${preset}_refresh`, "ok");
   return json(tokens);
 }
