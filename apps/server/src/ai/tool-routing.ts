@@ -353,6 +353,10 @@ export function turnCatalog(
   ctx: HostedAiToolContext,
   flags: RuntimeFlags,
   servers: { slug: string }[],
+  recovery?: {
+    needsReconnect?: readonly { slug: string; name: string }[];
+    unconnectedPresets?: readonly { presetId: string; name: string }[];
+  },
 ) {
   const tools = localTools(ctx, flags);
   const local = localCatalog(ctx, flags, tools);
@@ -360,9 +364,18 @@ export function turnCatalog(
   const inline = new Set(local.filter(isInline).map((t) => t.name));
   const categories = [...new Set(local.map((t) => t.category))].sort();
   const sources = servers.map((s) => connectorSource(s.slug)).sort();
+  const needsReconnect = recovery?.needsReconnect ?? [];
+  const unconnectedPresets = recovery?.unconnectedPresets ?? [];
+  const recoveryConnectors = new Map<string, string>([
+    ...needsReconnect.map((c) => [connectorSource(c.slug), c.slug] as const),
+    ...unconnectedPresets.map(
+      (p) => [connectorSource(p.presetId), p.presetId] as const,
+    ),
+  ]);
   return {
     allowed,
     inline,
+    recoveryConnectors,
     tools: [
       ...local.filter(isInline).map(
         (t): AiToolDefinition => ({
@@ -381,6 +394,16 @@ export function turnCatalog(
       ...(sources.length
         ? [
             `Connected sources: ${sources.join(", ")}. External writes require a decision. After external data, only edits to the current Doc can change the workspace.`,
+          ]
+        : []),
+      ...(needsReconnect.length
+        ? [
+            `Sources needing reconnection (call call_tool with that source if the user asks for one so an inline Reconnect prompt is shown): ${needsReconnect.map((c) => `${connectorSource(c.slug)} (${c.name})`).join(", ")}.`,
+          ]
+        : []),
+      ...(unconnectedPresets.length
+        ? [
+            `Unconnected sources (call call_tool with that source if the user asks for one so an inline Connect prompt is shown): ${unconnectedPresets.map((p) => `${connectorSource(p.presetId)} (${p.name})`).join(", ")}.`,
           ]
         : []),
     ],
@@ -462,7 +485,24 @@ export async function routeTool(
     if (here) return target ? unavailable : { kind: "local", name, args };
     if (reservedNames.has(name)) return unavailable;
   }
-  if (!target || target === "ambiguous") return unavailable;
+  if (!target || target === "ambiguous") {
+    const recoverySlug =
+      !target && remote && source
+        ? catalog.recoveryConnectors.get(source)
+        : undefined;
+    if (recoverySlug) {
+      return {
+        kind: "external",
+        connector: recoverySlug,
+        // Non-matching sentinel so a concurrent reconnect mid-turn fails closed
+        // with "Connector changed. Search again." instead of executing unreviewed.
+        revision: "",
+        name,
+        args,
+      };
+    }
+    return unavailable;
+  }
   return {
     kind: "external",
     connector: target.slug,

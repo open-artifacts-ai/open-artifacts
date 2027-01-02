@@ -241,6 +241,7 @@ export async function runLibraryAsk(
     reply: turn.reply,
     sources,
     model: turn.model,
+    ...(turn.connectorPrompt ? { connectorPrompt: turn.connectorPrompt } : {}),
     ...(docs && turn.stoppedReason === "completed"
       ? {
           saveable: await signPreview(

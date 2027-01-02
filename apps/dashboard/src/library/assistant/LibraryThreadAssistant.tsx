@@ -1,5 +1,6 @@
 import {
   AI_BYOK_FLAG,
+  AI_CONNECTORS_FLAG,
   AI_FRONTIER_MODELS_FLAG,
   type ArtifactAgent,
   collectLibraryMultiWordCandidates,
@@ -93,6 +94,7 @@ import { useBusAgents, useBusRoles } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { canUseBus } from "../../bus/access";
+import { ConnectorRecovery } from "../../connectors/Thread";
 import { isExternalFileDrag } from "../../upload/fileDrag";
 import { MentionMenu } from "../../viewer/comments/asks";
 import { Markdown } from "../../viewer/comments/Markdown";
@@ -330,6 +332,7 @@ const foundNothing = (e: LibraryThreadEntry) =>
   e.role === "assistant" &&
   !e.drafted &&
   !e.made &&
+  !e.connectorPrompt &&
   !e.sources?.length &&
   !!e.steps?.some((s) => s.startsWith("Searched")) &&
   !e.steps.some((s) => s.startsWith("Read"));
@@ -429,6 +432,11 @@ function LibraryThreadAssistantInner({
 
   const qc = useQueryClient();
   const router = useRouter({ warn: false });
+  const connectorsOn = useFlag(AI_CONNECTORS_FLAG);
+  const libraryReturnTo =
+    typeof window !== "undefined"
+      ? `${window.location.pathname}${window.location.search}` || "/"
+      : "/";
   const scope = libraryThreadCacheScope(me);
   const scopeKey = scope?.key ?? null;
   const scopeQk = libraryThreadScopeQk(scopeKey);
@@ -2591,6 +2599,12 @@ function LibraryThreadAssistantInner({
               ) : null,
             )}
           </div>
+          {connectorsOn && e.connectorPrompt && (
+            <ConnectorRecovery
+              prompt={e.connectorPrompt}
+              returnTo={libraryReturnTo}
+            />
+          )}
           {parentAsk?.sentTo?.map((s) =>
             s.state === "delivered" ? (
               <div className="oa-lib-receipt" key={s.name}>

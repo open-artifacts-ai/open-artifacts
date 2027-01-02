@@ -1,6 +1,7 @@
 import type {
   AiTurnPayer,
   ByokFallbackReason,
+  ConnectorPrompt,
   HostedAiModel,
   LibraryAskInput,
   LibraryAudience,
@@ -26,6 +27,7 @@ export type Turn = {
   sources: LibrarySource[];
   saveable?: LibraryDraft;
   model?: string;
+  connectorPrompt?: ConnectorPrompt;
 };
 export type Preview = { draft: LibraryDraft; request: string };
 export type Failure =
@@ -147,6 +149,9 @@ export function useLibraryConversation({
             sources: result.sources,
             saveable: result.saveable,
             ...(result.model ? { model: result.model } : {}),
+            ...(result.connectorPrompt
+              ? { connectorPrompt: result.connectorPrompt }
+              : {}),
           },
         ]);
       return true;

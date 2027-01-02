@@ -251,6 +251,47 @@ export function libraryThreadMock(
       status = "working";
       steps = ["Revising draft"];
     },
+    "connector-reconnect": () => {
+      const q1 = ask("Find my latest Q1 board memo in Gmail.");
+      say(
+        "Your Gmail connection expired. Click Reconnect Gmail below and try again.",
+        {
+          replyTo: q1.seq,
+          connectorPrompt: {
+            kind: "expired",
+            connectorName: "Gmail",
+            connectorId: "conn-gmail-6217",
+            presetId: "gmail",
+          },
+        },
+      );
+      const q2 = ask("Check Sentry for recent errors.");
+      say(
+        "Sentry isn't connected yet. Click Connect Sentry below to connect it.",
+        {
+          replyTo: q2.seq,
+          connectorPrompt: {
+            kind: "unconnected",
+            connectorName: "Sentry",
+            presetId: "sentry",
+          },
+        },
+      );
+      const q3 = ask("Sync with our custom enterprise analytics server.");
+      say(
+        "Your enterprise connector needs reconnection. Use the button below to reconnect.",
+        {
+          replyTo: q3.seq,
+          connectorPrompt: {
+            kind: "expired",
+            connectorName:
+              "Acme Enterprise Production Operations Analytics & Incident Management Connectors",
+            connectorId: "conn-long-6217",
+          },
+        },
+      );
+      status = "answered";
+    },
     "approval-read": () => {
       const q = ask(
         "Find the latest Q1 board memo in my Gmail and pull out the key numbers.",

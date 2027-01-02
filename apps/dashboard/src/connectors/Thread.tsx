@@ -10,7 +10,7 @@ import { useFlag } from "../api/useFlag";
 import { AppLink } from "../library/AppLink";
 import "./connectors.css";
 
-function ConnectorRecovery({
+export function ConnectorRecovery({
   prompt,
   returnTo,
 }: {
@@ -25,16 +25,18 @@ function ConnectorRecovery({
       : !expired && prompt.presetId
         ? { presetId: prompt.presetId }
         : null;
+  const label = `${expired ? "Reconnect" : "Connect"} ${prompt.connectorName}`;
   return (
     <div className="connectors my-2 flex flex-wrap gap-2">
       {target && (
         <button
           type="button"
-          className="btn primary sm"
+          className="btn primary sm conn-recovery-btn"
+          title={label}
           disabled={oauth.isPending}
           onClick={() => oauth.mutate({ ...target, returnTo })}
         >
-          {expired ? "Reconnect" : "Connect"} {prompt.connectorName}
+          <span className="truncate">{label}</span>
         </button>
       )}
       {(!expired || !target) && (
