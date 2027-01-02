@@ -62,10 +62,13 @@ export interface PendingTableWidthEntry {
   pos: number;
   /** Last server-acknowledged width before the first un-ACKed edit on this table. */
   ackWidth: TableWidth;
+  /** Most recent width observed on this table (local edit or local Undo/Redo). */
+  lastObservedWidth: TableWidth;
 }
 
 type PendingTableWidthMeta =
   | { kind: "clear" }
+  | { kind: "retire"; elements: readonly Y.XmlElement[] }
   | {
       kind: "record";
       yElement: Y.XmlElement | null;
@@ -85,17 +88,29 @@ interface YSyncStateLike {
   };
 }
 
-function getYSyncFragment(state: EditorState): Y.XmlFragment | null {
+interface YSyncPluginInfo {
+  frag: Y.XmlFragment;
+  key: PluginKey | undefined;
+}
+
+function getYSyncPluginInfo(state: EditorState): YSyncPluginInfo | null {
   for (const plugin of state.plugins) {
     const st = plugin.getState(state) as YSyncStateLike | undefined;
     if (
       st?.type instanceof Y.XmlFragment &&
       st.binding?.mapping instanceof Map
     ) {
-      return st.type;
+      return {
+        frag: st.type,
+        key: plugin.spec.key as PluginKey | undefined,
+      };
     }
   }
   return null;
+}
+
+function getYSyncFragment(state: EditorState): Y.XmlFragment | null {
+  return getYSyncPluginInfo(state)?.frag ?? null;
 }
 
 /** Walk a ProseMirror tree in lockstep with its bound Yjs XmlFragment/XmlElement. */
@@ -2304,27 +2319,89 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
       // Track un-ACKed optimistic table width changes by true Yjs `Y.XmlElement`
       // identity (or strict StepMap mapping when non-Yjs) so save-failure rollback:
       // - never throws RangeError on shifted/deleted tables,
-      // - never touches a newly inserted replacement table at the same ordinal, and
-      // - preserves the last acknowledged `ackWidth` across chained edits and Undo/Redo
-      //   until save ACK (`clearPendingTableWidths`) (#6207).
+      // - never touches a newly inserted replacement table at the same ordinal,
+      // - retires superseded local entries when a remote peer's width edit wins, and
+      // - preserves the last acknowledged `ackWidth` across chained edits and local
+      //   Undo/Redo until save ACK (`clearPendingTableWidths`) (#6207).
       new Plugin<PendingTableWidthEntry[]>({
         key: docTableWidthPendingKey,
         state: {
           init: () => [],
-          apply(tr, prev, _oldState, newState) {
+          apply(tr, prev, oldState, newState) {
             const meta = tr.getMeta(DOC_TABLE_WIDTH_PENDING_META) as
               | PendingTableWidthMeta
               | undefined;
             if (meta?.kind === "clear") return [];
+            if (meta?.kind === "retire") {
+              if (prev.length === 0 || meta.elements.length === 0) return prev;
+              const retired = new Set(meta.elements);
+              return prev.filter(
+                (entry) =>
+                  entry.yElement === null || !retired.has(entry.yElement),
+              );
+            }
 
             let next = prev;
             if (tr.docChanged && prev.length > 0) {
+              const syncInfo = getYSyncPluginInfo(newState);
+              const ySyncMeta = (
+                syncInfo?.key ? tr.getMeta(syncInfo.key) : tr.getMeta("y-sync$")
+              ) as
+                | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
+                | undefined;
+              const um = getYUndoManager(oldState);
+              const isLocalYUndoRedo = Boolean(
+                ySyncMeta?.isUndoRedoOperation || um?.undoing || um?.redoing,
+              );
+              const isRemoteYSync = Boolean(
+                ySyncMeta?.isChangeOrigin && !isLocalYUndoRedo,
+              );
+
               const mapped: PendingTableWidthEntry[] = [];
               for (const entry of prev) {
                 if (entry.yElement !== null) {
-                  // Yjs-backed entries keep their exact Y.XmlElement identity
-                  // across all local/remote/undo/redo transactions and resolve
-                  // live in `rollbackPendingTableWidths`.
+                  if (isRemoteYSync) {
+                    const livePos = findTablePosForYElement(
+                      newState,
+                      entry.yElement,
+                    );
+                    if (livePos === null) {
+                      // Table deleted remotely; retire pending rollback entry.
+                      continue;
+                    }
+                    const liveNode = newState.doc.nodeAt(livePos);
+                    if (liveNode?.type.name !== "table") continue;
+                    const liveWidth = normalizeTableWidth(liveNode.attrs.width);
+                    if (liveWidth !== entry.lastObservedWidth) {
+                      // A remote peer's width edit won on this table; retire
+                      // our superseded local rollback entry so save_failed
+                      // never overwrites the peer's width.
+                      continue;
+                    }
+                    mapped.push({ ...entry, pos: livePos });
+                    continue;
+                  }
+                  if (isLocalYUndoRedo) {
+                    const livePos = findTablePosForYElement(
+                      newState,
+                      entry.yElement,
+                    );
+                    const liveNode =
+                      livePos !== null ? newState.doc.nodeAt(livePos) : null;
+                    if (livePos !== null && liveNode?.type.name === "table") {
+                      mapped.push({
+                        ...entry,
+                        pos: livePos,
+                        lastObservedWidth: normalizeTableWidth(
+                          liveNode.attrs.width,
+                        ),
+                      });
+                    } else {
+                      mapped.push(entry);
+                    }
+                    continue;
+                  }
+                  // Local non-undo edits keep exact Y.XmlElement identity.
                   mapped.push(entry);
                   continue;
                 }
@@ -2356,8 +2433,17 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                   : e.yElement === null && e.pos === meta.pos,
               );
               if (existingIdx >= 0) {
-                // Keep the original last-acknowledged `ackWidth` intact until save ACK.
-                return next;
+                // Keep the original last-acknowledged `ackWidth` intact until save ACK,
+                // while advancing `lastObservedWidth` to the latest local edit.
+                return next.map((e, i) =>
+                  i === existingIdx
+                    ? {
+                        ...e,
+                        pos: meta.pos,
+                        lastObservedWidth: meta.nextWidth,
+                      }
+                    : e,
+                );
               }
               return [
                 ...next,
@@ -2365,12 +2451,64 @@ export const DocTableEditing = Extension.create<DocTableOptions>({
                   yElement: meta.yElement,
                   pos: meta.pos,
                   ackWidth: meta.previousWidth,
+                  lastObservedWidth: meta.nextWidth,
                 },
               ];
             }
 
             return next;
           },
+        },
+        view(editorView) {
+          const syncInfo = getYSyncPluginInfo(editorView.state);
+          if (!syncInfo) return {};
+          // Also retire pending entries when a remote peer overwrites `width`
+          // via Yjs even with the same value (peer LWW win on equal width).
+          const onDeep = (
+            events: Y.YEvent<Y.AbstractType<unknown>>[],
+            yTr: Y.Transaction,
+          ) => {
+            if (editor.isDestroyed) return;
+            if (
+              yTr.origin === syncInfo.key ||
+              yTr.origin instanceof Y.UndoManager
+            ) {
+              return;
+            }
+            const touched: Y.XmlElement[] = [];
+            for (const ev of events) {
+              if (
+                ev.target instanceof Y.XmlElement &&
+                ev.target.nodeName === "table" &&
+                ev.changes.keys.has("width")
+              ) {
+                touched.push(ev.target);
+              }
+            }
+            if (touched.length === 0) return;
+            const pending = getPendingTableWidths(editorView.state);
+            if (
+              !pending.some(
+                (e) => e.yElement !== null && touched.includes(e.yElement),
+              )
+            ) {
+              return;
+            }
+            editorView.dispatch(
+              editorView.state.tr
+                .setMeta(DOC_TABLE_WIDTH_PENDING_META, {
+                  kind: "retire",
+                  elements: touched,
+                } satisfies PendingTableWidthMeta)
+                .setMeta("addToHistory", false),
+            );
+          };
+          syncInfo.frag.observeDeep(onDeep);
+          return {
+            destroy() {
+              syncInfo.frag.unobserveDeep(onDeep);
+            },
+          };
         },
       }),
       // DoR deleted-table recovery banner (dor-6117-v1.html:1377-1383): non-persistent

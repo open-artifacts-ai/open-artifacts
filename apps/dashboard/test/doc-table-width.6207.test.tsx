@@ -805,4 +805,155 @@ describe("Doc table width toolbar, left grip, keyboard resize, clamping & persis
       }),
     );
   });
+
+  it("retires superseded pending local width when a concurrent peer Y.Doc width wins before save_failed", () => {
+    const { container, prov } = renderDoc({ initialWidth: "fit" });
+    // Ensure deterministic LWW tie-break so peerDoc's concurrent write wins over prov.doc.
+    prov.doc.clientID = 1;
+    const peerDoc = new Y.Doc();
+    peerDoc.clientID = 2;
+    Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(prov.doc));
+    const forkedStateVector = Y.encodeStateVector(prov.doc);
+
+    selectFirstBodyCell(container);
+
+    // Local sets Fit -> Wide (un-ACKed pending edit).
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-table-action="width"]',
+    );
+    if (!trigger) throw new Error("Missing width trigger");
+    act(() => {
+      fireEvent.click(trigger);
+    });
+    const wideBtn = container.querySelector<HTMLButtonElement>(
+      '[data-table-width-option="wide"]',
+    );
+    if (!wideBtn) throw new Error("Missing Wide option");
+    act(() => {
+      fireEvent.click(wideBtn);
+    });
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("wide");
+
+    // Concurrent peer forked at Fit sets width = Full and syncs into local Y.Doc (peer wins).
+    const peerTable = docFragment(peerDoc).get(2);
+    if (!(peerTable instanceof Y.XmlElement)) {
+      throw new Error("Expected peer Y.XmlElement table at index 2");
+    }
+    peerDoc.transact(() => {
+      peerTable.setAttribute("width", "full");
+    }, "peer");
+    const peerDelta = Y.encodeStateAsUpdate(peerDoc, forkedStateVector);
+
+    act(() => {
+      Y.applyUpdate(prov.doc, peerDelta, prov);
+    });
+
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("full");
+    expect(yXmlFragmentToDoc(docFragment(prov.doc)).child(2).attrs.width).toBe(
+      "full",
+    );
+
+    // Local save_failed arrives -> must NOT overwrite the peer's winning Full back to Fit.
+    act(() => {
+      prov.frame(JSON.stringify({ type: "error", code: "save_failed" }));
+    });
+
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("full");
+    expect(yXmlFragmentToDoc(docFragment(prov.doc)).child(2).attrs.width).toBe(
+      "full",
+    );
+    expect(toastSpy).not.toHaveBeenCalled();
+
+    peerDoc.destroy();
+  });
+
+  it("uses the peer's winning width as the new rollback baseline for a subsequent failed local edit", () => {
+    const { container, prov } = renderDoc({ initialWidth: "fit" });
+    prov.doc.clientID = 1;
+    const peerDoc = new Y.Doc();
+    peerDoc.clientID = 2;
+    Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(prov.doc));
+    const forkedStateVector = Y.encodeStateVector(prov.doc);
+
+    selectFirstBodyCell(container);
+
+    const pick = (opt: "fit" | "wide" | "full") => {
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-table-action="width"]',
+      );
+      if (!trigger) throw new Error("Missing width trigger");
+      act(() => {
+        fireEvent.click(trigger);
+      });
+      const btn = container.querySelector<HTMLButtonElement>(
+        `[data-table-width-option="${opt}"]`,
+      );
+      if (!btn) throw new Error(`Missing ${opt} option`);
+      act(() => {
+        fireEvent.click(btn);
+      });
+    };
+
+    // Local sets Fit -> Wide (un-ACKed).
+    pick("wide");
+
+    // Concurrent peer sets Full and wins -> retires local's stale Fit baseline.
+    const peerTable = docFragment(peerDoc).get(2);
+    if (!(peerTable instanceof Y.XmlElement)) {
+      throw new Error("Expected peer Y.XmlElement table at index 2");
+    }
+    peerDoc.transact(() => {
+      peerTable.setAttribute("width", "full");
+    }, "peer");
+    const peerDelta = Y.encodeStateAsUpdate(peerDoc, forkedStateVector);
+    act(() => {
+      Y.applyUpdate(prov.doc, peerDelta, prov);
+    });
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("full");
+
+    // Subsequent local edit (Full -> Wide) fails -> must roll back to peer's Full, not stale Fit.
+    pick("wide");
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("wide");
+
+    act(() => {
+      prov.frame(JSON.stringify({ type: "error", code: "save_failed" }));
+    });
+
+    expect(
+      container
+        .querySelector<HTMLElement>(".oa-table-stage")
+        ?.getAttribute("data-table-width"),
+    ).toBe("full");
+    expect(yXmlFragmentToDoc(docFragment(prov.doc)).child(2).attrs.width).toBe(
+      "full",
+    );
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: DOC_TABLE_WIDTH_SAVE_ERROR_MSG,
+        tone: "danger",
+      }),
+    );
+
+    peerDoc.destroy();
+  });
 });
