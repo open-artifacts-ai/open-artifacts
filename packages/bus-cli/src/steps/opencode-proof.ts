@@ -8,6 +8,8 @@ import {
 } from "@oa/bus-adapter-mcp-json";
 import { mcpUrl } from "@oa/bus-adapter-opencode";
 import { BUS_CMD } from "@oa/bus-protocol";
+import { originOf } from "../machine.ts";
+import { parseProxyArgs } from "./machine-proxy.ts";
 
 /**
  * #1856: OpenCode's own remote entry cannot add a per-session proof, and
@@ -273,11 +275,20 @@ export function proxyProgramMissing(
 ): string | undefined {
   if (!Array.isArray(entry.command)) return undefined;
   const c = entry.command as unknown[];
-  const i = Math.max(c.lastIndexOf(PROXY_CMD), c.lastIndexOf("mcp-artifacts"));
-  if (i < 0 || c[i + 1] !== "--instance" || typeof c[i + 2] !== "string")
-    return undefined;
-  if (origin !== undefined && c[i + 2] !== origin) return undefined;
-  for (const part of c.slice(0, i)) {
+  const parsed = parseProxyArgs(c, "artifacts");
+  let stop = -1;
+  if (parsed?.origin !== undefined) {
+    if (origin !== undefined && parsed.origin !== originOf(origin))
+      return undefined;
+    stop = parsed.launcherEnd;
+  } else {
+    const i = c.lastIndexOf(PROXY_CMD);
+    if (i < 0 || c[i + 1] !== "--instance" || typeof c[i + 2] !== "string")
+      return undefined;
+    if (origin !== undefined && c[i + 2] !== origin) return undefined;
+    stop = i;
+  }
+  for (const part of c.slice(0, stop)) {
     if (typeof part !== "string") continue;
     if (isAbsolute(part) ? !existsSync(part) : !which(part)) return part;
   }
@@ -290,9 +301,8 @@ export function proxyEntries(text: string): { name: string; entry: Doc }[] {
     .filter(
       ({ entry }) =>
         Array.isArray(entry.command) &&
-        (entry.command as unknown[]).some(
-          (a) => a === PROXY_CMD || a === "mcp-artifacts",
-        ),
+        (parseProxyArgs(entry.command, "artifacts") !== undefined ||
+          (entry.command as unknown[]).includes(PROXY_CMD)),
     )
     .map(({ name, entry }) => ({ name, entry }));
 }

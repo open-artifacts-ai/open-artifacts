@@ -9,7 +9,7 @@ import {
 } from "@oa/bus-adapter-mcp-json";
 import { parseDocument } from "yaml";
 import { persistentFreehandEntry } from "./freehand.ts";
-import { proxyCommand } from "./machine-proxy.ts";
+import { isProxyArgs, proxyCommand, proxyOwnedBy } from "./machine-proxy.ts";
 
 type Format =
   | "flat"
@@ -86,9 +86,19 @@ export function installPluginProxy(opts: {
   write: Write;
   busBin: string[];
   busHome?: string;
+  defaultBusHome?: string;
   origin: string;
 }) {
-  const { files, format, record, write, origin, busBin, busHome } = opts;
+  const {
+    files,
+    format,
+    record,
+    write,
+    origin,
+    busBin,
+    busHome,
+    defaultBusHome,
+  } = opts;
   const records = journal(record);
   const command = proxyCommand(busBin, origin, busHome);
   if (["hermes", "openclaw", "pi", "omp"].includes(format))
@@ -143,10 +153,7 @@ export function installPluginProxy(opts: {
             : typeof e.command === "string" && Array.isArray(e.args)
               ? e.args
               : [];
-        const proxy =
-          argv.at(-3) === "mcp-artifacts" &&
-          argv.at(-2) === "--instance" &&
-          argv.at(-1) === origin;
+        const proxy = isProxyArgs(argv, origin);
         const legacy =
           array &&
           argv.length >= 6 &&
@@ -169,13 +176,8 @@ export function installPluginProxy(opts: {
         }
         if (!remote && !legacy && !proxy) continue;
         const envKey = array ? "environment" : "env";
-        const existingEnv = e[envKey];
         // A different bus owns this name. Leave it intact and find a free one.
-        if (
-          (legacy || proxy) &&
-          (object(existingEnv) ? existingEnv.OA_BUS_HOME : undefined) !==
-            busHome
-        )
+        if ((legacy || proxy) && !proxyOwnedBy(e, busHome, defaultBusHome))
           continue;
         matched = true;
         if (
@@ -303,6 +305,7 @@ export function pluginProxyConfigured(
   format: Format,
   origin: string,
   busHome?: string,
+  defaultBusHome?: string,
 ): boolean {
   return files.some((file) => {
     const { doc } = config(file, format);
@@ -325,13 +328,10 @@ export function pluginProxyConfigured(
           const args = Array.isArray(entry.command)
             ? entry.command
             : entry.args;
-          const env = entry.environment ?? entry.env;
           return (
             Array.isArray(args) &&
-            args.at(-3) === "mcp-artifacts" &&
-            args.at(-2) === "--instance" &&
-            args.at(-1) === origin &&
-            (object(env) ? env.OA_BUS_HOME : undefined) === busHome
+            isProxyArgs(args, origin) &&
+            proxyOwnedBy(entry, busHome, defaultBusHome)
           );
         }),
     );

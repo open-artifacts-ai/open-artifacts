@@ -31,7 +31,7 @@ import {
   assertTrustedFile,
   verifyTrustedDirChain,
 } from "./antigravity.ts";
-import { isProxy, proxyCommand } from "./machine-proxy.ts";
+import { isProxy, proxyCommand, proxyOwnedBy } from "./machine-proxy.ts";
 
 /** Antigravity supplies the conversation identity in MCP metadata. The
  * signed-in hub uses the local machine proxy for authentication. Older
@@ -65,6 +65,8 @@ export type AgyEntryIo = {
   writeMoved: (data: string) => void;
   /** OA_BUS_HOME when the bus lives elsewhere. */
   busHome?: string;
+  /** The default `<userHome>/.oa-bus` path, so Desktop's explicit default-home pin matches. */
+  defaultBusHome?: string;
   machine?: { origin: string; busBin: string[] };
 };
 
@@ -1037,7 +1039,7 @@ export function agyPagesState(
       if (isProxy(e, t.origin)) {
         if (
           e.disabled === true ||
-          (isRecord(e.env) ? e.env.OA_BUS_HOME : undefined) !== io.busHome
+          !proxyOwnedBy(e, io.busHome, io.defaultBusHome)
         )
           out.push({
             state: "left",

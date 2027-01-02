@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { mcpUrl } from "@oa/bus-adapter-claude-code";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { parse } from "smol-toml";
+import { originOf } from "../machine.ts";
 import {
   CODEX_ENTRY,
   type Doc,
@@ -17,7 +18,7 @@ import {
   splitLines,
   str,
 } from "./codex.ts";
-import { isProxy } from "./machine-proxy.ts";
+import { isProxy, parseProxyArgs } from "./machine-proxy.ts";
 
 /**
  * Codex names tools after their TOML table. Keep that name, editing only
@@ -250,15 +251,9 @@ type Cred =
 /** The CLI and Desktop spell the Pages command differently. Without
  * --instance both use main, even when other instances are enrolled. */
 function pagesCommand(args: unknown[]) {
-  const end = args.at(-2) === "--instance" ? args.length - 2 : args.length;
-  const start =
-    args[end - 1] === "mcp-artifacts"
-      ? end - 1
-      : args[end - 2] === "mcp" && args[end - 1] === "open-artifacts"
-        ? end - 2
-        : -1;
-  if (start < 0) return undefined;
-  return { start, instance: end === args.length ? undefined : args[end + 1] };
+  const parsed = parseProxyArgs(args, "artifacts");
+  if (!parsed) return undefined;
+  return { start: parsed.launcherEnd, instance: parsed.origin };
 }
 
 export function desktopCodexBin(busHome: string) {
@@ -324,7 +319,7 @@ function codexArtifactsEntries(doc: Doc, origin: string, primary = false) {
         cmd &&
         (cmd.instance === undefined
           ? primary
-          : cmd.instance === origin || cmd.instance === `${origin}/`)
+          : cmd.instance === originOf(origin))
       )
         cred = { machine: true };
     }

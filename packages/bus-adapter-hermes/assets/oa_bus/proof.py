@@ -43,6 +43,87 @@ _MARK = "_oa_proof_wrapper"
 _CFG = "_oa_proof_cfg"
 
 
+def _proxy_origin(args):
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return None
+    for i in range(len(args) - 1, -1, -1):
+        if args[i] == "mcp-artifacts":
+            cmd_len = 1
+        elif args[i] == "mcp" and i + 1 < len(args) and args[i + 1] == "open-artifacts":
+            cmd_len = 2
+        else:
+            continue
+        if i > 0 and args[i - 1] in ("--home", "--instance"):
+            continue
+        launcher_end = i
+        before_flags = []
+        while launcher_end > 0:
+            prev = args[launcher_end - 1]
+            if prev == "--no-color" or prev.startswith("--instance=") or prev.startswith("--home="):
+                before_flags = [prev] + before_flags
+                launcher_end -= 1
+            elif launcher_end >= 2 and args[launcher_end - 2] in ("--instance", "--home"):
+                before_flags = [args[launcher_end - 2], prev] + before_flags
+                launcher_end -= 2
+            else:
+                break
+        flag_tokens = before_flags + args[i + cmd_len:]
+        raw = None
+        ok = True
+        j = 0
+        while j < len(flag_tokens):
+            tok = flag_tokens[j]
+            if tok == "--no-color":
+                j += 1
+            elif tok == "--instance":
+                if j + 1 >= len(flag_tokens) or not flag_tokens[j + 1]:
+                    ok = False
+                    break
+                raw = flag_tokens[j + 1]
+                j += 2
+            elif tok.startswith("--instance="):
+                val = tok[len("--instance="):]
+                if not val:
+                    ok = False
+                    break
+                raw = val
+                j += 1
+            elif tok == "--home":
+                if j + 1 >= len(flag_tokens) or not flag_tokens[j + 1]:
+                    ok = False
+                    break
+                j += 2
+            elif tok.startswith("--home="):
+                if not tok[len("--home="):]:
+                    ok = False
+                    break
+                j += 1
+            else:
+                ok = False
+                break
+        if not ok or not raw:
+            continue
+        u = urlsplit(raw)
+        try:
+            u_port = u.port
+        except ValueError:
+            continue
+        if (
+            u.scheme in ("https", "http")
+            and u.hostname
+            and u.username is None
+            and u.password is None
+            and u.path in ("", "/")
+            and not u.query
+            and not u.fragment
+        ):
+            host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+            default_port = 443 if u.scheme == "https" else 80
+            port = f":{u_port}" if u_port and u_port != default_port else ""
+            return f"{u.scheme}://{host}{port}"
+    return None
+
+
 def proof_servers(home=None):
     """Map exact server keys to (origin, managed stdio) for this Hermes profile."""
     try:
@@ -75,10 +156,9 @@ def proof_servers(home=None):
             entry = servers.get(path[1])
             if not isinstance(entry, dict) or entry != row["installed"]:
                 continue
-            args = entry.get("args")
-            if (isinstance(args, list) and args[-3:-1] == ["mcp-artifacts", "--instance"]
-                    and isinstance(args[-1], str) and args[-1]):
-                result[path[1]] = (args[-1], True)
+            origin = _proxy_origin(entry.get("args"))
+            if origin:
+                result[path[1]] = (origin, True)
         return result
     except (ImportError, KeyError, TypeError, IndexError, OSError, ValueError):
         return {}
